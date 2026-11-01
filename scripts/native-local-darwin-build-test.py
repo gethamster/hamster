@@ -38,6 +38,8 @@ class BuildTests(unittest.TestCase):
             subprocess.run(['git', '-C', str(self.source), *args], check=True)
         for name in {item for values in builder.RECIPES.values() for item in values}:
             path = self.source / name; path.parent.mkdir(parents=True, exist_ok=True); path.write_text('fixture\n')
+        (self.source / 'Cargo.toml').write_text('[package]\nversion = "1.2.3"\n')
+        (self.source / 'release.json').write_text('{"version":"1.2.3"}\n')
         (self.source / '.gitignore').write_text('target/\napps/studio/web/dist/\n')
         migrations = self.source / 'apps/studio/server/crates/studio-db/migrations'
         migrations.mkdir(parents=True); (migrations / '001.sql').write_text('SELECT 1;')
@@ -87,8 +89,10 @@ class BuildTests(unittest.TestCase):
         if command[:3] == ['npm','run','build']:
             path = cwd / 'dist'; path.mkdir(); (path / 'index.html').write_text('web')
         if command[:2] == ['cargo','build']:
-            names = ('system',) if '--bin' in command else ('studio',)
+            names = (command[command.index('--bin') + 1],) if '--bin' in command else ('studio',)
             for name in names: self.binary(self.cache / 'release' / name)
+        if command[:2] == ['go', 'build']:
+            self.binary(Path(command[command.index('-o') + 1]))
         if command[0].endswith('package.sh'):
             output = Path(command[command.index('--output') + 1]); output.mkdir()
             package = self.work / 'owning-agent'; (package / 'bin').mkdir(parents=True)
@@ -167,6 +171,39 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(receipt['sourceCommit'],self.upstream_commit)
         self.assertEqual(item['recipeSource']['sourceCommit'],self.commit)
         self.assertEqual(item['sourceArchive']['sha256'],hashlib.sha256(self.source_bytes).hexdigest())
+
+    def test_missing_mac_components_use_owning_sources_commands_and_receipts(self):
+        for component, executable in [('bridge', 'horde-bridge'), ('releases', 'releases'), ('signals', 'signals')]:
+            with self.subTest(component=component):
+                self.work = self.root / (component + '-work')
+                self.output = self.root / (component + '-output')
+                report = self.build(component, jobs=2)
+                receipt = builder.assembly.load(Path(report['receipt']))
+                self.assertEqual(receipt['sourceCommit'], self.commit)
+                self.assertEqual(set(receipt['files']), {'LICENSE', 'bin/' + executable})
+                self.assertEqual(receipt['inputs'][0]['sourceTree'], builder.git(self.source, 'rev-parse', 'HEAD^{tree}'))
+                command, cwd, env = self.calls[-1]
+                self.assertEqual(env['CARGO_BUILD_JOBS'], '2')
+                if component != 'releases':
+                    self.assertEqual(command[:4], ['go', 'build', '-p', '2'])
+                    self.assertEqual(cwd.name, 'bridge' if component == 'bridge' else 'source')
+                    self.assertIn('goBuildInfo', receipt['inputs'][0]['owningBuild'])
+                else:
+                    self.assertEqual(command[-2:], ['--bin', 'releases'])
+
+    def test_upstream_versions_cannot_be_relabelled(self):
+        for component, filename in [('releases', 'Cargo.toml'), ('signals', 'release.json')]:
+            with self.subTest(component=component):
+                path = self.source / filename
+                original = path.read_text()
+                path.write_text(original.replace('1.2.3', '9.9.9'))
+                subprocess.run(['git', '-C', str(self.source), 'add', filename], check=True)
+                subprocess.run(['git', '-C', str(self.source), 'commit', '-qm', 'version changed'], check=True)
+                self.commit = builder.git(self.source, 'rev-parse', 'HEAD')
+                with self.assertRaisesRegex(ValueError, 'version differs'):
+                    self.build(component)
+                self.assertFalse(self.work.exists())
+                self.assertEqual(self.calls, [])
 
     def test_identity_source_archive_is_verified_before_any_build(self):
         self.upstream_archive.write_bytes(b'changed')
