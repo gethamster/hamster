@@ -277,6 +277,22 @@ class ProducerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'link or special'):
                 reader.tree(image, 'app')
 
+    def test_component_can_bind_complete_tree_and_disjoint_live_file(self):
+        entries = self.tree_fixture()
+        self.placements['horde'].append({'image': 'deliver', 'paths': {'a': 'usr/local/bin/horde'}})
+        self.files['deliver', 'usr/local/bin/horde'] = b'a'
+        def generate():
+            return producer.generate(self.policy, 'developer-preview', TARGET, self.distribution,
+                                     self.placements, self.root, self.read,
+                                     lambda *_: producer.tree_identity(entries))
+        result = generate()
+        self.assertEqual(len(result['components']['horde']['placements']), 2)
+        self.assertEqual(result['components']['horde']['placements'][1]['files'][0]['sha256'], entries['a']['sha256'])
+        producer.validate_metadata(result, self.policy['tracks']['developer-preview'], TARGET)
+        self.placements['horde'][1]['paths'] = {'a': 'opt/horde/a'}
+        with self.assertRaisesRegex(ValueError, 'overlapping'):
+            generate()
+
 
 if __name__ == '__main__':
     unittest.main()

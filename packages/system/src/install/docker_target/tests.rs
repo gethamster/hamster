@@ -149,6 +149,16 @@ fn compact_tree_bindings_validate_bounds_and_reject_overlapping_or_mixed_claims(
     raw["components"]["horde"]["placements"] = json!([{"image":"local/core/deliver",
         "tree":{"archiveRoot":".","imageRoot":"opt/horde","sha256":"2".repeat(64),"fileCount":120204,"bytes":611717412}}]);
     assert!(parse(&release, &raw)?.is_some());
+    let mut mixed = raw.clone();
+    let (_, original) = fixture();
+    mixed["components"]["horde"]["placements"]
+        .as_array_mut()
+        .unwrap()
+        .push(original["components"]["horde"]["placements"][0].clone());
+    assert!(parse(&release, &mixed)?.is_some());
+    mixed["components"]["horde"]["placements"][1]["files"][0]["imagePath"] =
+        json!("opt/horde/file");
+    assert!(parse(&release, &mixed).is_err());
     for (field, value) in [
         ("archiveRoot", json!("../escape")),
         ("imageRoot", json!("/absolute")),

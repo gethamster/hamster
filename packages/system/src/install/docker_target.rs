@@ -214,7 +214,6 @@ pub(super) fn distribution(
         );
         let mut archive_files = BTreeMap::new();
         let mut archive_trees = BTreeMap::new();
-        let tree_mode = binding.placements[0].tree.is_some();
         for placement in &binding.placements {
             let image = images
                 .get(&placement.image)
@@ -222,10 +221,6 @@ pub(super) fn distribution(
             ensure!(
                 placement.files.is_some() != placement.tree.is_some(),
                 "Docker placement must name files or one tree"
-            );
-            ensure!(
-                placement.tree.is_some() == tree_mode,
-                "Docker component cannot mix tree and file placements"
             );
             if let Some(tree) = &placement.tree {
                 ensure!(

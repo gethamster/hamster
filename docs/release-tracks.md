@@ -80,8 +80,9 @@ rejects links and special files, and compares its complete inventory with the
 archive. Tree digests hash sorted compact UTF-8 JSON mapping relative paths to
 file `{kind,mode,sha256,bytes}` or directory `{kind,mode}` records. Missing parent
 directories normalize to mode 0755; the placement root itself is excluded.
-File and tree placements cannot be mixed within one component, and their image
-paths cannot overlap another component's claimed files or directories.
+Each placement names either files or one tree. A component may bind its complete
+tree and a separate live executable, provided their image paths do not overlap
+any claimed files or directories.
 Pass it with `--placements`, the root policy with `--manifest`, the existing full
 distribution with `--distribution`, and its immutable archives with `--archives`.
 `--output` must name a new file. Component versions are copied from the root;

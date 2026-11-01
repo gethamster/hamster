@@ -182,8 +182,6 @@ def validate_metadata(value, selected, target):
                 and not binding['artifact']['uri'].startswith('oci:'), 'component requires an archive')
         require(binding['placements'], 'component has no placements')
         sources, trees = {}, {}
-        require(len({'tree' in placement for placement in binding['placements']}) == 1,
-                'component cannot mix tree and file placements')
         for placement in binding['placements']:
             require(set(placement) in ({'image', 'files'}, {'image', 'tree'})
                     and placement['image'] in images, 'invalid component placement')
@@ -263,8 +261,6 @@ def generate(root, track, target, distribution, placements, archives, read_image
                 'component archive is outside approved release sources')
         archive = archives / relative(PurePosixPath(parsed.path).name)
         tree_mode = any('tree' in placement for placement in placements[name])
-        require(not tree_mode or all('tree' in placement for placement in placements[name]),
-                'component cannot mix tree and file placements')
         inventory = archive_files(archive, pin, directories=tree_mode)
         observed, output = set(), []
         require(placements[name], 'component has no image placements')
@@ -273,7 +269,7 @@ def generate(root, track, target, distribution, placements, archives, read_image
                     'invalid image placement')
             image = images[placement['image']]
             used_images.add(image['imageId'])
-            if tree_mode:
+            if 'tree' in placement:
                 tree = placement['tree']
                 require(set(tree) == {'archiveRoot', 'imageRoot'}, 'invalid tree placement')
                 destination = relative(tree['imageRoot'])
@@ -294,7 +290,8 @@ def generate(root, track, target, distribution, placements, archives, read_image
                             and not destination.startswith(path + '/') for path in prior),
                         'overlapping in-image ownership')
                 prior.append(destination)
-                expected = inventory[source]
+                require(inventory[source].get('kind', 'file') == 'file', 'file placement names a directory')
+                expected = {key: item for key, item in inventory[source].items() if key != 'kind'}
                 readbacks.append((image, destination, expected))
                 observed.add(source)
                 files.append(dict(expected, archivePath=source, imagePath=destination))
@@ -302,8 +299,7 @@ def generate(root, track, target, distribution, placements, archives, read_image
                 require(count <= 32768, 'too many component placements')
             require(files, 'image placement has no files')
             output.append({'image': placement['image'], 'files': files})
-        roots = {placement['tree']['archiveRoot'] for placement in placements[name]} if tree_mode else set()
-        represented = set(inventory) - roots
+        represented = {path for path, entry in inventory.items() if entry.get('kind', 'file') == 'file'}
         require(represented.issubset(observed), 'component archive is not completely represented in images')
         components[name] = {'version': component['version'], 'source_commit': component['source_commit'],
                             'artifact': pin, 'placements': output}
