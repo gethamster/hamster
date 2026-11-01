@@ -280,7 +280,7 @@ fn expand(source: &str, credentials: &Value) -> Result<String> {
         let (key, tail) = after
             .split_once('}')
             .ok_or_else(|| anyhow::anyhow!("invalid template placeholder"))?;
-        let replacement = if ["delivery-admin-token", "registry-admission-token"].contains(&key) {
+        let replacement = if key == "delivery-admin-token" {
             token()?
         } else {
             let (hash, path) = key

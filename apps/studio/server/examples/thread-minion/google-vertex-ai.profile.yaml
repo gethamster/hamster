@@ -107,4 +107,4 @@ endpoints:
     enforcement: enforce
 binaries:
   - /usr/local/bin/system-agent
-  - /usr/local/bin/system-minion
+  - /usr/local/bin/system-agent

@@ -14,13 +14,11 @@
         "workspaces:/workspace",
         "cargo-cache:/home/horde/.cargo",
         "target-cache:/cache/target",
-        "build-socket:/var/run",
-        "${CANDIDATE_SYSTEM_CONFIG_ROOT:?Set private existing system configuration root}/registry-admission-token:/run/system/admission-token:ro"
+        "build-socket:/var/run"
       ],
       "networks": [
         "control",
-        "execution",
-        "admission"
+        "execution"
       ],
       "restart": "unless-stopped"
     },

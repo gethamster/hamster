@@ -45,7 +45,7 @@ The versioned protocol provides:
 - `GET /v1/setup/operations/{id}` for its durable receipt.
 
 The supported operations are `workspace`, `execution-profile`, `storage`,
-`account-pool`, `preview-pipeline`, `operational-observations`, and explicit
+`account-pool`, `operational-observations`, and explicit
 `project-registration`. Delivery
 validates their inputs and performs its own changes.
 Account pooling is explicit; default local setup does not opt accounts in.
@@ -92,10 +92,6 @@ kinds, and states, without settings or credentials.
 configuration, renders Compose, manages local lifecycle operations, publishes
 explicitly requested artifacts, promotes verified release receipts, and runs
 acceptance checks. Cluster maintenance and contract validation are native too.
-The `system-worker` helper is packaged by System as an overlay on the pinned
-Delivery image; Horde does not depend on this repository. The overlay also includes
-`system-admission`, which runs as a separate private service.
-
 Delivery execution profiles, workspaces, storage settings, and account pools
 use its setup API. WALGIT repositories and policies use its operator API.
 Delivery restores persisted profiles itself when it starts.
@@ -126,103 +122,11 @@ on upgrade without exposing them to the browser or agent process. The service
 owns its durable release observation outbox; a Signals outage does not change
 the result of a release.
 
-## Automatic previews
+## Agent-owned builds
 
-Preview automation is an explicit project policy. Bootstrap creates
-`config/preview-pipeline.json` with an empty project list. Fill it with the
-project IDs, pinned builder and runtime images, Dockerfile, validation argv,
-trusted publisher path, review step, and admission endpoint before applying it:
-
-```sh
-system setup local-plan local /private/installation preview-pipeline
-system setup local-apply local /private/installation preview-pipeline
-system setup local-status local /private/installation preview-pipeline
-```
-
-The default `all` setup selection does not enable preview automation. Delivery
-owns the durable jobs, integrates current `main` before agent review, and binds
-publication to that reviewed commit and tree. It verifies the native publisher
-receipt, signs the checkpoint inside its controller, and publishes through its
-existing guarded Run operations. Discovery's reconciliation prepares the preview.
-Feedback triggers another revision on the same branch. Acceptance and release
-remain explicit browser decisions.
-
-Before fresh worker publication, the native publisher validates the committed
-Dockerfile against the policy's builder and runtime digests. External `FROM`
-images must be those exact pins or globally declared `BUILDER_IMAGE`,
-`GO_IMAGE` (builder alias), and `RUNTIME_IMAGE` inputs. The first stage must use
-the builder, and the final runtime stage must consume a builder-stage artifact.
-Ordinary named stages, numeric `COPY --from` indexes, and Local's cache mounts
-are supported. External or dynamic stage sources, numeric `FROM`/mount sources,
-frontend directives, nondefault escapes, heredocs, and ambiguous mount syntax
-hold publication with an actionable recipe error. The pre-admission probe
-validates this committed recipe before Delivery reserves publication capacity;
-the publisher checks it again before admission verification, build, or push.
-Unsupported recipes must be simplified to this bounded Dockerfile grammar.
-
-An unpublished local image is rebuilt after validation; old cache labels do not
-prove that image inputs were consumed. Already published digests retain their
-existing provenance checks and remain reusable during publication pressure;
-this validation does not retroactively attest their historical recipes. Receipt
-identities remain compatible. This gate validates Docker image inputs, not shell
-commands, dependency downloads, or general agent operating-system isolation.
-
-Registry admission has a read-only registry volume and its own reservation
-ledger. Its authenticated listener is reachable only from Delivery's private
-admission network. It has neither a host Docker socket nor deployment access.
-Reservations bind the Run, source commit, and recipe; expiry and reconciliation
-release publication capacity. Pressure holds new publication while deployment
-of an already published digest remains available. Local and Foundry retain
-their existing registry limits and account capacity.
-
-### Registered application publication
-
-Applications outside the legacy Hello, Calculator, Notes and System/Signals
-scopes require an operator-provisioned registration at the fixed path
-`/run/system/publication-projects.json` in the Linux Delivery container. Mount
-the file read-only, with root ownership and no write permission bits. Its parent
-directories must be root-owned directories without group or other write access.
-The publisher rejects symlinks, writable mounts, files larger than 64 KiB,
-unknown fields, duplicate project IDs or slugs within an installation, and
-invalid identities or image digests. Workers cannot select a different authority
-file through a request or environment variable.
-
-The protected-mount smoke test is separate from portable repository checks. In
-the provisioned Linux worker fixture, run
-`SYSTEM_TEST_PUBLICATION_AUTHORITY=1 cargo test --locked provisioned_linux_authority_matches_only_its_tuple -- --ignored`.
-The flag enables only this test; it cannot change the publisher's authority path.
-
-The versioned file declares only trusted publication tuples:
-
-```json
-{
-  "schema_version": 1,
-  "projects": [{
-    "scope": "local",
-    "project_id": "11111111-1111-4111-8111-111111111111",
-    "project_slug": "application",
-    "component": null,
-    "builder_image": "rust@sha256:<64 hex characters>",
-    "runtime_image": "debian@sha256:<64 hex characters>"
-  }]
-}
-```
-
-Replace the example values with the actual owning Delivery project's immutable
-UUID and qualified image pins. The scope, UUID, slug, optional component, builder
-and runtime must all match the operator's registration exactly. Registration
-does not create repositories, account grants, execution policies, or Releases
-grants; configure those through their owning boundaries separately.
-
-Every fresh registered-project build and push requires an active reservation
-read from the private admission service, even if the request omits automated
-mode or supplies an `admitted` boolean. The pre-admission recipe probe checks
-registration before inspecting source or Docker metadata and performs no build
-or push. Registered images carry project UUID, scope and slug labels, in addition
-to commit, tree, recipe and optional component provenance. A previously published
-digest can be reused only after these labels and its scoped registry digest match
-the authorized request, without another lease. Legacy publication identities keep
-their compatibility behavior.
+The delivery agent builds, validates, and publishes artifacts from its OpenShell
+sandbox. Installation does not register a separate publisher executable or
+registry reservation service.
 
 ## Operational observations
 

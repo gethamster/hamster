@@ -3,9 +3,9 @@ from check_modules import services, check_loopback
 
 
 class DeliveryBoundary(unittest.TestCase):
-    def test_admission_and_exporter_are_restricted(self):
+    def test_exporter_is_restricted(self):
         resources = services("delivery")
-        for name in ("registry-admission", "deliver-observations"):
+        for name in ("deliver-observations",):
             service = resources[name]
             self.assertTrue(service["read_only"])
             self.assertEqual(service["cap_drop"], ["ALL"])

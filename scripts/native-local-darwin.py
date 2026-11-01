@@ -20,6 +20,7 @@ identify the separate Linux ARM64 node archive. Receipt validation is build
 evidence, never runtime qualification.
 """
 import argparse
+from native_catalog import retire_publishers
 import copy
 import gzip
 import hashlib
@@ -125,7 +126,7 @@ def postgres_names(values):
 
 
 def normalized_catalog(catalog):
-    result = copy.deepcopy(catalog)
+    result = retire_publishers(catalog)
     profile = result.get("profile", {})
     profile["artifacts"] = postgres_names(profile.get("artifacts", {}))
     for reference in [*profile.get("services", {}).values(), *result.get("initialise", [])]:

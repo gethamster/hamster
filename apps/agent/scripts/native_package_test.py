@@ -92,6 +92,8 @@ class AuthoredSourceInventoryTests(unittest.TestCase):
         original = package.source_files(root)
         self.assertIn(FIXTURE, original)
         self.assertIn("LICENSE", original)
+        self.assertIn("delivery/agent.rs", original)
+        self.assertIn("delivery/tools/delivery.rs", original)
         with tempfile.TemporaryDirectory(prefix="native-source-inventory-") as temporary:
             snapshot = pathlib.Path(temporary)
             package.stage_source(root, snapshot / "app", original)
@@ -103,6 +105,15 @@ class AuthoredSourceInventoryTests(unittest.TestCase):
             changed = package.source_files(snapshot, generated=True)
             self.assertNotEqual(changed[FIXTURE], original[FIXTURE])
             self.assertNotEqual(package.source_digest(changed), before)
+
+    def test_delivery_compiler_output_does_not_enter_authored_source(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            self.minimal_source(root)
+            output = root / "delivery/.adam/compile/manifest.json"
+            output.parent.mkdir(parents=True)
+            output.write_text("{}")
+            self.assertNotIn("delivery/.adam/compile/manifest.json", package.source_files(root))
 
     def test_staged_snapshot_contains_every_literal_rust_module_path(self):
         root = pathlib.Path(__file__).resolve().parent.parent

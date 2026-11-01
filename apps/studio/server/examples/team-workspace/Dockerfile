@@ -17,7 +17,7 @@ RUN SYSTEM_AGENT_PROFILE=local SYSTEM_AGENT_MODEL_PROVIDER=vertex \
     SYSTEM_AGENT_MODEL_ID=gemini-4-argon SYSTEM_AGENT_SANDBOX_BACKEND=process \
     /out/system-agent adam-compile system/apps/agent \
  && cp -R system/apps/agent/.adam /out/.adam
-RUN find system/packages/identity/src system/apps/agent/src system/apps/agent/agent system/apps/agent/extensions \
+RUN find system/packages/identity/src system/apps/agent/src system/apps/agent/agent system/apps/agent/delivery system/apps/agent/extensions \
       adam/crates -type f \( -name "*.rs" -o -name "*.md" -o -name "Cargo.toml" \) -print0 \
     | sort -z | xargs -0 sha256sum > /out/source.sha256 \
  && sha256sum adam-override.toml system/packages/identity/Cargo.toml system/apps/agent/Cargo.toml system/apps/agent/Cargo.lock >> /out/source.sha256 \

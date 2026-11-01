@@ -57,24 +57,6 @@ pub(super) fn configure(
     scope: &str,
 ) -> Result<()> {
     paths::private_directory(&state.join("config"))?;
-    // Admission uses an internal token file even when no projects or users are enrolled.
-    let admission = paths::under(state, "config/registry-admission-token")?;
-    if !admission.exists() {
-        use std::{io::Write, os::unix::fs::OpenOptionsExt};
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&admission)?;
-        writeln!(file, "{}", secret())?;
-        file.sync_all()?;
-    }
-    let admission_metadata = fs::symlink_metadata(&admission)?;
-    ensure!(
-        admission_metadata.is_file() && (32..=4096).contains(&admission_metadata.len()),
-        "retained admission credential is invalid"
-    );
     // Remove local demonstration identities and grants before generating internal trust.
     for name in ["runs", "discovery"] {
         if let Some(service) = catalog.profile.services.get_mut(name) {
@@ -287,12 +269,6 @@ mod tests {
         let mut catalog = catalog()?;
         let mut config = input(&first);
         configure(&mut catalog, first.as_path(), &mut config, "foundry")?;
-        assert!(
-            first
-                .as_path()
-                .join("config/registry-admission-token")
-                .is_file()
-        );
         let credentials: Value =
             serde_json::from_slice(&fs::read(first.as_path().join("credentials.json"))?)?;
         assert!(credentials.get("human").is_none());

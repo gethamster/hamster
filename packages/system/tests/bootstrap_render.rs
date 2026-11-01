@@ -1,3 +1,26 @@
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.root).unwrap();
+    }
+}
+fn lock() -> Value {
+    let images = [
+        "discover",
+        "discover-runs",
+        "deliver",
+        "deliver-bridge",
+        "release",
+        "signals",
+        "walgit",
+        "rustfs",
+        "aws-cli",
+        "registry",
+        "sandbox-docker",
+        "clickhouse",
+    ];
+    json!({"schema_version":1,"platform":"linux/arm64","images":images.into_iter().map(|name|(name.to_string(),json!(format!("example.com/{name}@sha256:{}","a".repeat(64))))).collect::<serde_json::Map<_,_>>()})
+}
+
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf};
 use system_setup::bootstrap::render::render;
@@ -31,8 +54,6 @@ impl Fixture {
             "builder-daemon.json",
             "storage-policy.json",
             "delivery-admin-token",
-            "registry-admission-token",
-            "registry-admission.json",
             "signals-deliver-token",
             "operational-exporter.json",
         ] {
@@ -94,59 +115,6 @@ fn telemetry_credential_volume_is_separate_from_controller_and_workers() {
     assert!(services["deliver-observations"].get("ports").is_none());
     assert!(services["deliver-observations"].get("env_file").is_none());
     assert!(!stack.to_string().contains("private-signals-deliver-token"));
-}
-
-#[test]
-fn admission_is_private_and_cannot_modify_registry_or_reach_deployment_daemon() {
-    let fixture = Fixture::new("local");
-    let stack = fixture.render("local", &lock(), false).unwrap();
-    let service = &stack["services"]["registry-admission"];
-    assert!(service.is_object(), "admission service must be installed");
-    assert_eq!(service["networks"], json!(["admission"]));
-    assert!(service.get("ports").is_none());
-    assert_eq!(stack["networks"]["admission"]["internal"], true);
-    assert_eq!(service["read_only"], true);
-    let mounts = service["volumes"].as_array().unwrap();
-    assert!(mounts.iter().any(|m| m["source"] == "registry-data"
-        && m["target"] == "/registry"
-        && m["read_only"] == true));
-    assert!(mounts.iter().all(|m| m["target"] != "/var/run/docker.sock"
-        && m["source"] != "build-socket"
-        && m["source"] != "deploy-docker-data"));
-    for (name, other) in stack["services"].as_object().unwrap() {
-        if !["registry-admission", "deliver"].contains(&name.as_str()) {
-            assert!(
-                !other["volumes"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|m| m["target"] == "/run/system/admission-token"),
-                "admission credentials must not reach {name}"
-            );
-        }
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.root).unwrap();
-    }
-}
-fn lock() -> Value {
-    let images = [
-        "discover",
-        "discover-runs",
-        "deliver",
-        "deliver-bridge",
-        "release",
-        "signals",
-        "walgit",
-        "rustfs",
-        "aws-cli",
-        "registry",
-        "sandbox-docker",
-        "clickhouse",
-    ];
-    json!({"schema_version":1,"platform":"linux/arm64","images":images.into_iter().map(|name|(name.to_string(),json!(format!("example.com/{name}@sha256:{}","a".repeat(64))))).collect::<serde_json::Map<_,_>>()})
 }
 
 #[test]

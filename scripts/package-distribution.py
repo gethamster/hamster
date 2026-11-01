@@ -103,7 +103,7 @@ CLI_TARGETS = {
     'aarch64-apple-darwin': ('darwin/arm64', 'macho', 0x100000c),
     'x86_64-apple-darwin': ('darwin/amd64', 'macho', 0x1000007),
 }
-CLI_BINARIES = {'bin/' + name for name in ('system', 'system-worker', 'system-admission')}
+CLI_BINARIES = {'bin/' + name for name in ('system',)}
 
 
 def require(condition, message):
@@ -265,7 +265,7 @@ def package_native_catalogs(catalog_inputs, out, version, overridden_targets=())
                 # Publish those exact bytes as the normal bootstrap asset as well.
                 cli_platform = {'linux-arm64': 'aarch64-unknown-linux-gnu', 'linux-x86_64': 'x86_64-unknown-linux-gnu'}[platform_key]
                 with tarfile.open(archive) as helper:
-                    for binary in ('system', 'system-worker', 'system-admission'):
+                    for binary in ('system',):
                         member = helper.getmember('bin/' + binary)
                         assert member.isfile() and member.mode & 0o111, 'Native CLI binary is missing or not executable'
                         with helper.extractfile(member) as stream:
@@ -312,13 +312,13 @@ def main():
         assert '@sha256:' in image['image'] and len(image['image'].rsplit('@sha256:', 1)[1]) == 64, f'Unpinned {name}'
     out = Path(args.output).resolve()
     out.mkdir(parents=True, exist_ok=False)
-    subprocess.run(['cargo', 'build', '--locked', '--release', '--bin', 'system', '--bin', 'system-worker', '--bin', 'system-admission'], cwd=ROOT, check=True)
+    subprocess.run(['cargo', 'build', '--locked', '--release', '--bin', 'system'], cwd=ROOT, check=True)
     target = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target')) / 'release'
     platform = run('rustc', '-vV').split('host: ')[1].splitlines()[0]
     cli = out / f'system-{metadata["version"]}-{platform}.tar.gz'
     with tarfile.open(cli, 'w:gz') as archive:
         archive.add(ROOT / 'LICENSE', arcname='LICENSE')
-        for name in ('system', 'system-worker', 'system-admission'):
+        for name in ('system',):
             archive.add(target / name, arcname=f'bin/{name}')
     resources = out / 'resources'
     subprocess.run([str(target / 'system'), 'resources', 'export', str(resources)], cwd='/tmp', check=True)

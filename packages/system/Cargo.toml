@@ -42,13 +42,7 @@ serde_yaml = { version = "0.10.0", package = "serde_yaml_ng" }
 [dev-dependencies]
 jsonschema = "0.33"
 
-[[bin]]
-name = "system-worker"
-path = "../../delivery/bin/system-worker.rs"
 
-[[bin]]
-name = "system-admission"
-path = "../../delivery/bin/system-admission.rs"
 
 
 [build-dependencies]

@@ -52,7 +52,6 @@ pub fn manifest_for(scope: &str, state: &Path, selected: &str) -> Result<Manifes
         "workspaces",
         "storage",
         "account-pool",
-        "preview-pipeline",
         "operational-observations",
     ]
     .contains(&selected)
@@ -106,13 +105,6 @@ pub fn manifest_for(scope: &str, state: &Path, selected: &str) -> Result<Manifes
             json!({"scope":scope,
             "projects":projects.iter().map(|(_,id)|id).collect::<Vec<_>>()}),
         ));
-    }
-    if selected == "preview-pipeline" {
-        let policy = read_json(&state.join("config/preview-pipeline.json"))?;
-        if policy["scope"].as_str() != Some(scope) {
-            bail!("preview pipeline policy belongs to another scope");
-        }
-        operations.push(operation("preview-pipeline", "preview-pipeline", policy));
     }
     if selected == "operational-observations" {
         let policy = read_json(&state.join("config/operational-observations.json"))?;
@@ -223,27 +215,6 @@ mod tests {
         )
         .unwrap();
         assert!(manifest_for("foundry", &state.0, "operational-observations").is_err());
-    }
-
-    #[test]
-    fn preview_pipeline_is_explicit_and_has_its_own_component_operation() {
-        let state = State::new("local");
-        fs::write(
-            state.0.join("config/preview-pipeline.json"),
-            r#"{"schema_version":1,"scope":"local","projects":[]}"#,
-        )
-        .unwrap();
-        let manifest = manifest_for("local", &state.0, "preview-pipeline").unwrap();
-        assert_eq!(manifest.operations.len(), 1);
-        assert_eq!(manifest.operations[0].kind, "preview-pipeline");
-        assert_eq!(manifest.operations[0].payload["scope"], "local");
-        assert!(
-            manifest_for("local", &state.0, "all")
-                .unwrap()
-                .operations
-                .iter()
-                .all(|op| op.kind != "preview-pipeline")
-        );
     }
 
     #[test]

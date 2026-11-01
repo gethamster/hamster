@@ -1,5 +1,14 @@
 include!(concat!(env!("OUT_DIR"), "/adam_modules.rs"));
+mod runtime_role;
 mod setup_only;
+
+mod delivery_runtime {
+    include!(concat!(env!("OUT_DIR"), "/delivery/adam_modules.rs"));
+
+    pub(super) fn main() {
+        __adam_main();
+    }
+}
 
 #[cfg(test)]
 mod guidance_tests;
@@ -44,6 +53,15 @@ fn main() {
                 std::process::exit(2);
             }
         }
+    }
+    let role = match selected_role(starts_runtime) {
+        Ok(role) => role,
+        Err(error) => {
+            eprintln!("System agent role configuration failed: {error}");
+            std::process::exit(2);
+        }
+    };
+    if starts_runtime {
         let validation = system_agent::minion::validate_startup()
             .and_then(|_| system_agent::execution::ExecutionConfig::from_env())
             .and_then(|_| {
@@ -64,7 +82,24 @@ fn main() {
             std::process::exit(2);
         }
     }
-    __adam_main();
+    match role {
+        runtime_role::Role::Discovery => __adam_main(),
+        runtime_role::Role::Delivery => delivery_runtime::main(),
+    }
+}
+
+fn selected_role(starts_runtime: bool) -> anyhow::Result<runtime_role::Role> {
+    let requested = match std::env::var("SYSTEM_AGENT_ROLE") {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(error) => return Err(error.into()),
+    };
+    let binding = system_agent::minion::binding()?;
+    runtime_role::Role::select(
+        requested.as_deref(),
+        binding.map(|binding| binding.kind.as_str()),
+        starts_runtime,
+    )
 }
 
 #[cfg(test)]
@@ -124,6 +159,52 @@ mod tests {
                     "{path}"
                 );
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod delivery_tests {
+    use super::delivery_runtime::ADAM_MANIFEST;
+
+    #[test]
+    fn delivery_is_one_agent_without_discovery_specialists_or_file_tools() {
+        let paths: Vec<_> = ADAM_MANIFEST
+            .nodes
+            .iter()
+            .map(|node| node.logical_path)
+            .collect();
+        assert_eq!(paths, [""]);
+        let node = &ADAM_MANIFEST.nodes[0];
+        let module = node
+            .modules
+            .iter()
+            .find(|module| module.logical_path == "agent.rs")
+            .expect("delivery execution configuration");
+        let adam::Export::Agent(config) = (module.export)() else {
+            panic!("delivery agent export");
+        };
+        assert_eq!(config.default_tools, Some(false));
+        assert!(
+            node.extensions.is_empty(),
+            "delivery has no Discovery extensions"
+        );
+        for prohibited in [
+            "agent",
+            "bash",
+            "read_file",
+            "write_file",
+            "web_fetch",
+            "system",
+        ] {
+            let path = format!("tools/{prohibited}.rs");
+            assert!(
+                !node
+                    .modules
+                    .iter()
+                    .any(|module| module.logical_path == path),
+                "{path}"
+            );
         }
     }
 }

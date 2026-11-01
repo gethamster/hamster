@@ -10,18 +10,14 @@ pub mod faults;
 pub mod git_setup;
 pub mod host_update;
 pub mod install;
-pub mod native_build;
 pub mod native_host;
 pub mod native_install;
 pub mod native_profile;
-pub mod native_publish;
 pub mod promotion;
-pub mod registry_admission;
 pub mod release_tracks;
 
 pub mod resources;
 pub mod runtime;
-pub mod worker_publish;
 use anyhow::{Context, Result, bail};
 use reqwest::{StatusCode, blocking::Client as Http, redirect::Policy};
 use serde::{Deserialize, Serialize};
@@ -44,7 +40,6 @@ const KINDS: &[&str] = &[
     "workspace",
     "account-pool",
     "storage",
-    "preview-pipeline",
     "operational-observations",
 ];
 

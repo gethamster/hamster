@@ -173,7 +173,7 @@ class ProducerTests(unittest.TestCase):
             source=base / "source.tar"
             source.write_bytes(b"synthetic source acquisition")
             for name,paths in {"agent":[package+"/bin/system-agent"],"studio":["studio/bin/studio"],
-                "system-helper":["bin/system","bin/system-worker","bin/system-admission"],
+                "system-helper":["bin/system"],
                 "walgit":["libexec/system-native/walgit-server"]}.items():
                 for namepath in paths:
                     destination=components / name / namepath

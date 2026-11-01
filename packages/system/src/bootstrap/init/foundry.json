@@ -43,18 +43,6 @@
     "mode": 384,
     "content": "{\n  \"version\": 1,\n  \"groups\": [],\n  \"rules\": [\n    {\n      \"name\": \"project-writers\",\n      \"match\": {\n        \"refs\": [\n          \"refs/**\"\n        ]\n      },\n      \"effect\": {\n        \"protect\": {\n          \"restricts\": [\n            \"create\",\n            \"update\",\n            \"delete\"\n          ],\n          \"bypass\": [\n            \"operator\",\n            \"release:system\",\n            \"worker:system\"\n          ]\n        }\n      }\n    },\n    {\n      \"name\": \"main-promotion\",\n      \"match\": {\n        \"refs\": [\n          \"refs/heads/main\"\n        ]\n      },\n      \"effect\": {\n        \"protect\": {\n          \"restricts\": [\n            \"create\",\n            \"update\",\n            \"delete\"\n          ],\n          \"bypass\": [\n            \"operator\",\n            \"release:system\"\n          ]\n        }\n      }\n    },\n    {\n      \"name\": \"no-force-push\",\n      \"match\": {\n        \"refs\": [\n          \"refs/**\"\n        ]\n      },\n      \"effect\": {\n        \"protect\": {\n          \"restricts\": [\n            \"force-push\"\n          ],\n          \"bypass\": []\n        }\n      }\n    }\n  ]\n}\n"
   },
-  "config/preview-pipeline.json": {
-    "mode": 384,
-    "content": "{\n  \"schema_version\": 1,\n  \"scope\": \"foundry\",\n  \"projects\": [\n\n  ]\n}\n"
-  },
-  "config/registry-admission-token": {
-    "mode": 420,
-    "content": "@{registry-admission-token}\n"
-  },
-  "config/registry-admission.json": {
-    "mode": 420,
-    "content": "{\n  \"schema_version\": 1,\n  \"listen\": \"0.0.0.0:8092\",\n  \"scope\": \"foundry\",\n  \"token_file\": \"/run/system/admission-token\",\n  \"registry_root\": \"/registry\",\n  \"ledger_dir\": \"/data/admission\",\n  \"max_registry_bytes\": 12884901888,\n  \"min_free_bytes\": 4294967296,\n  \"lease_seconds\": 900\n}\n"
-  },
   "config/release.env": {
     "mode": 384,
     "content": "RELEASES_CONFIG='/config/release.json'\nRELEASES_DB='/data/release.sqlite'\nRELEASES_BIND='0.0.0.0:8082'\nRELEASES_API_TOKEN='@{release}'\nRELEASES_HORDE_ATTESTATION_KEY='@{attestation}'\nRELEASES_ADAM_ACCEPTANCE_KEY='@{acceptance}'\nDOCKER_HOST='tcp://deploy-docker:2375'\nSIGNALS_PREVIEW_TENANT_TOKENS_JSON='{\"foundry\": \"@{signals_preview}\"}'\nSIGNALS_PREVIEW_DATABASE_PATH='/tmp/signals.sqlite'\nSIGNALS_PREVIEW_LISTEN_ADDR=':8080'\nRELEASES_WALGIT_TOKEN_SYSTEM='@{git_release.system}'\n"

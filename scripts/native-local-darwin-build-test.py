@@ -87,7 +87,7 @@ class BuildTests(unittest.TestCase):
         if command[:3] == ['npm','run','build']:
             path = cwd / 'dist'; path.mkdir(); (path / 'index.html').write_text('web')
         if command[:2] == ['cargo','build']:
-            names = ('system','system-worker','system-admission') if '--bin' in command else ('studio',)
+            names = ('system',) if '--bin' in command else ('studio',)
             for name in names: self.binary(self.cache / 'release' / name)
         if command[0].endswith('package.sh'):
             output = Path(command[command.index('--output') + 1]); output.mkdir()
@@ -148,7 +148,7 @@ class BuildTests(unittest.TestCase):
     def test_helper_has_three_binaries_and_checks_version_tracks_and_rejection(self):
         report = self.build('system-helper')
         receipt = builder.assembly.load(Path(report['receipt']))
-        self.assertEqual(set(receipt['files']),{'bin/system','bin/system-worker','bin/system-admission','LICENSE'})
+        self.assertEqual(set(receipt['files']),{'bin/system','LICENSE'})
         self.assertTrue(receipt['inputs'][0]['owningBuild']['invalid_schema_rejected'])
 
     def test_agent_preserves_catalog_execution_and_owner_verification(self):

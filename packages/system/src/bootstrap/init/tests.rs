@@ -227,21 +227,6 @@ fn browser_release_observation_credentials_stay_in_the_runs_service() {
 }
 
 #[test]
-fn admission_bootstrap_adds_a_scoped_token_and_preserves_it_on_repeat() {
-    let state = tempfile::tempdir().unwrap();
-    initialize("local", state.path()).unwrap();
-    let path = state.path().join("config/registry-admission-token");
-    let before = fs::read_to_string(&path).expect("admission credential generated");
-    assert!(before.trim().len() >= 32);
-    let config = read_json(&state.path().join("config/registry-admission.json")).unwrap();
-    assert_eq!(config["scope"], "local");
-    assert_eq!(config["registry_root"], "/registry");
-    assert_eq!(config["max_registry_bytes"], 6 * 1024 * 1024 * 1024_u64);
-    initialize("local", state.path()).unwrap();
-    assert_eq!(before, fs::read_to_string(path).unwrap());
-}
-
-#[test]
 fn new_installation_has_stable_identities_and_private_credentials() {
     for scope in ["foundry", "local"] {
         let directory = tempfile::tempdir().unwrap();

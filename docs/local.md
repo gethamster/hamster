@@ -66,13 +66,6 @@ authorized model-provider settings in the private
 `config/discover-provider.env` file and register the scoped Deliver accounts before testing agent work. The
 installer never reads cloud secrets or copies login sessions.
 
-Package the native worker helper with Delivery using the System-owned
-`delivery/containers/delivery-tools/Dockerfile`. The explicit publisher request supplies
-`DELIVERY_IMAGE` as a previously verified digest; the overlay preserves Delivery's
-runtime user and entrypoint. Acceptance publication invokes `system-worker`
-inside this image. A plain Delivery image supplies the setup API but does not
-include this System helper.
-
 After the publisher has supplied and made the locked images available to the
 host Docker daemon, start and inspect an installation:
 
@@ -154,11 +147,8 @@ stale revisions, or failed validation hold acceptance and release. Browser
 writes use the existing session, origin checks, CSRF protection, and a persisted
 operation identity. A lost response reconciles the original request.
 
-Automatic previews require the explicit `preview-pipeline` setup operation
-described in [component setup](setup.md). Deliver reviews and validates the
-integrated revision, publishes its immutable artifact, and signs its checkpoint.
-Discover prepares the preview through Release. The user decides when to accept
-and release it.
+Builds and publication are performed by the delivery agent in its OpenShell
+sandbox. The user decides when to accept and release the validated artifact.
 
 The `browser-local-v2` observer records evidence for work performed in the
 browser. It cannot submit, build, sign, or promote work. After a model has

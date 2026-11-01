@@ -198,7 +198,7 @@ def resources(archives, directory):
 
 
 def helper(archive, destination):
-    expected = {"bin/system", "bin/system-worker", "bin/system-admission"}
+    expected = {"bin/system"}
     seen = set()
     with tarfile.open(archive, "r:gz") as source:
         for member in source:

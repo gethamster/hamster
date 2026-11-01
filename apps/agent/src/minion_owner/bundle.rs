@@ -32,10 +32,8 @@ fn allowed(path: &str) -> bool {
         && path
             .split('/')
             .all(|p| !p.is_empty() && p != "." && p != "..")
-        && (matches!(
-            path,
-            "entry.sh" | "bin/system-agent" | "bin/system-minion" | "bin/rg"
-        ) || path.starts_with("chief/.adam/")
+        && (matches!(path, "entry.sh" | "bin/system-agent" | "bin/rg")
+            || path.starts_with("chief/.adam/")
             || path.starts_with("minion/.adam/"))
 }
 
@@ -51,12 +49,7 @@ pub(super) fn prepare(source: &Path, runtime: &Path) -> Result<Prepared> {
             && manifest.files.len() <= 2000,
         "invalid runtime bundle manifest"
     );
-    for required in [
-        "entry.sh",
-        "bin/system-agent",
-        "bin/system-minion",
-        "bin/rg",
-    ] {
+    for required in ["entry.sh", "bin/system-agent", "bin/rg"] {
         ensure!(
             manifest.files.contains_key(required),
             "runtime bundle lacks {required}"
@@ -109,6 +102,44 @@ mod tests {
             assert!(!allowed(path), "{path}");
         }
         assert!(allowed("chief/.adam/manifest.json"));
-        assert!(allowed("bin/system-minion"));
+        assert!(allowed("bin/system-agent"));
+        assert!(!allowed("bin/system-minion"));
+    }
+
+    #[test]
+    fn verified_bundle_uses_one_binary_for_both_authored_roles() {
+        let source = tempfile::tempdir().unwrap();
+        let runtime = tempfile::tempdir().unwrap();
+        let files: BTreeMap<_, _> = [
+            ("entry.sh", "#!/bin/sh\nexec bin/system-agent serve\n"),
+            ("bin/system-agent", "single agent runtime"),
+            ("bin/rg", "search helper"),
+            ("chief/.adam/manifest.json", "discovery definition"),
+            ("minion/.adam/manifest.json", "delivery definition"),
+        ]
+        .into_iter()
+        .map(|(name, content)| {
+            let path = source.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+            (
+                name.to_owned(),
+                format!("{:x}", Sha256::digest(content.as_bytes())),
+            )
+        })
+        .collect();
+        std::fs::write(
+            source.path().join("manifest.json"),
+            serde_json::to_vec(
+                &serde_json::json!({"schemaVersion":1,"sourceCommit":"a".repeat(40),"files":files}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let prepared = prepare(source.path(), runtime.path()).unwrap();
+        assert!(prepared.path().join("bin/system-agent").is_file());
+        assert!(!prepared.path().join("bin/system-minion").exists());
+        assert!(prepared.path().join("chief/.adam/manifest.json").is_file());
+        assert!(prepared.path().join("minion/.adam/manifest.json").is_file());
     }
 }

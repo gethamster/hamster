@@ -16,7 +16,7 @@ import tarfile
 import tempfile
 
 APPLICATION = "system-agent"
-SOURCE_ROOTS = ("src", "agent", "extensions", "evals", "vendor")
+SOURCE_ROOTS = ("src", "agent", "delivery", "extensions", "evals", "vendor")
 SOURCE_FILES = ("Cargo.toml", "Cargo.lock", "build.rs", "LICENSE")
 # Reviewed qualification source participates in the same authored identity as
 # Rust and native agent sources; this is not a general Python payload allowance.
@@ -69,6 +69,8 @@ def source_files(root, generated=False):
     paths = [root / name for name in SOURCE_FILES]
     for name in SOURCE_ROOTS:
         for path in sorted((root / name).rglob("*")):
+            if name == "delivery" and ".adam" in path.relative_to(root).parts:
+                continue
             require(not path.is_symlink(), "Authored source must not contain symlinks")
             if path.is_file():
                 if name == "vendor" and path.name == "Cargo.lock":

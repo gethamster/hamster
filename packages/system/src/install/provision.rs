@@ -91,7 +91,6 @@ pub fn reconcile(p: &PreparedInstall) -> Result<()> {
         )?;
     }
     super::accounts::configure(p, &projects)?;
-    super::preview::configure(p)?;
     let manifest = setup_manifest(p, &credentials, &projects)?;
     Client::new(&manifest)?.apply(&manifest)?;
     Ok(())
@@ -146,7 +145,7 @@ fn setup_manifest(
             Ok(json!({"id":id,"slug":slug,"git_proxy_token":token}))
         })
         .collect::<Result<Vec<_>>>()?;
-    let mut operations = vec![
+    let operations = vec![
         Operation {
             key: "workspaces".into(),
             kind: "workspace".into(),
@@ -163,17 +162,6 @@ fn setup_manifest(
             payload: read_json(&p.options.state.join("config/storage-policy.json"))?,
         },
     ];
-    let preview = read_json(&p.options.state.join("config/preview-pipeline.json"))?;
-    if preview["projects"]
-        .as_array()
-        .is_some_and(|projects| !projects.is_empty())
-    {
-        operations.push(Operation {
-            key: "preview-pipeline".into(),
-            kind: "preview-pipeline".into(),
-            payload: preview,
-        });
-    }
     Ok(Manifest {
         installation_id: if p.options.port_offset == 0 {
             format!("hamster-{scope}")

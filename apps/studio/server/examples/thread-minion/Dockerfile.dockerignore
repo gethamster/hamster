@@ -1,7 +1,6 @@
 *
 !packages/identity
 !apps/agent
-!apps/minion
 !apps/studio/server/examples/thread-minion/entry.sh
 !apps/studio/server/examples/thread-minion/app
 **/.git

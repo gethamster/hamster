@@ -138,8 +138,8 @@ For example, use `aarch64-unknown-linux-gnu` for a Linux ARM64 helper built by t
 existing component builder. The input is that builder's `production-evidence.json`,
 with matching top-level and `artifacts.system-helper.sourceCommit` values,
 archive path, SHA-256, byte length, platform, and per-member hashes and lengths.
-The archive must contain exactly the executable regular files `bin/system`,
-`bin/system-worker`, and `bin/system-admission`, with matching platform headers.
+The archive must contain exactly the executable regular file `bin/system`,
+with matching platform headers.
 Links, duplicate or extra members, and conflicting output provenance fail assembly.
 
 The producer verifies the original commit in the local repository. An ancestor

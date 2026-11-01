@@ -1,5 +1,5 @@
 # Thread-minion workload: the delivery minion (Adam) for one prepared thread.
-# It is a separate authored agent from Chief (ADR 0006) reusing System client code.
+# Its separate authored role shares the system-agent executable with Discovery.
 # Build context: the System checkout, plus named contexts written by `system dev`:
 # `adam` (the Adam source System pins, or SUPABUILD_ADAM_DIR) and `override`
 # (adam-override.toml, patching Adam's git dependency to /src/adam).
@@ -10,28 +10,27 @@ COPY --from=override adam-override.toml adam-override.toml
 COPY --from=adam . adam
 COPY packages/identity system/packages/identity
 COPY apps/agent system/apps/agent
-COPY apps/minion system/apps/minion
 # Not --locked: the patch rewrites only Adam's lockfile entries to the copied source.
 RUN --mount=type=cache,id=supabuild-minion-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=supabuild-minion-target,target=/build/target \
-    cargo build --config "$PWD/adam-override.toml" --manifest-path system/apps/minion/Cargo.toml \
-      --bin system-minion --target-dir /build/target \
+    cargo build --config "$PWD/adam-override.toml" --manifest-path system/apps/agent/Cargo.toml \
+      --bin system-agent --target-dir /build/target \
  && cargo build --manifest-path adam/Cargo.toml --locked -p adam-sandbox-openshell \
       --bin adam-openshell-file --target-dir /build/target \
- && mkdir -p /out && cp /build/target/debug/system-minion /build/target/debug/adam-openshell-file /out/
+ && mkdir -p /out && cp /build/target/debug/system-agent /build/target/debug/adam-openshell-file /out/
 # Compile authored definitions for the in-sandbox placement: direct managed model
 # access through the OpenShell provider and the local working-copy backend.
-RUN SYSTEM_AGENT_PROFILE=local SYSTEM_AGENT_MODEL_PROVIDER=vertex \
+RUN SYSTEM_AGENT_ROLE=delivery SYSTEM_AGENT_PROFILE=local SYSTEM_AGENT_MODEL_PROVIDER=vertex \
     SYSTEM_AGENT_MODEL_ID=gemini-4-argon SYSTEM_AGENT_SANDBOX_BACKEND=process \
-    /out/system-minion adam-compile system/apps/minion \
- && cp -R system/apps/minion/.adam /out/.adam
-RUN find system/packages/identity/src system/apps/agent/src system/apps/agent/extensions system/apps/minion/src \
-      system/apps/minion/agent \
+    /out/system-agent adam-compile system/apps/agent/delivery \
+ && cp -R system/apps/agent/delivery/.adam /out/.adam
+RUN find system/packages/identity/src system/apps/agent/src system/apps/agent/extensions \
+      system/apps/agent/agent system/apps/agent/delivery \
       adam/crates -type f \( -name "*.rs" -o -name "*.md" -o -name "Cargo.toml" \) -print0 \
     | sort -z | xargs -0 sha256sum > /out/source.sha256 \
- && sha256sum adam-override.toml system/packages/identity/Cargo.toml system/apps/agent/Cargo.toml system/apps/minion/Cargo.toml system/apps/minion/Cargo.lock \
+ && sha256sum adam-override.toml system/packages/identity/Cargo.toml system/apps/agent/Cargo.toml system/apps/agent/Cargo.lock \
       adam/Cargo.lock >> /out/source.sha256 \
- && sha256sum /out/system-minion /out/adam-openshell-file > /out/binary.sha256
+ && sha256sum /out/system-agent /out/adam-openshell-file > /out/binary.sha256
 
 # Pinned coding harnesses (native linux-arm64 builds) and a Node runtime for the
 # sample app's tests. Checksums are the registry/upstream published digests.
@@ -52,7 +51,7 @@ RUN set -eu; mkdir -p /tools /x; cd /x \
  && cd /tools && sha256sum claude codex codex-code-mode-host rg node > tools.sha256
 
 FROM nvcr.io/nvidia/base/ubuntu@sha256:d9461f428eea54e553add3a5158a0f245c6e1ea73efc59fff8e98e3d4a38e378
-COPY --from=builder /out/system-minion /usr/local/bin/system-minion
+COPY --from=builder /out/system-agent /usr/local/bin/system-agent
 COPY --from=builder /out/adam-openshell-file /usr/local/bin/adam-openshell-file
 COPY --from=builder --chown=1000:1000 /out/.adam/ /sandbox/.adam/
 COPY --from=builder /out/source.sha256 /out/binary.sha256 /usr/local/share/system-minion/

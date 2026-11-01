@@ -26,7 +26,6 @@
           "aliases": [
             "deliver-bridge",
             "deliver-setup",
-            "registry-admission",
             "deliver-observations",
             "deliver.system.svc.cluster.local"
           ]
@@ -35,15 +34,6 @@
           "aliases": [
             "deliver-bridge",
             "deliver-setup",
-            "registry-admission",
-            "deliver-observations"
-          ]
-        },
-        "admission": {
-          "aliases": [
-            "deliver-bridge",
-            "deliver-setup",
-            "registry-admission",
             "deliver-observations"
           ]
         },
@@ -51,7 +41,6 @@
           "aliases": [
             "deliver-bridge",
             "deliver-setup",
-            "registry-admission",
             "deliver-observations"
           ]
         },
@@ -59,7 +48,6 @@
           "aliases": [
             "deliver-bridge",
             "deliver-setup",
-            "registry-admission",
             "deliver-observations"
           ]
         }
@@ -87,12 +75,6 @@
           "type": "volume",
           "source": "target-cache",
           "target": "/cache/target"
-        },
-        {
-          "type": "bind",
-          "source": "$STATE/config/registry-admission-token",
-          "target": "/run/system/admission-token",
-          "read_only": true
         },
         {
           "type": "bind",
@@ -126,17 +108,6 @@
           "type": "volume",
           "source": "registry-data",
           "target": "/registry",
-          "read_only": true
-        },
-        {
-          "type": "volume",
-          "source": "admission-data",
-          "target": "/data/admission"
-        },
-        {
-          "type": "bind",
-          "source": "$STATE/config/registry-admission.json",
-          "target": "/run/system/admission.json",
           "read_only": true
         },
         {
