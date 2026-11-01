@@ -18,11 +18,14 @@ pub(super) async fn run(
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(3))
+        .pool_max_idle_per_host(1)
         .build()
     else {
         return;
     };
-    let workers = (0..4).map(|_| {
+    // These connections share the sandbox's bounded OpenShell relay slots
+    // with callbacks, transcript streams, and ordinary agent requests.
+    let workers = (0..2).map(|_| {
         worker(
             base, &broker, system_url, identity, binding, generation, &http,
         )

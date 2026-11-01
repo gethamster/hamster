@@ -62,6 +62,7 @@ pub(super) fn start(
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))
+        .pool_max_idle_per_host(1)
         .build()?;
     let broker = crate::model_broker::owner_config()?;
     Ok(tokio::spawn(async move {
