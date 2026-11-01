@@ -225,7 +225,7 @@ pub fn ensure_workspace(layout: &Layout) -> Result<()> {
     }
     for variable in ["SYSTEM_RUNTIME_IDENTITY_FILE", "SYSTEM_OWNER_IDENTITY_FILE"] {
         let identity = configured_identity(variable)?;
-        cli(
+        let added = cli(
             layout,
             &[
                 "workspace",
@@ -238,7 +238,14 @@ pub fn ensure_workspace(layout: &Layout) -> Result<()> {
                 "--role",
                 "user",
             ],
-        )?;
+        );
+        // Every start re-applies membership; a principal added by an earlier start is kept.
+        match added {
+            Err(error) if error.to_string().contains("already exists") => {}
+            other => {
+                other?;
+            }
+        }
     }
     Ok(())
 }
