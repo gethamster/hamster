@@ -244,7 +244,7 @@ def prepare(context, directory, expires):
             _, pods = cluster.verify_release()
             preview.save(directory / (cluster.tenant + '-kubernetes-baseline.json'),
                 {'tenant_id': cluster.tenant, 'installation_id': context['identity']['installation_id'],
-                 'manifest_digest': context['digest'], 'started_at': time.time(), 'pods': pod_state(pods)})
+                 'manifest_digest': context['digest'], 'started_at': int(time.time()), 'pods': pod_state(pods)})
             return result
         finally:
             try:
