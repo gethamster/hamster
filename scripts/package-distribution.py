@@ -96,6 +96,7 @@ def copy_archive(source, destination, *, preserve_mode=True):
 # archive's source. All other tracked paths AND modes must match; no directory waiver.
 CLI_NON_BUILD_FILES = {
     'scripts/package-distribution.py', 'scripts/package_distribution_test.py',
+    'scripts/package-docker-track.py', 'scripts/package-docker-track-test.py',
     'packages/system/tests/distribution_cli_archives.rs', 'docs/install.md',
 }
 CLI_TARGETS = {

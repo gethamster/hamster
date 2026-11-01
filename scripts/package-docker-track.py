@@ -5,6 +5,7 @@ This does not build, pull, publish, or change running installations. Inspection
 uses temporary stopped containers, removed after reading their files.
 """
 import argparse
+import copy
 import track_catalog
 import hashlib
 import json
@@ -225,8 +226,35 @@ def validate_metadata(value, selected, target):
     require(len(encode(value)) <= LIMIT, 'target metadata exceeds limit')
 
 
+def canonical_scopes(distribution, placements):
+    """Migrate logical scope keys; published filenames, image IDs and payloads stay exact."""
+    def keys(values, images=False):
+        require(isinstance(values, dict), 'invalid installation scope map')
+        result = {}
+        for key, value in values.items():
+            renamed = ('standalone/' + key[len('foundry/'):] if images and key.startswith('foundry/')
+                       else 'standalone' if not images and key == 'foundry' else key)
+            require(renamed not in result, 'ambiguous installation scope')
+            result[renamed] = value
+        return result
+    result, selected = copy.deepcopy(distribution), copy.deepcopy(placements)
+    applications = result.get('applications', {})
+    if 'agent' in applications:
+        applications['agent'] = keys(applications['agent'])
+    if 'bootstrapSources' in result:
+        result['bootstrapSources'] = keys(result['bootstrapSources'])
+    result['images'] = keys(result.get('images', {}), images=True)
+    for rows in selected.values():
+        for row in rows:
+            image = row.get('image')
+            if isinstance(image, str) and image.startswith('foundry/'):
+                row['image'] = 'standalone/' + image[len('foundry/'):]
+    return result, selected
+
+
 def generate(root, track, target, distribution, placements, archives, read_image_file, read_image_tree=None):
     require(target == 'docker-linux-arm64', 'unsupported Docker target')
+    distribution, placements = canonical_scopes(distribution, placements)
     selected = root['tracks'][track]
     required = selected['targets'][target]['components']
     require(set(placements) == set(required) and len(required) == len(set(required)),
