@@ -397,12 +397,14 @@ def main():
                 storage = rollout.release.Storage(lambda arguments, **options: rollout.release.run(
                     [arguments[0], '--project=' + operator_config.project(), *arguments[1:]]
                     if arguments[0] == 'gcloud' else arguments, **options))
-                record = rollout.stage_baseline_repair(args.candidate_digest, envelope, key, storage)
+                record = release_production_tests.retry_mutation(
+                    rollout, rollout.stage_baseline_repair, args.candidate_digest, envelope, key, storage)
                 repair = record['baseline_repair']
                 if repair['status'] == 'awaiting_smoke':
                     smoke_candidate(accepted, {'digest': repair['entry_digest'], 'destination': 'general-release'},
                                     key, tools, root, commit, repository)
-                    record = rollout.stage_baseline_repair(args.candidate_digest, envelope, key, storage)
+                    record = release_production_tests.retry_mutation(
+                        rollout, rollout.stage_baseline_repair, args.candidate_digest, envelope, key, storage)
                 record = release_baseline_repair.execute(record, envelope, rollout, storage, key, root, tools)
                 print(json.dumps({'status': record['baseline_repair']['status'], 'digest': record['digest'],
                                   'baseline_digest': record['baseline_repair']['entry_digest']}))
