@@ -25,21 +25,8 @@ RUN set -eu; \
     chmod 755 /out/gh; \
     /out/gh release verify --help >/dev/null; \
     /out/gh release verify-asset --help >/dev/null
-FROM ${BUILDER_IMAGE} AS helper_build
+FROM ${BUILDER_IMAGE} AS toolchain
 RUN rustup component add --toolchain 1.98.1 rustfmt clippy
-WORKDIR /build
-COPY Cargo.toml Cargo.lock ./
-COPY packages/system ./packages/system
-COPY apps/cli ./apps/cli
-COPY delivery ./delivery
-COPY discovery ./discovery
-COPY releases ./releases
-COPY signals ./signals
-COPY sandboxes ./sandboxes
-COPY foundations ./foundations
-COPY distribution ./distribution
-COPY examples ./examples
-RUN cargo build --locked --release --bin system-worker --bin system-admission
 FROM ${DELIVERY_IMAGE} AS runtime
 ARG TARGETARCH
 USER root
@@ -47,8 +34,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates libgcc-s1 curl util-linux build-essential pkg-config libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 # Keep executables outside the persistent /home/horde/.cargo cache mount.
-COPY --from=helper_build /usr/local/rustup /usr/local/rustup
-COPY --from=helper_build /usr/local/cargo/bin /usr/local/cargo/bin
+COPY --from=toolchain /usr/local/rustup /usr/local/rustup
+COPY --from=toolchain /usr/local/cargo/bin /usr/local/cargo/bin
 COPY --from=github_cli /out/gh /usr/local/bin/gh
 COPY --from=docker_cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker_cli /usr/local/libexec/docker/cli-plugins /usr/local/libexec/docker/cli-plugins
@@ -68,8 +55,6 @@ ENV RUSTUP_HOME=/usr/local/rustup \
     RUSTUP_TOOLCHAIN=1.98.1 \
     CARGO_HOME=/home/horde/.cargo \
     PATH=/usr/local/lib/system-rust/bin:/usr/local/cargo/bin:${PATH}
-COPY --from=helper_build /build/target/release/system-worker /usr/local/bin/system-worker
-COPY --from=helper_build /build/target/release/system-admission /usr/local/bin/system-admission
 COPY --from=bridge /usr/local/bin/horde-bridge /usr/local/bin/horde-bridge
 COPY distribution/runtime/children.sh /usr/local/lib/system/children.sh
 COPY delivery/containers/host-docker/workspace.sh /usr/local/lib/system/workspace.sh

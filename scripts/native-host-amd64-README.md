@@ -136,7 +136,7 @@ checks pass. The output contains:
 - distribution-manifest.json with native catalog, CLI, application, source tree,
   and measured asset identities. No Docker images or fabricated image receipts.
 - provenance.json with complete component evidence and pending runtime
-  qualification status, plus bin/system, bin/system-worker, bin/system-admission.
+  qualification status, plus bin/system.
 
 Keep this native release separate from the existing Mac/ARM latest release.
 The legacy Docker distribution preparer still targets Mac/ARM; Linux native

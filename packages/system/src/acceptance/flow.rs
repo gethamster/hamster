@@ -136,10 +136,6 @@ fn run_with(
                     .map(String::as_str)
                     .unwrap_or("signals-accept-001"),
             ),
-            "publish" => acceptance.publish(
-                opts.get("--builder-image").map(String::as_str),
-                opts.get("--runtime-image").map(String::as_str),
-            ),
             "promote" => acceptance.promote(Path::new(get("--local-state")?)),
             stage => bail!("unknown acceptance stage {stage}; no stage ran"),
         }

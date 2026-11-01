@@ -30,12 +30,13 @@ struct Catalog {
     profile: Profile,
     #[serde(default)]
     applications: Option<ApplicationConfiguration>,
+    // Read existing receipts so they can be stopped or upgraded; never apply or emit this retired policy.
+    #[serde(default, rename = "previewPipeline", skip_serializing)]
+    _retired_preview_pipeline: Option<Value>,
     #[serde(default)]
     source_artifact: Option<String>,
     #[serde(default)]
     source_path: Option<String>,
-    #[serde(default)]
-    preview_pipeline: Option<Value>,
     order: Vec<String>,
     #[serde(default)]
     files: Vec<Configuration>,

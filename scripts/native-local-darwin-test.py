@@ -90,6 +90,19 @@ class PackagingTests(unittest.TestCase):
         self.assertTrue(all(row["action"] == "reuse" for row in result["components"].values()))
         self.assertFalse(result["runtime_qualified"])
 
+    def test_retired_publisher_service_can_be_removed_from_the_baseline(self):
+        self.baseline["profile"]["services"]["admission"]["executable"] = "bin/system-admission"
+        self.catalog["profile"]["services"].pop("admission")
+        self.catalog["order"].remove("admission")
+        result = recipe.plan(self.manifest, "general-release", self.catalog, self.baseline)
+        self.assertFalse(result["runtime_qualified"])
+        self.assertNotIn("admission", recipe.normalized_catalog(self.baseline)["profile"]["services"])
+
+    def test_unresolved_publisher_command_is_rejected_before_assembly(self):
+        self.catalog["profile"]["services"]["studio"]["arguments"] = ["bin/system-worker"]
+        with self.assertRaisesRegex(ValueError, "retired publisher reference"):
+            recipe.plan(self.manifest, "general-release", self.catalog, self.baseline)
+
     def test_missing_pin_or_removed_service_does_not_reduce_scope(self):
         self.manifest["tracks"]["general-release"]["components"].pop("studio")
         with self.assertRaisesRegex(ValueError, "omits catalog components: studio"):

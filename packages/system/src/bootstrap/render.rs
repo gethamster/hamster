@@ -48,8 +48,6 @@ const CONFIG_FILES: &[&str] = &[
     "git-proxy.json",
     "builder-daemon.json",
     "storage-policy.json",
-    "registry-admission-token",
-    "registry-admission.json",
     "signals-deliver-token",
     "operational-exporter.json",
 ];

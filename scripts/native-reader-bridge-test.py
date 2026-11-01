@@ -46,7 +46,7 @@ class BridgeTests(unittest.TestCase):
         self.tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=self.repository, text=True).strip()
         self.payload = self.root / "helper"
         (self.payload / "bin").mkdir(parents=True)
-        for name in ("system", "system-worker", "system-admission"):
+        for name in ("system",):
             path = self.payload / "bin" / name
             path.write_bytes(b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01" + b"\0" * 24 + name.encode())
             path.chmod(0o755)
@@ -115,7 +115,7 @@ class BridgeTests(unittest.TestCase):
         restored_catalog = copy.deepcopy(next_catalog)
         restored_catalog["profile"]["artifacts"]["system-helper"] = self.catalog["profile"]["artifacts"]["system-helper"]
         restored_catalog["applications"]["manifest"]["assets"] = self.catalog["applications"]["manifest"]["assets"]
-        self.assertEqual(restored_catalog, self.catalog)
+        self.assertEqual(restored_catalog, bridge.retire_publishers(self.catalog))
         self.assertNotIn("identity", next_catalog["profile"]["services"])
         self.assertIn("postgresql", next_catalog["profile"]["artifacts"])
         for name, pin in self.release["artifacts"].items():
@@ -128,6 +128,29 @@ class BridgeTests(unittest.TestCase):
         self.assertFalse(result["runtime_qualified"])
         self.assertFalse((self.root / "output/system-update-local-darwin-arm64.json").exists())
         self.assertEqual((self.root / "output/helper-new.tar.gz").read_bytes(), self.archive.read_bytes())
+
+    def test_helper_update_retires_the_old_publication_service(self):
+        self.catalog["profile"]["services"]["admission"]["executable"] = "bin/system-admission"
+        self.catalog["readiness"]["admission"] = {"http": "http://127.0.0.1:8092/healthz"}
+        self.catalog["initialise"].append({"service": "admission", "arguments": [],
+                                           "unlessExists": "obsolete-ledger"})
+        self.catalog["files"].append({"path": "config/registry-admission.json", "content": "{}"})
+        self.catalog["previewPipeline"] = {"projects": [{"publisher": "bin/system-worker"}]}
+        self.catalog_path.write_bytes(mac.encoded(self.catalog))
+        self.release["catalog"].update(sha256=mac.sha(self.catalog_path),
+                                       bytes=self.catalog_path.stat().st_size)
+        self.sign_baseline()
+        before = copy.deepcopy(self.catalog)
+        self.generate()
+        actual = mac.load(self.root / "output/system-native-local-darwin-arm64.json")
+        self.assertEqual(self.catalog, before)
+        self.assertNotIn("admission", actual["profile"]["services"])
+        self.assertNotIn("admission", actual["order"])
+        self.assertNotIn("admission", actual["readiness"])
+        self.assertFalse(any(item.get("service") == "admission" for item in actual["initialise"]))
+        self.assertFalse(any(item.get("path") == "config/registry-admission.json" for item in actual["files"]))
+        self.assertNotIn("previewPipeline", actual)
+        self.assertEqual(actual["profile"]["services"]["studio"], before["profile"]["services"]["studio"])
 
     def test_tampered_baseline_is_rejected_before_output(self):
         value = mac.load(self.envelope)
@@ -147,13 +170,13 @@ class BridgeTests(unittest.TestCase):
             self.generate()
         self.assertFalse((self.root / "output").exists())
 
-    def test_all_three_owned_helper_executables_are_required(self):
-        (self.payload / "bin/system-worker").unlink()
+    def test_owned_system_executable_is_required(self):
+        (self.payload / "bin/system").rename(self.payload / "bin/unrelated")
         value = mac.load(self.receipt)
         value["files"] = mac.files(self.payload)
         self.receipt.write_text(json.dumps(value))
         self.save_helper()
-        with self.assertRaisesRegex(ValueError, "three helper executables"):
+        with self.assertRaisesRegex(ValueError, "System CLI executable"):
             self.generate()
 
     def test_source_tree_cannot_be_relabelled(self):
@@ -236,11 +259,11 @@ class LinuxBridgeTests(unittest.TestCase):
         self.assertEqual(result["compatibility"],f.release["compatibility"])
         for name,pin in f.release["artifacts"].items():
             if name != "system-helper":self.assertEqual(result["artifacts"][name],pin)
-        self.assertEqual(catalog["profile"]["services"],f.catalog["profile"]["services"])
+        self.assertEqual(catalog["profile"]["services"],bridge.retire_publishers(f.catalog)["profile"]["services"])
         restored = copy.deepcopy(catalog)
         restored["profile"]["artifacts"]["system-helper"] = f.catalog["profile"]["artifacts"]["system-helper"]
         restored["applications"]["manifest"]["assets"] = f.catalog["applications"]["manifest"]["assets"]
-        self.assertEqual(restored, f.catalog)
+        self.assertEqual(restored, bridge.retire_publishers(f.catalog))
         self.assertTrue(result["catalog"]["uri"].startswith("gs://oss-foundry-system-artifacts/releases/reader-bridge/"))
         self.assertTrue(result["artifacts"]["system-helper"]["uri"].startswith("gs://"))
         self.assertTrue(proof["migration_only"])

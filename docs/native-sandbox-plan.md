@@ -40,7 +40,7 @@ AX/Substrate is a remote image-based gVisor provider, pinned AX `d8ed0fe38bceb78
 
 ## Required component PRs: typed native artifacts
 
-Current System `worker_publish` requires `tcp://sandbox-docker:2375`, builds with Docker and pushes an OCI image. Pinned Horde `src/run.rs` requires `registry/repository@sha256` for an artifact checkpoint. Adam's reconciliation validates the same OCI shape. Releases uses Compose or Cloud Build/Cloud Run. Its current “native preview” name describes Cloud Run, not a local process.
+Legacy publication required a Docker daemon and OCI images. Pinned Horde `src/run.rs` requires `registry/repository@sha256` for an artifact checkpoint. Adam's reconciliation validates the same OCI shape. Releases uses Compose or Cloud Build/Cloud Run. Its current “native preview” name describes Cloud Run, not a local process.
 
 Introduce an additive artifact envelope across the owning repositories:
 

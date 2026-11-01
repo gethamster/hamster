@@ -9,10 +9,6 @@
       "external": true,
       "name": "${CANDIDATE_EXECUTION_NETWORK:?Set existing execution network}"
     },
-    "admission": {
-      "external": true,
-      "name": "${CANDIDATE_ADMISSION_NETWORK:?Set existing admission network}"
-    },
     "deployment": {
       "external": true,
       "name": "${CANDIDATE_DEPLOYMENT_NETWORK:?Set existing deployment network}"

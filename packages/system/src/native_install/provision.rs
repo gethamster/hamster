@@ -278,7 +278,7 @@ fn setup(
             Ok(json!({"id":id,"slug":slug,"git_proxy_token":token}))
         })
         .collect::<Result<Vec<_>>>()?;
-    let mut operations = vec![
+    let operations = vec![
         Operation {
             key: format!("workspaces-{context}"),
             kind: "workspace".into(),
@@ -290,13 +290,6 @@ fn setup(
             payload: json!({"scope":options.scope,"projects":execution}),
         },
     ];
-    if let Some(policy) = &catalog.preview_pipeline {
-        ensure!(
-            policy["scope"] == options.scope,
-            "native preview scope differs"
-        );
-        operations.push(preview_operation(&context, policy));
-    }
     let manifest = Manifest {
         installation_id: format!("hamster-{}-native-{}", options.scope, options.port_offset),
         endpoint: format!("http://127.0.0.1:{port}"),
@@ -327,12 +320,4 @@ pub(super) fn setup_context(catalog: &Catalog, delivery: &str) -> Result<String>
             catalog.profile.artifacts.get("system-helper")
         ))?)
     ))
-}
-
-pub(super) fn preview_operation(context: &str, policy: &Value) -> crate::Operation {
-    crate::Operation {
-        key: format!("preview-pipeline-{context}"),
-        kind: "preview-pipeline".into(),
-        payload: policy.clone(),
-    }
 }

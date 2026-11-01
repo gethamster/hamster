@@ -6,7 +6,6 @@ use std::process::Command;
 #[test]
 fn complete_catalog_retains_product_services_with_openshell_consumers() -> Result<()> {
     let names = [
-        "admission",
         "agent",
         "bridge",
         "clickhouse",
@@ -52,13 +51,11 @@ fn complete_catalog_retains_product_services_with_openshell_consumers() -> Resul
         json!({"schemaVersion":1,"completeSystem":true,
         "profile":{"schemaVersion":1,"name":"system-native","artifacts":artifacts,"services":services},
         "order":names,"readiness":{"identity":{"http":"http://127.0.0.1:18081/debug/ready"}},
-        "applications":{"studioArtifact":"studio","studioPath":"studio","agentArtifact":"agent","agentPath":"agent","manifest":{}},
-        "previewPipeline":{"scope":"local","projects":[]}}),
+        "applications":{"studioArtifact":"studio","studioPath":"studio","agentArtifact":"agent","agentPath":"agent","manifest":{}}}),
     )?;
     validate(&catalog)?;
     catalog.profile.validate()?;
     assert!(catalog.applications.is_some());
-    assert!(catalog.preview_pipeline.is_some());
     catalog.profile.services.remove("horde");
     catalog.order.retain(|name| name != "horde");
     assert!(
@@ -69,42 +66,18 @@ fn complete_catalog_retains_product_services_with_openshell_consumers() -> Resul
 }
 
 #[test]
-fn preview_setup_reconciles_changed_delivery_without_replaying_old_receipts() -> Result<()> {
-    let policy = json!({"scope":"local","projects":[]});
-    let artifact = json!({"archive":"service.tar.gz","sha256":"1".repeat(64),"bytes":1,"platform":{"os":"darwin","architecture":"arm64"},"sourceCommit":"1".repeat(40)});
-    let service = json!({"artifact":"horde","role":"service","executable":"service","arguments":[],"ports":{},"stateDirectories":[],"environment":{},"inheritEnvironment":[]});
-    let mut catalog: Catalog = serde_json::from_value(
-        json!({"schemaVersion":1,"profile":{"schemaVersion":1,"name":"setup-test","artifacts":{"horde":artifact,"system-helper":artifact},"services":{"horde":service}},"order":["horde"]}),
-    )?;
-    let original_context = provision::setup_context(&catalog, "horde")?;
-    assert_eq!(
-        original_context,
-        provision::setup_context(&catalog, "horde")?
+fn retired_preview_policy_is_read_only_receipt_compatibility() -> Result<()> {
+    let catalog: Catalog = serde_json::from_value(json!({
+        "schemaVersion": 1,
+        "profile": {"schemaVersion": 1, "name": "receipt", "artifacts": {}, "services": {}},
+        "order": [],
+        "previewPipeline": {"projects": [{"publisher": "obsolete"}]}
+    }))?;
+    assert!(
+        serde_json::to_value(catalog)?
+            .get("previewPipeline")
+            .is_none()
     );
-    catalog
-        .profile
-        .artifacts
-        .get_mut("system-helper")
-        .unwrap()
-        .sha256 = "2".repeat(64);
-    assert_ne!(
-        original_context,
-        provision::setup_context(&catalog, "horde")?
-    );
-
-    let before = provision::preview_operation("previous-artifact", &policy);
-    let after = provision::preview_operation("current-artifact", &policy);
-    let repeated = provision::preview_operation("current-artifact", &policy);
-    let id = |operation: &crate::Operation| crate::operation_id("native-local", operation);
-    assert_ne!(id(&before)?, id(&after)?);
-    assert_eq!(id(&after)?, id(&repeated)?);
-    assert_eq!(after.payload, policy);
-    assert_eq!(after.kind, "preview-pipeline");
-    let revised = provision::preview_operation(
-        "current-artifact",
-        &json!({"scope":"local","projects":[{"enabled":false}]}),
-    );
-    assert_ne!(id(&after)?, id(&revised)?);
     Ok(())
 }
 
@@ -195,7 +168,11 @@ fn installs_reconciles_and_stops_verified_native_services() -> Result<()> {
     legacy["catalog"]["readiness"]["horde-setup"] = json!({"tcpPort":"http"});
     let old: Receipt = serde_json::from_value(legacy.clone())?;
     assert_eq!(recorded_offset(&old)?, 1000);
-    let operation = provision::preview_operation("same-delivery", &json!({"scope":"local"}));
+    let operation = crate::Operation {
+        key: "workspace".into(),
+        kind: "workspace".into(),
+        payload: json!({"scope":"local"}),
+    };
     assert_eq!(
         crate::operation_id(
             &format!("hamster-local-native-{}", recorded_offset(&old)?),
@@ -247,17 +224,6 @@ fn native_git_proxy_uses_owning_credentials_and_declared_walgit_port() -> Result
     let temporary = tempfile::tempdir()?;
     let state = paths::state(&temporary.path().canonicalize()?, true)?;
     crate::bootstrap::init::initialize("local", &state)?;
-    let admission = state.join("config/registry-admission-token");
-    let admission_bytes = fs::read(&admission)?;
-    configure::private_admission_token(&state)?;
-    use std::os::unix::fs::PermissionsExt;
-    assert_eq!(
-        fs::metadata(&admission)?.permissions().mode() & 0o777,
-        0o600
-    );
-    assert_eq!(fs::read(&admission)?, admission_bytes);
-    configure::private_admission_token(&state)?;
-    assert_eq!(fs::read(&admission)?, admission_bytes);
     let original: Value = serde_json::from_slice(&fs::read(state.join("config/git-proxy.json"))?)?;
     let service = json!({"artifact":"service","role":"service","executable":"service","arguments":[],"ports":{"http":19405},"stateDirectories":[],"environment":{},"inheritEnvironment":[]});
     let mut catalog: Catalog = serde_json::from_value(
