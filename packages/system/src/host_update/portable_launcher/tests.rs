@@ -149,3 +149,17 @@ fn cleanup_preflights_every_entry_before_any_removal() -> Result<()> {
     assert!(cleanup(&fixture.state, &BTreeSet::from(["../invalid".into()])).is_err());
     Ok(())
 }
+
+#[test]
+fn installer_process_never_substitutes_for_selected_service_helper() -> Result<()> {
+    let f = Fixture::new()?;
+    let before = f.catalog.clone();
+    let launcher = stage_selected(&f.state, &f.catalog)?.context("selected helper")?;
+    assert_eq!(fs::read(&launcher)?, f.bytes);
+    assert_ne!(fs::read(&launcher)?, fs::read(std::env::current_exe()?)?);
+    assert_eq!(
+        f.catalog, before,
+        "installer must retain selected helper source and digest"
+    );
+    Ok(())
+}

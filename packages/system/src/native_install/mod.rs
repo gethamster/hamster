@@ -251,6 +251,36 @@ fn legacy_release(version: &str) -> bool {
     numbers.is_some_and(|parts| (parts[0], parts[1], parts[2]) <= (0, 1, 11))
 }
 fn acquire(options: &InstallOptions, state: &Path) -> Result<Acquired> {
+    let tracked = match &options.source {
+        ReleaseSource::Github(version) => {
+            ensure!(
+                version == "latest" || options.track.is_none(),
+                "a release track cannot be combined with an explicit version"
+            );
+            version == "latest"
+        }
+        ReleaseSource::Directory(root) => {
+            options.track.is_some() || root.join("tracks.json").exists()
+        }
+    };
+    if tracked {
+        ensure!(
+            !state.join("installation.json").exists(),
+            "change an installed release track with system update --track; reinstall retains its selected catalog"
+        );
+        let root = paths::under(state, "download")?;
+        paths::private_directory(&root)?;
+        let staging = tempfile::tempdir_in(&root)?.keep();
+        let (signed, release) = crate::host_update::acquire_track_install(options, &staging)?;
+        return Ok(Acquired {
+            path: signed.catalog_path,
+            signed_envelope: Some(signed.envelope),
+            source: match &options.source {
+                ReleaseSource::Directory(root) => ReleaseSource::Directory(root.clone()),
+                ReleaseSource::Github(_) => ReleaseSource::Github(release),
+            },
+        });
+    }
     match &options.source {
         ReleaseSource::Directory(root) => {
             let root = root.canonicalize()?;
@@ -542,7 +572,11 @@ pub fn run(action: &str, options: &InstallOptions) -> Result<Value> {
         Some(lease)
     };
     let mut options = options.clone();
-    let catalog = if action == "install" {
+    let retained_install = action == "install"
+        && options.track.is_none()
+        && matches!(&options.source, ReleaseSource::Github(version) if version == "latest")
+        && state.join("installation.json").is_file();
+    let catalog = if action == "install" && !retained_install {
         install(&mut options, &state)?
     } else {
         let receipt = read_receipt(&state, &options.scope)?;

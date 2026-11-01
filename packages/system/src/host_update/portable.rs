@@ -249,6 +249,54 @@ fn engine_config(state: &Path, config: &Configuration) -> Result<UpdateConfig> {
     })
 }
 
+/// Acquire the selected signed track before starting any native service.
+pub(crate) fn acquire_track_install(
+    options: &crate::install::InstallOptions,
+    staging: &Path,
+) -> Result<(super::portable_install::SignedInstall, String)> {
+    let source: Box<dyn Storage> = match &options.source {
+        crate::install::ReleaseSource::Directory(root) => {
+            Box::new(super::portable_install::DirectoryStorage::new(root)?)
+        }
+        crate::install::ReleaseSource::Github(_) => {
+            Box::new(GithubStorage::new(&options.scope, None)?)
+        }
+    };
+    let key = staging.join("release-public-key.pem");
+    write_private(&key, PUBLIC_KEY.as_bytes())?;
+    let config = UpdateConfig {
+        settings_updates_enabled: true,
+        state_dir: options.state.clone(),
+        release_dir: staging.to_owned(),
+        catalog_path: staging.join("catalog.json"),
+        trusted_public_key: key,
+        update_manifest_uri: String::new(),
+        tenant_id: String::new(),
+        installation_id: String::new(),
+        status_bucket: String::new(),
+    };
+    let host = PortableHost {
+        state: &options.state,
+        scope: &options.scope,
+        private_config: options.config.as_deref(),
+    };
+    let (catalog_path, envelope) = super::initial::prepare_initial_selection(
+        &config,
+        options.track,
+        None,
+        source.as_ref(),
+        &host,
+    )?;
+    let release = super::portable_install::verified(&envelope, &options.scope, None, PUBLIC_KEY)?;
+    Ok((
+        super::portable_install::SignedInstall {
+            catalog_path,
+            envelope,
+        },
+        release.release_id,
+    ))
+}
+
 fn adopt(
     options: &Options,
     source: &GithubStorage,
@@ -281,7 +329,7 @@ fn adopt(
 
 fn adopt_verified(
     options: &Options,
-    source: &GithubStorage,
+    source: &dyn Storage,
     state: &Path,
     envelope: &[u8],
     catalog: &[u8],
@@ -337,6 +385,8 @@ fn adopt_verified(
         private_config: options.private_config.as_deref(),
     };
     let engine = Engine::new(&engine_config, source, &host)?;
+    // Bind the exact pre-install snapshot before the poller can observe a newer root.
+    super::record_initial_catalog(&engine_config, source, &host)?;
     engine.initialise()?;
     write_private(
         &paths::under(state, CONFIG_FILE)?,
@@ -365,7 +415,14 @@ pub(crate) fn register_install(
     let envelope = private_read(&envelope_path)?;
     let catalog = private_read(&catalog_path)?;
     let manifest = super::verify_envelope(&envelope, PUBLIC_KEY)?;
-    let source = GithubStorage::new(&input.scope, None)?;
+    let source: Box<dyn Storage> = match &input.source {
+        crate::install::ReleaseSource::Directory(root) => {
+            Box::new(super::portable_install::DirectoryStorage::new(root)?)
+        }
+        crate::install::ReleaseSource::Github(_) => {
+            Box::new(GithubStorage::new(&input.scope, None)?)
+        }
+    };
     let options = Options {
         scope: input.scope.clone(),
         state: state.to_owned(),
@@ -374,7 +431,14 @@ pub(crate) fn register_install(
         private_config: input.config.clone(),
         update: cli::options(&["--version".into(), manifest.release_id])?,
     };
-    let result = adopt_verified(&options, &source, state, &envelope, &catalog, PUBLIC_KEY)?;
+    let result = adopt_verified(
+        &options,
+        source.as_ref(),
+        state,
+        &envelope,
+        &catalog,
+        PUBLIC_KEY,
+    )?;
     register_poller(input, state)?;
     Ok(Some(result))
 }
@@ -415,6 +479,11 @@ pub(crate) fn dispatch(args: &[String]) -> Result<()> {
     let Some(action) = args.first().map(String::as_str) else {
         return Ok(());
     };
+    // Installation is owned by the invoked installer, which may understand a
+    // newer acquisition format than the selected service helper.
+    if action == "install" {
+        return Ok(());
+    }
     let (scope, state, mirror) = if action == "update" {
         let options = options(&args[1..])?;
         if options.adopt {
