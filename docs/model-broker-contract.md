@@ -1,12 +1,12 @@
 # Hosted model broker protocol, version 1
 
-The trusted broker in team systems is the only hosted component that exchanges Google identities for provider credentials. Dashboard backends and tenant Systems call it with current Foundry authority. Sandbox guests receive neither its service credentials nor cloud or provider credentials. Guest model tools require a separate, bounded runtime-issued capability; direct guest access is not enabled by this implementation.
+The trusted broker in team systems is the only hosted component that exchanges Google identities for provider credentials. Dashboard backends and tenant Systems call it with current Studio authority. Sandbox guests receive neither its service credentials nor cloud or provider credentials. Guest model tools require a separate, bounded runtime-issued capability; direct guest access is not enabled by this implementation.
 
 A Google issuer registration is reusable across Google Cloud projects. Platform inference uses the broker's dedicated Google service account. Customer-funded API connections require a tenant-specific Google identity and an exact, operator-enrolled provider binding. The broker may generate an ID token for that enrolled identity through IAM Credentials; its Google principal needs only the exact target identity-token permission. Wildcard impersonation and guest metadata access are prohibited.
 
 ## Tenant enrollment
 
-`MODEL_BROKER_CONFIG_FILE` names an absolute, private regular JSON file. `MODEL_BROKER_BIND_ADDRESS` defaults to loopback; port is 8080. `GET /healthz` is liveness; `GET /readyz` returns 503 until at least one verified nonempty connection is enrolled. Empty tenants/connections and unverified pending connections start in a default-deny state. Expose it only through a private authenticated TLS service. The binary does not terminate TLS. NetworkPolicy must permit only trusted callers and required Foundry/provider/Google endpoints.
+`MODEL_BROKER_CONFIG_FILE` names an absolute, private regular JSON file. `MODEL_BROKER_BIND_ADDRESS` defaults to loopback; port is 8080. `GET /healthz` is liveness; `GET /readyz` returns 503 until at least one verified nonempty connection is enrolled. Empty tenants/connections and unverified pending connections start in a default-deny state. Expose it only through a private authenticated TLS service. The binary does not terminate TLS. NetworkPolicy must permit only trusted callers and required Studio/provider/Google endpoints.
 
 Configuration shape (identifiers are examples, not credentials):
 
@@ -17,11 +17,11 @@ Configuration shape (identifiers are examples, not credentials):
   "tenants": [{
     "tenant_id": "1h31c",
     "ingress_token_sha256": "<sha256 of independent tenant model ingress credential>",
-    "foundry_url": "https://<registered tenant Foundry endpoint>/",
-    "foundry_ca_pem": "<pinned tenant certificate authority PEM>",
-    "foundry_authority_file": "/run/model-broker/1h31c.authority",
+    "studio_url": "https://<registered tenant Studio endpoint>/",
+    "studio_ca_pem": "<pinned tenant certificate authority PEM>",
+    "studio_authority_file": "/run/model-broker/1h31c.authority",
     "connections": [{
-      "id": "<Foundry connection UUID>",
+      "id": "<Studio connection UUID>",
       "revision": 1,
       "verified": true,
       "models": ["<allowed provider model>"],
@@ -43,9 +43,9 @@ Configuration shape (identifiers are examples, not credentials):
 
 Claude federation uses the existing reusable library's `anthropic` provider shape: `organization_id`, `federation_rule_id`, `service_account_id`, and `workspace_id`. Customer ownership is `{"kind":"tenant","tenant":"1h31c"}` with that tenant's dedicated Google subject/email. A customer identity cannot be shared across tenants or equal the platform identity.
 
-The provisioner must verify real exchange and inference, attest the matching Foundry connection UUID/revision through `/internal/models/connections/enroll`, and mount the exact reviewed configuration. `verified:true` is an operator attestation, not a runtime self-check. Parent release/deployment gates must prevent unverified enrollment. Updating or revoking a Foundry connection changes its revision; mismatched broker configuration denies access until reconciled. Broker configuration is immutable for a process; roll it after enrollment changes.
+The provisioner must verify real exchange and inference, attest the matching Studio connection UUID/revision through `/internal/models/connections/enroll`, and mount the exact reviewed configuration. `verified:true` is an operator attestation, not a runtime self-check. Parent release/deployment gates must prevent unverified enrollment. Updating or revoking a Studio connection changes its revision; mismatched broker configuration denies access until reconciled. Broker configuration is immutable for a process; roll it after enrollment changes.
 
-The tenant System ingress credential and broker-to-Foundry authority credential are distinct random secrets. Only the trusted broker and owning Foundry receive the latter. Rotate them independently through the runtime secret store. Secret files and the configuration must have no group/other permissions. Materialize projected Kubernetes Secret files as private regular files in a memory-backed volume before startup; final symlink paths are rejected.
+The tenant System ingress credential and broker-to-Studio authority credential are distinct random secrets. Only the trusted broker and owning Studio receive the latter. Rotate them independently through the runtime secret store. Secret files and the configuration must have no group/other permissions. Materialize projected Kubernetes Secret files as private regular files in a memory-backed volume before startup; final symlink paths are rejected.
 
 ## Native reservation
 
@@ -74,7 +74,7 @@ The native wrapper validates text-only bounded inputs and calls existing authent
 }
 ```
 
-Existing trusted lineage/external-grant scope fields remain supported. Foundry checks current Casbin authority, tenant placement, active grants, connection, and finite tenant/org aggregate and conversation/invocation budgets. An unset hosted policy denies; interactive `unmetered` never authorizes paid use. `strict_tokens` is rejected until separately authorized exact counting is implemented.
+Existing trusted lineage/external-grant scope fields remain supported. Studio checks current Casbin authority, tenant placement, active grants, connection, and finite tenant/org aggregate and conversation/invocation budgets. An unset hosted policy denies; interactive `unmetered` never authorizes paid use. `strict_tokens` is rejected until separately authorized exact counting is implemented.
 
 Successful reservation retains the existing response shape and adds a real opaque permit:
 
@@ -104,7 +104,7 @@ Using its separate authority, the broker posts `/internal/models/claim`:
 {"tenant_id":"1h31c","permit":"<opaque secret>","route":"openai.responses","model_id":"<model>","wire_sha256":"<actual raw request SHA256>","input_bytes":123,"max_output_tokens":4096}
 ```
 
-Foundry consumes the permit atomically and records the wire digest. This digest is separate from the abstract native request digest. Wire input bytes are checked and charged against the reserved allowance. A retry, lost claim response, or broker replacement never grants a second send. Response:
+Studio consumes the permit atomically and records the wire digest. This digest is separate from the abstract native request digest. Wire input bytes are checked and charged against the reserved allowance. A retry, lost claim response, or broker replacement never grants a second send. Response:
 
 ```json
 {
@@ -128,7 +128,7 @@ Every 20 seconds, including while waiting for upstream headers or stalled bodies
 {"tenant_id":"1h31c","call_id":"uuid","lease_id":"uuid","connection_id":"uuid","connection_revision":1}
 ```
 
-Only `{"authorized":true}` continues. Foundry rechecks live Casbin authority, grant state, policy, deadline and connection revision. Authority requests, including their bodies, time out after five seconds. Denial/outage, hard deadline, output overrun, or client disconnect closes the upstream connection. The 20+5 second schedule remains within the 30-second requirement.
+Only `{"authorized":true}` continues. Studio rechecks live Casbin authority, grant state, policy, deadline and connection revision. Authority requests, including their bodies, time out after five seconds. Denial/outage, hard deadline, output overrun, or client disconnect closes the upstream connection. The 20+5 second schedule remains within the 30-second requirement.
 
 `POST /internal/models/complete` adds to the same binding:
 
@@ -136,11 +136,11 @@ Only `{"authorized":true}` continues. Foundry rechecks live Casbin authority, gr
 {"outcome":"completed","output_bytes":123,"input_tokens":12,"output_tokens":34}
 ```
 
-Outcomes are `completed`, `cancelled`, `failed`, or `unknown`; missing verified terminal usage is `null`. Complete is broker-authorized, idempotent and accepted after access revocation for the existing binding. Successful response is `{"settled":true}`. Only actual terminal provider receipts establish usage; no token estimates or refunds are fabricated. Foundry retains conservative accounting when completion cannot be recorded. Broker replacement or unknown send requires operator reconciliation; automated replay is prohibited.
+Outcomes are `completed`, `cancelled`, `failed`, or `unknown`; missing verified terminal usage is `null`. Complete is broker-authorized, idempotent and accepted after access revocation for the existing binding. Successful response is `{"settled":true}`. Only actual terminal provider receipts establish usage; no token estimates or refunds are fabricated. Studio retains conservative accounting when completion cannot be recorded. Broker replacement or unknown send requires operator reconciliation; automated replay is prohibited.
 
 ## Validation and release gates
 
-Run the package tests, clippy and coverage with a shared bounded Cargo target. Native agent checks and integrated Foundry database tests are also required. Qualification must include cross-tenant identity and connection confusion, repeated permit claims, revocation during stalled streams, current finite aggregate policy, output bounds, stripped credentials, provider errors, interrupted accounting, and both provider response parsers.
+Run the package tests, clippy and coverage with a shared bounded Cargo target. Native agent checks and integrated Studio database tests are also required. Qualification must include cross-tenant identity and connection confusion, repeated permit claims, revocation during stalled streams, current finite aggregate policy, output bounds, stripped credentials, provider errors, interrupted accounting, and both provider response parsers.
 
 No provider console grant or cloud deployment is authorized by this code alone. Real inference requires separately approved provider grants, enrolled identities, tested private TLS/network policy, live provider qualification and the parent release candidate checks. Customer subscription login is separate from API federation: [ChatGPT requires an approved client](https://developers.openai.com/siwc/request-client-id); [Claude subscription credentials cannot be routed through a custom application](https://code.claude.com/docs/en/legal-and-compliance).
 
@@ -152,7 +152,7 @@ No provider console grant or cloud deployment is authorized by this code alone. 
 - Agent formatting and all-target clippy passed. Broker `cargo audit` scanned 187 dependencies against 1,381 advisories without a vulnerability finding.
 - Independent security review verified credential separation, atomic admission dependency, conservative accounting, connection/tenant confinement, private TLS, and stream cancellation. Storage-default and missing-terminal-usage regressions were observed failing before their fixes.
 
-The parent release candidate still owns whole-repository checks, required CI integration, exact image publication, Foundry database integration, provider grant approval, real inference and deployment qualification. These local fixtures do not claim a real provider connection or functioning customer sign-in. The active broker build cache is shared and bounded to 2.5 GiB; the initial worktree-local target was removed.
+The parent release candidate still owns whole-repository checks, required CI integration, exact image publication, Studio database integration, provider grant approval, real inference and deployment qualification. These local fixtures do not claim a real provider connection or functioning customer sign-in. The active broker build cache is shared and bounded to 2.5 GiB; the initial worktree-local target was removed.
 
 ## Google Agent Platform transport
 

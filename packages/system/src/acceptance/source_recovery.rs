@@ -8,7 +8,7 @@ impl Acceptance {
         if self.scope == "local" {
             self.recover_local(io)
         } else {
-            self.recover_foundry(io)
+            self.recover_studio(io)
         }
     }
     fn recover_local(&mut self, io: &impl SourceIo) -> Result<Value> {
@@ -113,22 +113,22 @@ impl Acceptance {
             "expected_run_head":head,"validation":["cargo","test","--locked"],"idempotency_key":key}}),
         )
     }
-    fn recover_foundry(&mut self, io: &impl SourceIo) -> Result<Value> {
+    fn recover_studio(&mut self, io: &impl SourceIo) -> Result<Value> {
         let started = Instant::now();
         let mut request = self.receipt["recovery_request"].clone();
         if request.is_null() {
-            request = self.foundry_recovery_request(io)?;
+            request = self.studio_recovery_request(io)?;
             self.receipt["recovery_request"] = request.clone();
             self.save()?;
         }
         validate_request(&request)?;
         ensure!(
             request["step"] == "implement" || request["step"].as_str().is_some_and(valid_revision),
-            "saved Foundry recovery step is not allowed"
+            "saved Studio recovery step is not allowed"
         );
         ensure!(
             request["validation"] == json!(["docker", "build", "--target", "checks", "."]),
-            "saved Foundry recovery validation changed"
+            "saved Studio recovery validation changed"
         );
         let response = io.bridge(self, "run_recover_step", request.clone())?;
         let identity = self.identity();
@@ -165,12 +165,12 @@ impl Acceptance {
         self.save()?;
         Ok(response)
     }
-    fn foundry_recovery_request(&self, io: &impl SourceIo) -> Result<Value> {
+    fn studio_recovery_request(&self, io: &impl SourceIo) -> Result<Value> {
         let inspected = io.bridge(self, "inspect", json!({}))?;
         let summary = io.bridge(self, "summary", json!({}))?;
         ensure!(
             stopped(&inspected["task"]["status"]) && stopped(&summary["status"]),
-            "Foundry Run must be stopped before failed-step recovery"
+            "Studio Run must be stopped before failed-step recovery"
         );
         ensure!(
             !items(&inspected, "attempts")
@@ -187,7 +187,7 @@ impl Acceptance {
         } else {
             None
         };
-        let step = allowed_foundry_step(self, &inspected, run.as_ref())?;
+        let step = allowed_studio_step(self, &inspected, run.as_ref())?;
         let identity = self.identity();
         let run_id = text(&identity, "run_id")?;
         let workspace = worker_directory(&self.scope, &self.project_id, run_id, &step, &inspected)?;
@@ -244,7 +244,7 @@ fn valid_revision(value: &str) -> bool {
                     .is_some_and(|suffix| exact_hex(suffix, 8))
             })
 }
-fn allowed_foundry_step(
+fn allowed_studio_step(
     driver: &Acceptance,
     inspection: &Value,
     run: Option<&Value>,

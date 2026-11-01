@@ -1,6 +1,7 @@
 //! Real owning PostgreSQL and HTTP boundaries; no model call or live repository write.
 use super::*;
 use crate::intelligence::guidance;
+use sha2::Digest;
 #[path = "supervisor_smoke.rs"]
 mod supervisor_smoke;
 pub(super) async fn exercise(
@@ -35,7 +36,7 @@ pub(super) async fn exercise(
         arguments
             .as_object_mut()
             .unwrap()
-            .remove("_foundryExternalGrantId");
+            .remove("_studioExternalGrantId");
         arguments
     } else {
         json!({"prompt":"Maintain Adam from the exact upstream ledger.","upstreamMaintenance":marker})
@@ -654,7 +655,6 @@ async fn budget_fixture_journeys(
     let created = native_operation(state, ctx, "workspace.create_thread", create.clone()).await?;
     let child = c::id(&created, "id")?;
     assert_eq!(created["projectId"], project.to_string());
-    let inspect = json!({"threadId":child});
     let observed = native_operation(
         state,
         ctx,
@@ -673,8 +673,108 @@ async fn budget_fixture_journeys(
         current["executionArtifactVersions"]
     );
     let build = json!({"threadId":child,"operationId":"maintenance-native-build","expectedVersion":created["version"]});
-    let built=native_operation(state,ctx,"workspace.command",json!({"threadId":child,"operationId":build["operationId"],"expectedVersion":build["expectedVersion"],"action":"build","payload":{}})).await?;
-    assert_eq!(built["runId"], format!("fixture-run-{child}"));
+    let attempted = json!({"threadId":child,"operationId":build["operationId"],"expectedVersion":build["expectedVersion"],"action":"build","payload":{}});
+    assert!(
+        native_operation(state, ctx, "workspace.command", attempted.clone())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM commands WHERE operation_id='maintenance-native-build'"
+        )
+        .fetch_one(&state.pool)
+        .await?,
+        0
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM backend_runs WHERE thread_id=$1")
+            .bind(child)
+            .fetch_one(&state.pool)
+            .await?,
+        0
+    );
+    // Seed an existing completed submission, rather than creating new work through the retired path.
+    let binding = crate::intelligence::upstream_maintenance::for_command(state, ctx, "build")
+        .await?
+        .unwrap();
+    let run = format!("fixture-run-{child}");
+    let request = json!({"threadId":child,"action":"build","payload":{},"expectedVersion":build["expectedVersion"],"upstreamMaintenance":binding});
+    let hash = hex::encode(sha2::Sha256::digest(serde_json::to_vec(&request)?));
+    sqlx::query("INSERT INTO commands(org_id,actor_id,operation_id,kind,payload_hash,request,result,state) VALUES($1,$2,'maintenance-native-build','external:build',$3,$4,$5,'complete')")
+        .bind(ctx.organization_id).bind(ctx.actor_id).bind(hash).bind(request).bind(json!({"runId":run})).execute(&state.pool).await?;
+    sqlx::query("INSERT INTO backend_runs(thread_id,org_id,project_id,run_id,submission_operation,evidence) VALUES($1,$2,$3,$4,'historical-submission',$5)")
+        .bind(child).bind(ctx.organization_id).bind(project).bind(&run).bind(json!({"submission":{"id":run},"artifactVersions":[],"upstreamMaintenance":binding})).execute(&state.pool).await?;
+    let built = native_operation(state, ctx, "workspace.command", attempted).await?;
+    assert_eq!(built["runId"], run);
+    let backend_operation = "historical-backend-build";
+    let original_payload = json!({});
+    assert!(matches!(
+        crate::integrations::delivery::dispatch(
+            state,
+            ctx.actor_id,
+            &created,
+            "build",
+            &original_payload,
+            backend_operation
+        )
+        .await,
+        Err(AppError::Invalid(_))
+    ));
+    let request_hash = hex::encode(sha2::Sha256::digest(serde_json::to_vec(&(
+        child,
+        "build",
+        &original_payload,
+    ))?));
+    sqlx::query("INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state) VALUES($1,$2,$3,$4,'build',$5,$6,'unknown')")
+        .bind(ctx.organization_id).bind(child).bind(ctx.actor_id).bind(backend_operation).bind(request_hash).bind(&original_payload).execute(&state.pool).await?;
+    let before:Value=sqlx::query_scalar("SELECT to_jsonb(o) FROM backend_operations o WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3")
+        .bind(ctx.organization_id).bind(ctx.actor_id).bind(backend_operation).fetch_one(&state.pool).await?;
+    assert!(matches!(
+        crate::integrations::delivery::dispatch(
+            state,
+            ctx.actor_id,
+            &created,
+            "build",
+            &original_payload,
+            backend_operation
+        )
+        .await,
+        Err(AppError::Unavailable(_))
+    ));
+    let after:Value=sqlx::query_scalar("SELECT to_jsonb(o) FROM backend_operations o WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3")
+        .bind(ctx.organization_id).bind(ctx.actor_id).bind(backend_operation).fetch_one(&state.pool).await?;
+    assert_eq!(
+        before, after,
+        "an unknown Build remains untouched and is not resubmitted"
+    );
+    let saved_result = json!({"runId":run,"phase":"building"});
+    sqlx::query("UPDATE backend_operations SET state='complete',result=$4 WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3")
+        .bind(ctx.organization_id).bind(ctx.actor_id).bind(backend_operation).bind(&saved_result).execute(&state.pool).await?;
+    assert_eq!(
+        crate::integrations::delivery::dispatch(
+            state,
+            ctx.actor_id,
+            &created,
+            "build",
+            &original_payload,
+            backend_operation
+        )
+        .await?,
+        saved_result
+    );
+    assert!(matches!(
+        crate::integrations::delivery::dispatch(
+            state,
+            ctx.actor_id,
+            &created,
+            "build",
+            &json!({"changed":true}),
+            backend_operation
+        )
+        .await,
+        Err(AppError::Conflict(_))
+    ));
     let reconciled = native_operation(
         state,
         ctx,
@@ -684,8 +784,8 @@ async fn budget_fixture_journeys(
     .await?;
     assert_eq!(reconciled["runId"], built["runId"]);
     let report = json!({"invocationId":claim["invocationId"],"operationId":"maintenance-native-report",
-        "summary":format!("Upstream maintenance supervision: owning Run {} admitted and still running. Worker must reconcile active tasks/PRs/merges/releases before effects. Upstream coverage and implementation results remain pending; publication is unverified. Blocker: await durable Run completion and protected validation. Source thread {} at current version {}; confirmed Build receipt maintenance-native-build. Existing finite grant, budgets and PR-only gates remain unchanged.",built["runId"].as_str().unwrap(),child,built["version"]),
-        "sourceRefs":[{"resourceId":child,"version":built["version"]}],"receiptRefs":["maintenance-native-build"]});
+        "summary":format!("Upstream maintenance supervision: existing Run {} is still running. New submissions are held for accepted-scope native delegation. Source thread {} at current version {} remains readable; no new Build was admitted. Existing finite grant, budgets and PR-only gates remain unchanged.",built["runId"].as_str().unwrap(),child,built["version"]),
+        "sourceRefs":[{"resourceId":child,"version":built["version"]}],"receiptRefs":[]});
     let reported = native_operation(state, ctx, "invocation.finish", report.clone()).await?;
     assert_eq!(reported["state"], "completion_pending");
     let resumed = native_operation(state, ctx, "invocation.finish", report.clone()).await?;
@@ -729,14 +829,14 @@ async fn budget_fixture_journeys(
             .iter()
             .filter(|v| v["operation"] == "submit_task")
             .count(),
-        1,
-        "reconciliation cannot duplicate work"
+        0,
+        "new submissions are retired and historical reconciliation cannot submit work"
     );
     let mut context = claim["context"].clone();
     context["maintenance"] = bootstrap;
     let fixture = json!({"schemaVersion":1,"projectedContext":projected,"ordinaryContext":ctx,"claimContext":claim["context"],"prompt":claim["prompt"],"policy":policy,"guidancePackage":guidance,
-        "journeys":[{"kind":"create","rounds":[{"toolCalls":[{"name":"system_create_thread","input":create,"result":created}]},{"toolCalls":[{"name":"system_work_start","input":build,"result":built}]},{"toolCalls":[{"name":"system_invocation_finish","input":report,"result":reported}]}],"finalText":"Owning Run admitted. Implementation remains running; publication is unverified. Supervision report saved pending native closure."},
-        {"kind":"reconcile","claimContext":context,"rounds":[{"toolCalls":[{"name":"system_work_inspect","input":inspect,"result":reconciled}]},{"toolCalls":[{"name":"system_invocation_finish","input":report,"result":resumed}]}],"finalText":"Existing Run reconciled. No duplicate Build; supervision report saved pending native closure."}]});
+        "journeys":[{"kind":"held","rounds":[{"toolCalls":[{"name":"system_context","input":{"kind":"thread_delivery","id":child},"result":reconciled}]},{"toolCalls":[{"name":"system_invocation_finish","input":report,"result":reported}]}],"finalText":"New work is held for accepted-scope native delegation. Existing Run remains running; publication is unverified."},
+        {"kind":"reconcile","claimContext":context,"rounds":[{"toolCalls":[{"name":"system_context","input":{"kind":"thread_delivery","id":child},"result":reconciled}]},{"toolCalls":[{"name":"system_invocation_finish","input":report,"result":resumed}]}],"finalText":"Existing Run reconciled without a new submission."}]});
     if let Some(path) = std::env::var_os("SYSTEM_MAINTENANCE_BOOTSTRAP_FIXTURE") {
         use std::io::Write;
         let mut file = std::fs::OpenOptions::new()

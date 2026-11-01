@@ -1,5 +1,5 @@
 import { parentThreadIds, threadKind } from './thread-hierarchy.mjs';
-export const THREAD_LIST_PREFERENCE_KEY='foundry.thread-list';
+export const THREAD_LIST_PREFERENCE_KEY='studio.thread-list';
 const key=THREAD_LIST_PREFERENCE_KEY;
 const valid=value=>value && ['list','tree'].includes(value.view) && ['all','goal','initiative','work'].includes(value.type);
 export function readThreadListPreference(storage) {

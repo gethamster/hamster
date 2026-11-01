@@ -1,4 +1,4 @@
-//! Trusted inference transport. Foundry owns authorization and durable call admission.
+//! Trusted inference transport. Studio owns authorization and durable call admission.
 mod authority;
 mod config;
 mod contract;

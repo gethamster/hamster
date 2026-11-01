@@ -1,4 +1,4 @@
--- Foundry projects can organize work before an execution repository is connected.
+-- Studio projects can organize work before an execution repository is connected.
 ALTER TABLE projects
     ALTER COLUMN backend_tenant_id DROP NOT NULL,
     ALTER COLUMN backend_project_id DROP NOT NULL;

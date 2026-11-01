@@ -110,8 +110,8 @@ impl Backend for Fake {
         };
         Ok(Response::builder()
             .header("content-type", "text/plain")
-            .header("set-cookie", "foundry=attacker; Domain=.tryhamster.dev")
-            .header("x-foundry-private", "never expose")
+            .header("set-cookie", "studio=attacker; Domain=.tryhamster.dev")
+            .header("x-studio-private", "never expose")
             .body(body)
             .expect("fixture response"))
     }
@@ -143,7 +143,7 @@ pub(crate) fn fixture() -> Fixture {
                 Arc::new(config::Tenant {
                     id: id.into(),
                     origin,
-                    foundry_origin: "https://foundry.invalid".into(),
+                    studio_origin: "https://studio.invalid".into(),
                     http: reqwest::Client::new(),
                     identity: system_identity::ServiceClient::load(
                         &system_identity::test_util::configuration(
@@ -198,7 +198,7 @@ fn control_request(f: &Fixture, path: &str, body: Value) -> Request<Body> {
         .header("host", "tenant-a.tryhamster.dev")
         .header("origin", "https://tenant-a.tryhamster.dev")
         .header("cookie", &f.cookie)
-        .header("x-foundry-csrf", "c".repeat(43))
+        .header("x-studio-csrf", "c".repeat(43))
         .header("content-type", "application/json")
         .body(Body::from(if body.is_null() {
             String::new()
@@ -295,7 +295,7 @@ async fn real_user_form_handoff_pins_guest_and_removes_guest_set_cookie() {
         .expect("HTTP");
     assert_eq!(response.status(), StatusCode::OK);
     assert!(!response.headers().contains_key("set-cookie"));
-    assert!(!response.headers().contains_key("x-foundry-private"));
+    assert!(!response.headers().contains_key("x-studio-private"));
     assert_eq!(
         to_bytes(response.into_body(), 100).await.expect("body"),
         "guest:/app"
@@ -343,7 +343,7 @@ async fn read_permission_does_not_establish_execute_and_targets_cannot_cross_con
 #[tokio::test]
 async fn csrf_host_cookie_and_cross_tenant_handoffs_fail_closed() {
     let f = fixture();
-    for key in ["origin", "x-foundry-csrf", "cookie", "host"] {
+    for key in ["origin", "x-studio-csrf", "cookie", "host"] {
         let mut request = control_request(
             &f,
             "/sandbox-previews/launch",

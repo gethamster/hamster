@@ -35,7 +35,7 @@ test("saved orders are scoped, validated and failure safe", () => {
   ]);
   assert.deepEqual(loadPanelOrder(storage, "thread:b", ["a", "b"]), ["a", "b"]);
   for (const bad of ["null", "{}", '["a",7]', "not json"]) {
-    storage.setItem("foundry:panels:v1:thread:a", bad);
+    storage.setItem("studio:panels:v1:thread:a", bad);
     assert.deepEqual(loadPanelOrder(storage, "thread:a", ["a", "b"]), [
       "a",
       "b",
@@ -151,7 +151,7 @@ test("layout persistence migrates old order and rejects malformed ratios and ori
     { ...layout, orientation: "diagonal" },
     null,
   ]) {
-    storage.setItem("foundry:panels:v2:a", JSON.stringify(invalid));
+    storage.setItem("studio:panels:v2:a", JSON.stringify(invalid));
     assert.deepEqual(
       loadPanelLayout(storage, "a", ["chat", "page"]),
       defaultLayout(["chat", "page"]),

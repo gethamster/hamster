@@ -1,7 +1,8 @@
 # Native delivery evidence
 
-Use `system_work_inspect` once for the current work version, assigned questions,
-execution artifact references, and existing review receipts. When checking whether
+Use `system_team_status` for the current delivery state, bound baseline, coding
+attempts, and pending questions. Preserve the exact artifact and review references
+returned by owning operations. When checking whether
 an execution checkpoint matches a reviewed checkpoint, use
 `system_checkpoint_evidence` for the exact document and both checkpoint IDs and
 compare `contentDigest`. Equal digests establish content equivalence; they do not

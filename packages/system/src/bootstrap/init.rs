@@ -56,9 +56,9 @@ fn initialize_selected(
     profile: offset::Profile,
 ) -> Result<Value> {
     let source = match scope {
-        "foundry" => include_str!("init/foundry.json"),
+        "standalone" => include_str!("init/standalone.json"),
         "local" => include_str!("init/local.json"),
-        _ => bail!("scope must be foundry or local"),
+        _ => bail!("scope must be standalone or local"),
     };
     reject_symlink(state)?;
     // Resolve the nearest existing parent before creating any directories.
@@ -245,7 +245,7 @@ fn complete_credentials(value: &mut Value, scope: &str, existing: bool) -> Resul
     if !object.contains_key("signals_delivery") {
         object.insert("signals_delivery".into(), json!(token()?));
     }
-    if scope == "foundry" && !object.contains_key("signals_preview") {
+    if scope == "standalone" && !object.contains_key("signals_preview") {
         object.insert("signals_preview".into(), json!(token()?));
     }
     for group in ["bridge", "git_release", "git_upstream", "git_proxy"] {
@@ -474,7 +474,7 @@ fn reconcile_existing(
                     project["atomic_git_http"] = json!(true);
                     project["git_bearer_token_env"] =
                         json!(format!("RELEASES_WALGIT_TOKEN_{}", slug.to_uppercase()));
-                    if scope == "foundry" {
+                    if scope == "standalone" {
                         project["required_checks"] =
                             json!([["docker", "build", "--target", "checks", "."]]);
                     }

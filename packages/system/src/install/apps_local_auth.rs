@@ -1,4 +1,4 @@
-//! Dedicated identity contract shared by standalone, Foundry and hosted native installs.
+//! Dedicated identity contract shared by standalone, Studio and hosted native installs.
 //! Zitadel owns credentials; this module never creates a competing password store.
 use super::*;
 use std::os::unix::fs::MetadataExt;
@@ -167,9 +167,9 @@ pub(super) fn google_environment(
         .filter(|(key, _)| {
             matches!(
                 key.as_str(),
-                "FOUNDRY_GOOGLE_CLIENT_ID"
-                    | "FOUNDRY_GOOGLE_CLIENT_SECRET"
-                    | "FOUNDRY_BOOTSTRAP_SUBJECT"
+                "STUDIO_GOOGLE_CLIENT_ID"
+                    | "STUDIO_GOOGLE_CLIENT_SECRET"
+                    | "STUDIO_BOOTSTRAP_SUBJECT"
             )
         })
         .map(|(k, v)| (k.clone(), v.clone()))
@@ -248,7 +248,7 @@ mod tests {
     #[test]
     fn every_mode_requires_dedicated_identity_and_preserves_missing_state() {
         let temp = tempfile::tempdir().unwrap();
-        for scope in ["local", "foundry", "tenant", "production"] {
+        for scope in ["local", "standalone", "tenant", "production"] {
             assert!(
                 configure(
                     scope,

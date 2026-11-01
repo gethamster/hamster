@@ -26,7 +26,7 @@ pub struct Binding {
     #[serde(default)]
     pub policy_principal: String,
     #[serde(default)]
-    pub foundry_ca_pem: Option<String>,
+    pub studio_ca_pem: Option<String>,
 }
 impl Binding {
     /// Derive placement from a validated tenant ID.
@@ -46,7 +46,7 @@ impl Binding {
             tenant_principal: format!("tenant:{tenant}"),
             owner_principal: None,
             policy_principal: String::new(),
-            foundry_ca_pem: None,
+            studio_ca_pem: None,
         })
     }
 }
@@ -100,9 +100,20 @@ impl Registration {
 pub struct Store {
     root: Arc<PathBuf>,
     profile: crate::config::DeploymentProfile,
+    instance_id: Option<String>,
     pub mutation: Arc<Mutex<()>>,
 }
 impl Store {
+    fn validate_tenant(&self, tenant: &str) -> anyhow::Result<()> {
+        self.profile.tenant_name(tenant)?;
+        ensure!(
+            self.instance_id
+                .as_deref()
+                .is_none_or(|instance| instance == tenant),
+            "tenant differs from the configured standalone instance"
+        );
+        Ok(())
+    }
     /// Register the exact issuer/subject authorized to operate this tenant workspace.
     /// Existing principals cannot be reassigned by retrying enrollment.
     pub fn register_identity(
@@ -110,7 +121,7 @@ impl Store {
         tenant: &str,
         registration: &Registration,
     ) -> anyhow::Result<()> {
-        self.profile.tenant_name(tenant)?;
+        self.validate_tenant(tenant)?;
         registration.validate()?;
         let mut principals = self.principals()?;
         if let Some(existing) = principals.get(tenant) {
@@ -163,6 +174,7 @@ impl Store {
     }
 
     pub fn registration(&self, tenant: &str) -> anyhow::Result<Option<Registration>> {
+        self.validate_tenant(tenant)?;
         Ok(self.principals()?.remove(tenant))
     }
 
@@ -197,27 +209,48 @@ impl Store {
 
     /// Open a dedicated private volume and reject unsafe existing permissions.
     pub fn open(root: &Path) -> anyhow::Result<Self> {
-        Self::open_for_profile(root, crate::config::DeploymentProfile::Hosted)
+        Self::open_for_profile(root, crate::config::DeploymentProfile::Hosted, None)
     }
     /// Open state under an explicit operator-selected tenant boundary.
     pub fn open_for_profile(
         root: &Path,
         profile: crate::config::DeploymentProfile,
+        instance_id: Option<&str>,
     ) -> anyhow::Result<Self> {
+        ensure!(
+            (profile == crate::config::DeploymentProfile::Standalone) == instance_id.is_some(),
+            "standalone state requires its configured instance_id"
+        );
+        if let Some(instance) = instance_id {
+            profile.tenant_name(instance)?;
+        }
         fs::create_dir_all(root)?;
         fs::set_permissions(root, fs::Permissions::from_mode(0o700))?;
         fs::create_dir_all(root.join("deleted"))?;
         let store = Self {
             root: Arc::new(root.to_owned()),
             profile,
+            instance_id: instance_id.map(str::to_owned),
             mutation: Arc::new(Mutex::new(())),
         };
         for binding in store.bindings()?.values() {
             store.validate_binding(binding)?;
         }
+        for tenant in store.principals()?.keys() {
+            store.validate_tenant(tenant)?;
+        }
+        let path = store.root.join("bindings.json");
+        if let Ok(bytes) = fs::read(&path) {
+            let current: serde_json::Value = serde_json::from_slice(&bytes)?;
+            let canonical = serde_json::to_value(store.bindings()?)?;
+            if current != canonical {
+                atomic_write(&path, &serde_json::to_vec(&canonical)?)?;
+            }
+        }
         Ok(store)
     }
     fn validate_binding(&self, binding: &Binding) -> anyhow::Result<()> {
+        self.validate_tenant(&binding.tenant_id)?;
         let expected = Binding::for_profile(&binding.tenant_id, self.profile)?;
         ensure!(
             binding.workspace_id == expected.workspace_id
@@ -238,10 +271,24 @@ impl Store {
                     .context("invalid bindings")?
                     .values_mut()
                 {
-                    binding
-                        .as_object_mut()
-                        .context("invalid binding")?
-                        .remove("token_sha256");
+                    let fields = binding.as_object_mut().context("invalid binding")?;
+                    fields.remove("token_sha256");
+                    let retired: Vec<_> = fields
+                        .keys()
+                        .filter(|name| {
+                            name.ends_with("_ca_pem") && name.as_str() != "studio_ca_pem"
+                        })
+                        .cloned()
+                        .collect();
+                    ensure!(
+                        retired.len() <= 1
+                            && (retired.is_empty() || !fields.contains_key("studio_ca_pem")),
+                        "ambiguous authority trust in stored binding"
+                    );
+                    if let Some(name) = retired.first() {
+                        let value = fields.remove(name).context("missing authority trust")?;
+                        fields.insert("studio_ca_pem".into(), value);
+                    }
                 }
                 Ok(serde_json::from_value(records)?)
             }
@@ -251,6 +298,7 @@ impl Store {
     }
     /// Resolve a tenant without changing registration.
     pub fn binding(&self, tenant: &str) -> anyhow::Result<Option<Binding>> {
+        self.validate_tenant(tenant)?;
         if self.deleted(tenant) {
             return Ok(None);
         }
@@ -258,7 +306,7 @@ impl Store {
     }
     /// Prepare stable placement before any upstream side effect; retries reuse it.
     pub fn prepare(&self, tenant: &str) -> anyhow::Result<Binding> {
-        self.profile.tenant_name(tenant)?;
+        self.validate_tenant(tenant)?;
         ensure!(!self.deleted(tenant), "deleted tenant cannot be reenrolled");
         let records = self.bindings()?;
         let placement = Binding::for_profile(tenant, self.profile)?;
@@ -290,7 +338,7 @@ impl Store {
                     && existing.workspace_id == binding.workspace_id
                     && existing.team_namespace == binding.team_namespace
                     && existing.sandbox_namespace == binding.sandbox_namespace
-                    && existing.foundry_ca_pem == binding.foundry_ca_pem,
+                    && existing.studio_ca_pem == binding.studio_ca_pem,
                 "conflicting binding"
             );
         }

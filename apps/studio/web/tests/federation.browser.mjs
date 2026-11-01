@@ -32,7 +32,7 @@ try {
   const response = await page.request.get(`${dashboard}/auth/session`);
   const central = await response.json();
   assert.equal((await page.request.post(`${dashboard}/auth/logout`, {
-    headers: { Origin: dashboard, 'X-Foundry-CSRF': central.csrfToken }, data: {},
+    headers: { Origin: dashboard, 'X-Studio-CSRF': central.csrfToken }, data: {},
   })).status(), 200);
   await page.goto(tenant);
   await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor();

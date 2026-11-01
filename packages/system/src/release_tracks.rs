@@ -127,10 +127,9 @@ impl Artifact {
                 );
             }
             "gs" => {
-                crate::host_update::model::object_uri(&self.uri)?;
+                let (_, key) = crate::host_update::model::object_uri(&self.uri)?;
                 ensure!(
-                    self.uri
-                        .starts_with("gs://oss-foundry-system-artifacts/releases/"),
+                    key.starts_with("releases/"),
                     "artifact must name an immutable release object"
                 );
             }
@@ -330,13 +329,68 @@ impl TrackRelease {
     }
 }
 
+/// Resolve only operator-owned fields in an unsigned source catalog. Signed
+/// manifests use `Manifest::parse` directly and are never interpolated.
+fn resolve_source(bytes: &[u8], read: impl Fn(&str) -> Option<String>) -> Result<Vec<u8>> {
+    ensure!(
+        bytes.len() <= MAX_BYTES,
+        "source catalog exceeds size limit"
+    );
+    let mut text = std::str::from_utf8(bytes)?.to_owned();
+    while let Some(start) = text.find("${") {
+        let end = text[start..]
+            .find('}')
+            .context("unterminated catalog variable")?
+            + start;
+        let name = &text[start + 2..end];
+        ensure!(
+            matches!(
+                name,
+                "SYSTEM_ARTIFACT_BUCKET" | "SYSTEM_PROJECT_ID" | "SYSTEM_INSTANCE_ID"
+            ),
+            "unsupported catalog variable"
+        );
+        let value = read(name).with_context(|| format!("{name} must be configured"))?;
+        let valid = match name {
+            "SYSTEM_ARTIFACT_BUCKET" => crate::host_update::model::bucket_name(&value),
+            "SYSTEM_PROJECT_ID" => {
+                (6..=30).contains(&value.len())
+                    && value.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                    && value
+                        .as_bytes()
+                        .last()
+                        .is_some_and(u8::is_ascii_alphanumeric)
+                    && value.bytes().all(|byte| {
+                        byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+                    })
+            }
+            "SYSTEM_INSTANCE_ID" => {
+                (1..=63).contains(&value.len())
+                    && value.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                    && value.bytes().all(|byte| {
+                        byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+                    })
+            }
+            _ => false,
+        };
+        ensure!(valid, "invalid operator catalog value for {name}");
+        text.replace_range(start..=end, &value);
+        ensure!(
+            text.len() <= MAX_BYTES,
+            "resolved catalog exceeds size limit"
+        );
+    }
+    Ok(text.into_bytes())
+}
+
 /// Inspect the source contract without applying an installation or publishing.
 pub fn run(args: &[String]) -> Result<serde_json::Value> {
     let [operation, path, rest @ ..] = args else {
         anyhow::bail!("tracks requires validate|show|resolve MANIFEST [TRACK TARGET]")
     };
     let bytes = std::fs::read(Path::new(path))?;
-    let manifest = Manifest::parse(&bytes)?;
+    let resolved = resolve_source(&bytes, |name| std::env::var(name).ok())?;
+    let manifest = Manifest::parse(&resolved)?;
     match (operation.as_str(), rest) {
         ("validate", []) => {
             Ok(serde_json::json!({"valid":true,"schema_version":manifest.schema_version}))

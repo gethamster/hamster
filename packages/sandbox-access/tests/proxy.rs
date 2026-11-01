@@ -294,10 +294,11 @@ pub(crate) async fn fixture() -> Fixture {
         gateway_endpoint: base.clone(),
         sandbox_image: format!("registry.example/guest@sha256:{}", "a".repeat(64)),
         deployment_profile: Default::default(),
+        instance_id: None,
         sandbox_resource_profile: Default::default(),
         network_profile_file: None,
         network_profile: None,
-        foundry_endpoint_template: format!("{base}/tenant/{{tenant}}/internal/sandbox/authorize"),
+        studio_endpoint_template: format!("{base}/tenant/{{tenant}}/internal/sandbox/authorize"),
         google_audience: base,
         provisioner_emails: ["manager@example.iam.gserviceaccount.com".into()].into(),
         state_dir: dir.path().join("state"),
@@ -312,7 +313,7 @@ pub(crate) async fn fixture() -> Fixture {
     let ca = std::fs::read(cert).expect("test fixture succeeds");
     let store = Store::open(&config.state_dir).expect("test fixture succeeds");
     let mut binding = store.prepare("tenant-a").expect("test fixture succeeds");
-    binding.foundry_ca_pem = Some(String::from_utf8(ca.clone()).expect("public certificate"));
+    binding.studio_ca_pem = Some(String::from_utf8(ca.clone()).expect("public certificate"));
     binding.tenant_principal = system_identity::Principal::new(&config.issuer, "tenant:tenant-a")
         .expect("valid test fixture")
         .gateway_subject();
@@ -1087,7 +1088,7 @@ async fn no_network_admin_authority_is_minted_without_operator_opt_in() {
 }
 
 #[tokio::test]
-async fn active_stream_is_closed_when_foundry_revokes_access() {
+async fn active_stream_is_closed_when_studio_revokes_access() {
     let f = fixture().await;
     let app = system_sandbox_access::router(f.app.clone());
     let command = ExecSandboxRequest {
@@ -1240,29 +1241,34 @@ async fn lifecycle_waiting_for_gateway_headers_is_cancelled_by_actual_authority_
 }
 
 #[tokio::test]
-async fn standalone_foundry_keeps_request_identity_and_workspace_checks() {
+async fn standalone_studio_keeps_request_identity_and_workspace_checks() {
     use system_sandbox_access::config::DeploymentProfile;
     let mut f = fixture().await;
     let state_dir = f._dir.path().join("standalone");
     let config = Config {
-        deployment_profile: DeploymentProfile::StandaloneFoundry,
+        deployment_profile: DeploymentProfile::Standalone,
+        instance_id: Some("studio".into()),
         listen: "127.0.0.1:17320".parse().expect("loopback"),
         google_audience: "https://127.0.0.1:17321".into(),
         gateway_endpoint: "https://127.0.0.1:29670".into(),
-        foundry_endpoint_template: "https://127.0.0.1:17311/internal/sandbox/authorize".into(),
+        studio_endpoint_template: "https://127.0.0.1:17311/internal/sandbox/authorize".into(),
         state_dir,
         ..f.app.config.as_ref().clone()
     };
     config.validate().expect("standalone configuration");
-    let store = Store::open_for_profile(&config.state_dir, config.deployment_profile)
-        .expect("private standalone state");
-    let mut binding = store.prepare("foundry").expect("Foundry identity");
+    let store = Store::open_for_profile(
+        &config.state_dir,
+        config.deployment_profile,
+        config.instance_id.as_deref(),
+    )
+    .expect("private standalone state");
+    let mut binding = store.prepare("studio").expect("Studio identity");
     binding.tenant_principal = system_identity::Principal::new(&config.issuer, "tenant:tenant-a")
         .expect("valid test fixture")
         .gateway_subject();
     store
         .register_identity(
-            "foundry",
+            "studio",
             &system_sandbox_access::store::Registration {
                 owner_subject: None,
                 principal: system_identity::Principal::new(&config.issuer, "tenant:tenant-a")
@@ -1280,7 +1286,7 @@ async fn standalone_foundry_keeps_request_identity_and_workspace_checks() {
     let app = system_sandbox_access::router(f.app.clone());
     let own = GetSandboxRequest {
         name: "job".into(),
-        workspace_scope: scope("foundry"),
+        workspace_scope: scope("studio"),
     }
     .encode_to_vec();
     let mut missing_actor = request(&f, "GetSandbox", own.clone());
@@ -1336,7 +1342,7 @@ async fn standalone_foundry_keeps_request_identity_and_workspace_checks() {
         .oneshot(
             http::Request::builder()
                 .method("PUT")
-                .uri("/v1/tenants/foundry/workspace")
+                .uri("/v1/tenants/studio/workspace")
                 .header("content-type", "application/json")
                 .body(Body::from("{}"))
                 .expect("request"),

@@ -2,7 +2,7 @@ use super::*;
 use serde_json::json;
 fn release() -> (ReleaseManifest, Value, Value) {
     let catalog = json!({"completeSystem":true,"profile":{"artifacts":{"studio":{"archive":"studio.tar.gz","sha256":"b".repeat(64),"bytes":3,"sourceCommit":"c".repeat(40),"platform":{"os":"linux","architecture":"x86_64"}},"postgresql":{"archive":"pg.tar.gz","sha256":"d".repeat(64),"bytes":4,"sourceCommit":"e".repeat(40),"platform":{"os":"linux","architecture":"x86_64"}}},"services":{"studio":{"artifact":"studio","arguments":[]},"postgres":{"artifact":"postgresql","arguments":[]}}},"files":[],"initialise":[]});
-    let manifest=serde_json::from_value(json!({"schema_version":1,"generation":2,"release_id":"r2","system_version":"0.1.12","platform":"linux-x86_64","catalog":{"uri":"gs://oss-foundry-system-artifacts/r2/catalog.json","sha256":"a".repeat(64),"bytes":12},"artifacts":{"studio":{"kind":"application","version":"2","uri":"gs://oss-foundry-system-artifacts/r2/studio.tar.gz","sha256":"b".repeat(64),"bytes":3,"source_commit":"c".repeat(40)},"postgresql":{"kind":"dependency","version":"17.11","uri":"gs://oss-foundry-system-artifacts/r2/pg.tar.gz","sha256":"d".repeat(64),"bytes":4,"source_commit":"e".repeat(40)}},"compatibility":{"host_protocol_min":1,"host_protocol_max":1,"backward_compatible":true,"store_schema_ranges":{}}})).expect("manifest");
+    let manifest=serde_json::from_value(json!({"schema_version":1,"generation":2,"release_id":"r2","system_version":"0.1.12","platform":"linux-x86_64","catalog":{"uri":"gs://system-test-system-artifacts/r2/catalog.json","sha256":"a".repeat(64),"bytes":12},"artifacts":{"studio":{"kind":"application","version":"2","uri":"gs://system-test-system-artifacts/r2/studio.tar.gz","sha256":"b".repeat(64),"bytes":3,"source_commit":"c".repeat(40)},"postgresql":{"kind":"dependency","version":"17.11","uri":"gs://system-test-system-artifacts/r2/pg.tar.gz","sha256":"d".repeat(64),"bytes":4,"source_commit":"e".repeat(40)}},"compatibility":{"host_protocol_min":1,"host_protocol_max":1,"backward_compatible":true,"store_schema_ranges":{}}})).expect("manifest");
     let mut old = catalog.clone();
     old["profile"]["artifacts"]["studio"]["sha256"] = "f".repeat(64).into();
     (manifest, catalog, old)
@@ -123,7 +123,7 @@ fn same_artifacts_are_noop_even_when_schema_is_not_yet_observed() {
 fn targeted_application_paths_and_manifests_preserve_other_application() {
     let (mut release, mut next, mut old) = release();
     let mut agent = release.artifacts["studio"].clone();
-    agent.uri = "gs://oss-foundry-system-artifacts/r2/agent.tgz".into();
+    agent.uri = "gs://system-test-system-artifacts/r2/agent.tgz".into();
     release.artifacts.insert("agent".into(), agent);
     next["profile"]["artifacts"]["agent"] = next["profile"]["artifacts"]["studio"].clone();
     next["profile"]["artifacts"]["agent"]["archive"] = "agent.tgz".into();
@@ -176,7 +176,7 @@ fn targeted_application_paths_and_manifests_preserve_other_application() {
 fn dependency_runtime_and_application_payload_update_independently() {
     let (mut release, mut next, mut old) = release();
     let mut node = release.artifacts["postgresql"].clone();
-    node.uri = "gs://oss-foundry-system-artifacts/r2/node.tgz".into();
+    node.uri = "gs://system-test-system-artifacts/r2/node.tgz".into();
     node.sha256 = "c".repeat(64);
     release.artifacts.insert("node".into(), node);
     next["profile"]["artifacts"]["node"] = next["profile"]["artifacts"]["postgresql"].clone();
@@ -256,7 +256,7 @@ fn readiness_and_order_changes_are_applied_and_service_removal_is_held() {
 fn omitted_owner_metadata_cannot_authorize_agent_owner_migration() {
     let (mut release, mut next, mut installed) = release();
     let mut agent = release.artifacts["studio"].clone();
-    agent.uri = "gs://oss-foundry-system-artifacts/r2/agent.tgz".into();
+    agent.uri = "gs://system-test-system-artifacts/r2/agent.tgz".into();
     release.artifacts.insert("agent".into(), agent);
     next["profile"]["artifacts"]["agent"] = next["profile"]["artifacts"]["studio"].clone();
     next["profile"]["artifacts"]["agent"]["archive"] = "agent.tgz".into();
@@ -378,16 +378,32 @@ fn catalog_platform_is_bound_to_its_signed_release() {
 }
 
 #[test]
-fn foundry_agent_owner_is_preserved_and_changes_are_held() {
+fn studio_agent_owner_is_preserved_and_changes_are_held() {
     let (release, _, _) = release();
-    let installed = json!({"applications":{"manifest":{"applications":{"agent":{"foundry":{"sourceRevision":"owner-a"}}}}}});
+    let installed = json!({"applications":{"manifest":{"applications":{"agent":{"standalone":{"sourceRevision":"owner-a"}}}}}});
     let mut current = Applied::from_release(&release, installed.clone());
     current.authored_owner_revision = Some("owner-a".into());
     let selected = BTreeSet::from(["agent".into()]);
     assert!(admit_owner(&installed, Some(&current), &installed, &selected).is_ok());
-    let changed = json!({"applications":{"manifest":{"applications":{"agent":{"foundry":{"sourceRevision":"owner-b"}}}}}});
+    let changed = json!({"applications":{"manifest":{"applications":{"agent":{"standalone":{"sourceRevision":"owner-b"}}}}}});
     assert!(admit_owner(&changed, Some(&current), &installed, &selected).is_err());
     assert!(admit_owner(&changed, None, &installed, &selected).is_err());
-    let ambiguous = json!({"applications":{"manifest":{"applications":{"agent":{"local":{"sourceRevision":"owner-a"},"foundry":{"sourceRevision":"owner-b"}}}}}});
+    let ambiguous = json!({"applications":{"manifest":{"applications":{"agent":{"local":{"sourceRevision":"owner-a"},"standalone":{"sourceRevision":"owner-b"}}}}}});
     assert!(admit_owner(&ambiguous, None, &ambiguous, &selected).is_err());
+}
+
+#[test]
+fn authored_owner_preserves_the_recorded_installation_namespace() {
+    let mut catalog = json!({"applications":{"manifest":{"applications":{"agent":{
+        "operator-install":{"sourceRevision":"owner-a"},
+        "local":{"sourceRevision":"owner-a"}
+    }}}}});
+    assert_eq!(owner(&catalog), Some("owner-a"));
+    catalog["applications"]["manifest"]["applications"]["agent"]["local"]["sourceRevision"] =
+        json!("owner-b");
+    assert_eq!(
+        owner(&catalog),
+        None,
+        "conflicting recorded owners are ambiguous"
+    );
 }

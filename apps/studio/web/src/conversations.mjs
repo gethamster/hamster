@@ -1,7 +1,7 @@
 import { lifecycleFor } from "./lifecycle.mjs";
 import { lifecycleAttention } from "./lifecycle-attention.mjs";
 /** Conversation ancestry is independent of workflow ownership and approvals. */
-export const conversationsStorageKey = "foundry-conversations-v1";
+export const conversationsStorageKey = "studio-conversations-v1";
 const text = (value, limit = 20000) =>
   typeof value === "string" && value.length <= limit;
 const identifier = (value) => text(value, 4000) && value.trim().length > 0;

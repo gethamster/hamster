@@ -34,7 +34,7 @@ impl Config {
 
     pub fn from_env() -> anyhow::Result<Self> {
         let public_origin = studio_core::env::var("STUDIO_PUBLIC_ORIGIN")
-            .unwrap_or_else(|_| "https://foundry.horde.sh:17310".into());
+            .unwrap_or_else(|_| "http://127.0.0.1:17310".into());
         let harness_service_secret = studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET").ok();
         let config = Self {
             agent_mcp_url: agent_mcp_url(
@@ -56,7 +56,7 @@ impl Config {
             google_client_secret: studio_core::env::var("STUDIO_GOOGLE_CLIENT_SECRET").ok(),
             bootstrap_subject: studio_core::env::var("STUDIO_BOOTSTRAP_SUBJECT").ok(),
             installation: studio_core::env::var("STUDIO_INSTALLATION")
-                .unwrap_or_else(|_| "foundry".into()),
+                .unwrap_or_else(|_| "studio".into()),
             smoke_token: studio_core::env::var("STUDIO_SMOKE_TOKEN").ok(),
             local_container: match studio_core::env::var("STUDIO_LOCAL_MODE").as_deref() {
                 Err(env::VarError::NotPresent) | Ok("") => false,
@@ -217,7 +217,7 @@ mod tests {
         }
         assert_eq!(
             origin_policy(
-                "https://foundry.example",
+                "https://studio.example",
                 "0.0.0.0:17310".parse().unwrap(),
                 false
             )
@@ -225,7 +225,7 @@ mod tests {
             OriginPolicy::Https
         );
         for origin in [
-            "http://foundry.example:17310",
+            "http://studio.example:17310",
             "http://192.168.1.2:17310",
             "http://[::2]:17310",
             "http://localhost.example:17310",
@@ -245,14 +245,14 @@ mod tests {
     #[test]
     fn localhost_subdomains_remain_smoke_only() {
         let loopback = "[::1]:17310".parse().unwrap();
-        assert!(origin_policy("http://foundry.localhost:17310", loopback, false).is_err());
+        assert!(origin_policy("http://studio.localhost:17310", loopback, false).is_err());
         assert_eq!(
-            origin_policy("http://foundry.localhost:17310", loopback, true).unwrap(),
+            origin_policy("http://studio.localhost:17310", loopback, true).unwrap(),
             OriginPolicy::SmokeHttp
         );
         assert!(
             origin_policy(
-                "http://foundry.localhost:17310",
+                "http://studio.localhost:17310",
                 "[::]:17310".parse().unwrap(),
                 true
             )

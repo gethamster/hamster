@@ -19,9 +19,9 @@ if args.component == 'fixture':
     command = [str(Path(args.binary).resolve())]
 else:
     environment.update({'ADAM_FROZEN_ARTIFACTS': '1',
-        'ADAM_FOUNDRY_TOOLS_URL': 'http://127.0.0.1:18780',
+        'ADAM_STUDIO_TOOLS_URL': 'http://127.0.0.1:18780',
         'SYSTEM_AGENT_PROFILE': 'local', 'SYSTEM_AGENT_MODEL_PROVIDER': 'anthropic',
-        'SYSTEM_AGENT_INTERNAL_SECRET': environment['ADAM_FOUNDRY_SERVICE_SECRET'],
+        'SYSTEM_AGENT_INTERNAL_SECRET': environment['ADAM_STUDIO_SERVICE_SECRET'],
         'SYSTEM_OBSERVATION_SPOOL': str(root / 'observations')})
     command = [str(Path(args.binary).resolve()), 'serve', '--cwd', str(root / 'system-mcp'),
                '--bind', '127.0.0.1:18781', '--no-schedules']

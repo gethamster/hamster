@@ -24,9 +24,13 @@ import time
 spec = importlib.util.spec_from_file_location('mac_assembly_contract', Path(__file__).with_name('native-local-darwin.py'))
 assembly = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(assembly)
+catalog_spec = importlib.util.spec_from_file_location('mac_track_catalog', Path(__file__).with_name('track_catalog.py'))
+track_catalog = importlib.util.module_from_spec(catalog_spec)
+catalog_spec.loader.exec_module(track_catalog)
 require = assembly.require
 COMPONENTS = ('studio', 'system-helper', 'agent', 'zitadel')
-ENVIRONMENT = ('PATH', 'HOME', 'CARGO_HOME', 'RUSTUP_HOME', 'TMPDIR', 'SDKROOT')
+ENVIRONMENT = ('PATH', 'HOME', 'CARGO_HOME', 'RUSTUP_HOME', 'TMPDIR', 'SDKROOT',
+               'SYSTEM_ARTIFACT_BUCKET', 'SYSTEM_PROJECT_ID', 'SYSTEM_INSTANCE_ID')
 RECIPES = {
     'studio': ('apps/studio/web/package-lock.json', 'apps/studio/server/Cargo.lock', 'LICENSE'),
     'system-helper': ('Cargo.lock', 'packages/system/Cargo.toml', 'LICENSE'),
@@ -158,8 +162,9 @@ def identity_constants(source):
 def verify_helper(payload, version, source, work, env, probe_command):
     cli = payload / 'bin/system'
     require(probe_command([str(cli), '--version'], source, env) == 'system ' + version, 'Built helper version differs')
-    path = source / 'distribution/tracks.json'
-    manifest = assembly.load(path)
+    manifest = track_catalog.load(source / 'distribution/tracks.json', env=env)
+    path = work / 'resolved-tracks.json'
+    save(path, manifest)
     valid = json.loads(probe_command([str(cli), 'tracks', 'validate', str(path)], source, env))
     require(valid == {'schema_version':1,'valid':True}, 'Built helper cannot validate tracks')
     entry = manifest['tracks']['general-release']
@@ -181,7 +186,7 @@ def stage(component, source, cache, work, payload, catalog, python, env, probe_c
     if component in ('studio', 'system-helper'):
         copy_plain(source / 'LICENSE', payload / 'LICENSE')
     if component == 'studio':
-        copy_plain(cache / 'release/studio', payload / 'studio/bin/foundry')
+        copy_plain(cache / 'release/studio', payload / 'studio/bin/studio')
         copy_plain(source / 'apps/studio/web/dist', payload / 'studio/web')
         copy_plain(source / 'apps/studio/server/crates/studio-db/migrations', payload / 'studio/migrations')
     elif component == 'system-helper':

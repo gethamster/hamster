@@ -62,7 +62,12 @@ The HTTP checks start local processes, verify all three endpoints and identity,
 exercise malformed requests, and restart Notes to verify persistence. No agent
 provider or Docker build runs during these checks.
 
-## Run the staged Local acceptance
+## Retained staged Local acceptance
+
+This driver exercises the older Discover/Run/Deliver composition. It remains a
+fixture for those callable APIs, not qualification of native System/OpenShell
+delivery. Use the exact recorded artifacts and identities; do not provision this
+stack as a prerequisite for the native agent.
 
 The system driver `system acceptance local` uses credentials from the private
 Local state directory without printing them. Give it one stable `--key` and
@@ -96,5 +101,5 @@ Local state directory without printing them. Give it one stable `--key` and
 
 Every completed stage records timing in Signals. Secret-free private receipts
 record identities and timings. A published artifact alone does not prove that
-an agent performed the changes or that Foundry promoted Local; the driver keeps
+an agent performed the changes or that Studio promoted Local; the driver keeps
 its overall readiness flag false until those separate gates have evidence.

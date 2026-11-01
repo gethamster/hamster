@@ -115,7 +115,7 @@ class PackagingTests(unittest.TestCase):
         self.catalog["profile"]["services"]["admission"].update(
             artifact="system-helper", executable="bin/system-admission")
         images = {scope + "/core/deliver": {"keyByteHashesRechecked": copy.deepcopy(HISTORICAL_DELIVERY_HASHES)}
-                  for scope in ("local", "foundry")}
+                  for scope in ("local", "standalone")}
         self.catalog["applications"]["manifest"]["images"] = images
         before = copy.deepcopy(self.catalog)
         result = recipe.retire_publishers(self.catalog)

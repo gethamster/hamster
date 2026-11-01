@@ -32,7 +32,7 @@ fn definition(
         "updater paths must be absolute"
     );
     ensure!(
-        ["local", "foundry"].contains(&scope),
+        ["local", "standalone"].contains(&scope),
         "invalid updater scope"
     );
     let identity = format!("{:x}", Sha256::digest(state.as_os_str().as_encoded_bytes()));

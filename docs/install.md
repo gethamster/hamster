@@ -1,32 +1,43 @@
-# Install System
+# System deployments and the retained installer
 
-The `system install` command installs the complete local product: the composed
-services, Studio, and the native agent. It consumes a published private System
-distribution; it does not compile applications or require component checkouts.
+The native `system-agent` application executes Discovery and Delivery through
+Adam in OpenShell environments. That execution architecture is separate from
+installation packaging. Current deployments use an explicit operator-selected
+host or tenant catalog, its verified artifacts, and private configuration.
+The word `native` means OS processes; it does not identify the services in a
+catalog or establish that a deployment contains only the new runtime.
 
-The 0.1.2 distribution defaults to native services on Apple Silicon macOS and
-Linux ARM64. Docker
-is an explicit alternative using Linux ARM64 containers. Install the `system`
-CLI for your architecture from the private GitHub release, with Git, GitHub CLI, Python 3, and gzip
-available. The Docker profile additionally requires Docker with Compose.
-Authenticate `gh` with access to `gethamster/system`. Other platforms need their
-own qualified application packages; the installer does not substitute binaries.
+For source development, use [Studio's local guide](../apps/studio/docs/local.md)
+and the [agent guide](../apps/agent/README.md). Prepared Linux hosts use their
+recorded `/etc/system/host.json` and its selected catalog; see
+[native tenant hosts](#native-tenant-vm-hosts). Do not substitute a different
+catalog or initialize over existing data.
 
-```sh
-system install          # Native services
-system install docker   # Eight core containers
-system install cloud    # Explicit cloud configuration
-```
+## Retained portable installer
 
-The command uses the latest release and the Local scope by default. Runtime
-configuration and data live under `~/.local/share/hamster-system/local`, outside
-the source checkout. It verifies distribution assets, acquires the selected profile’s pinned
-artifacts, initializes service credentials, starts the services and applications, and
-creates the canonical repositories and execution workspaces, and reports the
-Studio URL. Local starts with Hello, Calculator, and Notes. Foundry preserves its
-existing System project identity and uses the qualified Signals source as its
-starter repository. The distribution bundles include upstream dependencies, so a
-fresh machine does not need the publisher's local registry.
+The portable `system install` path remains available for operating and migrating
+recorded installations. On an unconfigured machine it still defaults to the
+`native` profile, Local scope, and latest release. Complete portable catalogs
+still require the older Discovery, Run/Delivery, and bridge services alongside
+Studio and the native agent. The producer preserves those baseline services;
+it does not remove them when packaging a new `system-agent`.
+
+Bare `system install` therefore does not install only the current runtime and
+is not the getting-started path for that architecture. No automatic topology or
+runtime-ownership conversion is implemented by selecting `native`, changing a
+version, or restarting. Preserve the exact selected catalog, platform, service
+identities, data, credentials, and unfinished operations when maintaining an
+existing installation.
+
+The retained interface accepts `native`, `docker`, or `cloud`. Its catalog
+selects the actual service set. Artifact verification and installation checks
+must pass for that selected profile; one platform's packages cannot substitute
+for another's. The portable path uses Git, GitHub CLI, Python, and gzip; a Docker
+catalog additionally requires Docker with Compose.
+
+The following configuration and lifecycle instructions apply to those retained
+catalogs. Use their reviewed release and private state directory explicitly.
+They do not provision or qualify a different execution topology.
 
 The current source supports independent local Studio accounts on loopback
 installations. Local setup does not require the Dashboard or a Hamster/Google
@@ -38,11 +49,11 @@ from personal Settings without changing their identity or history. See
 Older published distributions retain their prior behavior until upgraded to a
 distribution containing this feature.
 
-Supply the authorized model access file for the full agent stack when prompted,
-or provide a private configuration file:
+For a retained installation, supply its authorized model access and private
+configuration with the exact reviewed catalog:
 
 ```sh
-system install --config /private/path/system.json
+system install --release-dir /private/path/reviewed-release --config /private/path/system.json
 ```
 
 The configuration is a JSON object with string values and permissions `0600`:
@@ -60,69 +71,31 @@ Omit the setting for the default eight containers, or use `"0"` to disable it.
 Only the strings `"0"` and `"1"` are accepted. Start retains the recorded choice;
 this setting does not change the native or legacy Docker composition.
 
-Delivery uses `gpt-5.6-sol` for coding by default. Set
-`"SYSTEM_DELIVERY_CODEX_MODEL": "your-supported-model"` in the private
-configuration to select another model offered by your Codex account. Studio's
-conversation model remains the one declared by its agent package.
+Native System model configuration belongs to the selected agent package and its
+operator-owned execution route. OpenShell provides the execution environment;
+installing or upgrading `system-agent` does not require releasing the separate
+Horde repository. See [native package configuration](../apps/agent/docs/native-package.md)
+for supported model providers and credential boundaries.
 
-A qualified Tuara agent package uses provider `tuara`, default model
-`google/gemini-4-argon`, and an explicit private `FOUNDRY_TUARA_API_KEY`.
-The installer supplies that key only to the native agent and its matching
-managed Tuara Delivery account at `https://tuara.com/router/v1`; it does not
-replace a Codex account's credentials. Fresh projects route their coding roles
-through that account. Its provider recipe declares `FOUNDRY_TUARA_API_KEY` and
-`stream = false`, while
-credential bytes are transferred privately to Horde's managed credential store.
-`SYSTEM_DELIVERY_MODEL` selects an exact coding model independently of the
-packaged conversation model; the legacy
-`SYSTEM_DELIVERY_CODEX_MODEL` setting applies only to Codex. Operator-owned
-Delivery profiles require explicit adoption before switching to Tuara.
-To reuse an already provisioned managed Tuara account, set
-`"SYSTEM_DELIVERY_ACCOUNT_ID": "<existing-account-uuid>"` in the private installer
-configuration. The account must belong to the installation's owning project,
-already be granted to every configured project, and have active, unexpired API
-credentials at the exact Tuara endpoint. Selection never creates an account,
-copies or renews credentials, adds grants, or rewrites a project profile. After
-successful validation, System atomically retains only the account, owning project,
-installation scope, provider and exact model identities in a mode 0600 receipt.
-Bare restarts reuse that selection and revalidate each current project's existing
-grant and profile. The receipt contains no credential or private configuration
-path. Model overrides survive restarts; conflicting account, owner, provider or
-packaged model identities hold rather than rewriting the binding. Rebinding an
-existing selection requires a separate supported ownership change.
-Before installation, use Delivery's owning `account grant` and
-`project configure <project> --file <reviewed-profile.toml>` commands if needed.
-Every installed coding role (`planner`, `worker`, `reviewer`, `native`, and
-`codex`) and its configured fallback chain must already select that account,
-the exact model, `FOUNDRY_TUARA_API_KEY`, and `stream = false`, without program or
-request-body overrides. A named provider such as `foundry-tuara-argon` is accepted;
-unrelated settings and roles stay unchanged. An explicit legacy Codex role still
-holds adoption, even when the generic roles use Tuara; change it only through a
-reviewed Delivery profile. Invalid selections fail without account or profile
-provisioning effects.
 Preserve the existing native authored-owner upgrade gate: changing the agent
 source revision requires a separate state directory or an explicitly supported
 ownership migration. A package rebuild alone does not migrate retained sessions.
 
-Optional Google sign-in needs `FOUNDRY_GOOGLE_CLIENT_ID`,
-`FOUNDRY_GOOGLE_CLIENT_SECRET`, and an explicitly authorized Google subject
-(`FOUNDRY_BOOTSTRAP_SUBJECT` for the bootstrap owner). Register Studio's
+Optional Google sign-in needs `STUDIO_GOOGLE_CLIENT_ID`,
+`STUDIO_GOOGLE_CLIENT_SECRET`, and an explicitly authorized Google subject
+(`STUDIO_BOOTSTRAP_SUBJECT` for the bootstrap owner). Register Studio's
 `/auth/callback` URL with that client. Hosted and tenant profiles retain their
-required identity policy. The current native packages use their declared
-ChatGPT execution profile and an explicitly
-supplied access-only credential file. That explicit credential also enrolls one
-Codex coding account through Horde and grants it to the installation’s projects
-with one execution slot. Installation does not copy ambient login sessions or
-invent credentials. The installer enables the existing review and preview publication policies for
-these starter projects; acceptance and release remain explicit user decisions.
+required identity policy. The selected artifact declares its execution profile; supply its credentials
+privately. Installation does not copy ambient login sessions or invent provider
+credentials. Acceptance and release remain explicit user decisions.
 Studio creates the owning workspace on the first successful authorized sign-in.
 In Studio, add a project by selecting one of the installed repositories, then
 use Chief to plan and execute work.
 
-For an exact distribution or an already downloaded release:
+To select an exact release while operating the retained portable installer:
 
 ```sh
-system install --version 0.1.2 --config /private/path/system.json
+system install --version REVIEWED_RELEASE_TAG --config /private/path/system.json
 system install --release-dir /private/path/release --config /private/path/system.json
 ```
 
@@ -181,7 +154,7 @@ system update --rollback
 ```
 
 Run these as the installation owner. Local is the default scope; add
-`--scope foundry` or `--state-dir PATH` to select another installation. The
+`--scope standalone` or `--state-dir PATH` to select another installation. The
 updater preserves persistent data, existing credentials, and the recorded port
 offset. It verifies signed release metadata and restarts only affected services.
 Unsupported schema or authored-agent ownership changes remain held.
@@ -229,15 +202,15 @@ validation; another socket requires explicit installation configuration.
 Native installations retain their authored revision during
 ordinary upgrades; changing that revision requires an explicit ownership migration.
 
-Use `--scope foundry` for Foundry. Use `--state-dir` to choose another private
-location. For a fresh installation alongside the default scope, select a
-separate state directory and `--port-offset 1000`; this also selects separate
-Compose resource names. Register the corresponding Studio callback URL before
+Use `--scope standalone` for Studio. Use `--state-dir` to choose another private
+location. For an isolated retained-catalog installation, select a separate state
+directory and `--port-offset 1000`; this also selects separate Compose resource
+names. This does not convert its service topology. Register the corresponding Studio callback URL before
 signing in. Existing lower-level `system local` and component setup commands
 remain available to operators.
 
 Native installations seed their canonical repositories from the catalog's source
-files without requiring or injecting a Dockerfile. Foundry consumes the verified
+files without requiring or injecting a Dockerfile. Studio consumes the verified
 `sourceArtifact`, using its root when the catalog omits `sourcePath`; Local uses
 the bundled example sources. Existing clean repositories retain their commits,
 and source seeding refuses to overwrite uncommitted work.
@@ -251,7 +224,109 @@ Select the private distribution release for your platform. Publication requires
 its artifact and installation qualification to pass. Published 0.1.1 retains
 its Docker behavior; existing installations keep their recorded profile.
 
-### Native tenant VM hosts
+### Retained Run account provisioning
+
+Complete portable catalogs still install the older Run/bridge service and
+configure its account pool. The following options belong only to that
+recorded composition. They do not describe native OpenShell model execution or
+a requirement to update the external Horde project. Preserve configured account
+identities, grants, credentials, model choices, and original operation receipts
+while maintaining an existing installation.
+
+Delivery uses `gpt-5.6-sol` for coding by default. Set
+`"SYSTEM_DELIVERY_CODEX_MODEL": "your-supported-model"` in the private
+configuration to select another model offered by your Codex account. Studio's
+conversation model remains the one declared by its agent package.
+
+A qualified Tuara agent package uses provider `tuara`, default model
+`google/gemini-4-argon`, and an explicit private `STUDIO_TUARA_API_KEY`.
+The installer supplies that key only to the native agent and its matching
+managed Tuara Delivery account at `https://tuara.com/router/v1`; it does not
+replace a Codex account's credentials. Fresh projects route their coding roles
+through that account. Its provider recipe declares `STUDIO_TUARA_API_KEY` and
+`stream = false`, while
+credential bytes are transferred privately to Horde's managed credential store.
+`SYSTEM_DELIVERY_MODEL` selects an exact coding model independently of the
+packaged conversation model; the legacy
+`SYSTEM_DELIVERY_CODEX_MODEL` setting applies only to Codex. Operator-owned
+Delivery profiles require explicit adoption before switching to Tuara.
+To reuse an already provisioned managed Tuara account, set
+`"SYSTEM_DELIVERY_ACCOUNT_ID": "<existing-account-uuid>"` in the private installer
+configuration. The account must belong to the installation's owning project,
+already be granted to every configured project, and have active, unexpired API
+credentials at the exact Tuara endpoint. Selection never creates an account,
+copies or renews credentials, adds grants, or rewrites a project profile. After
+successful validation, System atomically retains only the account, owning project,
+installation scope, provider and exact model identities in a mode 0600 receipt.
+Bare restarts reuse that selection and revalidate each current project's existing
+grant and profile. The receipt contains no credential or private configuration
+path. Model overrides survive restarts; conflicting account, owner, provider or
+packaged model identities hold rather than rewriting the binding. Rebinding an
+existing selection requires a separate supported ownership change.
+Before installation, use Delivery's owning `account grant` and
+`project configure <project> --file <reviewed-profile.toml>` commands if needed.
+Every installed coding role (`planner`, `worker`, `reviewer`, `native`, and
+`codex`) and its configured fallback chain must already select that account,
+the exact model, `STUDIO_TUARA_API_KEY`, and `stream = false`, without program or
+request-body overrides. A named provider such as `studio-tuara-argon` is accepted;
+unrelated settings and roles stay unchanged. An explicit legacy Codex role still
+holds adoption, even when the generic roles use Tuara; change it only through a
+reviewed Delivery profile. Invalid selections fail without account or profile
+provisioning effects.
+### Naming upgrade
+
+The application contract uses `STUDIO_*`, `ADAM_STUDIO_*`, `studio-service`,
+`studio_*` authorization attributes, and the `studio` acceptance issuer. The
+self-hosted installation profile is `standalone`; its tenant identity, public
+origin, cloud project, service account, storage buckets, and release catalog
+remain operator configuration. Changing the profile name does not rename cloud
+resources or create a new tenant.
+
+Upgrade producers and consumers together. Supply the current installation's
+public Vertex binding and publication locations explicitly. Keep its private
+state directory and existing project, organization, account, and deployment
+UUIDs. The packaged component catalog preserves its established UUIDs.
+The Studio database migrator accepts only the exact recorded historical SQL
+checksums and applies the canonical schema names in a forward migration.
+
+Acceptance signing is a coordinated Studio/Releases contract change. Before
+replacing the producer and verifier together, reconcile persisted acceptances
+and drain dispatched release operations while the matching deployed pair is
+still available. Read Releases' authenticated
+`GET /v1/releases/{key}?tenant_id={tenant_id}&project_id={project_id}` using the
+original release idempotency key and owning tenant/project. Match its receipt
+to Studio's stored operation and accepted checkpoint; an unknown or unfinished
+release needs reconciliation before rollout. Studio's `decisions.get` tool with
+`decisionId` reads the owning human-decision receipt when applicable.
+
+Preserve stored proof bytes, signatures, operation IDs, and immutable request
+hashes. Re-signing an existing acceptance changes the request identity and is
+not a migration. A restart or configuration rename does not migrate accepted
+proofs. Completed successful releases support historical readback through the
+authenticated Releases receipt and the exact stored acceptance; readback retains
+the original issuer, payload, and signature and grants no new promotion authority.
+**Production preflight is pending:** inventory retained acceptances,
+resolve any that still require promotion, and record the completed release
+reconciliation before deploying the new producer/verifier pair. Source checks
+alone do not establish that production state is ready.
+
+Private installer receipts and environment files require an operator migration
+before this version can adopt an older installation. Update their profile and
+configuration field names while preserving the stored identities, credentials,
+resource URLs, and artifact hashes. Do not initialize a replacement installation
+over existing data. Retained agent sessions still require the existing authored
+owner compatibility procedure.
+
+The browser uses the `studio` storage namespace and session cookie. On startup,
+it migrates recognized drafts, preferences, and pending command records to the
+canonical namespace, preserving their values and operation IDs. It removes a
+source record only after verifying the copied value; conflicting records or
+unavailable writes stop startup for recovery. An existing canonical value wins
+and conflicting prior data is archived for recovery without reviving completed
+commands. The migration never
+replays a command.
+
+## Native tenant VM hosts
 
 Ubuntu 24.04 LTS Minimal AMD64 tenant images use systemd and the complete native
 catalog, including helper processes. No container runtime is needed. `system host

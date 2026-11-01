@@ -111,8 +111,8 @@ class ProducerTests(unittest.TestCase):
         self.placements['agent'] = [{'image': 'deliver', 'paths': {'bin/agent': 'opt/agent'}}]
         self.files['deliver', 'opt/agent'] = b'agent-old'
         self.distribution['applications']['agent'] = {
-            scope: {'sourceCommit': 'a' * 40, 'execution': {'profile': scope, 'modelProvider': 'chatgpt'}}
-            for scope in ('local', 'foundry')}
+            scope: {'sourceCommit': 'a' * 40, 'execution': {'profile': 'studio' if scope == 'standalone' else scope, 'modelProvider': 'chatgpt'}}
+            for scope in ('local', 'standalone')}
         expected = copy.deepcopy(self.distribution['applications'])
         value = self.generate()
         self.assertEqual(value['distribution']['applications'], expected)
@@ -120,7 +120,7 @@ class ProducerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Studio application source'):
             producer.validate_metadata(value, selected, TARGET)
         value['distribution']['applications']['studio']['sourceCommit'] = 'a' * 40
-        value['distribution']['applications']['agent']['foundry']['sourceCommit'] = 'b' * 40
+        value['distribution']['applications']['agent']['standalone']['sourceCommit'] = 'b' * 40
         with self.assertRaisesRegex(ValueError, 'Agent application source'):
             producer.validate_metadata(value, selected, TARGET)
 

@@ -1,7 +1,10 @@
 # Native AMD64 producer
 
-These scripts run on the **Linux AMD64 Foundry builder**, never during tenant
-installation. They preserve the existing native service catalog and replace its
+These scripts run on the **Linux AMD64 Studio builder**, never during tenant
+installation. They reproduce the selected catalog, which can still include the
+retained Run composition. That catalog does not make Horde a dependency of the
+native System/OpenShell runtime or require a new Horde release. The scripts
+preserve the existing native service catalog and replace its
 architecture-specific software with measured AMD64 payloads. Producing artifacts
 does not qualify the 1 GiB or 2 GiB tenant profile; that requires the separate
 guest startup, persistence, update, browser, and 30-minute resource checks.
@@ -31,7 +34,7 @@ before the Agent packager cleans its runtime environment. An offline Cargo cache
 and a local Adam Git mirror avoid retaining access tokens in packages. Do not
 weaken the packager's environment filtering.
 
-The recorded Foundry build toolchain uses Node 24.13.1. The runtime acquisition
+The recorded Studio build toolchain uses Node 24.13.1. The runtime acquisition
 manifest pins Node 24.22.1 independently of that build toolchain, and each build
 receipt retains the tool version actually used.
 

@@ -72,7 +72,7 @@
       "current human actor, conversation and execute request",
       "fixed guest loopback destination and sandbox UUID",
       "guest image/template/conversation provenance",
-      "Cookie Authorization Foundry header stripping",
+      "Cookie Authorization Studio header stripping",
       "Set-Cookie stripping",
       "final buffered bytes preserved",
       "wrong certificate trust rejected"

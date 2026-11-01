@@ -50,7 +50,9 @@ impl Engine<'_> {
         )? {
             return self.checked_platform(cached);
         }
-        let uri = self.source.immutable_manifest_uri(id)?;
+        let uri = self
+            .source
+            .immutable_manifest_uri(id, &self.config.update_manifest_uri)?;
         let value = stage::resolve(self.source, &self.state, &uri, &self.pem)?;
         ensure!(
             value.release.release_id == id,

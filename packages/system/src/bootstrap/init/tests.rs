@@ -4,7 +4,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 #[test]
 fn bridge_upgrade_preserves_extra_grants_and_migrates_known_legacy_aliases() {
     let state = tempfile::tempdir().unwrap();
-    initialize("foundry", state.path()).unwrap();
+    initialize("standalone", state.path()).unwrap();
     let path = state.path().join("config/bridge.json");
     let mut bridge = read_json(&path).unwrap();
     let canonical = bridge["projects"][0]["project_id"].clone();
@@ -16,13 +16,13 @@ fn bridge_upgrade_preserves_extra_grants_and_migrates_known_legacy_aliases() {
         .unwrap()
         .push(extra.clone());
     write_json(&path, &bridge, 0o644).unwrap();
-    initialize("foundry", state.path()).unwrap();
+    initialize("standalone", state.path()).unwrap();
     let result = read_json(&path).unwrap();
     assert_eq!(result["projects"].as_array().unwrap().len(), 2);
     assert_eq!(result["projects"][0]["project_id"], canonical);
     assert!(result["projects"].as_array().unwrap().contains(&extra));
     let before = fs::read(&path).unwrap();
-    initialize("foundry", state.path()).unwrap();
+    initialize("standalone", state.path()).unwrap();
     assert_eq!(fs::read(&path).unwrap(), before);
 }
 
@@ -37,7 +37,7 @@ fn ambiguous_or_conflicting_bridge_grants_fail_without_replacing_configuration()
         "duplicate-field",
     ] {
         let state = tempfile::tempdir().unwrap();
-        initialize("foundry", state.path()).unwrap();
+        initialize("standalone", state.path()).unwrap();
         let path = state.path().join("config/bridge.json");
         let mut bridge = read_json(&path).unwrap();
         match invalid {
@@ -62,7 +62,7 @@ fn ambiguous_or_conflicting_bridge_grants_fail_without_replacing_configuration()
         };
         atomic_write(&path, &source, 0o644).unwrap();
         let credentials = fs::read(state.path().join("credentials.json")).unwrap();
-        assert!(initialize("foundry", state.path()).is_err(), "{invalid}");
+        assert!(initialize("standalone", state.path()).is_err(), "{invalid}");
         assert_eq!(fs::read_to_string(&path).unwrap(), source);
         assert_eq!(
             fs::read(state.path().join("credentials.json")).unwrap(),
@@ -73,7 +73,7 @@ fn ambiguous_or_conflicting_bridge_grants_fail_without_replacing_configuration()
 
 #[test]
 fn delivery_observation_credential_is_private_scoped_and_stable() {
-    for scope in ["local", "foundry"] {
+    for scope in ["local", "standalone"] {
         let state = tempfile::tempdir().unwrap();
         initialize(scope, state.path()).unwrap();
         let credentials = read_json(&state.path().join("credentials.json")).unwrap();
@@ -146,7 +146,7 @@ fn delivery_observation_credential_is_private_scoped_and_stable() {
 #[test]
 fn telemetry_upgrade_preserves_existing_credentials_grants_and_operator_policy() {
     let state = tempfile::tempdir().unwrap();
-    initialize("foundry", state.path()).unwrap();
+    initialize("standalone", state.path()).unwrap();
     let credentials_path = state.path().join("credentials.json");
     let current = read_json(&credentials_path).unwrap();
     let original = Value::Object(
@@ -168,11 +168,11 @@ fn telemetry_upgrade_preserves_existing_credentials_grants_and_operator_policy()
         .filter(|line| !line.starts_with("SERVICE_GRANTS_JSON="))
         .collect::<Vec<_>>()
         .join("\n");
-    let other_grant = json!({"caller_id":"existing-producer","tenant_id":"foundry",
+    let other_grant = json!({"caller_id":"existing-producer","tenant_id":"standalone",
         "project_id":"other-system-project","token_sha256":"b".repeat(64),
         "allowed_operations":["observations:create"]});
     fs::write(&env_path, format!("{old}\nSERVICE_GRANTS_JSON='{}'\nPOLICY_JSON='{{\"allowed_actions\":{{}}}}'\nCUSTOM='preserved'\n",json!([other_grant]))).unwrap();
-    initialize("foundry", state.path()).unwrap();
+    initialize("standalone", state.path()).unwrap();
     let upgraded = read_json(&credentials_path).unwrap();
     for (key, value) in original.as_object().unwrap() {
         assert_eq!(&upgraded[key], value, "existing credential must not rotate");
@@ -187,14 +187,14 @@ fn telemetry_upgrade_preserves_existing_credentials_grants_and_operator_policy()
         r#"{"allowed_actions":{}}"#
     );
     assert!(env.contains("CUSTOM='preserved'"));
-    initialize("foundry", state.path()).unwrap();
+    initialize("standalone", state.path()).unwrap();
     assert_eq!(upgraded, read_json(&credentials_path).unwrap());
     assert_eq!(env, read_text(&env_path).unwrap());
 }
 
 #[test]
 fn browser_release_observation_credentials_stay_in_the_runs_service() {
-    for scope in ["local", "foundry"] {
+    for scope in ["local", "standalone"] {
         let state = tempfile::tempdir().unwrap();
         initialize(scope, state.path()).unwrap();
         let path = state.path().join("config/discover-runs.env");
@@ -228,7 +228,7 @@ fn browser_release_observation_credentials_stay_in_the_runs_service() {
 
 #[test]
 fn new_installation_has_stable_identities_and_private_credentials() {
-    for scope in ["foundry", "local"] {
+    for scope in ["standalone", "local"] {
         let directory = tempfile::tempdir().unwrap();
         let state = directory.path().join("state");
         initialize(scope, &state).unwrap();
@@ -278,12 +278,12 @@ fn new_installation_has_stable_identities_and_private_credentials() {
 #[test]
 fn existing_operator_settings_and_secrets_are_not_reset() {
     let state = tempfile::tempdir().unwrap();
-    initialize("foundry", state.path()).unwrap();
+    initialize("standalone", state.path()).unwrap();
     let file = state.path().join("config/deliver.env");
     fs::write(&file, "HORDE_CONCURRENCY='2'\nCUSTOM='preserved'\n").unwrap();
     let storage = state.path().join("config/storage-policy.json");
     fs::write(&storage, "{\"custom\":true}").unwrap();
-    initialize("foundry", state.path()).unwrap();
+    initialize("standalone", state.path()).unwrap();
     assert_eq!(
         fs::read_to_string(file).unwrap(),
         "HORDE_CONCURRENCY='2'\nCUSTOM='preserved'\n"
@@ -295,7 +295,7 @@ fn existing_operator_settings_and_secrets_are_not_reset() {
 fn incomplete_or_wrong_scope_installation_is_not_reinitialized() {
     let state = tempfile::tempdir().unwrap();
     initialize("local", state.path()).unwrap();
-    assert!(initialize("foundry", state.path()).is_err());
+    assert!(initialize("standalone", state.path()).is_err());
     let original = fs::read(state.path().join("credentials.json")).unwrap();
     fs::remove_file(state.path().join("config/release.env")).unwrap();
     assert!(initialize("local", state.path()).is_err());
@@ -363,8 +363,8 @@ fn bootstrap_contracts_keep_uuids_and_source_slugs_separate() {
 }
 
 #[test]
-fn browser_origins_and_foundry_preview_secrets_remain_separate() {
-    for (scope, port) in [("local", 17400), ("foundry", 17300)] {
+fn browser_origins_and_studio_preview_secrets_remain_separate() {
+    for (scope, port) in [("local", 17400), ("standalone", 17300)] {
         let state = tempfile::tempdir().unwrap();
         initialize(scope, state.path()).unwrap();
         for name in ["discover.env", "discover-runs.env"] {
@@ -382,7 +382,7 @@ fn browser_origins_and_foundry_preview_secrets_remain_separate() {
                 .unwrap()
                 .starts_with("http://127.0.0.1:")
         );
-        if scope == "foundry" {
+        if scope == "standalone" {
             let credentials = read_json(&state.path().join("credentials.json")).unwrap();
             assert!(
                 !release
@@ -404,7 +404,7 @@ fn browser_origins_and_foundry_preview_secrets_remain_separate() {
 #[test]
 fn grants_upgrade_and_cache_defaults_preserve_operator_state() {
     let state = tempfile::tempdir().unwrap();
-    initialize("foundry", state.path()).unwrap();
+    initialize("standalone", state.path()).unwrap();
     let credentials = fs::read(state.path().join("credentials.json")).unwrap();
     for name in ["discover.env", "discover-runs.env"] {
         let path = state.path().join("config").join(name);
@@ -424,7 +424,7 @@ fn grants_upgrade_and_cache_defaults_preserve_operator_state() {
     fs::write(&provider, "ANTHROPIC_API_KEY=operator-value\n").unwrap();
     let builder = read_json(&state.path().join("config/builder-daemon.json")).unwrap();
     assert_eq!(builder["builder"]["gc"]["defaultKeepStorage"], "16GB");
-    initialize("foundry", state.path()).unwrap();
+    initialize("standalone", state.path()).unwrap();
     assert_eq!(
         credentials,
         fs::read(state.path().join("credentials.json")).unwrap()

@@ -67,7 +67,7 @@ fn options(args: &[String]) -> Result<Options> {
     }
     let scope = scope.unwrap_or_else(|| "local".into());
     ensure!(
-        ["local", "foundry"].contains(&scope.as_str()),
+        ["local", "standalone"].contains(&scope.as_str()),
         "invalid installation scope"
     );
     let state = state.map(PathBuf::from).unwrap_or_else(|| {
@@ -260,7 +260,7 @@ fn adopt(
         .version
         .as_ref()
         .context("baseline release required")?;
-    let uri = source.immutable_manifest_uri(release)?;
+    let uri = source.immutable_manifest_uri(release, "")?;
     let mut envelope = Vec::new();
     ensure!(
         source.fetch_uri(&uri, MAX_MANIFEST_BYTES as u64, &mut envelope)?,
@@ -641,7 +641,7 @@ fn run_with_key(args: &[String], public_key: &str) -> Result<Value> {
                 Some(id) => id,
                 None => source.latest_release()?,
             };
-            let uri = source.immutable_manifest_uri(&release)?;
+            let uri = source.immutable_manifest_uri(&release, "")?;
             if options.update.action == Action::Plan {
                 engine.plan(&uri, &options.update.request, &BTreeMap::new())
             } else {

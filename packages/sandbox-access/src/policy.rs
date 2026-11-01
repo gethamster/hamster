@@ -15,7 +15,7 @@ pub struct Operation {
     pub action: &'static str,
     pub sandbox_ref: String,
     pub method: String,
-    /// Scoped mutation replay identity, bound to the Foundry-authorized operation.
+    /// Scoped mutation replay identity, bound to the Studio-authorized operation.
     pub request_id: Option<String>,
     /// Canonical policy requested by a scoped network mutation.
     pub update_profile: Option<Profile>,

@@ -4,8 +4,8 @@
     "build",
     "dev"
   ],
-  "lock_sha256": "14e25ec7ad47fe4cafdd15e6ed1d58bd64a89adbce74aa65f8d79d09f458b4b3",
-  "manifest_sha256": "fd58e32190607da1256f37103dcfaa7b16efbcc58de5f5872ce4fd554324d1d2",
+  "lock_sha256": "2f437327558887a925349897f18dbaf0c552e967c98fd3f5dcf7da0ef09c8564",
+  "manifest_sha256": "5d953f54f8189b7f7d38b5e97cdd4c51dff2878f0b78950682bd40b0f5b0c80d",
   "metadata_note": "Cargo metadata includes uncompiled optional SQLx dependency edges; selected feature graph is established by cargo tree.",
   "selection_method": "cargo tree --locked --offline --target TARGET --edges normal,build,dev --prefix none --format {p}",
   "sqlx_selected_features": {
@@ -1686,6 +1686,10 @@
         },
         {
           "name": "system-agent",
+          "version": "0.1.0"
+        },
+        {
+          "name": "system-identity",
           "version": "0.1.0"
         },
         {
@@ -3671,6 +3675,10 @@
         },
         {
           "name": "system-agent",
+          "version": "0.1.0"
+        },
+        {
+          "name": "system-identity",
           "version": "0.1.0"
         },
         {

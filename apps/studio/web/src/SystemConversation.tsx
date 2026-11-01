@@ -22,7 +22,7 @@ type ConversationScope="organization"|"personal";
 type Conversation={id:string;orgId?:string;scope?:ConversationScope;agentSessionId?:string;title?:string;createdAt?:string;events?:any[]};
 type Message={id?:string;role?:string;author?:string;text?:string;content?:string};
 export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean;orgId:string;threads:any[];onOpenThread:(id:string)=>void;onConnectAgent:()=>void}) {
-  const storageKey=`foundry:${apiSession()?.user.id}:${orgId}:chief`;
+  const storageKey=`studio:${apiSession()?.user.id}:${orgId}:chief`;
   const [conversationId,setConversationId]=useState<string|null>(()=>{try{return sessionStorage.getItem(storageKey);}catch{return null;}});
   const [catalog,setCatalog]=useState<Conversation[]>([]);
   const [historyOpen,setHistoryOpen]=useState(false);

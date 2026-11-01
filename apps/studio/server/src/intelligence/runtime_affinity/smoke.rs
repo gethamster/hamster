@@ -231,10 +231,7 @@ pub(crate) async fn exercise(state: &AppState, org: Uuid, actor: Uuid) -> anyhow
         .find(|v| v["invocationId"] == first["id"])
         .unwrap();
     assert_eq!(claim["runtimeOwner"], json!(public_a.owner()?));
-    assert_eq!(
-        claim["auth"]["attributes"]["foundry_tenant_id"],
-        a.tenant_id
-    );
+    assert_eq!(claim["auth"]["attributes"]["studio_tenant_id"], a.tenant_id);
     let binding = json!({"invocationId":first_id,"leaseId":claim["leaseId"],"conversationId":claim["conversationId"],"sessionId":"affinity-original-native-a"});
     assert_eq!(
         request(state, "invocation.bind", binding.clone(), Some(&b))

@@ -98,7 +98,7 @@ fn api_profile_container_configuration_preserves_discovery_credentials_and_provi
     let prepared = PreparedInstall {
         options: InstallOptions {
             track: None,
-            scope: "foundry".into(),
+            scope: "standalone".into(),
             state: state.clone(),
             source: ReleaseSource::Directory(state.clone()),
             port_offset: 0,
@@ -116,13 +116,13 @@ fn api_profile_container_configuration_preserves_discovery_credentials_and_provi
             "DATABASE_URL".into(),
             "postgres://system:synthetic@127.0.0.1:5432/studio".into(),
         ),
-        ("FOUNDRY_ORGANIZATION_EXECUTION_JSON".into(), routes.clone()),
-        ("FOUNDRY_BOOTSTRAP_ORGANIZATION_ID".into(), "org".into()),
+        ("STUDIO_ORGANIZATION_EXECUTION_JSON".into(), routes.clone()),
+        ("STUDIO_BOOTSTRAP_ORGANIZATION_ID".into(), "org".into()),
         (
-            "FOUNDRY_ACCEPTANCE_KEY".into(),
+            "STUDIO_ACCEPTANCE_KEY".into(),
             "synthetic-acceptance".into(),
         ),
-        ("FOUNDRY_BACKEND_CREDENTIALS_JSON".into(), "{}".into()),
+        ("STUDIO_BACKEND_CREDENTIALS_JSON".into(), "{}".into()),
     ]);
     let native = BTreeMap::from([
         (
@@ -133,8 +133,8 @@ fn api_profile_container_configuration_preserves_discovery_credentials_and_provi
             "SYSTEM_OBSERVATION_SPOOL".into(),
             state.join("apps/observations").to_str().unwrap().into(),
         ),
-        ("ADAM_FOUNDRY_ORGANIZATION_EXECUTION_JSON".into(), routes),
-        ("FOUNDRY_TUARA_API_KEY".into(), "synthetic-tuara-key".into()),
+        ("ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON".into(), routes),
+        ("STUDIO_TUARA_API_KEY".into(), "synthetic-tuara-key".into()),
     ]);
     for _ in 0..2 {
         configure(&prepared, &studio, &native).unwrap();
@@ -147,7 +147,7 @@ fn api_profile_container_configuration_preserves_discovery_credentials_and_provi
             provider
         );
         let native_env = fs::read_to_string(state.join("config/native-agent.env")).unwrap();
-        assert!(native_env.contains("FOUNDRY_TUARA_API_KEY=synthetic-tuara-key\n"));
+        assert!(native_env.contains("STUDIO_TUARA_API_KEY=synthetic-tuara-key\n"));
         assert!(!native_env.contains("SYSTEM_AGENT_CHATGPT_ACCESS_FILE="));
     }
 }
@@ -155,25 +155,25 @@ fn api_profile_container_configuration_preserves_discovery_credentials_and_provi
 #[test]
 fn horde_only_component_connection_does_not_expand_release_or_signals_authority() {
     let input = BTreeMap::from([
-        ("FOUNDRY_BOOTSTRAP_ORGANIZATION_ID".into(), "org".into()),
-        ("FOUNDRY_ACCEPTANCE_KEY".into(), "existing-acceptance".into()),
-        ("FOUNDRY_RELEASES_URL".into(), "http://release:8082/".into()),
-        ("FOUNDRY_BACKEND_CREDENTIALS_JSON".into(), json!({
-            "legacy": {"organizationId":"org","tenantId":"foundry","releasesToken":"existing-release"},
-            "discover": {"organizationId":"org","tenantId":"foundry","hordeToken":"private-horde-only","repo":"/private/discover"}
+        ("STUDIO_BOOTSTRAP_ORGANIZATION_ID".into(), "org".into()),
+        ("STUDIO_ACCEPTANCE_KEY".into(), "existing-acceptance".into()),
+        ("STUDIO_RELEASES_URL".into(), "http://release:8082/".into()),
+        ("STUDIO_BACKEND_CREDENTIALS_JSON".into(), json!({
+            "legacy": {"organizationId":"org","tenantId":"standalone","releasesToken":"existing-release"},
+            "discover": {"organizationId":"org","tenantId":"standalone","hordeToken":"private-horde-only","repo":"/private/discover"}
         }).to_string()),
     ]);
     let release = super::apps::release_environment(&input).unwrap();
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&release["RELEASES_FOUNDRY_PROJECTS_JSON"])
+        serde_json::from_str::<serde_json::Value>(&release["RELEASES_STUDIO_PROJECTS_JSON"])
             .unwrap(),
-        json!([["foundry", "legacy"]])
+        json!([["standalone", "legacy"]])
     );
     let signals = super::apps::signals_environment(&input).unwrap();
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&signals["RELEASES_RESOLUTION_PROJECTS_JSON"])
             .unwrap(),
-        json!([{"tenant_id":"foundry","project_id":"legacy","base_url":"http://release:8082/","token":"existing-release"}])
+        json!([{"tenant_id":"standalone","project_id":"legacy","base_url":"http://release:8082/","token":"existing-release"}])
     );
 }
 
@@ -186,15 +186,15 @@ fn container_routes_preserve_organization_revision_and_public_origins() {
             "postgres://system:opaque@127.0.0.1:17413/studio".into(),
         ),
         (
-            "FOUNDRY_PUBLIC_ORIGIN".into(),
+            "STUDIO_PUBLIC_ORIGIN".into(),
             "http://127.0.0.1:17410".into(),
         ),
-        ("FOUNDRY_ORGANIZATION_EXECUTION_JSON".into(), route),
-        ("FOUNDRY_ADAM_URL".into(), "http://127.0.0.1:17400/".into()),
-        ("FOUNDRY_BOOTSTRAP_ORGANIZATION_ID".into(), "org".into()),
-        ("FOUNDRY_ACCEPTANCE_KEY".into(), "unchanged-private-key".into()),
-        ("FOUNDRY_BACKEND_CREDENTIALS_JSON".into(), json!({"existing-project":{"organizationId":"org","tenantId":"local","releasesToken":"unchanged-private-token"}}).to_string()),
-        ("FOUNDRY_RELEASES_URL".into(), "http://127.0.0.1:17403/".into()),
+        ("STUDIO_ORGANIZATION_EXECUTION_JSON".into(), route),
+        ("STUDIO_HARNESS_URL".into(), "http://127.0.0.1:17400/".into()),
+        ("STUDIO_BOOTSTRAP_ORGANIZATION_ID".into(), "org".into()),
+        ("STUDIO_ACCEPTANCE_KEY".into(), "unchanged-private-key".into()),
+        ("STUDIO_BACKEND_CREDENTIALS_JSON".into(), json!({"existing-project":{"organizationId":"org","tenantId":"local","releasesToken":"unchanged-private-token"}}).to_string()),
+        ("STUDIO_RELEASES_URL".into(), "http://127.0.0.1:17403/".into()),
     ]);
     let output = studio_environment(&input).unwrap();
     assert_eq!(
@@ -202,25 +202,25 @@ fn container_routes_preserve_organization_revision_and_public_origins() {
         "postgres://system:opaque@postgres:5432/studio"
     );
     assert_eq!(
-        output["FOUNDRY_ADAM_URL"],
+        output["STUDIO_HARNESS_URL"],
         "http://discover.system.svc.cluster.local:3000/"
     );
     assert_eq!(
-        output["FOUNDRY_PUBLIC_ORIGIN"],
-        input["FOUNDRY_PUBLIC_ORIGIN"]
+        output["STUDIO_PUBLIC_ORIGIN"],
+        input["STUDIO_PUBLIC_ORIGIN"]
     );
     let routes: serde_json::Value =
-        serde_json::from_str(&output["FOUNDRY_ORGANIZATION_EXECUTION_JSON"]).unwrap();
+        serde_json::from_str(&output["STUDIO_ORGANIZATION_EXECUTION_JSON"]).unwrap();
     assert_eq!(routes["org"]["runtimeUrl"], "http://127.0.0.1:17416/");
     assert_eq!(routes["org"]["revision"], "source:abc");
     assert_eq!(routes["org"]["tenantId"], "org");
     let release = super::apps::release_environment(&input).unwrap();
     assert_eq!(
-        release["RELEASES_FOUNDRY_ACCEPTANCE_KEY"],
-        input["FOUNDRY_ACCEPTANCE_KEY"]
+        release["RELEASES_STUDIO_ACCEPTANCE_KEY"],
+        input["STUDIO_ACCEPTANCE_KEY"]
     );
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&release["RELEASES_FOUNDRY_PROJECTS_JSON"])
+        serde_json::from_str::<serde_json::Value>(&release["RELEASES_STUDIO_PROJECTS_JSON"])
             .unwrap(),
         json!([["local", "existing-project"]])
     );
@@ -232,7 +232,7 @@ fn container_routes_preserve_organization_revision_and_public_origins() {
     );
     let mut foreign = input.clone();
     foreign.insert(
-        "FOUNDRY_BACKEND_CREDENTIALS_JSON".into(),
+        "STUDIO_BACKEND_CREDENTIALS_JSON".into(),
         json!({"existing-project":{"organizationId":"other","tenantId":"local"}}).to_string(),
     );
     assert!(super::apps::release_environment(&foreign).is_err());
@@ -256,7 +256,7 @@ fn container_identity_routes_only_the_validated_backend_to_its_private_service()
         ),
         ("STUDIO_OIDC_ISSUER".into(), "http://localhost:17881".into()),
         (
-            "FOUNDRY_PUBLIC_ORIGIN".into(),
+            "STUDIO_PUBLIC_ORIGIN".into(),
             "http://localhost:17410".into(),
         ),
     ]);
@@ -267,8 +267,8 @@ fn container_identity_routes_only_the_validated_backend_to_its_private_service()
     );
     assert_eq!(output["STUDIO_OIDC_ISSUER"], input["STUDIO_OIDC_ISSUER"]);
     assert_eq!(
-        output["FOUNDRY_PUBLIC_ORIGIN"],
-        input["FOUNDRY_PUBLIC_ORIGIN"]
+        output["STUDIO_PUBLIC_ORIGIN"],
+        input["STUDIO_PUBLIC_ORIGIN"]
     );
     assert_eq!(input["STUDIO_ZITADEL_API_URL"], "http://localhost:17881");
     let mut unsafe_input = input;
@@ -379,19 +379,19 @@ fn local_studio_translates_only_the_setup_capability_path() {
             "DATABASE_URL".into(),
             "postgres://system:opaque@127.0.0.1:17413/studio".into(),
         ),
-        ("FOUNDRY_LOCAL_AUTH".into(), "true".into()),
+        ("STUDIO_LOCAL_AUTH".into(), "true".into()),
         (
-            "FOUNDRY_LOCAL_SETUP_TOKEN_FILE".into(),
+            "STUDIO_LOCAL_SETUP_TOKEN_FILE".into(),
             "/private/local/setup-token".into(),
         ),
     ]);
     let output = studio_environment(&input).unwrap();
     assert_eq!(
-        output["FOUNDRY_LOCAL_SETUP_TOKEN_FILE"],
+        output["STUDIO_LOCAL_SETUP_TOKEN_FILE"],
         "/run/studio-local-setup-token"
     );
     assert_eq!(
-        input["FOUNDRY_LOCAL_SETUP_TOKEN_FILE"],
+        input["STUDIO_LOCAL_SETUP_TOKEN_FILE"],
         "/private/local/setup-token"
     );
 }

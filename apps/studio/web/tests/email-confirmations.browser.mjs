@@ -14,7 +14,7 @@ await context.route('**/auth/config', route => route.fulfill({ json: { mode: 'of
 await context.route('**/auth/session', route => route.fulfill({ json: { user: { id: actor, name: actor, email: null }, organizations: [], projects: [], csrfToken: 'fixture-csrf', federationMode: 'off' } }));
 await context.route('**/api/v1/email-confirmations**', async route => {
   if (route.request().method() === 'POST') {
-    posts.push({ body: route.request().postDataJSON(), csrf: route.request().headers()['x-foundry-csrf'] });
+    posts.push({ body: route.request().postDataJSON(), csrf: route.request().headers()['x-studio-csrf'] });
     if (fail) return route.fulfill({ status: 503, json: { error: 'Temporary fixture failure' } });
     pending = false;
     return route.fulfill({ json: { state: 'confirmed' } });
@@ -43,7 +43,7 @@ try {
   await page.setViewportSize({width:390,height:844});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true,'mobile layout must not overflow');
   actor='actor-b';
-  await page.evaluate(()=>window.dispatchEvent(new Event('foundry-session-expired')));
+  await page.evaluate(()=>window.dispatchEvent(new Event('studio-session-expired')));
   await page.getByText('No email requests need confirmation.').waitFor();
   assert.equal(await page.getByText(mail.subject,{exact:true}).count(),0,'account transition clears prior messages');
   assert.deepEqual(errors,[]);

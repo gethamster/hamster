@@ -1,5 +1,6 @@
 //! Signed shared-Chief creation preserves the owning hierarchy and audience.
 use super::*;
+use sha2::Digest;
 async fn native(
     state: &AppState,
     org: Uuid,
@@ -89,15 +90,20 @@ pub(super) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
             .any(|v| v == "automation.get"),
         "Ordinary Chief retains its own human-request workflow"
     );
-    for marker in ["workspace.action.build", "workspace.action.answer_question"] {
-        assert!(
-            context["capabilities"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|v| v == marker)
-        );
-    }
+    assert!(
+        context["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "workspace.action.answer_question")
+    );
+    assert!(
+        !context["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "workspace.action.build")
+    );
     let calls: i64 = sqlx::query_scalar("SELECT count(*) FROM intelligence_model_calls")
         .fetch_one(&state.pool)
         .await?;
@@ -179,6 +185,110 @@ pub(super) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
     .await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(replayed["id"], created["id"]);
+    let new_build = json!({"threadId":work_id,"operationId":"retired-new-build","expectedVersion":created["version"],"action":"build","payload":{}});
+    let (status, _) = native(
+        state,
+        org,
+        actor,
+        conversation,
+        "shared-creation-native",
+        "workspace.command",
+        new_build.clone(),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let denied = crate::workspace::commands::execute_agent(
+        state,
+        actor,
+        work_id,
+        crate::workspace::commands::Command {
+            operation_id: "retired-new-build".into(),
+            expected_version: created["version"].as_i64(),
+            action: "build".into(),
+            payload: json!({}),
+        },
+    )
+    .await;
+    assert!(
+        matches!(denied, Err(AppError::Invalid(_))),
+        "owning command boundary must also reject a new Build"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM commands WHERE operation_id='retired-new-build'"
+        )
+        .fetch_one(&state.pool)
+        .await?,
+        0
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM backend_operations WHERE resource_id=$1"
+        )
+        .bind(work_id)
+        .fetch_one(&state.pool)
+        .await?,
+        0
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT version FROM resources WHERE id=$1")
+            .bind(work_id)
+            .fetch_one(&state.pool)
+            .await?,
+        created["version"].as_i64().unwrap()
+    );
+    // Historical completed operations remain readable and keep their exact request identity.
+    let mut original = new_build;
+    original["operationId"] = json!("historical-build");
+    let request = json!({"threadId":work_id,"action":"build","payload":{},"expectedVersion":created["version"]});
+    let hash = hex::encode(sha2::Sha256::digest(serde_json::to_vec(&request)?));
+    sqlx::query("INSERT INTO commands(org_id,actor_id,operation_id,kind,payload_hash,request,result,state) VALUES($1,$2,'historical-build','external:build',$3,$4,$5,'complete')")
+        .bind(org).bind(actor).bind(hash).bind(&request).bind(json!({"runId":"recorded-run"})).execute(&state.pool).await?;
+    let (status, historical) = native(
+        state,
+        org,
+        actor,
+        conversation,
+        "shared-creation-native",
+        "workspace.command",
+        original.clone(),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(historical["id"], created["id"]);
+    assert_eq!(historical["version"], created["version"]);
+    let pending = json!({"threadId":work_id,"operationId":"historical-pending-build","expectedVersion":created["version"],"action":"build","payload":{}});
+    sqlx::query("INSERT INTO commands(org_id,actor_id,operation_id,kind,payload_hash,request,state) VALUES($1,$2,'historical-pending-build','external:build',$3,$4,'pending')")
+        .bind(org).bind(actor).bind(hex::encode(sha2::Sha256::digest(serde_json::to_vec(&request)?))).bind(&request).execute(&state.pool).await?;
+    let (status, _) = native(
+        state,
+        org,
+        actor,
+        conversation,
+        "shared-creation-native",
+        "workspace.command",
+        pending,
+    )
+    .await?;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "uncertain submissions stay read-only"
+    );
+    assert_eq!(sqlx::query_scalar::<_,String>("SELECT state FROM commands WHERE org_id=$1 AND actor_id=$2 AND operation_id='historical-pending-build'").bind(org).bind(actor).fetch_one(&state.pool).await?,"pending");
+    original["payload"] = json!({"changed":true});
+    let (status, _) = native(
+        state,
+        org,
+        actor,
+        conversation,
+        "shared-creation-native",
+        "workspace.command",
+        original,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(sqlx::query_scalar::<_,serde_json::Value>("SELECT request FROM commands WHERE org_id=$1 AND actor_id=$2 AND operation_id='historical-build'").bind(org).bind(actor).fetch_one(&state.pool).await?,request);
     for id in [goal_id, initiative_id, work_id] {
         let row = sqlx::query("SELECT parent_id,project_id,private FROM resources WHERE id=$1")
             .bind(id)

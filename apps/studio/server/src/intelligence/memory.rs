@@ -300,7 +300,7 @@ mod smoke {
                 .header("Origin", &origin)
                 .header("Host", host)
                 .header(
-                    "X-Foundry-Smoke-Token",
+                    "X-Studio-Smoke-Token",
                     studio_core::env::var("STUDIO_SMOKE_TOKEN").unwrap(),
                 )
                 .json(&json!({"identity":identity,"name":name}))
@@ -313,7 +313,7 @@ mod smoke {
                 .get_all("set-cookie")
                 .iter()
                 .filter_map(|h| h.to_str().ok())
-                .find(|h| h.starts_with("foundry-session-"))
+                .find(|h| h.starts_with("studio-session-"))
                 .unwrap()
                 .split(';')
                 .next()
@@ -346,7 +346,7 @@ mod smoke {
                 .header("Origin", &self.origin)
                 .header("Host", self.origin.split("://").nth(1).unwrap())
                 .header("Cookie", &self.cookie)
-                .header("X-Foundry-CSRF", &self.csrf)
+                .header("X-Studio-CSRF", &self.csrf)
                 .json(&args)
                 .send()
                 .await
@@ -364,7 +364,7 @@ mod smoke {
         }
     }
     #[tokio::test]
-    #[ignore = "requires an isolated Foundry candidate; never live17410"]
+    #[ignore = "requires an isolated Studio candidate; never live17410"]
     async fn persistent_memory_authorization_replay_forget_and_knowledge_smoke() {
         let alice = Browser::login("Alice").await;
         let bob = Browser::login("Bob").await;

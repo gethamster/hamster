@@ -44,7 +44,7 @@ fn acquire_from(
 ) -> Result<Option<SignedInstall>> {
     ensure!(identifier(version), "invalid native release identity");
     validate_scope(scope)?;
-    let uri = source.immutable_manifest_uri(version)?;
+    let uri = source.immutable_manifest_uri(version, "")?;
     let mut envelope = Vec::new();
     if !source.fetch_uri(&uri, MAX_MANIFEST_BYTES as u64, &mut envelope)? {
         return Ok(None);
@@ -101,7 +101,7 @@ fn directory_with_key(root: &Path, scope: &str, public_key: &str) -> Result<Opti
 
 fn validate_scope(scope: &str) -> Result<()> {
     ensure!(
-        matches!(scope, "local" | "foundry"),
+        matches!(scope, "local" | "standalone"),
         "invalid native installation scope"
     );
     Ok(())

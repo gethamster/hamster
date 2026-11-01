@@ -65,7 +65,7 @@
       "automatic_eligible": false
     },
     {
-      "scope": "foundry",
+      "scope": "standalone",
       "slug": "system",
       "id": "cf138992-6bec-59f7-bbe8-8218a9ed3312",
       "name": "System",
@@ -77,7 +77,7 @@
       "source_subdirectory": "",
       "repository_slug": "system",
       "walgit": {
-        "namespace": "foundry",
+        "namespace": "standalone",
         "name": "system"
       },
       "role": "legacy",

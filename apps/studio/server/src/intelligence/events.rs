@@ -76,7 +76,7 @@ pub async fn emit_in_tx(
         org,
         &Envelope {
             resource_id: resource,
-            producer: "foundry".into(),
+            producer: "studio".into(),
             operation_id: format!("hook:{}", c::digest(&json!([kind, key]))?),
             direction: "observe".into(),
             kind: kind.into(),
@@ -91,12 +91,10 @@ pub async fn emit_in_tx(
 }
 fn project(row: &sqlx::postgres::PgRow) -> Value {
     let id: Uuid = row.get("id");
-    json!({"id":id,"cursor":row.get::<i64,_>("cursor"),"resourceId":row.get::<Uuid,_>("resource_id"),"producer":row.get::<String,_>("producer"),"operationId":row.get::<String,_>("operation_id"),"direction":row.get::<String,_>("direction"),"kind":row.get::<String,_>("kind"),"payload":row.get::<Value,_>("payload"),"state":row.get::<String,_>("state"),"attempts":row.get::<i32,_>("attempts"),"leaseId":row.get::<Option<Uuid>,_>("lease_id"),"leaseUntil":row.get::<Option<DateTime<Utc>>,_>("lease_until"),"receipt":row.get::<Option<Value>,_>("receipt"),"clientMessageId":id,"mailMessageId":format!("<{id}@foundry.invalid>"),"reconcileOnly":row.get::<String,_>("state")=="unknown"})
+    json!({"id":id,"cursor":row.get::<i64,_>("cursor"),"resourceId":row.get::<Uuid,_>("resource_id"),"producer":row.get::<String,_>("producer"),"operationId":row.get::<String,_>("operation_id"),"direction":row.get::<String,_>("direction"),"kind":row.get::<String,_>("kind"),"payload":row.get::<Value,_>("payload"),"state":row.get::<String,_>("state"),"attempts":row.get::<i32,_>("attempts"),"leaseId":row.get::<Option<Uuid>,_>("lease_id"),"leaseUntil":row.get::<Option<DateTime<Utc>>,_>("lease_until"),"receipt":row.get::<Option<Value>,_>("receipt"),"clientMessageId":id,"mailMessageId":format!("<{id}@studio.invalid>"),"reconcileOnly":row.get::<String,_>("state")=="unknown"})
 }
 fn reserved_producer(producer: &str) -> bool {
-    producer == "foundry"
-        || producer.starts_with("foundry:")
-        || producer.starts_with("system-agent:")
+    producer == "studio" || producer.starts_with("studio:") || producer.starts_with("system-agent:")
 }
 pub async fn execute(
     state: &AppState,

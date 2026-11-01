@@ -212,7 +212,7 @@ pub(crate) fn ensure_single(headers: &HeaderMap, name: &str) -> Result<(), ApiEr
         Ok(())
     }
 }
-/// Validated request context forwarded only to the enrolled tenant's Foundry.
+/// Validated request context forwarded only to the enrolled tenant's Studio.
 #[derive(Clone, Debug, Serialize)]
 pub struct ContextClaims {
     pub actor_id: uuid::Uuid,

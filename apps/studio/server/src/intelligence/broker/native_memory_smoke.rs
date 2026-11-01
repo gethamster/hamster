@@ -113,10 +113,7 @@ pub(super) async fn exercise(state: &AppState, context: &ExecutionContext) -> an
                 serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await?)?;
             if capability == "context" {
                 let capabilities = body["capabilities"].as_array().unwrap();
-                assert_eq!(
-                    capabilities.iter().any(|v| v == "workspace.action.build"),
-                    matches!(action, "agent.invoke" | "work.submit")
-                );
+                assert!(!capabilities.iter().any(|v| v == "workspace.action.build"));
                 assert_eq!(
                     capabilities
                         .iter()

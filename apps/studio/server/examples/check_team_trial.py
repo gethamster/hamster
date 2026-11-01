@@ -32,7 +32,7 @@ def main():
                              'operation': 'conversations.get',
                              'arguments': {'conversationId': args.conversation}}).encode(),
             headers={'Content-Type': 'application/json',
-                     'Authorization': 'Bearer ' + service['ADAM_FOUNDRY_SERVICE_SECRET']})
+                     'Authorization': 'Bearer ' + service['ADAM_STUDIO_SERVICE_SECRET']})
         try:
             with urllib.request.urlopen(request, timeout=30) as response:
                 return response.status, json.load(response)

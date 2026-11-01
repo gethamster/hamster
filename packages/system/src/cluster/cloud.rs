@@ -78,14 +78,14 @@ pub fn values(stack: &Value, images: &Value) -> Result<Value> {
 }
 pub fn secrets(stack: &Value, env: &Value, database: &Value) -> Result<()> {
     ensure!(
-        env.get("FOUNDRY_SMOKE_TOKEN").is_none(),
+        env.get("STUDIO_SMOKE_TOKEN").is_none(),
         "cloud Studio cannot use a smoke identity"
     );
     for key in [
-        "FOUNDRY_GOOGLE_CLIENT_ID",
-        "FOUNDRY_GOOGLE_CLIENT_SECRET",
-        "FOUNDRY_BOOTSTRAP_SUBJECT",
-        "FOUNDRY_ADAM_SERVICE_SECRET",
+        "STUDIO_GOOGLE_CLIENT_ID",
+        "STUDIO_GOOGLE_CLIENT_SECRET",
+        "STUDIO_BOOTSTRAP_SUBJECT",
+        "STUDIO_HARNESS_SERVICE_SECRET",
     ] {
         ensure!(
             !text(env, key)?.trim().is_empty(),
@@ -93,7 +93,7 @@ pub fn secrets(stack: &Value, env: &Value, database: &Value) -> Result<()> {
         );
     }
     ensure!(
-        text(env, "FOUNDRY_ADAM_SERVICE_SECRET")?.len() >= 32,
+        text(env, "STUDIO_HARNESS_SERVICE_SECRET")?.len() >= 32,
         "Studio/native service secret must be at least 32 bytes"
     );
     let db = Url::parse(text(database, "DATABASE_URL")?)
@@ -111,7 +111,7 @@ pub fn secrets(stack: &Value, env: &Value, database: &Value) -> Result<()> {
             && ["require", "verify-ca", "verify-full"].contains(&modes[0].as_str()),
         "cloud Studio requires external PostgreSQL with TLS"
     );
-    let legacy = origin(text(env, "FOUNDRY_ADAM_URL")?)?;
+    let legacy = origin(text(env, "STUDIO_HARNESS_URL")?)?;
     let suffix = format!(
         ".{}.svc.cluster.local",
         text(&stack["cluster"], "namespace")?
@@ -123,13 +123,13 @@ pub fn secrets(stack: &Value, env: &Value, database: &Value) -> Result<()> {
                 .is_some_and(|host| host.ends_with(&suffix)),
         "Studio legacy Adam endpoint must stay private in the selected namespace"
     );
-    let bindings: Value = serde_json::from_str(text(env, "FOUNDRY_BACKEND_CREDENTIALS_JSON")?)
+    let bindings: Value = serde_json::from_str(text(env, "STUDIO_BACKEND_CREDENTIALS_JSON")?)
         .map_err(|_| anyhow::anyhow!("invalid Studio backend credentials JSON"))?;
     ensure!(
         bindings.is_object(),
         "Studio backend credentials must be an object"
     );
-    let routes: Value = serde_json::from_str(text(env, "FOUNDRY_ORGANIZATION_EXECUTION_JSON")?)
+    let routes: Value = serde_json::from_str(text(env, "STUDIO_ORGANIZATION_EXECUTION_JSON")?)
         .map_err(|_| anyhow::anyhow!("invalid Studio organization execution JSON"))?;
     let routes = routes
         .as_object()

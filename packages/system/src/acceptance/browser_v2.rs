@@ -133,10 +133,10 @@ impl Acceptance {
             }
             "verify-suite" => self.verify_browser_suite(
                 Path::new(
-                    opts.get("--foundry-state-dir")
-                        .ok_or_else(|| anyhow::anyhow!("suite requires --foundry-state-dir"))?,
+                    opts.get("--studio-state-dir")
+                        .ok_or_else(|| anyhow::anyhow!("suite requires --studio-state-dir"))?,
                 ),
-                opts.get("--foundry-key")
+                opts.get("--studio-key")
                     .map(String::as_str)
                     .unwrap_or("signals-accept-001"),
             ),

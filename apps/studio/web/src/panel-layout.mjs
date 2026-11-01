@@ -1,4 +1,4 @@
-const prefix = "foundry:panels:v1:";
+const prefix = "studio:panels:v1:";
 const valid = (value) =>
   Array.isArray(value) &&
   value.length <= 100 &&
@@ -33,7 +33,7 @@ export function savePanelOrder(storage, scope, order) {
   }
 }
 
-const layoutPrefix = "foundry:panels:v2:";
+const layoutPrefix = "studio:panels:v2:";
 const sides = ["left", "right", "top", "bottom"];
 const validLayout = (value) =>
   value &&

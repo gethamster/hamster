@@ -235,7 +235,7 @@ fn native_seed_rejects_linked_sources_members_and_destinations() -> Result<()> {
 }
 
 #[test]
-fn foundry_recipe_requires_two_pinned_images() {
+fn studio_recipe_requires_two_pinned_images() {
     let good = format!(
         "FROM golang@sha256:{} AS checks\nFROM gcr.io/distroless/static-debian12@sha256:{}\n",
         "a".repeat(64),
@@ -248,7 +248,7 @@ fn foundry_recipe_requires_two_pinned_images() {
 
 #[test]
 fn worker_lookup_uses_last_attempt_and_enforces_run_workspace() {
-    for scope in ["local", "foundry"] {
+    for scope in ["local", "standalone"] {
         let (_dir, driver) = driver(scope);
         let inspected = inspection(&driver);
         assert!(
@@ -271,7 +271,7 @@ fn worker_lookup_uses_last_attempt_and_enforces_run_workspace() {
 
 #[test]
 fn recovery_pins_request_and_verifies_tree_before_recording() {
-    for scope in ["local", "foundry"] {
+    for scope in ["local", "standalone"] {
         let (_dir, mut driver) = driver(scope);
         let io = mock(&driver);
         driver.recover_with(&io).unwrap();
@@ -281,7 +281,7 @@ fn recovery_pins_request_and_verifies_tree_before_recording() {
             .filter(|(operation, _)| operation == "run_recover_step")
             .collect::<Vec<_>>();
         assert_eq!(recovered.len(), if scope == "local" { 1 } else { 2 });
-        if scope == "foundry" {
+        if scope == "standalone" {
             assert_eq!(recovered[0].1, recovered[1].1);
         }
         assert!(driver.receipt["recovery_request"].is_null());
@@ -292,7 +292,7 @@ fn recovery_pins_request_and_verifies_tree_before_recording() {
 
 #[test]
 fn lost_response_replays_durable_request_without_reselecting_worker() {
-    for scope in ["local", "foundry"] {
+    for scope in ["local", "standalone"] {
         let (_dir, mut driver) = driver(scope);
         let mut io = mock(&driver);
         io.fail_mutation = true;
@@ -325,7 +325,7 @@ fn lost_response_replays_durable_request_without_reselecting_worker() {
 
 #[test]
 fn mismatched_tree_retains_pending_request_and_never_records_success() {
-    for scope in ["local", "foundry"] {
+    for scope in ["local", "standalone"] {
         let (_dir, mut driver) = driver(scope);
         let mut io = mock(&driver);
         io.bad_tree = true;
@@ -343,9 +343,9 @@ fn mismatched_tree_retains_pending_request_and_never_records_success() {
 }
 
 #[test]
-fn foundry_recovery_rejects_active_or_uncertain_attempts_before_mutation() {
+fn studio_recovery_rejects_active_or_uncertain_attempts_before_mutation() {
     for state in ["running", "uncertain"] {
-        let (_dir, mut driver) = driver("foundry");
+        let (_dir, mut driver) = driver("standalone");
         let io = mock(&driver);
         io.queue.borrow_mut()[0].1["attempts"]
             .as_array_mut()

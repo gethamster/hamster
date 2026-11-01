@@ -1,51 +1,33 @@
-# Backups and recovery
+# State preservation and recovery
 
-This is an optional operator procedure. Storage recovery and high availability
-are not installation or release gates for this system.
+Studio's PostgreSQL data, native Adam sessions, System installation receipts,
+OpenShell workspace state, WALGIT objects, Releases records, and Signals data
+have different owners. Back up each through its supported consistent mechanism
+and retain the matching application, schema, configuration, and artifact identity.
+A filesystem copy or volume snapshot is not a cross-service transaction.
 
-The product controllers each keep their own SQLite database on a retained GKE
-PersistentVolumeClaim. A CSI VolumeSnapshot of the whole disk is crash
-consistent; SQLite will replay its WAL on restore. This is a recovery point,
-not an application-level transaction across products. AX Redis, Substrate
-PostgreSQL, GCS actor snapshots, ClickHouse, and WALGIT have separate storage.
-These snapshots do not cover them.
+Quiesce the affected writers when required by their storage engines. Preserve
+credentials privately with the installation's recovery material. Restore into
+an isolated environment first; never attach two live writers to one database or
+reuse a restored runtime identity alongside its original owner.
 
-Bundled WALGIT's PVC is a disposable bounded cache; back up and restore its
-versioned GCS object bucket instead. The system VolumeSnapshot command does
-not include that cache.
+Recovery must reconcile external Git heads, pending operations, accepted proofs,
+release deployments, and original session ownership before admitting new work.
+A healthy restored process does not establish those invariants. Verify actual
+sign-in, authorized data reads, retained conversation recovery, and the affected
+user journey. Record the recovery point and checks; do not claim an untested
+recovery objective.
 
-On a new cluster, install the retained GKE Persistent Disk snapshot class once:
+## Retained cluster snapshot interface
 
-```bash
-kubectl --context "${GKE_CONTEXT}" apply -f foundations/infra/gcp/volume-snapshot-class.yaml
-```
+`system cluster snapshot --stack /private/stack.json` renders the existing GKE
+CSI snapshot request. `--apply --confirm-context CONTEXT` applies it only to the
+explicit target. Inspect the rendered PVCs and exact cluster context first.
+The retained component catalog can include old Adam Runs and Horde storage;
+these are not the native System/OpenShell topology.
 
-Check the class points to `pd.csi.storage.gke.io` with `Retain`. Then render
-the snapshot request without writing:
-
-```bash
-system cluster snapshot --stack /secure/stack.json
-```
-
-After reviewing the six PVC names, including `data-adam-0`,
-`runs-data-adam-0`, and `repos-horde-0`, and the exact context, create and wait for the
-snapshots:
-
-```bash
-system cluster snapshot --stack /secure/stack.json \
-  --apply --confirm-context "${GKE_CONTEXT}"
-```
-
-If an operator chooses to use these snapshots, store the manifest and the
-corresponding `images.lock.json` together. Retained snapshots have storage cost
-and do not expire automatically. To restore, create a **separate** test namespace and PVCs using each
-`VolumeSnapshot` as `dataSource`, start the same pinned product images against
-them, and run product recovery checks. Do not bind two live SQLite writers to
-one PVC. A full recovery must also reconcile external Git branch heads,
-in-flight Horde reservations, and release deployment records before reopening
-public traffic.
-
-The GCS backup bucket provisioned by OpenTofu is for future exported records and
-off-cluster recovery material. This version does not export CSI snapshots to
-that bucket or automate a full restore. Do not claim a recovery objective
-without testing both the snapshot and GCS paths.
+CSI disk snapshots are crash-consistent, not a complete service backup. They do
+not include external object buckets, independent OpenShell state, or other
+services merely because those services share a cluster. Restore each with its
+matching recorded artifact and validate its own recovery. Preserve WALGIT's
+versioned object bucket; its bounded local cache is not the source of truth.

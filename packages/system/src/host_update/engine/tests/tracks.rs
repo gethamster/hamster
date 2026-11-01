@@ -14,7 +14,7 @@ pub(super) fn publish(fixture: &Fixture, native_id: &str, generation: u64, enabl
         "artifacts":{"local-linux-x86_64":{"uri":pin.uri,"sha256":pin.sha256,"bytes":pin.bytes}}
     }))).collect::<serde_json::Map<_,_>>();
     let entry = json!({"generation":generation,"release_id":format!("track-{generation}"),"components":components,
-        "targets":{"local-linux-x86_64":{"manifest":{"uri":format!("gs://oss-foundry-system-artifacts/releases/{native_id}/manifest.json"),"sha256":format!("{:x}",Sha256::digest(&envelope)),"bytes":envelope.len()},"components":native.artifacts.keys().collect::<Vec<_>>() }},
+        "targets":{"local-linux-x86_64":{"manifest":{"uri":format!("gs://system-test-system-artifacts/releases/{native_id}/manifest.json"),"sha256":format!("{:x}",Sha256::digest(&envelope)),"bytes":envelope.len()},"components":native.artifacts.keys().collect::<Vec<_>>() }},
         "feature_flags":{"studio.release-details":enabled}});
     let manifest = json!({"schema_version":1,"tracks":{"general-release":entry,"early-release":entry,"developer-preview":entry}});
     let key = SigningKey::from_bytes((&[11u8; 32]).into()).unwrap();

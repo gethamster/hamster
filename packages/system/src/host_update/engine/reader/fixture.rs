@@ -133,10 +133,10 @@ impl Fixture {
         let binary = archive(id);
         let agent = b"unchanged-agent";
         let (os, arch) = model::platform_parts(platform()).unwrap();
-        let artifact = |name: &str, bytes: &[u8], version: &str| json!({"kind":"application","version":version,"uri":format!("gs://oss-foundry-system-artifacts/releases/{id}/{name}.tgz"),"sha256":hash(bytes),"bytes":bytes.len(),"source_commit":"a".repeat(40)});
+        let artifact = |name: &str, bytes: &[u8], version: &str| json!({"kind":"application","version":version,"uri":format!("gs://test-system-artifacts/releases/{id}/{name}.tgz"),"sha256":hash(bytes),"bytes":bytes.len(),"source_commit":"a".repeat(40)});
         let helper = if version == "git-3db28864a579-99260de496f6" {
             json!({"kind":"application","version":version,
-                "uri":format!("gs://oss-foundry-system-artifacts/releases/{id}/helper.tgz"),
+                "uri":format!("gs://test-system-artifacts/releases/{id}/helper.tgz"),
                 "sha256":"99260de496f61cfd61f2e25181c4f874a090487d651b8f98808a4494d00f52fd",
                 "bytes":8_361_100,"source_commit":"3db28864a5792178d5bbeb8c0684c8ee1bbeb7fa"})
         } else {
@@ -146,7 +146,7 @@ impl Fixture {
         let row = |pin: &Value, name: &str| json!({"archive":format!("{name}.tgz"),"sha256":pin["sha256"],"bytes":pin["bytes"],"sourceCommit":pin["source_commit"],"platform":{"os":os,"architecture":arch}});
         let catalog = json!({"completeSystem":true,"schemaVersion":1,"profile":{"schemaVersion":1,"name":"reader-test","artifacts":{"system-helper":row(&helper,"helper"),"agent":row(&agent_pin,"agent")},"services":{"agent":{"artifact":"agent"},"admission":{"artifact":"system-helper"}}},"applications":{"manifest":{"applications":{"agent":{"local":{"sourceRevision":owner}}}}}});
         let raw = serde_json::to_vec(&catalog).unwrap();
-        let manifest: ReleaseManifest = serde_json::from_value(json!({"schema_version":1,"generation":if id=="old" {1} else {2},"release_id":id,"system_version":id,"platform":platform(),"catalog":{"uri":format!("gs://oss-foundry-system-artifacts/releases/{id}/catalog.json"),"sha256":hash(&raw),"bytes":raw.len()},"artifacts":{"system-helper":helper,"agent":agent_pin},"compatibility":{"host_protocol_min":1,"host_protocol_max":1,"backward_compatible":false,"store_schema_ranges":{},"authored_owner_revision":owner}})).unwrap();
+        let manifest: ReleaseManifest = serde_json::from_value(json!({"schema_version":1,"generation":if id=="old" {1} else {2},"release_id":id,"system_version":id,"platform":platform(),"catalog":{"uri":format!("gs://test-system-artifacts/releases/{id}/catalog.json"),"sha256":hash(&raw),"bytes":raw.len()},"artifacts":{"system-helper":helper,"agent":agent_pin},"compatibility":{"host_protocol_min":1,"host_protocol_max":1,"backward_compatible":false,"store_schema_ranges":{},"authored_owner_revision":owner}})).unwrap();
         let envelope = Self::sign(key, &manifest);
         (
             manifest,
@@ -198,7 +198,7 @@ impl Fixture {
             release_dir: image.clone(),
             catalog_path: image.join("catalog.json"),
             trusted_public_key: root.join("key.pem"),
-            update_manifest_uri: String::new(),
+            update_manifest_uri: "gs://test-system-artifacts/channels/stable.json".into(),
             tenant_id: String::new(),
             installation_id: String::new(),
             status_bucket: String::new(),
@@ -253,7 +253,7 @@ impl Fixture {
             })
             .collect::<serde_json::Map<_, _>>();
         let entry = json!({"generation":1,"release_id":"old-track","components":components,
-            "targets":{&target:{"manifest":{"uri":"gs://oss-foundry-system-artifacts/releases/old/manifest.json",
+            "targets":{&target:{"manifest":{"uri":"gs://test-system-artifacts/releases/old/manifest.json",
                 "sha256":hash(&envelope),"bytes":envelope.len()},"components":self.old.artifacts.keys().collect::<Vec<_>>() }},
             "feature_flags":{"studio.release-details":true}});
         let manifest = json!({"schema_version":1,"tracks":{"general-release":entry,"early-release":entry,"developer-preview":entry}});

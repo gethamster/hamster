@@ -58,6 +58,30 @@ pub(crate) async fn execute_agent_with_maintenance(
 ) -> AppResult<Value> {
     execute_as(state, actor, id, input, CommandOrigin::Agent, maintenance).await
 }
+/// Retired Build requests may only read an already completed operation.
+/// This read-only check must precede both command reservation and upstream I/O.
+pub(crate) async fn require_recorded_build(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    actor: Uuid,
+    thread: Uuid,
+    operation: &str,
+) -> AppResult<()> {
+    let recorded = sqlx::query("SELECT result FROM commands WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND kind='external:build' AND request->>'threadId'=$4")
+        .bind(org).bind(actor).bind(operation).bind(thread.to_string()).fetch_optional(pool).await?;
+    let Some(recorded) = recorded else {
+        return Err(AppError::Invalid(
+            "Start delivery from an accepted scope.".into(),
+        ));
+    };
+    if recorded.get::<Option<Value>, _>("result").is_none() {
+        return Err(AppError::Conflict(
+            "This work submission is awaiting reconciliation. Inspect the recorded work.".into(),
+        ));
+    }
+    Ok(())
+}
+
 async fn execute_as(
     state: &AppState,
     actor: Uuid,
@@ -116,6 +140,9 @@ async fn execute_as(
     } else {
         input.action.clone()
     };
+    if input.action == "build" {
+        require_recorded_build(&state.pool, org, actor, id, &input.operation_id).await?;
+    }
     let receipt =
         claim_operation(&mut tx, org, actor, &input.operation_id, &kind, &request).await?;
     let replaying = receipt

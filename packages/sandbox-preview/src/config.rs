@@ -9,7 +9,7 @@ use url::Url;
 pub(crate) enum DeploymentProfile {
     #[default]
     Hosted,
-    StandaloneFoundry,
+    Standalone,
 }
 
 #[derive(Deserialize)]
@@ -18,6 +18,8 @@ struct Input {
     schema_version: u32,
     #[serde(default)]
     deployment_profile: DeploymentProfile,
+    #[serde(default)]
+    instance_id: Option<String>,
     domain: String,
     access_origin: String,
     access_ca_pem: String,
@@ -29,8 +31,8 @@ struct Input {
 struct TenantInput {
     tenant_id: String,
     origin: String,
-    foundry_origin: String,
-    foundry_ca_pem: String,
+    studio_origin: String,
+    studio_ca_pem: String,
     service_identity_file: String,
     workspace_id: String,
     sandbox_image: String,
@@ -51,7 +53,7 @@ pub struct Config {
 pub(crate) struct Tenant {
     pub id: String,
     pub origin: String,
-    pub foundry_origin: String,
+    pub studio_origin: String,
     pub http: reqwest::Client,
     pub identity: system_identity::ServiceClient,
     pub workspace: String,
@@ -140,7 +142,7 @@ impl Config {
     /// # Errors
     /// Rejects noncanonical standalone listener placement.
     pub fn validate_listeners(&self, control: &str, public: &str) -> anyhow::Result<()> {
-        if self.deployment_profile == DeploymentProfile::StandaloneFoundry {
+        if self.deployment_profile == DeploymentProfile::Standalone {
             ensure!(
                 control == "127.0.0.1:17322" && public == "127.0.0.1:17323",
                 "fixed standalone preview listeners required"
@@ -156,15 +158,27 @@ impl Config {
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let input: Input = serde_json::from_slice(&private_file(path, 1_048_576)?)
             .map_err(|_| anyhow::anyhow!("invalid preview configuration"))?;
-        let standalone = input.deployment_profile == DeploymentProfile::StandaloneFoundry;
-        let domain = if standalone {
-            "foundry.tryhamster.dev"
-        } else {
-            "tryhamster.dev"
-        };
+        let standalone = input.deployment_profile == DeploymentProfile::Standalone;
+        let domain = origin(&format!("https://{}", input.domain))?;
         ensure!(
-            input.schema_version == 1 && input.domain == domain && input.tenants.len() <= 128,
+            input.schema_version == 1
+                && domain.host_str() == Some(input.domain.as_str())
+                && matches!(domain.host(), Some(url::Host::Domain(_)))
+                && input.domain.contains('.')
+                && (standalone || input.domain == "tryhamster.dev")
+                && input.tenants.len() <= 128,
             "invalid preview configuration"
+        );
+        ensure!(
+            if standalone {
+                input
+                    .instance_id
+                    .as_deref()
+                    .is_some_and(crate::policy::sandbox_name)
+            } else {
+                input.instance_id.is_none()
+            },
+            "standalone deployments require an explicit instance_id"
         );
         let access_origin = if standalone {
             "https://127.0.0.1:17321"
@@ -177,7 +191,7 @@ impl Config {
         );
         ensure!(
             !standalone || input.tenants.len() == 1,
-            "one Foundry tenant required"
+            "one standalone tenant required"
         );
         client(&input.access_ca_pem)?;
         let mut tenants = HashMap::new();
@@ -186,30 +200,31 @@ impl Config {
             ensure!(
                 crate::policy::sandbox_name(&value.tenant_id)
                     && value.workspace_id == value.tenant_id
-                    && (!standalone || value.tenant_id == "foundry"),
+                    && (!standalone
+                        || Some(value.tenant_id.as_str()) == input.instance_id.as_deref()),
                 "invalid tenant placement"
             );
             let public_origin = if standalone {
-                "https://foundry.tryhamster.dev".to_owned()
+                format!("https://{}", input.domain)
             } else {
                 format!("https://{}.{}", value.tenant_id, input.domain)
             };
             ensure!(value.origin == public_origin, "invalid tenant origin");
             origin(&value.origin)?;
-            let foundry = origin(&value.foundry_origin)?;
+            let studio = origin(&value.studio_origin)?;
             let namespace = if value.tenant_id.len() <= 55 {
                 format!("team-{}", value.tenant_id)
             } else {
                 format!("team-{}", &crate::policy::digest(&value.tenant_id)[..24])
             };
-            let valid_foundry = if standalone {
-                value.foundry_origin == "https://127.0.0.1:17311"
+            let valid_studio = if standalone {
+                value.studio_origin == "https://127.0.0.1:17311"
             } else {
-                foundry.host_str()
+                studio.host_str()
                     == Some(format!("studio-internal.{namespace}.svc.cluster.local").as_str())
-                    && matches!(foundry.port_or_known_default(), Some(443 | 8443))
+                    && matches!(studio.port_or_known_default(), Some(443 | 8443))
             };
-            ensure!(valid_foundry, "invalid foundry origin");
+            ensure!(valid_studio, "invalid studio origin");
             let (image, hash) = value
                 .sandbox_image
                 .rsplit_once("@sha256:")
@@ -244,8 +259,8 @@ impl Config {
             let tenant = Arc::new(Tenant {
                 id: value.tenant_id,
                 origin: value.origin,
-                foundry_origin: value.foundry_origin,
-                http: client(&value.foundry_ca_pem)?,
+                studio_origin: value.studio_origin,
+                http: client(&value.studio_ca_pem)?,
                 identity,
                 workspace: value.workspace_id,
                 image: value.sandbox_image,

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://gethamster.com/contracts/v1/project-registration.schema.json",
-  "title": "Foundry project registration v1",
+  "title": "Studio project registration v1",
   "description": "Config payload. Strict JSON decoder rejects duplicates before schema evaluation. Semantic validation additionally checks UTF-8 byte length <=256 for name and unique IDs, slugs and repository identities. JSON Schema integer semantics alone do not distinguish 1 from 1.0; wire integers must be integer tokens.",
   "type": "object",
   "additionalProperties": false,
@@ -16,7 +16,7 @@
       "type": "integer"
     },
     "scope": {
-      "const": "foundry"
+      "const": "standalone"
     },
     "projects": {
       "type": "array",
@@ -63,7 +63,7 @@
             "x-maxUtf8Bytes": 256
           },
           "tenant_id": {
-            "const": "foundry"
+            "const": "standalone"
           },
           "concurrency": {
             "type": "integer",

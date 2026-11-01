@@ -134,7 +134,7 @@ pub(super) async fn accept_in_connection(
     let mut proof = checkpoint["payload"].clone();
     for (key, value) in [
         ("schema_version", json!(2)),
-        ("issuer", json!("foundry")),
+        ("issuer", json!("studio")),
         ("organization_id", json!(scope.org)),
         ("preview_id", preview["preview_id"].clone()),
         ("artifact_digest", preview["artifact_digest"].clone()),
@@ -161,7 +161,7 @@ pub(super) async fn accept_in_connection(
     let payload = serde_json::to_vec(&proof).map_err(|e| AppError::Internal(e.into()))?;
     let mut signer = Hmac::<Sha256>::new_from_slice(&key)
         .map_err(|_| AppError::Unavailable("Acceptance signing is unavailable.".into()))?;
-    signer.update(b"foundry-run-acceptance-v2\0");
+    signer.update(b"studio-run-acceptance-v2\0");
     signer.update(&payload);
     let signed = json!({"payload_b64":STANDARD.encode(payload),"signature_hex":hex::encode(signer.finalize().into_bytes()),"payload":proof});
     sqlx::query("INSERT INTO backend_acceptances(thread_id,operation_id,actor_id,checkpoint,preview,artifact_versions,policy_revision,proof) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING").bind(scope.id).bind(operation).bind(actor).bind(&checkpoint).bind(&preview).bind(&versions).bind(revision).bind(&signed).execute(&mut *tx).await?;

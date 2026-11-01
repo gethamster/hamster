@@ -19,11 +19,11 @@ import tempfile
 import time
 
 from release_track_source import production_prefix
+from track_catalog import load as load_catalog, template as catalog_template, is_standalone_target
 
 
 def source_manifest():
-    import operator_config
-    return operator_config.resolve_catalog(json.loads(Path('distribution/tracks.json').read_bytes()))
+    return load_catalog('distribution/tracks.json')
 
 
 def run(*args):
@@ -153,24 +153,25 @@ def pending_component(root, tools):
             print(json.dumps({'component': component, 'event_digest': artifact['sha256'], 'status': 'held',
                               'reason': 'signature, expected component pin, or target validation failed'}), flush=True)
             continue
-        if json.loads(proposed.read_bytes()) != source_manifest():
+        if load_catalog(proposed) != load_catalog('distribution/tracks.json'):
             return proposed
     return None
 
 
 def propose(path, repository):
     source = Path('distribution/tracks.json')
-    if json.loads(path.read_bytes()) == source_manifest():
+    candidate = catalog_template(load_catalog(path))
+    if candidate == json.loads(source.read_bytes()):
         return {'status': 'current'}
-    fingerprint = hashlib.sha256(path.read_bytes()).hexdigest()
+    fingerprint = hashlib.sha256(json.dumps(candidate, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     branch = 'codex/release-track-' + fingerprint[:24]
     # The PR is the durable polling record across scheduled runs and restarts.
     existing = json.loads(run('gh', 'pr', 'list', '--repo', repository, '--head', branch,
                               '--state', 'all', '--json', 'number,url,state', '--limit', '1'))
     if existing:
-        return advance_proposal(repository, existing[0]['number'], branch, json.loads(path.read_bytes()))
+        return advance_proposal(repository, existing[0]['number'], branch, candidate)
     run('git', 'switch', '-c', branch)
-    source.write_text(json.dumps(json.loads(path.read_bytes()), indent=2, ensure_ascii=False) + '\n')
+    source.write_text(json.dumps(candidate, indent=2, ensure_ascii=False) + '\n')
     run('git', 'add', '--', str(source))
     run('git', '-c', 'user.name=System releases', '-c', 'user.email=system-releases@users.noreply.github.com',
         'commit', '-m', 'chore: update qualified release tracks')
@@ -186,7 +187,7 @@ def preflight(envelope, key, tools, directory):
     sys.path.insert(0, str(tools))
     rollout = importlib.import_module('track_rollout')
     manifest = rollout.verify(envelope.read_bytes(), key)
-    if manifest != source_manifest():
+    if manifest != load_catalog('distribution/tracks.json'):
         raise ValueError('Signed preflight manifest differs from accepted source')
     spec = importlib.util.spec_from_file_location('system_track_proposal', Path(__file__).with_name('update-release-tracks.py'))
     proposal = importlib.util.module_from_spec(spec)
@@ -340,7 +341,7 @@ def main():
     operator_config.bucket('SYSTEM_STATE_BUCKET')
     operator_config.kms_arguments()
     accepted_source = source_manifest()
-    if any(target in ('foundry-linux-x86_64', 'standalone-linux-x86_64')
+    if any(is_standalone_target(target)
            for entry in accepted_source['tracks'].values() for target in entry['targets']):
         import standalone_release
         standalone_release.native.validate_deployment()

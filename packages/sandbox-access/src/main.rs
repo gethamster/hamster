@@ -21,7 +21,11 @@ async fn main() -> anyhow::Result<()> {
         .timeout(std::time::Duration::from_secs(10))
         .build()?;
     let app = App {
-        store: Store::open_for_profile(&config.state_dir, config.deployment_profile)?,
+        store: Store::open_for_profile(
+            &config.state_dir,
+            config.deployment_profile,
+            config.instance_id.as_deref(),
+        )?,
         identity: Identity::load(&config)?,
         http,
         upstream: Upstream::new(&ca)?,

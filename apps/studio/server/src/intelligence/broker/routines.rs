@@ -71,7 +71,7 @@ pub(super) async fn routine_claim(state: &AppState, args: &Value) -> AppResult<V
         };
         owner_tx.commit().await?;
         let arguments: Value = row.get("arguments");
-        let external = arguments["_foundryExternalGrantId"]
+        let external = arguments["_studioExternalGrantId"]
             .as_str()
             .map(str::parse::<Uuid>)
             .transpose()

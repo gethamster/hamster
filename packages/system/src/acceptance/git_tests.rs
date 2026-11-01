@@ -159,7 +159,7 @@ fn existing_receipt_and_wrong_scope_fail_before_network_calls() {
     let dir = state();
     let receipt = dir.path().join("receipt.json");
     let fixture = Fixture::good();
-    assert!(run_with("foundry", dir.path(), dir.path(), &receipt, &fixture).is_err());
+    assert!(run_with("standalone", dir.path(), dir.path(), &receipt, &fixture).is_err());
     std::fs::write(&receipt, "existing").unwrap();
     assert!(run_with("local", dir.path(), dir.path(), &receipt, &fixture).is_err());
     assert!(fixture.calls.lock().unwrap().is_empty());

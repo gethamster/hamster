@@ -27,7 +27,7 @@ test("sidebar saves its preference independently and survives unavailable storag
     saveSidebarCollapsed({ setItem: (...args) => writes.push(args) }, true),
     true,
   );
-  assert.deepEqual(writes, [["foundry-sidebar", "collapsed"]]);
+  assert.deepEqual(writes, [["studio-sidebar", "collapsed"]]);
   assert.equal(
     saveSidebarCollapsed(
       {

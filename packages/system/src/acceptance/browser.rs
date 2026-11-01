@@ -13,10 +13,10 @@ use std::{io::Read, path::Path, sync::Arc, time::Duration};
 pub fn run(scope: &str, state: &Path) -> Result<Value> {
     let credentials = credentials(state, scope)?;
     let own = origin(scope)?;
-    let other = origin(if scope == "foundry" {
+    let other = origin(if scope == "standalone" {
         "local"
     } else {
-        "foundry"
+        "standalone"
     })?;
     let jar = Arc::new(Jar::default());
     let client = Client::builder()
@@ -40,9 +40,9 @@ pub fn run(scope: &str, state: &Path) -> Result<Value> {
 
 fn origin(scope: &str) -> Result<String> {
     match scope {
-        "foundry" => Ok("http://foundry.localhost:17300".into()),
+        "standalone" => Ok("http://standalone.localhost:17300".into()),
         "local" => Ok("http://local.localhost:17400".into()),
-        _ => bail!("browser acceptance requires Foundry or Local"),
+        _ => bail!("browser acceptance requires Standalone or Local"),
     }
 }
 

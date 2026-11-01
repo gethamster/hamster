@@ -74,7 +74,7 @@ try {
     await writeFile(`${output}/results.json`, JSON.stringify({ passed: checks, browserErrors: failures.length }, null, 2));
   }
   await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
-  const logout = await context.request.post('/auth/session/end', { headers: { Origin: origin, 'X-Foundry-CSRF': session.csrfToken }, data: {} });
+  const logout = await context.request.post('/auth/session/end', { headers: { Origin: origin, 'X-Studio-CSRF': session.csrfToken }, data: {} });
   assert.equal(logout.status(), 200);
   await page.goto('/');
   await page.getByRole('form', { name: 'Sign in', exact: true }).waitFor();
@@ -90,7 +90,7 @@ try {
     if (response.status() === 200) {
       const session = await response.json();
       const logout = await context.request.post('/auth/session/end', {
-        headers: { Origin: origin, 'X-Foundry-CSRF': session.csrfToken }, data: {},
+        headers: { Origin: origin, 'X-Studio-CSRF': session.csrfToken }, data: {},
       });
       assert.equal(logout.status(), 200, 'The test could not end its own browser session.');
     } else {

@@ -21,8 +21,8 @@ pub(super) const FEEDBACK: [&str; 3] = [
     "Please make an unknown operation return HTTP 400 rather than silently using addition. Add a regression test, run cargo test --locked, and commit on the same branch.",
     "Please display singular 1 note and plural 2 notes correctly. Cover zero, one, and multiple notes, run cargo test --locked, and commit on this same branch.",
 ];
-pub(super) const FOUNDRY_FEEDBACK: &str = "On this same Run branch, revise the Signals /healthz JSON response to also include contract:\"foundry-v1\". Extend the regression test to require the new field and preserve status and service. Commit the revision on this branch. Validate with docker build --target checks .; the host sandbox does not include Go.";
-const FOUNDRY_OBJECTIVE: &str = "In the Foundry system project, update the Signals Go service health endpoint in internal/signals/server.go to include JSON service:\"signals\" alongside status:\"ok\". Add a meaningful Go regression test for the response. Commit your change on this Run branch and preserve all other Signals behavior. Validate with docker build --target checks . because Go runs in the pinned Docker builder rather than the host sandbox. This is a bounded system-component change, not a new project.";
+pub(super) const STUDIO_FEEDBACK: &str = "On this same Run branch, revise the Signals /healthz JSON response to also include contract:\"studio-v1\". Extend the regression test to require the new field and preserve status and service. Commit the revision on this branch. Validate with docker build --target checks .; the host sandbox does not include Go.";
+const STUDIO_OBJECTIVE: &str = "In the Studio system project, update the Signals Go service health endpoint in internal/signals/server.go to include JSON service:\"signals\" alongside status:\"ok\". Add a meaningful Go regression test for the response. Commit your change on this Run branch and preserve all other Signals behavior. Validate with docker build --target checks . because Go runs in the pinned Docker builder rather than the host sandbox. This is a bounded system-component change, not a new project.";
 
 fn options(args: &[String]) -> Result<BTreeMap<String, String>> {
     let mut options = BTreeMap::new();
@@ -37,12 +37,12 @@ fn options(args: &[String]) -> Result<BTreeMap<String, String>> {
                 "--allow-model",
                 "--wait-seconds",
                 "--build-receipt",
-                "--foundry-state-dir",
+                "--studio-state-dir",
                 "--builder-image",
                 "--runtime-image",
                 "--local-state",
                 "--scenario",
-                "--foundry-key",
+                "--studio-key",
                 "--session-id",
                 "--run-id"
             ]
@@ -75,7 +75,7 @@ fn run_with(
 ) -> Result<Value> {
     ensure!(
         args.len() >= 2,
-        "usage: system acceptance <local|foundry> <stage> --state-dir PATH --key ID"
+        "usage: system acceptance <local|standalone> <stage> --state-dir PATH --key ID"
     );
     let opts = options(&args[2..])?;
     let get = |name: &str| {
@@ -131,8 +131,8 @@ fn run_with(
             "continue-feedback" => acceptance.continue_feedback(wait),
             "release" => acceptance.release(wait),
             "verify-suite" => acceptance.verify_suite_with_key(
-                Path::new(get("--foundry-state-dir")?),
-                opts.get("--foundry-key")
+                Path::new(get("--studio-state-dir")?),
+                opts.get("--studio-key")
                     .map(String::as_str)
                     .unwrap_or("signals-accept-001"),
             ),
@@ -194,12 +194,12 @@ impl Acceptance {
             .unwrap_or(0)
     }
     fn submission(&self) -> Value {
-        json!({"tenant_id":self.scope,"project_id":self.project_id,"thread_id":format!("{}-{}-thread",self.key,self.project),"brief_id":format!("{}-{}-brief",self.key,self.project),"objective":if self.scope=="local"{OBJECTIVES[self.index()]}else{FOUNDRY_OBJECTIVE}})
+        json!({"tenant_id":self.scope,"project_id":self.project_id,"thread_id":format!("{}-{}-thread",self.key,self.project),"brief_id":format!("{}-{}-brief",self.key,self.project),"objective":if self.scope=="local"{OBJECTIVES[self.index()]}else{STUDIO_OBJECTIVE}})
     }
     fn submit(&mut self) -> Result<Value> {
         ensure!(
             self.scope == "local",
-            "Foundry requires real Discovery agent submission"
+            "Studio requires real Discovery agent submission"
         );
         let started = Instant::now();
         let payload = self.submission();
@@ -235,14 +235,14 @@ impl Acceptance {
         let started = Instant::now();
         let mut identity = self.identity();
         if identity["session_id"].as_str().is_none() {
-            if self.scope == "foundry" {
+            if self.scope == "standalone" {
                 ensure!(
                     allow_model,
-                    "Foundry requires explicit --allow-model after Local agent quiescence"
+                    "Studio requires explicit --allow-model after Local agent quiescence"
                 );
                 ensure!(
                     self.has_stage("workspace_ready"),
-                    "verify Foundry seed and workspace before model work"
+                    "verify Studio seed and workspace before model work"
                 );
             }
             let message = format!(
@@ -307,13 +307,13 @@ impl Acceptance {
         self.receipt["stages"].as_array().is_some_and(|stages| {
             stages.iter().any(|s| {
                 s["stage"] == stage
-                    && (self.scope == "foundry" || s["project_id"] == self.project_id)
+                    && (self.scope == "standalone" || s["project_id"] == self.project_id)
             })
         })
     }
     fn wait_worker(&mut self, wait: u64) -> Result<Value> {
-        if self.scope == "foundry" {
-            return self.wait_foundry(wait);
+        if self.scope == "standalone" {
+            return self.wait_studio(wait);
         }
         let started = Instant::now();
         loop {
@@ -328,7 +328,7 @@ impl Acceptance {
                 ensure!(valid_sha(head), "worker lacks valid committed branch");
                 let stages = self.receipt["stages"].as_array().unwrap();
                 let scoped = |entry: &&Value| {
-                    self.scope == "foundry" || entry["project_id"] == self.project_id
+                    self.scope == "standalone" || entry["project_id"] == self.project_id
                 };
                 let previous = stages
                     .iter()
@@ -369,7 +369,7 @@ impl Acceptance {
                         again(started, wait, 5)?;
                         continue;
                     }
-                    if self.scope == "foundry" {
+                    if self.scope == "standalone" {
                         self.record("feedback_revision_committed", started, branch.clone())?;
                     }
                 }
@@ -378,7 +378,7 @@ impl Acceptance {
             again(started, wait, 5)?;
         }
     }
-    fn wait_foundry(&mut self, wait: u64) -> Result<Value> {
+    fn wait_studio(&mut self, wait: u64) -> Result<Value> {
         let started = Instant::now();
         let identity = self.identity();
         let first = identity["commit_sha"].as_str();
@@ -419,7 +419,7 @@ impl Acceptance {
             }
             ensure!(
                 summary["status"] != "failed" && summary["status"] != "cancelled",
-                "Foundry worker held; repair same Run"
+                "Studio worker held; repair same Run"
             );
             again(started, wait, 5)?;
         }

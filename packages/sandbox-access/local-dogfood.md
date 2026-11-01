@@ -7,10 +7,10 @@ backend still supplies its tenant credential and authenticated context to the
 production proxy; that proxy mints scoped JWTs validated by the gateway. OpenShell
 commands, files, preview forwarding and Kata execution are never mocked.
 
-Only the owning Foundry authorization endpoint is a test fixture. It checks the
+Only the owning Studio authorization endpoint is a test fixture. It checks the
 tenant credential, actor, organization, conversation, project, operation UUID,
 action and one bound sandbox name. This proves the System transport/runtime
-chain. It does not qualify Google provisioning or real provider/Foundry login.
+chain. It does not qualify Google provisioning or real provider/Studio login.
 Those remain separate product acceptance gates.
 
 Prepare a fresh private configuration file (`0600`) containing:

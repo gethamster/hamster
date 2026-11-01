@@ -403,9 +403,9 @@ fn cli_rejects_work_driving_browser_commands_before_constructing_driver() {
 }
 
 #[test]
-fn cli_foundry_default_and_missing_browser_attachment_hold_without_model_dispatch() {
+fn cli_studio_default_and_missing_browser_attachment_hold_without_model_dispatch() {
     for browser in [false, true] {
-        let scope = if browser { "local" } else { "foundry" };
+        let scope = if browser { "local" } else { "standalone" };
         let (dir, _) = setup(scope);
         let mut servers = Servers::new();
         servers.serve(4, vec![Reply::observation()]);

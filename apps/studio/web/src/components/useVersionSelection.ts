@@ -2,7 +2,7 @@ import { useState } from "react";
 
 /** Keep a panel's selected snapshot across refresh without changing shared content. */
 export function useVersionSelection(identity: string, fallback = "latest"): [string, (value: string) => void] {
-  const key = `foundry:version:${identity}`;
+  const key = `studio:version:${identity}`;
   const read = () => {
     try { return window.sessionStorage.getItem(key) || fallback; }
     catch { return fallback; }

@@ -1,4 +1,4 @@
-//! Promote immutable, accepted Foundry artifacts without rebuilding.
+//! Promote immutable, accepted Studio artifacts without rebuilding.
 mod registry;
 mod request;
 mod runtime;

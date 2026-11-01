@@ -160,7 +160,7 @@ pub fn start_poller() -> Option<tokio::task::JoinHandle<()>> {
         .filter(|p| p.is_absolute())?;
     let state = installation().ok()?;
     let scope = std::env::var("STUDIO_SYSTEM_UPDATE_SCOPE").ok()?;
-    if !matches!(scope.as_str(), "local" | "foundry") {
+    if !matches!(scope.as_str(), "local" | "studio") {
         return None;
     }
     Some(tokio::spawn(async move {

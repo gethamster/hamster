@@ -12,7 +12,7 @@ services:
     networks: [deployment]
     restart: unless-stopped
     labels:
-      foundry.owner: candidate-preview-forwarder
+      studio.owner: candidate-preview-forwarder
 networks:
   deployment:
     external: true

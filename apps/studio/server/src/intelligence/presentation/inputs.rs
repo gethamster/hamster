@@ -66,10 +66,10 @@ pub async fn capture_native_inputs(state:&AppState,context:&ExecutionContext)->A
 fn eve_delivery(org: Uuid, conversation: Uuid, operation: &str) -> String {
     let identity = json!([
         "eve:create-session:v1",
-        "foundry-service",
-        "foundry",
+        "studio-service",
+        "studio",
         "service",
-        format!("foundry:{org}:{conversation}"),
+        format!("studio:{org}:{conversation}"),
         operation
     ]);
     let digest = hex::encode(Sha256::digest(identity.to_string().as_bytes()));
@@ -110,7 +110,7 @@ async fn native_respondent(state:&AppState,conversation:&conversations::Conversa
     }
     let replies=sqlx::query("SELECT id,respondent_id FROM intelligence_native_inputs WHERE org_id=$1 AND conversation_id=$2 AND reply_operation_id IS NOT NULL").bind(conversation.org).bind(conversation.id).fetch_all(&state.pool).await?;
     for reply in replies {
-        let delivery=eve_delivery(conversation.org,conversation.id,&format!("foundry-input:{}",reply.get::<Uuid,_>("id")));
+        let delivery=eve_delivery(conversation.org,conversation.id,&format!("studio-input:{}",reply.get::<Uuid,_>("id")));
         if ids.contains(&delivery.as_str()) {actors.insert(reply.get::<Uuid,_>("respondent_id"));}
     }
     for delivery in ids {
@@ -641,7 +641,7 @@ async fn dispatch_reply(
     ))?;
     let clients = Clients::configured(conversation.org)?;
     // This stable delivery ID is frozen locally before the harness sees the callback.
-    let delivery = format!("foundry-input:{}", row.get::<Uuid, _>("id"));
+    let delivery = format!("studio-input:{}", row.get::<Uuid, _>("id"));
     let continuation = crate::intelligence::outreach::resume_identity_in_tx(
         state,
         &mut tx,

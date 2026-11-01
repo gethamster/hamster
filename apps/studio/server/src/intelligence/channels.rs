@@ -75,15 +75,15 @@ pub async fn auth(
             .await?;
     tx.commit().await?;
     let execution = owner.execution();
-    let mut attrs = json!({"foundry_organization_id":context.organization_id.to_string(),"foundry_actor_id":context.actor_id.to_string(),"foundry_conversation_id":conversation.to_string(),"foundry_tenant_id":execution.tenant_id,"foundry_project_id":execution.project_id});
+    let mut attrs = json!({"studio_organization_id":context.organization_id.to_string(),"studio_actor_id":context.actor_id.to_string(),"studio_conversation_id":conversation.to_string(),"studio_tenant_id":execution.tenant_id,"studio_project_id":execution.project_id});
     if let Some(grant) = context.external_grant_id {
-        attrs["foundry_external_grant_id"] = json!(grant.to_string());
+        attrs["studio_external_grant_id"] = json!(grant.to_string());
     }
     if let Some(grant) = context.automation_grant_id {
-        attrs["foundry_automation_grant_id"] = json!(grant.to_string())
+        attrs["studio_automation_grant_id"] = json!(grant.to_string())
     }
     Ok(
-        json!({"attributes":attrs,"authenticator":"foundry-service","issuer":"foundry","principalId":format!("foundry:{}:{conversation}",context.organization_id),"principalType":"service","subject":context.actor_id.to_string()}),
+        json!({"attributes":attrs,"authenticator":"studio-service","issuer":"studio","principalId":format!("studio:{}:{conversation}",context.organization_id),"principalType":"service","subject":context.actor_id.to_string()}),
     )
 }
 #[derive(Deserialize, serde::Serialize)]

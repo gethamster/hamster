@@ -65,7 +65,7 @@ mod tests {
         format!(
             "SERVICE_GRANTS_JSON='{}'\nEXPRESS_SESSION_SECRET='{}'\n",
             json!([{
-                "caller_id":"deliver-controller", "tenant_id":"foundry",
+                "caller_id":"deliver-controller", "tenant_id":"standalone",
                 "project_id":"system-operations", "token_sha256":"a".repeat(64),
                 "allowed_operations":["observations:create"]
             }]),
@@ -93,7 +93,7 @@ mod tests {
             .unwrap(),
             "d".repeat(64)
         );
-        let other = json!([{"caller_id":"other","tenant_id":"foundry","project_id":"other","token_sha256":"b".repeat(64),"allowed_operations":["findings:create"]}]);
+        let other = json!([{"caller_id":"other","tenant_id":"standalone","project_id":"other","token_sha256":"b".repeat(64),"allowed_operations":["findings:create"]}]);
         let with_other = format!("SERVICE_GRANTS_JSON='{other}'\nCUSTOM='keep'\n");
         let merged = reconcile_env(&with_other, &expected()).unwrap();
         let grants: Vec<Value> =

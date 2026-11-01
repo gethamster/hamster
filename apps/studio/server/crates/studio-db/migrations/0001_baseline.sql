@@ -2422,7 +2422,7 @@ BEGIN
  RETURN NEW;
 END $$;
 
-CREATE FUNCTION foundry_security_parent_guard() RETURNS trigger
+CREATE FUNCTION studio_security_parent_guard() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 DECLARE cyclic BOOLEAN;
@@ -2566,8 +2566,8 @@ SET default_table_access_method = heap;
 -- Triggers
 -- ============================================================================
 
-CREATE TRIGGER business_units_security_parent_guard BEFORE INSERT OR UPDATE OF parent_id ON business_units FOR EACH ROW EXECUTE FUNCTION foundry_security_parent_guard();
-CREATE TRIGGER resources_security_parent_guard BEFORE INSERT OR UPDATE OF parent_id ON resources FOR EACH ROW EXECUTE FUNCTION foundry_security_parent_guard();
+CREATE TRIGGER business_units_security_parent_guard BEFORE INSERT OR UPDATE OF parent_id ON business_units FOR EACH ROW EXECUTE FUNCTION studio_security_parent_guard();
+CREATE TRIGGER resources_security_parent_guard BEFORE INSERT OR UPDATE OF parent_id ON resources FOR EACH ROW EXECUTE FUNCTION studio_security_parent_guard();
 CREATE TRIGGER external_decision_challenge_immutable BEFORE INSERT OR UPDATE ON external_decision_challenges FOR EACH ROW EXECUTE FUNCTION external_decision_challenge_immutable();
 CREATE TRIGGER preserve_grant_native_budget BEFORE UPDATE ON intelligence_automation_grants FOR EACH ROW EXECUTE FUNCTION preserve_native_budget();
 CREATE TRIGGER preserve_invocation_native_budget BEFORE UPDATE ON intelligence_invocations FOR EACH ROW EXECUTE FUNCTION preserve_native_budget();

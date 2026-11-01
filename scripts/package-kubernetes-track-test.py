@@ -46,7 +46,7 @@ def package(root):
     manifest = dict(formatVersion=1,application=dict(id='system-agent',version='0.1.0',revision='source:'+source_sha),
         source=dict(gitCommit='a'*40,dirty=False,sha256=source_sha,files=sources,packagedFiles=sources),
         adamSdk=owner.sdk_identity(app),platform=dict(os='Linux',architecture='x86_64',rustTarget='x86_64-unknown-linux-gnu'),
-        build=dict(profile='release',rustc='fixture',execution=dict(profile='foundry',sandboxBackend='openshell',
+        build=dict(profile='release',rustc='fixture',execution=dict(profile='studio',sandboxBackend='openshell',
             modelProvider='vertex',modelId='gemini-4-argon',contextWindowTokens=32768)),
         artifacts=dict(binarySha256=binary_sha,compiledManifestSha256=records[0]['sha256'],
             sourceGraphSha256=graph,nativeDeploymentId=owner.deployment_identity(graph,binary_sha)),files=owner.inventory(root))

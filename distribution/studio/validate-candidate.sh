@@ -6,8 +6,8 @@ set -a
 # Trusted operator-owned shell syntax; do not accept a browser-supplied path.
 source "$config_path"
 set +a
-[[ "${CANDIDATE:-}" == foundry || "${CANDIDATE:-}" == local ]] || {
-  echo 'Use the isolated foundry or local candidate name' >&2; exit 1;
+[[ "${CANDIDATE:-}" == studio || "${CANDIDATE:-}" == local ]] || {
+  echo 'Use the isolated studio or local candidate name' >&2; exit 1;
 }
 for image_key in CANDIDATE_ADAM_IMAGE CANDIDATE_HORDE_IMAGE CANDIDATE_BRIDGE_IMAGE CANDIDATE_RELEASES_IMAGE CANDIDATE_SIGNALS_IMAGE; do
   image="${!image_key:-}"

@@ -100,7 +100,7 @@ pub fn write_runtime_files(layout: &Layout, secrets: &Secrets) -> Result<()> {
     )?;
     write(
         "mcp-service.env.json",
-        json!({"ADAM_FOUNDRY_SERVICE_SECRET":secrets.service_secret}),
+        json!({"ADAM_STUDIO_SERVICE_SECRET":secrets.service_secret}),
     )?;
     write("execution.json", execution(secrets, None))?;
     write(

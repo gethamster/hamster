@@ -246,7 +246,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(created.len(), 2, "a new session generation was created");
     assert_eq!(
         created[1]["operationId"],
-        format!("foundry-prewarm:{conversation}:2")
+        format!("studio-prewarm:{conversation}:2")
     );
     let messages = harness.messages.lock().unwrap().clone();
     let context = messages.last().unwrap()["clientContext"]
@@ -389,7 +389,7 @@ async fn command(
         .fetch_one(pool)
         .await?;
     let cookie = format!(
-        "foundry-session-{:x}",
+        "studio-session-{:x}",
         Sha256::digest("http://localhost".as_bytes())
     );
     let input = json!({"operationId":Uuid::new_v4().to_string(),"expectedVersion":version,"action":"message","payload":{"text":text}});
@@ -401,7 +401,7 @@ async fn command(
                 .uri(format!("/api/v1/threads/{thread}/commands"))
                 .header("Content-Type", "application/json")
                 .header("Origin", "http://localhost")
-                .header("X-Foundry-CSRF", "synthetic-csrf")
+                .header("X-Studio-CSRF", "synthetic-csrf")
                 .header(
                     "Cookie",
                     format!("{}={token}", &cookie[..cookie.len() - 52]),
