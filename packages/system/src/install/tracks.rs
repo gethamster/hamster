@@ -183,6 +183,16 @@ fn validate_forward(state: &Path, next: &Value) -> Result<()> {
         return Ok(());
     }
     let installed: Value = serde_json::from_slice(&read_bounded(&path, MAX_TARGET_BYTES)?)?;
+    // Opaque versions are ordered by newer signed entries on the installed
+    // track. Switching tracks still needs comparable versions or identical bytes.
+    let same_track_update = installed["track"]
+        .as_str()
+        .zip(next["track"].as_str())
+        .is_some_and(|(old, new)| old == new)
+        && installed["generation"]
+            .as_u64()
+            .zip(next["generation"].as_u64())
+            .is_some_and(|(old, new)| new > old);
     // A publication counter does not authorize changing installed software backwards.
     let versions = installed["component_versions"]
         .as_object()
@@ -211,7 +221,7 @@ fn validate_forward(state: &Path, next: &Value) -> Result<()> {
                 "selected track would downgrade {id}; waiting for a compatible release"
             ),
             _ => ensure!(
-                unchanged,
+                unchanged || same_track_update,
                 "cannot establish forward compatibility for opaque component version {id}"
             ),
         }
@@ -612,6 +622,39 @@ mod tests {
             )
             .is_ok()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn same_track_opaque_update_requires_a_newer_generation() -> Result<()> {
+        let state = tempfile::tempdir()?;
+        let installed = snapshot(
+            "developer-preview",
+            2,
+            "46426bc4782ac75b30d320348cac1d913a7d9de5",
+            "old-artifact",
+        );
+        commit_snapshot(state.path(), &installed)?;
+        let candidate = snapshot(
+            "developer-preview",
+            3,
+            "aa8e9bd9cc88d212f13c5a2a21507fd16c887554",
+            "new-artifact",
+        );
+        validate_forward(state.path(), &candidate)?;
+        let mut same_generation = candidate.clone();
+        same_generation["generation"] = json!(2);
+        same_generation["manifest_digest"] = installed["manifest_digest"].clone();
+        assert!(validate_forward(state.path(), &same_generation).is_err());
+        let mut same_version = candidate.clone();
+        same_version["component_versions"] = installed["component_versions"].clone();
+        assert!(validate_forward(state.path(), &same_version).is_err());
+        let mut switched = candidate;
+        switched["track"] = json!("general-release");
+        assert!(validate_forward(state.path(), &switched).is_err());
+        switched["artifact_digests"] = installed["artifact_digests"].clone();
+        validate_forward(state.path(), &switched)?;
+        assert_eq!(public_snapshot(state.path())?, installed);
         Ok(())
     }
 
