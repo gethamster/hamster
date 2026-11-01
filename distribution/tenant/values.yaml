@@ -6,9 +6,11 @@ images:
   agent: ""
   nginx: ""
 secrets:
-  environment: system-environment
+  studioEnvironment: studio-env
+  nativeEnvironment: native-env
+  runtimeIdentity: runtime-identity
+  tenantIdentity: tenant-identity
   database: postgres
-  sandboxAccess: sandbox-access
   platformCa: platform-ca
   studioTls: studio-tls
 native:

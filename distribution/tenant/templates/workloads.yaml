@@ -17,13 +17,23 @@ spec:
     spec:
       automountServiceAccountToken: false
       securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      initContainers:
+        - name: runtime-identity-files
+          image: {{ .Values.images.nginx | quote }}
+          command: [/bin/sh, -ec, "umask 077; cp -L /source/* /target/; cp -L /root-identity/service-key.json /target/service-key.json; chmod 600 /target/*"]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {cpu: 100m, memory: 32Mi}}
+          volumeMounts:
+            - {name: runtime-identity-source, mountPath: /source, readOnly: true}
+            - {name: runtime-identity, mountPath: /target}
+            - {name: tenant-identity, mountPath: /root-identity, readOnly: true}
       containers:
         - name: studio
           image: {{ .Values.images.studio | quote }}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           ports: [{name: app, containerPort: 8080}]
           envFrom:
-            - secretRef: {name: {{ .Values.secrets.environment | quote }}}
+            - secretRef: {name: {{ .Values.secrets.studioEnvironment | quote }}}
           env:
             - {name: DATABASE_URL, valueFrom: {secretKeyRef: {name: {{ .Values.secrets.database | quote }}, key: DATABASE_URL}}}
             - {name: FOUNDRY_BIND, value: "0.0.0.0:8080"}
@@ -31,13 +41,16 @@ spec:
             - {name: FOUNDRY_INSTALLATION, value: cloud}
             - {name: FOUNDRY_PUBLIC_ORIGIN, value: {{ .Values.publicOrigin | quote }}}
             - {name: STUDIO_SYSTEM_AGENT_URL, value: "http://native-agent.{{ .Release.Namespace }}.svc.cluster.local:8080/"}
-            - {name: FOUNDRY_FEDERATION_MODE, value: tenant}
-            - {name: FOUNDRY_FEDERATION_DASHBOARD_ORIGIN, value: {{ .Values.dashboardOrigin | quote }}}
             - {name: FOUNDRY_FEDERATION_TENANT_ID, value: {{ .Values.tenantId | quote }}}
+            - {name: STUDIO_SANDBOX_ACCESS_TENANT, value: {{ .Values.tenantId | quote }}}
+            - {name: SYSTEM_SERVICE_IDENTITY_FILE, value: /run/system-identity/studio.json}
+            - {name: STUDIO_ZITADEL_SERVICE_KEY_FILE, value: /run/system-identity/service-key.json}
           readinessProbe: {httpGet: {path: /healthz, port: app}}
           livenessProbe: {httpGet: {path: /healthz, port: app}, initialDelaySeconds: 30}
           resources: {requests: {cpu: 250m, memory: 256Mi}, limits: {cpu: "1", memory: 1Gi}}
-          volumeMounts: [{name: temporary, mountPath: /tmp}]
+          volumeMounts:
+            - {name: temporary, mountPath: /tmp}
+            - {name: runtime-identity, mountPath: /run/system-identity, readOnly: true}
         - name: tenant-edge
           image: {{ .Values.images.nginx | quote }}
           command: [/usr/sbin/nginx, -c, /etc/nginx/platform.conf, -g, "daemon off;"]
@@ -50,6 +63,22 @@ spec:
             - {name: edge-config, mountPath: /etc/nginx/platform.conf, subPath: nginx.conf, readOnly: true}
             - {name: studio-tls, mountPath: /etc/studio-tls, readOnly: true}
       volumes:
+        - name: runtime-identity-source
+          secret:
+            secretName: {{ .Values.secrets.runtimeIdentity | quote }}
+            defaultMode: 0444
+            items:
+              - {key: studio.json, path: studio.json}
+              - {key: studio.secret, path: studio.secret}
+              - {key: api.secret, path: api.secret}
+              - {key: exchange.secret, path: exchange.secret}
+        - name: tenant-identity
+          secret:
+            secretName: {{ .Values.secrets.tenantIdentity | quote }}
+            defaultMode: 0444
+            items: [{key: service-key.json, path: service-key.json}]
+        - name: runtime-identity
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
         - name: temporary
           emptyDir: {sizeLimit: 256Mi}
         - name: edge-config
@@ -77,16 +106,25 @@ spec:
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 60
       securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      initContainers:
+        - name: runtime-identity-files
+          image: {{ .Values.images.nginx | quote }}
+          command: [/bin/sh, -ec, "umask 077; cp -L /source/* /target/; chmod 600 /target/*"]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {cpu: 100m, memory: 32Mi}}
+          volumeMounts:
+            - {name: runtime-identity-source, mountPath: /source, readOnly: true}
+            - {name: runtime-identity, mountPath: /target}
       containers:
         - name: native-agent
           image: {{ .Values.images.agent | quote }}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           ports: [{name: http, containerPort: 8080}]
           envFrom:
-            - secretRef: {name: {{ .Values.secrets.environment | quote }}}
-            - secretRef: {name: {{ .Values.secrets.sandboxAccess | quote }}}
+            - secretRef: {name: {{ .Values.secrets.nativeEnvironment | quote }}}
           env:
             - {name: SYSTEM_AGENT_SANDBOX_BACKEND, value: openshell}
+            - {name: SYSTEM_SERVICE_IDENTITY_FILE, value: /run/system-identity/runtime.json}
             - {name: SYSTEM_AGENT_EXPECTED_DEPLOYMENT_ID, value: {{ .Values.native.deploymentId | quote }}}
             - {name: SYSTEM_AGENT_STATE_DIR, value: /data/native}
             - {name: ADAM_DB, value: /data/native/native-adam.db}
@@ -102,10 +140,21 @@ spec:
           livenessProbe: {httpGet: {path: /eve/v1/health, port: http}, initialDelaySeconds: 60}
           resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {cpu: "2", memory: 2Gi}}
           volumeMounts:
+            - {name: runtime-identity, mountPath: /run/system-identity, readOnly: true}
             - {name: data, mountPath: /data}
             - {name: temporary, mountPath: /tmp}
             - {name: platform-ca, mountPath: /etc/platform, readOnly: true}
       volumes:
+        - name: runtime-identity-source
+          secret:
+            secretName: {{ .Values.secrets.runtimeIdentity | quote }}
+            defaultMode: 0444
+            items:
+              - {key: runtime.json, path: runtime.json}
+              - {key: runtime.secret, path: runtime.secret}
+              - {key: api.secret, path: api.secret}
+        - name: runtime-identity
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
         - name: temporary
           emptyDir: {sizeLimit: 256Mi}
         - name: platform-ca

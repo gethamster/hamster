@@ -33,7 +33,7 @@ class TenantChart(unittest.TestCase):
         for forbidden in ('hostPath:', 'hostNetwork:', 'privileged: true', 'nodeSelector:', 'kind: Ingress'):
             self.assertNotIn(forbidden, result.stdout)
         self.assertEqual(result.stdout.count('automountServiceAccountToken: false'), 2)
-        self.assertEqual(result.stdout.count('readOnlyRootFilesystem: true'), 3)
+        self.assertEqual(result.stdout.count('readOnlyRootFilesystem: true'), 5)
         self.assertIn('SYSTEM_AGENT_SANDBOX_BACKEND, value: openshell', result.stdout)
         self.assertIn('kind: StatefulSet', result.stdout)
         self.assertIn('mountPath: /data', result.stdout)
@@ -42,6 +42,18 @@ class TenantChart(unittest.TestCase):
         self.assertIn('ssl_protocols TLSv1.2 TLSv1.3', result.stdout)
         # Studio serves System MCP at the public origin and forwards it to the System agent.
         self.assertIn('STUDIO_SYSTEM_AGENT_URL, value: "http://native-agent.team-1h31c.svc.cluster.local:8080/"', result.stdout)
+
+    def test_runtime_identity_is_private_and_cannot_read_studio_credentials(self):
+        result = render(values())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        native = result.stdout.split('kind: StatefulSet', 1)[1]
+        for required in ('name: "native-env"', 'key: runtime.json', 'key: runtime.secret',
+                         'key: api.secret', 'chmod 600 /target/*', 'medium: Memory',
+                         'value: /run/system-identity/runtime.json'):
+            self.assertIn(required, native)
+        for forbidden in ('studio-env', 'studio.json', 'studio.secret', 'exchange.secret',
+                          'service-key.json', 'SYSTEM_AGENT_OPENSHELL_TOKEN'):
+            self.assertNotIn(forbidden, native)
 
     def test_mutable_images_and_missing_template_revision_are_rejected(self):
         config = values()
