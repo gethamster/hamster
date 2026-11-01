@@ -116,7 +116,7 @@ async fn forward(
             && request.permit.bytes().all(|b| b.is_ascii_graphic()),
         "invalid model permit"
     );
-    let response = broker
+    let upstream = broker
         .client
         .post(format!("{}{}", broker.url, request.path))
         .bearer_auth(request.permit)
@@ -127,8 +127,28 @@ async fn forward(
         .header("content-type", "application/json")
         .body(request.body)
         .timeout(Duration::from_secs(30 * 60))
-        .send()
-        .await?;
+        .send();
+    let cancelled = async {
+        let mut timer = tokio::time::interval_at(
+            tokio::time::Instant::now() + Duration::from_secs(1),
+            Duration::from_secs(1),
+        );
+        loop {
+            timer.tick().await;
+            let active = http
+                .get(format!("{base}/_model/pending/{}", request.id))
+                .timeout(Duration::from_secs(3))
+                .send()
+                .await;
+            if !active.is_ok_and(|response| response.status() == reqwest::StatusCode::NO_CONTENT) {
+                break;
+            }
+        }
+    };
+    let response = tokio::select! {
+        response = upstream => response?,
+        () = cancelled => anyhow::bail!("model consumer disconnected before headers"),
+    };
     let status = response.status().as_u16();
     let content_type = response
         .headers()
@@ -238,6 +258,44 @@ mod tests {
         assert!(
             forward(&reqwest::Client::new(), &guest.uri(), &config, hostile)
                 .await
+                .is_err()
+        );
+        assert_eq!(upstream.received_requests().await.unwrap().len(), 1);
+    }
+    #[tokio::test]
+    async fn disconnect_before_headers_cancels_the_upstream_request() {
+        let upstream = MockServer::start().await;
+        let guest = MockServer::start().await;
+        let id = uuid::Uuid::new_v4();
+        Mock::given(method("POST"))
+            .and(path("/openai/v1/responses"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(60)))
+            .mount(&upstream)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/_model/pending/{id}")))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&guest)
+            .await;
+        let config = Config {
+            url: upstream.uri(),
+            service: "a".repeat(64),
+            client: reqwest::Client::new(),
+        };
+        let request = Request {
+            id,
+            path: "/openai/v1/responses".into(),
+            permit: "p".repeat(64),
+            body: "{}".into(),
+        };
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            forward(&reqwest::Client::new(), &guest.uri(), &config, request),
+        )
+        .await;
+        assert!(
+            result
+                .expect("upstream must not retain a disconnected call")
                 .is_err()
         );
         assert_eq!(upstream.received_requests().await.unwrap().len(), 1);

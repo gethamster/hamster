@@ -49,6 +49,7 @@ pub(crate) fn router() -> Router {
     });
     Router::new()
         .route("/_model/next", get(next))
+        .route("/_model/pending/{id}", get(pending))
         .route("/_model/reply/{id}", post(reply))
         .route("/openai/v1/responses", post(request))
         .route("/anthropic/v1/messages", post(request))
@@ -114,7 +115,7 @@ async fn request(
         queue.pending.lock().await.remove(&id);
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
-    let response = tokio::time::timeout(Duration::from_secs(30), receive).await;
+    let response = tokio::time::timeout(Duration::from_secs(30 * 60), receive).await;
     queue.pending.lock().await.remove(&id);
     match response {
         Ok(Ok(response)) => {
@@ -151,6 +152,20 @@ async fn next(State(queue): State<Arc<Queue>>) -> Response {
     match result {
         Ok(Some(request)) => Json(request).into_response(),
         _ => StatusCode::NO_CONTENT.into_response(),
+    }
+}
+
+async fn pending(State(queue): State<Arc<Queue>>, Path(id): Path<Uuid>) -> StatusCode {
+    if queue
+        .pending
+        .lock()
+        .await
+        .get(&id)
+        .is_some_and(|sender| !sender.is_closed())
+    {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::NOT_FOUND
     }
 }
 
