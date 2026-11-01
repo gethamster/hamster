@@ -176,7 +176,9 @@ configuration is passed unchanged to the owning package script and verified
 against the resulting package. For Zitadel, supply `--upstream-source` pointing
 to a Git repository containing the owner recipe's pinned upstream revision, and
 use `--python` with Python 3.12 or newer. The existing identity recipe still owns
-its upstream checksum and listener patch. Its upstream source identity is
+its upstream checksum and listener patch. Supply `--upstream-archive` to reuse an
+already acquired source archive after checking that checksum, including for
+private source acquisition. Its upstream source identity is
 recorded separately from the System recipe source. Helper builds verify all
 three helper binaries, the requested version, track validation/resolution, and
 rejection of an unsupported track schema.

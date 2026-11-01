@@ -218,7 +218,7 @@ def stage(component, source, cache, work, payload, catalog, python, env, probe_c
 
 
 def build(component, source, commit, version, work, cache, output, *, catalog=None, upstream=None,
-          jobs=8, python=sys.executable, runner=execute, probe_command=probe):
+          upstream_archive=None, jobs=8, python=sys.executable, runner=execute, probe_command=probe):
     require(platform.system() == 'Darwin' and platform.machine() == 'arm64', 'Build on a native Apple Silicon Mac')
     require(component in COMPONENTS and isinstance(version, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}', version),
             'Supported component and explicit release version required')
@@ -237,6 +237,11 @@ def build(component, source, commit, version, work, cache, output, *, catalog=No
         constants = identity_constants(source)
         require(upstream is not None, 'Identity build requires its pinned upstream Git source')
         git(upstream, 'rev-parse', constants['REVISION'] + '^{tree}')
+        if upstream_archive is not None:
+            upstream_archive = Path(upstream_archive).absolute()
+            require(upstream_archive.is_file() and not upstream_archive.is_symlink()
+                    and assembly.sha(upstream_archive) == constants['SOURCE_SHA256'],
+                    'Identity source archive differs from the owning recipe')
     cache.mkdir(parents=True, exist_ok=True)
     require(cache == cache.resolve() and not cache.stat().st_mode & 0o022, 'Build cache must be a real directory not writable by others')
     lock_path = cache / '.mac-component-build.lock'
@@ -244,11 +249,11 @@ def build(component, source, commit, version, work, cache, output, *, catalog=No
     with lock_path.open('a+') as lease:
         fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return build_locked(component, source, commit, tree, version, work, cache, output,
-                            expected_recipes, catalog, upstream, jobs, python, runner, probe_command)
+                            expected_recipes, catalog, upstream, upstream_archive, jobs, python, runner, probe_command)
 
 
 def build_locked(component, source, commit, tree, version, work, cache, output,
-                 expected_recipes, catalog, upstream, jobs, python, runner, probe_command):
+                 expected_recipes, catalog, upstream, upstream_archive, jobs, python, runner, probe_command):
     work.mkdir(parents=True, mode=0o700)
     checkout = work / 'source'
     subprocess.run(['git', 'clone', '--quiet', '--shared', '--no-checkout', str(source), str(checkout)], check=True)
@@ -257,6 +262,9 @@ def build_locked(component, source, commit, tree, version, work, cache, output,
     source_archive = work / 'source.tar'
     subprocess.run(['git', '-C', str(checkout), 'archive', '--format=tar', '--output', str(source_archive), commit], check=True)
     source_input = {'path':str(source_archive),'sha256':assembly.sha(source_archive),'bytes':source_archive.stat().st_size}
+    if component == 'zitadel' and upstream_archive is not None:
+        (work / 'identity').mkdir()
+        copy_plain(upstream_archive, work / 'identity/source.tar.gz')
     env = environment(cache, jobs)
     tool_commands = {'python':[python,'--version']}
     if component != 'zitadel': tool_commands['rustc'] = ['rustc','--version']
@@ -325,12 +333,13 @@ def main():
     parser.add_argument('--version', required=True)
     parser.add_argument('--catalog', type=Path)
     parser.add_argument('--upstream-source', type=Path)
+    parser.add_argument('--upstream-archive', type=Path, help='Existing identity source archive; verified against its owning recipe')
     parser.add_argument('--jobs', type=int, default=8)
     parser.add_argument('--python', default=sys.executable)
     args = parser.parse_args()
     report = build(args.component, args.source, args.source_commit, args.version, args.work, args.cache, args.output,
         catalog=assembly.load(args.catalog) if args.catalog else None, upstream=args.upstream_source,
-        jobs=args.jobs, python=args.python)
+        upstream_archive=args.upstream_archive, jobs=args.jobs, python=args.python)
     print(json.dumps(report, sort_keys=True))
 
 

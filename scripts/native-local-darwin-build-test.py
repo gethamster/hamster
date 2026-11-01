@@ -52,6 +52,8 @@ class BuildTests(unittest.TestCase):
         subprocess.run(['git','-C',str(self.upstream),'commit','-qm','source'],check=True)
         self.upstream_commit = builder.git(self.upstream, 'rev-parse', 'HEAD')
         self.source_bytes = b'fixture source archive'
+        self.upstream_archive = self.root / 'upstream.tar.gz'
+        self.upstream_archive.write_bytes(self.source_bytes)
         recipe = self.source / builder.RECIPES['zitadel'][0]
         recipe.write_text('REVISION = ' + repr(self.upstream_commit) + '\nSOURCE_SHA256 = ' + repr(hashlib.sha256(self.source_bytes).hexdigest()) + '\nBEFORE = "before"\nAFTER = "after"\n')
         subprocess.run(['git','-C',str(self.source),'add','.'],check=True)
@@ -102,7 +104,7 @@ class BuildTests(unittest.TestCase):
             self.binary(output / 'bin/zitadel')
             for name in ('run.py','authorization.py'):
                 (output / 'bin' / name).write_bytes((cwd / 'apps/studio/deploy/identity' / name).read_bytes())
-            source = self.work / 'identity'; source.mkdir(); (source / 'source.tar.gz').write_bytes(self.source_bytes)
+            source = self.work / 'identity'; source.mkdir(exist_ok=True); (source / 'source.tar.gz').write_bytes(self.source_bytes)
             (output / 'identity-build.json').write_text(json.dumps(dict(upstreamCommit=self.upstream_commit,
                 sourceSha256=hashlib.sha256(self.source_bytes).hexdigest(),platform=builder.assembly.PLATFORM,loopbackOnly=True,
                 listenerPatchSha256=hashlib.sha256(b'before\nafter').hexdigest(),binarySha256=builder.assembly.sha(output / 'bin/zitadel'))))
@@ -111,7 +113,8 @@ class BuildTests(unittest.TestCase):
         with patch.object(builder.platform,'system',return_value='Darwin'), patch.object(builder.platform,'machine',return_value='arm64'):
             return builder.build(component,self.source,self.commit,'1.2.3',self.work,self.cache,self.output,
                 runner=kwargs.pop('runner',self.runner),probe_command=kwargs.pop('probe_command',self.probe),
-                catalog=self.catalog,upstream=self.upstream,**kwargs)
+                catalog=self.catalog,upstream=self.upstream,
+                upstream_archive=self.upstream_archive if component=='zitadel' else None,**kwargs)
 
     def test_studio_receipt_is_consumed_by_real_complete_catalog_assembler(self):
         with patch.dict(os.environ, {'SECRET_TOKEN':'excluded','DATABASE_URL':'excluded'}):
@@ -163,6 +166,12 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(receipt['sourceCommit'],self.upstream_commit)
         self.assertEqual(item['recipeSource']['sourceCommit'],self.commit)
         self.assertEqual(item['sourceArchive']['sha256'],hashlib.sha256(self.source_bytes).hexdigest())
+
+    def test_identity_source_archive_is_verified_before_any_build(self):
+        self.upstream_archive.write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError,'Identity source archive differs'): self.build('zitadel')
+        self.assertFalse(self.work.exists())
+        self.assertEqual(self.calls,[])
 
     def test_failed_build_or_foreign_binary_never_publishes_a_receipt(self):
         def failed(command,cwd,env,log):
