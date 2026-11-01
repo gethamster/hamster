@@ -88,54 +88,76 @@ impl Rpc {
     }
     pub async fn unary<B, T>(&self, method: &'static str, body: B, operation: &str) -> Result<T>
     where
-        B: Message + Default + Send + Sync + 'static,
+        B: Message + Default + Clone + Send + Sync + 'static,
         T: Message + Default + Send + Sync + 'static,
     {
-        let mut client = Grpc::new(self.channel.clone()).max_decoding_message_size(4 * 1024 * 1024);
-        client
-            .ready()
+        self.unary_status(method, body, operation)
+            .await?
+            .map_err(|status| anyhow::anyhow!("OpenShell access returned {}", status.code()))
+    }
+    async fn unary_status<B, T>(
+        &self,
+        method: &'static str,
+        body: B,
+        operation: &str,
+    ) -> Result<std::result::Result<T, tonic::Status>>
+    where
+        B: Message + Default + Clone + Send + Sync + 'static,
+        T: Message + Default + Send + Sync + 'static,
+    {
+        let deadline = tokio::time::Instant::now() + unary_timeout(method);
+        for attempt in 0..3 {
+            let mut client =
+                Grpc::new(self.channel.clone()).max_decoding_message_size(4 * 1024 * 1024);
+            client
+                .ready()
+                .await
+                .map_err(|_| anyhow::anyhow!("OpenShell access unavailable"))?;
+            let request = self.request(body.clone(), operation).await?;
+            let result = tokio::time::timeout_at(
+                deadline,
+                client.unary(
+                    request,
+                    http::uri::PathAndQuery::from_static(method),
+                    ProstCodec::<B, T>::default(),
+                ),
+            )
             .await
-            .map_err(|_| anyhow::anyhow!("OpenShell access unavailable"))?;
-        let request = self.request(body, operation).await?;
-        tokio::time::timeout(
-            unary_timeout(method),
-            client.unary(
-                request,
-                http::uri::PathAndQuery::from_static(method),
-                ProstCodec::<B, T>::default(),
-            ),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("OpenShell request timed out"))?
-        .map(|r| r.into_inner())
-        .map_err(|status| anyhow::anyhow!("OpenShell access returned {}", status.code()))
+            .map_err(|_| anyhow::anyhow!("OpenShell request timed out"))?;
+            // A transient proxy failure during readiness must not destroy and recreate
+            // an otherwise healthy sandbox. Only side-effect-free reads are replayed.
+            let retry = result.as_ref().err().is_some_and(|status| {
+                matches!(
+                    method,
+                    "/openshell.v1.OpenShell/GetSandbox"
+                        | "/openshell.v1.OpenShell/GetSandboxPolicyStatus"
+                ) && matches!(
+                    status.code(),
+                    tonic::Code::Unavailable | tonic::Code::Internal | tonic::Code::Unknown
+                )
+            });
+            if retry && attempt < 2 {
+                tokio::time::sleep(Duration::from_millis(100 * (attempt + 1))).await;
+                continue;
+            }
+            return Ok(result.map(|response| response.into_inner()));
+        }
+        unreachable!("bounded read attempts always return")
     }
     pub async fn find(&self, name: &str) -> Result<Option<wire::Sandbox>> {
-        let body = wire::Get {
-            name: name.into(),
-            workspace_scope: self.scope(),
-        };
-        let mut client = Grpc::new(self.channel.clone());
-        client
-            .ready()
-            .await
-            .map_err(|_| anyhow::anyhow!("OpenShell access unavailable"))?;
-        let request = self
-            .request(body, &uuid::Uuid::new_v4().to_string())
+        let result = self
+            .unary_status::<_, wire::SandboxResponse>(
+                "/openshell.v1.OpenShell/GetSandbox",
+                wire::Get {
+                    name: name.into(),
+                    workspace_scope: self.scope(),
+                },
+                &uuid::Uuid::new_v4().to_string(),
+            )
             .await?;
-        let result = tokio::time::timeout(
-            Duration::from_secs(30),
-            client.unary(
-                request,
-                http::uri::PathAndQuery::from_static("/openshell.v1.OpenShell/GetSandbox"),
-                ProstCodec::<wire::Get, wire::SandboxResponse>::default(),
-            ),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("OpenShell lookup timed out"))?;
         match result {
             Ok(response) => {
-                Ok(Some(response.into_inner().sandbox.ok_or_else(|| {
+                Ok(Some(response.sandbox.ok_or_else(|| {
                     anyhow::anyhow!("OpenShell response omitted sandbox")
                 })?))
             }
