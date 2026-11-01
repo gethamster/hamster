@@ -1,7 +1,10 @@
 # Native AMD64 producer
 
 These scripts run on the **Linux AMD64 Studio builder**, never during tenant
-installation. They preserve the existing native service catalog and replace its
+installation. They reproduce the selected catalog, which can still include the
+retained Run composition. That catalog does not make Horde a dependency of the
+native System/OpenShell runtime or require a new Horde release. The scripts
+preserve the existing native service catalog and replace its
 architecture-specific software with measured AMD64 payloads. Producing artifacts
 does not qualify the 1 GiB or 2 GiB tenant profile; that requires the separate
 guest startup, persistence, update, browser, and 30-minute resource checks.

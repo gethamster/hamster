@@ -3,8 +3,7 @@
 Studio keeps shared work, artifacts, reviews, previews, and releases connected
 through their owning threads and exact revisions. Its frontend lives in
 `apps/studio/web`; its Rust server in `apps/studio/server` owns identity,
-authorization, product records, and durable commands. The filename retains the
-previous application name for existing links.
+authorization, product records, and durable commands. The same owning objects connect the browser and native agent.
 
 Chief, implemented in `apps/agent` with the Adam SDK, coordinates work through
 Studio's authorized interfaces. Upstream runtime services contribute evidence
@@ -16,7 +15,7 @@ and durable operations; their names do not define separate product navigation.
 | --- | --- | --- |
 | Agree an outcome | Shared thread and versioned documents | Studio owns shared objects, Yjs edits, checkpoints, and permissions |
 | Resolve a question | Assigned decision and contextual discussion | Studio owns the authorized response; the native agent coordinates continuation |
-| Build and revise | Work progress and revision context | Horde owns the Run; Studio submits and reconciles durable commands |
+| Build and revise | Work progress and revision context | Native System executes in OpenShell; retained Run commands still use their existing backend and Studio receipts |
 | Inspect a revision | Preview and its associated evidence | Releases owns preview records; the configured sandbox provides the running artifact |
 | Review exact content | Document review and comments | Studio binds the authorized actor and decision to immutable content |
 | Release accepted work | Acceptance, release policy, and progress | Studio owns human authority; Releases verifies and promotes the accepted checkpoint and digest |
@@ -63,7 +62,7 @@ Test denied membership and cross-project access as well as successful actions.
 Evaluate the actual browser at narrow and full widths with the shared interaction
 components; no desktop application is implied by the source consolidation.
 
-Consult [local progress](local-progress.md), [agent qualification](agent-integrations.md),
+Consult [local operations](local.md), [agent qualification](agent-integrations.md),
 and [readiness](readiness.md) for actual evidence and outstanding gates. Importing
 Studio and the native agent into System does not update running installations or
 turn earlier fixture results into current source qualification. Product promotion

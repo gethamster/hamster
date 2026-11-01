@@ -1,4 +1,6 @@
-# Branch-based Run contract, version 1
+# Retained branch-based Run contract, version 1
+
+These schemas describe the existing branch/Run integration, not the native System/OpenShell lifecycle. Some Studio workspace commands still call this API. Preserve its signed bytes, branch refs, opaque IDs, and exact request identity while reconciling existing work. Native runtime ownership is documented in [the agent guide](../../apps/agent/README.md).
 
 These JSON Schemas define the identities exchanged by Adam, Horde, Releases, and Signals. A Run owns one mutable Git branch. A checkpoint identifies an immutable commit on that branch; a preview identifies the exact commit and OCI image it serves. Feedback stays attached to its target commit even after the branch moves.
 
@@ -8,7 +10,7 @@ The event envelope is delivery-at-least-once. Consumers deduplicate by `event_id
 
 Run `cargo test --locked --test contracts` from the system repository to validate the schemas and representative valid and invalid messages.
 
-Only the service that owns a fact can emit it. Horde owns Run heads and validated checkpoints. Adam owns human feedback. The trusted builder owns the commit-to-image attestation and preview identity. Releases owns promotion and deployment records. Signals owns telemetry findings. A release must verify validation and build attestations before advancing `main`; these schemas alone do not authorize a release.
+Only the service that owns a fact can emit it. In this retained integration, Horde owns Run heads and validated checkpoints. Adam owns human feedback. The trusted builder owns the commit-to-image attestation and preview identity. Releases owns promotion and deployment records. Signals owns telemetry findings. A release must verify validation and build attestations before advancing `main`; these schemas alone do not authorize a release.
 
 Before acceptance, Adam calls Horde's project-scoped `run_main_head` operation with `{"task":"<run_id>"}`. Horde reads the live source remote's configured base branch and returns its full ref and SHA as `expected_main_head`. Adam must not reuse the Run's original base SHA, which can become stale while the Run is open.
 

@@ -2,8 +2,8 @@
 
 These opt-in fixtures use real System authorization, Postgres publication metadata,
 RustFS object versions, System MCP, and Anthropic through OpenShell. They do not
-use Yjs/Postgres document content. Horde owns later Run/attempt work and is not
-executed by these scenarios.
+use Yjs/Postgres document content. These scenarios exercise knowledge access,
+not delivery execution or release.
 
 Private configuration lives outside Git, for example at
 `/tmp/supabuild-local-foundation-runtime`. `knowledge-env.json` contains the
@@ -77,5 +77,5 @@ receipt together with its `*-candidate.json` and `*-observations.json` evidence,
 then use the umbrella `scripts/evaluate.py` validator. Its success validates the
 receipt, not the truth of product assertions; inspect the adapter and observations.
 
-No cloud changes, commits, pushes, release promotion or Horde builds are part of
+No cloud changes, commits, pushes, release promotion or delivery builds are part of
 this recipe. Runtime volumes and private state are retained for reconciliation.

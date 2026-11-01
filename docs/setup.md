@@ -12,7 +12,7 @@ The CLI entrypoint is in `apps/cli`, with its orchestration library in
 `cargo install --locked --path packages/system --bin system`.
 Studio (`apps/studio`) owns shared product state and authorization; the native
 agent (`apps/agent`) calls those APIs. Adam is the agent SDK; Releases and Signals are upstream services with their own
-state. Horde runs independently on OpenShell. The six component directories and
+state. System runs its native Discovery and Delivery roles through Adam and OpenShell. The older Horde Run integration remains separate and still has callers. The six component directories and
 `distribution` declare how the services are composed; they do not grant access
 to another component's database.
 
@@ -22,7 +22,12 @@ does not replace stored project bindings, credentials, volumes, or receipts.
 Keep all private installation data outside the complete System checkout,
 including outside sibling application directories.
 
-## Delivery API
+## Retained Delivery administration API
+
+The following setup, observation, and registration instructions apply to the
+retained component composition. They are not prerequisites for the native
+System/OpenShell runtime and do not authorize a new Horde release. Preserve
+existing operation IDs and component-owned state when maintaining that composition.
 
 The Rust `system` CLI uses Delivery's dedicated authenticated administration
 listener. This listener is separate from the project-scoped agent bridge.
@@ -86,7 +91,7 @@ old settings as current: inspect the current configuration and use a new
 operation key to express the new intent. CLI reports contain operation IDs,
 kinds, and states, without settings or credentials.
 
-## Native CLI and bootstrap
+## Retained composition bootstrap
 
 `system` is the Rust installation CLI. It initializes private declarative
 configuration, renders Compose, manages local lifecycle operations, publishes
@@ -122,13 +127,13 @@ on upgrade without exposing them to the browser or agent process. The service
 owns its durable release observation outbox; a Signals outage does not change
 the result of a release.
 
-## Agent-owned builds
+## Retained composition builds
 
 The delivery agent builds, validates, and publishes artifacts from its OpenShell
 sandbox. Installation does not register a separate publisher executable or
 registry reservation service.
 
-## Operational observations
+## Retained composition observations
 
 Bootstrap creates a disabled `config/operational-observations.json` policy
 with one source entry per installation project. Set `enabled` and an explicit
@@ -167,7 +172,7 @@ unrestricted repair work. Worker failures and held previews are the initial
 coverage; service probes, controller heartbeat monitoring, and recovery of a
 failed host require separate evidence.
 
-## Explicit component registration
+## Retained component registration
 
 The native binary embeds `distribution/catalogs/component-catalog.v1.json` and validates it
 against the independent packaged `legacy-bindings.v1.json`. There is no catalog
@@ -236,7 +241,7 @@ owner must run the actual native System producer against the actual candidate
 Delivery server, package-context checks, coverage and full repository gates
 before publication. Fixtures do not qualify that producer/consumer boundary.
 
-## Connecting a registered component to Studio
+## Connecting a retained Run component to Studio
 
 A registered owning component can receive a separate Horde-only Studio repository
 connection through System's private installation owner:

@@ -130,6 +130,6 @@ The launcher defaults to no compatible prior deployments. The allowlist above
 is specific to this reviewed retained-state upgrade; do not wildcard it. After
 another code change, qualify compatibility before adding an exact deployment ID.
 
-Horde execution, hosted GCS, replacement-sandbox recovery and release gates are
+Delivery execution, hosted GCS, replacement-sandbox recovery and release gates are
 unrun here. Grok Bot/ax-bridge remains a future integration reference; this demo
 uses Claude Code and Codex at the user's direction.

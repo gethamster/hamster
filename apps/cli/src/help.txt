@@ -19,7 +19,7 @@ Staged native services (not a complete System installation):
   system native run <profile.json> <service> --state-dir <directory>
 
 Native preparation verifies host archives; run executes one foreground process.
-No Docker or new supervisor is used. See docs/native-sandbox-plan.md for pending
+No Docker or new supervisor is used. See docs/deployment-profiles.md for current
 native build, preview, release and dependency qualification.
 
 Local installations:

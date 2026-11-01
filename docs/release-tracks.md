@@ -134,7 +134,7 @@ not build, pull, publish, or change an installation. The owning publisher must
 still qualify and sign the generated target through the normal release flow.
 
 The placement input maps component IDs to image keys and relative paths, for
-example `{"horde":[{"image":"local/core/deliver","paths":{"bin/horde":"usr/local/bin/horde"}}]}`.
+example `{"signals":[{"image":"local/core/signals","paths":{"bin/signals":"usr/local/bin/signals"}}]}`.
 Large packages use `{"clickstack":[{"image":"local/core/signals","tree":{"archiveRoot":".","imageRoot":"app"}}]}`.
 The archive root `.` means the whole archive; other roots are canonical relative
 paths. The producer streams every image tree entry from a stopped container,

@@ -60,46 +60,12 @@ Omit the setting for the default eight containers, or use `"0"` to disable it.
 Only the strings `"0"` and `"1"` are accepted. Start retains the recorded choice;
 this setting does not change the native or legacy Docker composition.
 
-Delivery uses `gpt-5.6-sol` for coding by default. Set
-`"SYSTEM_DELIVERY_CODEX_MODEL": "your-supported-model"` in the private
-configuration to select another model offered by your Codex account. Studio's
-conversation model remains the one declared by its agent package.
+Native System model configuration belongs to the selected agent package and its
+operator-owned execution route. OpenShell provides the execution environment;
+installing or upgrading `system-agent` does not require releasing the separate
+Horde repository. See [native package configuration](../apps/agent/docs/native-package.md)
+for supported model providers and credential boundaries.
 
-A qualified Tuara agent package uses provider `tuara`, default model
-`google/gemini-4-argon`, and an explicit private `STUDIO_TUARA_API_KEY`.
-The installer supplies that key only to the native agent and its matching
-managed Tuara Delivery account at `https://tuara.com/router/v1`; it does not
-replace a Codex account's credentials. Fresh projects route their coding roles
-through that account. Its provider recipe declares `STUDIO_TUARA_API_KEY` and
-`stream = false`, while
-credential bytes are transferred privately to Horde's managed credential store.
-`SYSTEM_DELIVERY_MODEL` selects an exact coding model independently of the
-packaged conversation model; the legacy
-`SYSTEM_DELIVERY_CODEX_MODEL` setting applies only to Codex. Operator-owned
-Delivery profiles require explicit adoption before switching to Tuara.
-To reuse an already provisioned managed Tuara account, set
-`"SYSTEM_DELIVERY_ACCOUNT_ID": "<existing-account-uuid>"` in the private installer
-configuration. The account must belong to the installation's owning project,
-already be granted to every configured project, and have active, unexpired API
-credentials at the exact Tuara endpoint. Selection never creates an account,
-copies or renews credentials, adds grants, or rewrites a project profile. After
-successful validation, System atomically retains only the account, owning project,
-installation scope, provider and exact model identities in a mode 0600 receipt.
-Bare restarts reuse that selection and revalidate each current project's existing
-grant and profile. The receipt contains no credential or private configuration
-path. Model overrides survive restarts; conflicting account, owner, provider or
-packaged model identities hold rather than rewriting the binding. Rebinding an
-existing selection requires a separate supported ownership change.
-Before installation, use Delivery's owning `account grant` and
-`project configure <project> --file <reviewed-profile.toml>` commands if needed.
-Every installed coding role (`planner`, `worker`, `reviewer`, `native`, and
-`codex`) and its configured fallback chain must already select that account,
-the exact model, `STUDIO_TUARA_API_KEY`, and `stream = false`, without program or
-request-body overrides. A named provider such as `studio-tuara-argon` is accepted;
-unrelated settings and roles stay unchanged. An explicit legacy Codex role still
-holds adoption, even when the generic roles use Tuara; change it only through a
-reviewed Delivery profile. Invalid selections fail without account or profile
-provisioning effects.
 Preserve the existing native authored-owner upgrade gate: changing the agent
 source revision requires a separate state directory or an explicitly supported
 ownership migration. A package rebuild alone does not migrate retained sessions.
@@ -108,13 +74,9 @@ Optional Google sign-in needs `STUDIO_GOOGLE_CLIENT_ID`,
 `STUDIO_GOOGLE_CLIENT_SECRET`, and an explicitly authorized Google subject
 (`STUDIO_BOOTSTRAP_SUBJECT` for the bootstrap owner). Register Studio's
 `/auth/callback` URL with that client. Hosted and tenant profiles retain their
-required identity policy. The current native packages use their declared
-ChatGPT execution profile and an explicitly
-supplied access-only credential file. That explicit credential also enrolls one
-Codex coding account through Horde and grants it to the installation’s projects
-with one execution slot. Installation does not copy ambient login sessions or
-invent credentials. The installer enables the existing review and preview publication policies for
-these starter projects; acceptance and release remain explicit user decisions.
+required identity policy. The selected artifact declares its execution profile; supply its credentials
+privately. Installation does not copy ambient login sessions or invent provider
+credentials. Acceptance and release remain explicit user decisions.
 Studio creates the owning workspace on the first successful authorized sign-in.
 In Studio, add a project by selecting one of the installed repositories, then
 use Chief to plan and execute work.
@@ -251,6 +213,55 @@ Select the private distribution release for your platform. Publication requires
 its artifact and installation qualification to pass. Published 0.1.1 retains
 its Docker behavior; existing installations keep their recorded profile.
 
+### Retained Run account provisioning
+
+Some existing distribution catalogs still install the older Run/bridge service
+and configure its account pool. The following options belong only to that
+recorded composition. They do not describe native OpenShell model execution or
+a requirement to update the external Horde project. Preserve configured account
+identities, grants, credentials, model choices, and original operation receipts
+while maintaining an existing installation.
+
+Delivery uses `gpt-5.6-sol` for coding by default. Set
+`"SYSTEM_DELIVERY_CODEX_MODEL": "your-supported-model"` in the private
+configuration to select another model offered by your Codex account. Studio's
+conversation model remains the one declared by its agent package.
+
+A qualified Tuara agent package uses provider `tuara`, default model
+`google/gemini-4-argon`, and an explicit private `STUDIO_TUARA_API_KEY`.
+The installer supplies that key only to the native agent and its matching
+managed Tuara Delivery account at `https://tuara.com/router/v1`; it does not
+replace a Codex account's credentials. Fresh projects route their coding roles
+through that account. Its provider recipe declares `STUDIO_TUARA_API_KEY` and
+`stream = false`, while
+credential bytes are transferred privately to Horde's managed credential store.
+`SYSTEM_DELIVERY_MODEL` selects an exact coding model independently of the
+packaged conversation model; the legacy
+`SYSTEM_DELIVERY_CODEX_MODEL` setting applies only to Codex. Operator-owned
+Delivery profiles require explicit adoption before switching to Tuara.
+To reuse an already provisioned managed Tuara account, set
+`"SYSTEM_DELIVERY_ACCOUNT_ID": "<existing-account-uuid>"` in the private installer
+configuration. The account must belong to the installation's owning project,
+already be granted to every configured project, and have active, unexpired API
+credentials at the exact Tuara endpoint. Selection never creates an account,
+copies or renews credentials, adds grants, or rewrites a project profile. After
+successful validation, System atomically retains only the account, owning project,
+installation scope, provider and exact model identities in a mode 0600 receipt.
+Bare restarts reuse that selection and revalidate each current project's existing
+grant and profile. The receipt contains no credential or private configuration
+path. Model overrides survive restarts; conflicting account, owner, provider or
+packaged model identities hold rather than rewriting the binding. Rebinding an
+existing selection requires a separate supported ownership change.
+Before installation, use Delivery's owning `account grant` and
+`project configure <project> --file <reviewed-profile.toml>` commands if needed.
+Every installed coding role (`planner`, `worker`, `reviewer`, `native`, and
+`codex`) and its configured fallback chain must already select that account,
+the exact model, `STUDIO_TUARA_API_KEY`, and `stream = false`, without program or
+request-body overrides. A named provider such as `studio-tuara-argon` is accepted;
+unrelated settings and roles stay unchanged. An explicit legacy Codex role still
+holds adoption, even when the generic roles use Tuara; change it only through a
+reviewed Delivery profile. Invalid selections fail without account or profile
+provisioning effects.
 ### Naming upgrade
 
 The application contract uses `STUDIO_*`, `ADAM_STUDIO_*`, `studio-service`,

@@ -1,9 +1,10 @@
 # Private cloud application profile
 
-This profile adds private Studio and an AX-backed native runtime to the
-existing assembled GKE chart. It does not clear [production readiness](../../docs/readiness.md).
-See [the delivery plan](../../docs/cloud-deployment-plan.md) for the native
-SDK/AX transport gate and complete rollout order.
+This retained cluster profile adds private Studio and an AX-backed native
+runtime to the existing assembled GKE chart. It is distinct from the current
+System/OpenShell execution design; its bridge and Run workloads retain their
+own API and state contracts. It does not clear [production readiness](../../docs/readiness.md).
+See [the delivery plan](../../docs/cloud-deployment-plan.md) for current deployment boundaries and qualification requirements.
 
 Start with `../stack.example.json` and `../images.lock.example.json`. Supply the
 actual cluster/project/context, required component Secrets and accepted image

@@ -62,7 +62,12 @@ The HTTP checks start local processes, verify all three endpoints and identity,
 exercise malformed requests, and restart Notes to verify persistence. No agent
 provider or Docker build runs during these checks.
 
-## Run the staged Local acceptance
+## Retained staged Local acceptance
+
+This driver exercises the older Discover/Run/Deliver composition. It remains a
+fixture for those callable APIs, not qualification of native System/OpenShell
+delivery. Use the exact recorded artifacts and identities; do not provision this
+stack as a prerequisite for the native agent.
 
 The system driver `system acceptance local` uses credentials from the private
 Local state directory without printing them. Give it one stable `--key` and

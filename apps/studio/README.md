@@ -1,5 +1,5 @@
 # Studio
-Studio owns the human workspace, authentication, PostgreSQL state, and resource permissions. Its React frontend talks to a Rust/Axum backend; headless Adam owns agent sessions, model execution, tools, streaming, and conversation history. Horde owns Runs, Releases owns previews and promotion, and Signals owns findings.
+Studio owns the human workspace, authentication, PostgreSQL state, and resource permissions. Its React frontend talks to a Rust/Axum backend; headless Adam owns agent sessions, model execution, tools, streaming, and conversation history. The native System application runs Discovery and Delivery in OpenShell through Adam; Releases owns promotion and Signals owns findings. The retained Run bridge is documented separately and remains callable by some workspace commands.
 
 The frontend was extracted from `gethamster/system` dashboard at `2ca35d2` and retains its shared components. Workspace mutations use scoped commands and durable receipts. Documents use Yjs/yrs synchronization, and reviews bind to immutable document checkpoints.
 

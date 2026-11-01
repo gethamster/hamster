@@ -103,7 +103,7 @@ event fixture is not evidence of a genuine production finding or a verified repa
 A browser question answer and an agent answer have distinct server-issued
 origins. Agent answers require the actual owning question route to explicitly
 permit nonhuman replies. An assignee or actor identifier alone cannot confer
-human authority. Newly discovered Horde questions are projected in the same
+human authority. Newly discovered retained Run questions are projected in the same
 workspace response that obtains them.
 
 ## Personal protected sources

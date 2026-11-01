@@ -1,10 +1,12 @@
-# Delivery
+# Retained Run integration
 
-Delivery connects System to Horde, the independently maintained job runner. System adds the private project bridge and Git proxy, worker tooling overlay, registry admission, setup adapter, and operational exporter.
+Current System execution uses the native `system-agent` application and OpenShell. This directory retains the older project-scoped Run integration; it is still called by some Studio workspace commands and is not fully retired. It does not make a new Horde release a prerequisite for System changes.
+
+The retained adapter connects System to Horde, the independently maintained job runner. System adds the private project bridge and Git proxy, worker tooling overlay, registry admission, setup adapter, and operational exporter.
 
 ## Sources and configuration
 
-`bridge/` is a standalone Go module with API, project-scope, configuration-security, and Git proxy tests. Artifact builds and publication belong to the agent running in its OpenShell sandbox.
+`bridge/` is a standalone Go module with API, project-scope, configuration-security, and Git proxy tests. These Go sources implement the retained adapter; native runtime ownership lives in `apps/agent`.
 
 `compose/services.json` owns `deliver`, `deliver-bridge`, `deliver-setup`, and `deliver-observations`. `helm/` owns the bridge Service and private network policy. Shared chart inputs remain under `../distribution`; Horde's workloads use the common chart renderer with their existing identities.
 
@@ -12,7 +14,7 @@ Delivery connects System to Horde, the independently maintained job runner. Syst
 
 ## APIs and state
 
-The bridge allows project-bound operations at `POST /v1/projects/{project_id}/operations/{operation}` and checks project tokens before invoking Horde. Its health endpoint is private. See `bridge/README.md` for error contracts and uncertain-outcome reconciliation. Horde owns Runs, tasks, worker checkpoints, and its runtime database. System owns bridge configuration, admission evidence, and installation bindings, not Horde's authoritative data.
+The bridge allows project-bound operations at `POST /v1/projects/{project_id}/operations/{operation}` and checks project tokens before invoking Horde. Its health endpoint is private. See `bridge/README.md` for error contracts and uncertain-outcome reconciliation. Within this retained integration, Horde owns Runs, tasks, worker checkpoints, and its runtime database. System owns bridge configuration, admission evidence, and installation bindings, not Horde's authoritative data.
 
 Delivery depends on Sandboxes for isolated workspaces and execution, Foundations for registry and object storage, Releases for promotion, and Signals for telemetry. Existing project UUIDs, operation IDs, credentials, service names, volume names, and worker protocols are retained. Tokens and runtime state must stay outside the checkout.
 

@@ -2,7 +2,7 @@
 
 System brings a team's workspace, agents, delivery, releases, and operational findings into one installation. [Studio](apps/studio/README.md) is the browser application and owning API for shared threads, documents, identity, permissions, and review decisions. The [System agent](apps/agent/README.md) runs discovery and thread delivery in OpenShell sandboxes using the pinned Adam SDK. Releases owns artifact promotion and Signals owns findings.
 
-This repository owns those applications, the `system` CLI, integration contracts, distribution assembly, and installation tooling. Older delivery integrations remain in their explicitly scoped modules; they do not own current System thread execution.
+This repository owns those applications, the `system` CLI, integration contracts, distribution assembly, and installation tooling. Older delivery integrations remain in their explicitly scoped modules. Some workspace build commands still call the retained Run bridge; it does not own the native runtime lifecycle.
 
 ## Source ownership
 
@@ -28,7 +28,7 @@ cargo install --locked --path packages/system --bin system
 system install
 ```
 
-See the [installation guide](docs/install.md), [deployment profiles](docs/deployment-profiles.md), [local runbook](docs/local.md), and [Studio runtime guide](apps/studio/docs/local-runtime.md). Installation identities, cloud projects, artifact buckets, domains, credentials, and live state belong in operator-owned configuration outside the checkout. The `standalone` profile describes a deployment shape; it is not a fixed instance name.
+See the [installation guide](docs/install.md), [deployment profiles](docs/deployment-profiles.md), [local operations](docs/local.md), and [Studio runtime guide](apps/studio/docs/local-runtime.md). Installation identities, cloud projects, artifact buckets, domains, credentials, and live state belong in operator-owned configuration outside the checkout. The `standalone` profile describes a deployment shape; it is not a fixed instance name.
 
 The assembly manifest in `distribution/assembly.v1.json` combines deployment resources. Export the embedded bundle with:
 
