@@ -97,14 +97,16 @@ def verify_target(data, manifest, target, contracts, releases, key):
     pin = selected['targets'][target]['manifest']
     if len(data) != pin['bytes'] or hashlib.sha256(data).hexdigest() != pin['sha256']:
         raise ValueError('target metadata differs from the proposed immutable pin')
-    if target == 'standalone-linux-x86_64':
+    if track_catalog.is_standalone_target(target):
         # This native adapter has its own existing signing authority and schema.
         # Do not infer trust or interpret native components as OCI images.
         path = Path(releases.__file__).resolve().parents[1] / 'standalone/runtime.py'
         spec = importlib.util.spec_from_file_location('standalone_target_runtime', path)
         runtime = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(runtime)
-        value = releases.verify(data, STANDALONE_PUBLIC_KEY, validator=runtime.validate_manifest)
+        validator = (runtime.validate_manifest if target == 'standalone-linux-x86_64'
+                     else runtime.validate_installed_manifest)
+        value = releases.verify(data, STANDALONE_PUBLIC_KEY, validator=validator)
         if type(value['schema_version']) is not int or value['schema_version'] != 3:
             raise ValueError('Standalone target requires the current schema 3 native manifest')
         contracts.validate_native(selected, target, value)

@@ -76,6 +76,8 @@ def template(value, env=None):
     project = _value('SYSTEM_PROJECT_ID', environment)
     instance = _value('SYSTEM_INSTANCE_ID', environment)
     def contract(text):
+        if text == instance + '-linux-x86_64' and text != 'standalone-linux-x86_64':
+            return '${SYSTEM_INSTANCE_ID}-linux-x86_64'
         text = text.replace('gs://' + bucket + '/', 'gs://${SYSTEM_ARTIFACT_BUCKET}/')
         text = text.replace('.pkg.dev/' + project + '/', '.pkg.dev/${SYSTEM_PROJECT_ID}/')
         prefix = instance + '-v'
@@ -86,3 +88,12 @@ def template(value, env=None):
     if resolve(result, environment) != value:
         raise ValueError('release catalog templating changed artifact identity')
     return result
+
+
+def is_standalone_target(target, env=None):
+    """Recognize the canonical target or the exact operator-enrolled instance."""
+    if target == 'standalone-linux-x86_64':
+        return True
+    environment = os.environ if env is None else env
+    return ('SYSTEM_INSTANCE_ID' in environment and
+            target == _value('SYSTEM_INSTANCE_ID', environment) + '-linux-x86_64')
