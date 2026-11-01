@@ -24,6 +24,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, sys.argv.pop(1))
 from track_rollout import tracks
+import track_catalog
 import native_release
 
 spec = importlib.util.spec_from_file_location('proposal', ROOT / 'scripts/update-release-tracks.py')
@@ -36,7 +37,7 @@ automation_spec.loader.exec_module(automation)
 
 class PublicationTests(unittest.TestCase):
     def setUp(self):
-        self.manifest = tracks.parse((ROOT / 'distribution/tracks.json').read_bytes())
+        self.manifest = tracks.parse(json.dumps(track_catalog.load(ROOT / 'distribution/tracks.json')).encode())
         preview = self.manifest['tracks']['developer-preview']
         self.component = copy.deepcopy(preview['components']['studio'])
         self.component['version'] = '0.2.0'
@@ -577,7 +578,7 @@ class SmokeWorkflowTests(unittest.TestCase):
     def setUp(self):
         import track_rollout
         self.rollout=track_rollout
-        self.manifest=tracks.parse((ROOT/'distribution/tracks.json').read_bytes())
+        self.manifest=tracks.parse(json.dumps(track_catalog.load(ROOT/'distribution/tracks.json')).encode())
         self.track='developer-preview'
         self.entry=self.manifest['tracks'][self.track]
         self.digest=tracks.digest(self.entry)

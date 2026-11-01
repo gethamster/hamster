@@ -19,6 +19,8 @@ import tempfile
 import time
 
 from release_track_source import production_prefix
+from publication_config import artifact_prefix, project_id
+from track_catalog import load as load_catalog, template as catalog_template
 
 
 def run(*args):
@@ -107,14 +109,14 @@ def advance_proposal(repository, number, branch, expected):
 
 def pending_component(root, tools):
     """Consume the durable publisher outbox without granting it source writes."""
-    uri = 'gs://oss-foundry-system-artifacts/channels/component-events.json'
+    uri = artifact_prefix() + '/channels/component-events.json'
     # Exact object reads work with the release principal's narrow object grant.
     # `gcloud storage cat` may enumerate a missing URL and require bucket listing.
     sys.path.insert(0, str(tools))
     release = importlib.import_module('native_release')
     def storage_command(arguments, **kwargs):
         if arguments[0] == 'gcloud':
-            arguments = [arguments[0], '--project=oss-foundry', *arguments[1:]]
+            arguments = [arguments[0], '--project=' + project_id(), *arguments[1:]]
         return release.run(arguments, **kwargs)
     stored = release.Storage(storage_command).get(uri)
     if stored is None:
@@ -125,14 +127,14 @@ def pending_component(root, tools):
     for offset, (component, artifact) in enumerate(sorted(index['components'].items())):
         if (set(artifact) != {'uri', 'sha256', 'bytes'} or type(artifact['bytes']) is not int
                 or not 0 < artifact['bytes'] <= 2 * 1024**2
-                or artifact['uri'] != 'gs://oss-foundry-system-artifacts/releases/component-events/' + artifact['sha256'] + '.json'
+                or artifact['uri'] != artifact_prefix() + '/releases/component-events/' + artifact['sha256'] + '.json'
                 or len(artifact['sha256']) != 64 or any(c not in '0123456789abcdef' for c in artifact['sha256'])):
             raise ValueError('invalid immutable component event reference')
         event = root / f'event-{offset}.json'
-        metadata = json.loads(run('gcloud', 'storage', 'objects', 'describe', artifact['uri'], '--project', 'oss-foundry', '--format=json(size,generation)'))
+        metadata = json.loads(run('gcloud', 'storage', 'objects', 'describe', artifact['uri'], '--project', project_id(), '--format=json(size,generation)'))
         if int(metadata['size']) != artifact['bytes'] or not str(metadata['generation']).isdigit():
             raise ValueError('component event storage identity differs from the outbox')
-        run('gcloud', 'storage', 'cp', artifact['uri'] + '#' + str(metadata['generation']), str(event), '--project', 'oss-foundry')
+        run('gcloud', 'storage', 'cp', artifact['uri'] + '#' + str(metadata['generation']), str(event), '--project', project_id())
         raw = event.read_bytes()
         if len(raw) != artifact['bytes'] or hashlib.sha256(raw).hexdigest() != artifact['sha256']:
             raise ValueError('component event bytes do not match the outbox')
@@ -145,24 +147,25 @@ def pending_component(root, tools):
             print(json.dumps({'component': component, 'event_digest': artifact['sha256'], 'status': 'held',
                               'reason': 'signature, expected component pin, or target validation failed'}), flush=True)
             continue
-        if json.loads(proposed.read_bytes()) != json.loads(Path('distribution/tracks.json').read_bytes()):
+        if load_catalog(proposed) != load_catalog('distribution/tracks.json'):
             return proposed
     return None
 
 
 def propose(path, repository):
     source = Path('distribution/tracks.json')
-    if json.loads(path.read_bytes()) == json.loads(source.read_bytes()):
+    candidate = catalog_template(load_catalog(path))
+    if candidate == json.loads(source.read_bytes()):
         return {'status': 'current'}
-    fingerprint = hashlib.sha256(path.read_bytes()).hexdigest()
+    fingerprint = hashlib.sha256(json.dumps(candidate, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     branch = 'codex/release-track-' + fingerprint[:24]
     # The PR is the durable polling record across scheduled runs and restarts.
     existing = json.loads(run('gh', 'pr', 'list', '--repo', repository, '--head', branch,
                               '--state', 'all', '--json', 'number,url,state', '--limit', '1'))
     if existing:
-        return advance_proposal(repository, existing[0]['number'], branch, json.loads(path.read_bytes()))
+        return advance_proposal(repository, existing[0]['number'], branch, candidate)
     run('git', 'switch', '-c', branch)
-    source.write_text(json.dumps(json.loads(path.read_bytes()), indent=2, ensure_ascii=False) + '\n')
+    source.write_text(json.dumps(candidate, indent=2, ensure_ascii=False) + '\n')
     run('git', 'add', '--', str(source))
     run('git', '-c', 'user.name=System releases', '-c', 'user.email=system-releases@users.noreply.github.com',
         'commit', '-m', 'chore: update qualified release tracks')
@@ -178,7 +181,7 @@ def preflight(envelope, key, tools, directory):
     sys.path.insert(0, str(tools))
     rollout = importlib.import_module('track_rollout')
     manifest = rollout.verify(envelope.read_bytes(), key)
-    if manifest != json.loads(Path('distribution/tracks.json').read_bytes()):
+    if manifest != load_catalog('distribution/tracks.json'):
         raise ValueError('Signed preflight manifest differs from accepted source')
     spec = importlib.util.spec_from_file_location('system_track_proposal', Path(__file__).with_name('update-release-tracks.py'))
     proposal = importlib.util.module_from_spec(spec)
@@ -200,7 +203,7 @@ def smoke_candidate(payload, result, key, tools, directory, commit, repository):
     rollout = importlib.import_module('track_rollout')
     def storage_run(args, **options):
         if args and args[0] == 'gcloud':
-            args = [args[0], '--project=oss-foundry', *args[1:]]
+            args = [args[0], '--project=' + project_id(), *args[1:]]
         return rollout.release.run(args, **options)
     storage = rollout.release.Storage(storage_run)
     digest, destination = result['digest'], result['destination']
@@ -334,6 +337,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix='system-track-automation-') as temporary:
         root = Path(temporary)
         proposal = root / 'proposed.json'
+        catalog = root / 'catalog.json'
+        catalog.write_text(json.dumps(load_catalog('distribution/tracks.json'), separators=(',', ':')) + '\n')
         result = {'status': 'qualifying'}
         if args.operation == 'component':
             if not args.event_uri:
@@ -343,7 +348,7 @@ def main():
         else:
             envelope = root / 'tracks.json'
             if args.operation == 'preflight':
-                run('python3', str(publisher), 'sign', '--payload', 'distribution/tracks.json',
+                run('python3', str(publisher), 'sign', '--payload', str(catalog),
                     '--envelope', str(envelope), '--public-key', str(key), '--repository', '.', '--commit', commit)
                 print(json.dumps(preflight(envelope, key, tools, root)))
                 return
@@ -356,7 +361,7 @@ def main():
                 print(json.dumps({'status': 'held', 'published': False,
                                   'reason': 'Accepted main integration is missing, pending, or unsuccessful'}))
                 return
-            run('python3', str(publisher), 'sign', '--payload', 'distribution/tracks.json',
+            run('python3', str(publisher), 'sign', '--payload', str(catalog),
                 '--envelope', str(envelope), '--public-key', str(key), '--repository', '.', '--commit', commit)
             published = False
             attempt, smokes = 0, 0
@@ -389,7 +394,7 @@ def main():
             # private GCS channel. Repository visibility is unrelated to promotion.
             result['published'] = published
             if published:
-                result['publication_uri'] = 'gs://oss-foundry-system-artifacts/channels/tracks.json'
+                result['publication_uri'] = artifact_prefix() + '/channels/tracks.json'
                 result['private_mirror'] = publish_private_mirror(envelope, commit, repository, tools, key)
         print(json.dumps(result))
 

@@ -111,7 +111,7 @@ class ProducerTests(unittest.TestCase):
         self.placements['agent'] = [{'image': 'deliver', 'paths': {'bin/agent': 'opt/agent'}}]
         self.files['deliver', 'opt/agent'] = b'agent-old'
         self.distribution['applications']['agent'] = {
-            scope: {'sourceCommit': 'a' * 40, 'execution': {'profile': scope, 'modelProvider': 'chatgpt'}}
+            scope: {'sourceCommit': 'a' * 40, 'execution': {'profile': 'studio' if scope == 'standalone' else scope, 'modelProvider': 'chatgpt'}}
             for scope in ('local', 'standalone')}
         expected = copy.deepcopy(self.distribution['applications'])
         value = self.generate()

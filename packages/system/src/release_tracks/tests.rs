@@ -2,12 +2,27 @@ use super::*;
 use serde_json::{Value, json};
 
 fn manifest() -> Value {
-    serde_json::from_slice(include_bytes!("../../../../distribution/tracks.json")).unwrap()
+    let bytes = resolve_source(
+        include_bytes!("../../../../distribution/tracks.json"),
+        |name| {
+            Some(
+                match name {
+                    "SYSTEM_ARTIFACT_BUCKET" => "system-test-system-artifacts",
+                    "SYSTEM_PROJECT_ID" => "system-test",
+                    "SYSTEM_INSTANCE_ID" => "test-instance",
+                    _ => return None,
+                }
+                .into(),
+            )
+        },
+    )
+    .unwrap();
+    serde_json::from_slice(&bytes).unwrap()
 }
 
 #[test]
 fn committed_tracks_resolve_their_published_targets() -> Result<()> {
-    let manifest = Manifest::parse(include_bytes!("../../../../distribution/tracks.json"))?;
+    let manifest = Manifest::parse(&serde_json::to_vec(&manifest())?)?;
     for track in Track::ALL {
         let entry = &manifest.tracks[&track];
         for target in entry.targets.keys() {
@@ -115,5 +130,23 @@ fn entry_digest_is_canonical_across_json_key_order() -> Result<()> {
         first.tracks[&Track::GeneralRelease].digest()?,
         format!("{:x}", Sha256::digest(bytes))
     );
+    Ok(())
+}
+
+#[test]
+fn source_variables_are_explicit_and_cannot_inject_json() -> Result<()> {
+    assert_eq!(
+        resolve_source(br#""${SYSTEM_INSTANCE_ID}""#, |_| Some("test-instance".into()))?,
+        br#""test-instance""#
+    );
+    assert!(resolve_source(br#""${OTHER_VALUE}""#, |_| Some("value".into())).is_err());
+    assert!(resolve_source(br#""${SYSTEM_INSTANCE_ID}""#, |_| None).is_err());
+    assert!(
+        resolve_source(br#""${SYSTEM_INSTANCE_ID}""#, |_| Some("bad\"value".into())).is_err()
+    );
+    assert!(
+        resolve_source(br#""${SYSTEM_ARTIFACT_BUCKET}""#, |_| Some("../bucket".into())).is_err()
+    );
+    assert_eq!(resolve_source(b"{}", |_| None)?, b"{}");
     Ok(())
 }

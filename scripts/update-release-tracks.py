@@ -17,6 +17,7 @@ import sys
 import tempfile
 from urllib.parse import urlsplit
 from publication_config import artifact_prefix, project_id
+import track_catalog
 
 STANDALONE_PUBLIC_KEY = Path(__file__).resolve().parents[1] / 'distribution/native/standalone-release-public-key.pem'
 
@@ -174,11 +175,11 @@ def main():
         data = path.read_bytes()
         releases.verify(data, args.public_key, validator=lambda value: value)
         event = json.loads(releases.decode(data)[1], object_pairs_hook=contracts.unique)
-        manifest = contracts.parse(args.manifest.read_bytes())
+        manifest = contracts.parse(json.dumps(track_catalog.load(args.manifest)).encode())
         output = propose(manifest, event, contracts)
         if output != manifest:
             verify_targets(output, event, contracts, releases, args.public_key, Path(temporary))
-    args.output.write_text(json.dumps(output, indent=2, ensure_ascii=False) + '\n')
+    args.output.write_text(json.dumps(track_catalog.template(output), indent=2, ensure_ascii=False) + '\n')
     print(json.dumps({'changed': output != manifest, 'manifest_digest': contracts.digest(output['tracks']['developer-preview'])}))
 
 
