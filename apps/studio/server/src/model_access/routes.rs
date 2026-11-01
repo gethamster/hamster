@@ -81,7 +81,10 @@ async fn list(
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
-    let providers = available_providers(config.is_some(), native.is_some());
+    let providers = available_providers(
+        config.is_some() && !native.as_ref().is_some_and(|cfg| cfg.brokered),
+        native.is_some(),
+    );
     Ok(private(
         json!({"connections":rows.iter().map(connections::projection).collect::<Vec<_>>(),"configured":!providers.is_empty(),"providers":providers}),
     ))
@@ -97,6 +100,9 @@ async fn create(
     fields(&args, &["provider", "label", "operationId"])?;
     let provider = text(&args, "provider", 128)?;
     route(provider)?;
+    if native.as_ref().is_some_and(|cfg| cfg.brokered) && provider != vertex::PROVIDER {
+        return Err(AppError::Forbidden);
+    }
     if provider == vertex::PROVIDER {
         let cfg = native.ok_or(AppError::Forbidden)?;
         return Ok(private(
