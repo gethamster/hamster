@@ -64,10 +64,7 @@ fn interrupted_retirement_retains_complete_track_snapshot_and_resumes_exact_oper
     );
     let journal = engine.state.read::<Journal>("journal.json")?.unwrap();
     assert_eq!(journal.proposed.manifest_digest.as_deref(), Some(digest));
-    assert_eq!(
-        journal.proposed.feature_flags["studio.release-details"],
-        true
-    );
+    assert!(journal.proposed.feature_flags["studio.release-details"]);
     assert!(journal.track_observation.is_some());
     assert_eq!(engine.poll()?["status"], "recovery_required");
     assert!(
@@ -95,9 +92,6 @@ fn ordinary_track_journal_binds_flags_before_host_mutation() -> Result<()> {
     assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.poll())).is_err());
     let journal = engine.state.read::<Journal>("journal.json")?.unwrap();
     assert!(journal.proposed.manifest_digest.is_some());
-    assert_eq!(
-        journal.proposed.feature_flags["studio.release-details"],
-        true
-    );
+    assert!(journal.proposed.feature_flags["studio.release-details"]);
     Ok(())
 }
