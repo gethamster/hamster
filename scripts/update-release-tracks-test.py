@@ -535,6 +535,20 @@ class AutomationTests(unittest.TestCase):
                 automation.pending_component(Path('/tmp'), Path('/tmp'))
 
 
+class SourceComparisonTests(unittest.TestCase):
+    def test_excludes_only_balanced_trailing_test_module(self):
+        source='const VALUE: u8 = 1;\n#[cfg(test)]\nmod tests {\n fn fixture() { let json = r##"{ \" }"##; let c=\'}\'; /* { /* nested */ } */ }\n}\n'
+        self.assertEqual(automation.production_prefix(source),'const VALUE: u8 = 1;')
+        for suffix in ('const VALUE_TWO: u8 = 2;','fn later() {}','#[cfg(not(test))] fn later() {}'):
+            with self.subTest(suffix=suffix),self.assertRaises(ValueError):
+                automation.production_prefix(source+suffix)
+
+    def test_ambiguous_or_unclosed_test_suffix_fails_closed(self):
+        for source in ('#[cfg(test)]\nmod tests {', '#[cfg(test)]\nmod tests {}\n#[cfg(test)]\nmod tests {}'):
+            with self.subTest(source=source),self.assertRaises(ValueError):
+                automation.production_prefix(source)
+
+
 class SmokeWorkflowTests(unittest.TestCase):
     def setUp(self):
         import track_rollout

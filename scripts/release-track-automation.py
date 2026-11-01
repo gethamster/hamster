@@ -18,6 +18,8 @@ import sys
 import tempfile
 import time
 
+from release_track_source import production_prefix
+
 
 def run(*args):
     return subprocess.check_output(args, text=True).strip()
@@ -239,7 +241,7 @@ def smoke_candidate(payload, result, key, tools, directory, commit, repository):
             run('git', 'fetch', '--no-tags', 'origin', studio_commit)
             selected = run('git', 'show', studio_commit + ':' + source)
         current = Path(source).read_text()
-        if re.split(r'(?m)^#\[cfg\(test\)\]', selected, maxsplit=1)[0].strip() != re.split(r'(?m)^#\[cfg\(test\)\]', current, maxsplit=1)[0].strip():
+        if production_prefix(selected) != production_prefix(current):
             raise ValueError('Selected Studio feature evaluator differs from the workflow harness')
     targets = rollout.track_smoke.required_targets(entry)
     for target in sorted(targets):
