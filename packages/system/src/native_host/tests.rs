@@ -2,6 +2,38 @@ use super::*;
 fn config() -> Config {
     serde_json::from_value(json!({"schema_version":1,"installation_id":"","tenant_id":"1h31c","public_origin":"https://1h31c.tryhamster.dev","state_dir":"/var/lib/system","release_dir":"/opt/system/distribution","catalog_path":"/opt/system/distribution/native.json","enrollment":"deferred","artifact_bucket":"oss-foundry-system-artifacts","status_bucket":"oss-foundry-tenant-state","status_prefix":"runtime-status/1h31c/","update_manifest_uri":"gs://oss-foundry-system-artifacts/channels/stable.json","trusted_public_key":"/etc/system/releases-public-key.pem"})).unwrap()
 }
+
+#[test]
+fn managed_firstboot_missing_track_writes_no_identity_or_units() -> Result<()> {
+    struct Missing;
+    impl crate::host_update::Storage for Missing {
+        fn fetch(&self, _: &str, _: &str, _: u64, _: &mut dyn std::io::Write) -> Result<bool> {
+            Ok(false)
+        }
+        fn report(&self, _: &str, _: &str, _: &[u8]) -> Result<()> {
+            anyhow::bail!("unexpected report")
+        }
+    }
+    let _backend = mock::Guard::new();
+    let (_temporary, path, mut config) = host_fixture()?;
+    config.initial_track = Some(crate::release_tracks::Track::GeneralRelease);
+    config::private_json(&path, &config)?;
+    let before = mock::commands();
+    assert!(lifecycle::bootstrap_with_source(&path, &Missing).is_err());
+    assert_eq!(mock::commands(), before);
+    for name in [
+        "installation-id",
+        "host-service.json",
+        "host-catalog.json",
+        ".maintenance.lock",
+    ] {
+        assert!(
+            !config.state_dir.join(name).exists(),
+            "unexpected firstboot write {name}"
+        );
+    }
+    Ok(())
+}
 #[test]
 fn rejects_injected_origins_and_paths() {
     let valid = config();
