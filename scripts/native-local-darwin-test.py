@@ -50,7 +50,7 @@ class PackagingTests(unittest.TestCase):
             artifact.update(sourceCommit=self.sha, sha256=recipe.sha(path), bytes=path.stat().st_size)
             self.inputs[name] = {"archive": str(path)}
         self.catalog = copy.deepcopy(self.baseline)
-        components = {name: {"version": "1.0.0", "source_commit": self.sha, "artifacts": {}}
+        components = {("postgres" if name == "postgresql" else name): {"version": "1.0.0", "source_commit": self.sha, "artifacts": {}}
                       for name in self.inputs}
         release = {"release_id": "r1", "generation": 1, "components": components, "feature_flags": {}, "targets": {}}
         self.manifest = {"schema_version": 1, "tracks": {name: copy.deepcopy(release) for name in recipe.TRACKS}}
@@ -84,7 +84,8 @@ class PackagingTests(unittest.TestCase):
         before = copy.deepcopy(self.catalog)
         with patch.object(subprocess, "run", side_effect=AssertionError("plan executed a build")):
             result = recipe.plan(self.manifest, "general-release", self.catalog, self.baseline)
-        self.assertEqual(set(result["components"]), set(self.baseline["profile"]["artifacts"]))
+        self.assertEqual(set(result["components"]),
+                         (set(self.baseline["profile"]["artifacts"]) - {"postgresql"}) | {"postgres"})
         self.assertEqual(self.catalog, before)
         self.assertTrue(all(row["action"] == "reuse" for row in result["components"].values()))
         self.assertFalse(result["runtime_qualified"])
@@ -101,14 +102,16 @@ class PackagingTests(unittest.TestCase):
     def test_reused_archives_are_identical_and_topology_stays_owned_by_catalog(self):
         output = self.root / "release"
         result = recipe.assemble(self.manifest, "general-release", self.catalog, self.baseline, self.inputs, output)
-        self.assertEqual(result["profile"]["services"], self.baseline["profile"]["services"])
+        expected_services = copy.deepcopy(self.baseline["profile"]["services"])
+        expected_services["postgres"]["artifact"] = "postgres"
+        self.assertEqual(result["profile"]["services"], expected_services)
         self.assertEqual(result["applications"]["manifest"]["applications"]["agent"]["local"]["sourceRevision"],
                          self.baseline["applications"]["manifest"]["applications"]["agent"]["local"]["sourceRevision"])
         self.assertEqual(set(result["applications"]["manifest"]["assets"]),
                          {item["archive"] for item in result["profile"]["artifacts"].values()})
         self.assertEqual(result["order"], self.baseline["order"])
         for name, artifact in result["profile"]["artifacts"].items():
-            self.assertEqual((output / artifact["archive"]).read_bytes(), Path(self.inputs[name]["archive"]).read_bytes())
+            self.assertEqual((output / artifact["archive"]).read_bytes(), Path(self.inputs["postgresql" if name == "postgres" else name]["archive"]).read_bytes())
         self.assertFalse(recipe.load(output / "assembly-receipt.json")["runtime_qualified"])
         with self.assertRaisesRegex(ValueError, "new absolute directory"):
             recipe.assemble(self.manifest, "general-release", self.catalog, self.baseline, self.inputs, output)
@@ -232,6 +235,64 @@ class PackagingTests(unittest.TestCase):
         changed["inputs"][0]["sha256"] = "0" * 64
         with self.assertRaisesRegex(ValueError,"checksum or size"):
             recipe.owning_payload("openshell",row,root,changed,self.repo,self.catalog)
+
+    def legacy_postgres(self):
+        archive = Path(self.inputs["postgresql"]["archive"])
+        self.baseline["profile"]["services"]["postgres"] = {
+            "artifact":"postgresql", "executable":"bin/service", "arguments":["-D","{state}/data/postgresql"],
+            "stateDirectories":["data/postgresql"]}
+        self.baseline["initialise"] = [{"artifact":"postgresql","arguments":["{state}/data/postgresql"],
+                                        "unlessExists":"data/postgresql/PG_VERSION"}]
+        self.catalog = copy.deepcopy(self.baseline)
+        self.manifest["tracks"]["general-release"]["components"]["postgres"] = {
+            "version":"17.11","source_commit":self.sha,"artifacts":{}}
+        self.inputs["postgresql"] = {"archive":str(archive)}
+        return archive
+
+    def test_postgres_alias_preserves_archive_bytes_and_storage_paths(self):
+        original = self.legacy_postgres()
+        before = copy.deepcopy(self.catalog)
+        output = self.root / "postgres-release"
+        result = recipe.assemble(self.manifest,"general-release",self.catalog,self.baseline,self.inputs,output)
+        self.assertEqual(self.catalog,before)
+        self.assertNotIn("postgresql",result["profile"]["artifacts"])
+        archive = result["profile"]["artifacts"]["postgres"]
+        self.assertEqual((output / archive["archive"]).read_bytes(),original.read_bytes())
+        self.assertEqual(result["profile"]["services"]["postgres"],
+                         {**before["profile"]["services"]["postgres"],"artifact":"postgres"})
+        self.assertEqual(result["initialise"],[{**before["initialise"][0],"artifact":"postgres"}])
+        proof = recipe.load(output / "assembly-receipt.json")
+        self.assertEqual(proof["artifact_aliases"],{"postgresql":"postgres"})
+        self.assertEqual(proof["artifacts"]["postgres"]["artifact_id"],"postgresql")
+
+    def test_postgres_alias_preserves_owning_receipt_identity(self):
+        self.legacy_postgres()
+        root, path = self.changed_payload(name="postgres")
+        receipt = recipe.load(path)
+        receipt["artifact"] = "postgresql"
+        path.write_text(json.dumps(receipt))
+        del self.inputs["postgresql"]
+        output = self.root / "new-postgres"
+        result = recipe.assemble(self.manifest,"general-release",self.catalog,self.baseline,self.inputs,output)
+        self.assertEqual(result["profile"]["artifacts"]["postgres"]["sourceCommit"],self.sha)
+        receipt["artifact"] = "unrelated-database"
+        path.write_text(json.dumps(receipt))
+        with self.assertRaisesRegex(ValueError,"identity differs"):
+            recipe.assemble(self.manifest,"general-release",self.catalog,self.baseline,self.inputs,self.root / "wrong-db")
+
+    def test_postgres_alias_rejects_ambiguous_catalog_or_inputs(self):
+        self.legacy_postgres()
+        self.catalog["profile"]["artifacts"]["postgres"] = copy.deepcopy(self.catalog["profile"]["artifacts"]["postgresql"])
+        with self.assertRaisesRegex(ValueError,"ambiguous.*postgres"):
+            recipe.plan(self.manifest,"general-release",self.catalog,self.baseline)
+        del self.catalog["profile"]["artifacts"]["postgres"]
+        self.inputs["postgres"] = self.inputs["postgresql"]
+        with self.assertRaisesRegex(ValueError,"ambiguous.*postgres"):
+            recipe.assemble(self.manifest,"general-release",self.catalog,self.baseline,self.inputs,self.root / "both")
+        components = self.manifest["tracks"]["general-release"]["components"]
+        components["postgresql"] = components["postgres"]
+        with self.assertRaisesRegex(ValueError,"ambiguous postgres component pins"):
+            recipe.plan(self.manifest,"general-release",self.catalog,self.baseline)
 
     def test_agent_cannot_change_the_existing_local_model_identity(self):
         root, path = self.changed_payload()

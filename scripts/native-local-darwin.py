@@ -4,6 +4,8 @@
 This recipe does not build, download, sign, publish, install, or qualify runtimes.
 It preserves the supplied complete topology and reports missing track pins rather
 than reducing the product to the components whose archives happen to be present.
+The legacy native postgresql artifact maps to canonical postgres without changing
+service names, storage paths, or archive bytes; ambiguous dual names are rejected.
 
 ``plan --tracks tracks.json --catalog candidate.json --baseline-catalog current.json``
 prints source/version work without writing files. ``assemble`` adds ``--inputs``
@@ -117,13 +119,33 @@ def topology(catalog, baseline):
             "recipe cannot remove existing component archives")
 
 
+def postgres_names(values):
+    require(not {"postgres", "postgresql"} <= set(values), "ambiguous postgres and postgresql entries")
+    return {("postgres" if name == "postgresql" else name):value for name,value in values.items()}
+
+
+def normalized_catalog(catalog):
+    result = copy.deepcopy(catalog)
+    profile = result.get("profile", {})
+    profile["artifacts"] = postgres_names(profile.get("artifacts", {}))
+    for reference in [*profile.get("services", {}).values(), *result.get("initialise", [])]:
+        if reference.get("artifact") == "postgresql":
+            reference["artifact"] = "postgres"
+    return result
+
+
 def plan(manifest, track, catalog, baseline):
     require(track in TRACKS and type(manifest.get("schema_version")) is int and manifest["schema_version"] == 1,
             "unsupported track manifest")
     require(set(manifest.get("tracks", {})) == TRACKS, "exactly three release tracks required")
+    original_catalog, original_baseline = catalog, baseline
+    aliases = {"postgresql":"postgres"} if any("postgresql" in value.get("profile", {}).get("artifacts", {})
+                                               for value in (catalog, baseline)) else {}
+    catalog, baseline = normalized_catalog(catalog), normalized_catalog(baseline)
     topology(catalog, baseline)
     release = manifest["tracks"][track]
     components = release.get("components", {})
+    require(not {"postgres", "postgresql"} <= set(components), "ambiguous postgres component pins")
     missing = sorted(set(catalog["profile"]["artifacts"]) - set(components))
     require(not missing, "selected track omits catalog components: " + ", ".join(missing))
     rows = {}
@@ -137,13 +159,15 @@ def plan(manifest, track, catalog, baseline):
         reusable = old.get("sourceCommit") == pin["source_commit"] and (target_pin is None or (
             old.get("sha256") == target_pin.get("sha256") and old.get("bytes") == target_pin.get("bytes")))
         rows[name] = {"version": pin["version"], "source_commit": pin["source_commit"],
+                      "artifact_id": "postgresql" if name == "postgres" and "postgresql" in original_catalog["profile"]["artifacts"] else name,
                       "action": "reuse" if reusable else "assemble-owning-build",
                       "owner_recipe": RECIPES.get(name, "retain existing owning component recipe")}
     return {"schema_version": 1, "track": track, "target": TARGET,
             "release_id": release["release_id"], "entry_digest": hashlib.sha256(encoded(release).rstrip(b"\n")).hexdigest(),
             "recipe_sha256":sha(Path(__file__)),
-            "baseline_digest": hashlib.sha256(encoded(baseline)).hexdigest(),
-            "catalog_digest": hashlib.sha256(encoded(catalog)).hexdigest(), "components": rows,
+            "baseline_digest": hashlib.sha256(encoded(original_baseline)).hexdigest(),
+            "catalog_digest": hashlib.sha256(encoded(original_catalog)).hexdigest(), "components": rows,
+            "artifact_aliases": aliases,
             "runtime_qualified": False}
 
 
@@ -195,7 +219,7 @@ def source_identity(repository, commit, tree):
 
 
 def owning_payload(name, row, root, receipt, repository, catalog):
-    require(receipt.get("schemaVersion") == 1 and receipt.get("artifact") == name
+    require(receipt.get("schemaVersion") == 1 and receipt.get("artifact") == row.get("artifact_id", name)
             and receipt.get("sourceCommit") == row["source_commit"] and receipt.get("platform") == PLATFORM,
             "owning build receipt identity differs")
     require(receipt.get("version", row["version"]) == row["version"], "owning build version differs")
@@ -301,6 +325,7 @@ def archive(root, inventory, output):
 
 def assemble(manifest, track, catalog, baseline, inputs, output):
     planned = plan(manifest, track, catalog, baseline)
+    catalog, baseline, inputs = normalized_catalog(catalog), normalized_catalog(baseline), postgres_names(inputs)
     require(set(inputs) == set(planned["components"]), "inputs must cover exactly the complete catalog artifacts")
     require(output.is_absolute() and not output.exists() and not output.is_symlink(), "output must be a new absolute directory")
     result = copy.deepcopy(catalog)
@@ -355,7 +380,7 @@ def assemble(manifest, track, catalog, baseline, inputs, output):
                 binding.update(receipt.get("application", {}))
                 binding["asset"] = final_name
             receipts[name] = {key:value for key,value in receipt.items() if key not in {"path","inventory","application"}}
-            receipts[name].update({"sha256":digest,"bytes":size,"version":row["version"],"source_commit":row["source_commit"]})
+            receipts[name].update({"sha256":digest,"bytes":size,"version":row["version"],"source_commit":row["source_commit"],"artifact_id":row["artifact_id"]})
         for service in result["profile"]["services"].values():
             artifact = result["profile"]["artifacts"][service["artifact"]]
             with tarfile.open(staged / artifact["archive"]) as bundle:
