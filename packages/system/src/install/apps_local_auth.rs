@@ -57,6 +57,18 @@ fn origin(text: &str) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn container_api_url(original: &str) -> Result<String> {
+    origin(original)?;
+    let url = url::Url::parse(original)?;
+    if url.scheme() == "http" {
+        // Only the already-validated host-loopback API is translated. The
+        // provider's public issuer and browser endpoints keep their identity.
+        Ok("http://identity.system.svc.cluster.local:8080".into())
+    } else {
+        Ok(original.into())
+    }
+}
+
 pub(crate) fn configure(
     _scope: &str,
     _state: &Path,
@@ -189,7 +201,10 @@ pub(crate) fn mount_metadata(
     environment: &Environment,
     origin: &str,
 ) -> Result<Option<Value>> {
-    let checked = configure(scope, Path::new("/"), environment, origin, "")?;
+    let mut checked = configure(scope, Path::new("/"), environment, origin, "")?;
+    if let Some(api) = checked.get("STUDIO_ZITADEL_API_URL") {
+        checked.insert("STUDIO_ZITADEL_API_URL".into(), container_api_url(api)?);
+    }
     let mut files = Vec::new();
     let mut owner = None;
     for (key, target) in [
@@ -264,5 +279,66 @@ mod tests {
         ] {
             assert!(origin(value).is_ok());
         }
+    }
+
+    #[test]
+    fn container_api_translation_keeps_public_https_and_rejects_untrusted_http() {
+        for original in [
+            "http://localhost:17881",
+            "http://127.0.0.1:17881",
+            "http://[::1]:17881",
+        ] {
+            assert_eq!(
+                container_api_url(original).unwrap(),
+                "http://identity.system.svc.cluster.local:8080"
+            );
+        }
+        assert_eq!(
+            container_api_url("https://identity.example").unwrap(),
+            "https://identity.example"
+        );
+        for invalid in [
+            "http://identity.example",
+            "http://identity.system.svc.cluster.local:8080",
+            "http://localhost:17881/path",
+            "https://user:secret@identity.example",
+        ] {
+            assert!(container_api_url(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn final_identity_mount_metadata_uses_private_api_but_keeps_public_issuer() {
+        use std::os::unix::fs::PermissionsExt;
+        let state = tempfile::tempdir().unwrap();
+        let token = state.path().join("service-token");
+        fs::write(&token, b"test-only-service-token").unwrap();
+        fs::set_permissions(&token, fs::Permissions::from_mode(0o600)).unwrap();
+        let values = Environment::from([
+            (
+                "STUDIO_ZITADEL_API_URL".into(),
+                "http://127.0.0.1:17881".into(),
+            ),
+            ("STUDIO_OIDC_ISSUER".into(), "http://localhost:17881".into()),
+            (
+                "STUDIO_ZITADEL_SERVICE_TOKEN_FILE".into(),
+                token.to_string_lossy().into_owned(),
+            ),
+            ("STUDIO_OIDC_CLIENT_ID".into(), "test-client".into()),
+            ("STUDIO_ZITADEL_ORG_ID".into(), "test-org".into()),
+            ("STUDIO_IDENTITY_MODE".into(), "local".into()),
+        ]);
+        let metadata = mount_metadata("local", &values, "http://localhost:17410")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            metadata["environment"]["STUDIO_ZITADEL_API_URL"],
+            "http://identity.system.svc.cluster.local:8080"
+        );
+        assert_eq!(
+            metadata["environment"]["STUDIO_OIDC_ISSUER"],
+            values["STUDIO_OIDC_ISSUER"]
+        );
+        assert_eq!(values["STUDIO_ZITADEL_API_URL"], "http://127.0.0.1:17881");
     }
 }

@@ -41,6 +41,23 @@ credentials go to private regular files; none are printed. Database roles carry
 an ownership marker derived from that state directory. Repeating the same command
 retains the database, master key, service key, subjects, project and client ID.
 Conflicting ownership, callbacks, origins or provider images fail closed.
+
+For a System host-Docker installation, attach the identity container to that
+installation's private network with the alias `identity.system.svc.cluster.local`.
+Set the alias in the identity service's network configuration, or connect a
+container that is not yet attached:
+
+```sh
+docker network connect --alias identity.system.svc.cluster.local \
+  OWNED_SYSTEM_NETWORK OWNED_IDENTITY_CONTAINER
+```
+
+Keep the original loopback API origin and public issuer in `backend.json`.
+The installer validates these values before translating only the loopback HTTP
+API address to the provider's private port 8080. The public issuer, browser
+callbacks, client IDs and credentials remain unchanged. Explicit HTTPS API
+origins are retained and must be reachable from the Studio container.
+
 Historical native receipts retain their original structural validation for status,
 stop and signed-baseline adoption; new installation/update catalogs require the
 dedicated identity service. Upgrading preserves prior processes and private

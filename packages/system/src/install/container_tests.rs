@@ -244,6 +244,42 @@ fn container_routes_preserve_organization_revision_and_public_origins() {
 }
 
 #[test]
+fn container_identity_routes_only_the_validated_backend_to_its_private_service() {
+    let input = BTreeMap::from([
+        (
+            "DATABASE_URL".into(),
+            "postgres://system:opaque@127.0.0.1:17413/studio".into(),
+        ),
+        (
+            "STUDIO_ZITADEL_API_URL".into(),
+            "http://localhost:17881".into(),
+        ),
+        ("STUDIO_OIDC_ISSUER".into(), "http://localhost:17881".into()),
+        (
+            "FOUNDRY_PUBLIC_ORIGIN".into(),
+            "http://localhost:17410".into(),
+        ),
+    ]);
+    let output = studio_environment(&input).unwrap();
+    assert_eq!(
+        output["STUDIO_ZITADEL_API_URL"],
+        "http://identity.system.svc.cluster.local:8080"
+    );
+    assert_eq!(output["STUDIO_OIDC_ISSUER"], input["STUDIO_OIDC_ISSUER"]);
+    assert_eq!(
+        output["FOUNDRY_PUBLIC_ORIGIN"],
+        input["FOUNDRY_PUBLIC_ORIGIN"]
+    );
+    assert_eq!(input["STUDIO_ZITADEL_API_URL"], "http://localhost:17881");
+    let mut unsafe_input = input;
+    unsafe_input.insert(
+        "STUDIO_ZITADEL_API_URL".into(),
+        "http://identity.example".into(),
+    );
+    assert!(studio_environment(&unsafe_input).is_err());
+}
+
+#[test]
 fn raw_environment_preserves_json_and_rejects_line_injection() {
     let values = BTreeMap::from([
         ("TOKEN".into(), "a$'\"b".into()),
