@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Focused safety and frozen-input checks for the real Mac smoke driver."""
+import argparse
+import base64
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location("smoke", Path(__file__).with_name("native-local-darwin-smoke.py"))
+smoke = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(smoke)
+
+
+class SmokeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.key, self.public = self.root / "key", self.root / "public.pem"
+        subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", self.key], check=True, capture_output=True)
+        subprocess.run(["openssl", "pkey", "-in", self.key, "-pubout", "-out", self.public], check=True, capture_output=True)
+
+    def sign(self, value, path):
+        data = smoke.encoded(value)
+        original, signature = self.root / "payload", self.root / "signature"
+        original.write_bytes(data)
+        subprocess.run(["openssl", "dgst", "-sha256", "-sign", self.key, "-out", signature, original], check=True, capture_output=True)
+        path.write_bytes(smoke.encoded({"schema_version": 1, "key_id": "fixture", "payload": base64.b64encode(data).decode(), "signature": base64.b64encode(signature.read_bytes()).decode()}))
+
+    def fixture(self):
+        mirror = self.root / "mirror"
+        release = mirror / "r1"
+        release.mkdir(parents=True)
+        names = ["studio", "agent", "zitadel", "system-helper", "postgres", "bridge", "clickhouse", "clickstack", "discovery", "horde", "mongodb", "releases", "runs", "rustfs", "signals", "walgit"]
+        artifacts, components, native_pins = {}, {}, {}
+        for name in names:
+            asset = release / (name + ".tar.gz")
+            asset.write_bytes(("fixture:" + name).encode())
+            sha = hashlib.sha256(asset.read_bytes()).hexdigest()
+            artifact = {"uri": "https://github.com/gethamster/oss-system/releases/download/r1/" + asset.name, "sha256": sha, "bytes": asset.stat().st_size}
+            components[name] = {"version": "0.1.4", "source_commit": "a" * 40, "artifacts": {smoke.TARGET: artifact}}
+            native_pins[name] = {**artifact, "kind": "application", "version": "0.1.4", "source_commit": "a" * 40}
+            artifacts[name] = {"archive": asset.name, "sha256": sha, "bytes": asset.stat().st_size, "sourceCommit": "a" * 40, "platform": {"os": "darwin", "architecture": "arm64"}}
+        services = {name: {"artifact": name, "executable": "bin/app", "arguments": []} for name in names if name not in {"zitadel", "system-helper"}}
+        for service, artifact in [("identity", "zitadel"), ("admission", "system-helper"), ("clickstack-api", "clickstack"), ("horde-setup", "system-helper")]:
+            services[service] = {"artifact": artifact, "executable": "bin/app", "arguments": []}
+        order = [name for name in services if name not in {"postgres", "identity", "studio"}] + ["postgres", "identity", "studio"]
+        catalog = {"schemaVersion": 1, "completeSystem": True, "profile": {"schemaVersion": 1, "artifacts": artifacts, "services": services}, "order": order, "readiness": {"identity": {"http": "http://localhost:1"}}, "applications": {"manifest": {"applications": {"agent": {"local": {"execution": {"profile": "local", "sandboxBackend": "process", "modelProvider": "chatgpt"}}}}}}}
+        catalog_path = release / "catalog.json"
+        catalog_path.write_bytes(smoke.encoded(catalog))
+        native = {"schema_version": 1, "platform": "darwin-arm64", "catalog": {"uri": "https://github.com/gethamster/system/releases/download/r1/catalog.json", "sha256": smoke.digest(catalog_path), "bytes": catalog_path.stat().st_size}, "artifacts": native_pins}
+        native_path = release / "native.json"
+        self.sign(native, native_path)
+        entry = {"generation": 1, "release_id": "r1", "components": components, "feature_flags": {"studio.release-details": True}, "targets": {smoke.TARGET: {"manifest": {"uri": "https://github.com/gethamster/system/releases/download/r1/native.json", "sha256": smoke.digest(native_path), "bytes": native_path.stat().st_size}, "components": names}}}
+        manifest = mirror / "tracks.json"
+        self.sign({"schema_version": 1, "tracks": {"developer-preview": entry}}, manifest)
+        args = argparse.Namespace(manifest=manifest, public_key=self.public, mirror=mirror, track="developer-preview", entry_digest=hashlib.sha256(smoke.encoded(entry)).hexdigest())
+        return args, entry, native
+
+    def test_verified_native_target_binds_every_component(self):
+        args, entry, _ = self.fixture()
+        with patch.object(smoke, "TRUST_KEY", self.public):
+            actual, _, _, _, archives = smoke.verify(args)
+            self.assertEqual(actual, entry)
+            self.assertEqual(set(archives), set(entry["components"]))
+            (args.mirror / "r1/agent.tar.gz").write_bytes(b"tampered")
+            with self.assertRaisesRegex(ValueError, "artifact bytes"):
+                smoke.verify(args)
+
+    def test_signature_and_entry_digest_fail_closed(self):
+        args, _, _ = self.fixture()
+        with patch.object(smoke, "TRUST_KEY", self.public):
+            args.entry_digest = "0" * 64
+            with self.assertRaisesRegex(ValueError, "frozen track entry"):
+                smoke.verify(args)
+        data = json.loads(args.manifest.read_bytes())
+        data["signature"] = base64.b64encode(b"not a signature").decode()
+        args.manifest.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "signature"):
+            smoke.envelope(args.manifest, self.public)
+
+    def test_authorized_root_cannot_misbind_native_versions_or_membership(self):
+        args, entry, _ = self.fixture()
+        entry["components"]["agent"]["version"] = "different-version"
+        self.sign({"schema_version": 1, "tracks": {args.track: entry}}, args.manifest)
+        args.entry_digest = hashlib.sha256(smoke.encoded(entry)).hexdigest()
+        with patch.object(smoke, "TRUST_KEY", self.public):
+            with self.assertRaisesRegex(ValueError, "component differs"):
+                smoke.verify(args)
+            entry["components"]["agent"]["version"] = "0.1.4"
+            entry["targets"][smoke.TARGET]["components"].remove("agent")
+            self.sign({"schema_version": 1, "tracks": {args.track: entry}}, args.manifest)
+            args.entry_digest = hashlib.sha256(smoke.encoded(entry)).hexdigest()
+            with self.assertRaisesRegex(ValueError, "complete component set"):
+                smoke.verify(args)
+
+    def test_mirror_rejects_foreign_hosts_paths_and_symlinks(self):
+        mirror = self.root / "mirror"
+        mirror.mkdir()
+        for uri in ["https://example.com/gethamster/system/releases/download/r1/x", "https://github.com/gethamster/other/releases/download/r1/x", "https://github.com/gethamster/system/releases/download/../x"]:
+            with self.assertRaises(ValueError):
+                smoke.asset_path(mirror, uri)
+        (mirror / "r1").symlink_to(self.root)
+        with self.assertRaises(ValueError):
+            smoke.asset_path(mirror, "https://github.com/gethamster/system/releases/download/r1/x")
+
+    def test_owner_input_references_but_never_copies_credentials(self):
+        owner = self.root / "external-owner.json"
+        owner.write_text('{"secret":"private-material"}')
+        owner.chmod(0o600)
+        source, output = self.root / "input", self.root / "generated"
+        source.write_text(json.dumps({"SYSTEM_AGENT_CHATGPT_ACCESS_FILE": str(owner)}))
+        source.chmod(0o600)
+        smoke.configuration(source, output)
+        self.assertNotIn("private-material", output.read_text())
+        self.assertEqual(json.loads(output.read_text())["SYSTEM_CONFIG_INPUT_ONLY"], "1")
+        source.write_text(json.dumps({"OPENAI_API_KEY": "not-selected-provider"}))
+        with self.assertRaises(ValueError):
+            smoke.configuration(source, output)
+
+    def test_status_rejects_wrong_flags_versions_and_unhealthy_services(self):
+        _, entry, native = self.fixture()
+        identity = "b" * 64
+        status = {"track": "developer-preview", "manifest_digest": identity, "feature_flags": entry["feature_flags"], "pins": {}, "health": {"healthy": True}, "current": {"track": "developer-preview", "manifest_digest": identity, "catalog_sha256": native["catalog"]["sha256"], "artifacts": {name: pin["version"] for name, pin in native["artifacts"].items()}}}
+        smoke.validate_status(status, entry, native, "developer-preview", identity)
+        for key, value in [("feature_flags", {}), ("pins", {"agent": "override"}), ("health", {"healthy": False})]:
+            with self.assertRaises(ValueError):
+                smoke.validate_status({**status, key: value}, entry, native, "developer-preview", identity)
+
+    def test_cleanup_refuses_foreign_state(self):
+        state = self.root / "state"
+        state.mkdir()
+        (state / ".smoke-owner").write_text("another-task")
+        with self.assertRaisesRegex(ValueError, "ownership"):
+            smoke.cleanup(self.root / "never-run", state, "ours")
+        self.assertTrue(state.exists())
+
+    def test_reconciliation_uses_frozen_mirror_in_fresh_cli_processes(self):
+        args, entry, native = self.fixture()
+        args.state_dir = self.root / "new-state"
+        args.port_offset = 10000
+        current = {"track": args.track, "manifest_digest": args.entry_digest,
+                   "feature_flags": entry["feature_flags"], "pins": {}, "health": {"healthy": True},
+                   "current": {"track": args.track, "manifest_digest": args.entry_digest,
+                               "catalog_sha256": native["catalog"]["sha256"],
+                               "artifacts": {name: pin["version"] for name, pin in native["artifacts"].items()}}}
+        names = json.loads((args.mirror / "r1/catalog.json").read_bytes())["profile"]["services"]
+        responses = [None, None, current, {"completeSystem": True, "ready": True, "services": {name: {"ready": True} for name in names}},
+                     None, {"services": {"studio": {"running": False}}}, None, None, current]
+        with patch.object(smoke, "run", side_effect=responses) as runner, patch.object(smoke, "unregister_poller") as timer:
+            smoke.exercise(Path("/verified/system"), args, entry, native, args.mirror / "r1/catalog.json", self.root / "private-config")
+        self.assertEqual(timer.call_count, 2)
+        calls = [call.args[0] for call in runner.call_args_list]
+        poll = next(call for call in calls if "--poll" in call)
+        self.assertEqual(poll[poll.index("--release-dir") + 1], args.mirror)
+        self.assertTrue(any(call[1:3] == ["stop", "native"] for call in calls))
+        self.assertTrue(any(call[1:3] == ["start", "native"] for call in calls))
+
+    def test_unsupported_runner_holds_without_creating_installation(self):
+        output, state = self.root / "result.json", self.root / "state"
+        arguments = ["smoke", "--manifest", str(self.root / "missing-root"),
+                     "--public-key", str(self.public), "--mirror", str(self.root),
+                     "--state-dir", str(state), "--output", str(output),
+                     "--config", str(self.root / "absent-credential"),
+                     "--entry-digest", "a" * 64, "--track", "developer-preview"]
+        with patch.object(sys, "argv", arguments), patch.object(smoke.platform, "system", return_value="Linux"):
+            self.assertEqual(smoke.main(), 1)
+        value = json.loads(output.read_bytes())
+        self.assertEqual(value["status"], "held")
+        self.assertEqual(value["checks"], [])
+        self.assertFalse(state.exists())
+
+    def test_existing_output_is_not_overwritten(self):
+        output = self.root / "existing"
+        output.write_bytes(b"retain")
+        arguments = ["smoke", "--manifest", str(self.root / "unused"),
+                     "--public-key", str(self.public), "--mirror", str(self.root),
+                     "--state-dir", str(self.root / "state"), "--output", str(output),
+                     "--config", str(self.root / "unused"),
+                     "--entry-digest", "a" * 64, "--track", "developer-preview"]
+        with patch.object(sys, "argv", arguments), patch("sys.stderr"):
+            with self.assertRaises(SystemExit):
+                smoke.main()
+        self.assertEqual(output.read_bytes(), b"retain")
+
+
+if __name__ == "__main__":
+    unittest.main()

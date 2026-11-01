@@ -232,6 +232,43 @@ migration. Repeat assembly for the Foundry scope with its own catalog and
 qualification evidence. Publish metadata and assets only after the full
 candidate passes the appropriate release gates.
 
+## Frozen Mac release smoke
+
+`scripts/native-local-darwin-smoke.py` consumes prebuilt, signed artifacts and
+uses the existing native installation CLI for explicit local delivery
+verification. It is not a credential-requiring promotion gate. Its mirror contains `tracks.json`
+and `<release-id>/<asset>` entries. The selected catalog directory must also
+contain the exact reused archives required by a directory installation.
+
+```sh
+python3 scripts/native-local-darwin-smoke.py \
+  --manifest /private/smoke-mirror/tracks.json \
+  --public-key distribution/native/release-public-key.pem \
+  --mirror /private/smoke-mirror --track developer-preview \
+  --entry-digest "$EXPECTED_ENTRY_DIGEST" \
+  --chatgpt-access-file /private/ephemeral-client/access.json \
+  --state-dir /private/native-smoke-state --port-offset 10000 \
+  --output /private/smoke-result.json
+```
+
+The state and result paths must be new. The selected package retains its local
+execution profile; the access-file option references an explicitly supplied
+private ChatGPT client file without copying its credentials. Native identity
+provisioning creates fresh installation-owned principals and keys through the
+catalog's existing identity service. Missing provider input, unsupported
+backends, and insufficient measured resources hold the smoke instead of reducing
+the catalog or substituting a provider.
+
+The script verifies the root, target, catalog and archives, installs every
+service, checks the installed digest, component versions, flags and health,
+and repeats reconciliation in a fresh process after stop/start. It removes only
+the installation's own hashed LaunchAgent while using the frozen mirror. This
+proves browser-independent reconciliation; automatic updates from the ordinary
+live feed require their separate real installation check. Successful runs remove
+their processes, timer, state and temporary helper. Failed cleanup retains the
+owned state and recovery helper; private diagnostics are retained on failure and
+must not be published with the result.
+
 ## Mac bootstrap and launcher ownership
 
 New signed Mac distributions register their update baseline after native installation is healthy. Existing installations adopt an exact signed baseline before their first update. The updater validates the installed artifacts and launch recipe; it preserves scope, port offsets, data, and private configuration. A missing or mismatched baseline holds adoption.
