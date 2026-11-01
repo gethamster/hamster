@@ -30,12 +30,13 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
   const [draft,setDraft,clearDraft,copyDraftTo]=useLocalDraft([orgId,"chief",conversationId||"new","composer"]);
   const [pending,setPending]=useState(false);
   const [sessionEnded,setSessionEnded]=useState(false);
+  const [organizationCreationDenied,setOrganizationCreationDenied]=useState(false);
   const [error,setError]=useState("");const [deliveryError,setDeliveryError]=useState("");
   const container=useRef<HTMLDivElement>(null);const stream=useRef<AbortController|null>(null);
   const cursor=useRef(0);const events=useRef<any[]>([]);
   const generation=useRef(0);
   const intelligence=useIntelligence(orgId,undefined,conversationId||undefined,active&&!historyOpen);
-  function select(id:string){stream.current?.abort();generation.current++;setPending(false);setMessages([]);events.current=[];cursor.current=0;setError("");setDeliveryError("");setSessionEnded(false);setConversationId(id);setHistoryOpen(false);try{sessionStorage.setItem(storageKey,id);}catch{}}
+  function select(id:string){stream.current?.abort();generation.current++;setPending(false);setMessages([]);events.current=[];cursor.current=0;setError("");setDeliveryError("");setSessionEnded(false);setOrganizationCreationDenied(false);setConversationId(id);setHistoryOpen(false);try{sessionStorage.setItem(storageKey,id);}catch{}}
   async function create(scope:ConversationScope="organization",transferDraft=false){
     if(pending)return;const current=++generation.current;setPending(true);setError("");
     try {
@@ -44,7 +45,11 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
       if(transferDraft)copyDraftTo([orgId,"chief",conversation.id,"composer"]);
       setCatalog(previous=>[conversation,...previous.filter(item=>item.id!==conversation.id)]);select(conversation.id);
     }
-    catch(cause){if(generation.current===current)setError((cause as Error).message);}
+    catch(cause){if(generation.current===current){
+      const denied=scope==="organization"&&cause instanceof ApiError&&cause.status===403;
+      if(scope==="organization")setOrganizationCreationDenied(denied);
+      setError(denied?"You don’t have permission to start an organization conversation.":(cause as Error).message);
+    }}
     finally{if(generation.current===current)setPending(false);}
   }
   useEffect(()=>{
@@ -104,6 +109,8 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
   const selected=catalog.find(item=>item.id===conversationId);
   const recoveryScope=selected?.scope==="personal"||selected?.scope==="organization"?selected.scope:undefined;
   function recover(){if(recoveryScope)void create(recoveryScope,true);}
+  const creationRecovery=!conversationId&&organizationCreationDenied;
+  const recoveryAction=creationRecovery?{label:"Start personal conversation",onSelect:()=>void create("personal",true)}:sessionEnded&&recoveryScope?{label:"Start new conversation",onSelect:recover}:undefined;
   const scopeLabel=(scope?:ConversationScope)=>scope==="organization"?"Organization":scope==="personal"?"Personal":undefined;
   const actions=<div className="flex items-center gap-2"><div className="flex items-center gap-0.5"><PanelActions ariaLabel="Chief conversations" items={[{label:"Conversation history",icon:History,active:historyOpen,onClick:()=>setHistoryOpen(value=>!value)}]}/><PanelActionMenu label="New conversation" icon={Plus} disabled={pending} items={[{label:"New organization conversation",icon:Users,onSelect:()=>void create("organization")},{label:"New personal conversation",icon:Lock,onSelect:()=>void create("personal")}]}/></div><Button variant="ghost" size="sm" onClick={onConnectAgent}>Connect your agent</Button></div>;
   if(historyOpen&&active)return <ListPanel title="Chief" actions={actions}>
@@ -119,7 +126,7 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
       <IntelligenceInbox orgId={orgId} conversationId={conversationId||undefined} decisions={intelligence.decisions} inputs={intelligence.inputs} automation={intelligence.automation} onReplied={intelligence.refresh}/>
       {intelligence.error&&<p role="alert">{intelligence.error}</p>}
     </div>
-    <ChatComposer sticky label="Message Chief" value={draft} error={error||deliveryError} disabled={pending||!conversationId||(sessionEnded&&!recoveryScope)} submitLabel={pendingOperation(`chief-message:${conversationId}`)?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",readOnly:!!pendingOperation(`chief-message:${conversationId}`),onChange:event=>setDraft(event.target.value)}} recoveryAction={sessionEnded&&recoveryScope?{label:"Start new conversation",onSelect:recover}:undefined} onSubmit={()=>void send()}/>
+    <ChatComposer sticky label="Message Chief" value={draft} error={error||deliveryError} disabled={pending||(!conversationId&&!creationRecovery)||(sessionEnded&&!recoveryScope)} submitLabel={pendingOperation(`chief-message:${conversationId}`)?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",readOnly:!!pendingOperation(`chief-message:${conversationId}`),onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} onSubmit={()=>void send()}/>
   </PageContent>;
 }
 function transcript(conversation:any):Message[]{return Array.isArray(conversation.messages)?conversation.messages:agentMessages(conversation.events||[]);}
