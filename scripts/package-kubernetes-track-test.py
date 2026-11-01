@@ -155,6 +155,9 @@ class MetadataTests(unittest.TestCase):
         self.docker.raw[index_ref] = index
         self.docker.local[index_ref] = copy.deepcopy(self.docker.local[reference])
         self.docker.local[index_ref]['RepoDigests'] = [index_ref]
+        # A shared daemon may cache another architecture at the index alias.
+        # Read the exact verified Linux AMD64 child instead.
+        self.docker.local[index_ref]['Architecture'] = 'arm64'
         selected = self.docker.root['tracks']['developer-preview']['components']['postgres']
         selected['artifacts'][producer.TARGET] = dict(uri='oci://'+index_ref,sha256=producer.sha(index),bytes=len(index))
         self.assertEqual(self.generate()['components']['postgres']['image'],index_ref)

@@ -125,6 +125,7 @@ class DockerImages:
     def inspect(self, pin):
         reference = image_reference(pin)
         value = self.manifest(reference, pin['sha256'], pin['bytes'])
+        local_reference = reference
         if 'manifests' in value:
             candidates = [item for item in value['manifests'] if item.get('platform', {}).get('os') == 'linux'
                           and item.get('platform', {}).get('architecture') == 'amd64']
@@ -132,14 +133,15 @@ class DockerImages:
             child = candidates[0]
             require(isinstance(child.get('digest'), str) and re.fullmatch('sha256:[0-9a-f]{64}', child['digest'])
                     and type(child.get('size')) is int and 0 < child['size'] <= LIMIT, 'Invalid OCI platform manifest')
-            value = self.manifest(reference.split('@')[0] + '@' + child['digest'], child['digest'][7:], child['size'])
+            local_reference = reference.split('@')[0] + '@' + child['digest']
+            value = self.manifest(local_reference, child['digest'][7:], child['size'])
         config = value.get('config', {}).get('digest')
         require(isinstance(config, str) and re.fullmatch('sha256:[0-9a-f]{64}', config), 'OCI config identity missing')
-        observed = json.loads(self.run(['docker', 'image', 'inspect', reference]), object_pairs_hook=unique)
+        observed = json.loads(self.run(['docker', 'image', 'inspect', local_reference]), object_pairs_hook=unique)
         require(isinstance(observed, list) and len(observed) == 1, 'Expected one locally available pinned image')
         image = observed[0]
         require(image.get('Id') == config and image.get('Os') == 'linux' and image.get('Architecture') == 'amd64'
-                and canonical_image(reference) in [canonical_image(item) for item in image.get('RepoDigests', [])],
+                and canonical_image(local_reference) in [canonical_image(item) for item in image.get('RepoDigests', [])],
                 'Local image config, platform or repository digest differs')
         return image
 
