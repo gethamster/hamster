@@ -45,6 +45,12 @@ def build(value=None, **extra):
 
 
 class ProducerTests(unittest.TestCase):
+    def test_signed_native_metadata_rejects_unresolved_port_configuration(self):
+        value = catalog()
+        value["files"] = [{"path": "config/retained.json", "content": "{port:missing/http}"}]
+        with self.assertRaisesRegex(ValueError, "port reference"):
+            build(value)
+
     def test_linux_platform_preserves_full_catalog_and_signs_exact_payload(self):
         value = catalog()
         for artifact in value['profile']['artifacts'].values():
