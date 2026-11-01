@@ -6,6 +6,7 @@
 //! It holds the lifecycle bearer and gateway configuration; neither enters a
 //! workload. System's generation checks refuse stale or concurrent owners.
 mod boot;
+mod bundle;
 mod config;
 mod ingress;
 mod openshell;
@@ -192,7 +193,11 @@ impl Owner {
                 image: &self.config.image,
                 policy: &self.config.policy,
                 providers: &providers,
-                command: &[ENTRY],
+                command: if self.config.runtime_bundle.is_some() {
+                    &["/bin/sleep", "infinity"]
+                } else {
+                    &[ENTRY]
+                },
             })
             .await?;
         let codex = boot::codex_auth(&self.config.root, actor).is_file();
@@ -295,6 +300,12 @@ impl Owner {
         codex: Option<&std::path::Path>,
     ) -> Result<()> {
         let files = boot::prepare(&self.config, binding, activation, codex)?;
+        if let Some(path) = &self.config.runtime_bundle {
+            let bundle = bundle::prepare(path, &self.config.root)?;
+            self.openshell
+                .upload(name, bundle.path(), "/sandbox/")
+                .await?;
+        }
         // The ready marker is uploaded last; the entry consumes this boot once.
         let (ready, rest) = files.names().split_last().context("boot files")?;
         for file in rest {
@@ -326,6 +337,11 @@ impl Owner {
                 &format!("/sandbox/.system-minion/boot/{ready}"),
             )
             .await?;
+        if self.config.runtime_bundle.is_some() {
+            self.openshell
+                .start_bundle(name, binding.thread_id().is_some())
+                .await?;
+        }
         Ok(())
     }
 
@@ -487,7 +503,11 @@ impl Owner {
                 image: &image,
                 policy: &policy,
                 providers: &["vertex-local".to_owned()],
-                command: &[ENTRY, "/usr/local/bin/system-agent"],
+                command: if self.config.runtime_bundle.is_some() {
+                    &["/bin/sleep", "infinity"]
+                } else {
+                    &[ENTRY, "/usr/local/bin/system-agent"]
+                },
             })
             .await?;
         self.store.update(&key, |r| Record {

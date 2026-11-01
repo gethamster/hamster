@@ -18,16 +18,20 @@ pub struct Config {
     pub first_port: u16,
     pub interval_ms: u64,
     pub restore: bool,
+    pub runtime_bundle: Option<PathBuf>,
     pub identity: system_identity::ServiceClient,
 }
 
 const USAGE: &str = "system-agent minion-owner --runtime DIR --openshell-cli PATH --gateway NAME \
 --image sha256:... --policy PATH --system-url URL \
 [--workspace-image sha256:... --workspace-policy PATH] [--first-port N] [--interval-ms N] \
-[--no-restore]  (SYSTEM_SERVICE_IDENTITY_FILE names the private OIDC configuration)";
+[--runtime-bundle DIR] [--no-restore]  (SYSTEM_SERVICE_IDENTITY_FILE names the private OIDC configuration)";
 
 fn immutable(image: &str) -> Result<()> {
-    let digest = image.strip_prefix("sha256:").unwrap_or_default();
+    let digest = image
+        .strip_prefix("sha256:")
+        .or_else(|| image.rsplit_once("@sha256:").map(|(_, digest)| digest))
+        .unwrap_or_default();
     ensure!(
         digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()),
         "use the immutable image ID (sha256:...), not a tag"
@@ -85,6 +89,10 @@ impl Config {
                 .remove("interval-ms")
                 .map_or(Ok(1000), |v| v.parse())?,
             restore,
+            runtime_bundle: values
+                .remove("runtime-bundle")
+                .map(|p| absolute(p, "--runtime-bundle"))
+                .transpose()?,
             identity: system_identity::ServiceClient::load(&PathBuf::from(
                 std::env::var_os("SYSTEM_SERVICE_IDENTITY_FILE")
                     .context("SYSTEM_SERVICE_IDENTITY_FILE is required")?,
