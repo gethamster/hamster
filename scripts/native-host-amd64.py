@@ -161,6 +161,8 @@ def architecture_paths(value):
 
 def verify_service_payloads(catalog, components):
     for service in catalog["profile"]["services"].values():
+        interpreter = service.get("interpreter")
+        require(interpreter in (None, "python3"), "Unsupported native interpreter")
         root = components / service["artifact"]
         for key in ("executable", "runtimeExecutable"):
             if key not in service:
@@ -168,7 +170,9 @@ def verify_service_payloads(catalog, components):
             relative = Path(service[key])
             require(not relative.is_absolute() and ".." not in relative.parts, "Unsafe catalog executable")
             path = root / relative
-            require(path.is_file() and path.stat().st_mode & 0o111, "Missing service executable: " + str(path))
+            interpreted = key == "executable" and interpreter == "python3"
+            require(path.is_file() and (interpreted or path.stat().st_mode & 0o111),
+                    "Missing service executable: " + str(path))
 
 
 def agent_identity(catalog, root, artifacts):
