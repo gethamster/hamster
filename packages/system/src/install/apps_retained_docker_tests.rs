@@ -5,6 +5,9 @@ use crate::install::{InstallOptions, ReleaseSource};
 #[path = "apps_retained_docker_provenance_tests.rs"]
 mod provenance;
 
+#[path = "apps_retained_docker_update_tests.rs"]
+mod update;
+
 struct Fixture {
     _temp: tempfile::TempDir,
     _socket: std::os::unix::net::UnixListener,

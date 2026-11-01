@@ -19,8 +19,11 @@ import tempfile
 import time
 
 from release_track_source import production_prefix
-from publication_config import artifact_prefix, project_id
-from track_catalog import load as load_catalog, template as catalog_template
+from track_catalog import load as load_catalog, template as catalog_template, is_standalone_target
+
+
+def source_manifest():
+    return load_catalog('distribution/tracks.json')
 
 
 def run(*args):
@@ -109,14 +112,17 @@ def advance_proposal(repository, number, branch, expected):
 
 def pending_component(root, tools):
     """Consume the durable publisher outbox without granting it source writes."""
-    uri = artifact_prefix() + '/channels/component-events.json'
+    import operator_config
+    project = operator_config.project()
+    prefix = 'gs://' + operator_config.bucket('SYSTEM_ARTIFACT_BUCKET')
+    uri = prefix + '/channels/component-events.json'
     # Exact object reads work with the release principal's narrow object grant.
     # `gcloud storage cat` may enumerate a missing URL and require bucket listing.
     sys.path.insert(0, str(tools))
     release = importlib.import_module('native_release')
     def storage_command(arguments, **kwargs):
         if arguments[0] == 'gcloud':
-            arguments = [arguments[0], '--project=' + project_id(), *arguments[1:]]
+            arguments = [arguments[0], '--project=' + operator_config.project(), *arguments[1:]]
         return release.run(arguments, **kwargs)
     stored = release.Storage(storage_command).get(uri)
     if stored is None:
@@ -127,14 +133,14 @@ def pending_component(root, tools):
     for offset, (component, artifact) in enumerate(sorted(index['components'].items())):
         if (set(artifact) != {'uri', 'sha256', 'bytes'} or type(artifact['bytes']) is not int
                 or not 0 < artifact['bytes'] <= 2 * 1024**2
-                or artifact['uri'] != artifact_prefix() + '/releases/component-events/' + artifact['sha256'] + '.json'
+                or artifact['uri'] != prefix + '/releases/component-events/' + artifact['sha256'] + '.json'
                 or len(artifact['sha256']) != 64 or any(c not in '0123456789abcdef' for c in artifact['sha256'])):
             raise ValueError('invalid immutable component event reference')
         event = root / f'event-{offset}.json'
-        metadata = json.loads(run('gcloud', 'storage', 'objects', 'describe', artifact['uri'], '--project', project_id(), '--format=json(size,generation)'))
+        metadata = json.loads(run('gcloud', 'storage', 'objects', 'describe', artifact['uri'], '--project', project, '--format=json(size,generation)'))
         if int(metadata['size']) != artifact['bytes'] or not str(metadata['generation']).isdigit():
             raise ValueError('component event storage identity differs from the outbox')
-        run('gcloud', 'storage', 'cp', artifact['uri'] + '#' + str(metadata['generation']), str(event), '--project', project_id())
+        run('gcloud', 'storage', 'cp', artifact['uri'] + '#' + str(metadata['generation']), str(event), '--project', project)
         raw = event.read_bytes()
         if len(raw) != artifact['bytes'] or hashlib.sha256(raw).hexdigest() != artifact['sha256']:
             raise ValueError('component event bytes do not match the outbox')
@@ -201,9 +207,10 @@ def smoke_candidate(payload, result, key, tools, directory, commit, repository):
     """Verify frozen metadata and the real configuration consumer, then attest."""
     sys.path.insert(0, str(tools))
     rollout = importlib.import_module('track_rollout')
+    import operator_config
     def storage_run(args, **options):
         if args and args[0] == 'gcloud':
-            args = [args[0], '--project=' + project_id(), *args[1:]]
+            args = [args[0], '--project=' + operator_config.project(), *args[1:]]
         return rollout.release.run(args, **options)
     storage = rollout.release.Storage(storage_run)
     digest, destination = result['digest'], result['destination']
@@ -327,6 +334,17 @@ def main():
         raise ValueError('observation count must be between one and sixty')
     if not all(1 <= seconds <= 86400 for seconds in (args.preview_seconds, args.early_seconds)):
         raise ValueError('promotion durations must be integer seconds between 1 and 86400')
+    sys.path.insert(0, str(args.tools_dir.resolve()))
+    import operator_config
+    operator_config.project()
+    operator_config.bucket('SYSTEM_ARTIFACT_BUCKET')
+    operator_config.bucket('SYSTEM_STATE_BUCKET')
+    operator_config.kms_arguments()
+    accepted_source = source_manifest()
+    if any(is_standalone_target(target)
+           for entry in accepted_source['tracks'].values() for target in entry['targets']):
+        import standalone_release
+        standalone_release.native.validate_deployment()
     repository = os.environ.get('GITHUB_REPOSITORY', 'gethamster/oss-system')
     if repository != 'gethamster/oss-system':
         raise ValueError('release automation must run in the owning System repository')
@@ -336,9 +354,9 @@ def main():
     publisher = tools / 'publish-tracks.py'
     with tempfile.TemporaryDirectory(prefix='system-track-automation-') as temporary:
         root = Path(temporary)
+        accepted = root / 'accepted.json'
+        accepted.write_text(json.dumps(accepted_source, sort_keys=True, separators=(',', ':')))
         proposal = root / 'proposed.json'
-        catalog = root / 'catalog.json'
-        catalog.write_text(json.dumps(load_catalog('distribution/tracks.json'), separators=(',', ':')) + '\n')
         result = {'status': 'qualifying'}
         if args.operation == 'component':
             if not args.event_uri:
@@ -348,7 +366,7 @@ def main():
         else:
             envelope = root / 'tracks.json'
             if args.operation == 'preflight':
-                run('python3', str(publisher), 'sign', '--payload', str(catalog),
+                run('python3', str(publisher), 'sign', '--payload', str(accepted),
                     '--envelope', str(envelope), '--public-key', str(key), '--repository', '.', '--commit', commit)
                 print(json.dumps(preflight(envelope, key, tools, root)))
                 return
@@ -361,7 +379,7 @@ def main():
                 print(json.dumps({'status': 'held', 'published': False,
                                   'reason': 'Accepted main integration is missing, pending, or unsuccessful'}))
                 return
-            run('python3', str(publisher), 'sign', '--payload', str(catalog),
+            run('python3', str(publisher), 'sign', '--payload', str(accepted),
                 '--envelope', str(envelope), '--public-key', str(key), '--repository', '.', '--commit', commit)
             published = False
             attempt, smokes = 0, 0
@@ -394,7 +412,7 @@ def main():
             # private GCS channel. Repository visibility is unrelated to promotion.
             result['published'] = published
             if published:
-                result['publication_uri'] = artifact_prefix() + '/channels/tracks.json'
+                result['publication_uri'] = 'gs://' + operator_config.bucket('SYSTEM_ARTIFACT_BUCKET') + '/channels/tracks.json'
                 result['private_mirror'] = publish_private_mirror(envelope, commit, repository, tools, key)
         print(json.dumps(result))
 

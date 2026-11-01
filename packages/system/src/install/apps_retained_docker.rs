@@ -17,6 +17,9 @@ use std::{
     time::Duration,
 };
 
+#[path = "apps_retained_docker_v2.rs"]
+mod v2;
+
 const ENTRY: &str = "native_uid=$(stat -c %u \"$1\"); native_gid=$(stat -c %g \"$1\"); socket_group=$(stat -c %g /var/run/docker.sock); exec /usr/local/bin/system runtime exec raw:/private/owner.env -- setpriv --reuid=\"$native_uid\" --regid=\"$native_gid\" --groups=\"$socket_group\" python3 \"$2/bin/native_package.py\" launch --package \"$2\" -- --bind 0.0.0.0:17510";
 
 #[derive(PartialEq, Eq)]
@@ -64,6 +67,18 @@ fn lifecycle_on(
 }
 pub(super) fn lifecycle(p: &PreparedInstall, owner: &RetainedNative) -> Result<Lifecycle> {
     lifecycle_on(p, owner, std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// Validate the old owner before configuration commits replacement routes or state.
+pub(super) fn validate_owner_update(p: &PreparedInstall, runtime: &Runtime) -> Result<()> {
+    let owner = RetainedNative {
+        package_root: super::recorded_package(p, runtime)?,
+        deployment_id: runtime.native_deployment_id.clone(),
+        url: runtime.native_url.clone(),
+        environment: runtime.native_env.clone(),
+    };
+    plan(p, &owner)?;
+    Ok(())
 }
 
 struct Plan {
@@ -324,12 +339,13 @@ fn plan(p: &PreparedInstall, owner: &RetainedNative) -> Result<Plan> {
     let app = &prior["applications"]["agent"][&p.options.scope];
     let image = &prior["images"][format!("{}/core/discover", p.options.scope)];
     let manifest_sha = digest(fs::File::open(package.join("manifest.json"))?)?;
+    let v2 = v2::verify(release, &prior, &p.options.scope, &package, &native)?;
     let legacy_manifest = image.get("nativePackageManifestSha256");
     let checked_hashes = image.get("keyByteHashesRechecked");
     let modern_manifest =
         checked_hashes.and_then(|hashes| hashes.get("/opt/system-agent/manifest.json"));
     ensure!(
-        (published_carrier(&prior, image, &native)
+        (v2 || published_carrier(&prior, image, &native)
             || ((legacy_manifest.is_some() || modern_manifest.is_some())
                 && legacy_manifest
                     .is_none_or(|value| value.as_str() == Some(manifest_sha.as_str()))

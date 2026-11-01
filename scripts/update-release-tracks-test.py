@@ -1,11 +1,3 @@
-import os
-os.environ.setdefault('SYSTEM_PROJECT_ID', 'system-test')
-os.environ.setdefault('SYSTEM_ARTIFACT_BUCKET', 'system-test-system-artifacts')
-os.environ.setdefault('SYSTEM_STATE_BUCKET', 'system-test-tenant-state')
-os.environ.setdefault('SYSTEM_INSTANCE_ID', 'test-instance')
-os.environ.setdefault('SYSTEM_PUBLIC_ORIGIN', 'https://instance.example.com')
-os.environ.setdefault('SYSTEM_VERTEX_SERVICE_ACCOUNT', 'test-vertex@system-test.iam.gserviceaccount.com')
-os.environ.setdefault('SYSTEM_PROVISIONER_SERVICE_ACCOUNT', 'test-provisioner@system-test.iam.gserviceaccount.com')
 #!/usr/bin/env python3
 """Exercise authenticated publication proposal semantics without external writes."""
 import copy
@@ -13,6 +5,7 @@ import base64
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 import subprocess
@@ -22,6 +15,32 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
+# Isolated operator locations: tests must not borrow the runner's deployment.
+os.environ.update({
+    'SYSTEM_PROJECT_ID': 'test-platform',
+    'SYSTEM_ARTIFACT_BUCKET': 'test-system-artifacts',
+    'SYSTEM_STATE_BUCKET': 'test-tenant-state',
+    'SYSTEM_KMS_KEY': 'projects/test-platform/locations/us-central1/keyRings/test/cryptoKeys/releases/cryptoKeyVersions/1',
+    'SYSTEM_VERTEX_SERVICE_ACCOUNT': 'test-vertex@test-platform.iam.gserviceaccount.com',
+    'SYSTEM_PROVISIONER_SERVICE_ACCOUNT': 'test-provisioner@test-platform.iam.gserviceaccount.com',
+    'SYSTEM_PUBLIC_ORIGIN': 'https://instance.example.com',
+    'SYSTEM_INSTANCE_ID': 'test-instance',
+    'SYSTEM_RUNTIME_USER': 'system-runtime',
+})
+
+
+def manifest_fixture():
+    # Model a future canonical enrollment in memory; never relabel the source.
+    source = track_catalog.load(ROOT / 'distribution/tracks.json')
+    configured = os.environ['SYSTEM_INSTANCE_ID'] + '-linux-x86_64'
+    for entry in source['tracks'].values():
+        entry['targets']['standalone-linux-x86_64'] = entry['targets'].pop(configured)
+        for component in entry['components'].values():
+            if configured in component['artifacts']:
+                component['artifacts']['standalone-linux-x86_64'] = component['artifacts'].pop(configured)
+    return tracks.parse(json.dumps(source).encode())
+
+
 sys.path.insert(0, sys.argv.pop(1))
 from track_rollout import tracks
 import track_catalog
@@ -37,7 +56,7 @@ automation_spec.loader.exec_module(automation)
 
 class PublicationTests(unittest.TestCase):
     def setUp(self):
-        self.manifest = tracks.parse(json.dumps(track_catalog.load(ROOT / 'distribution/tracks.json')).encode())
+        self.manifest = manifest_fixture()
         preview = self.manifest['tracks']['developer-preview']
         self.component = copy.deepcopy(preview['components']['studio'])
         self.component['version'] = '0.2.0'
@@ -60,6 +79,19 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(updated['tracks']['developer-preview']['components']['agent'], self.manifest['tracks']['developer-preview']['components']['agent'])
         self.assertEqual(updated['tracks']['developer-preview']['components']['studio'], self.component)
         self.assertEqual(updated['tracks']['developer-preview']['generation'], self.manifest['tracks']['developer-preview']['generation'] + 1)
+
+    def test_configured_target_cannot_receive_new_component_publication(self):
+        target = os.environ['SYSTEM_INSTANCE_ID'] + '-linux-x86_64'
+        current = self.manifest['tracks']['developer-preview']
+        current['targets'][target] = current['targets'].pop('standalone-linux-x86_64')
+        self.event['targets'][target] = self.event['targets'].pop('standalone-linux-x86_64')
+        for component in current['components'].values():
+            if 'standalone-linux-x86_64' in component['artifacts']:
+                component['artifacts'][target] = component['artifacts'].pop('standalone-linux-x86_64')
+        self.event['release']['artifacts'][target] = self.event['release']['artifacts'].pop('standalone-linux-x86_64')
+        self.event['expected_component_sha256'] = tracks.digest(current['components']['studio'])
+        with self.assertRaisesRegex(ValueError, 'read-only'):
+            proposal.propose(self.manifest, self.event, tracks)
 
     def test_rejects_stale_replay_and_conflicting_version(self):
         updated = proposal.propose(self.manifest, self.event, tracks)
@@ -153,7 +185,7 @@ class StudioTargetTests(unittest.TestCase):
     def setUp(self):
         runtime = self.runtime
         def artifact(name, suffix='tar.gz'):
-            return {'uri': f'gs://system-test-system-artifacts/releases/standalone-current/{name}.{suffix}',
+            return {'uri': f'gs://test-system-artifacts/releases/standalone-current/{name}.{suffix}',
                     'sha256': 'a' * 64, 'bytes': 100}
         components = {name: dict(artifact(name), source_commit='1' * 40, entrypoints=entries)
                       for name, entries in runtime.ENTRYPOINTS.items()}
@@ -168,13 +200,13 @@ class StudioTargetTests(unittest.TestCase):
             'agent': {'profile': 'studio', 'sandbox_backend': 'openshell', 'model_provider': 'vertex',
                       'model_id': 'gemini-4-argon', 'deployment_id': 'build:' + '3' * 32,
                       'source_revision': 'source:' + '4' * 64, 'package_manifest_sha256': 'b' * 64},
-            'model': {'auth': 'attached-service-account', 'binding': {'project_id': 'system-test',
+            'model': {'auth': 'attached-service-account', 'binding': {'project_id': 'test-platform',
                       'location': 'global', 'model_id': 'gemini-4-argon', 'service_account': runtime.SERVICE_ACCOUNT},
                       'policy': {'max_calls': 32, 'max_input_bytes': 1048576, 'max_output_bytes': 1048576,
                                  'max_output_tokens': 32768, 'duration_seconds': 1800,
                                  'aggregate': {'max_calls': 512, 'max_input_bytes': 16777216,
                                                'max_output_bytes': 16777216, 'window_seconds': 3600}}},
-            'sandbox': {'guest_image': 'us-central1-docker.pkg.dev/system-test/sandboxes/guest@sha256:' + 'c' * 64,
+            'sandbox': {'guest_image': 'us-central1-docker.pkg.dev/test-platform/sandboxes/guest@sha256:' + 'c' * 64,
                         'vm_policy': artifact('vm-policy', 'json'), 'resource_profile': 'standalone-build', 'concurrency': 4},
         }
         self.target = 'standalone-linux-x86_64'
@@ -209,6 +241,17 @@ class StudioTargetTests(unittest.TestCase):
         self.assertEqual(len(self.native['components']), 7)
         self.verify(self.signed())
 
+    def test_target_key_must_match_signed_deployment_kind(self):
+        self.verify(self.signed())
+        target = os.environ['SYSTEM_INSTANCE_ID'] + '-linux-x86_64'
+        for selected in self.manifest['tracks'].values():
+            selected['targets'][target] = selected['targets'].pop(self.target)
+            for component in selected['components'].values():
+                component['artifacts'][target] = component['artifacts'].pop(self.target)
+        self.target = target
+        with self.assertRaisesRegex(ValueError, 'deployment kind'):
+            self.verify(self.signed())
+
     def test_other_native_targets_retain_the_system_signing_key(self):
         target = 'local-linux-x86_64'
         for selected in self.manifest['tracks'].values():
@@ -238,7 +281,7 @@ class StudioTargetTests(unittest.TestCase):
         selected = self.manifest['tracks']['developer-preview']
         original = copy.deepcopy(selected)
         for field, changed in [('source_commit', 'f' * 40), ('version', 'different'),
-                               ('uri', 'gs://system-test-system-artifacts/releases/other.tar.gz'),
+                               ('uri', 'gs://test-system-artifacts/releases/other.tar.gz'),
                                ('sha256', 'f' * 64), ('bytes', 101)]:
             with self.subTest(field=field):
                 self.manifest['tracks']['developer-preview'] = copy.deepcopy(original)
@@ -264,6 +307,35 @@ class StudioTargetTests(unittest.TestCase):
 
 
 class AutomationTests(unittest.TestCase):
+    def test_source_placeholders_resolve_without_rewriting_artifact_identity(self):
+        source = manifest_fixture()
+        source['tracks']['developer-preview']['release_id'] = '${SYSTEM_INSTANCE_ID}-release'
+        artifact = source['tracks']['developer-preview']['components']['studio']['artifacts']['local-linux-x86_64']
+        original = artifact.copy()
+        artifact['uri'] = artifact['uri'].replace('test-system-artifacts', '${SYSTEM_ARTIFACT_BUCKET}')
+        with mock.patch.object(Path, 'read_bytes', return_value=json.dumps(source).encode()):
+            result = automation.source_manifest()
+        self.assertEqual(result['tracks']['developer-preview']['release_id'], 'test-instance-release')
+        self.assertEqual(result['tracks']['developer-preview']['components']['studio']['artifacts']['local-linux-x86_64'], original)
+        self.assertIn('${SYSTEM_ARTIFACT_BUCKET}', artifact['uri'])
+
+    def test_missing_operator_configuration_precedes_signing_or_cloud_access(self):
+        names = ('SYSTEM_PROJECT_ID', 'SYSTEM_ARTIFACT_BUCKET', 'SYSTEM_STATE_BUCKET', 'SYSTEM_KMS_KEY',
+                 'SYSTEM_INSTANCE_ID', 'SYSTEM_PUBLIC_ORIGIN', 'SYSTEM_VERTEX_SERVICE_ACCOUNT',
+                 'SYSTEM_PROVISIONER_SERVICE_ACCOUNT')
+        for name in names:
+            with self.subTest(name=name), mock.patch.dict(os.environ), mock.patch.object(automation, 'run') as command:
+                os.environ.pop(name)
+                # Runtime constants capture operator config at import; validate_deployment
+                # must see this operation's configuration before any release is signed.
+                if 'standalone_release' in sys.modules:
+                    del sys.modules['standalone_release']
+                with mock.patch.object(sys, 'argv', ['automation', 'preflight', '--tools-dir', str(Path(native_release.__file__).parent)]):
+                    with self.assertRaises(ValueError):
+                        automation.main()
+                command.assert_not_called()
+        sys.modules.pop('standalone_release', None)
+
     def test_trusted_integration_requires_exact_latest_success_and_aggregate_jobs(self):
         sha, base = 'a' * 40, 'b' * 40
         good = {'id': 7, 'run_attempt': 1, 'head_sha': sha, 'event': 'pull_request',
@@ -448,7 +520,7 @@ class AutomationTests(unittest.TestCase):
                 result = json.loads(output.call_args.args[0])
                 self.assertEqual(result['published'], published)
                 self.assertEqual(result.get('publication_uri'),
-                                 'gs://system-test-system-artifacts/channels/tracks.json' if published else None)
+                                 'gs://test-system-artifacts/channels/tracks.json' if published else None)
                 self.assertFalse(any(call.args[0] == 'gh' for call in commands.call_args_list))
                 cycle = next(call.args for call in commands.call_args_list if 'cycle' in call.args)
                 self.assertEqual(cycle[-4:], ('--preview-seconds', '300', '--early-seconds', '1800'))
@@ -510,12 +582,12 @@ class AutomationTests(unittest.TestCase):
         import hashlib
         data = b'{"signed":"event"}'
         digest = hashlib.sha256(data).hexdigest()
-        uri = f'gs://system-test-system-artifacts/releases/component-events/{digest}.json'
+        uri = f'gs://test-system-artifacts/releases/component-events/{digest}.json'
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             def copy(args, **kwargs):
                 self.assertEqual(args[3], uri + '#7')
-                self.assertEqual(args[-2:], ['--project', 'system-test'])
+                self.assertEqual(args[-2:], ['--project', 'test-platform'])
                 Path(args[4]).write_bytes(data)
             with mock.patch.object(proposal.subprocess, 'check_output', return_value=b'{"size":18,"generation":"7"}'), mock.patch.object(proposal.subprocess, 'run', side_effect=copy):
                 self.assertEqual(proposal.fetch_event(uri, directory).read_bytes(), data)
@@ -530,8 +602,8 @@ class AutomationTests(unittest.TestCase):
 
     def test_private_event_fetch_rejects_foreign_or_mutable_sources_before_access(self):
         for uri in ['gs://foreign/releases/component-events/' + 'a' * 64 + '.json',
-                    'gs://system-test-system-artifacts/channels/event.json',
-                    'gs://system-test-system-artifacts/releases/component-events/' + 'a' * 64 + '.json#7']:
+                    'gs://test-system-artifacts/channels/event.json',
+                    'gs://test-system-artifacts/releases/component-events/' + 'a' * 64 + '.json#7']:
             with self.subTest(uri=uri), mock.patch.object(proposal.subprocess, 'check_output') as access:
                 with self.assertRaises(ValueError):
                     proposal.fetch_event(uri, Path('/tmp'))
@@ -542,7 +614,7 @@ class AutomationTests(unittest.TestCase):
             storage.return_value.get.return_value = None
             self.assertIsNone(automation.pending_component(Path('/tmp'), Path('/tmp')))
             storage.return_value.get.assert_called_once_with(
-                'gs://system-test-system-artifacts/channels/component-events.json')
+                'gs://test-system-artifacts/channels/component-events.json')
             storage.return_value.get.side_effect = RuntimeError('Permission denied')
             with self.assertRaisesRegex(RuntimeError, 'Permission denied'):
                 automation.pending_component(Path('/tmp'), Path('/tmp'))
@@ -578,7 +650,7 @@ class SmokeWorkflowTests(unittest.TestCase):
     def setUp(self):
         import track_rollout
         self.rollout=track_rollout
-        self.manifest=tracks.parse(json.dumps(track_catalog.load(ROOT/'distribution/tracks.json')).encode())
+        self.manifest=manifest_fixture()
         self.track='developer-preview'
         self.entry=self.manifest['tracks'][self.track]
         self.digest=tracks.digest(self.entry)

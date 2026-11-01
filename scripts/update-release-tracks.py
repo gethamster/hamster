@@ -16,19 +16,21 @@ import subprocess
 import sys
 import tempfile
 from urllib.parse import urlsplit
-from publication_config import artifact_prefix, project_id
 import track_catalog
 
 STANDALONE_PUBLIC_KEY = Path(__file__).resolve().parents[1] / 'distribution/native/standalone-release-public-key.pem'
 
 
 def fetch_event(uri, destination):
+    import operator_config
+    project = operator_config.project()
+    bucket = operator_config.bucket('SYSTEM_ARTIFACT_BUCKET')
     url = urlsplit(uri)
     if url.scheme == 'gs':
-        if not re.fullmatch(re.escape(artifact_prefix()) + r'/releases/component-events/[0-9a-f]{64}\.json', uri):
+        if not re.fullmatch(re.escape('gs://' + bucket) + r'/releases/component-events/[0-9a-f]{64}\.json', uri):
             raise ValueError('event must name an immutable component publication object')
         metadata = json.loads(subprocess.check_output([
-            'gcloud', 'storage', 'objects', 'describe', uri, '--project', project_id(),
+            'gcloud', 'storage', 'objects', 'describe', uri, '--project', project,
             '--format=json(size,generation)',
         ]))
         size, generation = int(metadata['size']), str(metadata['generation'])
@@ -36,7 +38,7 @@ def fetch_event(uri, destination):
             raise ValueError('invalid component event storage identity or size')
         path = destination / url.path.rsplit('/', 1)[-1]
         subprocess.run(['gcloud', 'storage', 'cp', uri + '#' + generation, str(path),
-                        '--project', project_id()], check=True)
+                        '--project', project], check=True)
         data = path.read_bytes()
         if len(data) != size or hashlib.sha256(data).hexdigest() != path.stem:
             raise ValueError('component event differs from its immutable object identity')
@@ -79,6 +81,8 @@ def propose(manifest, event, contracts):
     preview = result['tracks']['developer-preview']
     preview['components'][name] = replacement
     for target, descriptor in event['targets'].items():
+        if target != 'standalone-linux-x86_64' and track_catalog.is_standalone_target(target):
+            raise ValueError('The configured instance target is read-only; qualify a new standalone target before publishing components')
         if target not in preview['targets'] or name not in descriptor['components']:
             raise ValueError('publication cannot enroll a new deployment target')
         if set(descriptor['components']) != set(preview['targets'][target]['components']):
@@ -104,11 +108,15 @@ def verify_target(data, manifest, target, contracts, releases, key):
         spec = importlib.util.spec_from_file_location('standalone_target_runtime', path)
         runtime = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(runtime)
-        validator = (runtime.validate_manifest if target == 'standalone-linux-x86_64'
-                     else runtime.validate_installed_manifest)
-        value = releases.verify(data, STANDALONE_PUBLIC_KEY, validator=validator)
-        if type(value['schema_version']) is not int or value['schema_version'] != 3:
-            raise ValueError('Standalone target requires the current schema 3 native manifest')
+        def validate(value):
+            if type(value.get('schema_version')) is not int or value['schema_version'] != 3:
+                raise ValueError('Standalone target requires the current schema 3 native manifest')
+            canonical = target == 'standalone-linux-x86_64'
+            if canonical != (value.get('kind') == 'standalone-native-openshell-vertex'):
+                raise ValueError('Native target identity differs from its signed deployment kind')
+            validator = runtime.validate_manifest if canonical else runtime.validate_installed_manifest
+            return validator(value)
+        value = releases.verify(data, STANDALONE_PUBLIC_KEY, validator=validate)
         contracts.validate_native(selected, target, value)
         return
     value = json.loads(data, object_pairs_hook=contracts.unique)
@@ -141,16 +149,21 @@ def verify_target(data, manifest, target, contracts, releases, key):
 
 
 def verify_targets(manifest, event, contracts, releases, key, directory):
+    import operator_config
+    project = operator_config.project()
+    bucket = operator_config.bucket('SYSTEM_ARTIFACT_BUCKET')
     for target in event['targets']:
         artifact = manifest['tracks']['developer-preview']['targets'][target]['manifest']
         target_directory = directory / target
         target_directory.mkdir()
         path = target_directory / 'target.json'
         if artifact['uri'].startswith('gs://'):
-            metadata = json.loads(subprocess.check_output(['gcloud', 'storage', 'objects', 'describe', artifact['uri'], '--project', project_id(), '--format=json(size,generation)']))
+            if not artifact['uri'].startswith('gs://' + bucket + '/releases/'):
+                raise ValueError('target metadata is outside the configured immutable artifact bucket')
+            metadata = json.loads(subprocess.check_output(['gcloud', 'storage', 'objects', 'describe', artifact['uri'], '--project', project, '--format=json(size,generation)']))
             if int(metadata['size']) != artifact['bytes'] or not 0 < artifact['bytes'] <= 2 * 1024**2 or not str(metadata['generation']).isdigit():
                 raise ValueError('target metadata storage identity or size differs')
-            subprocess.run(['gcloud', 'storage', 'cp', artifact['uri'] + '#' + str(metadata['generation']), str(path), '--project', project_id()], check=True)
+            subprocess.run(['gcloud', 'storage', 'cp', artifact['uri'] + '#' + str(metadata['generation']), str(path), '--project', project], check=True)
         else:
             fetched = fetch_event(artifact['uri'], target_directory)
             path = fetched
@@ -170,6 +183,9 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     sys.path.insert(0, str(args.tools_dir.resolve()))
+    import operator_config
+    operator_config.project()
+    operator_config.bucket('SYSTEM_ARTIFACT_BUCKET')
     contracts = importlib.import_module('track_rollout').tracks
     releases = importlib.import_module('native_release')
     with tempfile.TemporaryDirectory(prefix='system-release-event-') as temporary:
