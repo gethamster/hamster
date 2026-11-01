@@ -146,7 +146,7 @@ async fn admit(
         .authz
         .check(grant.actor_id, grant.org_id, conversation, "comment")
         .await?;
-    let principal = format!("foundry:{}:{conversation}", grant.org_id);
+    let principal = agent_access::local_principal()?.gateway_subject();
     let attributes = json!({"foundry_actor_id":grant.actor_id,"foundry_organization_id":grant.org_id,"foundry_conversation_id":conversation,"foundry_external_grant_id":grant.id,"foundry_application_id":input.application_id,"foundry_application_revision":input.application_revision,"browser_tenant_id":grant.org_id,"browser_project_id":grant.project_id});
     guard.commit().await?;
     Ok(Json(

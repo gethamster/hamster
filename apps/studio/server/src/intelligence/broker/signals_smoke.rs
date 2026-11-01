@@ -105,10 +105,9 @@ async fn release(
 }
 async fn request(state: &AppState, args: Value) -> anyhow::Result<(StatusCode, Value)> {
     let now = Utc::now().timestamp();
-    let token = jsonwebtoken::encode(
-        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+    let token = crate::identity_fixture::proof(
         &json!({"iss":"system-agent","aud":"studio-broker","sub":"system-agent-channel-broker","iat":now,"exp":now+60,"capability":"signals.ingest"}),
-        &jsonwebtoken::EncodingKey::from_secret("f".repeat(32).as_bytes()),
+        "f".repeat(32).as_bytes(),
     )?;
     let response = router()
         .with_state(state.clone())

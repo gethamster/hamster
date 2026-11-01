@@ -7,6 +7,7 @@ pub mod contracts;
 pub mod client;
 pub mod conversation_auth;
 mod integration_config;
+mod session_proof;
 
 pub mod capabilities;
 pub mod clock;

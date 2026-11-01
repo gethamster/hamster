@@ -163,7 +163,6 @@ pub fn prepare(
     let execution = std::fs::read(config.root.join("execution.json")).context("execution.json")?;
     let execution: Value = serde_json::from_slice(&execution)?;
     let environment = [
-        ("ADAM_STUDIO_SERVICE_SECRET", key.to_owned()),
         ("SYSTEM_SESSION_VERIFY_KEY", session.public_key()),
         ("SYSTEM_SESSION_PRINCIPAL", serde_json::to_string(&system)?),
         ("SYSTEM_CALLBACK_SIGNING_KEY", callback.encoded_seed()),

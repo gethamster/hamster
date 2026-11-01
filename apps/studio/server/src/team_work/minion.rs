@@ -350,7 +350,10 @@ pub(super) async fn activation_identity(state: &AppState, mut value: Value) -> A
 }
 
 /// A caller cannot combine its own token with another sandbox's binding.
-pub(crate) async fn authorize_binding(state: &AppState, headers: &HeaderMap) -> AppResult<Uuid> {
+pub(crate) async fn authorize_binding(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> AppResult<(Uuid, system_identity::Principal)> {
     let binding = requested_binding(headers)?.ok_or(AppError::Unauthorized)?;
     let caller = agent_access::principal_auth(state, headers).await?;
     let (principal, generation, principal_id) = binding_principal(state, binding).await?;
@@ -367,7 +370,7 @@ pub(crate) async fn authorize_binding(state: &AppState, headers: &HeaderMap) -> 
     if !issued {
         return Err(AppError::Forbidden);
     }
-    Ok(binding)
+    Ok((binding, caller))
 }
 
 /// Only the trusted owner can obtain a token for an active sandbox generation.

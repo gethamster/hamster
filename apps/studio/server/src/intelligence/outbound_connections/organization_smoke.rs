@@ -484,12 +484,9 @@ async fn native_call(
             .bind(conversation)
             .fetch_one(&state.pool)
             .await?;
-    let token = jsonwebtoken::encode(
-        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+    let token = crate::identity_fixture::proof(
         &json!({"iss":"adam","aud":"studio-tools","iat":now,"exp":now+60,"sub":format!("studio:{}:{}",ctx.organization_id,conversation),"organization_id":ctx.organization_id,"actor_id":ctx.actor_id,"conversation_id":conversation,"session_id":session}),
-        &jsonwebtoken::EncodingKey::from_secret(
-            studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
-        ),
+        studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
     )?;
     let response = crate::intelligence::router()
         .with_state(state.clone())

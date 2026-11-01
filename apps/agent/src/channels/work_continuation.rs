@@ -324,21 +324,14 @@ mod tests {
                     let expected = checked.clone();
                     let secret = key.clone();
                     async move {
-                        let mut validation =
-                            jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
-                        validation.set_issuer(&["system-agent"]);
-                        validation.set_audience(&["studio-broker"]);
-                        let claims = jsonwebtoken::decode::<serde_json::Value>(
+                        let claims = crate::session_proof::decode_callback(
                             headers
                                 .get("x-system-broker-assertion")
                                 .unwrap()
                                 .to_str()
                                 .unwrap(),
-                            &jsonwebtoken::DecodingKey::from_secret(secret.as_bytes()),
-                            &validation,
-                        )
-                        .unwrap()
-                        .claims;
+                            std::str::from_utf8(secret.as_bytes()).unwrap(),
+                        );
                         assert_eq!(claims["capability"], "conversation.work");
                         assert_eq!(claims["runtime_url"], "http://localhost:17521/");
                         assert_eq!(claims["application_id"], "system-agent");

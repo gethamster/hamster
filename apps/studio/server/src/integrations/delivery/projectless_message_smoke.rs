@@ -16,16 +16,10 @@ struct Native {
     secret: String,
 }
 fn claims(native: &Native, headers: &HeaderMap) -> Value {
-    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
-    validation.set_issuer(&["studio"]);
-    validation.set_audience(&["adam-studio"]);
-    jsonwebtoken::decode::<Value>(
+    crate::identity_fixture::session_context(
         headers["x-studio-assertion"].to_str().unwrap(),
-        &jsonwebtoken::DecodingKey::from_secret(native.secret.as_bytes()),
-        &validation,
+        &native.secret,
     )
-    .unwrap()
-    .claims
 }
 async fn prewarm(
     State(native): State<Native>,

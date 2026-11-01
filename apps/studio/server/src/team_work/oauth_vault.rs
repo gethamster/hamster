@@ -17,7 +17,7 @@ pub fn router() -> Router<AppState> {
 
 /// The vault scope is derived from an authenticated, live sandbox binding.
 pub(crate) async fn scope(state: &AppState, headers: &HeaderMap) -> AppResult<String> {
-    let id = minion::authorize_binding(state, headers).await?;
+    let (id, _) = minion::authorize_binding(state, headers).await?;
     match workspace::active(state, id).await {
         Ok((binding, _)) => Ok(format!("workspace:{}", binding.project)),
         Err(AppError::Unauthorized) => {

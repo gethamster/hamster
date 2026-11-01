@@ -92,6 +92,7 @@ fn legacy_dns_transport_retains_original_signed_conversation_identity() {
         releases: None,
         signals: None,
         secret: "synthetic-owner-secret-with-at-least-32-bytes".into(),
+        principal: system_identity::Principal::new("https://identity.example", "studio").unwrap(),
         harness: url::Url::parse("http://127.0.0.1:17000/").unwrap(),
         audience: "adam-studio".into(),
         credentials: HashMap::new(),
@@ -131,15 +132,16 @@ fn legacy_dns_transport_retains_original_signed_conversation_identity() {
         );
         assert_eq!(request.headers()["x-adam-tenant"], "saved-tenant");
         assert_eq!(request.headers()["x-adam-project"], "saved-project");
-        let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
-        validation.set_audience(&["adam-studio"]);
-        let claims = jsonwebtoken::decode::<Value>(
+        let key =
+            system_identity::proof::SigningKey::derive(&clients.secret, "system-to-agent").unwrap();
+        let claims: Value = system_identity::proof::verify(
             request.headers()["x-studio-assertion"].to_str().unwrap(),
-            &jsonwebtoken::DecodingKey::from_secret(clients.secret.as_bytes()),
-            &validation,
+            &key.public_key(),
+            &clients.principal,
+            "adam-studio",
+            chrono::Utc::now().timestamp() as u64,
         )
-        .unwrap()
-        .claims;
+        .unwrap();
         assert_eq!(claims["organization_id"], org.to_string());
         assert_eq!(claims["conversation_id"], id.to_string());
         assert_eq!(claims["application_revision"], "source:old");

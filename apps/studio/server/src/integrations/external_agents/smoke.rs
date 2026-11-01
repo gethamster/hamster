@@ -67,17 +67,14 @@ async fn callback(
     if external {
         claims["external_grant_id"] = json!(grant.id);
     }
-    let assertion = jsonwebtoken::encode(
-        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+    let assertion = crate::identity_fixture::proof(
         &claims,
-        &jsonwebtoken::EncodingKey::from_secret(
-            state
-                .config
-                .harness_service_secret
-                .as_ref()
-                .unwrap()
-                .as_bytes(),
-        ),
+        state
+            .config
+            .harness_service_secret
+            .as_ref()
+            .unwrap()
+            .as_bytes(),
     )?;
     let response = super::super::tools::router()
         .with_state(state.clone())

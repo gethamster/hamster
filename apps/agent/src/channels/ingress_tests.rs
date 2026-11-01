@@ -86,6 +86,10 @@ impl Drop for Environment {
 
 #[tokio::test]
 async fn sdk_slack_dispatch_preserves_precommitted_metadata_and_never_replays_effect() {
+    let identity = crate::openshell::identity_fixture::IdentityFixture::start().await;
+    unsafe {
+        std::env::set_var("SYSTEM_SERVICE_IDENTITY_FILE", &identity.path);
+    }
     let fence = Arc::new(Mutex::new(Value::Null));
     let stored = fence.clone();
     let app = axum::Router::new().route(
@@ -94,23 +98,14 @@ async fn sdk_slack_dispatch_preserves_precommitted_metadata_and_never_replays_ef
             move |headers: axum::http::HeaderMap, axum::Json(body): axum::Json<Value>| {
                 let stored = stored.clone();
                 async move {
-                    let mut validation =
-                        jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
-                    validation.set_issuer(&["system-agent"]);
-                    validation.set_audience(&["studio-broker"]);
-                    let claims = jsonwebtoken::decode::<Value>(
+                    let claims = crate::session_proof::decode_callback(
                         headers
                             .get("x-system-broker-assertion")
                             .unwrap()
                             .to_str()
                             .unwrap(),
-                        &jsonwebtoken::DecodingKey::from_secret(
-                            b"fixture-only-broker-assertion-key-32bytes",
-                        ),
-                        &validation,
-                    )
-                    .unwrap()
-                    .claims;
+                        std::str::from_utf8(b"fixture-only-broker-assertion-key-32bytes").unwrap(),
+                    );
                     assert_eq!(claims["runtime_url"], "http://localhost:17521/");
                     assert_eq!(claims["application_id"], "system-agent");
                     assert_eq!(claims["application_revision"], "synthetic-package-b");

@@ -45,8 +45,7 @@ pub(super) async fn exercise(
     let expected = args.clone();
     let peer=axum::Router::new().route("/internal/channels/work/session/{session}",axum::routing::post(move |headers:axum::http::HeaderMap,Json(body):Json<Value>| {
         let state=peer_state.clone();let expected=expected.clone();async move {
-            let mut validation=jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);validation.set_issuer(&["studio"]);validation.set_audience(&["adam-studio"]);
-            let claims=jsonwebtoken::decode::<Value>(headers.get("x-studio-assertion").unwrap().to_str().unwrap(),&jsonwebtoken::DecodingKey::from_secret(studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET").unwrap().as_bytes()),&validation).unwrap().claims;
+            let claims = crate::identity_fixture::session_context(headers.get("x-studio-assertion").unwrap().to_str().unwrap(), &studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET").unwrap());
             assert_eq!(claims["automation_grant_id"],expected["attributes"]["automationGrantId"]);assert_eq!(claims["invocation_id"],expected["attributes"]["invocationId"]);assert_eq!(claims["initiating_actor_id"],expected["attributes"]["initiatingActorId"]);
             assert_eq!(body["message"],"Correct the typed request identifier");
             // This independent proof connection used to self-deadlock behind the outer org SHARE.

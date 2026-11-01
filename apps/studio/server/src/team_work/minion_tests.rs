@@ -23,12 +23,12 @@ async fn generation_bindings_suspension_and_wake() -> anyhow::Result<()> {
 
 fn assertion(key: &str, org: Uuid, conversation: Uuid, actor: Uuid, grant: Uuid) -> String {
     let now = chrono::Utc::now().timestamp() as u64;
-    jsonwebtoken::encode(
-        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+    crate::identity_fixture::proof_as(
         &json!({"iss":"adam","aud":"studio-tools","sub":format!("studio:{org}:{conversation}"),
             "iat":now,"exp":now+60,"organization_id":org,"conversation_id":conversation,
             "actor_id":actor,"session_id":"minion-session","external_grant_id":grant}),
-        &jsonwebtoken::EncodingKey::from_secret(key.as_bytes()),
+        key.as_bytes(),
+        if key == SECRET { "runtime" } else { "delivery" },
     )
     .unwrap()
 }
@@ -474,20 +474,17 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .bind(chief).bind(org).bind(project).bind(actor).execute(pool).await?;
     sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,harness_session_id,application_id) VALUES($1,$2,$3,$4,'chief','chief-session','system-agent')")
         .bind(chief).bind(org).bind(project).bind(actor).execute(pool).await?;
-    let chief_token = |key: &str| {
+    let chief_token = |key: &str, subject: &str| {
         let now = chrono::Utc::now().timestamp() as u64;
-        jsonwebtoken::encode(
-            &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
-            &json!({"iss":"adam","aud":"studio-tools","sub":format!("studio:{org}:{chief}"),"iat":now,"exp":now+60,
-                "organization_id":org,"conversation_id":chief,"actor_id":actor,"session_id":"chief-session"}),
-            &jsonwebtoken::EncodingKey::from_secret(key.as_bytes()),
+        crate::identity_fixture::proof_as(&json!({"iss":"adam","aud":"studio-tools","sub":format!("studio:{org}:{chief}"),"iat":now,"exp":now+60,
+                "organization_id":org,"conversation_id":chief,"actor_id":actor,"session_id":"chief-session"}), key.as_bytes(), subject,
         )
         .unwrap()
     };
     assert!(
         crate::intelligence::verify_native(
             &state,
-            &headers(&chief_token(SECRET), None, &service_bearer),
+            &headers(&chief_token(SECRET, "runtime"), None, &service_bearer),
             chief
         )
         .await
@@ -541,7 +538,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     assert!(
         crate::intelligence::verify_native(
             &state,
-            &headers(&chief_token(&wk), Some(wb), &chief_bearer),
+            &headers(&chief_token(&wk, &chief_subject), Some(wb), &chief_bearer),
             chief
         )
         .await
@@ -550,7 +547,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     assert!(
         crate::intelligence::verify_native(
             &state,
-            &headers(&chief_token(SECRET), None, &service_bearer),
+            &headers(&chief_token(SECRET, "runtime"), None, &service_bearer),
             chief
         )
         .await
@@ -574,7 +571,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     assert!(
         crate::intelligence::verify_native(
             &state,
-            &headers(&chief_token(&k2), Some(wb), &chief_bearer),
+            &headers(&chief_token(&k2, &chief_subject), Some(wb), &chief_bearer),
             chief
         )
         .await
@@ -593,7 +590,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     assert!(
         crate::intelligence::verify_native(
             &state,
-            &headers(&chief_token(&wk), Some(wb), &chief_bearer),
+            &headers(&chief_token(&wk, &chief_subject), Some(wb), &chief_bearer),
             chief
         )
         .await
@@ -682,7 +679,11 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     assert!(
         crate::intelligence::verify_native(
             &state,
-            &headers(&chief_token(&gen2_key), Some(gen2.binding), &chief_bearer),
+            &headers(
+                &chief_token(&gen2_key, &chief_subject),
+                Some(gen2.binding),
+                &chief_bearer
+            ),
             chief
         )
         .await

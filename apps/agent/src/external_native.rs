@@ -128,6 +128,7 @@ pub async fn admit_root(auth: &SessionAuthContext, root: &str) -> anyhow::Result
         "Studio denied native admission; reconcile the original root"
     );
     let admitted: Admission = serde_json::from_value(value)?;
+    let (_, principal) = crate::session_proof::receiver()?;
     uuid::Uuid::parse_str(&admitted.conversation_id)?;
     anyhow::ensure!(
         admitted.root_session_id == root
@@ -135,19 +136,15 @@ pub async fn admit_root(auth: &SessionAuthContext, root: &str) -> anyhow::Result
             && admitted.actor_id == original.actor
             && admitted.project_id == original.project
             && admitted.external_grant_id == original.grant
-            && admitted.principal_id
-                == format!(
-                    "studio:{}:{}",
-                    original.organization, admitted.conversation_id
-                ),
+            && admitted.principal_id == principal.gateway_subject(),
         "Studio returned a different native scope"
     );
     let canonical = SessionAuthContext {
         authenticator: "studio-service".into(),
         principal_type: "service".into(),
         principal_id: admitted.principal_id.clone(),
-        subject: Some(admitted.principal_id),
-        issuer: Some("studio".into()),
+        subject: Some(principal.subject().into()),
+        issuer: Some(principal.issuer().into()),
         attributes: admitted
             .attributes
             .into_iter()

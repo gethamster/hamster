@@ -145,6 +145,10 @@ async fn run_model(
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "mutates isolated process environment; run this HTTP smoke alone"]
 async fn native_byte_receipts_bound_streams_and_reconcile_lost_replies() -> anyhow::Result<()> {
+    let identity = crate::openshell::identity_fixture::IdentityFixture::start().await;
+    unsafe {
+        std::env::set_var("SYSTEM_SERVICE_IDENTITY_FILE", &identity.path);
+    }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}", listener.local_addr()?);
     let key = uuid::Uuid::new_v4().to_string().repeat(2);
@@ -164,9 +168,7 @@ async fn native_byte_receipts_bound_streams_and_reconcile_lost_replies() -> anyh
     let router=axum::Router::new().route("/internal/agent/broker",axum::routing::post(move |headers:axum::http::HeaderMap,axum::Json(body):axum::Json<Value>| {
         let peer=checked.clone(); let key=key.clone();
         async move {
-            let mut validation=jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
-            validation.set_issuer(&["system-agent"]); validation.set_audience(&["studio-broker"]);
-            let claims=jsonwebtoken::decode::<Value>(headers.get("x-system-broker-assertion").unwrap().to_str().unwrap(),&jsonwebtoken::DecodingKey::from_secret(key.as_bytes()),&validation).unwrap().claims;
+            let claims = crate::session_proof::decode_callback(headers.get("x-system-broker-assertion").unwrap().to_str().unwrap(), std::str::from_utf8(key.as_bytes()).unwrap());
             assert_eq!(claims["capability"],body["capability"]);
             assert_eq!(claims["application_revision"],"budget-fixture");
             let capability=body["capability"].as_str().unwrap(); let args=&body["arguments"];

@@ -21,7 +21,7 @@ pub struct StudioAccess {
 #[derive(Clone)]
 enum Credential {
     Service(system_identity::ServiceClient),
-    Bound(String),
+    Bound,
 }
 
 impl StudioAccess {
@@ -66,9 +66,7 @@ impl StudioAccess {
         Self::new(
             &crate::integration_config::var("ADAM_STUDIO_TOOLS_URL")?,
             if crate::minion::active() {
-                Credential::Bound(crate::integration_config::var(
-                    "ADAM_STUDIO_SERVICE_SECRET",
-                )?)
+                Credential::Bound
             } else {
                 let path = std::env::var_os("SYSTEM_SERVICE_IDENTITY_FILE")
                     .ok_or_else(|| anyhow::anyhow!("SYSTEM_SERVICE_IDENTITY_FILE is required"))?;
@@ -81,11 +79,10 @@ impl StudioAccess {
     }
 
     async fn post(&self, path: &str, body: Value) -> anyhow::Result<(u16, Value)> {
-        let token = match &self.credential {
-            Credential::Service(identity) => identity.bearer().await?,
-            Credential::Bound(key) => key.clone(),
-        };
-        let mut request = self.client.post(self.base.join(path)?).bearer_auth(token);
+        let mut request = self.client.post(self.base.join(path)?);
+        if let Credential::Service(identity) = &self.credential {
+            request = request.bearer_auth(identity.bearer().await?);
+        }
         if let Some(binding) = crate::minion::binding()? {
             request = request.header(
                 crate::minion::BINDING_HEADER,
@@ -167,7 +164,9 @@ impl StudioAccess {
     ) -> anyhow::Result<(u16, Value)> {
         let grant_attribute = match (auth.authenticator.as_str(), auth.principal_type.as_str()) {
             ("external-agent", "user") => "agent_connection_id",
-            ("studio-service", "service") if auth.issuer.as_deref() == Some("studio") => {
+            ("studio-service", "service")
+                if crate::session_proof::authenticated_principal(auth).is_ok() =>
+            {
                 "studio_external_grant_id"
             }
             _ => anyhow::bail!("External-agent authorization required"),

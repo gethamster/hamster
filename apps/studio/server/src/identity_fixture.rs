@@ -145,6 +145,62 @@ pub(crate) fn runtime_bearer() -> String {
         .expect("database probe must start its identity fixture")
 }
 
+pub(crate) fn session_context(token: &str, secret: &str) -> serde_json::Value {
+    let key = system_identity::proof::SigningKey::derive(secret, "system-to-agent").unwrap();
+    system_identity::proof::verify(
+        token,
+        &key.public_key(),
+        &crate::agent_access::local_principal().unwrap(),
+        "adam-studio",
+        chrono::Utc::now().timestamp() as u64,
+    )
+    .unwrap()
+}
+
+pub(crate) fn proof(
+    claims: &serde_json::Value,
+    secret: &[u8],
+) -> Result<String, system_identity::Error> {
+    let local =
+        crate::agent_access::local_principal().map_err(|_| system_identity::Error::InvalidTrust)?;
+    let subject = if claims["iss"] == "studio" {
+        local.subject().to_owned()
+    } else {
+        studio_core::env::var("SYSTEM_AGENT_SERVICE_SUBJECT")
+            .map_err(|_| system_identity::Error::InvalidTrust)?
+    };
+    proof_as(claims, secret, &subject)
+}
+
+pub(crate) fn proof_as(
+    claims: &serde_json::Value,
+    secret: &[u8],
+    subject: &str,
+) -> Result<String, system_identity::Error> {
+    let local =
+        crate::agent_access::local_principal().map_err(|_| system_identity::Error::InvalidTrust)?;
+    let principal = system_identity::Principal::new(local.issuer(), subject)?;
+    let direction = if claims["iss"] == "studio" {
+        "system-to-agent"
+    } else {
+        "agent-to-system"
+    };
+    let key = system_identity::proof::SigningKey::derive(
+        std::str::from_utf8(secret).map_err(|_| system_identity::Error::InvalidTrust)?,
+        direction,
+    )?;
+    key.sign(
+        &principal,
+        claims["aud"]
+            .as_str()
+            .ok_or(system_identity::Error::InvalidTrust)?,
+        claims,
+        claims["iat"]
+            .as_u64()
+            .ok_or(system_identity::Error::InvalidTrust)?,
+    )
+}
+
 pub(crate) async fn bind_token(
     pool: &sqlx::PgPool,
     token: &str,

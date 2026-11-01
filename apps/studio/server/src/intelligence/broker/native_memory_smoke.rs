@@ -77,15 +77,12 @@ pub(super) async fn exercise(state: &AppState, context: &ExecutionContext) -> an
             .execute(&state.pool)
             .await?;
         let now = Utc::now().timestamp();
-        let token = jsonwebtoken::encode(
-            &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+        let token = crate::identity_fixture::proof(
             &json!({"iss":"adam","aud":"studio-tools","iat":now,"exp":now+60,
             "sub":format!("studio:{}:{}",context.organization_id,conversation),
             "organization_id":context.organization_id,"actor_id":context.actor_id,
             "conversation_id":conversation,"session_id":session}),
-            &jsonwebtoken::EncodingKey::from_secret(
-                studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
-            ),
+            studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
         )?;
         let response = crate::intelligence::router()
             .with_state(state.clone())
@@ -227,12 +224,9 @@ pub(super) async fn native(
 ) -> anyhow::Result<(StatusCode, Value)> {
     let conversation = context.conversation_id.unwrap();
     let now = Utc::now().timestamp();
-    let token = jsonwebtoken::encode(
-        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+    let token = crate::identity_fixture::proof(
         &json!({"iss":"adam","aud":"studio-tools","iat":now,"exp":now+60,"sub":format!("studio:{}:{}",context.organization_id,conversation),"organization_id":context.organization_id,"actor_id":context.actor_id,"conversation_id":conversation,"session_id":"native-routine-smoke"}),
-        &jsonwebtoken::EncodingKey::from_secret(
-            studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
-        ),
+        studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
     )?;
     let response = crate::intelligence::router()
         .with_state(state.clone())

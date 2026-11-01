@@ -60,10 +60,6 @@ struct PrewarmRequest {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Claims {
-    iss: String,
-    aud: String,
-    iat: u64,
-    exp: u64,
     channel: String,
     operation_id: String,
     body_sha256: String,
@@ -150,50 +146,44 @@ fn digest(body: &[u8]) -> String {
     format!("{:x}", Sha256::digest(body))
 }
 
-fn sign(body: &[u8], input: &PrewarmRequest, key: &str, at: u64) -> anyhow::Result<String> {
-    Ok(jsonwebtoken::encode(
-        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+fn sign_as(
+    body: &[u8],
+    input: &PrewarmRequest,
+    key: &str,
+    at: u64,
+    principal: &system_identity::Principal,
+) -> anyhow::Result<String> {
+    let signer = system_identity::proof::SigningKey::derive(key, "native-prewarm")?;
+    Ok(signer.sign(
+        principal,
+        "native-prewarm",
         &Claims {
-            iss: "system-agent".into(),
-            aud: "native-prewarm".into(),
-            iat: at,
-            exp: at + 60,
             channel: input.channel.clone(),
             operation_id: input.operation_id.clone(),
             body_sha256: digest(body),
         },
-        &jsonwebtoken::EncodingKey::from_secret(key.as_bytes()),
+        at,
     )?)
 }
 
-fn verify(
+fn verify_as(
     body: &[u8],
     token: &str,
     channel: &str,
     action: &str,
     key: &str,
     at: u64,
+    principal: &system_identity::Principal,
 ) -> anyhow::Result<PrewarmRequest> {
     ensure!(body.len() <= MAX_BODY, "Prewarm body exceeds bound");
-    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
-    validation.set_issuer(&["system-agent"]);
-    validation.set_audience(&["native-prewarm"]);
-    validation.validate_exp = false;
-    let claims = jsonwebtoken::decode::<Claims>(
+    let signer = system_identity::proof::SigningKey::derive(key, "native-prewarm")?;
+    let claims: Claims = system_identity::proof::verify(
         token,
-        &jsonwebtoken::DecodingKey::from_secret(key.as_bytes()),
-        &validation,
-    )?
-    .claims;
-    ensure!(
-        claims.exp > at
-            && claims.iat <= at.saturating_add(5)
-            && claims
-                .exp
-                .checked_sub(claims.iat)
-                .is_some_and(|ttl| ttl <= 60),
-        "Expired prewarm assertion"
-    );
+        &signer.public_key(),
+        principal,
+        "native-prewarm",
+        at,
+    )?;
     ensure!(
         claims.channel == channel && claims.body_sha256 == digest(body),
         "Prewarm assertion mismatch"
@@ -273,12 +263,7 @@ fn verify(
 }
 
 fn verified_conversation(auth: &SessionAuthContext) -> anyhow::Result<String> {
-    ensure!(
-        auth.authenticator == "studio-service"
-            && auth.principal_type == "service"
-            && auth.issuer.as_deref() == Some("studio"),
-        "Verified Studio identity is required"
-    );
+    crate::session_proof::authenticated_principal(auth)?;
     let attribute = |key: &str| -> anyhow::Result<&str> {
         match auth.attributes.get(key) {
             Some(adam_protocol::AuthAttributeValue::One(value)) => {
@@ -288,13 +273,9 @@ fn verified_conversation(auth: &SessionAuthContext) -> anyhow::Result<String> {
             _ => anyhow::bail!("Verified Studio scope is missing"),
         }
     };
-    let organization = attribute("studio_organization_id")?;
+    attribute("studio_organization_id")?;
     let conversation = attribute("studio_conversation_id")?;
     attribute("studio_actor_id")?;
-    ensure!(
-        auth.principal_id == format!("studio:{organization}:{conversation}"),
-        "Studio principal mismatch"
-    );
     Ok(conversation.into())
 }
 
@@ -355,7 +336,8 @@ async fn handle(
         request.headers.get_all(HEADER).iter().count() == 1,
         "One prewarm assertion is required"
     );
-    let input = verify(
+    let (_, principal) = crate::session_proof::sender()?;
+    let input = verify_as(
         &request.body,
         request
             .header(HEADER)
@@ -364,6 +346,7 @@ async fn handle(
         action,
         &secret()?,
         now()?,
+        &principal,
     )?;
     if action == "observe" {
         return tokio::time::timeout(
@@ -660,8 +643,17 @@ async fn request_native(input: PrewarmRequest) -> anyhow::Result<Value> {
     ensure!(body.len() <= MAX_BODY, "Prewarm body exceeds bound");
     let key = secret()?;
     let at = now()?;
-    let token = sign(&body, &input, &key, at)?;
-    verify(&body, &token, &input.channel, &input.action, &key, at)?;
+    let (_, principal) = crate::session_proof::sender()?;
+    let token = sign_as(&body, &input, &key, at, &principal)?;
+    verify_as(
+        &body,
+        &token,
+        &input.channel,
+        &input.action,
+        &key,
+        at,
+        &principal,
+    )?;
     let endpoint = format!(
         "{}/internal/channels/{}/{}",
         loopback_origin()?,
@@ -748,3 +740,33 @@ impl AdapterBehavior for PrewarmState {
 #[cfg(test)]
 #[path = "prewarm_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+fn sign(body: &[u8], input: &PrewarmRequest, key: &str, at: u64) -> anyhow::Result<String> {
+    sign_as(
+        body,
+        input,
+        key,
+        at,
+        &system_identity::Principal::new("https://identity.example", "runtime")?,
+    )
+}
+#[cfg(test)]
+fn verify(
+    body: &[u8],
+    token: &str,
+    channel: &str,
+    action: &str,
+    key: &str,
+    at: u64,
+) -> anyhow::Result<PrewarmRequest> {
+    verify_as(
+        body,
+        token,
+        channel,
+        action,
+        key,
+        at,
+        &system_identity::Principal::new("https://identity.example", "runtime")?,
+    )
+}

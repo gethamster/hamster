@@ -45,10 +45,9 @@ async fn request(
 ) -> anyhow::Result<(StatusCode, Value)> {
     let secret = studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?;
     let now = Utc::now().timestamp();
-    let token = jsonwebtoken::encode(
-        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+    let token = crate::identity_fixture::proof(
         &json!({"iss":"system-agent","aud":"studio-broker","sub":"system-agent-channel-broker","iat":if expired{now-120}else{now},"exp":if expired{now-60}else{now+60},"capability":claim_capability}),
-        &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()),
+        secret.as_bytes(),
     )?;
     let response = router()
         .with_state(state.clone())

@@ -206,17 +206,10 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
                 let seen = identities.clone();
                 let secret = verification_secret.clone();
                 async move {
-                    let mut validation =
-                        jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
-                    validation.set_audience(&["adam-studio"]);
-                    validation.set_issuer(&["studio"]);
-                    let claims = jsonwebtoken::decode::<Value>(
+                    let claims = crate::identity_fixture::session_context(
                         headers["x-studio-assertion"].to_str().unwrap(),
-                        &jsonwebtoken::DecodingKey::from_secret(secret.as_bytes()),
-                        &validation,
-                    )
-                    .unwrap()
-                    .claims;
+                        &secret,
+                    );
                     seen.lock()
                         .unwrap()
                         .push(json!({"claims":claims,"body":body}));
@@ -495,12 +488,9 @@ async fn native_operation(
     use tower::ServiceExt;
     let conversation = context.conversation_id.unwrap();
     let now = Utc::now().timestamp();
-    let token = jsonwebtoken::encode(
-        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+    let token = crate::identity_fixture::proof(
         &json!({"iss":"adam","aud":"studio-tools","iat":now,"exp":now+60,"sub":format!("studio:{}:{conversation}",context.organization_id),"organization_id":context.organization_id,"actor_id":context.actor_id,"conversation_id":conversation,"session_id":"original-outreach-session"}),
-        &jsonwebtoken::EncodingKey::from_secret(
-            studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
-        ),
+        studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
     )?;
     let response = super::super::router()
         .with_state(state.clone())

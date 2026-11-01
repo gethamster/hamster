@@ -27,13 +27,19 @@ fn cancellation_is_only_for_exact_work_sessions_without_input() {
     request.state.clear();
     let check = |request: &PrewarmRequest| {
         let body = serde_json::to_vec(request).unwrap();
-        let token = sign(&body, request, "test-secret", 100).unwrap();
+        let token = sign(
+            &body,
+            request,
+            "fixture-only-private-prewarm-key-with-32-bytes",
+            100,
+        )
+        .unwrap();
         verify(
             &body,
             &token,
             &request.channel,
             "cancel",
-            "test-secret",
+            "fixture-only-private-prewarm-key-with-32-bytes",
             101,
         )
     };
@@ -73,10 +79,12 @@ fn input() -> PrewarmRequest {
         auth: SessionAuthContext {
             attributes,
             authenticator: "studio-service".into(),
-            issuer: None,
-            principal_id: format!("studio:{organization}:{conversation}"),
+            issuer: Some("https://identity.example".into()),
+            principal_id: system_identity::Principal::new("https://identity.example", "studio")
+                .unwrap()
+                .gateway_subject(),
             principal_type: "service".into(),
-            subject: None,
+            subject: Some("studio".into()),
         },
         state: JsonObject::new(),
         bind_capability: "channel.bind".into(),
@@ -92,7 +100,7 @@ fn private_requests_are_bound_to_bytes_action_channel_identity_and_expiry() {
     let input = input();
     let body = serde_json::to_vec(&input).unwrap();
     let token = sign(&body, &input, key, 1000).unwrap();
-    assert!(verify(&body, &token, "email", "prewarm", key, 1000).is_ok());
+    verify(&body, &token, "email", "prewarm", key, 1000).expect("valid prewarm proof");
     assert!(verify(&body, &token, "slack", "prewarm", key, 1000).is_err());
     assert!(verify(&body, &token, "email", "dispatch", key, 1000).is_err());
     assert!(verify(&body, &token, "email", "prewarm", key, 1060).is_err());
@@ -161,10 +169,23 @@ fn bounded_work_cannot_create_or_dispatch_without_runtime_budget_enforcement() {
             request.message = Some(UserContent::Text("do authorized work".into()));
         }
         let body = serde_json::to_vec(&request).unwrap();
-        let token = sign(&body, &request, "test-secret", 100).unwrap();
-        let error = verify(&body, &token, "work", action, "test-secret", 101)
-            .err()
-            .expect("work admission must require the runtime budget wrapper");
+        let token = sign(
+            &body,
+            &request,
+            "fixture-only-private-prewarm-key-with-32-bytes",
+            100,
+        )
+        .unwrap();
+        let error = verify(
+            &body,
+            &token,
+            "work",
+            action,
+            "fixture-only-private-prewarm-key-with-32-bytes",
+            101,
+        )
+        .err()
+        .expect("work admission must require the runtime budget wrapper");
         assert!(error.to_string().contains("runtime budget wrapper"));
     }
 }
@@ -178,8 +199,21 @@ fn observation_is_read_only_and_bound_to_original_work_identity() {
     request.operation_id = "00000000-0000-0000-0000-000000000004".into();
     let check = |request: &PrewarmRequest| {
         let body = serde_json::to_vec(request).unwrap();
-        let token = sign(&body, request, "test-secret", 100).unwrap();
-        verify(&body, &token, "work", "observe", "test-secret", 101)
+        let token = sign(
+            &body,
+            request,
+            "fixture-only-private-prewarm-key-with-32-bytes",
+            100,
+        )
+        .unwrap();
+        verify(
+            &body,
+            &token,
+            "work",
+            "observe",
+            "fixture-only-private-prewarm-key-with-32-bytes",
+            101,
+        )
     };
     assert!(
         check(&request).is_ok(),

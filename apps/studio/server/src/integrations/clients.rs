@@ -15,6 +15,7 @@ pub struct Clients {
     pub releases: Option<url::Url>,
     pub signals: Option<url::Url>,
     secret: String,
+    principal: system_identity::Principal,
     audience: String,
     credentials: HashMap<String, Credentials>,
     retained_transport: HashMap<String, url::Url>,
@@ -22,11 +23,6 @@ pub struct Clients {
 }
 #[derive(Serialize)]
 struct Assertion {
-    iss: &'static str,
-    aud: String,
-    sub: String,
-    iat: u64,
-    exp: u64,
     organization_id: String,
     conversation_id: String,
     actor_id: String,
@@ -76,6 +72,7 @@ impl Clients {
             releases: optional_base("STUDIO_RELEASES_URL")?,
             signals: optional_base("STUDIO_SIGNALS_URL")?,
             secret,
+            principal: crate::agent_access::local_principal()?,
             audience: studio_core::env::var("STUDIO_HARNESS_SERVICE_AUDIENCE")
                 .unwrap_or_else(|_| "adam-studio".into()),
             credentials,
@@ -163,11 +160,6 @@ impl Clients {
         }
         let now = chrono::Utc::now().timestamp().max(0) as u64;
         let claim = Assertion {
-            iss: "studio",
-            aud: self.audience.clone(),
-            sub: format!("studio:{}:{}", conversation.org, conversation.id),
-            iat: now,
-            exp: now + 60,
             organization_id: conversation.org.to_string(),
             conversation_id: conversation.id.to_string(),
             actor_id: actor.to_string(),
@@ -188,12 +180,9 @@ impl Clients {
             .minion
             .as_ref()
             .map_or(self.secret.as_str(), |route| route.key.as_str());
-        let assertion = jsonwebtoken::encode(
-            &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
-            &claim,
-            &jsonwebtoken::EncodingKey::from_secret(key.as_bytes()),
-        )
-        .map_err(|_| AppError::Unavailable("Agent authentication is unavailable.".into()))?;
+        let assertion = system_identity::proof::SigningKey::derive(key, "system-to-agent")
+            .and_then(|key| key.sign(&self.principal, &self.audience, &claim, now))
+            .map_err(|_| AppError::Unavailable("Agent authentication is unavailable.".into()))?;
         if let Some(route) = &conversation.minion {
             return Ok(self
                 .http

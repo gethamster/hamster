@@ -124,9 +124,8 @@ pub(super) async fn validate_terminal_owner(
             && run.attributes.get("$eve.type").map(String::as_str) == Some("session")
             && run.attributes.get("$eve.trigger").map(String::as_str) == Some("channel:work")
             && input.channel == "work"
-            && input.auth.issuer.as_deref() == Some("studio")
+            && crate::session_proof::authenticated_principal(&input.auth).is_ok()
             && actor.is_some()
-            && input.auth.subject.as_deref() == actor
             && verified_conversation(&input.auth)? == input.address
             && run.attributes.get(SESSION_OWNER_ATTRIBUTE)
                 == Some(&invocation_owner_key(Some(&input.auth))),

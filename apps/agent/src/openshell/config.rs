@@ -178,7 +178,7 @@ pub fn session_options(context: &SandboxSessionContext) -> Result<Value> {
             anyhow::anyhow!("authenticated Studio session required for OpenShell")
         })?;
     ensure!(
-        auth.authenticator == "studio-service" && auth.issuer.as_deref() == Some("studio"),
+        crate::session_proof::authenticated_principal(auth).is_ok(),
         "Studio authentication required for OpenShell"
     );
     let read = |key: &str| -> Result<&str> {

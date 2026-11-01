@@ -41,14 +41,13 @@ async fn callback(state: &AppState, ctx: &ExecutionContext) -> anyhow::Result<St
     let now = chrono::Utc::now().timestamp();
     let id = ctx.conversation_id.unwrap();
     let secret = studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?;
-    let token = jsonwebtoken::encode(
-        &jsonwebtoken::Header::default(),
+    let token = crate::identity_fixture::proof(
         &json!({
             "iss":"adam","aud":"studio-tools","iat":now,"exp":now+60,
             "sub":format!("studio:{}:{id}",ctx.organization_id),"organization_id":ctx.organization_id,
             "conversation_id":id,"actor_id":ctx.actor_id,"session_id":"retained-history-session"
         }),
-        &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()),
+        secret.as_bytes(),
     )?;
     let response = super::super::router()
         .with_state(state.clone())
