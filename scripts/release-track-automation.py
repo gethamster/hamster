@@ -108,16 +108,18 @@ def advance_proposal(repository, number, branch, expected):
 def pending_component(root, tools):
     """Consume the durable publisher outbox without granting it source writes."""
     uri = 'gs://oss-foundry-system-artifacts/channels/component-events.json'
-    result = subprocess.run(['gcloud', 'storage', 'cat', uri, '--project', 'oss-foundry'], capture_output=True)
-    if result.returncode:
-        missing = f'ERROR: (gcloud.storage.cat) The following URLs matched no objects or files:\n{uri}'.encode()
-        if (result.stderr.strip() == missing or b'No URLs matched' in result.stderr
-                or b'NOT_FOUND' in result.stderr or b'not found: 404' in result.stderr):
-            return None
-        raise RuntimeError('Cannot read the authenticated component publication outbox')
-    if len(result.stdout) > 2 * 1024**2:
-        raise ValueError('component publication outbox exceeds its limit')
-    index = json.loads(result.stdout)
+    # Exact object reads work with the release principal's narrow object grant.
+    # `gcloud storage cat` may enumerate a missing URL and require bucket listing.
+    sys.path.insert(0, str(tools))
+    release = importlib.import_module('native_release')
+    def storage_command(arguments, **kwargs):
+        if arguments[0] == 'gcloud':
+            arguments = [arguments[0], '--project=oss-foundry', *arguments[1:]]
+        return release.run(arguments, **kwargs)
+    stored = release.Storage(storage_command).get(uri)
+    if stored is None:
+        return None
+    index = json.loads(stored[0])
     if type(index.get('schema_version')) is not int or index['schema_version'] != 1 or not isinstance(index.get('components'), dict) or len(index['components']) > 128:
         raise ValueError('invalid component publication outbox')
     for offset, (component, artifact) in enumerate(sorted(index['components'].items())):
