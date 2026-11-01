@@ -10,6 +10,7 @@ import hashlib
 import importlib
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,23 @@ from urllib.parse import urlsplit
 
 def fetch_event(uri, destination):
     url = urlsplit(uri)
+    if url.scheme == 'gs':
+        if not re.fullmatch(r'gs://oss-foundry-system-artifacts/releases/component-events/[0-9a-f]{64}\.json', uri):
+            raise ValueError('event must name an immutable component publication object')
+        metadata = json.loads(subprocess.check_output([
+            'gcloud', 'storage', 'objects', 'describe', uri, '--project', 'oss-foundry',
+            '--format=json(size,generation)',
+        ]))
+        size, generation = int(metadata['size']), str(metadata['generation'])
+        if not 0 < size <= 2 * 1024**2 or not generation.isdigit() or int(generation) <= 0:
+            raise ValueError('invalid component event storage identity or size')
+        path = destination / url.path.rsplit('/', 1)[-1]
+        subprocess.run(['gcloud', 'storage', 'cp', uri + '#' + generation, str(path),
+                        '--project', 'oss-foundry'], check=True)
+        data = path.read_bytes()
+        if len(data) != size or hashlib.sha256(data).hexdigest() != path.stem:
+            raise ValueError('component event differs from its immutable object identity')
+        return path
     parts = url.path.split('/')
     if (url.scheme != 'https' or url.netloc != 'github.com' or url.query or url.fragment
             or len(parts) != 7 or parts[1] != 'gethamster'

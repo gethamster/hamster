@@ -35,10 +35,13 @@ the exact entry and digest without installing anything. Runtime reports
 distinguish the requested track from the installed track and include the
 installed digest and component versions.
 
-The updater verifies the signed public `tracks.json` asset, then verifies the
-selected immutable target metadata and artifacts. The existing signing key
-and exact-payload verification remain in use. Published source alone is not a
-substitute for artifact verification. During the reader-first bridge rollout,
+The updater verifies the signed `tracks.json` from the private release store,
+then verifies the selected immutable target metadata and artifacts. Cloud
+installations use their existing service-account access to
+`gs://oss-foundry-system-artifacts/channels/tracks.json`; private GitHub release
+mirrors use the installation's existing authenticated transport. The existing
+signing key and exact-payload verification remain in use. Source availability
+alone is not a substitute for artifact verification. During the reader-first bridge rollout,
 an installation without an explicit track can still read its existing release
 source if the new signed manifest has not been published. Explicit track
 selection never silently falls back.
@@ -85,7 +88,17 @@ Canaries run the destination's actual flag configuration. Browser receipts are
 written through the authenticated controller and bound to the installed
 candidate, target, and instance. Stale or failed evidence holds promotion.
 
-Configure the workflow's existing-identity access through repository variables
+The workflow reuses the existing `OSS_CI_APP_ID` variable and
+`OSS_CI_APP_PRIVATE_KEY` secret. It requests separate installation tokens:
+read-only contents access to `oss-sre` for the pinned publisher checkout, and
+contents/pull-request write access to `oss-system` for proposals. The latter
+allows ordinary pull-request checks to run on automated proposals; the built-in
+workflow token would suppress those events. Both repositories must be included
+in the app installation with these permissions already granted. Missing
+credentials or permissions stop the workflow before source writes; it never
+changes the app installation or bypasses required checks.
+
+Configure the workflow's existing Google identity through repository variables
 `SYSTEM_RELEASE_WORKLOAD_IDENTITY_PROVIDER` and
 `SYSTEM_RELEASE_SERVICE_ACCOUNT`. `SYSTEM_RELEASE_CANARIES` is the explicitly
 enrolled target-to-environment mapping for each destination track. Keep
@@ -93,8 +106,37 @@ credentials out of the manifest and repository variables. Repository checks
 and release authorization remain required; workflow dispatch alone cannot
 authorize an unsigned artifact or bypass protected source integration.
 
-After verified publication, the workflow exposes the signed manifest in the
-public System release. Source and artifact publication requires the owning
-repository and referenced artifact targets to be publicly readable. Existing
-private artifacts require an explicit verified publication step before a
-public installation can adopt them.
+Both component-event handling and promotion authenticate to Google Cloud:
+component events and target metadata can reside in the private artifact store.
+An explicit component event uses its immutable
+`releases/component-events/<sha256>.json` object, with size, generation, digest,
+and signature verification before a proposal is created.
+
+The SRE publication cycle writes and reads back the signed private GCS channel.
+System automation reports that outcome without creating a public GitHub release
+or changing repository visibility. Repositories and artifacts remain private;
+this workflow makes no licensing decision.
+
+After qualified GCS publication, a private-only GitHub mirror carries the same
+verified payload for authenticated portable clients. Its immutable
+`tracks-<source-commit>` release does not replace the binary release's Latest
+designation. Mirror publication refuses a public repository and verifies the
+downloaded signed payload before reporting success.
+
+Manual workflow dispatch defaults to `validate_only=true`. That preflight uses
+the existing identities to sign the accepted source into a temporary envelope,
+verify it, and fetch and validate its target metadata. It does not publish a
+channel, create a proposal, or enroll a canary. Use it to verify private access
+and signing before the reader-first rollout permits new-format publication.
+
+Scheduled publication remains disabled unless
+`SYSTEM_RELEASE_AUTOMATION_ENABLED=true` and `SYSTEM_RELEASE_CANARIES` is set.
+Providing an empty canary map for preflight does not enable scheduling. After
+the supported readers are installed and target canaries qualified, an explicitly
+non-validation dispatch or the enabled schedule can perform the normal cycle.
+
+The committed bootstrap manifest currently covers only `local-linux-x86_64`.
+Other deployment targets remain held until their matching artifacts are
+qualified. Merging this implementation does not install bridge readers, enroll
+canaries, or publish the new format; the rollout remains incomplete until real
+component and flag updates pass on the supported deployment adapters.

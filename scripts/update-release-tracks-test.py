@@ -5,6 +5,8 @@ import importlib.util
 import json
 from pathlib import Path
 import sys
+import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -89,7 +91,24 @@ class PublicationTests(unittest.TestCase):
 
 
 class AutomationTests(unittest.TestCase):
-    def test_public_upload_waits_for_qualified_publication(self):
+    def test_preflight_cannot_publish_or_propose_changes(self):
+        report = {'status': 'verified', 'tracks': 3, 'targets': 3,
+                  'published': False, 'source_changes': False}
+        def run(*args):
+            if args[:3] == ('git', 'rev-parse', 'HEAD'):
+                return 'a' * 40
+            self.assertIn('sign', args)
+            return ''
+        argv = ['automation', 'preflight', '--tools-dir', '/tmp/tools']
+        with mock.patch.object(sys, 'argv', argv), mock.patch.object(automation, 'run', side_effect=run) as commands, mock.patch.object(automation, 'preflight', return_value=report) as verify, mock.patch.object(automation, 'propose') as propose, mock.patch.object(automation, 'pending_component') as pending, mock.patch('builtins.print') as output:
+            automation.main()
+        self.assertEqual(commands.call_count, 2)
+        verify.assert_called_once()
+        propose.assert_not_called()
+        pending.assert_not_called()
+        self.assertEqual(json.loads(output.call_args.args[0]), report)
+
+    def test_private_publication_uses_only_the_qualified_gcs_cycle(self):
         for published in (False, True):
             with self.subTest(published=published):
                 def run(*args):
@@ -99,9 +118,97 @@ class AutomationTests(unittest.TestCase):
                         return json.dumps({'status': 'qualifying', 'published': published})
                     return ''
                 argv = ['automation', 'reconcile', '--tools-dir', '/tmp/tools', '--canaries', '/tmp/canaries.json']
-                with mock.patch.object(sys, 'argv', argv), mock.patch.object(automation, 'run', side_effect=run), mock.patch.object(automation, 'pending_component', return_value=None), mock.patch.object(automation, 'publish_public') as upload, mock.patch('builtins.print'):
+                with mock.patch.object(sys, 'argv', argv), mock.patch.object(automation, 'run', side_effect=run) as commands, mock.patch.object(automation, 'pending_component', return_value=None), mock.patch.object(automation, 'publish_private_mirror', return_value='tracks-fixture') as mirror, mock.patch('builtins.print') as output:
                     automation.main()
-                self.assertEqual(upload.call_count, int(published))
+                result = json.loads(output.call_args.args[0])
+                self.assertEqual(result['published'], published)
+                self.assertEqual(result.get('publication_uri'),
+                                 'gs://oss-foundry-system-artifacts/channels/tracks.json' if published else None)
+                self.assertFalse(any(call.args[0] == 'gh' for call in commands.call_args_list))
+                self.assertEqual(mirror.call_count, int(published))
+                self.assertEqual(result.get('private_mirror'), 'tracks-fixture' if published else None)
+
+    def test_private_mirror_does_not_replace_latest_and_verifies_readback(self):
+        import subprocess
+        raw = b'{"manifest":"accepted"}'
+        verifier = types.SimpleNamespace(verify=lambda data, key: json.loads(data),
+                                         release=types.SimpleNamespace(decode=lambda data: (None, data, None)))
+        metadata = json.dumps({'draft': False, 'assets': [{'name': 'tracks.json', 'size': len(raw)}]})
+        responses = [subprocess.CompletedProcess([], 1, stdout='', stderr='gh: Not Found (HTTP 404)'),
+                     subprocess.CompletedProcess([], 0, stdout=metadata, stderr='')]
+        with tempfile.TemporaryDirectory() as temporary:
+            envelope = Path(temporary) / 'tracks.json'
+            envelope.write_bytes(raw)
+            def run(*args):
+                if args[:2] == ('gh', 'api'):
+                    return 'true'
+                if args[:3] == ('gh', 'release', 'download'):
+                    (Path(args[-1]) / 'tracks.json').write_bytes(raw)
+                return ''
+            with mock.patch.object(automation, 'run', side_effect=run) as commands, mock.patch.object(automation.subprocess, 'run', side_effect=responses), mock.patch.object(automation.importlib, 'import_module', return_value=verifier):
+                automation.publish_private_mirror(envelope, 'a' * 40, 'gethamster/oss-system', Path('/tools'), Path('/key'))
+            creation = next(call.args for call in commands.call_args_list if call.args[:3] == ('gh', 'release', 'create'))
+            self.assertIn('--latest=false', creation)
+
+    def test_private_mirror_rejects_public_repository_before_writes(self):
+        with mock.patch.object(automation, 'run', return_value='false') as commands, mock.patch.object(automation.subprocess, 'run') as effects:
+            with self.assertRaisesRegex(RuntimeError, 'private repository'):
+                automation.publish_private_mirror(Path('/missing'), 'a' * 40, 'gethamster/oss-system', Path('/tools'), Path('/key'))
+            self.assertEqual(commands.call_count, 1)
+            effects.assert_not_called()
+
+    def test_private_mirror_conflict_or_access_failure_never_creates_release(self):
+        import subprocess
+        verifier = types.SimpleNamespace(verify=lambda data, key: json.loads(data),
+                                         release=types.SimpleNamespace(decode=lambda data: (None, data, None)))
+        with tempfile.TemporaryDirectory() as temporary:
+            envelope = Path(temporary) / 'tracks.json'
+            envelope.write_bytes(b'{"accepted":true}')
+            for denied in (False, True):
+                response = subprocess.CompletedProcess([], 1 if denied else 0,
+                    stdout=json.dumps({'draft': False, 'assets': [{'name': 'tracks.json', 'size': 18}]}),
+                    stderr='gh: Forbidden (HTTP 403)' if denied else '')
+                def run(*args):
+                    if args[:2] == ('gh', 'api'):
+                        return 'true'
+                    if args[:3] == ('gh', 'release', 'download'):
+                        (Path(args[-1]) / 'tracks.json').write_bytes(b'{"accepted":false}')
+                    return ''
+                with mock.patch.object(automation, 'run', side_effect=run) as commands, mock.patch.object(automation.subprocess, 'run', return_value=response), mock.patch.object(automation.importlib, 'import_module', return_value=verifier):
+                    with self.assertRaisesRegex(RuntimeError, 'inspect' if denied else 'conflicts'):
+                        automation.publish_private_mirror(envelope, 'a' * 40, 'gethamster/oss-system', Path('/tools'), Path('/key'))
+                self.assertFalse(any(call.args[:3] == ('gh', 'release', 'create') for call in commands.call_args_list))
+
+    def test_private_event_fetch_binds_exact_object_generation_and_hash(self):
+        import hashlib
+        data = b'{"signed":"event"}'
+        digest = hashlib.sha256(data).hexdigest()
+        uri = f'gs://oss-foundry-system-artifacts/releases/component-events/{digest}.json'
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            def copy(args, **kwargs):
+                self.assertEqual(args[3], uri + '#7')
+                self.assertEqual(args[-2:], ['--project', 'oss-foundry'])
+                Path(args[4]).write_bytes(data)
+            with mock.patch.object(proposal.subprocess, 'check_output', return_value=b'{"size":18,"generation":"7"}'), mock.patch.object(proposal.subprocess, 'run', side_effect=copy):
+                self.assertEqual(proposal.fetch_event(uri, directory).read_bytes(), data)
+            with mock.patch.object(proposal.subprocess, 'check_output', return_value=b'{"size":19,"generation":"7"}'), mock.patch.object(proposal.subprocess, 'run', side_effect=copy):
+                with self.assertRaisesRegex(ValueError, 'immutable object identity'):
+                    proposal.fetch_event(uri, directory)
+            def corrupt(args, **kwargs):
+                Path(args[4]).write_bytes(b'{"signed":"wrong"}')
+            with mock.patch.object(proposal.subprocess, 'check_output', return_value=b'{"size":18,"generation":"7"}'), mock.patch.object(proposal.subprocess, 'run', side_effect=corrupt):
+                with self.assertRaisesRegex(ValueError, 'immutable object identity'):
+                    proposal.fetch_event(uri, directory)
+
+    def test_private_event_fetch_rejects_foreign_or_mutable_sources_before_access(self):
+        for uri in ['gs://foreign/releases/component-events/' + 'a' * 64 + '.json',
+                    'gs://oss-foundry-system-artifacts/channels/event.json',
+                    'gs://oss-foundry-system-artifacts/releases/component-events/' + 'a' * 64 + '.json#7']:
+            with self.subTest(uri=uri), mock.patch.object(proposal.subprocess, 'check_output') as access:
+                with self.assertRaises(ValueError):
+                    proposal.fetch_event(uri, Path('/tmp'))
+                access.assert_not_called()
 
     def test_outbox_missing_is_distinct_from_access_failure(self):
         import subprocess

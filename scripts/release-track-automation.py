@@ -6,10 +6,13 @@ signature verification, durable qualification, fencing, and publication.
 """
 import argparse
 import hashlib
+import importlib
+import importlib.util
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -83,30 +86,71 @@ def propose(path, repository):
     return {'status': 'proposed', 'url': url}
 
 
-def publish_public(path, commit, repository, tools, key):
-    if run('gh', 'api', f'repos/{repository}', '--jq', '.private') != 'false':
-        raise RuntimeError('Public release publication is held: source repository is still private')
+def preflight(envelope, key, tools, directory):
+    """Verify the signed source and exact private targets without publication."""
+    sys.path.insert(0, str(tools))
+    rollout = importlib.import_module('track_rollout')
+    manifest = rollout.verify(envelope.read_bytes(), key)
+    if manifest != json.loads(Path('distribution/tracks.json').read_bytes()):
+        raise ValueError('Signed preflight manifest differs from accepted source')
+    spec = importlib.util.spec_from_file_location('system_track_proposal', Path(__file__).with_name('update-release-tracks.py'))
+    proposal = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(proposal)
+    targets = 0
+    for name, entry in manifest['tracks'].items():
+        destination = directory / name
+        destination.mkdir()
+        proposal.verify_targets({'tracks': {'developer-preview': entry}}, {'targets': entry['targets']},
+                                rollout.tracks, rollout.release, key, destination)
+        targets += len(entry['targets'])
+    return {'status': 'verified', 'tracks': len(manifest['tracks']), 'targets': targets,
+            'published': False, 'source_changes': False}
+
+
+def publish_private_mirror(path, commit, repository, tools, key):
+    """Mirror verified bytes privately without changing the binary Latest release."""
+    if run('gh', 'api', f'repos/{repository}', '--jq', '.private') != 'true':
+        raise RuntimeError('Private release mirror requires a private repository')
+    sys.path.insert(0, str(tools))
+    rollout = importlib.import_module('track_rollout')
+    expected = path.read_bytes()
+    rollout.verify(expected, key)
     tag = 'tracks-' + commit
-    existing = subprocess.run(['gh', 'release', 'view', tag, '--repo', repository], capture_output=True)
-    if existing.returncode == 0:
-        with tempfile.TemporaryDirectory(prefix='system-tracks-readback-') as temporary:
-            run('gh', 'release', 'download', tag, '--repo', repository, '--pattern', 'tracks.json', '--dir', temporary)
-            # ECDSA signatures may differ; compare the verified payload bytes.
-            import sys
-            sys.path.insert(0, str(tools))
-            import track_rollout
-            prior = (Path(temporary) / 'tracks.json').read_bytes()
-            if track_rollout.verify(prior, key) != track_rollout.verify(path.read_bytes(), key):
-                raise RuntimeError('Immutable public release conflicts with accepted manifest')
-        return
-    run('gh', 'release', 'create', tag, '--repo', repository, '--target', commit,
-        '--latest', '--title', 'System release tracks ' + commit[:12],
-        '--notes', 'Signed release-track manifest for the exact linked source commit.', str(path) + '#tracks.json')
+
+    def lookup():
+        result = subprocess.run(['gh', 'api', f'repos/{repository}/releases/tags/{tag}'],
+                                capture_output=True, text=True)
+        if result.returncode:
+            if '(HTTP 404)' in result.stderr:
+                return None
+            raise RuntimeError('Cannot inspect the private release mirror')
+        metadata = json.loads(result.stdout)
+        assets = [asset for asset in metadata.get('assets', []) if asset.get('name') == 'tracks.json']
+        if metadata.get('draft') is not False or len(assets) != 1 or not 0 < assets[0]['size'] <= 2 * 1024**2:
+            raise RuntimeError('Private release mirror has invalid metadata')
+        return metadata
+
+    if lookup() is None:
+        run('gh', 'release', 'create', tag, '--repo', repository, '--target', commit,
+            '--latest=false', '--title', 'System release tracks ' + commit[:12],
+            '--notes', 'Signed release-track manifest for the exact linked source commit.', str(path) + '#tracks.json')
+        if lookup() is None:
+            raise RuntimeError('Private release mirror publication is unconfirmed')
+    with tempfile.TemporaryDirectory(prefix='system-tracks-readback-') as temporary:
+        run('gh', 'release', 'download', tag, '--repo', repository, '--pattern', 'tracks.json', '--dir', temporary)
+        downloaded = Path(temporary) / 'tracks.json'
+        if not 0 < downloaded.stat().st_size <= 2 * 1024**2:
+            raise RuntimeError('Private release mirror exceeds the metadata bound')
+        observed = downloaded.read_bytes()
+        rollout.verify(observed, key)
+        if rollout.release.decode(observed)[1] != rollout.release.decode(expected)[1]:
+            raise RuntimeError('Immutable private release conflicts with accepted manifest')
+    return tag
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=['component', 'reconcile'])
+    parser.add_argument('operation', choices=['component', 'reconcile', 'preflight'])
     parser.add_argument('--event-uri')
     parser.add_argument('--tools-dir', type=Path, required=True)
     parser.add_argument('--canaries', type=Path)
@@ -130,13 +174,18 @@ def main():
             run('python3', 'scripts/update-release-tracks.py', '--event-uri', args.event_uri,
                 '--tools-dir', str(tools), '--output', str(proposal))
         else:
+            envelope = root / 'tracks.json'
+            if args.operation == 'preflight':
+                run('python3', str(publisher), 'sign', '--payload', 'distribution/tracks.json',
+                    '--envelope', str(envelope), '--public-key', str(key), '--repository', '.', '--commit', commit)
+                print(json.dumps(preflight(envelope, key, tools, root)))
+                return
             if not args.canaries:
                 raise ValueError('explicitly enrolled canary configuration is required')
             pending = pending_component(root, tools)
             if pending:
                 print(json.dumps(propose(pending, repository)))
                 return
-            envelope = root / 'tracks.json'
             run('python3', str(publisher), 'sign', '--payload', 'distribution/tracks.json',
                 '--envelope', str(envelope), '--public-key', str(key), '--repository', '.', '--commit', commit)
             published = False
@@ -150,9 +199,14 @@ def main():
                     break
                 if attempt + 1 < args.observations:
                     time.sleep(60)
-            if published:
-                publish_public(envelope, commit, repository, tools, key)
         result = propose(proposal, repository) if proposal.exists() else {'status': 'qualifying'}
+        if args.operation == 'reconcile':
+            # The qualified SRE cycle already publishes and reads back the signed
+            # private GCS channel. Repository visibility is unrelated to promotion.
+            result['published'] = published
+            if published:
+                result['publication_uri'] = 'gs://oss-foundry-system-artifacts/channels/tracks.json'
+                result['private_mirror'] = publish_private_mirror(envelope, commit, repository, tools, key)
         print(json.dumps(result))
 
 
