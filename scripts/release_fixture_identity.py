@@ -197,15 +197,17 @@ def mint(config, read, now, http=None):
 
 
 def expected_identity(expected):
-    require(set(expected) == {'schema_version', 'tenant_id', 'instance_id', 'installation_id',
-                              'stage', 'manifest_digest', 'release_id'} and expected['schema_version'] == 1,
+    fields = {'schema_version', 'tenant_id', 'instance_id', 'installation_id', 'stage', 'manifest_digest', 'release_id'}
+    require(fields <= set(expected) <= fields | {'purpose'} and expected['schema_version'] == 1,
             'Invalid expected installation')
     require(str(uuid.UUID(expected['installation_id'])) == expected['installation_id'] and uuid.UUID(expected['installation_id']).int, 'Invalid installation UUID')
     require(re.fullmatch(r'[a-z][a-z0-9-]{0,62}', expected['tenant_id'])
             and re.fullmatch(r'[0-9]+', expected['instance_id'])
             and re.fullmatch(r'[0-9a-f-]{36}', expected['installation_id'])
             and re.fullmatch(r'[a-f0-9]{64}', expected['manifest_digest'])
-            and expected['stage'] in ('developer-preview', 'early-release')
+            and expected.get('purpose', 'release_qualification') in ('release_qualification', 'baseline_repair')
+            and (expected['stage'] in ('developer-preview', 'early-release')
+                 or expected['stage'] == 'general-release' and expected.get('purpose') == 'baseline_repair')
             and re.fullmatch(r'[A-Za-z0-9._-]{1,128}', expected['release_id']), 'Invalid expected identity')
 
 

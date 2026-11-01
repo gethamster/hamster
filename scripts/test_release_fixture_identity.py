@@ -132,6 +132,9 @@ class IdentityTests(unittest.TestCase):
         health = dict(tenant_id=expected['tenant_id'], installation_id=expected['installation_id'],
                       healthy=True, services={'studio': {'healthy': True}})
         identity.verified_host(expected, host, selection, expected['installation_id'], '12345', health)
+        with self.assertRaises(ValueError):
+            identity.expected_identity({**expected, 'stage': 'general-release'})
+        identity.expected_identity({**expected, 'stage': 'general-release', 'purpose': 'baseline_repair'})
         for changed_host, changed_selection, installed, instance, changed_health in [
             ({**host, 'general_release_only': True}, selection, expected['installation_id'], '12345', health),
             ({'tenant_id': 'customer'}, selection, expected['installation_id'], '12345', health),
