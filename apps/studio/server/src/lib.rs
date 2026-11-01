@@ -6,6 +6,7 @@ pub mod integrations;
 pub mod intelligence;
 pub mod knowledge_files;
 pub mod model_access;
+mod release_health;
 pub mod system_mcp;
 pub mod system_updates;
 pub mod workspace;
@@ -16,11 +17,18 @@ use tower_http::{
     trace::TraceLayer,
 };
 
-fn health_routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
+fn health_routes<S: Clone + Send + Sync + 'static>(
+    counters: std::sync::Arc<release_health::Counters>,
+) -> Router<S> {
     Router::new()
         .route(
             "/health",
-            get(|| async { health_response(system_updates::installed_features().await.ok()) }),
+            get(move || {
+                let counters = counters.clone();
+                async move {
+                    health_response(system_updates::installed_features().await.ok(), &counters)
+                }
+            }),
         )
         .route(
             "/healthz",
@@ -30,27 +38,34 @@ fn health_routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
 
 fn health_response(
     snapshot: Option<system_updates::features::Snapshot>,
+    counters: &release_health::Counters,
 ) -> axum::response::Response {
     use axum::{
         http::{HeaderValue, StatusCode},
         response::IntoResponse,
     };
     let mut response = StatusCode::OK.into_response();
-    if let Some(digest) = snapshot.and_then(|snapshot| snapshot.manifest_digest)
-        && let Ok(value) = HeaderValue::from_str(&digest)
+    if let Some(digest) = snapshot
+        .as_ref()
+        .and_then(|snapshot| snapshot.manifest_digest.as_ref())
+        && let Ok(value) = HeaderValue::from_str(digest)
     {
         response
             .headers_mut()
             .insert("x-system-release-digest", value);
     }
+    if let Some(snapshot) = snapshot {
+        counters.headers(&snapshot, &mut response);
+    }
     response
 }
 
 pub fn router(state: AppState) -> Router {
+    let counters = std::sync::Arc::new(release_health::Counters::new());
     let web = ServeDir::new(&state.config.web_dir)
         .not_found_service(ServeFile::new(state.config.web_dir.join("index.html")));
     Router::new()
-        .merge(health_routes())
+        .merge(health_routes(counters.clone()))
         .merge(auth::router())
         .merge(system_updates::router())
         .merge(agent_access::router())
@@ -71,6 +86,7 @@ pub fn router(state: AppState) -> Router {
         .layer(TraceLayer::new_for_http().make_span_with(|request: &axum::http::Request<axum::body::Body>| {
             tracing::info_span!("http", method = %request.method(), path = request.uri().path())
         }))
+        .layer(axum::middleware::from_fn_with_state(counters, release_health::observe))
         .with_state(state)
 }
 
@@ -113,7 +129,10 @@ mod health_tests {
                 Some("a".repeat(64)),
             ),
         ] {
-            let response = health_response(value.and_then(snapshot));
+            let response = health_response(
+                value.and_then(snapshot),
+                &crate::release_health::Counters::new(),
+            );
             assert_eq!(response.status(), StatusCode::OK);
             assert_eq!(
                 response
@@ -133,7 +152,8 @@ mod health_tests {
 
     #[tokio::test]
     async fn native_load_balancer_health_and_existing_probe_are_compatible() {
-        let router = health_routes::<()>();
+        let router =
+            health_routes::<()>(std::sync::Arc::new(crate::release_health::Counters::new()));
         for (path, expected) in [
             ("/health", StatusCode::OK),
             ("/healthz", StatusCode::NO_CONTENT),

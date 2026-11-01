@@ -248,4 +248,54 @@ mod tests {
             "docker-linux-arm64"
         );
     }
+
+    #[test]
+    #[ignore = "requires the exact release payload supplied by the release workflow"]
+    fn release_smoke_fixture() -> anyhow::Result<()> {
+        use sha2::{Digest, Sha256};
+
+        let path = std::env::var("SYSTEM_RELEASE_SMOKE_PAYLOAD")?;
+        let track = std::env::var("SYSTEM_RELEASE_SMOKE_TRACK")?;
+        let expected_digest = std::env::var("SYSTEM_RELEASE_SMOKE_EXPECTED_DIGEST")?;
+        let payload: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+        let entry = payload["tracks"]
+            .get(&track)
+            .ok_or_else(|| anyhow::anyhow!("selected track is missing"))?;
+        let actual_digest = format!("{:x}", Sha256::digest(serde_json::to_vec(entry)?));
+        anyhow::ensure!(
+            actual_digest == expected_digest,
+            "release fixture digest differs"
+        );
+        let release: InstalledRelease = serde_json::from_value(json!({
+            "track": track,
+            "release_id": entry["release_id"],
+            "manifest_digest": actual_digest,
+            "generation": entry["generation"],
+            "feature_flags": entry["feature_flags"],
+        }))?;
+        let status = release.into_status()?;
+        let snapshot = Snapshot::installed(Some(&status));
+        for name in SUPPORTED_FLAGS {
+            assert_eq!(
+                snapshot.enabled(name),
+                entry["feature_flags"][name].as_bool().unwrap_or(false),
+                "effective default differs for {name}",
+            );
+        }
+        for name in entry["feature_flags"]
+            .as_object()
+            .ok_or_else(|| anyhow::anyhow!("feature defaults are not an object"))?
+            .keys()
+            .filter(|name| !SUPPORTED_FLAGS.contains(&name.as_str()))
+        {
+            assert!(!snapshot.enabled(name), "unsupported flag was enabled");
+        }
+        assert!(!snapshot.enabled("release-smoke.unsupported"));
+        assert_eq!(
+            release_details(Some(&status)).is_ok(),
+            snapshot.enabled(RELEASE_DETAILS),
+            "feature-gated endpoint differs from the installed default",
+        );
+        Ok(())
+    }
 }

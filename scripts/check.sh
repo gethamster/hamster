@@ -22,6 +22,7 @@ python3 -W error distribution/runtime/test_runtime.py
 python3 scripts/portable-native-release-test.py
 python3 scripts/native-local-darwin-build-test.py
 python3 scripts/package-kubernetes-track-test.py
+python3 scripts/native-local-darwin-smoke-test.py
 (cd delivery/bridge && go test -mod=readonly ./... && go vet -mod=readonly ./...)
 (cd signals/probes/clickstack-sdk-canary && go test -mod=readonly -race -cover ./... && go vet -mod=readonly ./...)
 helm lint signals/charts/clickhouse
