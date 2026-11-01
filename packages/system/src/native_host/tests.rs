@@ -809,6 +809,8 @@ fn explicit_retirement_removes_owned_unit_and_activates_controller_without_servi
     lifecycle::transition_catalog(&path, &candidate, &[], &previous, &retired, true)?;
     assert!(!old_unit.exists());
     assert!(root.join("bin/system").is_file());
+    mock::inactive("system-native-admission.service");
+    lifecycle::transition_catalog(&path, &candidate, &[], &previous, &retired, true)?;
     let calls = mock::commands();
     assert!(calls[before..].contains(&vec![
         "disable".into(),

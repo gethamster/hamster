@@ -547,11 +547,23 @@ pub(super) fn transition_catalog(
         .filter(|name| retired.contains(*name))
     {
         let filename = format!("system-native-{name}.service");
-        systemctl(&["stop", &filename])?;
         let file = directory.join(&filename);
         if file.exists() {
+            systemctl(&["stop", &filename])?;
             systemctl(&["disable", &filename])?;
             fs::remove_file(file)?;
+        } else {
+            // A previous attempt may have removed and unloaded this exact unit.
+            // Do not require systemctl stop to succeed for an absent unit, or
+            // silently accept an active unit whose definition is now missing.
+            let status = systemctl(&["show", &filename, "--property=LoadState,ActiveState"])?;
+            ensure!(
+                status.lines().any(|line| matches!(
+                    line,
+                    "LoadState=not-found" | "ActiveState=inactive" | "ActiveState=failed"
+                )),
+                "retired unit is active without its owned definition"
+            );
         }
     }
     for name in selected.iter().rev() {

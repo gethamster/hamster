@@ -619,19 +619,27 @@ fn registered_dispatch_anchor_survives_multiple_helper_replacements() -> Result<
 #[test]
 fn explicit_migration_bypasses_old_selected_cli_after_option_validation() -> Result<()> {
     if cfg!(target_os = "macos") {
+        let temporary = tempfile::tempdir()?;
+        let state = temporary.path().canonicalize()?;
+        // An old selected installation exists. Reading its control record would
+        // fail, so a new migration must bypass it before attempting dispatch.
+        fs::write(state.join("native-update.json"), b"old-reader-only-record")?;
         let args = vec![
-            "update",
-            "--plan",
-            "--retire-service",
-            "admission",
-            "--state-dir",
-            "/not-created-test-state",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-        // Bypass happens before reading a selected old launcher or touching state.
+            "update".to_owned(),
+            "--plan".into(),
+            "--retire-service".into(),
+            "admission".into(),
+            "--state-dir".into(),
+            state.display().to_string(),
+        ];
         super::dispatch(&args)?;
+        let ordinary = vec![
+            "update".into(),
+            "--plan".into(),
+            "--state-dir".into(),
+            state.display().to_string(),
+        ];
+        assert!(super::dispatch(&ordinary).is_err());
         let mut invalid = args;
         invalid.push("--unknown".into());
         assert!(super::dispatch(&invalid).is_err());
