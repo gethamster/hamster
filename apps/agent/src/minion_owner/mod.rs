@@ -307,9 +307,9 @@ impl Owner {
         let files = boot::prepare(&self.config, binding, activation, codex)?;
         if let Some(path) = &self.config.runtime_bundle {
             let bundle = bundle::prepare(path, &self.config.root)?;
-            self.openshell
-                .upload(name, bundle.path(), "/sandbox/")
-                .await?;
+            for (path, destination) in bundle.uploads()? {
+                self.openshell.upload(name, &path, &destination).await?;
+            }
         }
         // The ready marker is uploaded last; the entry consumes this boot once.
         let (ready, rest) = files.names().split_last().context("boot files")?;
