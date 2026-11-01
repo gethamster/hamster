@@ -18,7 +18,8 @@ pub mod ports {
     pub const INGRESS: u16 = 28793;
     pub const SANDBOX_FORWARDS: u16 = 28810;
     pub const WEB: u16 = 28765;
-    pub const ALL: [(&str, u16); 7] = [
+    pub const IDENTITY: u16 = 28783;
+    pub const ALL: [(&str, u16); 8] = [
         ("Postgres", POSTGRES),
         ("RustFS", RUSTFS),
         ("OpenShell gateway", GATEWAY),
@@ -26,6 +27,7 @@ pub mod ports {
         ("Chief", CHIEF),
         ("minion ingress", INGRESS),
         ("Studio web", WEB),
+        ("Identity (Zitadel)", IDENTITY),
     ];
 }
 

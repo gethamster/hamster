@@ -14,12 +14,17 @@ pub struct Config {
     pub installation: String,
     pub smoke_token: Option<String>,
     pub local_container: bool,
-    pub agent_mcp_url: Option<String>,
     pub agent_oauth_clients: Vec<crate::agent_access::OAuthClient>,
     pub harness_service_secret: Option<String>,
 }
 
 impl Config {
+    /// Studio serves System MCP itself at `{public_origin}/mcp`; this is the OAuth resource
+    /// every agent token is bound to.
+    pub fn agent_mcp_url(&self) -> String {
+        format!("{}/mcp", self.public_origin.trim_end_matches('/'))
+    }
+
     pub fn google_oauth_allowed(&self) -> bool {
         matches!(
             origin_policy_with_container(
@@ -37,11 +42,6 @@ impl Config {
             .unwrap_or_else(|_| "http://127.0.0.1:17310".into());
         let harness_service_secret = studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET").ok();
         let config = Self {
-            agent_mcp_url: agent_mcp_url(
-                studio_core::env::var("STUDIO_AGENT_MCP_URL").ok(),
-                &public_origin,
-                studio_core::env::var("STUDIO_SYSTEM_AGENT_URL").is_ok(),
-            ),
             federation: crate::auth::federation::FederationConfig::from_env()?,
             local_auth: crate::auth::local::LocalAuthConfig::from_env()?,
             bind: studio_core::env::var("STUDIO_BIND")
@@ -180,17 +180,6 @@ fn origin_policy_with_container(
     Ok(OriginPolicy::SmokeHttp)
 }
 
-/// Studio serves System MCP at `{public_origin}/mcp`, forwarding to the System agent at
-/// `STUDIO_SYSTEM_AGENT_URL`. `STUDIO_AGENT_MCP_URL` overrides the advertised URL.
-fn agent_mcp_url(
-    explicit: Option<String>,
-    public_origin: &str,
-    system_agent: bool,
-) -> Option<String> {
-    explicit
-        .or_else(|| system_agent.then(|| format!("{}/mcp", public_origin.trim_end_matches('/'))))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,27 +246,6 @@ mod tests {
                 true
             )
             .is_err()
-        );
-    }
-
-    #[test]
-    fn mcp_url_follows_the_public_origin_when_studio_reaches_the_system_agent() {
-        assert_eq!(
-            agent_mcp_url(None, "https://acme.tryhamster.dev/", true).as_deref(),
-            Some("https://acme.tryhamster.dev/mcp")
-        );
-        assert_eq!(
-            agent_mcp_url(None, "https://acme.tryhamster.dev", false),
-            None
-        );
-        assert_eq!(
-            agent_mcp_url(
-                Some("http://127.0.0.1:28801/mcp".into()),
-                "http://localhost:28800",
-                true
-            )
-            .as_deref(),
-            Some("http://127.0.0.1:28801/mcp")
         );
     }
 }

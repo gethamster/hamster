@@ -40,8 +40,6 @@ class TenantChart(unittest.TestCase):
         self.assertIn('SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE_VERSION', result.stdout)
         self.assertIn('location ^~ /internal', result.stdout)
         self.assertIn('ssl_protocols TLSv1.2 TLSv1.3', result.stdout)
-        # Studio serves System MCP at the public origin and forwards it to the System agent.
-        self.assertIn('STUDIO_SYSTEM_AGENT_URL, value: "http://native-agent.team-1h31c.svc.cluster.local:8080/"', result.stdout)
 
     def test_runtime_identity_is_private_and_cannot_read_studio_credentials(self):
         result = render(values())

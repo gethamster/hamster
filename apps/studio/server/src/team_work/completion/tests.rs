@@ -22,7 +22,6 @@ async fn postgres_completion_publishes_once_and_preserves_thread_visibility() ->
             installation: "delivery-result-test".into(),
             smoke_token: None,
             local_container: false,
-            agent_mcp_url: None,
             agent_oauth_clients: vec![],
             harness_service_secret: Some("isolated-result-test-service-secret-long-enough".into()),
         }),

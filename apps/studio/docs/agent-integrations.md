@@ -1,6 +1,6 @@
 # External agents
 
-Studio owns the human identity, project grants, shared work, documents, and delivery decisions. Adam owns the authenticated external MCP transport and durable headless invocations. The System repository composes those services; its earlier dashboard is not the current workspace.
+Studio owns the human identity, project grants, shared work, documents, and delivery decisions, and serves System MCP at `{STUDIO_PUBLIC_ORIGIN}/mcp`. Adam owns sessions and durable headless invocations. The System repository composes those services; its earlier dashboard is not the current workspace.
 
 The native `system-agent` application supplies Chief, specialists, skills, memory,
 and continuing coordination. Browser conversations already use Adam sessions,
@@ -16,18 +16,16 @@ The current workspace exposes **Connect your agent** in its main conversation an
 
 Studio issues hashed, expiring access tokens after its existing session and CSRF checks. Configured OAuth clients use authorization-code flow with S256 PKCE, exact registered redirect URLs, explicit project consent, and an MCP resource binding. The existing Google login remains the identity authority. Claude, OpenAI, and Grok are client choices, not alternate identity providers. Internal model credentials remain separate.
 
-Adam validates each external credential through the private Studio adapter. Every workflow operation rechecks the grant and live resource policy in Studio; private thread and document permissions still apply. Browser cookies are never forwarded to Adam. Reconnecting replaces the grant, and revoking removes further agent access. Work already accepted by an owning delivery service remains subject to that service’s lifecycle and permissions.
+Studio resolves the external credential on every MCP request; nothing is kept between requests. Every tool operation rechecks the grant and live resource policy in Studio and is audited as `agent.operation`; private thread and document permissions still apply. Browser cookies are never accepted as MCP credentials, and browser requests from another origin are refused. Reconnecting replaces the grant, and revoking removes further agent access. Work already accepted by an owning delivery service remains subject to that service’s lifecycle and permissions.
 
 An active external turn retains its admitted actor and grant. Adam rejects steering from a different actor or project without stopping the admitted turn, and records `delivery.rejected` in the existing session stream with the stable delivery IDs, current turn ID, and `actor_scope_conflict` reason. Studio correlates that receipt to the sender and asks them to wait for the active turn before sending again. Rejected text never reaches the model or its tools.
 
 ## Configuration
 
-Configure these values privately; never put access tokens or service secrets in a repository or browser bundle. Existing installations with agent settings absent keep the integration disabled.
+Configure these values privately; never put access tokens or service secrets in a repository or browser bundle. System MCP and its OAuth resource (`{STUDIO_PUBLIC_ORIGIN}/mcp`) need no setting of their own; OAuth authorization needs a registered client.
 
 | Setting | Purpose |
 | --- | --- |
-| `STUDIO_SYSTEM_AGENT_URL` | Private URL of the System agent. Studio serves System MCP at `{STUDIO_PUBLIC_ORIGIN}/mcp`, forwards it there, and answers OAuth discovery itself. Installers set it; the MCP URL needs no setting of its own. |
-| `STUDIO_AGENT_MCP_URL` | Optional override of the advertised MCP URL. |
 | `STUDIO_AGENT_OAUTH_CLIENTS_JSON` | Array of registered clients: `client_id`, `name`, `provider` (`claude`, `openai`, `grok`, `other`), and exact `redirect_uris`. |
 | `STUDIO_HARNESS_SERVICE_SECRET` | Private service authentication shared with Adam. |
 | `ADAM_STUDIO_SERVICE_SECRET` | Same private service secret. |
@@ -39,7 +37,7 @@ Public installation routing must preserve the authenticated Adam ingress and kee
 
 ## Shared workflow
 
-System's MCP tools (see [agent-workflow-protocol.md](agent-workflow-protocol.md)) call Studio's owning operations under the member's grant: `discovery_*` asks the Discovery agent, which runs in the team workspace sandbox; `knowledge_*` reads published knowledge; `thread_*` follows and steers delivery threads. The front door never runs an agent itself.
+System's MCP tools (see [agent-workflow-protocol.md](agent-workflow-protocol.md)) call Studio's owning operations under the member's grant: `discovery_*` asks the Discovery agent, which runs in the team workspace sandbox; `knowledge_*` reads published knowledge; `thread_*` follows and steers delivery threads. Studio never runs an agent itself.
 
 The branch-agent example qualifies the adapter locally while the native System agent owns the application runtime. Its model tool set disables ambient shell, filesystem, web, and subagent tools. Connector discovery also rejects; document operations and delegated workflow calls use the existing Studio authorization boundary. Publish reusable Adam transport/protocol changes and Studio integration changes through their owning repositories, then coordinate native-agent adoption before changing an installed runtime.
 

@@ -170,7 +170,6 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
             installation: "signal-ingress-fixture".into(),
             smoke_token: None,
             local_container: false,
-            agent_mcp_url: None,
             agent_oauth_clients: vec![],
             harness_service_secret: Some("f".repeat(32)),
         }),

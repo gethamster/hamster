@@ -36,7 +36,6 @@ environment.update({
     'STUDIO_HARNESS_SERVICE_SECRET': environment['ADAM_STUDIO_SERVICE_SECRET'],
     'STUDIO_HARNESS_URL': f'http://127.0.0.1:{args.agent_port}',
     'SYSTEM_TEAM_BIND': f'127.0.0.1:{args.port}',
-    'STUDIO_SYSTEM_AGENT_URL': f'http://127.0.0.1:{args.agent_port}',
     'SYSTEM_TEAM_PUBLIC_ORIGIN': f'http://localhost:{args.port}',
     'STUDIO_BOOTSTRAP_ORGANIZATION_ID': config['organization'],
     'STUDIO_SMOKE_TOKEN': config['smoke_token'],

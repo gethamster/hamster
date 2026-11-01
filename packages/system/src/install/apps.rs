@@ -434,8 +434,6 @@ fn configure_environment(p: &PreparedInstall, native: bool) -> Result<()> {
             "STUDIO_HARNESS_URL".into(),
             format!("{}/", origin(base, 0)?),
         ),
-        // Studio serves System MCP at its public origin and forwards it here.
-        ("STUDIO_SYSTEM_AGENT_URL".into(), format!("{native_url}/")),
         (
             "STUDIO_HARNESS_SERVICE_SECRET".into(),
             service_secret.clone(),
@@ -839,10 +837,6 @@ fn retain_owner(p: &PreparedInstall, r: &mut Runtime, route: Value, revision: &s
     r.native_env.insert(
         "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON".into(),
         next.to_string(),
-    );
-    r.studio_env.insert(
-        "STUDIO_SYSTEM_AGENT_URL".into(),
-        format!("{}/", r.native_url),
     );
     r.native_env
         .insert("ADAM_PUBLIC_URL".into(), r.native_url.clone());

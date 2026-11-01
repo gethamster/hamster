@@ -74,7 +74,6 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
             installation: "origin-decision-smoke".into(),
             smoke_token: None,
             local_container: false,
-            agent_mcp_url: None,
             agent_oauth_clients: vec![],
             harness_service_secret: Some(secret),
         }),

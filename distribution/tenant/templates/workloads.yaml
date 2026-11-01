@@ -40,7 +40,6 @@ spec:
             - {name: STUDIO_WEB_DIR, value: /app/web}
             - {name: STUDIO_INSTALLATION, value: cloud}
             - {name: STUDIO_PUBLIC_ORIGIN, value: {{ .Values.publicOrigin | quote }}}
-            - {name: STUDIO_SYSTEM_AGENT_URL, value: "http://native-agent.{{ .Release.Namespace }}.svc.cluster.local:8080/"}
             - {name: STUDIO_FEDERATION_TENANT_ID, value: {{ .Values.tenantId | quote }}}
             - {name: STUDIO_SANDBOX_ACCESS_TENANT, value: {{ .Values.tenantId | quote }}}
             - {name: SYSTEM_SERVICE_IDENTITY_FILE, value: /run/system-identity/studio.json}

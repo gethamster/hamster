@@ -2,7 +2,7 @@
 //! This private adapter never accepts model-selected actor or organization claims.
 use crate::{
     AppState,
-    agent_access::{self, Grant},
+    agent_access::{self, Grant, OperationGuard},
     error::{AppError, AppResult},
     workspace,
 };
@@ -34,30 +34,39 @@ async fn operation(
     }
     let guard = agent_access::operation_guard(&state, input.grant_id).await?;
     let grant = agent_access::active_grant(&state, input.grant_id).await?;
+    perform(&state, guard, &grant, &input.operation, &input.arguments)
+        .await
+        .map(Json)
+}
+
+/// Run one operation as a live grant: project-scoped authorization, the owning operation,
+/// then its audit record. `guard` is the grant's revocation guard the caller already holds
+/// (from `operation_guard` or `authenticate_token`); taking a second one for the same grant
+/// could queue behind a waiting revocation and deadlock the call on itself.
+pub(crate) async fn perform(
+    state: &AppState,
+    guard: OperationGuard,
+    grant: &Grant,
+    operation: &str,
+    arguments: &Value,
+) -> AppResult<Value> {
     let state = AppState {
         authz: std::sync::Arc::new(state.authz.within_project(
             grant.org_id,
             grant.project_id,
             grant.id,
         )),
-        ..state
+        ..state.clone()
     };
-    if !input.arguments.is_object() {
+    if !arguments.is_object() {
         return Err(AppError::Invalid(
             "Provide operation arguments as an object.".into(),
         ));
     }
-    let result = execute(&state, &grant, &input.operation, &input.arguments).await;
-    agent_access::audit_operation(
-        &state,
-        &grant,
-        &input.operation,
-        &input.arguments,
-        result.is_ok(),
-    )
-    .await?;
+    let result = execute(&state, grant, operation, arguments).await;
+    agent_access::audit_operation(&state, grant, operation, arguments, result.is_ok()).await?;
     guard.commit().await?;
-    Ok(Json(result?))
+    result
 }
 
 fn id(args: &Value, key: &str) -> AppResult<Uuid> {

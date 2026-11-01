@@ -62,7 +62,7 @@ async fn token(app: &Router, code: &str, verifier: &str) -> Response {
             ("redirect_uri", "http://localhost:18769/callback"),
             ("code", code),
             ("code_verifier", verifier),
-            ("resource", "http://localhost:18761/mcp"),
+            ("resource", "http://localhost:18760/mcp"),
         ])
         .finish();
     app.clone()
@@ -104,7 +104,6 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         installation: "agent-smoke".into(),
         smoke_token: Some(smoke_secret.clone()),
         local_container: false,
-        agent_mcp_url: Some("http://localhost:18761/mcp".into()),
         harness_service_secret: Some(secret.clone()),
         agent_oauth_clients: vec![OAuthClient {
             client_id: "smoke-client".into(),
@@ -400,7 +399,7 @@ async fn exercise_oauth(
     assert_eq!(preflight.headers()["access-control-allow-origin"], "*");
     let verifier = random()?;
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-    let query = json!({"response_type":"code","client_id":"smoke-client","redirect_uri":"http://localhost:18769/callback","code_challenge":challenge,"code_challenge_method":"S256","state":"smoke-state","scope":"system:access","resource":"http://localhost:18761/mcp"});
+    let query = json!({"response_type":"code","client_id":"smoke-client","redirect_uri":"http://localhost:18769/callback","code_challenge":challenge,"code_challenge_method":"S256","state":"smoke-state","scope":"system:access","resource":"http://localhost:18760/mcp"});
     let encoded = url::form_urlencoded::Serializer::new(String::new())
         .extend_pairs(
             query

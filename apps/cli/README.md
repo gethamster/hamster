@@ -17,12 +17,23 @@ checkout: host and image builds are then patched to it, and the committed
 lockfiles are left unchanged.
 
 It builds what changed and runs the complete stack in one terminal: PostgreSQL
-and RustFS containers, an OpenShell gateway, the Studio API and web app (with
-live reload), Chief's host MCP bridge, the minion ingress and the sandbox
-lifecycle owner. Chief serves members from its team workspace sandbox, and each
-started thread gets a delivery minion in its own sandbox (ADR 0005/0006). When
-ready it opens Studio, signed in as the local founder. Ctrl-C stops the
-processes. Data, sandboxes and grants persist across runs.
+and RustFS containers, the stack's own Zitadel identity service, an OpenShell
+gateway, the Studio API and web app (with live reload), Chief's host process,
+the minion ingress and the sandbox lifecycle owner. Chief serves members from
+its team workspace sandbox, and each started thread gets a delivery minion in
+its own sandbox (ADR 0005/0006). When ready it opens Studio and prints the local
+founder's sign-in. Ctrl-C stops the processes. Data, sandboxes and grants persist
+across runs.
+
+The first start provisions Zitadel with
+[the installation identity helper](../studio/deploy/identity/README.md): a
+dedicated database in the stack's PostgreSQL and one container on
+`127.0.0.1:28783`, with its state under `identity/` in the state directory.
+The fixture's founder and teammate get verified password accounts there, linked
+to their Studio users; `cargo dev login [--teammate]` prints the email and
+password. Setting the identity variables (`SYSTEM_*_IDENTITY_FILE` and the
+`STUDIO_ZITADEL_*`/`STUDIO_OIDC_*` settings from another helper's `backend.env`)
+in your shell or `.env` uses that identity service instead.
 
 Requires Docker (OrbStack or Docker Desktop) and Node. It downloads
 OpenShell 0.1.6-system.1 on first run, verifying the published archive digests.

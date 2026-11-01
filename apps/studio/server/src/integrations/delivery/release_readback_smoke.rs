@@ -107,7 +107,6 @@ async fn exercise(pool: sqlx::PgPool, url: String) -> anyhow::Result<()> {
             installation: "readback".into(),
             smoke_token: None,
             local_container: false,
-            agent_mcp_url: None,
             agent_oauth_clients: vec![],
             harness_service_secret: Some("f".repeat(32)),
         }),

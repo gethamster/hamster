@@ -2,7 +2,7 @@
 //! in OpenShell sandboxes (ADR 0005/0006), supervised in one terminal.
 use super::{
     build::{self, Artifacts},
-    gateway,
+    gateway, identity,
     layout::{GATEWAY, Layout, ports},
     leftovers, login, secrets,
     secrets::Secrets,
@@ -43,6 +43,7 @@ fn check_ports() -> Result<()> {
         let ours = match port {
             ports::POSTGRES => services::running(services::POSTGRES),
             ports::RUSTFS => services::running(services::RUSTFS),
+            ports::IDENTITY => services::running(identity::CONTAINER),
             _ => false,
         };
         if !ours && listening(port) {
@@ -214,7 +215,6 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
             secrets.service_secret.clone(),
         ),
         ("STUDIO_HARNESS_URL", agent.clone()),
-        ("STUDIO_SYSTEM_AGENT_URL", agent.clone()),
         ("SYSTEM_TEAM_BIND", format!("127.0.0.1:{}", ports::STUDIO)),
         ("SYSTEM_TEAM_PUBLIC_ORIGIN", login::origin()),
         (
@@ -356,7 +356,7 @@ pub fn fixture(layout: &Layout) -> Result<Value> {
 }
 
 fn banner(layout: &Layout, secrets: &Secrets, model: bool) -> Result<String> {
-    let founder = login::link(secrets, login::FOUNDER);
+    let (founder, page) = login::sign_in(layout, secrets, login::FOUNDER);
     if !model {
         eprintln!(
             "\n\x1b[33mModel access is not configured: Chief and minions cannot reason.\x1b[0m \
@@ -368,7 +368,7 @@ fn banner(layout: &Layout, secrets: &Secrets, model: bool) -> Result<String> {
         "\n\x1b[1mSupabuild is running\x1b[0m\n\
          \n  Studio            {}\
          \n  Sign in (founder) {founder}\
-         \n  Teammate          run `cargo dev login --teammate` (links last two minutes)\
+         \n  Teammate          run `cargo dev login --teammate`\
          \n  System MCP        {}/mcp  (grants: {})\
          \n  Claude coding     CLAUDE_CODE_OAUTH_TOKEN in .env, or Studio Settings > Coding subscriptions\
          \n  Logs and state    {}\
@@ -378,7 +378,7 @@ fn banner(layout: &Layout, secrets: &Secrets, model: bool) -> Result<String> {
         layout.path("fixture/clients.json").display(),
         layout.state.display(),
     );
-    Ok(founder)
+    Ok(page)
 }
 
 pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
@@ -386,23 +386,13 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     leftovers::stop(layout);
     check_ports()?;
     layout.load_dotenv()?;
-    for name in [
-        "SYSTEM_RUNTIME_IDENTITY_FILE",
-        "SYSTEM_STUDIO_IDENTITY_FILE",
-        "SYSTEM_OWNER_IDENTITY_FILE",
-        "SYSTEM_POLICY_IDENTITY_FILE",
-    ] {
-        anyhow::ensure!(
-            env::var_os(name).is_some(),
-            "source the installation identity backend.env before starting; missing {name}"
-        );
-    }
     let secrets = secrets::ensure(layout)?;
     secrets::write_runtime_files(layout, &secrets)?;
     let artifacts = build::all(layout)?;
     let mut vite = web(layout)?;
     eprintln!("==> Start Postgres and RustFS");
     services::ensure_all(layout, &secrets)?;
+    identity::ensure(layout)?;
     gateway::ensure_pki(layout)?;
     gateway::write_config(layout)?;
     supervise::install_signal_handlers();
@@ -519,6 +509,8 @@ pub fn reset(layout: &Layout) -> Result<()> {
             services::docker(&["rm", "-f", id])?;
         }
     }
+    // Its database lives in the PostgreSQL volume and its state under `state`.
+    let _ = services::docker(&["rm", "-f", identity::CONTAINER]);
     for volume in [services::POSTGRES, services::RUSTFS] {
         let _ = services::docker(&["volume", "rm", volume]);
     }

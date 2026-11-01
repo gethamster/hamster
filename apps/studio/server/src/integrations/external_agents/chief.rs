@@ -1,5 +1,5 @@
 //! The Discovery agent (Chief) over System MCP. Each `discovery_ask` is one Chief conversation in the
-//! team workspace sandbox, keyed by the caller's idempotency key; the MCP front door
+//! team workspace sandbox, keyed by the caller's idempotency key; Studio's MCP server
 //! never runs Chief itself. State is read from Studio's stored transcript (ADR 0008),
 //! in the invocation shape MCP clients already understand.
 use super::*;

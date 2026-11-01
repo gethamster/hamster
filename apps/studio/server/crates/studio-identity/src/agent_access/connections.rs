@@ -44,7 +44,7 @@ pub(super) async fn list(
         .map(|c| json!({"clientId":c.client_id,"name":c.name,"provider":c.provider}))
         .collect();
     Ok(Json(
-        json!({"connections":rows,"mcpUrl":state.config.agent_mcp_url,"oauthClients":clients}),
+        json!({"connections":rows,"mcpUrl":state.config.agent_mcp_url(),"oauthClients":clients}),
     ))
 }
 #[derive(Deserialize)]
@@ -59,11 +59,6 @@ pub(super) async fn create(
     user: CurrentUser,
     Json(input): Json<Create>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
-    if state.config.agent_mcp_url.is_none() {
-        return Err(AppError::Unavailable(
-            "The agent gateway is not configured.".into(),
-        ));
-    }
     if !["claude", "openai", "grok", "other"].contains(&input.client_id.as_str()) {
         return Err(AppError::Invalid("Choose a supported agent.".into()));
     }
@@ -147,11 +142,6 @@ pub(super) async fn reconnect(
     user: CurrentUser,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
-    if state.config.agent_mcp_url.is_none() {
-        return Err(AppError::Unavailable(
-            "The agent gateway is not configured.".into(),
-        ));
-    }
     let old = projection(&state, id, user.user_id).await?;
     let grant = Grant {
         id: Uuid::new_v4(),

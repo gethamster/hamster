@@ -166,6 +166,7 @@ enable_bind_mounts = false
     // Register the gateway for the CLI in the stack's own XDG config.
     let registration = layout.path("config/openshell/gateways").join(GATEWAY);
     private_dir(&registration.join("mtls"))?;
+    private_dir(&registration)?;
     let metadata = json!({"name":GATEWAY,"gateway_endpoint":format!("https://127.0.0.1:{}",ports::GATEWAY),
         "is_remote":false,"gateway_port":0,"auth_mode":"mtls"});
     private_file(
@@ -188,6 +189,8 @@ enable_bind_mounts = false
     )?;
     let owner_registration = layout.path("config-owner/openshell/gateways").join(GATEWAY);
     private_dir(&owner_registration.join("mtls"))?;
+    // The owner writes its refreshed OIDC token here and refuses a directory others can read.
+    private_dir(&owner_registration)?;
     private_file(
         &owner_registration.join("mtls/ca.crt"),
         &fs::read(layout.path("tls/ca.crt"))?,
@@ -225,7 +228,7 @@ pub fn ensure_workspace(layout: &Layout) -> Result<()> {
     }
     for variable in ["SYSTEM_RUNTIME_IDENTITY_FILE", "SYSTEM_OWNER_IDENTITY_FILE"] {
         let identity = configured_identity(variable)?;
-        cli(
+        let added = cli(
             layout,
             &[
                 "workspace",
@@ -238,7 +241,14 @@ pub fn ensure_workspace(layout: &Layout) -> Result<()> {
                 "--role",
                 "user",
             ],
-        )?;
+        );
+        // Every start re-applies membership; a principal added by an earlier start is kept.
+        match added {
+            Err(error) if error.to_string().contains("already exists") => {}
+            other => {
+                other?;
+            }
+        }
     }
     Ok(())
 }
