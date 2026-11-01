@@ -15,6 +15,8 @@ const FOREIGN: &str = "00000000-0000-4000-8000-000000000088";
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     BoundRead,
+    TransientReads,
+    ReadDenied,
     CreateCollision,
     IdempotentCreation,
     Failed,
@@ -29,6 +31,7 @@ enum Mode {
 struct State {
     mode: Mode,
     seed_failure: AtomicBool,
+    policy_failure: AtomicBool,
     sandbox: Mutex<Option<wire::Sandbox>>,
     creates: AtomicUsize,
     deletes: AtomicUsize,
@@ -91,6 +94,17 @@ impl tower::Service<http::Request<tonic::body::Body>> for Service {
         Box::pin(async move {
             Ok(match method.as_str() {
                 "/openshell.v1.OpenShell/GetSandboxPolicyStatus" => {
+                    if state.mode == Mode::TransientReads
+                        && state.policy_failure.swap(false, Ordering::SeqCst)
+                    {
+                        return Ok(http::Response::builder()
+                            .status(502)
+                            .header("content-type", "application/json")
+                            .body(tonic::body::Body::new(http_body_util::Full::new(
+                                bytes::Bytes::from_static(b"upstream unavailable"),
+                            )))
+                            .unwrap());
+                    }
                     tonic::server::Grpc::new(tonic_prost::ProstCodec::default())
                         .unary(wire::LoadedPolicy, request)
                         .await
@@ -130,6 +144,10 @@ impl tonic::server::UnaryService<wire::Get> for Get {
                 "sandbox name has no authorized creation binding",
             )));
         }
+        if self.0.mode == Mode::ReadDenied {
+            self.0.polls.fetch_add(1, Ordering::SeqCst);
+            return std::future::ready(Err(Status::permission_denied("revoked")));
+        }
         let mut slot = self.0.sandbox.lock().unwrap();
         // The real access proxy resolves expected UUID headers before forwarding
         // a lookup, so a guarded lookup cannot observe confirmed absence.
@@ -140,6 +158,9 @@ impl tonic::server::UnaryService<wire::Get> for Get {
         }
         if slot.is_some() {
             let poll = self.0.polls.fetch_add(1, Ordering::SeqCst);
+            if self.0.mode == Mode::TransientReads && poll == 0 {
+                return std::future::ready(Err(Status::unavailable("connection reset")));
+            }
             if self.0.mode == Mode::Replacement && poll >= 1 {
                 slot.as_mut().unwrap().metadata.as_mut().unwrap().id = FOREIGN.into();
             }
@@ -183,7 +204,11 @@ impl tonic::server::UnaryService<wire::Create> for Create {
         }
         let phase = match self.0.mode {
             Mode::Pending => 1,
-            Mode::BoundRead | Mode::IdempotentCreation | Mode::UnknownOnce | Mode::SeedFailure => 2,
+            Mode::BoundRead
+            | Mode::TransientReads
+            | Mode::IdempotentCreation
+            | Mode::UnknownOnce
+            | Mode::SeedFailure => 2,
             _ => 3,
         };
         let value = sandbox(phase);
@@ -291,6 +316,7 @@ async fn harness(mode: Mode) -> Harness {
     let state = Arc::new(State {
         mode,
         seed_failure: AtomicBool::new(true),
+        policy_failure: AtomicBool::new(true),
         sandbox: Mutex::new(initial),
         creates: AtomicUsize::new(0),
         deletes: AtomicUsize::new(0),
@@ -347,6 +373,25 @@ async fn fresh_admission_creates_before_authority_requires_a_bound_lookup() {
     assert_eq!(h.remote.id().await.unwrap(), ID);
     h.remote.delete().await.unwrap();
     assert!(h.state.sandbox.lock().unwrap().is_none());
+}
+#[tokio::test]
+async fn transient_read_failures_preserve_the_created_sandbox() {
+    let h = harness(Mode::TransientReads).await;
+    h.remote.admit(h.context.clone()).await.unwrap();
+    assert_eq!(h.remote.id().await.unwrap(), ID);
+    assert_eq!(h.state.creates.load(Ordering::SeqCst), 1);
+    assert_eq!(h.state.deletes.load(Ordering::SeqCst), 0);
+    assert!(h.state.polls.load(Ordering::SeqCst) >= 2);
+    assert!(!h.state.policy_failure.load(Ordering::SeqCst));
+}
+#[tokio::test]
+async fn authorization_denial_is_not_retried() {
+    let h = harness(Mode::ReadDenied).await;
+    let rpc = crate::openshell::rpc::Rpc::connect(h.remote.config.clone(), h.context.clone())
+        .await
+        .unwrap();
+    assert!(rpc.find("system-test").await.is_err());
+    assert_eq!(h.state.polls.load(Ordering::SeqCst), 1);
 }
 #[tokio::test]
 async fn conflicting_creation_never_adopts_or_deletes_an_existing_name() {
