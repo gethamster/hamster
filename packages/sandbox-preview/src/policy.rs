@@ -94,15 +94,27 @@ pub(crate) fn sandbox_name(value: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-pub(crate) fn preview_host(value: &str, domain: &str) -> bool {
-    value
-        .strip_prefix("pv-")
-        .and_then(|s| s.strip_suffix(&format!(".{domain}")))
-        .is_some_and(|s| {
-            s.len() == 32
-                && s.bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+pub(crate) fn preview_prefix(value: &str) -> bool {
+    value == "pv"
+        || value.strip_prefix("pv-r").is_some_and(|cohort| {
+            cohort.len() == 12
+                && cohort
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         })
+}
+
+pub(crate) fn preview_host(value: &str, domain: &str, prefix: &str) -> bool {
+    preview_prefix(prefix)
+        && value
+            .strip_prefix(prefix)
+            .and_then(|suffix| suffix.strip_prefix('-'))
+            .and_then(|s| s.strip_suffix(&format!(".{domain}")))
+            .is_some_and(|s| {
+                s.len() == 32
+                    && s.bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
 }
 
 pub(crate) fn guest_headers(headers: &HeaderMap) -> Result<HeaderMap, &'static str> {

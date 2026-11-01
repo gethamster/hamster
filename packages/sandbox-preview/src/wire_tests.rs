@@ -277,7 +277,7 @@ async fn actual_tls_session_authority_and_fragmented_forward_preserve_final_gues
         http: crate::config::client(&studio.pem).expect("pinned client"),
         id: enrolled.id.clone(),
         origin: enrolled.origin.clone(),
-        identity: system_identity::ServiceClient::load(&identity.path).unwrap(),
+        identity: system_identity::ServiceClient::load(&identity.path).expect("fixture identity"),
         workspace: enrolled.workspace.clone(),
         image: enrolled.image.clone(),
         template: enrolled.template.clone(),

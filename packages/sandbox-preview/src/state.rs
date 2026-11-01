@@ -1,5 +1,10 @@
 //! Bounded, memory-only, one-use handoffs and independent host-scoped sessions.
-use crate::{Error, Result, backend::Target, config::Tenant, policy};
+use crate::{
+    Error, Result,
+    backend::Target,
+    config::{Config, Tenant},
+    policy,
+};
 use serde::Serialize;
 use std::{
     collections::HashMap,
@@ -78,7 +83,7 @@ impl Store {
         target: Target,
         sandbox_id: Uuid,
         operation: Uuid,
-        domain: &str,
+        config: &Config,
     ) -> Result<Launch> {
         self.reap()?;
         let mut entries = self.entries.lock().map_err(|_| Error::unavailable())?;
@@ -114,7 +119,12 @@ impl Store {
         {
             return Err(Error::limited());
         }
-        let host = format!("pv-{}.{}", hex::encode(rand::random::<[u8; 16]>()), domain);
+        let host = format!(
+            "{}-{}.{}",
+            config.preview_host_prefix,
+            hex::encode(rand::random::<[u8; 16]>()),
+            config.domain
+        );
         if entries.contains_key(&host) {
             return Err(Error::unavailable());
         }

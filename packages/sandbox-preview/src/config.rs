@@ -21,6 +21,8 @@ struct Input {
     #[serde(default)]
     instance_id: Option<String>,
     domain: String,
+    #[serde(default = "default_preview_host_prefix")]
+    preview_host_prefix: String,
     access_origin: String,
     access_ca_pem: String,
     tenants: Vec<TenantInput>,
@@ -44,9 +46,14 @@ struct TenantInput {
 pub struct Config {
     pub(crate) deployment_profile: DeploymentProfile,
     pub(crate) domain: String,
+    pub(crate) preview_host_prefix: String,
     pub(crate) access_origin: String,
     pub(crate) access_ca: String,
     pub(crate) tenants: HashMap<String, Arc<Tenant>>,
+}
+
+fn default_preview_host_prefix() -> String {
+    "pv".into()
 }
 
 /// One private tenant target; credentials are deliberately excluded from diagnostics.
@@ -166,6 +173,8 @@ impl Config {
                 && matches!(domain.host(), Some(url::Host::Domain(_)))
                 && input.domain.contains('.')
                 && (standalone || input.domain == "tryhamster.dev")
+                && crate::policy::preview_prefix(&input.preview_host_prefix)
+                && (!standalone || input.preview_host_prefix == "pv")
                 && input.tenants.len() <= 128,
             "invalid preview configuration"
         );
@@ -181,9 +190,11 @@ impl Config {
             "standalone deployments require an explicit instance_id"
         );
         let access_origin = if standalone {
-            "https://127.0.0.1:17321"
+            "https://127.0.0.1:17321".to_owned()
+        } else if let Some(cohort) = input.preview_host_prefix.strip_prefix("pv-r") {
+            format!("https://sandbox-access-r{cohort}.internal.tryhamster.dev")
         } else {
-            "https://sandbox-access.internal.tryhamster.dev"
+            "https://sandbox-access.internal.tryhamster.dev".to_owned()
         };
         ensure!(
             input.access_origin == access_origin,
@@ -275,6 +286,7 @@ impl Config {
         Ok(Self {
             deployment_profile: input.deployment_profile,
             domain: input.domain,
+            preview_host_prefix: input.preview_host_prefix,
             access_origin: input.access_origin,
             access_ca: input.access_ca_pem,
             tenants,
