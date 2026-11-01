@@ -168,6 +168,7 @@ impl Owner {
         match text(work, "action")? {
             "provision" => self.provision(work).await,
             "wake" => self.wake(work).await,
+            "replace" => self.replace(work).await,
             "stop" => self.stop(work).await,
             "provision_workspace" => self.provision_workspace(work).await,
             "stop_workspace" => self.stop_workspace(work).await,
@@ -202,6 +203,57 @@ impl Owner {
             ..Record::default()
         };
         self.store.put(thread, record.clone())?;
+        let sandbox = self.create_thread_sandbox(thread, &record, actor).await?;
+        self.start_thread(thread, &sandbox, 1).await
+    }
+
+    /// Replaces a provider-confirmed lost thread environment (ADR 0010): a new
+    /// sandbox under a generation-suffixed name, the next generation, and the
+    /// lost record retained. System refuses a stale or concurrent replacement.
+    async fn replace(&mut self, work: &Value) -> Result<()> {
+        let thread = text(work, "threadId")?;
+        let prior = self.store.get(thread)?.clone();
+        let lost = text(work, "sandboxId")?;
+        if prior.sandbox_id.as_deref() != Some(lost) {
+            bail!("System and owner sandbox identities differ");
+        }
+        let generation = work["generation"].as_i64().context("generation")? + 1;
+        // Only replace what the provider still confirms missing.
+        if !matches!(self.presence(&prior).await, Presence::Missing(_)) {
+            bail!("the recorded sandbox is not confirmed missing; refusing replacement");
+        }
+        let actor = prior
+            .member_id
+            .clone()
+            .or_else(|| work["actorId"].as_str().map(str::to_owned))
+            .context("thread member")?;
+        self.unforward(thread).await;
+        let retired = serde_json::to_value(Record {
+            replaced: vec![],
+            ..prior.clone()
+        })?;
+        let record = Record {
+            name: format!("tm-{}-{generation}", compact(thread)),
+            port: prior.port,
+            workspace_id: prior.workspace_id.clone(),
+            member_id: Some(actor.clone()),
+            replaced: prior.replaced.iter().cloned().chain([retired]).collect(),
+            ..Record::default()
+        };
+        self.store.put(thread, record.clone())?;
+        let sandbox = self.create_thread_sandbox(thread, &record, &actor).await?;
+        self.store
+            .record(json!({"event": "replaced", "threadId": thread,
+            "lostSandboxId": lost, "sandboxId": sandbox, "generation": generation}));
+        self.start_thread(thread, &sandbox, generation).await
+    }
+
+    async fn create_thread_sandbox(
+        &mut self,
+        thread: &str,
+        record: &Record,
+        actor: &str,
+    ) -> Result<String> {
         // Coding sessions bill the member who started the thread (ADR 0006).
         let member = format!("claude-sub-{}", compact(actor));
         let subscribed = !self.model_broker && self.openshell.has_provider(&member).await?;
@@ -235,7 +287,7 @@ impl Owner {
             .record(json!({"event": "created", "threadId": thread,
             "sandboxName": record.name, "sandboxId": sandbox.id, "image": self.config.image,
             "claudeSubscription": subscribed.then_some(member), "codexSignIn": codex}));
-        self.start_thread(thread, &sandbox.id, 1).await
+        Ok(sandbox.id)
     }
 
     async fn wake(&mut self, work: &Value) -> Result<()> {
@@ -264,7 +316,10 @@ impl Owner {
                 "routeUrl": format!("http://127.0.0.1:{}/", record.port)}),
             )
             .await?;
-        let codex = (generation == 1)
+        // A fresh sandbox (first or replacement generation) needs the sign-in once.
+        let codex = record
+            .binding_id
+            .is_none()
             .then(|| {
                 boot::codex_auth(
                     &self.config.root,
@@ -679,8 +734,8 @@ impl Owner {
     }
 
     /// Records loss with System, which fences the generation and revokes its key.
-    /// A workspace is then replaced through System's pending provision; a thread
-    /// is held for explicit recovery. True once System holds the outcome.
+    /// System then requests a replacement: `provision_workspace` for a workspace,
+    /// `replace` for a thread. True once System holds the outcome.
     async fn report_lost(
         &mut self,
         key: &str,
@@ -697,8 +752,10 @@ impl Owner {
             ),
             None => (
                 "thread_lost",
+                // The owner reports only provider-confirmed thread loss, which
+                // asks System for one replacement generation.
                 json!({"action": "lost", "threadId": key, "generation": generation,
-                    "reason": reason}),
+                    "reason": reason, "confirmed": true}),
             ),
         };
         match self.api(body).await {

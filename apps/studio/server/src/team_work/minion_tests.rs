@@ -480,6 +480,130 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         status(&state, actor, org, thread).await?["state"],
         "blocked"
     );
+    // An unconfirmed loss is never replaced automatically.
+    let queued = lifecycle_action(&state, &json!({"action":"pending"})).await?;
+    assert!(
+        !queued["work"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["threadId"] == json!(thread))
+    );
+
+    // ADR 0010: a provider-confirmed loss requests exactly one replacement
+    // generation with a new sandbox, fences the old one and queues a continuation.
+    let mut tx = pool.begin().await?;
+    place_in_tx(&mut tx, unplaced).await?;
+    tx.commit().await?;
+    let replace_activate = |generation: i64, sandbox: &str, port: u16| {
+        json!({"action":"activate","threadId":unplaced,"generation":generation,"sandboxId":sandbox,
+            "sandboxName":"tm-replaced","routeUrl":format!("http://127.0.0.1:{port}/")})
+    };
+    let original = lifecycle_action(&state, &replace_activate(1, "sandbox-r1", 18830)).await?;
+    lifecycle_action(
+        &state,
+        &json!({"action":"ready","threadId":unplaced,"generation":1}),
+    )
+    .await?;
+    let original_binding: Uuid = serde_json::from_value(original["bindingId"].clone())?;
+    let lost = lifecycle_action(
+        &state,
+        &json!({"action":"lost","threadId":unplaced,"generation":1,
+        "reason":"provider confirmed the sandbox is missing","confirmed":true}),
+    )
+    .await?;
+    assert_eq!(lost["replacing"], json!(true));
+    assert!(
+        active(&state, original_binding).await.is_err(),
+        "lost key revoked"
+    );
+    let duplicate = lifecycle_action(
+        &state,
+        &json!({"action":"lost","threadId":unplaced,"generation":1,
+        "reason":"again","confirmed":true}),
+    )
+    .await;
+    assert!(
+        matches!(duplicate, Err(AppError::Conflict(_))),
+        "loss recorded once"
+    );
+    assert_ne!(
+        status(&state, actor, org, unplaced).await?["state"],
+        "blocked"
+    );
+    let queued = lifecycle_action(&state, &json!({"action":"pending"})).await?;
+    let work = queued["work"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["threadId"] == json!(unplaced))
+        .cloned()
+        .expect("replacement requested");
+    assert_eq!(work["action"], "replace");
+    assert_eq!(work["sandboxId"], "sandbox-r1");
+    assert_eq!(work["generation"], 1);
+    assert!(
+        lifecycle_action(&state, &replace_activate(1, "sandbox-r2", 18831))
+            .await
+            .is_err(),
+        "stale generation refused"
+    );
+    let replaced = lifecycle_action(&state, &replace_activate(2, "sandbox-r2", 18831)).await?;
+    assert_eq!(
+        replaced["conversationId"],
+        json!(unplaced_conversation),
+        "same conversation"
+    );
+    let replay = lifecycle_action(&state, &replace_activate(2, "sandbox-r2", 18831)).await?;
+    assert_eq!(
+        replay["bindingId"], replaced["bindingId"],
+        "replacement replay"
+    );
+    assert!(
+        matches!(
+            lifecycle_action(&state, &replace_activate(3, "sandbox-r3", 18832)).await,
+            Err(AppError::Conflict(_))
+        ),
+        "one replacement owner"
+    );
+    let continuation: Vec<String> = sqlx::query_scalar(
+        "SELECT text FROM team_deliveries WHERE thread_id=$1 AND operation_id LIKE 'replacement:%'",
+    )
+    .bind(unplaced)
+    .fetch_all(pool)
+    .await?;
+    assert_eq!(continuation.len(), 1, "one continuation per replacement");
+    assert!(
+        continuation[0].contains("sandbox-r1") && continuation[0].contains("not recovered"),
+        "{}",
+        continuation[0]
+    );
+    let queued = lifecycle_action(&state, &json!({"action":"pending"})).await?;
+    assert!(
+        !queued["work"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["threadId"] == json!(unplaced)),
+        "replacement no longer pending"
+    );
+    lifecycle_action(
+        &state,
+        &json!({"action":"ready","threadId":unplaced,"generation":2}),
+    )
+    .await?;
+    let mut tx = pool.begin().await?;
+    assert!(
+        admission_ready(&mut tx, unplaced).await?,
+        "deliveries resume on the replacement"
+    );
+    tx.commit().await?;
+    assert!(
+        status(&state, actor, org, unplaced).await?["progress"]
+            .as_str()
+            .unwrap()
+            .contains("uncheckpointed")
+    );
     // Team workspace (ADR 0006): one binding serves the project's Chief conversations.
     let chief = Uuid::new_v4();
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)")
