@@ -187,9 +187,18 @@ def verify_cli_override(target, evidence_path, source, repo):
                 'sha256': hashlib.sha256(license_bytes).hexdigest(), 'bytes': len(license_bytes)},
                 'CLI license differs from its source commit')
         with tarfile.open(archive, 'r:gz') as tar:
-            seen = set()
+            seen, seen_directories = set(), set()
+            directories = {str(parent) for name in members for parent in Path(name).parents
+                           if str(parent) != '.'}
             for member in tar.getmembers():
                 name = member.name
+                if member.isdir():
+                    directory = name.removesuffix('/')
+                    require(directory in directories and name in {directory, directory + '/'}
+                            and directory not in seen_directories and not member.mode & 0o7000,
+                            'Unsafe, duplicate or undeclared CLI archive directory')
+                    seen_directories.add(directory)
+                    continue
                 require(name in members and name not in seen and member.isfile()
                         and (name not in CLI_BINARIES or member.mode & 0o111) and not member.mode & 0o7000,
                         'Unsafe, duplicate, extra or nonexecutable CLI archive member')

@@ -50,9 +50,13 @@ class CliArchiveTests(unittest.TestCase):
     def git(self, *args):
         return subprocess.check_output(['git', '-C', str(self.repo), *args], text=True).strip()
 
-    def write_archive(self, extra=None, mode=0o755, extra_data=b'x'):
+    def write_archive(self, extra=None, mode=0o755, extra_data=b'x', directories=()):
         archive = self.root / 'helper.tar.gz'
         with tarfile.open(archive, 'w:gz') as tar:
+            for name in directories:
+                directory = tarfile.TarInfo(name)
+                directory.type, directory.mode = tarfile.DIRTYPE, mode
+                tar.addfile(directory)
             for name, data in self.members.items():
                 member = tarfile.TarInfo(name)
                 member.size, member.mode = len(data), mode
@@ -140,7 +144,7 @@ class CliArchiveTests(unittest.TestCase):
         library[:7] = b'\x7fELF\x02\x01\x01'
         library[16:20] = struct.pack('<HH', 3, 62)
         self.members = {'bin/system': bytes(binary), 'lib/libgcc_s.so.1': bytes(library)}
-        self.write_archive()
+        self.write_archive(directories=('bin', 'lib'))
         self.evidence['artifacts']['system-helper']['platform'] = 'linux/amd64'
         self.save()
         verified = self.load()
@@ -163,6 +167,15 @@ class CliArchiveTests(unittest.TestCase):
         self.target = 'aarch64-unknown-linux-gnu'
         self.write_archive()
         with self.assertRaisesRegex(ValueError, 'provenance members differ'): self.load()
+
+    def test_only_unique_declared_member_parent_directories_are_accepted(self):
+        self.write_archive(directories=('bin',))
+        self.load()
+        for directories in [('bin', 'bin'), ('unknown',), ('../bin',), ('/bin',)]:
+            self.write_archive(directories=directories)
+            with self.subTest(directories=directories), self.assertRaises(ValueError): self.load()
+        self.write_archive(directories=('bin',), mode=0o4755)
+        with self.assertRaises(ValueError): self.load()
 
     def test_malformed_and_duplicate_targets_fail_before_output(self):
         for value in ('missing-separator', '=file', 'unsupported=' + str(self.path)):
