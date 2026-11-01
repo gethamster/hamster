@@ -58,6 +58,53 @@ async function fixture({ scope = 'organization', status = 410, code = 'agent_ses
 }
 
 try {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    const created = [];
+    const sent = [];
+    await page.route('**/api/v1/**', async route => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname;
+      const json = (body, status = 200) => route.fulfill({ status, json: body });
+      if (path === '/api/v1/intelligence/presentation') return json({});
+      if (path.endsWith('/outbound-connections')) return json({ requests: [] });
+      if (path === '/api/v1/conversations' && request.method() === 'GET') return json([]);
+      if (path === '/api/v1/conversations' && request.method() === 'POST') {
+        const body = request.postDataJSON();
+        created.push(body);
+        if (body.scope === 'personal' && created.filter(item => item.scope === 'personal').length === 1)
+          return json({ error: 'Creation temporarily unavailable' }, 503);
+        return body.scope === 'organization'
+          ? json({ error: 'Forbidden' }, 403)
+          : json({ id: 'personal', orgId: 'org', scope: 'personal' });
+      }
+      if (path === '/api/v1/conversations/personal') return json({ id: 'personal', orgId: 'org', scope: 'personal', messages: [] });
+      if (path.endsWith('/messages')) { sent.push(request.postDataJSON()); return json({}); }
+      return json({ error: `Unexpected test request: ${path}` }, 404);
+    });
+    await page.goto(`${origin}tests/conversation-recovery.html`);
+    const recovery = page.getByRole('button', { name: 'Start personal conversation', exact: true });
+    await recovery.waitFor();
+    assert.deepEqual(created.map(item => item.scope), ['organization'], 'Denied shared creation never silently changes visibility.');
+    const composer = page.getByRole('textbox', { name: 'Message Chief', exact: true });
+    await composer.fill('Keep this personal draft');
+    await composer.press('Enter');
+    assert.equal(created.length, 1, 'Enter does not consent to a different conversation scope.');
+    assert.equal(sent.length, 0);
+    await recovery.click();
+    await page.getByText('Creation temporarily unavailable', { exact: true }).waitFor();
+    assert.equal(await composer.inputValue(), 'Keep this personal draft');
+    await recovery.click();
+    await page.waitForFunction(key => sessionStorage.getItem(key) === 'personal', selectedKey);
+    assert.deepEqual(created.map(item => item.scope), ['organization', 'personal', 'personal']);
+    assert.deepEqual(created[1], created[2], 'Recovery retries the same uncertain personal creation.');
+    assert.equal(await composer.inputValue(), 'Keep this personal draft');
+    assert.equal(sent.length, 0, 'Choosing personal scope does not send the draft.');
+    await page.getByText('Personal', { exact: true }).waitFor();
+    assert.equal(await recovery.count(), 0);
+    console.log('PASS denied shared creation offers explicit personal recovery without sending or changing scope silently');
+  } finally { await context.close(); }
   for (const scope of ['organization', 'personal']) {
     const f = await fixture({ scope, failCreate: true });
     try {
