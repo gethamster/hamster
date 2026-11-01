@@ -142,3 +142,36 @@ fn packaging_changes_cannot_take_flag_only_path() -> Result<()> {
     assert!(unchanged(state.path(), &json!({"schemaVersion":1}))?);
     Ok(())
 }
+
+#[test]
+fn compact_tree_bindings_validate_bounds_and_reject_overlapping_or_mixed_claims() -> Result<()> {
+    let (release, mut raw) = fixture();
+    raw["components"]["horde"]["placements"] = json!([{"image":"local/core/deliver",
+        "tree":{"archiveRoot":".","imageRoot":"opt/horde","sha256":"2".repeat(64),"fileCount":120204,"bytes":611717412}}]);
+    assert!(parse(&release, &raw)?.is_some());
+    for (field, value) in [
+        ("archiveRoot", json!("../escape")),
+        ("imageRoot", json!("/absolute")),
+        ("sha256", json!("bad")),
+        ("fileCount", json!(0)),
+        ("fileCount", json!(300001)),
+        ("bytes", json!(8u64 * 1024 * 1024 * 1024 + 1)),
+    ] {
+        let mut invalid = raw.clone();
+        invalid["components"]["horde"]["placements"][0]["tree"][field] = value;
+        assert!(parse(&release, &invalid).is_err(), "{field}");
+    }
+    let mut overlap = raw.clone();
+    let mut second = overlap["components"]["horde"]["placements"][0].clone();
+    second["tree"]["imageRoot"] = json!("opt/horde/subdir");
+    overlap["components"]["horde"]["placements"]
+        .as_array_mut()
+        .unwrap()
+        .push(second);
+    assert!(parse(&release, &overlap).is_err());
+    raw["components"]["horde"]["placements"][0]["files"] = json!([]);
+    assert!(parse(&release, &raw).is_err());
+    raw["components"]["horde"]["placements"][0]["files"] = Value::Null;
+    assert!(parse(&release, &raw).is_err());
+    Ok(())
+}

@@ -80,13 +80,14 @@ def canonical_image(reference):
     return name + '@sha256:' + digest
 
 
-def archive_files(path, expected):
+def archive_files(path, expected, directories=False):
     require(path.is_file() and not path.is_symlink(), 'component archive must be a regular file')
     require(path.stat().st_size == expected['bytes'], 'component archive length differs from root pin')
     with path.open('rb') as stream:
         require(identity(stream) == {'sha256': expected['sha256'], 'bytes': expected['bytes']},
                 'component archive differs from root pin')
     files, members, expanded = {}, set(), 0
+    file_names, parents = set(), set()
     with tarfile.open(path, 'r:gz') as archive:
         for member in archive:
             name = member.name.removeprefix('./').rstrip('/')
@@ -96,19 +97,57 @@ def archive_files(path, expected):
             require(member.isfile() or member.isdir(), 'component archive contains a link or special file')
             require(name not in members, 'duplicate component archive member')
             members.add(name)
+            ancestors = ['/'.join(name.split('/')[:index]) for index in range(1, len(name.split('/')))]
+            require(not any(parent in file_names for parent in ancestors)
+                    and (member.isdir() or name not in parents), 'overlapping component archive files')
+            parents.update(ancestors)
             if member.isdir():
+                if directories:
+                    require(member.mode <= 0o777, 'privileged archive directory')
+                    files[name] = {'kind': 'directory', 'mode': member.mode}
                 continue
-            require(name not in files and len(files) < 32768 and member.mode <= 0o777,
+            require(name not in files and len(files) < 300000 and member.mode <= 0o777,
                     'duplicate, oversized, or privileged archive inventory')
-            require(all(not name.startswith(prior + '/') and not prior.startswith(name + '/')
-                        for prior in files), 'overlapping component archive files')
+            file_names.add(name)
             expanded += member.size
             require(0 <= member.size <= ARTIFACT_LIMIT and expanded <= 8 * 1024**3,
                     'expanded component archive exceeds bounds')
             with archive.extractfile(member) as stream:
-                files[name] = dict(identity(stream), mode=member.mode)
+                files[name] = dict(identity(stream), mode=member.mode, **({'kind': 'file'} if directories else {}))
     require(files, 'component archive is empty')
     return files
+
+
+def tree_identity(entries):
+    """Hash canonical relative entry records, including directory modes and file bytes."""
+    require(0 < len(entries) <= 300000, 'tree entry count exceeds bounds')
+    normalized = dict(entries)
+    for path, record in entries.items():
+        relative(path)
+        parts = path.split('/')[:-1]
+        for length in range(1, len(parts) + 1):
+            parent = '/'.join(parts[:length])
+            normalized.setdefault(parent, {'kind': 'directory', 'mode': 0o755})
+            require(normalized[parent]['kind'] == 'directory', 'tree file overlaps directory')
+        require(record.get('kind') in ('file', 'directory') and type(record.get('mode')) is int
+                and 0 <= record['mode'] <= 0o777, 'invalid tree entry')
+        if record['kind'] == 'file':
+            require(set(record) == {'kind', 'mode', 'sha256', 'bytes'} and HEX.fullmatch(record['sha256'])
+                    and type(record['bytes']) is int and 0 <= record['bytes'] <= ARTIFACT_LIMIT,
+                    'invalid tree file')
+        else:
+            require(set(record) == {'kind', 'mode'}, 'invalid tree directory')
+    count = sum(item['kind'] == 'file' for item in normalized.values())
+    size = sum(item.get('bytes', 0) for item in normalized.values())
+    require(0 < count <= 300000 and len(normalized) <= 300000 and size <= 8 * 1024**3,
+            'tree content exceeds bounds')
+    return {'sha256': hashlib.sha256(encode(normalized)).hexdigest(), 'fileCount': count, 'bytes': size}
+
+
+def selected_tree(inventory, root):
+    require(root == '.' or relative(root), 'invalid archive tree root')
+    prefix = '' if root == '.' else root + '/'
+    return {path[len(prefix):]: value for path, value in inventory.items() if path.startswith(prefix)}
 
 
 def validate_metadata(value, selected, target):
@@ -142,12 +181,32 @@ def validate_metadata(value, selected, target):
         require(binding['artifact']['uri'].endswith('.tar.gz')
                 and not binding['artifact']['uri'].startswith('oci:'), 'component requires an archive')
         require(binding['placements'], 'component has no placements')
-        sources = {}
+        sources, trees = {}, {}
+        require(len({'tree' in placement for placement in binding['placements']}) == 1,
+                'component cannot mix tree and file placements')
         for placement in binding['placements']:
-            require(set(placement) == {'image', 'files'} and placement['image'] in images
-                    and placement['files'], 'invalid component placement')
+            require(set(placement) in ({'image', 'files'}, {'image', 'tree'})
+                    and placement['image'] in images, 'invalid component placement')
             identity = images[placement['image']]['imageId']
             used.add(identity)
+            prior = claims.setdefault(identity, [])
+            if 'tree' in placement:
+                tree = placement['tree']
+                require(set(tree) == {'archiveRoot', 'imageRoot', 'sha256', 'fileCount', 'bytes'}, 'invalid tree binding')
+                require(tree['archiveRoot'] == '.' or relative(tree['archiveRoot']), 'invalid archive tree root')
+                path = relative(tree['imageRoot'])
+                require(HEX.fullmatch(tree['sha256']) and type(tree['fileCount']) is int
+                        and 1 <= tree['fileCount'] <= 300000 and type(tree['bytes']) is int
+                        and 0 <= tree['bytes'] <= 8 * 1024**3, 'invalid tree identity')
+                summary = (tree['sha256'], tree['fileCount'], tree['bytes'])
+                require(tree['archiveRoot'] not in trees or trees[tree['archiveRoot']] == summary,
+                        'archive tree has inconsistent placements')
+                trees[tree['archiveRoot']] = summary
+                require(all(path != previous and not path.startswith(previous + '/')
+                            and not previous.startswith(path + '/') for previous in prior), 'overlapping tree ownership')
+                prior.append(path)
+                continue
+            require(placement['files'], 'empty component placement')
             for file in placement['files']:
                 require(set(file) == {'archivePath', 'imagePath', 'sha256', 'bytes', 'mode'}, 'invalid file binding')
                 relative(file['archivePath'])
@@ -159,7 +218,6 @@ def validate_metadata(value, selected, target):
                 require(file['archivePath'] not in sources or sources[file['archivePath']] == source,
                         'archive file has inconsistent placements')
                 sources[file['archivePath']] = source
-                prior = claims.setdefault(identity, [])
                 path = file['imagePath']
                 require(all(path != previous and not path.startswith(previous + '/')
                             and not previous.startswith(path + '/') for previous in prior), 'overlapping file ownership')
@@ -170,7 +228,7 @@ def validate_metadata(value, selected, target):
     require(len(encode(value)) <= LIMIT, 'target metadata exceeds limit')
 
 
-def generate(root, track, target, distribution, placements, archives, read_image_file):
+def generate(root, track, target, distribution, placements, archives, read_image_file, read_image_tree=None):
     require(target == 'docker-linux-arm64', 'unsupported Docker target')
     selected = root['tracks'][track]
     required = selected['targets'][target]['components']
@@ -204,14 +262,27 @@ def generate(root, track, target, distribution, placements, archives, read_image
                     and re.fullmatch('/gethamster/[^/]+/releases/download/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+', parsed.path)),
                 'component archive is outside approved release sources')
         archive = archives / relative(PurePosixPath(parsed.path).name)
-        inventory = archive_files(archive, pin)
+        tree_mode = any('tree' in placement for placement in placements[name])
+        require(not tree_mode or all('tree' in placement for placement in placements[name]),
+                'component cannot mix tree and file placements')
+        inventory = archive_files(archive, pin, directories=tree_mode)
         observed, output = set(), []
         require(placements[name], 'component has no image placements')
         for placement in placements[name]:
-            require(set(placement) == {'image', 'paths'} and placement['image'] in images,
+            require(set(placement) in ({'image', 'paths'}, {'image', 'tree'}) and placement['image'] in images,
                     'invalid image placement')
             image = images[placement['image']]
             used_images.add(image['imageId'])
+            if tree_mode:
+                tree = placement['tree']
+                require(set(tree) == {'archiveRoot', 'imageRoot'}, 'invalid tree placement')
+                destination = relative(tree['imageRoot'])
+                tree_entries = selected_tree(inventory, tree['archiveRoot'])
+                expected = tree_identity(tree_entries)
+                observed.update(path if tree['archiveRoot'] == '.' else tree['archiveRoot'] + '/' + path for path in tree_entries)
+                output.append({'image': placement['image'], 'tree': dict(tree, **expected)})
+                readbacks.append((image, destination, expected))
+                continue
             files = []
             for source, destination in sorted(placement['paths'].items()):
                 relative(source)
@@ -231,7 +302,9 @@ def generate(root, track, target, distribution, placements, archives, read_image
                 require(count <= 32768, 'too many component placements')
             require(files, 'image placement has no files')
             output.append({'image': placement['image'], 'files': files})
-        require(observed == set(inventory), 'component archive is not completely represented in images')
+        roots = {placement['tree']['archiveRoot'] for placement in placements[name]} if tree_mode else set()
+        represented = set(inventory) - roots
+        require(represented.issubset(observed), 'component archive is not completely represented in images')
         components[name] = {'version': component['version'], 'source_commit': component['source_commit'],
                             'artifact': pin, 'placements': output}
     require(used_images == {record['imageId'] for record in images.values()}, 'image has no component provenance')
@@ -239,8 +312,12 @@ def generate(root, track, target, distribution, placements, archives, read_image
     validate_metadata(result, selected, target)
     # Reject all malformed input and ownership conflicts before inspecting any container.
     for image, path, expected in readbacks:
-        require(read_image_file(image, path) == expected,
-                'in-image file differs from pinned component archive')
+        if 'fileCount' in expected:
+            require(read_image_tree is not None, 'tree reader required')
+            require(read_image_tree(image, path) == expected, 'in-image tree differs from pinned component archive')
+        else:
+            require(read_image_file(image, path) == expected,
+                    'in-image file differs from pinned component archive')
     return result
 
 
@@ -266,9 +343,8 @@ class DockerFiles:
         if failures:
             raise RuntimeError('Cannot remove owned inspection containers: ' + ', '.join(failures)) from error
 
-    def __call__(self, image, path):
+    def container(self, image):
         image_identity(image)
-        relative(path)
         reference = image['image']
         if not self.verified:
             for expected in self.images:
@@ -285,14 +361,49 @@ class DockerFiles:
             self.containers[reference] = container
             subprocess.check_output(['docker', 'create', '--name', container, '--network', 'none', '--restart', 'no', '--read-only',
                                      '--entrypoint', '/bin/true', image['imageId']])
+        return self.containers[reference]
+
+    def __call__(self, image, path):
+        relative(path)
+        container = self.container(image)
         with tempfile.TemporaryDirectory(prefix='system-image-file-') as temporary:
             destination = Path(temporary) / 'file'
-            subprocess.run(['docker', 'cp', self.containers[reference] + ':/' + path, str(destination)],
+            subprocess.run(['docker', 'cp', container + ':/' + path, str(destination)],
                            check=True, stdout=subprocess.DEVNULL)
             metadata = destination.lstat()
             require(stat.S_ISREG(metadata.st_mode), 'in-image component path is not a regular file')
             with destination.open('rb') as stream:
                 return dict(identity(stream), mode=stat.S_IMODE(metadata.st_mode))
+
+    def tree(self, image, path):
+        relative(path)
+        container = self.container(image)
+        process = subprocess.Popen(['docker', 'cp', container + ':/' + path + '/.', '-'], stdout=subprocess.PIPE)
+        entries, total = {}, 0
+        try:
+            with tarfile.open(fileobj=process.stdout, mode='r|') as archive:
+                for member in archive:
+                    name = member.name.removeprefix('./').rstrip('/')
+                    if name in ('', '.') and member.isdir():
+                        continue
+                    relative(name)
+                    require(name not in entries and len(entries) < 300000 and member.mode <= 0o777,
+                            'invalid or oversized image tree')
+                    require(member.isdir() or member.isfile(), 'image tree contains link or special file')
+                    total += member.size
+                    require(total <= 8 * 1024**3 and member.size <= ARTIFACT_LIMIT,
+                            'image tree expanded content exceeds bound')
+                    if member.isdir():
+                        entries[name] = {'kind': 'directory', 'mode': member.mode}
+                    else:
+                        with archive.extractfile(member) as stream:
+                            entries[name] = dict(identity(stream), kind='file', mode=member.mode)
+            require(process.wait(timeout=30) == 0, 'cannot inspect image tree')
+            return tree_identity(entries)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
 
 
 def main():
@@ -306,7 +417,7 @@ def main():
     distribution = load(args.distribution)
     with DockerFiles(distribution['images'].values()) as files:
         result = generate(load(args.manifest), args.track, args.target, distribution,
-                          load(args.placements), args.archives, files)
+                          load(args.placements), args.archives, files, files.tree)
     with args.output.open('xb') as output:
         output.write(encode(result))
     print(json.dumps({'target': args.target, 'sha256': hashlib.sha256(encode(result)).hexdigest(),

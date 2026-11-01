@@ -32,7 +32,26 @@ struct Binding {
 #[serde(deny_unknown_fields)]
 struct Placement {
     image: String,
-    files: Vec<File>,
+    #[serde(default, deserialize_with = "present")]
+    files: Option<Vec<File>>,
+    #[serde(default, deserialize_with = "present")]
+    tree: Option<Tree>,
+}
+
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Tree {
+    archive_root: String,
+    image_root: String,
+    sha256: String,
+    file_count: u64,
+    bytes: u64,
 }
 
 #[derive(Deserialize)]
@@ -194,12 +213,51 @@ pub(super) fn distribution(
             "Docker component has no placement"
         );
         let mut archive_files = BTreeMap::new();
+        let mut archive_trees = BTreeMap::new();
+        let tree_mode = binding.placements[0].tree.is_some();
         for placement in &binding.placements {
             let image = images
                 .get(&placement.image)
                 .context("component references unknown Docker image")?;
-            ensure!(!placement.files.is_empty(), "Docker placement has no files");
-            for file in &placement.files {
+            ensure!(
+                placement.files.is_some() != placement.tree.is_some(),
+                "Docker placement must name files or one tree"
+            );
+            ensure!(
+                placement.tree.is_some() == tree_mode,
+                "Docker component cannot mix tree and file placements"
+            );
+            if let Some(tree) = &placement.tree {
+                ensure!(
+                    (tree.archive_root == "." || safe_path(&tree.archive_root))
+                        && safe_path(&tree.image_root)
+                        && crate::host_update::model::hex(&tree.sha256, 64)
+                        && (1..=300_000).contains(&tree.file_count)
+                        && tree.bytes <= 8 * 1024 * 1024 * 1024,
+                    "invalid Docker component tree binding"
+                );
+                let identity = (&tree.sha256, tree.file_count, tree.bytes);
+                if let Some(previous) = archive_trees.insert(&tree.archive_root, identity) {
+                    ensure!(
+                        previous == identity,
+                        "archive tree has inconsistent placements"
+                    );
+                }
+                let paths = claims.entry(image_identity(image)?).or_default();
+                ensure!(
+                    paths.iter().all(|path| *path != tree.image_root
+                        && !tree.image_root.starts_with(&format!("{path}/"))
+                        && !path.starts_with(&format!("{}/", tree.image_root))),
+                    "overlapping Docker component tree claims"
+                );
+                paths.push(&tree.image_root);
+            }
+            let files = placement.files.as_deref().unwrap_or_default();
+            ensure!(
+                placement.tree.is_some() || !files.is_empty(),
+                "Docker placement has no files"
+            );
+            for file in files {
                 total_files += 1;
                 ensure!(
                     total_files <= 32768

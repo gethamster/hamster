@@ -55,8 +55,10 @@ selection never silently falls back.
 
 Docker target metadata v2 retains the complete v1 distribution under
 `distribution` and adds a `components` map. Each component repeats the exact
-root version, source commit, and archive identity, then lists its archive files
-and verified paths, hashes, lengths, and modes inside physical images. An image's
+root version, source commit, and archive identity, then binds verified files or
+directory trees inside physical images. File bindings include paths, hashes,
+lengths, and modes. Tree bindings include a deterministic digest, file count,
+and expanded byte count without expanding the metadata limit. An image's
 assembly source commit remains separate from its components' source commits.
 Several components can share an aggregate image without sharing a version.
 The embedded Studio and Agent application records must name the same source
@@ -71,6 +73,15 @@ still qualify and sign the generated target through the normal release flow.
 
 The placement input maps component IDs to image keys and relative paths, for
 example `{"horde":[{"image":"local/core/deliver","paths":{"bin/horde":"usr/local/bin/horde"}}]}`.
+Large packages use `{"clickstack":[{"image":"local/core/signals","tree":{"archiveRoot":".","imageRoot":"app"}}]}`.
+The archive root `.` means the whole archive; other roots are canonical relative
+paths. The producer streams every image tree entry from a stopped container,
+rejects links and special files, and compares its complete inventory with the
+archive. Tree digests hash sorted compact UTF-8 JSON mapping relative paths to
+file `{kind,mode,sha256,bytes}` or directory `{kind,mode}` records. Missing parent
+directories normalize to mode 0755; the placement root itself is excluded.
+File and tree placements cannot be mixed within one component, and their image
+paths cannot overlap another component's claimed files or directories.
 Pass it with `--placements`, the root policy with `--manifest`, the existing full
 distribution with `--distribution`, and its immutable archives with `--archives`.
 `--output` must name a new file. Component versions are copied from the root;

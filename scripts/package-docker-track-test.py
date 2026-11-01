@@ -174,6 +174,109 @@ class ProducerTests(unittest.TestCase):
                     reader(images[0], 'usr/local/bin/horde')
         self.assertTrue(all(call.args[0][1:3] == ['image', 'inspect'] for call in calls.call_args_list))
 
+    def tree_fixture(self):
+        entries = {'a': {'kind': 'file', 'sha256': hashlib.sha256(b'a').hexdigest(), 'bytes': 1, 'mode': 0o755},
+                   'nested/b': {'kind': 'file', 'sha256': hashlib.sha256(b'b').hexdigest(), 'bytes': 1, 'mode': 0o644},
+                   'empty': {'kind': 'directory', 'mode': 0o755}}
+        path = self.root / 'horde-tree.tar.gz'
+        with tarfile.open(path, 'w:gz') as archive:
+            for name, record in entries.items():
+                header = tarfile.TarInfo(name)
+                header.mode = record['mode']
+                if record['kind'] == 'directory':
+                    header.type = tarfile.DIRTYPE
+                    archive.addfile(header)
+                else:
+                    content = name[-1].encode()
+                    header.size = len(content)
+                    archive.addfile(header, io.BytesIO(content))
+        selected = self.policy['tracks']['developer-preview']
+        selected['components']['horde']['artifacts'][TARGET] = {
+            'uri': 'https://github.com/gethamster/oss-system/releases/download/v1/' + path.name,
+            'sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'bytes': path.stat().st_size}
+        self.placements['horde'] = [{'image': 'deliver', 'tree': {'archiveRoot': '.', 'imageRoot': 'opt/horde'}}]
+        return entries
+
+    def test_tree_binding_is_compact_deterministic_and_checks_all_entries(self):
+        entries = self.tree_fixture()
+        expected = producer.tree_identity(entries)
+        self.assertEqual(expected, producer.tree_identity(dict(reversed(list(entries.items())))))
+        def generate(actual):
+            return producer.generate(self.policy, 'developer-preview', TARGET, self.distribution,
+                                     self.placements, self.root, self.read, lambda *_: actual)
+        result = generate(expected)
+        self.assertEqual(result['components']['horde']['placements'][0]['tree'],
+                         dict(expected, archiveRoot='.', imageRoot='opt/horde'))
+        for field, value in [('sha256', 'e' * 64), ('fileCount', 3), ('bytes', 3)]:
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'in-image tree differs'):
+                generate(dict(expected, **{field: value}))
+        for operation in ('changed', 'missing', 'extra', 'missing-directory'):
+            changed = copy.deepcopy(entries)
+            if operation == 'changed':
+                changed['a']['sha256'] = 'f' * 64
+            elif operation == 'missing':
+                del changed['a']
+            elif operation == 'missing-directory':
+                del changed['empty']
+            else:
+                changed['extra'] = entries['a']
+            with self.subTest(operation=operation), self.assertRaisesRegex(ValueError, 'in-image tree differs'):
+                generate(producer.tree_identity(changed))
+
+    def test_tree_paths_overlaps_mixed_variants_and_bounds_fail_before_effects(self):
+        self.tree_fixture()
+        for field in ('archiveRoot', 'imageRoot'):
+            prior = self.placements['horde'][0]['tree'][field]
+            self.placements['horde'][0]['tree'][field] = '../escape'
+            with self.assertRaises(ValueError):
+                self.generate(lambda *_: self.fail('invalid tree inspected'))
+            self.placements['horde'][0]['tree'][field] = prior
+        self.placements['bridge'][0]['paths']['bin/bridge'] = 'opt/horde/nested'
+        with self.assertRaisesRegex(ValueError, 'overlapping'):
+            self.generate(lambda *_: self.fail('overlap inspected'))
+        with self.assertRaises(ValueError):
+            producer.tree_identity({'../escape': {'kind': 'directory', 'mode': 0o755}})
+        self.placements['bridge'][0]['paths']['bin/bridge'] = 'usr/local/bin/bridge'
+        result = producer.generate(self.policy, 'developer-preview', TARGET, self.distribution,
+                                  self.placements, self.root, self.read,
+                                  lambda *_: producer.tree_identity(self.tree_fixture()))
+        selected = self.policy['tracks']['developer-preview']
+        for field, value in [('fileCount', 0), ('fileCount', 300001), ('bytes', 8 * 1024**3 + 1), ('sha256', 'bad')]:
+            changed = copy.deepcopy(result)
+            changed['components']['horde']['placements'][0]['tree'][field] = value
+            with self.assertRaises(ValueError):
+                producer.validate_metadata(changed, selected, TARGET)
+        result['components']['horde']['placements'][0]['files'] = []
+        with self.assertRaises(ValueError):
+            producer.validate_metadata(result, selected, TARGET)
+
+    def test_tree_reader_streams_every_entry_and_rejects_links(self):
+        image = self.distribution['images']['deliver']
+        buffer = io.BytesIO()
+        entries = {'nested/file': {'kind': 'file', 'mode': 0o644,
+                   'sha256': hashlib.sha256(b'content').hexdigest(), 'bytes': 7}}
+        with tarfile.open(fileobj=buffer, mode='w') as archive:
+            header = tarfile.TarInfo('./nested/file')
+            header.mode, header.size = 0o644, 7
+            archive.addfile(header, io.BytesIO(b'content'))
+        process = mock.Mock(stdout=io.BytesIO(buffer.getvalue()))
+        process.wait.return_value, process.poll.return_value = 0, 0
+        reader = producer.DockerFiles([image])
+        reader.verified = True
+        reader.containers[image['image']] = 'owned-stopped-container'
+        with mock.patch.object(producer.subprocess, 'Popen', return_value=process) as command:
+            self.assertEqual(reader.tree(image, 'app'), producer.tree_identity(entries))
+        self.assertEqual(command.call_args.args[0], ['docker', 'cp', 'owned-stopped-container:/app/.', '-'])
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode='w') as archive:
+            header = tarfile.TarInfo('escape')
+            header.type, header.linkname = tarfile.SYMTYPE, '/etc'
+            archive.addfile(header)
+        process.stdout = io.BytesIO(buffer.getvalue())
+        with mock.patch.object(producer.subprocess, 'Popen', return_value=process):
+            with self.assertRaisesRegex(ValueError, 'link or special'):
+                reader.tree(image, 'app')
+
 
 if __name__ == '__main__':
     unittest.main()
