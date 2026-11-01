@@ -122,8 +122,20 @@ export function validateIdentity(identity, tenantOrigin) {
   assert.equal(identity.issuer_origin, undefined, 'An issuer origin requires an explicit provider.');
   return {credentialOrigin: publicOrigin(tenantOrigin)};
 }
-async function authenticate(page, context, config) {
-  const identity = await privateJson(config.identity_file);
+export function firstPartyMatcher(tenantOrigin, identity) {
+  const tenant = publicOrigin(tenantOrigin);
+  const authority = validateIdentity(identity, tenantOrigin).credentialOrigin;
+  const origins = new Set([tenant, authority]);
+  const domain = new URL(tenant).hostname.split('.').slice(1).join('.');
+  return value => {
+    const url = new URL(value);
+    if (origins.has(url.origin)) return true;
+    return url.protocol === 'https:' && !url.port &&
+      url.hostname.endsWith('.' + domain) &&
+      /^pv-[a-f0-9]{32}$/.test(url.hostname.slice(0, -(domain.length + 1)));
+  };
+}
+async function authenticate(page, context, config, identity) {
   const binding = validateIdentity(identity, config.public_url);
   await page.goto(config.public_url);
   if (binding.provider) {
@@ -260,11 +272,12 @@ async function denials(browser, context, config, state) {
 }
 export async function execute(config, mode, output) {
   validateConfig(config, mode); await mkdir(output, {recursive: true, mode: 0o700});
+  const identity = await privateJson(config.identity_file);
+  const firstParty = firstPartyMatcher(config.public_url, identity);
   const {chromium} = require('playwright');
   const browser = await chromium.launch({headless: true, ...(process.env.CHROME_EXECUTABLE ? {executablePath: process.env.CHROME_EXECUTABLE} : {})});
   const context = await browser.newContext({baseURL: config.public_url, viewport: {width: 1440, height: 1000}, serviceWorkers: 'block'}); context.setDefaultTimeout(30000);
   const errors = {browser: [], resources: [], server: [], crashes: [], restarts: []}; const checks = []; const observed = {}; const processIds = new Set();
-  const firstParty = value => { const url = new URL(value); return url.origin === publicOrigin(config.public_url) || (url.hostname.startsWith('pv-') && url.hostname.endsWith('.' + new URL(config.public_url).hostname.split('.').slice(1).join('.'))); };
   const started = Math.floor(Date.now() / 1000); let collecting = true;
   context.on('page', page => { page.on('pageerror', error => { if (collecting) errors.browser.push(error.name); }); page.on('crash', () => { if (collecting) errors.crashes.push('browser-page-crashed'); }); });
   context.on('response', response => {
@@ -294,7 +307,7 @@ export async function execute(config, mode, output) {
   try {
     try { state = await privateJson(config.state_file); } catch (error) { if (error.code !== 'ENOENT') throw error; state = {release_id: config.release_id, tenant_id: config.tenant_id}; }
     assert.equal(state.release_id, config.release_id); assert.equal(state.tenant_id, config.tenant_id);
-    const page = await context.newPage(); session = await authenticate(page, context, config); checks.push('sign-in');
+    const page = await context.newPage(); session = await authenticate(page, context, config, identity); checks.push('sign-in');
     const before = await json(await context.request.get('/api/v1/system/updates'));
     if (mode === 'qualify') observed.installed = installedProof(before, await json(await context.request.get('/api/v1/system/features')), config);
     else { assert.equal(before.status?.installed_track, config.initial_track); assert.equal(before.status?.manifest_digest, config.initial_manifest_digest); }

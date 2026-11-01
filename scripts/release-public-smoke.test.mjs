@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {publicOrigin, validateConfig, installedProof, sandboxProof, conversationContext, validateIdentity, observationMinimum} from './release-public-smoke.mjs';
+import {publicOrigin, validateConfig, installedProof, sandboxProof, conversationContext, validateIdentity, observationMinimum, firstPartyMatcher} from './release-public-smoke.mjs';
 const hash = 'a'.repeat(64);
 const config = {schema_version: 1, producer: 'gethamster/oss-system/.github/workflows/release-tracks.yml@refs/heads/main', workflow_run_id: '123', release_id: 'candidate-1', stage: 'developer-preview', manifest_digest: hash, tenant_id: 'release-test-1', installation_id: 'install-1', instance_id: 'instance-1', target: 'linux-amd64', public_url: 'https://release-test.example', identity_file: '/private/identity.json', state_file: '/private/state.json', artifacts: {studio: '1.0.0'}, artifact_digests: {studio: hash}, feature_flags: {'studio.release-details': true}, initial_track: 'general-release', initial_manifest_digest: hash, initial_evidence_uri: 'gs://test-evidence/immutable/initial.json', evidence_uri: 'gs://test-evidence/immutable/final.json', preview: {conversation_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', sandbox_name: 'sandbox-1', port: 8080, body_marker: 'release-test-marker'}};
 function report() { return {status: {installed_track: config.stage, manifest_digest: hash, installed: {target: config.target, artifacts: config.artifacts}, artifact_digests: config.artifact_digests, feature_flags: config.feature_flags, phase: 'ready'}}; }
@@ -75,4 +75,18 @@ test('general smoke is isolated to explicit baseline repair and never gains a re
   assert.throws(() => validateConfig({...config, purpose: 'baseline_repair'}, 'qualify'));
   assert.equal(observationMinimum(config), 300);
   assert.equal(observationMinimum({...config, stage: 'early-release'}), 1800);
+});
+
+test('first-party error collection includes only the configured federation authority', () => {
+  const identity = {email: 'test@example.test', password: 'private-fixture-secret', provider: 'Hamster', issuer_origin: 'https://identity.example.test'};
+  const matches = firstPartyMatcher('https://release.example.test', identity);
+  assert.equal(matches('https://release.example.test/api/v1/threads'), true);
+  assert.equal(matches('https://identity.example.test/assets/login.js'), true);
+  assert.equal(matches('https://identity.example.test/auth/password'), true);
+  for (const value of ['https://identity.example.test.evil/assets/login.js', 'https://other.example.test/assets/login.js', 'https://identity.example.test:444/assets/login.js', 'https://redirect.invalid/auth/password']) assert.equal(matches(value), false);
+  assert.equal(matches(`https://pv-${'a'.repeat(32)}.example.test/`), true);
+  assert.equal(matches(`https://pv-${'a'.repeat(32)}.evil.test/`), false);
+  assert.equal(matches('https://pv-arbitrary.example.test/'), false);
+  const direct = firstPartyMatcher('https://release.example.test', {email: identity.email, password: identity.password});
+  assert.equal(direct('https://identity.example.test/assets/login.js'), false);
 });
