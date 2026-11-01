@@ -76,10 +76,8 @@ pub(crate) fn catalog_admitted(
     match capabilities {
         Some(capabilities) => admitted(name, capabilities),
         None => {
-            matches!(
-                auth.authenticator.as_str(),
-                "studio-service"
-            ) && auth.principal_type == "service"
+            matches!(auth.authenticator.as_str(), "studio-service")
+                && auth.principal_type == "service"
                 && ![
                     "studio_automation_grant_id",
                     "studio_external_grant_id",
