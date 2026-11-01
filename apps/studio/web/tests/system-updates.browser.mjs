@@ -58,6 +58,10 @@ try {
   assert.equal(await policy.inputValue(), 'automatic');
   assert.equal(await page.getByRole('button', { name: 'Show release details' }).count(), 0);
   assert.equal(detailReads, 0, 'Disabled details are not fetched');
+  const configuration = page.locator('[aria-label="Installed configuration"]');
+  await configuration.getByText('a'.repeat(64), { exact: true }).waitFor();
+  await configuration.getByText('studio.release-details', { exact: true }).waitFor();
+  assert.equal(await configuration.getByText('Disabled', { exact: true }).count(), 1);
   await track.selectOption('early-release');
   await save('Save track');
   await page.waitForFunction(() => document.querySelector('button[type=submit]')?.disabled === true);
@@ -72,6 +76,7 @@ try {
   await save('Save update policy');
   assert.deepEqual(submitted, { action: 'automatic' });
   detailsEnabled = true;
+  await configuration.getByText('Enabled', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Show release details' }).click();
   await page.getByText('b'.repeat(64), { exact: true }).waitFor();
   assert.equal(detailReads, 1);
@@ -83,6 +88,8 @@ try {
   detailsEnabled = false;
   status.manifest_digest = 'c'.repeat(64);
   await page.getByText('b'.repeat(64), { exact: true }).waitFor({ state: 'detached' });
+  await configuration.getByText('c'.repeat(64), { exact: true }).waitFor();
+  await configuration.getByText('Disabled', { exact: true }).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Hide release details' }).count(), 0);
   supportedActions = ['check', 'track', 'automatic'];
   status.automatic_updates = false;
@@ -96,6 +103,8 @@ try {
   featureFailure = true;
   await page.reload();
   await page.getByText('Release features are unavailable.', { exact: true }).waitFor();
+  await configuration.getByText('c'.repeat(64), { exact: true }).waitFor();
+  assert.equal(await configuration.getByText('Disabled', { exact: true }).count(), 0, 'Unavailable flags are not reported as disabled');
   assert.equal(await track.isVisible(), true, 'Feature metadata failure does not remove update controls');
   assert.equal(await page.getByRole('button', { name: 'Show release details' }).count(), 0);
   assert.deepEqual(errors, []);

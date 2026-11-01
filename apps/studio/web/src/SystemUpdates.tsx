@@ -106,6 +106,7 @@ export function SystemUpdates() {
     finally { setLoadingDetails(false); }
   }
   const status = report?.status, available = status?.available;
+  const manifestDigest = features?.manifest_digest ?? status?.manifest_digest;
   const supports = (action: string) => !report?.supported_actions || report.supported_actions.includes(action);
   const busy = sending || !!report?.pending;
   const artifacts = [...new Set([...Object.keys(status?.installed?.artifacts ?? {}), ...Object.keys(available?.versions ?? {})])];
@@ -123,6 +124,10 @@ export function SystemUpdates() {
       </form>
       <p className="text-sm">Installed release: {status?.installed?.release_id ?? 'Check for updates to read installed versions.'}</p>
       {status?.installed_track && status.installed_track !== status.track && <p className="text-sm">Installed track: {tracks.find(item => item.id === status.installed_track)?.name}. Waiting for a compatible update on the selected track.</p>}
+      {manifestDigest && <dl className="grid gap-2 text-sm" aria-label="Installed configuration">
+        <div><dt className="font-medium">Manifest digest</dt><dd className="break-all">{manifestDigest}</dd></div>
+        {features && Object.entries(features.flags).map(([name, enabled]) => <div key={name}><dt className="font-medium">{name}</dt><dd>{enabled ? 'Enabled' : 'Disabled'}</dd></div>)}
+      </dl>}
       {available && <p className="text-sm">{available.no_change ? 'This installation is up to date.' : `Available release: ${available.release_id}`}</p>}
       {artifacts.length > 0 && <div className="overflow-x-auto"><table className="w-full text-left text-sm">
         <thead><tr><th scope="col">Component</th><th scope="col">Installed</th><th scope="col">Available</th></tr></thead>
@@ -141,9 +146,7 @@ export function SystemUpdates() {
       {features?.flags['studio.release-details'] === true && <div className="grid gap-3">
         <Button className="justify-self-start" variant="ghost" disabled={loadingDetails} aria-expanded={!!details} onClick={() => details ? setDetails(null) : void loadDetails()}>{details ? 'Hide release details' : 'Show release details'}</Button>
         {details && <div className="grid gap-3 text-sm" aria-label="Release details">
-          <dl><dt className="font-medium">Manifest digest</dt><dd className="break-all">{details.manifest_digest}</dd></dl>
           <dl className="grid gap-2">{Object.entries(details.artifact_digests).map(([component, digest]) => <div key={component}><dt className="font-medium">{component}</dt><dd className="break-all">{digest}</dd></div>)}</dl>
-          <dl className="grid gap-2">{Object.entries(details.feature_flags).map(([name, enabled]) => <div key={name}><dt className="font-medium">{name}</dt><dd>{enabled ? 'Enabled' : 'Disabled'}</dd></div>)}</dl>
         </div>}
       </div>}
       {supports('schedule') ? <form className="grid gap-3" onSubmit={event => {
