@@ -2,270 +2,102 @@
   "schema_version": 1,
   "tracks": {
     "general-release": {
-      "generation": 4,
-      "release_id": "system-v0.1.12-native.2-small.1",
+      "generation": 5,
+      "release_id": "foundry-v0.1.12",
       "components": {
         "agent": {
-          "version": "git-55d25fb99599-915ef082b5ca",
-          "source_commit": "55d25fb995996193b1269e698342bc7560dd7de5",
+          "version": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
+          "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-agent-915ef082b5ca562b.tar.gz",
-              "sha256": "915ef082b5ca562b63f32bcdaf49253b3f8bd5a8df5e359dc37b76cf18c02baf",
-              "bytes": 38101117
+            "foundry-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/agent-3a51a88a2bf42ae4.tar.gz",
+              "sha256": "3a51a88a2bf42ae4bf23bc45761e0dcbaace60c907586105cbf9ab63640dc823",
+              "bytes": 37481600
             }
           }
         },
-        "bridge": {
-          "version": "git-55d25fb99599-bb91da2db98c",
-          "source_commit": "55d25fb995996193b1269e698342bc7560dd7de5",
+        "openshell": {
+          "version": "0.1.6-system.1",
+          "source_commit": "c3d710e6149b2481c1188ee2a270c02109d08d5e",
           "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-bridge-bb91da2db98ce331.tar.gz",
-              "sha256": "bb91da2db98ce331c189247fa81a230e18d7deae62ca3051231462db880f28bd",
-              "bytes": 2894524
+            "foundry-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/openshell-7a1e5d19e9947ef3.tar.gz",
+              "sha256": "7a1e5d19e9947ef3df95233961f95f7e02d697253cec34c52ed6ec92d018e4d7",
+              "bytes": 55617373
             }
           }
         },
-        "clickhouse": {
-          "version": "git-20fcd0f7eb7e-14bc5b5dc7da",
-          "source_commit": "20fcd0f7eb7ec2fdb7419f1c3c0f1d9b6669b8c9",
+        "openshell-kata": {
+          "version": "ea70f55c0da420b9de9bc778ee3554581021138d",
+          "source_commit": "ea70f55c0da420b9de9bc778ee3554581021138d",
           "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-clickhouse-14bc5b5dc7da2757.tar.gz",
-              "sha256": "14bc5b5dc7da27578f5d3914f423590843465e08769081de6761f01f252145f1",
-              "bytes": 234584736
+            "foundry-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/openshell-kata-319e530e7920f768.tar.gz",
+              "sha256": "319e530e7920f768353e68967d591481bf40d4384b62ac916658743c3fd5779b",
+              "bytes": 11383913
             }
           }
         },
-        "clickstack": {
-          "version": "git-b52adf718944-93f469f258ef",
-          "source_commit": "b52adf7189445882d73d1f769259b7ad6047b2d1",
+        "sandbox-access": {
+          "version": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
+          "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-clickstack-93f469f258ef79eb.tar.gz",
-              "sha256": "93f469f258ef79ebd4c6630c090f8eef710a95ca642bed5876f52935f51a0157",
-              "bytes": 95986588
+            "foundry-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/sandbox-access-f583def9116dbff3.tar.gz",
+              "sha256": "f583def9116dbff317f31eeff7b737e13fdb12a5bb7227d41083ef184e872960",
+              "bytes": 5015582
             }
           }
         },
-        "codex": {
-          "version": "git-3d2ee51ca2d5-b3a7453e3fce",
-          "source_commit": "3d2ee51ca2d5db578f328aa75e20aa22c0197c9a",
+        "sandbox-preview": {
+          "version": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
+          "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-codex-b3a7453e3fce9516.tar.gz",
-              "sha256": "b3a7453e3fce951605ef58f5e4105e69b7ff97ccf4c17a0a477a7648abac3b4b",
-              "bytes": 126275758
-            }
-          }
-        },
-        "discovery": {
-          "version": "git-ec26b56a1062-dd16455fa5de",
-          "source_commit": "ec26b56a10622319ca000c0a667de83f4a42d3f8",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-discovery-dd16455fa5de693d.tar.gz",
-              "sha256": "dd16455fa5de693d3ec76664d777a4e99e64e3809b2861ee21153bf1c9ec0a8f",
-              "bytes": 30492209
-            }
-          }
-        },
-        "go": {
-          "version": "git-e87b10ea2a2c-fcc93c3ca910",
-          "source_commit": "e87b10ea2a2c6c65b80c4374af42b9c02ac9fb20",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-go-fcc93c3ca910c7ac.tar.gz",
-              "sha256": "fcc93c3ca910c7ac3472c7d926f9585a00b6b1286181e299dde119ced0a2e61d",
-              "bytes": 51657574
-            }
-          }
-        },
-        "horde": {
-          "version": "git-0726608f97d7-2c40a64f23c4",
-          "source_commit": "0726608f97d7dd002c4e9973d1c16c0e15c0e054",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-horde-2c40a64f23c4512a.tar.gz",
-              "sha256": "2c40a64f23c4512adf511cbbda99e42bf0df9ad0234782f91028c7f64791c9f6",
-              "bytes": 13161219
-            }
-          }
-        },
-        "minio-client": {
-          "version": "git-7394ce0dd2a8-b26370236553",
-          "source_commit": "7394ce0dd2a80935aded936b09fa12cbb3cb8096",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-minio-client-b26370236553f5e6.tar.gz",
-              "sha256": "b26370236553f5e6511db066b494e4f069e360eb5c03e4a269026cbfcfb55658",
-              "bytes": 10917112
-            }
-          }
-        },
-        "mongodb": {
-          "version": "git-f9eb55a7cc90-3b309ffa22ad",
-          "source_commit": "f9eb55a7cc900f33a722a5b32a0fdbf54385c749",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-mongodb-3b309ffa22ad3616.tar.gz",
-              "sha256": "3b309ffa22ad3616edd05b953179444fa8c97a490fef1d68f261103248bdab3b",
-              "bytes": 111892874
-            }
-          }
-        },
-        "native-tools": {
-          "version": "git-67d8c828e7bd-d465ab6c5161",
-          "source_commit": "67d8c828e7bdc01ba93f8ff79765dd424da0c9d7",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-native-tools-d465ab6c5161fede.tar.gz",
-              "sha256": "d465ab6c5161fede07e35cfc2cd2e2270cbb513139f992662c43895298ca456b",
-              "bytes": 754261
-            }
-          }
-        },
-        "node": {
-          "version": "git-ce7aaf1cee78-b9f78106a5a5",
-          "source_commit": "ce7aaf1cee78b8cf0ce17364260535c418d3ed26",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-node-b9f78106a5a5e602.tar.gz",
-              "sha256": "b9f78106a5a5e602b5a50d1e2d0d01d7907e49a74718483526fbd717ec398050",
-              "bytes": 59137925
-            }
-          }
-        },
-        "postgresql": {
-          "version": "git-083ac033419f-409296c0d85e",
-          "source_commit": "083ac033419f690758508e08c1736089384bbee8",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-postgresql-409296c0d85e1a16.tar.gz",
-              "sha256": "409296c0d85e1a16d17c500bf596ed99e7007bea0c9ddb2587ec0c45bc8d34b0",
-              "bytes": 29244059
-            }
-          }
-        },
-        "releases": {
-          "version": "git-9adf9b8f9bbf-816f89793ea1",
-          "source_commit": "9adf9b8f9bbf59e18b33f4d2a9639d342dc37de6",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-releases-816f89793ea13431.tar.gz",
-              "sha256": "816f89793ea13431439bd1a66246420e331573e7c9cfe524ff2a5944fda6e45f",
-              "bytes": 4234065
-            }
-          }
-        },
-        "runs": {
-          "version": "git-ec26b56a1062-a5a3449f6786",
-          "source_commit": "ec26b56a10622319ca000c0a667de83f4a42d3f8",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-runs-a5a3449f6786f9d4.tar.gz",
-              "sha256": "a5a3449f6786f9d43ad6b75085dcc815547e0a15e844f295ba62bc47d8f1102d",
-              "bytes": 4809166
-            }
-          }
-        },
-        "rust": {
-          "version": "git-48a229ceaefd-8718820964f0",
-          "source_commit": "48a229ceaefd4985c50990b14116b6d856af0985",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-rust-8718820964f034ff.tar.gz",
-              "sha256": "8718820964f034ff533b2617e328d935ded49f2d088f88a2cae2a3b8a7d3831e",
-              "bytes": 199163849
-            }
-          }
-        },
-        "rustfs": {
-          "version": "git-6de965ae3c96-42186008cadd",
-          "source_commit": "6de965ae3c965a78ff819fbcd7acd4aa44177d92",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-rustfs-42186008cadd4b4f.tar.gz",
-              "sha256": "42186008cadd4b4f20ab9a5a2c0a892bc1a5b4f0028da4f4afb6ed54a7c239fb",
-              "bytes": 105793697
-            }
-          }
-        },
-        "signals": {
-          "version": "git-0f1c448f6633-837345141857",
-          "source_commit": "0f1c448f6633615ff96d849c8bff6b278c5762f3",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-signals-8373451418577b16.tar.gz",
-              "sha256": "8373451418577b16ffe3f67c630109cfda1722a1adc918faa14af9ab259062df",
-              "bytes": 4513890
+            "foundry-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/sandbox-preview-1de23c1acfa48e04.tar.gz",
+              "sha256": "1de23c1acfa48e0496f3a164cd52072f18ba3ceb9785f44c152b4cde8d629910",
+              "bytes": 4289065
             }
           }
         },
         "studio": {
-          "version": "git-55d25fb99599-e6cc20606d02",
-          "source_commit": "55d25fb995996193b1269e698342bc7560dd7de5",
+          "version": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
+          "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-studio-e6cc20606d028330.tar.gz",
-              "sha256": "e6cc20606d028330055a84bf4ed91214a378f650a98a5983e687010284364c9c",
-              "bytes": 13483636
+            "foundry-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/studio-86d0fd3202bed6a0.tar.gz",
+              "sha256": "86d0fd3202bed6a03fd54fb6068bb4e064ac768682194bb70a6fb2bd183e588a",
+              "bytes": 19086521
             }
           }
         },
-        "system-helper": {
-          "version": "git-3db28864a579-99260de496f6",
-          "source_commit": "3db28864a5792178d5bbeb8c0684c8ee1bbeb7fa",
+        "zitadel": {
+          "version": "5212a7380abc0e8e8e50949b690bf16248267071",
+          "source_commit": "5212a7380abc0e8e8e50949b690bf16248267071",
           "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-system-helper-99260de496f61cfd.tar.gz",
-              "sha256": "99260de496f61cfd61f2e25181c4f874a090487d651b8f98808a4494d00f52fd",
-              "bytes": 8361100
-            }
-          }
-        },
-        "walgit": {
-          "version": "git-80e9a20b29e2-a857d0d187f4",
-          "source_commit": "80e9a20b29e29aefd16a4dae6f8e274cce85cca5",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-walgit-a857d0d187f4c282.tar.gz",
-              "sha256": "a857d0d187f4c282a0ea49196b85a75e99b1900d2340b975db21bf4235e5aff3",
-              "bytes": 482280847
+            "foundry-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/zitadel-b83bbc3d5a5feb2d.tar.gz",
+              "sha256": "b83bbc3d5a5feb2d2305d5937c7d13d2287eeb9bc6003db067452143d96b72d4",
+              "bytes": 52424995
             }
           }
         }
       },
       "targets": {
-        "local-linux-x86_64": {
+        "foundry-linux-x86_64": {
           "manifest": {
-            "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/manifest.json",
-            "sha256": "30ca32965d56b3a7baf626ebd860b0dd3fb20f8c5172fbaa792901f9ee3297be",
-            "bytes": 13551
+            "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/manifest.json",
+            "sha256": "c4953efdd2cc0623e90ed792b936cca4361fb46a1cbc167703fe32ec224934fa",
+            "bytes": 7335
           },
           "components": [
             "agent",
-            "bridge",
-            "clickhouse",
-            "clickstack",
-            "codex",
-            "discovery",
-            "go",
-            "horde",
-            "minio-client",
-            "mongodb",
-            "native-tools",
-            "node",
-            "postgresql",
-            "releases",
-            "runs",
-            "rust",
-            "rustfs",
-            "signals",
+            "openshell",
+            "openshell-kata",
+            "sandbox-access",
+            "sandbox-preview",
             "studio",
-            "system-helper",
-            "walgit"
+            "zitadel"
           ]
         }
       },
@@ -274,270 +106,102 @@
       }
     },
     "early-release": {
-      "generation": 4,
-      "release_id": "system-v0.1.12-native.2-small.1",
+      "generation": 5,
+      "release_id": "foundry-v0.1.12",
       "components": {
         "agent": {
-          "version": "git-55d25fb99599-915ef082b5ca",
-          "source_commit": "55d25fb995996193b1269e698342bc7560dd7de5",
+          "version": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
+          "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-agent-915ef082b5ca562b.tar.gz",
-              "sha256": "915ef082b5ca562b63f32bcdaf49253b3f8bd5a8df5e359dc37b76cf18c02baf",
-              "bytes": 38101117
+            "foundry-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/agent-3a51a88a2bf42ae4.tar.gz",
+              "sha256": "3a51a88a2bf42ae4bf23bc45761e0dcbaace60c907586105cbf9ab63640dc823",
+              "bytes": 37481600
             }
           }
         },
-        "bridge": {
-          "version": "git-55d25fb99599-bb91da2db98c",
-          "source_commit": "55d25fb995996193b1269e698342bc7560dd7de5",
+        "openshell": {
+          "version": "0.1.6-system.1",
+          "source_commit": "c3d710e6149b2481c1188ee2a270c02109d08d5e",
           "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-bridge-bb91da2db98ce331.tar.gz",
-              "sha256": "bb91da2db98ce331c189247fa81a230e18d7deae62ca3051231462db880f28bd",
-              "bytes": 2894524
+            "foundry-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/openshell-7a1e5d19e9947ef3.tar.gz",
+              "sha256": "7a1e5d19e9947ef3df95233961f95f7e02d697253cec34c52ed6ec92d018e4d7",
+              "bytes": 55617373
             }
           }
         },
-        "clickhouse": {
-          "version": "git-20fcd0f7eb7e-14bc5b5dc7da",
-          "source_commit": "20fcd0f7eb7ec2fdb7419f1c3c0f1d9b6669b8c9",
+        "openshell-kata": {
+          "version": "ea70f55c0da420b9de9bc778ee3554581021138d",
+          "source_commit": "ea70f55c0da420b9de9bc778ee3554581021138d",
           "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-clickhouse-14bc5b5dc7da2757.tar.gz",
-              "sha256": "14bc5b5dc7da27578f5d3914f423590843465e08769081de6761f01f252145f1",
-              "bytes": 234584736
+            "foundry-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/openshell-kata-319e530e7920f768.tar.gz",
+              "sha256": "319e530e7920f768353e68967d591481bf40d4384b62ac916658743c3fd5779b",
+              "bytes": 11383913
             }
           }
         },
-        "clickstack": {
-          "version": "git-b52adf718944-93f469f258ef",
-          "source_commit": "b52adf7189445882d73d1f769259b7ad6047b2d1",
+        "sandbox-access": {
+          "version": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
+          "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-clickstack-93f469f258ef79eb.tar.gz",
-              "sha256": "93f469f258ef79ebd4c6630c090f8eef710a95ca642bed5876f52935f51a0157",
-              "bytes": 95986588
+            "foundry-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/sandbox-access-f583def9116dbff3.tar.gz",
+              "sha256": "f583def9116dbff317f31eeff7b737e13fdb12a5bb7227d41083ef184e872960",
+              "bytes": 5015582
             }
           }
         },
-        "codex": {
-          "version": "git-3d2ee51ca2d5-b3a7453e3fce",
-          "source_commit": "3d2ee51ca2d5db578f328aa75e20aa22c0197c9a",
+        "sandbox-preview": {
+          "version": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
+          "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-codex-b3a7453e3fce9516.tar.gz",
-              "sha256": "b3a7453e3fce951605ef58f5e4105e69b7ff97ccf4c17a0a477a7648abac3b4b",
-              "bytes": 126275758
-            }
-          }
-        },
-        "discovery": {
-          "version": "git-ec26b56a1062-dd16455fa5de",
-          "source_commit": "ec26b56a10622319ca000c0a667de83f4a42d3f8",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-discovery-dd16455fa5de693d.tar.gz",
-              "sha256": "dd16455fa5de693d3ec76664d777a4e99e64e3809b2861ee21153bf1c9ec0a8f",
-              "bytes": 30492209
-            }
-          }
-        },
-        "go": {
-          "version": "git-e87b10ea2a2c-fcc93c3ca910",
-          "source_commit": "e87b10ea2a2c6c65b80c4374af42b9c02ac9fb20",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-go-fcc93c3ca910c7ac.tar.gz",
-              "sha256": "fcc93c3ca910c7ac3472c7d926f9585a00b6b1286181e299dde119ced0a2e61d",
-              "bytes": 51657574
-            }
-          }
-        },
-        "horde": {
-          "version": "git-0726608f97d7-2c40a64f23c4",
-          "source_commit": "0726608f97d7dd002c4e9973d1c16c0e15c0e054",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-horde-2c40a64f23c4512a.tar.gz",
-              "sha256": "2c40a64f23c4512adf511cbbda99e42bf0df9ad0234782f91028c7f64791c9f6",
-              "bytes": 13161219
-            }
-          }
-        },
-        "minio-client": {
-          "version": "git-7394ce0dd2a8-b26370236553",
-          "source_commit": "7394ce0dd2a80935aded936b09fa12cbb3cb8096",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-minio-client-b26370236553f5e6.tar.gz",
-              "sha256": "b26370236553f5e6511db066b494e4f069e360eb5c03e4a269026cbfcfb55658",
-              "bytes": 10917112
-            }
-          }
-        },
-        "mongodb": {
-          "version": "git-f9eb55a7cc90-3b309ffa22ad",
-          "source_commit": "f9eb55a7cc900f33a722a5b32a0fdbf54385c749",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-mongodb-3b309ffa22ad3616.tar.gz",
-              "sha256": "3b309ffa22ad3616edd05b953179444fa8c97a490fef1d68f261103248bdab3b",
-              "bytes": 111892874
-            }
-          }
-        },
-        "native-tools": {
-          "version": "git-67d8c828e7bd-d465ab6c5161",
-          "source_commit": "67d8c828e7bdc01ba93f8ff79765dd424da0c9d7",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-native-tools-d465ab6c5161fede.tar.gz",
-              "sha256": "d465ab6c5161fede07e35cfc2cd2e2270cbb513139f992662c43895298ca456b",
-              "bytes": 754261
-            }
-          }
-        },
-        "node": {
-          "version": "git-ce7aaf1cee78-b9f78106a5a5",
-          "source_commit": "ce7aaf1cee78b8cf0ce17364260535c418d3ed26",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-node-b9f78106a5a5e602.tar.gz",
-              "sha256": "b9f78106a5a5e602b5a50d1e2d0d01d7907e49a74718483526fbd717ec398050",
-              "bytes": 59137925
-            }
-          }
-        },
-        "postgresql": {
-          "version": "git-083ac033419f-409296c0d85e",
-          "source_commit": "083ac033419f690758508e08c1736089384bbee8",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-postgresql-409296c0d85e1a16.tar.gz",
-              "sha256": "409296c0d85e1a16d17c500bf596ed99e7007bea0c9ddb2587ec0c45bc8d34b0",
-              "bytes": 29244059
-            }
-          }
-        },
-        "releases": {
-          "version": "git-9adf9b8f9bbf-816f89793ea1",
-          "source_commit": "9adf9b8f9bbf59e18b33f4d2a9639d342dc37de6",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-releases-816f89793ea13431.tar.gz",
-              "sha256": "816f89793ea13431439bd1a66246420e331573e7c9cfe524ff2a5944fda6e45f",
-              "bytes": 4234065
-            }
-          }
-        },
-        "runs": {
-          "version": "git-ec26b56a1062-a5a3449f6786",
-          "source_commit": "ec26b56a10622319ca000c0a667de83f4a42d3f8",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-runs-a5a3449f6786f9d4.tar.gz",
-              "sha256": "a5a3449f6786f9d43ad6b75085dcc815547e0a15e844f295ba62bc47d8f1102d",
-              "bytes": 4809166
-            }
-          }
-        },
-        "rust": {
-          "version": "git-48a229ceaefd-8718820964f0",
-          "source_commit": "48a229ceaefd4985c50990b14116b6d856af0985",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-rust-8718820964f034ff.tar.gz",
-              "sha256": "8718820964f034ff533b2617e328d935ded49f2d088f88a2cae2a3b8a7d3831e",
-              "bytes": 199163849
-            }
-          }
-        },
-        "rustfs": {
-          "version": "git-6de965ae3c96-42186008cadd",
-          "source_commit": "6de965ae3c965a78ff819fbcd7acd4aa44177d92",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-rustfs-42186008cadd4b4f.tar.gz",
-              "sha256": "42186008cadd4b4f20ab9a5a2c0a892bc1a5b4f0028da4f4afb6ed54a7c239fb",
-              "bytes": 105793697
-            }
-          }
-        },
-        "signals": {
-          "version": "git-0f1c448f6633-837345141857",
-          "source_commit": "0f1c448f6633615ff96d849c8bff6b278c5762f3",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-signals-8373451418577b16.tar.gz",
-              "sha256": "8373451418577b16ffe3f67c630109cfda1722a1adc918faa14af9ab259062df",
-              "bytes": 4513890
+            "foundry-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/sandbox-preview-1de23c1acfa48e04.tar.gz",
+              "sha256": "1de23c1acfa48e0496f3a164cd52072f18ba3ceb9785f44c152b4cde8d629910",
+              "bytes": 4289065
             }
           }
         },
         "studio": {
-          "version": "git-55d25fb99599-e6cc20606d02",
-          "source_commit": "55d25fb995996193b1269e698342bc7560dd7de5",
+          "version": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
+          "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-studio-e6cc20606d028330.tar.gz",
-              "sha256": "e6cc20606d028330055a84bf4ed91214a378f650a98a5983e687010284364c9c",
-              "bytes": 13483636
+            "foundry-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/studio-86d0fd3202bed6a0.tar.gz",
+              "sha256": "86d0fd3202bed6a03fd54fb6068bb4e064ac768682194bb70a6fb2bd183e588a",
+              "bytes": 19086521
             }
           }
         },
-        "system-helper": {
-          "version": "git-3db28864a579-99260de496f6",
-          "source_commit": "3db28864a5792178d5bbeb8c0684c8ee1bbeb7fa",
+        "zitadel": {
+          "version": "5212a7380abc0e8e8e50949b690bf16248267071",
+          "source_commit": "5212a7380abc0e8e8e50949b690bf16248267071",
           "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-system-helper-99260de496f61cfd.tar.gz",
-              "sha256": "99260de496f61cfd61f2e25181c4f874a090487d651b8f98808a4494d00f52fd",
-              "bytes": 8361100
-            }
-          }
-        },
-        "walgit": {
-          "version": "git-80e9a20b29e2-a857d0d187f4",
-          "source_commit": "80e9a20b29e29aefd16a4dae6f8e274cce85cca5",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-walgit-a857d0d187f4c282.tar.gz",
-              "sha256": "a857d0d187f4c282a0ea49196b85a75e99b1900d2340b975db21bf4235e5aff3",
-              "bytes": 482280847
+            "foundry-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/zitadel-b83bbc3d5a5feb2d.tar.gz",
+              "sha256": "b83bbc3d5a5feb2d2305d5937c7d13d2287eeb9bc6003db067452143d96b72d4",
+              "bytes": 52424995
             }
           }
         }
       },
       "targets": {
-        "local-linux-x86_64": {
+        "foundry-linux-x86_64": {
           "manifest": {
-            "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/manifest.json",
-            "sha256": "30ca32965d56b3a7baf626ebd860b0dd3fb20f8c5172fbaa792901f9ee3297be",
-            "bytes": 13551
+            "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/manifest.json",
+            "sha256": "c4953efdd2cc0623e90ed792b936cca4361fb46a1cbc167703fe32ec224934fa",
+            "bytes": 7335
           },
           "components": [
             "agent",
-            "bridge",
-            "clickhouse",
-            "clickstack",
-            "codex",
-            "discovery",
-            "go",
-            "horde",
-            "minio-client",
-            "mongodb",
-            "native-tools",
-            "node",
-            "postgresql",
-            "releases",
-            "runs",
-            "rust",
-            "rustfs",
-            "signals",
+            "openshell",
+            "openshell-kata",
+            "sandbox-access",
+            "sandbox-preview",
             "studio",
-            "system-helper",
-            "walgit"
+            "zitadel"
           ]
         }
       },
@@ -546,270 +210,102 @@
       }
     },
     "developer-preview": {
-      "generation": 4,
-      "release_id": "system-v0.1.12-native.2-small.1",
+      "generation": 5,
+      "release_id": "foundry-v0.1.12",
       "components": {
         "agent": {
-          "version": "git-55d25fb99599-915ef082b5ca",
-          "source_commit": "55d25fb995996193b1269e698342bc7560dd7de5",
+          "version": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
+          "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-agent-915ef082b5ca562b.tar.gz",
-              "sha256": "915ef082b5ca562b63f32bcdaf49253b3f8bd5a8df5e359dc37b76cf18c02baf",
-              "bytes": 38101117
+            "foundry-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/agent-3a51a88a2bf42ae4.tar.gz",
+              "sha256": "3a51a88a2bf42ae4bf23bc45761e0dcbaace60c907586105cbf9ab63640dc823",
+              "bytes": 37481600
             }
           }
         },
-        "bridge": {
-          "version": "git-55d25fb99599-bb91da2db98c",
-          "source_commit": "55d25fb995996193b1269e698342bc7560dd7de5",
+        "openshell": {
+          "version": "0.1.6-system.1",
+          "source_commit": "c3d710e6149b2481c1188ee2a270c02109d08d5e",
           "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-bridge-bb91da2db98ce331.tar.gz",
-              "sha256": "bb91da2db98ce331c189247fa81a230e18d7deae62ca3051231462db880f28bd",
-              "bytes": 2894524
+            "foundry-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/openshell-7a1e5d19e9947ef3.tar.gz",
+              "sha256": "7a1e5d19e9947ef3df95233961f95f7e02d697253cec34c52ed6ec92d018e4d7",
+              "bytes": 55617373
             }
           }
         },
-        "clickhouse": {
-          "version": "git-20fcd0f7eb7e-14bc5b5dc7da",
-          "source_commit": "20fcd0f7eb7ec2fdb7419f1c3c0f1d9b6669b8c9",
+        "openshell-kata": {
+          "version": "ea70f55c0da420b9de9bc778ee3554581021138d",
+          "source_commit": "ea70f55c0da420b9de9bc778ee3554581021138d",
           "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-clickhouse-14bc5b5dc7da2757.tar.gz",
-              "sha256": "14bc5b5dc7da27578f5d3914f423590843465e08769081de6761f01f252145f1",
-              "bytes": 234584736
+            "foundry-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/openshell-kata-319e530e7920f768.tar.gz",
+              "sha256": "319e530e7920f768353e68967d591481bf40d4384b62ac916658743c3fd5779b",
+              "bytes": 11383913
             }
           }
         },
-        "clickstack": {
-          "version": "git-b52adf718944-93f469f258ef",
-          "source_commit": "b52adf7189445882d73d1f769259b7ad6047b2d1",
+        "sandbox-access": {
+          "version": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
+          "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-clickstack-93f469f258ef79eb.tar.gz",
-              "sha256": "93f469f258ef79ebd4c6630c090f8eef710a95ca642bed5876f52935f51a0157",
-              "bytes": 95986588
+            "foundry-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/sandbox-access-f583def9116dbff3.tar.gz",
+              "sha256": "f583def9116dbff317f31eeff7b737e13fdb12a5bb7227d41083ef184e872960",
+              "bytes": 5015582
             }
           }
         },
-        "codex": {
-          "version": "git-3d2ee51ca2d5-b3a7453e3fce",
-          "source_commit": "3d2ee51ca2d5db578f328aa75e20aa22c0197c9a",
+        "sandbox-preview": {
+          "version": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
+          "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-codex-b3a7453e3fce9516.tar.gz",
-              "sha256": "b3a7453e3fce951605ef58f5e4105e69b7ff97ccf4c17a0a477a7648abac3b4b",
-              "bytes": 126275758
-            }
-          }
-        },
-        "discovery": {
-          "version": "git-ec26b56a1062-dd16455fa5de",
-          "source_commit": "ec26b56a10622319ca000c0a667de83f4a42d3f8",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-discovery-dd16455fa5de693d.tar.gz",
-              "sha256": "dd16455fa5de693d3ec76664d777a4e99e64e3809b2861ee21153bf1c9ec0a8f",
-              "bytes": 30492209
-            }
-          }
-        },
-        "go": {
-          "version": "git-e87b10ea2a2c-fcc93c3ca910",
-          "source_commit": "e87b10ea2a2c6c65b80c4374af42b9c02ac9fb20",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-go-fcc93c3ca910c7ac.tar.gz",
-              "sha256": "fcc93c3ca910c7ac3472c7d926f9585a00b6b1286181e299dde119ced0a2e61d",
-              "bytes": 51657574
-            }
-          }
-        },
-        "horde": {
-          "version": "git-0726608f97d7-2c40a64f23c4",
-          "source_commit": "0726608f97d7dd002c4e9973d1c16c0e15c0e054",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-horde-2c40a64f23c4512a.tar.gz",
-              "sha256": "2c40a64f23c4512adf511cbbda99e42bf0df9ad0234782f91028c7f64791c9f6",
-              "bytes": 13161219
-            }
-          }
-        },
-        "minio-client": {
-          "version": "git-7394ce0dd2a8-b26370236553",
-          "source_commit": "7394ce0dd2a80935aded936b09fa12cbb3cb8096",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-minio-client-b26370236553f5e6.tar.gz",
-              "sha256": "b26370236553f5e6511db066b494e4f069e360eb5c03e4a269026cbfcfb55658",
-              "bytes": 10917112
-            }
-          }
-        },
-        "mongodb": {
-          "version": "git-f9eb55a7cc90-3b309ffa22ad",
-          "source_commit": "f9eb55a7cc900f33a722a5b32a0fdbf54385c749",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-mongodb-3b309ffa22ad3616.tar.gz",
-              "sha256": "3b309ffa22ad3616edd05b953179444fa8c97a490fef1d68f261103248bdab3b",
-              "bytes": 111892874
-            }
-          }
-        },
-        "native-tools": {
-          "version": "git-67d8c828e7bd-d465ab6c5161",
-          "source_commit": "67d8c828e7bdc01ba93f8ff79765dd424da0c9d7",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-native-tools-d465ab6c5161fede.tar.gz",
-              "sha256": "d465ab6c5161fede07e35cfc2cd2e2270cbb513139f992662c43895298ca456b",
-              "bytes": 754261
-            }
-          }
-        },
-        "node": {
-          "version": "git-ce7aaf1cee78-b9f78106a5a5",
-          "source_commit": "ce7aaf1cee78b8cf0ce17364260535c418d3ed26",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-node-b9f78106a5a5e602.tar.gz",
-              "sha256": "b9f78106a5a5e602b5a50d1e2d0d01d7907e49a74718483526fbd717ec398050",
-              "bytes": 59137925
-            }
-          }
-        },
-        "postgresql": {
-          "version": "git-083ac033419f-409296c0d85e",
-          "source_commit": "083ac033419f690758508e08c1736089384bbee8",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-postgresql-409296c0d85e1a16.tar.gz",
-              "sha256": "409296c0d85e1a16d17c500bf596ed99e7007bea0c9ddb2587ec0c45bc8d34b0",
-              "bytes": 29244059
-            }
-          }
-        },
-        "releases": {
-          "version": "git-9adf9b8f9bbf-816f89793ea1",
-          "source_commit": "9adf9b8f9bbf59e18b33f4d2a9639d342dc37de6",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-releases-816f89793ea13431.tar.gz",
-              "sha256": "816f89793ea13431439bd1a66246420e331573e7c9cfe524ff2a5944fda6e45f",
-              "bytes": 4234065
-            }
-          }
-        },
-        "runs": {
-          "version": "git-ec26b56a1062-a5a3449f6786",
-          "source_commit": "ec26b56a10622319ca000c0a667de83f4a42d3f8",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-runs-a5a3449f6786f9d4.tar.gz",
-              "sha256": "a5a3449f6786f9d43ad6b75085dcc815547e0a15e844f295ba62bc47d8f1102d",
-              "bytes": 4809166
-            }
-          }
-        },
-        "rust": {
-          "version": "git-48a229ceaefd-8718820964f0",
-          "source_commit": "48a229ceaefd4985c50990b14116b6d856af0985",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-rust-8718820964f034ff.tar.gz",
-              "sha256": "8718820964f034ff533b2617e328d935ded49f2d088f88a2cae2a3b8a7d3831e",
-              "bytes": 199163849
-            }
-          }
-        },
-        "rustfs": {
-          "version": "git-6de965ae3c96-42186008cadd",
-          "source_commit": "6de965ae3c965a78ff819fbcd7acd4aa44177d92",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-rustfs-42186008cadd4b4f.tar.gz",
-              "sha256": "42186008cadd4b4f20ab9a5a2c0a892bc1a5b4f0028da4f4afb6ed54a7c239fb",
-              "bytes": 105793697
-            }
-          }
-        },
-        "signals": {
-          "version": "git-0f1c448f6633-837345141857",
-          "source_commit": "0f1c448f6633615ff96d849c8bff6b278c5762f3",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-signals-8373451418577b16.tar.gz",
-              "sha256": "8373451418577b16ffe3f67c630109cfda1722a1adc918faa14af9ab259062df",
-              "bytes": 4513890
+            "foundry-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/sandbox-preview-1de23c1acfa48e04.tar.gz",
+              "sha256": "1de23c1acfa48e0496f3a164cd52072f18ba3ceb9785f44c152b4cde8d629910",
+              "bytes": 4289065
             }
           }
         },
         "studio": {
-          "version": "git-55d25fb99599-e6cc20606d02",
-          "source_commit": "55d25fb995996193b1269e698342bc7560dd7de5",
+          "version": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
+          "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
           "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-studio-e6cc20606d028330.tar.gz",
-              "sha256": "e6cc20606d028330055a84bf4ed91214a378f650a98a5983e687010284364c9c",
-              "bytes": 13483636
+            "foundry-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/studio-86d0fd3202bed6a0.tar.gz",
+              "sha256": "86d0fd3202bed6a03fd54fb6068bb4e064ac768682194bb70a6fb2bd183e588a",
+              "bytes": 19086521
             }
           }
         },
-        "system-helper": {
-          "version": "git-3db28864a579-99260de496f6",
-          "source_commit": "3db28864a5792178d5bbeb8c0684c8ee1bbeb7fa",
+        "zitadel": {
+          "version": "5212a7380abc0e8e8e50949b690bf16248267071",
+          "source_commit": "5212a7380abc0e8e8e50949b690bf16248267071",
           "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-system-helper-99260de496f61cfd.tar.gz",
-              "sha256": "99260de496f61cfd61f2e25181c4f874a090487d651b8f98808a4494d00f52fd",
-              "bytes": 8361100
-            }
-          }
-        },
-        "walgit": {
-          "version": "git-80e9a20b29e2-a857d0d187f4",
-          "source_commit": "80e9a20b29e29aefd16a4dae6f8e274cce85cca5",
-          "artifacts": {
-            "local-linux-x86_64": {
-              "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-walgit-a857d0d187f4c282.tar.gz",
-              "sha256": "a857d0d187f4c282a0ea49196b85a75e99b1900d2340b975db21bf4235e5aff3",
-              "bytes": 482280847
+            "foundry-linux-x86_64": {
+              "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/zitadel-b83bbc3d5a5feb2d.tar.gz",
+              "sha256": "b83bbc3d5a5feb2d2305d5937c7d13d2287eeb9bc6003db067452143d96b72d4",
+              "bytes": 52424995
             }
           }
         }
       },
       "targets": {
-        "local-linux-x86_64": {
+        "foundry-linux-x86_64": {
           "manifest": {
-            "uri": "gs://oss-foundry-system-artifacts/releases/system-v0.1.12-native.2-small.1/manifest.json",
-            "sha256": "30ca32965d56b3a7baf626ebd860b0dd3fb20f8c5172fbaa792901f9ee3297be",
-            "bytes": 13551
+            "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/manifest.json",
+            "sha256": "c4953efdd2cc0623e90ed792b936cca4361fb46a1cbc167703fe32ec224934fa",
+            "bytes": 7335
           },
           "components": [
             "agent",
-            "bridge",
-            "clickhouse",
-            "clickstack",
-            "codex",
-            "discovery",
-            "go",
-            "horde",
-            "minio-client",
-            "mongodb",
-            "native-tools",
-            "node",
-            "postgresql",
-            "releases",
-            "runs",
-            "rust",
-            "rustfs",
-            "signals",
+            "openshell",
+            "openshell-kata",
+            "sandbox-access",
+            "sandbox-preview",
             "studio",
-            "system-helper",
-            "walgit"
+            "zitadel"
           ]
         }
       },

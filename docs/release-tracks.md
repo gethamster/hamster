@@ -167,7 +167,9 @@ Providing an empty canary map for preflight does not enable scheduling. After
 the supported readers are installed and target canaries qualified, an explicitly
 non-validation dispatch or the enabled schedule can perform the normal cycle.
 
-The committed bootstrap manifest currently covers only `local-linux-x86_64`.
+The committed bootstrap manifest selects the existing signed Foundry v0.1.12
+combination for all three tracks and covers only `foundry-linux-x86_64`. This
+combination includes the identity service required by the current Studio.
 Other deployment targets remain held until their matching artifacts are
 qualified. Merging this implementation does not install bridge readers, enroll
 canaries, or publish the new format; the rollout remains incomplete until real
