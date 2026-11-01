@@ -418,20 +418,7 @@ pub async fn native_tools(
         Orientation,
         "Perform a typed owning workspace action against its expected version. Preserve the operation ID and exact payload on uncertainty. Human approvals are separate assigned decisions."
     );
-    tool!(
-        crate::delivery_tools::WorkStart,
-        "system_work_start",
-        "workspace.command",
-        Delivery,
-        "Start Delivery for this exact existing work thread using Studio's owning Build command and the owning service's configured execution profile; model/provider are not selectable arguments. First inspect the current work version and exact artifact review receipts. Preserve operationId and expectedVersion on an uncertain reply; the owning runId establishes the Run binding. This tool cannot approve artifacts, accept or release work."
-    );
-    tool!(
-        crate::delivery_tools::WorkInspect,
-        "system_work_inspect",
-        "workspace.context",
-        Delivery,
-        "Read compact owning Delivery evidence for an exact work thread: current work version, backend project and Run, revision/preview identities, assigned worker questions and immutable artifact-version/checkpoint review receipts. Missing or unavailable evidence is not completion or approval."
-    );
+
     tool!(
         crate::delivery_tools::CheckpointEvidence,
         "system_checkpoint_evidence",
@@ -439,13 +426,7 @@ pub async fn native_tools(
         Artifacts,
         "Read compact evidence for an exact authorized document checkpoint: document/checkpoint IDs, sequence, any owning version and context/source references, and canonical SHA-256 document/body/content digests. Compare contentDigest to check whether two checkpoints contain the same document and body; checkpoint IDs and sequences can differ. Digests prove content equivalence only, never review or approval. Use system_context document_revision for the full snapshot when its contents are needed."
     );
-    tool!(
-        crate::delivery_tools::WorkAnswerQuestion,
-        "system_work_answer_question",
-        "workspace.command",
-        Delivery,
-        "Answer an actual assigned non-human-only Delivery worker question using the exact Studio questionId and current work expectedVersion returned by inspection. Preserve operationId and exact answer on uncertainty. Studio validates the same owning Run/question route and responder; this tool never attests a human or answers protected approvals."
-    );
+
     tool!(
         DocumentRead,
         "system_read_document",

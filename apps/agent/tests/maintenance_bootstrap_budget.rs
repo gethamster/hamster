@@ -408,22 +408,12 @@ fn full_skill_catalog(fixture: &Fixture) -> anyhow::Result<String> {
     Ok(format_available_skills_section(&skills, None).expect("actual nonempty skill catalog"))
 }
 fn validate_input(call: &Call) -> anyhow::Result<()> {
-    use system_agent::{
-        delivery_tools::{WorkInspect, WorkStart},
-        workflows::{
-            ContextQuery, CreateThread, DocumentEdit, DocumentRead, InvocationFinish,
-            WorkspaceCommand,
-        },
+    use system_agent::workflows::{
+        ContextQuery, CreateThread, DocumentEdit, DocumentRead, InvocationFinish, WorkspaceCommand,
     };
     match call.name.as_str() {
         "system_create_thread" => {
             serde_json::from_value::<CreateThread>(call.input.clone())?;
-        }
-        "system_work_start" => {
-            serde_json::from_value::<WorkStart>(call.input.clone())?;
-        }
-        "system_work_inspect" => {
-            serde_json::from_value::<WorkInspect>(call.input.clone())?;
         }
         "system_context" => {
             serde_json::from_value::<ContextQuery>(call.input.clone())?;
@@ -657,6 +647,20 @@ async fn pg_bootstrap_full_native_catalog_fits_original_aggregate_input_budget()
     }
     peer.lock().unwrap().context = fixture.ordinary_context.clone();
     let broad_tools = catalog(&auth).await?;
+    for name in [
+        "system_work_start",
+        "system_work_inspect",
+        "system_work_answer_question",
+    ] {
+        assert!(
+            !broad_tools.contains_key(name),
+            "retired native tool is still advertised: {name}"
+        );
+        assert!(
+            !projected_tools.contains_key(name),
+            "retired tool leaked into maintenance: {name}"
+        );
+    }
     assert!(broad_tools.contains_key("system_orient"));
     assert!(broad_tools.contains_key("knowledge_search"));
     assert!(broad_tools.len() > projected_tools.len());
@@ -689,49 +693,23 @@ async fn pg_bootstrap_full_native_catalog_fits_original_aggregate_input_budget()
     tools.extend(framework_specifications()?);
     let mut kinds = vec![];
     for journey in &fixture.journeys {
-        assert!(["create", "reconcile", "unknown"].contains(&journey.kind.as_str()));
+        assert!(["held", "reconcile", "unknown"].contains(&journey.kind.as_str()));
         kinds.push(journey.kind.as_str());
         let calls: Vec<_> = journey.rounds.iter().flat_map(|r| &r.tool_calls).collect();
-        if journey.kind == "create" {
-            let bootstrap = &journey
-                .claim_context
-                .as_ref()
-                .unwrap_or(&fixture.claim_context)["maintenance"];
-            assert_eq!(
-                bootstrap["work"],
-                json!([]),
-                "create requires actual authoritative empty inventory"
-            );
-            assert_eq!(bootstrap["target"]["kind"], "project");
-            assert_eq!(
-                bootstrap["target"]["id"],
-                bootstrap["projectBinding"]["projectId"]
-            );
-        } else {
-            assert!(
-                calls
-                    .iter()
-                    .any(|c| ["system_context", "system_work_inspect"].contains(&c.name.as_str())),
-                "reconcile must inspect the existing owning state"
-            );
-        }
-        if journey.kind == "create" {
-            assert_eq!(
-                calls
-                    .iter()
-                    .filter(|c| c.name == "system_create_thread")
-                    .count(),
-                1
-            );
-            assert!(calls.iter().any(|c| c.name == "system_work_start"
-                || (c.name == "system_workspace_command"
-                    && c.input["command"]["action"] == "build")));
-        } else {
-            assert!(
-                !calls.iter().any(|c| c.name == "system_create_thread"),
-                "reconcile/unknown must preserve existing work identity"
-            );
-        }
+        assert!(
+            calls.iter().any(|c| c.name == "system_context"),
+            "retained work is read through current context"
+        );
+        assert!(
+            !calls.iter().any(|c| [
+                "system_create_thread",
+                "system_work_start",
+                "system_work_inspect",
+                "system_work_answer_question"
+            ]
+            .contains(&c.name.as_str())),
+            "held/reconcile journeys cannot create work or use retired tools"
+        );
         if journey.kind != "unknown" {
             assert!(
                 calls
@@ -794,7 +772,7 @@ async fn pg_bootstrap_full_native_catalog_fits_original_aggregate_input_budget()
             "nativeTools":projected_tools.len(),"frameworkTools":9,"ordinaryTools":broad_tools.len(),"reservations":reserves})
         );
     }
-    assert!(kinds.contains(&"create") && kinds.contains(&"reconcile"));
+    assert!(kinds.contains(&"held") && kinds.contains(&"reconcile"));
     server.abort();
     Ok(())
 }

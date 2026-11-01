@@ -64,8 +64,8 @@ pub(super) async fn unknown_without_run(
     privacy_and_overflow(state, ctx, child, active_child, operation).await?;
     for required in [
         "never Build or retry a no-Run child",
-        "does not duplicate blocked or active work",
-        "if eligibility or overlap is uncertain, submit nothing",
+        "New Build admission is retired",
+        "do not create or submit replacement work",
         "invocation.finish even when every batch is blocked",
         "blocked-only report may have an empty receiptRefs list",
     ] {

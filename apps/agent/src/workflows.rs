@@ -45,7 +45,6 @@ pub enum WorkspaceAction {
         reviewer_id: String,
         version: i64,
     },
-    Build {},
     Feedback {
         commit: String,
         text: String,
@@ -106,8 +105,7 @@ impl WorkspaceAction {
             Self::CreateArtifact { .. }
             | Self::ArtifactMetadata { .. }
             | Self::RequestReview { .. } => ToolGroup::Artifacts,
-            Self::Build { .. }
-            | Self::Feedback { .. }
+            Self::Feedback { .. }
             | Self::Retry { .. }
             | Self::Stop { .. }
             | Self::AnswerQuestion { .. }
@@ -117,8 +115,7 @@ impl WorkspaceAction {
     }
     pub fn effect(&self) -> Effect {
         match self {
-            Self::Build { .. }
-            | Self::Feedback { .. }
+            Self::Feedback { .. }
             | Self::Retry { .. }
             | Self::Stop { .. }
             | Self::AnswerQuestion { .. }

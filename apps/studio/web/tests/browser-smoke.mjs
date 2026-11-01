@@ -2,14 +2,14 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 
-const base = (process.env.STUDIO_PUBLIC_ORIGIN ?? process.env.STUDIO_PUBLIC_ORIGIN) || 'http://127.0.0.1:17310';
-const token = (process.env.STUDIO_SMOKE_TOKEN ?? process.env.STUDIO_SMOKE_TOKEN);
+const base = process.env.STUDIO_PUBLIC_ORIGIN || 'http://127.0.0.1:17310';
+const token = process.env.STUDIO_SMOKE_TOKEN;
 if (!token) throw new Error('Set the isolated candidate STUDIO_SMOKE_TOKEN in your environment.');
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
 const context = await browser.newContext({ baseURL: base, viewport: { width: 1440, height: 1000 } });
 const failures = [];
 try {
-  const login = await context.request.post('/auth/smoke', { headers: { 'X-Studio-Smoke-Token': token, Origin: base }, data: { identity: (process.env.STUDIO_SMOKE_IDENTITY ?? process.env.STUDIO_SMOKE_IDENTITY) || 'browser-owner', name: 'Browser owner' } });
+  const login = await context.request.post('/auth/smoke', { headers: { 'X-Studio-Smoke-Token': token, Origin: base }, data: { identity: process.env.STUDIO_SMOKE_IDENTITY || 'browser-owner', name: 'Browser owner' } });
   assert.equal(login.status(), 200, await login.text());
   const session = await (await context.request.get('/auth/session')).json();
   assert.ok(session.organizations.length, 'The smoke identity must have an invited organization.');
@@ -23,6 +23,9 @@ try {
   await page.getByRole('heading', { name: title, exact: true }).waitFor();
   const threadId = new URLSearchParams(new URL(page.url()).hash.slice(1)).get('thread');
   assert.ok(threadId);
+  // A fresh native thread must not offer the retired Build setup.
+  assert.equal(await page.getByRole('button', { name: 'Prototype', exact: true }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Agree brief & build prototype', exact: true }).count(), 0);
   // Documents are agent-authored OKF files; Studio shows no editor (ADR 0007).
   assert.equal(await page.locator('[contenteditable=true]').count(), 0);
   await page.getByRole('button', { name: 'Links', exact: true }).click();

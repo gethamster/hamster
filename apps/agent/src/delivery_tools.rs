@@ -11,14 +11,6 @@ use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WorkStart {
-    pub thread_id: String,
-    pub operation_id: String,
-    pub expected_version: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkInspect {
     pub thread_id: String,
 }
@@ -57,6 +49,9 @@ pub(crate) fn effect(name: &str) -> Option<Effect> {
 }
 
 pub(crate) fn admitted(name: &str, capabilities: &[String]) -> bool {
+    if name == "system_work_start" {
+        return false;
+    }
     marker(name).is_none_or(|marker| {
         capabilities.iter().any(|cap| cap == marker)
             && capabilities.iter().any(|cap| cap == "workspace.command")
@@ -70,6 +65,9 @@ pub(crate) fn catalog_admitted(
     capabilities: Option<&[String]>,
     auth: &SessionAuthContext,
 ) -> bool {
+    if name == "system_work_start" {
+        return false;
+    }
     if marker(name).is_none() {
         return true;
     }
@@ -78,14 +76,9 @@ pub(crate) fn catalog_admitted(
         None => {
             matches!(auth.authenticator.as_str(), "studio-service")
                 && auth.principal_type == "service"
-                && ![
-                    "studio_automation_grant_id",
-                    "studio_external_grant_id",
-                    "studio_automation_grant_id",
-                    "studio_external_grant_id",
-                ]
-                .iter()
-                .any(|key| auth.attributes.contains_key(*key))
+                && !["studio_automation_grant_id", "studio_external_grant_id"]
+                    .iter()
+                    .any(|key| auth.attributes.contains_key(*key))
         }
     }
 }
@@ -105,15 +98,7 @@ pub(crate) fn arguments(name: &str, input: Value) -> anyhow::Result<Value> {
                 checkpoint_id: input.checkpoint_id,
             })?);
         }
-        "system_work_start" => {
-            let input: WorkStart = serde_json::from_value(input)?;
-            WorkspaceCommand {
-                thread_id: input.thread_id,
-                operation_id: input.operation_id,
-                expected_version: input.expected_version,
-                command: WorkspaceAction::Build {},
-            }
-        }
+        "system_work_start" => anyhow::bail!("Start delivery from an accepted scope."),
         "system_work_answer_question" => {
             let input: WorkAnswerQuestion = serde_json::from_value(input)?;
             WorkspaceCommand {
@@ -616,13 +601,10 @@ mod tests {
             json!({"kind":"document_revision","id":"doc","checkpointId":"checkpoint"})
         );
         let start = json!({"threadId":"owning-thread","operationId":"lost-start-reply","expectedVersion":9});
-        assert_eq!(
-            arguments("system_work_start", start.clone()).unwrap(),
-            json!({"threadId":"owning-thread","operationId":"lost-start-reply","expectedVersion":9,"action":"build","payload":{}})
-        );
-        assert_eq!(
-            arguments("system_work_start", start.clone()).unwrap(),
-            arguments("system_work_start", start).unwrap()
+        assert!(arguments("system_work_start", start).is_err());
+        assert!(
+            serde_json::from_value::<WorkspaceAction>(json!({"action":"build","payload":{}}))
+                .is_err()
         );
         assert_eq!(arguments("system_work_answer_question", json!({"threadId":"thread","operationId":"answer-op","expectedVersion":10,"questionId":"owning-question","answer":"Exact worker answer"})).unwrap(),
             json!({"threadId":"thread","operationId":"answer-op","expectedVersion":10,"action":"answer_question","payload":{"questionId":"owning-question","answer":"Exact worker answer"}}));
@@ -643,7 +625,7 @@ mod tests {
         assert!(!admitted("system_work_start", &broad));
         assert!(!admitted("system_work_answer_question", &broad));
         let build = vec!["workspace.command".into(), "workspace.action.build".into()];
-        assert!(admitted("system_work_start", &build));
+        assert!(!admitted("system_work_start", &build));
         assert!(!admitted("system_work_answer_question", &build));
         assert!(!admitted(
             "system_work_start",
@@ -660,13 +642,13 @@ mod tests {
             issuer: None,
             subject: None,
         };
-        assert!(catalog_admitted("system_work_start", None, &auth));
+        assert!(!catalog_admitted("system_work_start", None, &auth));
         auth.attributes.insert(
             "studio_automation_grant_id".into(),
             AuthAttributeValue::One("grant".into()),
         );
         assert!(!catalog_admitted("system_work_start", None, &auth));
         assert!(catalog_admitted("system_work_inspect", None, &auth));
-        assert!(catalog_admitted("system_work_start", Some(&build), &auth));
+        assert!(!catalog_admitted("system_work_start", Some(&build), &auth));
     }
 }
