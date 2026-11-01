@@ -102,6 +102,7 @@ struct Wire {
     active: Arc<AtomicBool>,
     seen: Arc<Mutex<Vec<String>>>,
     image: String,
+    token: String,
 }
 fn packed<T: Message>(message: T) -> Bytes {
     let bytes = message.encode_to_vec();
@@ -121,7 +122,7 @@ async fn foundry(State(w): State<Wire>, request: Request<Body>) -> Response<Body
     if path == "/internal/sandbox/authorize" {
         assert_eq!(
             request.headers()["authorization"],
-            format!("Bearer {}", "t".repeat(64))
+            format!("Bearer {}", w.token)
         );
         let value: Value =
             serde_json::from_slice(&to_bytes(request.into_body(), 16384).await.expect("body"))
@@ -175,11 +176,11 @@ async fn read_frame(body: &mut axum::body::BodyDataStream, buffer: &mut BytesMut
 async fn access(State(w): State<Wire>, request: Request<Body>) -> Response<Body> {
     assert_eq!(
         request.headers()["authorization"],
-        format!("Bearer {}", "t".repeat(64))
+        format!("Bearer {}", w.token)
     );
-    assert_eq!(request.headers()["x-foundry-actor-id"], w.actor.to_string());
+    assert_eq!(request.headers()["x-studio-actor-id"], w.actor.to_string());
     assert_eq!(
-        request.headers()["x-foundry-conversation-id"],
+        request.headers()["x-studio-conversation-id"],
         w.conversation.to_string()
     );
     if request.uri().path().ends_with("GetSandbox") {
@@ -254,8 +255,10 @@ async fn access(State(w): State<Wire>, request: Request<Body>) -> Response<Body>
 
 #[tokio::test]
 async fn actual_tls_session_authority_and_fragmented_forward_preserve_final_guest_bytes() {
+    let identity = system_identity::test_util::IdentityFixture::start().await;
     let fixture = crate::tests::fixture();
     let w = Wire {
+        token: identity.token.clone(),
         actor: fixture.actor,
         org: fixture.org,
         conversation: fixture.conversation,
@@ -274,7 +277,7 @@ async fn actual_tls_session_authority_and_fragmented_forward_preserve_final_gues
         http: crate::config::client(&foundry.pem).expect("pinned client"),
         id: enrolled.id.clone(),
         origin: enrolled.origin.clone(),
-        token: enrolled.token.clone(),
+        identity: system_identity::ServiceClient::load(&identity.path).unwrap(),
         workspace: enrolled.workspace.clone(),
         image: enrolled.image.clone(),
         template: enrolled.template.clone(),

@@ -7,6 +7,7 @@ pub mod contracts;
 pub mod client;
 pub mod conversation_auth;
 mod integration_config;
+mod session_proof;
 
 pub mod capabilities;
 pub mod clock;
@@ -43,3 +44,4 @@ pub mod coding;
 pub mod knowledge_files;
 pub mod minion;
 pub mod minion_owner;
+pub mod system_relay;

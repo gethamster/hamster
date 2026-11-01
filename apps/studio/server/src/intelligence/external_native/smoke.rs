@@ -30,6 +30,7 @@ struct Fixture {
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_external_native_affinity() -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
     let url = std::env::var("TEST_DATABASE_URL")?;
     if let Ok(schema) = std::env::var("NATIVE_AFFINITY_SCHEMA") {
         let pool = scoped_pool(&url, &schema).await?;
@@ -162,10 +163,7 @@ async fn call(
     if authorized {
         request = request.header(
             "authorization",
-            format!(
-                "Bearer {}",
-                state.config.harness_service_secret.as_deref().unwrap()
-            ),
+            format!("Bearer {}", crate::identity_fixture::runtime_bearer()),
         );
     }
     let response = router()

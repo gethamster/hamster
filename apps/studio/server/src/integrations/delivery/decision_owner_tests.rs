@@ -136,6 +136,7 @@ async fn horde_mock(
 #[tokio::test]
 #[ignore = "requires explicitly supplied scratch TEST_DATABASE_URL; no live delivery"]
 async fn postgres_guarded_acceptance_recovery() -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
     let scratch = studio_db::test_util::TestSchema::create("decision_auto", 8).await?;
     let schema = scratch.name().to_owned();
     let pool = scratch.pool();

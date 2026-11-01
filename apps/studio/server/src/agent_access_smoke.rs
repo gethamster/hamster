@@ -256,6 +256,8 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
             .status(),
         StatusCode::NOT_FOUND
     );
+    let identity = crate::identity_fixture::Fixture::start().await?;
+    let secret = identity.token("runtime");
     let raw = created["token"].as_str().unwrap();
     assert_eq!(created["connection"]["status"], "pending");
     let stored: String = sqlx::query_scalar("SELECT token_hash FROM agent_connections WHERE id=$1")

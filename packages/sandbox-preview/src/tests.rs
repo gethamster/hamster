@@ -18,6 +18,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 pub(crate) struct Fixture {
+    _identity_files: tempfile::TempDir,
     pub app: App,
     pub backend: Arc<Fake>,
     pub actor: Uuid,
@@ -132,6 +133,7 @@ pub(crate) fn fixture() -> Fixture {
         inspected: AtomicBool::new(false),
         calls: Default::default(),
     });
+    let identity_files = tempfile::tempdir().unwrap();
     let tenants = ["tenant-a", "tenant-b"]
         .into_iter()
         .map(|id| {
@@ -143,7 +145,14 @@ pub(crate) fn fixture() -> Fixture {
                     origin,
                     foundry_origin: "https://foundry.invalid".into(),
                     http: reqwest::Client::new(),
-                    token: "t".repeat(64),
+                    identity: system_identity::ServiceClient::load(
+                        &system_identity::test_util::configuration(
+                            identity_files.path(),
+                            "http://127.0.0.1:9",
+                            id,
+                        ),
+                    )
+                    .unwrap(),
                     workspace: id.into(),
                     image: format!("registry.test/guest@sha256:{}", "a".repeat(64)),
                     template: "system-agent".into(),
@@ -172,6 +181,7 @@ pub(crate) fn fixture() -> Fixture {
         web: PathBuf::from("/missing"),
     };
     Fixture {
+        _identity_files: identity_files,
         app,
         backend,
         actor,

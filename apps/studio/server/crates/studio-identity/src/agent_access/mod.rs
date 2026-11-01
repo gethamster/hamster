@@ -17,7 +17,6 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
-use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -174,12 +173,46 @@ async fn no_store(
     response
 }
 
-pub fn service_auth(state: &AppState, headers: &HeaderMap) -> AppResult<()> {
-    let expected = state
-        .config
-        .harness_service_secret
-        .as_deref()
-        .ok_or(AppError::Unauthorized)?;
+pub async fn service_auth(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> AppResult<system_identity::Principal> {
+    service_role(state, headers, "SYSTEM_AGENT_SERVICE_SUBJECT").await
+}
+
+/// The canonical principal of this System service, from its private identity configuration.
+pub fn local_principal() -> AppResult<system_identity::Principal> {
+    let path = studio_core::env::var("SYSTEM_SERVICE_IDENTITY_FILE")
+        .map_err(|_| AppError::Unauthorized)?;
+    Ok(service_identity(&path)?.principal().clone())
+}
+
+/// Host lifecycle authority is separate from the agent runtime's service identity.
+pub async fn owner_auth(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> AppResult<system_identity::Principal> {
+    service_role(state, headers, "SYSTEM_OWNER_SUBJECT").await
+}
+
+async fn service_role(
+    state: &AppState,
+    headers: &HeaderMap,
+    variable: &str,
+) -> AppResult<system_identity::Principal> {
+    let principal = principal_auth(state, headers).await?;
+    let expected = studio_core::env::var(variable).map_err(|_| AppError::Unauthorized)?;
+    if principal.subject() != expected {
+        return Err(AppError::Forbidden);
+    }
+    Ok(principal)
+}
+
+/// Authenticate identity only; callers must apply their resource and execution grants.
+pub async fn principal_auth(
+    _state: &AppState,
+    headers: &HeaderMap,
+) -> AppResult<system_identity::Principal> {
     if headers.get_all(header::AUTHORIZATION).iter().count() != 1 {
         return Err(AppError::Unauthorized);
     }
@@ -188,15 +221,36 @@ pub fn service_auth(state: &AppState, headers: &HeaderMap) -> AppResult<()> {
         .and_then(|h| h.to_str().ok())
         .and_then(|h| h.strip_prefix("Bearer "))
         .ok_or(AppError::Unauthorized)?;
-    if hash(token)
-        .as_bytes()
-        .ct_eq(hash(expected).as_bytes())
-        .unwrap_u8()
-        != 1
+    let path = studio_core::env::var("SYSTEM_SERVICE_IDENTITY_FILE")
+        .map_err(|_| AppError::Unauthorized)?;
+    let identity = service_identity(&path)?;
+    if studio_core::env::var("STUDIO_OIDC_ISSUER")
+        .is_ok_and(|issuer| identity.principal().issuer() != issuer)
     {
         return Err(AppError::Unauthorized);
     }
-    Ok(())
+    let verified = identity
+        .verify_peer(token)
+        .await
+        .map_err(|_| AppError::Unauthorized)?;
+    Ok(verified.principal)
+}
+
+fn service_identity(path: &str) -> AppResult<system_identity::ServiceClient> {
+    // Trust configuration is fixed for a running installation. The client still
+    // rereads its private credential and rechecks live authorization each time.
+    static IDENTITY: std::sync::Mutex<Option<(String, system_identity::ServiceClient)>> =
+        std::sync::Mutex::new(None);
+    let mut cached = IDENTITY.lock().map_err(|_| AppError::Unauthorized)?;
+    if let Some((configured, identity)) = cached.as_ref()
+        && configured == path
+    {
+        return Ok(identity.clone());
+    }
+    let identity = system_identity::ServiceClient::load(std::path::Path::new(path))
+        .map_err(|_| AppError::Unauthorized)?;
+    *cached = Some((path.to_owned(), identity.clone()));
+    Ok(identity)
 }
 
 /// A dedicated bounded connection keeps grant locks out of the workspace pool.
@@ -278,7 +332,7 @@ async fn authenticate(
     headers: HeaderMap,
     Json(input): Json<Credential>,
 ) -> AppResult<Json<Grant>> {
-    service_auth(&state, &headers)?;
+    service_auth(&state, &headers).await?;
     let (grant, guard) = authenticate_token(&state, &input.token).await?;
     guard.commit().await?;
     Ok(Json(grant))

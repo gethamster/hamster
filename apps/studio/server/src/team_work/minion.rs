@@ -316,7 +316,133 @@ pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
 }
 
 pub fn router() -> axum::Router<AppState> {
-    axum::Router::new().route("/internal/team/minions/lifecycle", post(lifecycle))
+    axum::Router::new()
+        .route("/internal/team/minions/lifecycle", post(lifecycle))
+        .route("/internal/agent-principals/token", post(agent_token))
+}
+
+/// The durable principal for the current, non-revoked sandbox generation.
+async fn binding_principal(
+    state: &AppState,
+    binding: Uuid,
+) -> AppResult<(system_identity::Principal, i64, Uuid)> {
+    let row = sqlx::query("SELECT p.issuer,p.subject,b.generation,p.id AS principal_id FROM team_minion_bindings b JOIN team_minion_environments e ON e.thread_id=b.thread_id AND e.generation=b.generation JOIN team_work w ON w.thread_id=b.thread_id JOIN agent_principals p ON p.id=w.agent_principal_id AND p.org_id=w.org_id AND p.project_id=w.project_id WHERE b.id=$1 AND b.state='active' AND e.phase IN ('starting','active','suspend_requested','quiesced') AND p.state='active' UNION ALL SELECT p.issuer,p.subject,b.generation,p.id AS principal_id FROM team_workspace_bindings b JOIN team_workspaces w ON w.project_id=b.project_id AND w.generation=b.generation JOIN agent_principals p ON p.id=w.agent_principal_id AND p.org_id=w.org_id AND p.project_id=w.project_id WHERE b.id=$1 AND b.state='active' AND w.phase IN ('starting','active') AND p.state='active'")
+        .bind(binding).fetch_optional(&state.pool).await?.ok_or(AppError::Forbidden)?;
+    let principal = system_identity::Principal::new(
+        row.get::<String, _>("issuer"),
+        row.get::<String, _>("subject"),
+    )
+    .map_err(|_| AppError::Forbidden)?;
+    Ok((principal, row.get("generation"), row.get("principal_id")))
+}
+
+/// Bind public session-proof identities to the same principals as callback access tokens.
+pub(super) async fn activation_identity(state: &AppState, mut value: Value) -> AppResult<Value> {
+    if let Some(binding) = value["bindingId"].as_str() {
+        let binding = binding.parse().map_err(|_| AppError::Unauthorized)?;
+        ensure_binding_principal(state, binding).await?;
+        let (principal, _, _) = binding_principal(state, binding).await?;
+        value["agentPrincipal"] = serde_json::to_value(principal).map_err(anyhow::Error::from)?;
+        value["systemPrincipal"] =
+            serde_json::to_value(agent_access::local_principal()?).map_err(anyhow::Error::from)?;
+    }
+    Ok(value)
+}
+
+/// A caller cannot combine its own token with another sandbox's binding.
+pub(crate) async fn authorize_binding(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> AppResult<(Uuid, system_identity::Principal)> {
+    let binding = requested_binding(headers)?.ok_or(AppError::Unauthorized)?;
+    let caller = agent_access::principal_auth(state, headers).await?;
+    let (principal, generation, principal_id) = binding_principal(state, binding).await?;
+    if caller != principal {
+        return Err(AppError::Forbidden);
+    }
+    let token = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .ok_or(AppError::Unauthorized)?;
+    let issued: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_token_bindings WHERE token_sha256=$1 AND binding_id=$2 AND agent_principal_id=$3 AND generation=$4 AND expires_at>now())")
+        .bind(hex::encode(Sha256::digest(token.as_bytes()))).bind(binding).bind(principal_id).bind(generation).fetch_one(&state.pool).await?;
+    if !issued {
+        return Err(AppError::Forbidden);
+    }
+    Ok((binding, caller))
+}
+
+/// Only the trusted owner can obtain a token for an active sandbox generation.
+async fn agent_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<Value>,
+) -> AppResult<(HeaderMap, Json<Value>)> {
+    agent_access::owner_auth(&state, &headers).await?;
+    let binding = super::id(&input, "bindingId")?;
+    ensure_binding_principal(&state, binding).await?;
+    let (principal, generation, principal_id) = binding_principal(&state, binding).await?;
+    let audience = studio_core::env::var("SYSTEM_SERVICE_AUDIENCE")
+        .map_err(|_| AppError::Unavailable("System service audience is not configured.".into()))?;
+    let (token, expiry) = crate::auth::identity::ZitadelClient::for_state(&state)?
+        .agent_token(&principal, &audience)
+        .await?;
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("DELETE FROM agent_token_bindings WHERE expires_at<=now()")
+        .execute(&mut *tx)
+        .await?;
+    let written = sqlx::query("INSERT INTO agent_token_bindings(token_sha256,agent_principal_id,binding_id,generation,expires_at) VALUES($1,$2,$3,$4,to_timestamp($5)) ON CONFLICT(token_sha256,binding_id) DO UPDATE SET expires_at=excluded.expires_at WHERE agent_token_bindings.agent_principal_id=excluded.agent_principal_id AND agent_token_bindings.generation=excluded.generation")
+        .bind(hex::encode(Sha256::digest(token.as_bytes()))).bind(principal_id).bind(binding).bind(generation).bind(expiry as f64).execute(&mut *tx).await?.rows_affected();
+    if written != 1 {
+        return Err(AppError::Forbidden);
+    }
+    tx.commit().await?;
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    Ok((
+        headers,
+        Json(
+            json!({"accessToken":token,"expiresAt":expiry,"principal":principal,
+        "bindingId":binding,"generation":generation}),
+        ),
+    ))
+}
+
+/// Reconcile a pre-existing execution into the stable principal registry once.
+async fn ensure_binding_principal(state: &AppState, binding: Uuid) -> AppResult<()> {
+    let row = sqlx::query("SELECT w.org_id,w.project_id,w.thread_id AS resource,w.agent_principal_id,'delivery' AS kind FROM team_minion_bindings b JOIN team_minion_environments e ON e.thread_id=b.thread_id AND e.generation=b.generation JOIN team_work w ON w.thread_id=b.thread_id WHERE b.id=$1 AND b.state='active' AND e.phase IN ('starting','active','suspend_requested','quiesced') UNION ALL SELECT w.org_id,w.project_id,w.project_id AS resource,w.agent_principal_id,'discovery' AS kind FROM team_workspace_bindings b JOIN team_workspaces w ON w.project_id=b.project_id AND w.generation=b.generation WHERE b.id=$1 AND b.state='active' AND w.phase IN ('starting','active')")
+        .bind(binding).fetch_optional(&state.pool).await?.ok_or(AppError::Forbidden)?;
+    if row.get::<Option<Uuid>, _>("agent_principal_id").is_some() {
+        return Ok(());
+    }
+    let discovery = row.get::<String, _>("kind") == "discovery";
+    let principal = crate::auth::agents::ensure(
+        state,
+        row.get("org_id"),
+        row.get("project_id"),
+        row.get("resource"),
+        if discovery {
+            crate::auth::agents::AgentKind::Discovery
+        } else {
+            crate::auth::agents::AgentKind::Delivery
+        },
+    )
+    .await?;
+    let query = if discovery {
+        "UPDATE team_workspaces SET agent_principal_id=$2 WHERE project_id=$1 AND agent_principal_id IS NULL"
+    } else {
+        "UPDATE team_work SET agent_principal_id=$2 WHERE thread_id=$1 AND agent_principal_id IS NULL"
+    };
+    sqlx::query(query)
+        .bind(row.get::<Uuid, _>("resource"))
+        .bind(principal.id)
+        .execute(&state.pool)
+        .await?;
+    Ok(())
 }
 
 /// Privileged owner operations. Only the host lifecycle owner holds the bearer.
@@ -325,7 +451,7 @@ async fn lifecycle(
     headers: HeaderMap,
     Json(input): Json<Value>,
 ) -> AppResult<Json<Value>> {
-    agent_access::service_auth(&state, &headers)?;
+    agent_access::owner_auth(&state, &headers).await?;
     Ok(Json(lifecycle_action(&state, &input).await?))
 }
 
@@ -470,7 +596,7 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
         _ => return Err(AppError::Invalid("Unknown lifecycle action.".into())),
     };
     tx.commit().await?;
-    Ok(result)
+    activation_identity(state, result).await
 }
 
 /// Work for the owner: provision, wake on a recorded request, or stop after quiescence.

@@ -12,6 +12,7 @@ use tower::ServiceExt;
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
 async fn postgres_origin_assigned_decision() -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
     let url = std::env::var("TEST_DATABASE_URL")?;
     let scratch = studio_db::test_util::TestSchema::create("origin_decision", 4).await?;
     let pool = scratch.pool();
@@ -27,12 +28,9 @@ async fn signed(
 ) -> anyhow::Result<(StatusCode, Value)> {
     let id = ctx.conversation_id.unwrap();
     let now = Utc::now().timestamp();
-    let token = jsonwebtoken::encode(
-        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+    let token = crate::identity_fixture::proof(
         &json!({"iss":"adam","aud":"studio-tools","iat":now,"exp":now+60,"sub":format!("studio:{}:{id}",ctx.organization_id),"organization_id":ctx.organization_id,"actor_id":ctx.actor_id,"conversation_id":id,"session_id":"origin-decision-native"}),
-        &jsonwebtoken::EncodingKey::from_secret(
-            studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
-        ),
+        studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
     )?;
     let response = crate::intelligence::router()
         .with_state(state.clone())
@@ -42,6 +40,10 @@ async fn signed(
                 .uri(format!("/internal/agent/conversations/{id}/operations"))
                 .header("content-type", "application/json")
                 .header("x-adam-tool-assertion", token)
+                .header(
+                    "authorization",
+                    format!("Bearer {}", crate::identity_fixture::runtime_bearer()),
+                )
                 .body(Body::from(
                     json!({"capability":operation,"arguments":args}).to_string(),
                 ))?,

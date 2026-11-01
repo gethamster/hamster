@@ -26,11 +26,13 @@ pub struct Create<'a> {
     pub command: &'a [&'a str],
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct OpenShell {
     cli: PathBuf,
     gateway: String,
     environment: Vec<(String, String)>,
+    identity: system_identity::ServiceClient,
+    token_path: PathBuf,
 }
 
 /// Provider-safe sandbox names: lowercase letters, digits and '-'.
@@ -45,14 +47,91 @@ pub fn valid_name(name: &str) -> bool {
 
 impl OpenShell {
     /// Uses only the OpenShell configuration variables from `environment`.
-    pub fn new(cli: PathBuf, gateway: String, environment: Vec<(String, String)>) -> Result<Self> {
+    pub fn new(
+        cli: PathBuf,
+        gateway: String,
+        environment: Vec<(String, String)>,
+        identity: system_identity::ServiceClient,
+    ) -> Result<Self> {
         ensure!(cli.is_absolute(), "OpenShell CLI path must be absolute");
-        ensure!(!gateway.is_empty(), "OpenShell gateway name is required");
+        ensure!(
+            !gateway.is_empty()
+                && gateway != "."
+                && gateway != ".."
+                && gateway
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
+            "invalid OpenShell gateway name"
+        );
+        let configured = |key| {
+            environment
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| PathBuf::from(value))
+        };
+        let root = configured("XDG_CONFIG_HOME")
+            .or_else(|| configured("HOME").map(|home| home.join(".config")))
+            .context("OpenShell configuration directory is required")?;
+        ensure!(
+            root.is_absolute(),
+            "OpenShell configuration directory must be absolute"
+        );
+        let token_path = root
+            .join("openshell/gateways")
+            .join(&gateway)
+            .join("oidc_token.json");
+        validate_gateway_identity(&token_path, &identity)?;
         Ok(Self {
             cli,
             gateway,
             environment,
+            identity,
+            token_path,
         })
+    }
+
+    async fn refresh_identity(&self) -> Result<()> {
+        use std::{
+            fs,
+            io::Write,
+            os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+        };
+        // A changed CLI profile must never silently switch the owner to mTLS.
+        validate_gateway_identity(&self.token_path, &self.identity)?;
+        let token = self.identity.access_token().await?;
+        let parent = self.token_path.parent().context("OpenShell token parent")?;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)?;
+        let metadata = fs::symlink_metadata(parent)?;
+        ensure!(
+            metadata.is_dir() && metadata.permissions().mode() & 0o077 == 0,
+            "OpenShell gateway configuration must be private"
+        );
+        let temporary = parent.join(format!(".system-token-{}", uuid::Uuid::new_v4()));
+        let result = (|| -> Result<()> {
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&temporary)?;
+            serde_json::to_writer(
+                &mut file,
+                &serde_json::json!({
+                    "access_token": token.expose(), "expires_at": token.expires_at(),
+                    "issuer": token.principal().issuer(), "client_id": self.identity.client_id()
+                }),
+            )?;
+            file.flush()?;
+            file.sync_all()?;
+            fs::rename(&temporary, &self.token_path)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(temporary);
+        }
+        result
     }
 
     fn command(&self) -> Command {
@@ -68,6 +147,7 @@ impl OpenShell {
     }
 
     async fn run(&self, args: &[&str]) -> Result<String> {
+        self.refresh_identity().await?;
         let output =
             tokio::time::timeout(Duration::from_secs(300), self.command().args(args).output())
                 .await
@@ -206,13 +286,14 @@ impl OpenShell {
     }
 
     /// Forwards a loopback port to the sandbox's agent port until the child exits.
-    pub fn forward(
+    pub async fn forward(
         &self,
         name: &str,
         target_port: u16,
         local_port: u16,
         log: &Path,
     ) -> Result<Child> {
+        self.refresh_identity().await?;
         let log = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -227,6 +308,24 @@ impl OpenShell {
             .stderr(log)
             .spawn()?)
     }
+}
+
+fn validate_gateway_identity(
+    token_path: &Path,
+    identity: &system_identity::ServiceClient,
+) -> Result<()> {
+    let metadata = token_path.with_file_name("metadata.json");
+    let value: Value = serde_json::from_slice(
+        &std::fs::read(&metadata).context("read owner OpenShell gateway metadata")?,
+    )?;
+    ensure!(
+        value["auth_mode"].as_str() == Some("oidc")
+            && value["oidc_issuer"].as_str() == Some(identity.principal().issuer())
+            && value["oidc_client_id"].as_str() == Some(identity.client_id())
+            && value["oidc_audience"].as_str() == Some(identity.audience()),
+        "owner OpenShell gateway must use its configured OIDC issuer, client and audience"
+    );
+    Ok(())
 }
 
 fn first_columns(text: &str) -> impl Iterator<Item = &str> {

@@ -48,9 +48,6 @@ pub(crate) async fn scoped(
         state.authz = std::sync::Arc::new(state.authz.within_project(org, grant.project_id, g));
     }
     let claims = Claims {
-        exp: 0,
-        iat: 0,
-        sub: format!("foundry:{org}:{conversation}"),
         organization_id: org,
         conversation_id: conversation,
         actor_id: actor,

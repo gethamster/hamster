@@ -13,6 +13,7 @@ use tower::ServiceExt;
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; synthetic identities/history only, no OAuth/model/provider actions"]
 async fn postgres_native_connection_owner_replay_source_and_revocation() -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
     let scratch = studio_db::test_util::TestSchema::create("outbound", 8).await?;
     let pool = scratch.pool();
     let result = exercise(pool.clone()).await;
@@ -481,12 +482,9 @@ async fn native_call(
 ) -> anyhow::Result<(StatusCode, Value)> {
     let conversation = ctx.conversation_id.unwrap();
     let now = Utc::now().timestamp();
-    let token = jsonwebtoken::encode(
-        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+    let token = crate::identity_fixture::proof(
         &json!({"iss":"adam","aud":"studio-tools","iat":now,"exp":now+60,"sub":format!("studio:{}:{}",ctx.organization_id,conversation),"organization_id":ctx.organization_id,"actor_id":ctx.actor_id,"conversation_id":conversation,"session_id":"original-outbound-session"}),
-        &jsonwebtoken::EncodingKey::from_secret(
-            studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
-        ),
+        studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
     )?;
     let response = crate::intelligence::router()
         .with_state(state.clone())
@@ -498,6 +496,10 @@ async fn native_call(
                 ))
                 .header("Content-Type", "application/json")
                 .header("x-adam-tool-assertion", token)
+                .header(
+                    "authorization",
+                    format!("Bearer {}", crate::identity_fixture::runtime_bearer()),
+                )
                 .body(Body::from(
                     json!({"capability":capability,"arguments":args}).to_string(),
                 ))?,

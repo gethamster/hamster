@@ -8,10 +8,6 @@ use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Deserialize)]
 struct Claims {
-    iss: String,
-    sub: String,
-    exp: u64,
-    iat: u64,
     organization_id: String,
     conversation_id: String,
     actor_id: String,
@@ -45,47 +41,28 @@ fn denied() -> AuthError {
     AuthError::forbidden(AuthErrorOptions::default())
 }
 
-fn verify(
+fn verify_key(
     token: &str,
-    secret: &str,
+    public_key: &str,
+    principal: &system_identity::Principal,
     audience: &str,
     grants: &str,
     now: u64,
 ) -> Result<SessionAuthContext, AuthError> {
-    if secret.len() < 32 || token.len() > 4096 || audience.is_empty() {
-        return Err(unauthenticated());
-    }
-    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
-    validation.set_issuer(&["studio"]);
-    validation.set_audience(&[audience]);
-    validation.leeway = 0;
-    let claims = jsonwebtoken::decode::<Claims>(
-        token,
-        &jsonwebtoken::DecodingKey::from_secret(secret.as_bytes()),
-        &validation,
-    )
-    .map_err(|_| unauthenticated())?
-    .claims;
-    if claims.iat > now
-        || claims.exp <= claims.iat
-        || claims.exp - claims.iat > 90
-        || claims.exp <= now
-        || [
-            &claims.organization_id,
-            &claims.conversation_id,
-            &claims.actor_id,
-        ]
-        .iter()
-        .any(|v| uuid::Uuid::parse_str(v).is_err())
+    let claims: Claims =
+        system_identity::proof::verify(token, public_key, principal, audience, now)
+            .map_err(|_| unauthenticated())?;
+    if [
+        &claims.organization_id,
+        &claims.conversation_id,
+        &claims.actor_id,
+    ]
+    .iter()
+    .any(|v| uuid::Uuid::parse_str(v).is_err())
         || claims
             .external_grant_id
             .as_ref()
             .is_some_and(|v| uuid::Uuid::parse_str(v).is_err())
-        || claims.sub
-            != format!(
-                "studio:{}:{}",
-                claims.organization_id, claims.conversation_id
-            )
     {
         return Err(denied());
     }
@@ -161,10 +138,10 @@ fn verify(
     Ok(SessionAuthContext {
         attributes,
         authenticator: "studio-service".into(),
-        issuer: Some(claims.iss),
-        principal_id: claims.sub.clone(),
+        issuer: Some(principal.issuer().into()),
+        principal_id: principal.gateway_subject(),
         principal_type: "service".into(),
-        subject: Some(claims.sub),
+        subject: Some(principal.subject().into()),
     })
 }
 
@@ -188,8 +165,7 @@ fn authenticate_signed_for(
     let token = request
         .header("x-studio-assertion")
         .ok_or_else(unauthenticated)?;
-    let secret =
-        crate::integration_config::var("ADAM_STUDIO_SERVICE_SECRET").map_err(|_| denied())?;
+    let (public_key, principal) = crate::session_proof::receiver().map_err(|_| denied())?;
     let audience = crate::integration_config::var("ADAM_STUDIO_SERVICE_AUDIENCE")
         .unwrap_or_else(|_| "adam-studio".into());
     let grants = crate::integration_config::var("ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON")
@@ -198,7 +174,7 @@ fn authenticate_signed_for(
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| denied())?
         .as_secs();
-    let auth = verify(token, &secret, &audience, &grants, now)?;
+    let auth = verify_key(token, &public_key, &principal, &audience, &grants, now)?;
     for (header, attribute) in [
         ("x-adam-tenant", "browser_tenant_id"),
         ("x-adam-project", "browser_project_id"),
@@ -346,34 +322,47 @@ mod tests {
             now,
         )
     }
-    fn token(claims: &serde_json::Value, secret: &str) -> String {
-        jsonwebtoken::encode(
-            &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
-            claims,
-            &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()),
+    fn principal() -> system_identity::Principal {
+        system_identity::Principal::new("https://identity.example", "studio").unwrap()
+    }
+    fn verify(
+        token: &str,
+        secret: &str,
+        audience: &str,
+        grants: &str,
+        now: u64,
+    ) -> Result<SessionAuthContext, AuthError> {
+        let key = system_identity::proof::SigningKey::derive(secret, "system-to-agent").unwrap();
+        verify_key(
+            token,
+            &key.public_key(),
+            &principal(),
+            audience,
+            grants,
+            now,
         )
-        .unwrap()
+    }
+    fn token(claims: &serde_json::Value, secret: &str) -> String {
+        system_identity::proof::SigningKey::derive(secret, "system-to-agent")
+            .unwrap()
+            .sign(
+                &principal(),
+                "adam-studio",
+                claims,
+                claims["iat"].as_u64().unwrap(),
+            )
+            .unwrap()
     }
     #[test]
     fn legacy_wire_assertions_are_rejected() {
-        let (mut claims, grants, secret, now) = fixture();
-        claims["iss"] = json!("foundry");
-        claims["sub"] = json!(
-            claims["sub"]
-                .as_str()
-                .unwrap()
-                .replace("studio:", "foundry:")
-        );
-        assert!(
-            verify(
-                &token(&claims, &secret),
-                &secret,
-                "adam-studio",
-                &grants,
-                now
-            )
-            .is_err()
-        );
+        let (claims, grants, secret, now) = fixture();
+        let legacy = jsonwebtoken::encode(
+            &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+            &claims,
+            &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()),
+        )
+        .unwrap();
+        assert!(verify(&legacy, &secret, "adam-studio", &grants, now).is_err());
     }
 
     #[test]
@@ -457,7 +446,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(auth.principal_type, "service");
-        assert_eq!(auth.principal_id, claims["sub"].as_str().unwrap());
+        assert_eq!(auth.principal_id, principal().gateway_subject());
         assert_eq!(
             auth.attributes.get("studio_actor_id"),
             Some(&AuthAttributeValue::One(

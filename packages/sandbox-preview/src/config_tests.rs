@@ -20,11 +20,11 @@ fn input(directory: &std::path::Path) -> Value {
         .expect("fixture certificate")
         .cert
         .pem();
-    let token = directory.join("tenant.token");
-    write(&token, "t".repeat(64).as_bytes());
+    let token =
+        system_identity::test_util::configuration(directory, "http://127.0.0.1:9", "tenant-a");
     json!({"schema_version":1,"domain":"tryhamster.dev","access_origin":"https://sandbox-access.internal.tryhamster.dev","access_ca_pem":certificate,
         "tenants":[{"tenant_id":"tenant-a","origin":"https://tenant-a.tryhamster.dev","foundry_origin":"https://studio-internal.team-tenant-a.svc.cluster.local",
-            "foundry_ca_pem":certificate,"service_token_file":token,"workspace_id":"tenant-a","sandbox_image":format!("registry.test/guest@sha256:{}","a".repeat(64)),
+            "foundry_ca_pem":certificate,"service_identity_file":token,"workspace_id":"tenant-a","sandbox_image":format!("registry.test/guest@sha256:{}","a".repeat(64)),
             "workload_template":"system-agent","workload_template_version":"1"}]})
 }
 fn load(directory: &std::path::Path, value: &Value) -> anyhow::Result<Config> {
@@ -49,7 +49,7 @@ fn valid_enrollment_pins_origins_and_private_credentials_without_inference() {
     );
     assert_eq!(tenant.workspace, "tenant-a");
     assert_eq!(tenant.version, 1);
-    assert_eq!(tenant.token, "t".repeat(64));
+    assert_eq!(tenant.identity.principal().subject(), "tenant-a");
     assert!(config.tenant("tenant-a.tryhamster.dev.attacker").is_none());
     let mut empty = input;
     empty["tenants"] = json!([]);
@@ -146,7 +146,7 @@ fn runtime_secret_files_reject_public_modes_symlinks_special_files_and_oversize(
     assert!(private_file(std::path::Path::new("relative"), 1024).is_err());
     write(&path, &vec![b'a'; 1_048_577]);
     assert!(Config::load(&path).is_err());
-    let token = directory.path().join("tenant.token");
+    let token = directory.path().join("tenant-a-identity.json");
     for bytes in [
         b"short".as_slice(),
         b"invalid credential".as_slice(),

@@ -1,4 +1,4 @@
-//! Atomic tenant bindings with a separately protected credential store.
+//! Atomic tenant placement and canonical principal registration.
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -10,10 +10,9 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 
-/// Non-secret immutable placement and credential fingerprint.
+/// Non-secret immutable placement and registered subjects.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
@@ -22,18 +21,20 @@ pub struct Binding {
     pub team_namespace: String,
     pub sandbox_namespace: String,
     pub tenant_principal: String,
-    pub token_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_principal: Option<String>,
+    #[serde(default)]
+    pub policy_principal: String,
     #[serde(default)]
     pub foundry_ca_pem: Option<String>,
 }
 impl Binding {
     /// Derive placement from a validated tenant ID.
-    pub fn for_tenant(tenant: &str, token: &str) -> anyhow::Result<Self> {
-        Self::for_profile(tenant, token, crate::config::DeploymentProfile::Hosted)
+    pub fn for_tenant(tenant: &str) -> anyhow::Result<Self> {
+        Self::for_profile(tenant, crate::config::DeploymentProfile::Hosted)
     }
     pub(crate) fn for_profile(
         tenant: &str,
-        token: &str,
         profile: crate::config::DeploymentProfile,
     ) -> anyhow::Result<Self> {
         let name = profile.tenant_name(tenant)?;
@@ -43,9 +44,54 @@ impl Binding {
             team_namespace: format!("team-{name}"),
             sandbox_namespace: format!("sandbox-{name}"),
             tenant_principal: format!("tenant:{tenant}"),
-            token_sha256: hex::encode(Sha256::digest(token.as_bytes())),
+            owner_principal: None,
+            policy_principal: String::new(),
             foundry_ca_pem: None,
         })
+    }
+}
+
+/// Operator-registered issuer trust and the runtime principal assigned to a tenant.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Registration {
+    pub principal: system_identity::Principal,
+    pub audience: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_subject: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer_ca_pem: Option<String>,
+}
+impl Registration {
+    pub fn owner(&self) -> Result<Option<system_identity::Principal>, system_identity::Error> {
+        self.owner_subject
+            .as_ref()
+            .map(|subject| system_identity::Principal::new(self.principal.issuer(), subject))
+            .transpose()
+    }
+
+    pub fn validate(&self) -> anyhow::Result<()> {
+        ensure!(
+            !self.audience.is_empty() && self.audience.len() <= 2048,
+            "invalid audience"
+        );
+        if let Some(owner) = self.owner()? {
+            ensure!(
+                owner != self.principal,
+                "owner and runtime principals must differ"
+            );
+        }
+        if let Some(ca) = &self.issuer_ca_pem {
+            ensure!(
+                ca.len() <= 65536 && !ca.contains("PRIVATE KEY"),
+                "public issuer trust required"
+            );
+        }
+        system_identity::Authority::new(
+            self.principal.issuer(),
+            self.issuer_ca_pem.as_deref().map(str::as_bytes),
+        )?;
+        Ok(())
     }
 }
 
@@ -57,6 +103,98 @@ pub struct Store {
     pub mutation: Arc<Mutex<()>>,
 }
 impl Store {
+    /// Register the exact issuer/subject authorized to operate this tenant workspace.
+    /// Existing principals cannot be reassigned by retrying enrollment.
+    pub fn register_identity(
+        &self,
+        tenant: &str,
+        registration: &Registration,
+    ) -> anyhow::Result<()> {
+        self.profile.tenant_name(tenant)?;
+        registration.validate()?;
+        let mut principals = self.principals()?;
+        if let Some(existing) = principals.get(tenant) {
+            ensure!(existing == registration, "tenant identity changed");
+            return Ok(());
+        }
+        ensure!(
+            principals
+                .values()
+                .all(|existing| existing.principal != registration.principal),
+            "principal already belongs to another tenant"
+        );
+        ensure!(
+            principals
+                .values()
+                .all(
+                    |existing| existing.principal.issuer() != registration.principal.issuer()
+                        || existing.audience == registration.audience
+                ),
+            "issuer audience changed"
+        );
+        for existing in principals.values() {
+            if existing.principal.issuer() == registration.principal.issuer() {
+                let existing_subjects = std::iter::once(existing.principal.subject())
+                    .chain(existing.owner_subject.as_deref());
+                let subjects: Vec<_> = std::iter::once(registration.principal.subject())
+                    .chain(registration.owner_subject.as_deref())
+                    .collect();
+                ensure!(
+                    existing_subjects
+                        .into_iter()
+                        .all(|subject| !subjects.contains(&subject)),
+                    "service principal already belongs to another tenant"
+                );
+            }
+        }
+        principals.insert(tenant.to_owned(), registration.clone());
+        atomic_write(
+            &self.root.join("principals.json"),
+            &serde_json::to_vec(&principals)?,
+        )
+    }
+
+    pub(crate) fn principals(&self) -> anyhow::Result<BTreeMap<String, Registration>> {
+        match fs::read(self.root.join("principals.json")) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub fn registration(&self, tenant: &str) -> anyhow::Result<Option<Registration>> {
+        Ok(self.principals()?.remove(tenant))
+    }
+
+    pub fn registration_for(
+        &self,
+        principal: &system_identity::Principal,
+    ) -> anyhow::Result<Option<Registration>> {
+        let Some(binding) = self.for_principal(principal)? else {
+            return Ok(None);
+        };
+        self.registration(&binding.tenant_id)
+    }
+
+    /// Resolve a verified principal; an old tenant credential grants no identity here.
+    pub fn for_principal(
+        &self,
+        principal: &system_identity::Principal,
+    ) -> anyhow::Result<Option<Binding>> {
+        let tenant = self
+            .principals()?
+            .into_iter()
+            .find_map(|(tenant, stored)| (stored.principal == *principal).then_some(tenant));
+        tenant
+            .map(|tenant| self.binding(&tenant))
+            .transpose()
+            .map(|binding| {
+                binding
+                    .flatten()
+                    .filter(|binding| binding.tenant_principal == principal.gateway_subject())
+            })
+    }
+
     /// Open a dedicated private volume and reject unsafe existing permissions.
     pub fn open(root: &Path) -> anyhow::Result<Self> {
         Self::open_for_profile(root, crate::config::DeploymentProfile::Hosted)
@@ -68,9 +206,6 @@ impl Store {
     ) -> anyhow::Result<Self> {
         fs::create_dir_all(root)?;
         fs::set_permissions(root, fs::Permissions::from_mode(0o700))?;
-        let credentials = root.join("credentials");
-        fs::create_dir_all(&credentials)?;
-        fs::set_permissions(&credentials, fs::Permissions::from_mode(0o700))?;
         fs::create_dir_all(root.join("deleted"))?;
         let store = Self {
             root: Arc::new(root.to_owned()),
@@ -79,28 +214,37 @@ impl Store {
         };
         for binding in store.bindings()?.values() {
             store.validate_binding(binding)?;
-            let token = store.credential(&binding.tenant_id)?;
-            ensure!(
-                hex::encode(Sha256::digest(token.as_bytes())) == binding.token_sha256,
-                "credential and binding disagree"
-            );
         }
         Ok(store)
     }
     fn validate_binding(&self, binding: &Binding) -> anyhow::Result<()> {
-        let expected = Binding::for_profile(&binding.tenant_id, "", self.profile)?;
+        let expected = Binding::for_profile(&binding.tenant_id, self.profile)?;
         ensure!(
             binding.workspace_id == expected.workspace_id
                 && binding.team_namespace == expected.team_namespace
                 && binding.sandbox_namespace == expected.sandbox_namespace
-                && binding.tenant_principal == expected.tenant_principal,
+                && !binding.tenant_principal.is_empty(),
             "invalid tenant placement"
         );
         Ok(())
     }
     fn bindings(&self) -> anyhow::Result<BTreeMap<String, Binding>> {
         match fs::read(self.root.join("bindings.json")) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Ok(bytes) => {
+                // One-way migration: retired bearer fingerprints never confer authority.
+                let mut records: serde_json::Value = serde_json::from_slice(&bytes)?;
+                for binding in records
+                    .as_object_mut()
+                    .context("invalid bindings")?
+                    .values_mut()
+                {
+                    binding
+                        .as_object_mut()
+                        .context("invalid binding")?
+                        .remove("token_sha256");
+                }
+                Ok(serde_json::from_value(records)?)
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
             Err(e) => Err(e.into()),
         }
@@ -112,33 +256,12 @@ impl Store {
         }
         Ok(self.bindings()?.remove(tenant))
     }
-    fn credential_path(&self, tenant: &str) -> PathBuf {
-        self.root.join("credentials").join(format!(
-            "{}.token",
-            hex::encode(Sha256::digest(tenant.as_bytes()))
-        ))
-    }
-    /// Read a private credential; never include the returned value in diagnostics.
-    pub fn credential(&self, tenant: &str) -> anyhow::Result<String> {
-        let path = self.credential_path(tenant);
-        let metadata = fs::symlink_metadata(&path)?;
-        ensure!(
-            metadata.is_file() && metadata.permissions().mode() & 0o077 == 0,
-            "unsafe credential permissions"
-        );
-        let value = fs::read_to_string(path)?;
-        ensure!(
-            value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()),
-            "invalid stored credential"
-        );
-        Ok(value)
-    }
-    /// Prepare a stable credential before any upstream side effect; retries reuse it.
+    /// Prepare stable placement before any upstream side effect; retries reuse it.
     pub fn prepare(&self, tenant: &str) -> anyhow::Result<Binding> {
         self.profile.tenant_name(tenant)?;
         ensure!(!self.deleted(tenant), "deleted tenant cannot be reenrolled");
         let records = self.bindings()?;
-        let placement = Binding::for_profile(tenant, "", self.profile)?;
+        let placement = Binding::for_profile(tenant, self.profile)?;
         ensure!(
             records.values().all(|record| record.tenant_id == tenant
                 || record.team_namespace != placement.team_namespace),
@@ -149,28 +272,27 @@ impl Store {
             "tenant capacity reached"
         );
         if let Some(binding) = records.get(tenant) {
-            self.credential(tenant)?;
             return Ok(binding.clone());
         }
-        let token = match self.credential(tenant) {
-            Ok(token) => token,
-            Err(error) if !self.credential_path(tenant).exists() => {
-                let _ = error;
-                let token = hex::encode(rand::random::<[u8; 32]>());
-                atomic_write(&self.credential_path(tenant), token.as_bytes())?;
-                token
-            }
-            Err(error) => return Err(error),
-        };
-        Binding::for_profile(tenant, &token, self.profile)
+        Ok(placement)
     }
     /// Publish a verified binding after the gateway acknowledges workspace membership.
     pub fn publish(&self, binding: Binding) -> anyhow::Result<()> {
         self.validate_binding(&binding)?;
         let mut records = self.bindings()?;
         if let Some(existing) = records.get(&binding.tenant_id) {
-            ensure!(existing == &binding, "conflicting binding");
-            return Ok(());
+            if existing == &binding {
+                return Ok(());
+            }
+            ensure!(
+                existing.tenant_principal == format!("tenant:{}", existing.tenant_id)
+                    && existing.policy_principal.is_empty()
+                    && existing.workspace_id == binding.workspace_id
+                    && existing.team_namespace == binding.team_namespace
+                    && existing.sandbox_namespace == binding.sandbox_namespace
+                    && existing.foundry_ca_pem == binding.foundry_ca_pem,
+                "conflicting binding"
+            );
         }
         ensure!(records.len() < 1000, "tenant capacity reached");
         records.insert(binding.tenant_id.clone(), binding);
@@ -178,17 +300,6 @@ impl Store {
             &self.root.join("bindings.json"),
             &serde_json::to_vec(&records)?,
         )
-    }
-    /// Match a bearer credential to exactly one enrolled tenant in constant time.
-    pub fn authenticate(&self, token: &str) -> anyhow::Result<Option<Binding>> {
-        if token.len() != 64 {
-            return Ok(None);
-        }
-        let hash = hex::encode(Sha256::digest(token.as_bytes()));
-        Ok(self.bindings()?.into_values().find(|b| {
-            !self.deleted(&b.tenant_id)
-                && bool::from(b.token_sha256.as_bytes().ct_eq(hash.as_bytes()))
-        }))
     }
     /// Remove registration only after the gateway confirms deletion.
     pub fn remove(&self, tenant: &str) -> anyhow::Result<()> {
@@ -205,12 +316,6 @@ impl Store {
             &self.root.join("bindings.json"),
             &serde_json::to_vec(&records)?,
         )?;
-        match fs::remove_file(self.credential_path(tenant)) {
-            Ok(()) => (),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            Err(e) => return Err(e.into()),
-        };
-        fs::File::open(self.root.join("credentials"))?.sync_all()?;
         Ok(())
     }
     fn deleted(&self, tenant: &str) -> bool {

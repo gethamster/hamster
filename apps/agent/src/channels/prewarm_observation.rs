@@ -124,9 +124,8 @@ pub(super) async fn validate_terminal_owner(
             && run.attributes.get("$eve.type").map(String::as_str) == Some("session")
             && run.attributes.get("$eve.trigger").map(String::as_str) == Some("channel:work")
             && input.channel == "work"
-            && input.auth.issuer.as_deref() == Some("studio")
+            && crate::session_proof::authenticated_principal(&input.auth).is_ok()
             && actor.is_some()
-            && input.auth.subject.as_deref() == actor
             && verified_conversation(&input.auth)? == input.address
             && run.attributes.get(SESSION_OWNER_ATTRIBUTE)
                 == Some(&invocation_owner_key(Some(&input.auth))),
@@ -243,9 +242,9 @@ mod tests {
                 "attributes":{"studio_organization_id":"00000000-0000-0000-0000-000000000001",
                     "studio_actor_id":"00000000-0000-0000-0000-000000000003",
                     "studio_conversation_id":"00000000-0000-0000-0000-000000000002"},
-                "authenticator":"studio-service","issuer":"studio","principalType":"service",
-                "principalId":"studio:00000000-0000-0000-0000-000000000001:00000000-0000-0000-0000-000000000002",
-                "subject":"00000000-0000-0000-0000-000000000003"},
+                "authenticator":"studio-service","issuer":"https://identity.example","principalType":"service",
+                "principalId":"[\"https://identity.example\",\"studio\"]",
+                "subject":"studio"},
             "state":{},"bindCapability":"","binding":{},"sessionId":"original-session","context":[]
         })).unwrap();
         let run = InvocationRun {

@@ -90,9 +90,6 @@ struct BrowserOperation {
 
 #[derive(Deserialize)]
 struct Claims {
-    exp: u64,
-    iat: u64,
-    sub: String,
     organization_id: Uuid,
     conversation_id: Uuid,
     actor_id: Uuid,
@@ -123,16 +120,18 @@ async fn native_claims(
             // Placed work accepts effects only from its current sandbox generation.
             return Err(AppError::Forbidden);
         }
+        let principal = crate::agent_access::service_auth(state, headers).await?;
         let secret = studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")
             .map_err(|_| AppError::Unauthorized)?;
-        return Ok((native_assertion(headers, id, &secret)?, None));
+        return Ok((native_assertion(headers, id, &secret, &principal)?, None));
     };
+    let (_, principal) = crate::team_work::minion::authorize_binding(state, headers).await?;
     let (binding, key) = match crate::team_work::minion::active(state, binding).await {
         Ok(found) => found,
         Err(AppError::Unauthorized) => {
             // A team workspace binding serves its project's Chief conversations.
             let (workspace, key) = crate::team_work::workspace::active(state, binding).await?;
-            let claims = native_assertion(headers, id, &key)?;
+            let claims = native_assertion(headers, id, &key, &principal)?;
             if workspace.org != claims.organization_id
                 || !crate::team_work::workspace::admits(state, &workspace, id).await?
             {
@@ -143,7 +142,7 @@ async fn native_claims(
         }
         Err(error) => return Err(error),
     };
-    let claims = native_assertion(headers, id, &key)?;
+    let claims = native_assertion(headers, id, &key, &principal)?;
     if binding.conversation != id
         || binding.org != claims.organization_id
         || binding.actor != claims.actor_id
@@ -207,7 +206,12 @@ fn minion_authority_excludes_chief_operations() {
     }
 }
 
-fn native_assertion(headers: &HeaderMap, id: Uuid, secret: &str) -> AppResult<Claims> {
+fn native_assertion(
+    headers: &HeaderMap,
+    id: Uuid,
+    secret: &str,
+    principal: &system_identity::Principal,
+) -> AppResult<Claims> {
     if secret.len() < 32 {
         return Err(AppError::Unauthorized);
     }
@@ -216,24 +220,13 @@ fn native_assertion(headers: &HeaderMap, id: Uuid, secret: &str) -> AppResult<Cl
         .and_then(|v| v.to_str().ok())
         .filter(|s| s.len() <= 4096)
         .ok_or(AppError::Unauthorized)?;
-    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
-    validation.set_issuer(&["adam"]);
-    validation.set_audience(&["studio-tools"]);
-    validation.leeway = 0;
-    let claims = jsonwebtoken::decode::<Claims>(
-        token,
-        &jsonwebtoken::DecodingKey::from_secret(secret.as_bytes()),
-        &validation,
-    )
-    .map_err(|_| AppError::Unauthorized)?
-    .claims;
     let now = chrono::Utc::now().timestamp().max(0) as u64;
-    if claims.conversation_id != id
-        || claims.sub != format!("studio:{}:{id}", claims.organization_id)
-        || claims.iat > now
-        || claims.exp <= claims.iat
-        || claims.exp - claims.iat > 90
-    {
+    let key = system_identity::proof::SigningKey::derive(secret, "agent-to-system")
+        .map_err(|_| AppError::Unauthorized)?;
+    let claims: Claims =
+        system_identity::proof::verify(token, &key.public_key(), principal, "studio-tools", now)
+            .map_err(|_| AppError::Unauthorized)?;
+    if claims.conversation_id != id {
         return Err(AppError::Unauthorized);
     }
     Ok(claims)

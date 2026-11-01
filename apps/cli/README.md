@@ -25,7 +25,10 @@ ready it opens Studio, signed in as the local founder. Ctrl-C stops the
 processes. Data, sandboxes and grants persist across runs.
 
 Requires Docker (OrbStack or Docker Desktop) and Node. It downloads
-OpenShell 0.1.6 on first run, verifying it against the release digest.
+OpenShell 0.1.6-system.1 on first run, verifying the published archive digests.
+The tools live in a versioned state directory. `SUPABUILD_OPENSHELL_BIN` can select
+an explicit directory containing both tools at that qualified version; an older
+binary on `PATH` is not selected.
 
 Credentials come from a gitignored `.env` in the System checkout, the usual
 Rust convention (read with `dotenvy`); copy `.env.example` to start. Variables

@@ -4,7 +4,7 @@
 //! to it, since the image cannot fetch the private repository. SUPABUILD_ADAM_DIR
 //! swaps in a local Adam checkout for working on Adam itself.
 use super::{
-    layout::{Layout, ports},
+    layout::Layout,
     secrets::{private_dir, private_file},
 };
 use anyhow::{Context, Result, bail};
@@ -323,24 +323,13 @@ fn image(layout: &Layout, adam: &Path, what: &str, folder: &str, tag: &str) -> R
     Ok(id)
 }
 
-/// Sandbox policies with the stack's ingress port; workloads reach only it.
+/// Sandbox policies have no direct System egress; callbacks use gateway forwarding.
 fn render_policies(layout: &Layout) -> Result<()> {
     let dir = layout.path("policies");
     private_dir(&dir)?;
     for folder in ["thread-minion", "team-workspace"] {
         let source = fs::read_to_string(layout.examples().join(folder).join("policy.yaml"))?;
-        let from = "host: host.docker.internal\n        port: 18793";
-        if !source.contains(from) {
-            bail!("{folder}/policy.yaml no longer names the ingress endpoint");
-        }
-        let rendered = source.replace(
-            from,
-            &format!(
-                "host: host.docker.internal\n        port: {}",
-                ports::INGRESS
-            ),
-        );
-        private_file(&dir.join(format!("{folder}.yaml")), rendered.as_bytes())?;
+        private_file(&dir.join(format!("{folder}.yaml")), source.as_bytes())?;
     }
     Ok(())
 }

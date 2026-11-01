@@ -105,10 +105,9 @@ async fn release(
 }
 async fn request(state: &AppState, args: Value) -> anyhow::Result<(StatusCode, Value)> {
     let now = Utc::now().timestamp();
-    let token = jsonwebtoken::encode(
-        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+    let token = crate::identity_fixture::proof(
         &json!({"iss":"system-agent","aud":"studio-broker","sub":"system-agent-channel-broker","iat":now,"exp":now+60,"capability":"signals.ingest"}),
-        &jsonwebtoken::EncodingKey::from_secret("f".repeat(32).as_bytes()),
+        "f".repeat(32).as_bytes(),
     )?;
     let response = router()
         .with_state(state.clone())
@@ -118,6 +117,10 @@ async fn request(state: &AppState, args: Value) -> anyhow::Result<(StatusCode, V
                 .uri("/internal/agent/broker")
                 .header("content-type", "application/json")
                 .header("x-system-broker-assertion", token)
+                .header(
+                    "authorization",
+                    format!("Bearer {}", crate::identity_fixture::runtime_bearer()),
+                )
                 .body(Body::from(
                     json!({"capability":"signals.ingest","arguments":args}).to_string(),
                 ))?,
@@ -136,6 +139,7 @@ async fn ok(state: &AppState) -> anyhow::Result<Value> {
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
 async fn postgres_signals_ingress_exact_owner_replay() -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
     let url = std::env::var("TEST_DATABASE_URL")?;
     let scratch = studio_db::test_util::TestSchema::create("signal_ingress", 8).await?;
     let pool = scratch.pool();

@@ -14,19 +14,17 @@ pub struct Config {
     pub policy: PathBuf,
     pub workspace_policy: Option<PathBuf>,
     pub system_url: String,
-    /// Public CA the workloads use to trust the ingress.
-    pub ingress_ca: PathBuf,
-    pub ingress_url: String,
+    pub vault_dir: PathBuf,
     pub first_port: u16,
     pub interval_ms: u64,
     pub restore: bool,
-    pub token: String,
+    pub identity: system_identity::ServiceClient,
 }
 
 const USAGE: &str = "system-agent minion-owner --runtime DIR --openshell-cli PATH --gateway NAME \
---image sha256:... --policy PATH --system-url URL --ingress-ca PATH --ingress-url URL \
+--image sha256:... --policy PATH --system-url URL \
 [--workspace-image sha256:... --workspace-policy PATH] [--first-port N] [--interval-ms N] \
-[--no-restore]  (SYSTEM_MINION_OWNER_TOKEN holds the lifecycle bearer)";
+[--no-restore]  (SYSTEM_SERVICE_IDENTITY_FILE names the private OIDC configuration)";
 
 fn immutable(image: &str) -> Result<()> {
     let digest = image.strip_prefix("sha256:").unwrap_or_default();
@@ -66,15 +64,15 @@ impl Config {
                 .remove(name)
                 .with_context(|| format!("--{name} is required\n{USAGE}"))
         };
-        let config = Self {
-            root: absolute(take("runtime")?, "--runtime")?,
+        let root = absolute(take("runtime")?, "--runtime")?;
+        let mut config = Self {
+            vault_dir: root.join("oauth-vault"),
+            root,
             openshell_cli: absolute(take("openshell-cli")?, "--openshell-cli")?,
             gateway: take("gateway")?,
             image: take("image")?,
             policy: absolute(take("policy")?, "--policy")?,
             system_url: take("system-url")?,
-            ingress_ca: absolute(take("ingress-ca")?, "--ingress-ca")?,
-            ingress_url: take("ingress-url")?,
             workspace_image: values.remove("workspace-image"),
             workspace_policy: values
                 .remove("workspace-policy")
@@ -87,9 +85,14 @@ impl Config {
                 .remove("interval-ms")
                 .map_or(Ok(1000), |v| v.parse())?,
             restore,
-            token: std::env::var("SYSTEM_MINION_OWNER_TOKEN")
-                .context("SYSTEM_MINION_OWNER_TOKEN is required")?,
+            identity: system_identity::ServiceClient::load(&PathBuf::from(
+                std::env::var_os("SYSTEM_SERVICE_IDENTITY_FILE")
+                    .context("SYSTEM_SERVICE_IDENTITY_FILE is required")?,
+            ))?,
         };
+        if let Some(path) = values.remove("vault-dir") {
+            config.vault_dir = absolute(path, "--vault-dir")?;
+        }
         ensure!(
             values.is_empty(),
             "unknown options {:?}\n{USAGE}",
@@ -99,9 +102,7 @@ impl Config {
         if let Some(image) = &config.workspace_image {
             immutable(image)?;
         }
-        ensure!(config.token.len() >= 32, "lifecycle bearer is too short");
         url::Url::parse(&config.system_url).context("--system-url")?;
-        url::Url::parse(&config.ingress_url).context("--ingress-url")?;
         Ok(config)
     }
 
@@ -111,6 +112,7 @@ impl Config {
             "XDG_CONFIG_HOME",
             "XDG_STATE_HOME",
             "OPENSHELL_LOCAL_TLS_DIR",
+            "OPENSHELL_WORKSPACE",
             "HOME",
         ]
         .into_iter()

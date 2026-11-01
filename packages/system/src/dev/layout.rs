@@ -1,7 +1,7 @@
 //! Where the developer stack's sources, tools and private state live.
 use anyhow::{Context, Result, bail};
 use std::{
-    env, fs,
+    env,
     path::{Path, PathBuf},
 };
 
@@ -88,11 +88,10 @@ impl Layout {
     }
 
     /// The OpenShell CLI environment; never the developer's own config or state.
-    pub fn openshell_env(&self) -> [(&'static str, PathBuf); 3] {
+    pub fn openshell_env(&self) -> [(&'static str, PathBuf); 2] {
         [
             ("XDG_CONFIG_HOME", self.path("config")),
             ("XDG_STATE_HOME", self.path("state")),
-            ("OPENSHELL_LOCAL_TLS_DIR", self.path("tls")),
         ]
     }
 }
@@ -133,28 +132,18 @@ fn adam_checkout(path: &Path) -> Result<PathBuf> {
     Ok(path.canonicalize()?)
 }
 
-/// OpenShell 0.1.6 tools from SUPABUILD_OPENSHELL_BIN, PATH or the state's bin/,
-/// downloading the pinned release into bin/ when none is installed.
+/// Use an explicitly selected qualified build or install the pinned release.
 fn openshell_tools(state: &Path) -> Result<(PathBuf, PathBuf)> {
-    let mut dirs: Vec<PathBuf> = env::var_os("SUPABUILD_OPENSHELL_BIN")
-        .map(PathBuf::from)
-        .into_iter()
-        .collect();
-    dirs.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
-    dirs.push(state.join("bin"));
-    let found = |dir: &Path| {
-        let (cli, gateway) = (dir.join("openshell"), dir.join("openshell-gateway"));
-        (executable(&cli) && executable(&gateway)).then_some((cli, gateway))
-    };
-    if let Some(tools) = dirs.iter().find_map(|dir| found(dir)) {
-        return Ok(tools);
+    if let Some(dir) = env::var_os("SUPABUILD_OPENSHELL_BIN") {
+        let dir = PathBuf::from(dir);
+        super::tools::verify(&dir)?;
+        return Ok((dir.join("openshell"), dir.join("openshell-gateway")));
     }
+    let bin = state.join("bin").join(super::tools::VERSION);
     super::secrets::private_dir(state)?;
-    super::tools::install(&state.join("bin"))?;
-    found(&state.join("bin")).ok_or_else(|| anyhow::anyhow!("OpenShell install produced no tools"))
-}
-
-fn executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    if !bin.join("openshell").is_file() || !bin.join("openshell-gateway").is_file() {
+        super::tools::install(&bin)?;
+    }
+    super::tools::verify(&bin)?;
+    Ok((bin.join("openshell"), bin.join("openshell-gateway")))
 }

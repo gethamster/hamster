@@ -3,6 +3,7 @@ members = [".", "crates/studio-core", "crates/studio-db", "crates/studio-identit
 resolver = "3"
 
 [workspace.dependencies]
+system-identity = { path = "../../../packages/identity" }
 anyhow = "1"
 argon2 = "0.5"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres", "uuid", "chrono", "json", "migrate", "macros"] }
@@ -45,6 +46,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+system-identity.workspace = true
 libc.workspace = true
 object_store = { version = "0.11.2", default-features = false, features = ["aws"] }
 serde_yaml = "0.9"
@@ -80,6 +82,7 @@ studio-db.workspace = true
 studio-identity.workspace = true
 
 [dev-dependencies]
+ring = "0.17"
 studio-db = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
 

@@ -20,6 +20,7 @@ struct Fixture {
     creation: Option<Arc<AtomicBool>>,
     capture: Option<Arc<Mutex<Vec<wire::Exec>>>>,
     helper_protocol: &'static str,
+    token: String,
 }
 impl tonic::server::NamedService for Fixture {
     const NAME: &'static str = "openshell.v1.OpenShell";
@@ -36,6 +37,7 @@ impl tower::Service<http::Request<tonic::body::Body>> for Fixture {
         let creation = self.creation.clone();
         let capture = self.capture.clone();
         let helper_protocol = self.helper_protocol;
+        let token = self.token.clone();
         Box::pin(async move {
             if request.uri().path().ends_with("/GetSandboxPolicyStatus") {
                 return Ok(tonic::server::Grpc::new(tonic_prost::ProstCodec::default())
@@ -67,6 +69,7 @@ impl tower::Service<http::Request<tonic::body::Body>> for Fixture {
                         root,
                         capture,
                         helper_protocol,
+                        token,
                     },
                     request,
                 )
@@ -78,6 +81,7 @@ struct ExecFixture {
     root: Arc<tempfile::TempDir>,
     capture: Option<Arc<Mutex<Vec<wire::Exec>>>>,
     helper_protocol: &'static str,
+    token: String,
 }
 impl tonic::server::StreamingService<wire::Input> for ExecFixture {
     type Response = wire::Event;
@@ -88,12 +92,13 @@ impl tonic::server::StreamingService<wire::Input> for ExecFixture {
         let root = self.root.clone();
         let capture = self.capture.clone();
         let helper_protocol = self.helper_protocol;
+        let token = self.token.clone();
         Box::pin(async move {
             if request
                 .metadata()
                 .get("authorization")
                 .and_then(|v| v.to_str().ok())
-                != Some("Bearer test-token-000000000000000000000000")
+                != Some(format!("Bearer {token}").as_str())
             {
                 return Err(Status::unauthenticated("denied"));
             }
@@ -461,19 +466,24 @@ pub(super) async fn fixture_options(
     let incoming = futures::stream::unfold(listener, |listener| async move {
         Some((listener.accept().await.map(|v| v.0), listener))
     });
+    let identity = crate::openshell::identity_fixture::IdentityFixture::start().await;
+    let identity_file = identity.path.clone();
     let server = tokio::spawn(async move {
+        let _identity = identity;
         tonic::transport::Server::builder()
             .add_service(Fixture {
                 root: Arc::new(tempfile::tempdir().unwrap()),
                 creation,
                 capture,
                 helper_protocol,
+                token: _identity.token.clone(),
             })
             .serve_with_incoming(incoming)
             .await
             .unwrap();
     });
     let mut config = Config::fixture();
+    config.identity_file = identity_file;
     config.endpoint = format!("http://{address}");
     let rpc = Rpc::connect(
         Arc::new(config),
@@ -528,13 +538,17 @@ pub(super) async fn tls_fixture() -> (
                 }
             }
         });
+    let identity = crate::openshell::identity_fixture::IdentityFixture::start().await;
+    let identity_file = identity.path.clone();
     let server = tokio::spawn(async move {
+        let _identity = identity;
         tonic::transport::Server::builder()
             .add_service(Fixture {
                 root: Arc::new(tempfile::tempdir().unwrap()),
                 creation: None,
                 capture: None,
                 helper_protocol: "openshell-kata-workspace/1\n",
+                token: _identity.token.clone(),
             })
             .serve_with_incoming(incoming)
             .await
@@ -544,6 +558,7 @@ pub(super) async fn tls_fixture() -> (
     let ca = certificates.path().join("ca.pem");
     std::fs::write(&ca, leaf.cert.pem()).unwrap();
     let mut config = Config::fixture();
+    config.identity_file = identity_file;
     config.endpoint = format!("https://localhost:{port}");
     config.ca_file = Some(ca);
     let context = Context {

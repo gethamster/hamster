@@ -68,9 +68,6 @@ const CAPABILITIES: &[&str] = &[
 ];
 #[derive(Deserialize)]
 struct Claims {
-    sub: String,
-    iat: u64,
-    exp: u64,
     capability: String,
     #[serde(default)]
     runtime_url: Option<String>,
@@ -88,6 +85,7 @@ struct Operation {
 fn verify(
     headers: &HeaderMap,
     capability: &str,
+    principal: &system_identity::Principal,
 ) -> AppResult<Option<super::runtime_affinity::RuntimeOwner>> {
     if !CAPABILITIES.contains(&capability) {
         return Err(AppError::Forbidden);
@@ -102,25 +100,13 @@ fn verify(
         .and_then(|h| h.to_str().ok())
         .filter(|s| s.len() <= 4096)
         .ok_or(AppError::Unauthorized)?;
-    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
-    validation.set_issuer(&["system-agent"]);
-    validation.set_audience(&["studio-broker"]);
-    validation.leeway = 0;
-    let claims = jsonwebtoken::decode::<Claims>(
-        token,
-        &jsonwebtoken::DecodingKey::from_secret(secret.as_bytes()),
-        &validation,
-    )
-    .map_err(|_| AppError::Unauthorized)?
-    .claims;
     let now = Utc::now().timestamp().max(0) as u64;
-    if claims.sub != "system-agent-channel-broker"
-        || claims.capability != capability
-        || claims.iat > now
-        || claims.exp <= now
-        || claims.exp <= claims.iat
-        || claims.exp - claims.iat > 60
-    {
+    let key = system_identity::proof::SigningKey::derive(&secret, "agent-to-system")
+        .map_err(|_| AppError::Unauthorized)?;
+    let claims: Claims =
+        system_identity::proof::verify(token, &key.public_key(), principal, "studio-broker", now)
+            .map_err(|_| AppError::Unauthorized)?;
+    if claims.capability != capability {
         return Err(AppError::Unauthorized);
     }
     match (
@@ -148,7 +134,8 @@ async fn operation(
     headers: HeaderMap,
     Json(mut input): Json<Operation>,
 ) -> AppResult<Json<Value>> {
-    let owner = verify(&headers, &input.capability)?;
+    let principal = crate::agent_access::service_auth(&state, &headers).await?;
+    let owner = verify(&headers, &input.capability, &principal)?;
     if serde_json::to_vec(&input.arguments).map_or(true, |b| b.len() > 160000) {
         return Err(AppError::Invalid(
             "Broker request exceeds its bounds.".into(),

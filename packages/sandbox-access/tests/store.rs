@@ -1,62 +1,103 @@
-use std::{fs, os::unix::fs::PermissionsExt};
-use system_sandbox_access::{config::tenant_name, store::Store};
+use std::fs;
+use system_sandbox_access::{
+    config::tenant_name,
+    store::{Registration, Store},
+};
 
-#[tokio::test]
-async fn credentials_are_isolated_durable_and_revoked_on_deletion() {
-    let directory = tempfile::tempdir().expect("test fixture succeeds");
-    let store = Store::open(directory.path()).expect("test fixture succeeds");
-    let a = store.prepare("tenant-a").expect("test fixture succeeds");
-    let token_a = store.credential("tenant-a").expect("test fixture succeeds");
+#[test]
+fn principals_keep_issuer_identity_and_cannot_move_between_tenants() {
+    let directory = tempfile::tempdir().expect("valid test fixture");
+    let store = Store::open(directory.path()).expect("valid test fixture");
+    let principal = system_identity::Principal::new("https://identity.example", "agent")
+        .expect("valid test fixture");
+    let mut binding = store.prepare("tenant-a").expect("valid test fixture");
+    binding.tenant_principal = principal.gateway_subject();
+    store.publish(binding).expect("valid test fixture");
+    store
+        .publish(store.prepare("tenant-b").expect("valid test fixture"))
+        .expect("valid test fixture");
     assert!(
         store
-            .authenticate(&token_a)
-            .expect("test fixture succeeds")
-            .is_none(),
-        "prepared secret is not enrolled authority"
+            .for_principal(&principal)
+            .expect("valid test fixture")
+            .is_none()
     );
-    store.publish(a.clone()).expect("test fixture succeeds");
-    let b = store.prepare("tenant-b").expect("test fixture succeeds");
-    store.publish(b.clone()).expect("test fixture succeeds");
+    let registration = Registration {
+        owner_subject: None,
+        principal: principal.clone(),
+        audience: "api".into(),
+        issuer_ca_pem: None,
+    };
+    store
+        .register_identity("tenant-a", &registration)
+        .expect("valid test fixture");
     assert_eq!(
-        store.authenticate(&token_a).expect("test fixture succeeds"),
-        Some(a.clone())
+        store
+            .for_principal(&principal)
+            .expect("valid test fixture")
+            .expect("valid test fixture")
+            .tenant_id,
+        "tenant-a"
     );
-    assert_ne!(
-        token_a,
-        store.credential("tenant-b").expect("test fixture succeeds")
-    );
-    assert_eq!(
-        store.prepare("tenant-a").expect("test fixture succeeds"),
-        a,
-        "uncertain enrollment retry preserves token"
-    );
-    let persisted =
-        fs::read_to_string(directory.path().join("bindings.json")).expect("test fixture succeeds");
-    assert!(!persisted.contains(&token_a));
-    let reopened = Store::open(directory.path()).expect("test fixture succeeds");
-    assert_eq!(
-        reopened
-            .authenticate(&token_a)
-            .expect("test fixture succeeds"),
-        Some(a)
-    );
-    store.remove("tenant-a").expect("test fixture succeeds");
+    assert!(store.register_identity("tenant-b", &registration).is_err());
+    let foreign = system_identity::Principal::new("https://another.example", "agent")
+        .expect("valid test fixture");
     assert!(
         store
-            .authenticate(&token_a)
-            .expect("test fixture succeeds")
+            .for_principal(&foreign)
+            .expect("valid test fixture")
             .is_none()
     );
     assert!(
-        store.prepare("tenant-a").is_err(),
-        "deleted tenant identifiers do not resurrect stale authority"
-    );
-    assert_eq!(
         store
-            .authenticate(&store.credential("tenant-b").expect("test fixture succeeds"))
-            .expect("test fixture succeeds"),
-        Some(b)
+            .register_identity(
+                "tenant-a",
+                &Registration {
+                    principal: foreign,
+                    ..registration.clone()
+                }
+            )
+            .is_err()
     );
+    let overlapping = Registration {
+        principal: system_identity::Principal::new(principal.issuer(), "new-runtime")
+            .expect("valid test fixture"),
+        owner_subject: Some(principal.subject().into()),
+        audience: registration.audience.clone(),
+        issuer_ca_pem: None,
+    };
+    assert!(store.register_identity("tenant-b", &overlapping).is_err());
+    store.remove("tenant-a").expect("valid test fixture");
+    assert!(
+        store
+            .for_principal(&principal)
+            .expect("valid test fixture")
+            .is_none()
+    );
+}
+
+#[test]
+fn placement_is_durable_and_deleted_tenants_cannot_return() {
+    let directory = tempfile::tempdir().expect("valid test fixture");
+    let store = Store::open(directory.path()).expect("valid test fixture");
+    let binding = store.prepare("tenant-a").expect("valid test fixture");
+    store.publish(binding.clone()).expect("valid test fixture");
+    assert_eq!(
+        Store::open(directory.path())
+            .expect("valid test fixture")
+            .prepare("tenant-a")
+            .expect("valid test fixture"),
+        binding
+    );
+    assert!(!directory.path().join("credentials").exists());
+    store.remove("tenant-a").expect("valid test fixture");
+    assert!(
+        store
+            .binding("tenant-a")
+            .expect("valid test fixture")
+            .is_none()
+    );
+    assert!(store.prepare("tenant-a").is_err());
 }
 
 #[test]
@@ -66,14 +107,9 @@ fn malformed_or_exposed_state_fails_closed() {
     store
         .publish(store.prepare("tenant").expect("test fixture succeeds"))
         .expect("test fixture succeeds");
-    let file = fs::read_dir(directory.path().join("credentials"))
-        .expect("test fixture succeeds")
-        .next()
-        .expect("test fixture succeeds")
-        .expect("test fixture succeeds")
-        .path();
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).expect("test fixture succeeds");
+    fs::write(directory.path().join("bindings.json"), b"invalid").expect("valid test fixture");
     assert!(Store::open(directory.path()).is_err());
+    fs::remove_file(directory.path().join("bindings.json")).expect("valid test fixture");
     for id in ["../evil", "A", "-bad", "master", ""] {
         assert!(tenant_name(id).is_err());
     }

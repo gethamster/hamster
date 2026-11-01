@@ -91,12 +91,15 @@ impl FixtureConfig {
         Ok(value)
     }
     fn app_config(&self) -> Result<Config> {
-        let (signing_key_file, jwks_file) = tls::signer(&self.root)?;
-        let issuer = format!("https://{}", self.listen);
+        let service_identity_file: PathBuf = std::env::var("SYSTEM_SERVICE_IDENTITY_FILE")?.into();
+        let policy_identity_file: PathBuf = std::env::var("SYSTEM_POLICY_IDENTITY_FILE")?.into();
+        let identity = system_identity::ServiceClient::load(&service_identity_file)?;
+        let issuer = identity.principal().issuer().to_owned();
+        let access_origin = format!("https://{}", self.listen);
         let config = Config {
             listen: self.listen,
             issuer: issuer.clone(),
-            audience: "openshell-cli".into(),
+            audience: identity.audience().into(),
             gateway_endpoint: self.gateway_endpoint.clone(),
             sandbox_image: self.sandbox_image.clone(),
             deployment_profile: Default::default(),
@@ -108,16 +111,15 @@ impl FixtureConfig {
                 .map(crate::network_profile::Profile::load)
                 .transpose()?,
             foundry_endpoint_template: format!(
-                "{issuer}/dogfood/tenant/{{tenant}}/internal/sandbox/authorize"
+                "{access_origin}/dogfood/tenant/{{tenant}}/internal/sandbox/authorize"
             ),
-            google_audience: issuer,
+            google_audience: access_origin,
             provisioner_emails: BTreeSet::from([
                 "unused-local-provisioner@example.iam.gserviceaccount.com".into(),
             ]),
             state_dir: self.root.join("access-state"),
-            signing_key_file,
-            jwks_file,
-            signing_key_id: "local-dogfood".into(),
+            service_identity_file,
+            policy_identity_file,
             private_ca_file: self.gateway_ca_file.clone(),
             admin_client_cert_file: self.operator_certificate_file.clone(),
             admin_client_key_file: self.operator_key_file.clone(),
@@ -139,10 +141,23 @@ async fn serve_real_gateway() -> Result<()> {
     let store = Store::open(&config.state_dir)?;
     let mut binding = store.prepare("local-dogfood")?;
     binding.foundry_ca_pem = Some(String::from_utf8(ca.clone())?);
-    let credential = store.credential(&binding.tenant_id)?;
+    let service = system_identity::ServiceClient::load(&config.service_identity_file)?;
+    binding.tenant_principal = service.principal().gateway_subject();
+    binding.policy_principal = system_identity::ServiceClient::load(&config.policy_identity_file)?
+        .principal()
+        .gateway_subject();
+    store.register_identity(
+        &binding.tenant_id,
+        &crate::store::Registration {
+            owner_subject: None,
+            principal: service.principal().clone(),
+            audience: service.audience().to_owned(),
+            issuer_ca_pem: Some(fs::read_to_string(&config.private_ca_file)?),
+        },
+    )?;
     let authority = authority::Authority::new(
         binding.tenant_id.clone(),
-        credential.clone(),
+        service,
         fixture.root.join("revoked"),
     );
     let app = App {
@@ -194,12 +209,12 @@ async fn serve_real_gateway() -> Result<()> {
             options["networkProfileSha256"]=profile.digest()?.into();
         }
         let mut environment=json!({
-            "SYSTEM_AGENT_OPENSHELL_ENDPOINT":app.config.issuer,
+            "SYSTEM_AGENT_OPENSHELL_ENDPOINT":format!("https://{}",fixture.listen),
             "SYSTEM_AGENT_OPENSHELL_WORKSPACE":binding.workspace_id,
             "SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE":"system-agent",
             "SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE_VERSION":template_version,
             "SYSTEM_AGENT_OPENSHELL_IMAGE":app.config.sandbox_image,
-            "SYSTEM_AGENT_OPENSHELL_TOKEN":credential,
+            "SYSTEM_SERVICE_IDENTITY_FILE":app.config.service_identity_file,
             "SYSTEM_AGENT_OPENSHELL_CA_FILE":fixture.gateway_ca_file,
             "SYSTEM_AGENT_STATE_DIR":fixture.root.join("system-state"),
             "SYSTEM_TEST_OPENSHELL_SESSION_OPTIONS":options.to_string(),

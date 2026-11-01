@@ -21,9 +21,6 @@ pub fn router() -> Router<AppState> {
 }
 #[derive(Deserialize)]
 struct Claims {
-    exp: u64,
-    iat: u64,
-    sub: String,
     organization_id: Uuid,
     conversation_id: Uuid,
     actor_id: Uuid,
@@ -44,6 +41,7 @@ async fn target(
     id: Uuid,
     action: &str,
 ) -> AppResult<Target> {
+    let principal = crate::agent_access::service_auth(state, headers).await?;
     let secret = state
         .config
         .harness_service_secret
@@ -57,24 +55,13 @@ async fn target(
         .and_then(|v| v.to_str().ok())
         .filter(|s| s.len() <= 4096)
         .ok_or(AppError::Unauthorized)?;
-    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
-    validation.set_issuer(&["adam"]);
-    validation.set_audience(&["foundry-tools"]);
-    validation.leeway = 0;
-    let claims = jsonwebtoken::decode::<Claims>(
-        token,
-        &jsonwebtoken::DecodingKey::from_secret(secret.as_bytes()),
-        &validation,
-    )
-    .map_err(|_| AppError::Unauthorized)?
-    .claims;
     let now = chrono::Utc::now().timestamp().max(0) as u64;
-    if claims.conversation_id != id
-        || claims.sub != format!("foundry:{}:{id}", claims.organization_id)
-        || claims.iat > now
-        || claims.exp <= claims.iat
-        || claims.exp - claims.iat > 90
-    {
+    let key = system_identity::proof::SigningKey::derive(secret, "agent-to-system")
+        .map_err(|_| AppError::Unauthorized)?;
+    let claims: Claims =
+        system_identity::proof::verify(token, &key.public_key(), &principal, "foundry-tools", now)
+            .map_err(|_| AppError::Unauthorized)?;
+    if claims.conversation_id != id {
         return Err(AppError::Unauthorized);
     }
     let guard = match claims.external_grant_id {

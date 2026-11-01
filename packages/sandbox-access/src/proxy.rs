@@ -69,10 +69,11 @@ pub async fn forward(
             "grpc_required",
         ));
     }
-    let token = bearer(headers)?;
+    let principal = app.identity.authenticate(&app.store, headers).await?;
+    let token = bearer(headers)?.to_owned();
     let binding = app
         .store
-        .authenticate(token)
+        .for_principal(&principal)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable"))?
         .ok_or(ApiError(StatusCode::UNAUTHORIZED, "invalid_identity"))?;
     let permit = app.limits.admit(&binding.tenant_id).await?;
@@ -141,25 +142,19 @@ pub async fn forward(
         .fences
         .acquire(&binding.tenant_id, &operation.sandbox_ref, &method)
         .await;
-    authorize(&app, &binding, &context, &operation)
+    authorize(&app, &binding, &context, &operation, &token)
         .await
         .map_err(|_| ApiError(StatusCode::FORBIDDEN, "authorization_denied"))?;
     if let Some(expected) = expected_id {
-        verify_sandbox_id(&app, &binding, &operation, &expected).await?;
+        verify_sandbox_id(&app, &binding, &operation, &expected, &token).await?;
     }
-    let (subject, downstream_scope) = if method == "UpdateConfig" {
+    let downstream_token = if method == "UpdateConfig" {
         if operation.update_profile.is_none() {
             return Err(ApiError(StatusCode::FORBIDDEN, "network_update_denied"));
         }
-        (
-            crate::provision::network_policy_principal(&binding, app.config.deployment_profile)?,
-            "config:write",
-        )
+        app.identity.policy_token().await?
     } else {
-        (
-            binding.tenant_principal.clone(),
-            "sandbox:read sandbox:write",
-        )
+        token.clone()
     };
     let cancellation = tokio_util::sync::CancellationToken::new();
     let lifetime = cancellation.clone().drop_guard();
@@ -168,6 +163,7 @@ pub async fn forward(
     let watch_binding = binding.clone();
     let watch_context = context.clone();
     let watch_operation = operation.clone();
+    let watch_token = token.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(
             watch_app.config.authorization_recheck_seconds.min(25),
@@ -178,7 +174,7 @@ pub async fn forward(
             tokio::select! {
                 _=watch_cancel.cancelled()=>break,
                 _=interval.tick()=>{
-                    let check=tokio::time::timeout(Duration::from_secs(5),authorize(&watch_app,&watch_binding,&watch_context,&watch_operation)).await;
+                    let check=tokio::time::timeout(Duration::from_secs(5),authorize(&watch_app,&watch_binding,&watch_context,&watch_operation,&watch_token)).await;
                     if !matches!(check,Ok(Ok(()))){watch_cancel.cancel();break;}
                 }
             }
@@ -200,10 +196,6 @@ pub async fn forward(
     };
     let request_body = Body::from_stream(Box::pin(stream)
         as std::pin::Pin<Box<dyn futures::Stream<Item = Result<Bytes, io::Error>> + Send>>);
-    let token = app
-        .identity
-        .token(&subject, downstream_scope)
-        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable"))?;
     let upstream = Request::builder()
         .method("POST")
         .uri(format!(
@@ -212,7 +204,7 @@ pub async fn forward(
         ))
         .header("content-type", "application/grpc")
         .header("te", "trailers")
-        .header("authorization", format!("Bearer {token}"))
+        .header("authorization", format!("Bearer {downstream_token}"))
         .body(request_body)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "upstream_unavailable"))?;
     let response =
@@ -281,12 +273,9 @@ async fn verify_sandbox_id(
     binding: &Binding,
     operation: &Operation,
     expected: &str,
+    token: &str,
 ) -> Result<(), ApiError> {
     use crate::proto::openshell::v1::GetSandboxRequest;
-    let token = app
-        .identity
-        .token(&binding.tenant_principal, "sandbox:read")
-        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable"))?;
     let mut request = tonic::Request::new(GetSandboxRequest {
         name: operation.sandbox_ref.clone(),
         workspace_scope: crate::provision::scope(&binding.workspace_id),
@@ -362,13 +351,13 @@ pub async fn authorize(
     binding: &Binding,
     context: &ContextClaims,
     operation: &Operation,
+    token: &str,
 ) -> anyhow::Result<()> {
     let current = app
         .store
         .binding(&binding.tenant_id)?
         .context("tenant no longer enrolled")?;
     ensure!(current == *binding, "tenant identity changed");
-    let credential = app.store.credential(&binding.tenant_id)?;
     let mut body = context.value();
     let object = body.as_object_mut().context("invalid context")?;
     object.insert("action".into(), json!(operation.action));
@@ -387,7 +376,7 @@ pub async fn authorize(
         .build()?;
     let response = client
         .post(foundry_endpoint(&app.config, binding))
-        .bearer_auth(credential)
+        .bearer_auth(token)
         .json(&body)
         .timeout(Duration::from_secs(5))
         .send()

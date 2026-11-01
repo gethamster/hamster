@@ -28,6 +28,7 @@ use tower::ServiceExt;
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires isolated TEST_DATABASE_URL; run this smoke alone"]
 async fn postgres_broker_recovery_authorization_smoke() -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
     let url = std::env::var("TEST_DATABASE_URL")?;
     let scratch = studio_db::test_util::TestSchema::create("intelligence_broker", 8).await?;
     let pool = scratch.pool();
@@ -44,10 +45,9 @@ async fn request(
 ) -> anyhow::Result<(StatusCode, Value)> {
     let secret = studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?;
     let now = Utc::now().timestamp();
-    let token = jsonwebtoken::encode(
-        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+    let token = crate::identity_fixture::proof(
         &json!({"iss":"system-agent","aud":"studio-broker","sub":"system-agent-channel-broker","iat":if expired{now-120}else{now},"exp":if expired{now-60}else{now+60},"capability":claim_capability}),
-        &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()),
+        secret.as_bytes(),
     )?;
     let response = router()
         .with_state(state.clone())
@@ -57,6 +57,10 @@ async fn request(
                 .uri("/internal/agent/broker")
                 .header("content-type", "application/json")
                 .header("x-system-broker-assertion", token)
+                .header(
+                    "authorization",
+                    format!("Bearer {}", crate::identity_fixture::runtime_bearer()),
+                )
                 .body(Body::from(
                     json!({"capability":capability,"arguments":args}).to_string(),
                 ))?,

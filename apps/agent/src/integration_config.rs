@@ -24,6 +24,23 @@ pub(crate) fn var(name: &str) -> Result<String, VarError> {
     read_with(name, |key| std::env::var(key))
 }
 
+/// The immutable process identity; bearer credentials renew within the client.
+pub(crate) fn service_identity() -> anyhow::Result<&'static system_identity::ServiceClient> {
+    static IDENTITY: std::sync::OnceLock<system_identity::ServiceClient> =
+        std::sync::OnceLock::new();
+    anyhow::ensure!(
+        !crate::minion::active(),
+        "Service credentials do not belong in a sandbox"
+    );
+    if let Some(identity) = IDENTITY.get() {
+        return Ok(identity);
+    }
+    let path = std::env::var_os("SYSTEM_SERVICE_IDENTITY_FILE")
+        .ok_or_else(|| anyhow::anyhow!("SYSTEM_SERVICE_IDENTITY_FILE is required"))?;
+    let identity = system_identity::ServiceClient::load(std::path::Path::new(&path))?;
+    Ok(IDENTITY.get_or_init(|| identity))
+}
+
 // Model descriptors name an environment key; they never contain credential values.
 pub(crate) fn tuara_key_name() -> &'static str {
     if std::env::var_os("STUDIO_TUARA_API_KEY").is_none()

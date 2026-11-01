@@ -116,9 +116,8 @@ impl RuntimeOwner {
         }
     }
 
-    fn broker_claims(&self, capability: &str, now: u64) -> Value {
-        json!({"iss":"system-agent","aud":"studio-broker","sub":"system-agent-channel-broker",
-            "iat":now,"exp":now+60,"capability":capability,"runtime_url":self.runtime_url,
+    fn broker_claims(&self, capability: &str, _now: u64) -> Value {
+        json!({"capability":capability,"runtime_url":self.runtime_url,
             "application_id":self.application_id,"application_revision":self.application_revision})
     }
 }
@@ -257,11 +256,6 @@ pub struct StudioClient {
 
 #[derive(Serialize)]
 struct Assertion<'a> {
-    iss: &'static str,
-    aud: &'static str,
-    sub: String,
-    iat: u64,
-    exp: u64,
     organization_id: &'a str,
     conversation_id: &'a str,
     actor_id: &'a str,
@@ -410,11 +404,7 @@ impl StudioClient {
             ),
             "Unknown broker capability"
         );
-        let secret = crate::integration_config::var("ADAM_STUDIO_SERVICE_SECRET")?;
-        anyhow::ensure!(
-            secret.len() >= 32,
-            "Studio broker authentication unavailable"
-        );
+        let (signer, principal) = crate::session_proof::sender()?;
         let mut base = url::Url::parse(&crate::integration_config::var("ADAM_STUDIO_TOOLS_URL")?)?;
         let local = std::env::var("ADAM_LOCAL_MODE").ok().as_deref() == Some("loopback-compose");
         let private = base.scheme() == "http"
@@ -436,10 +426,11 @@ impl StudioClient {
             .duration_since(std::time::UNIX_EPOCH)?
             .as_secs();
         let owner = RuntimeOwner::configured()?;
-        let token = jsonwebtoken::encode(
-            &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
-            &owner.broker_claims(capability, now),
-            &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()),
+        let token = signer.sign(
+            &principal,
+            "studio-broker",
+            owner.broker_claims(capability, now),
+            now,
         )?;
         base.path_segments_mut()
             .map_err(|_| anyhow::anyhow!("Invalid broker URL"))?
@@ -451,6 +442,11 @@ impl StudioClient {
             .timeout(std::time::Duration::from_secs(30))
             .build()?
             .post(base)
+            .bearer_auth(
+                crate::integration_config::service_identity()?
+                    .bearer()
+                    .await?,
+            )
             .header("x-system-broker-assertion", token)
             .json(&json!({"capability":capability,"arguments":arguments}))
             .send()
@@ -484,10 +480,12 @@ impl StudioClient {
     pub fn from_session(auth: &SessionAuthContext, session_id: &str) -> anyhow::Result<Self> {
         let canonical = Self::canonical_auth_for_root(auth, session_id)?;
         let auth = &canonical;
+        let (_, principal) = crate::session_proof::receiver()?;
         anyhow::ensure!(
             auth.authenticator == "studio-service"
                 && auth.principal_type == "service"
-                && auth.issuer.as_deref() == Some("studio"),
+                && auth.issuer.as_deref() == Some(principal.issuer())
+                && auth.subject.as_deref() == Some(principal.subject()),
             "Verified Studio identity is required"
         );
         let attribute = |name: &str| match auth.attributes.get(name) {
@@ -503,7 +501,7 @@ impl StudioClient {
             uuid::Uuid::parse_str(value)?;
         }
         anyhow::ensure!(
-            auth.principal_id == format!("studio:{organization}:{conversation}"),
+            auth.principal_id == principal.gateway_subject(),
             "Invalid conversation principal"
         );
         anyhow::ensure!(
@@ -570,20 +568,11 @@ impl StudioClient {
             !capability.is_empty() && capability.len() <= 100,
             "Invalid capability"
         );
-        let secret = crate::integration_config::var("ADAM_STUDIO_SERVICE_SECRET")?;
-        anyhow::ensure!(
-            secret.len() >= 32,
-            "Studio service authentication unavailable"
-        );
+        let (signer, principal) = crate::session_proof::sender()?;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_secs();
         let assertion = Assertion {
-            iss: "adam",
-            aud: "studio-tools",
-            sub: format!("studio:{}:{}", self.organization, self.conversation),
-            iat: now,
-            exp: now + 60,
             organization_id: &self.organization,
             conversation_id: &self.conversation,
             actor_id: &self.actor,
@@ -594,11 +583,7 @@ impl StudioClient {
             specialist: self.lineage.specialist.as_deref(),
             external_grant_id: self.external_grant.as_deref(),
         };
-        let token = jsonwebtoken::encode(
-            &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
-            &assertion,
-            &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()),
-        )?;
+        let token = signer.sign(&principal, "studio-tools", &assertion, now)?;
         let mut endpoint = self.base.clone();
         endpoint
             .path_segments_mut()
@@ -620,6 +605,12 @@ impl StudioClient {
             request = request.header(
                 crate::minion::BINDING_HEADER,
                 binding.binding_id.to_string(),
+            );
+        } else {
+            request = request.bearer_auth(
+                crate::integration_config::service_identity()?
+                    .bearer()
+                    .await?,
             );
         }
         let response = request
@@ -743,28 +734,29 @@ mod runtime_affinity_tests {
     fn broker_owner_claims_are_signed_and_independent_of_model_arguments() {
         let owner = listener("http://localhost:17511", "package-a");
         let key = "synthetic-signature-fixture-only-not-a-runtime-secret";
-        let token = jsonwebtoken::encode(
-            &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
-            &owner.broker_claims("invocation.claim", 100),
-            &jsonwebtoken::EncodingKey::from_secret(key.as_bytes()),
+        let signer = system_identity::proof::SigningKey::derive(key, "agent-to-system").unwrap();
+        let principal =
+            system_identity::Principal::new("https://identity.example", "runtime").unwrap();
+        let token = signer
+            .sign(
+                &principal,
+                "studio-broker",
+                owner.broker_claims("invocation.claim", 100),
+                100,
+            )
+            .unwrap();
+        let decoded: serde_json::Value = system_identity::proof::verify(
+            &token,
+            &signer.public_key(),
+            &principal,
+            "studio-broker",
+            100,
         )
         .unwrap();
-        let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
-        validation.set_issuer(&["system-agent"]);
-        validation.set_audience(&["studio-broker"]);
-        validation.validate_exp = false;
-        let decoded = jsonwebtoken::decode::<serde_json::Value>(
-            &token,
-            &jsonwebtoken::DecodingKey::from_secret(key.as_bytes()),
-            &validation,
-        )
-        .unwrap()
-        .claims;
         assert_eq!(decoded["runtime_url"], "http://localhost:17511/");
         assert_eq!(decoded["application_id"], "system-agent");
         assert_eq!(decoded["application_revision"], "package-a");
         assert_eq!(decoded["capability"], "invocation.claim");
-        assert_eq!(decoded["exp"], 160);
         assert!(decoded.get("arguments").is_none());
         assert!(
             RuntimeOwner::from_config(

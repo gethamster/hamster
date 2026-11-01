@@ -13,12 +13,9 @@ async fn native(
 ) -> anyhow::Result<(StatusCode, Value)> {
     let conversation = ctx.conversation_id.unwrap();
     let now = Utc::now().timestamp();
-    let token = jsonwebtoken::encode(
-        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+    let token = crate::identity_fixture::proof(
         &json!({"iss":"adam","aud":"studio-tools","iat":now,"exp":now+60,"sub":format!("studio:{}:{conversation}",ctx.organization_id),"organization_id":ctx.organization_id,"actor_id":ctx.actor_id,"conversation_id":conversation,"session_id":"signals-closure-fixture"}),
-        &jsonwebtoken::EncodingKey::from_secret(
-            studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
-        ),
+        studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
     )?;
     let response = crate::intelligence::router()
         .with_state(state.clone())
@@ -30,6 +27,10 @@ async fn native(
                 ))
                 .header("content-type", "application/json")
                 .header("x-adam-tool-assertion", token)
+                .header(
+                    "authorization",
+                    format!("Bearer {}", crate::identity_fixture::runtime_bearer()),
+                )
                 .body(Body::from(
                     json!({"capability":cap,"arguments":args}).to_string(),
                 ))?,
@@ -41,12 +42,9 @@ async fn native(
 }
 async fn watchdog(state: &AppState, cap: &str, args: Value) -> anyhow::Result<Value> {
     let now = Utc::now().timestamp();
-    let token = jsonwebtoken::encode(
-        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+    let token = crate::identity_fixture::proof(
         &json!({"iss":"system-agent","aud":"studio-broker","sub":"system-agent-channel-broker","iat":now,"exp":now+60,"capability":cap}),
-        &jsonwebtoken::EncodingKey::from_secret(
-            studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
-        ),
+        studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
     )?;
     let response = crate::intelligence::broker::router()
         .with_state(state.clone())
@@ -56,6 +54,10 @@ async fn watchdog(state: &AppState, cap: &str, args: Value) -> anyhow::Result<Va
                 .uri("/internal/agent/broker")
                 .header("content-type", "application/json")
                 .header("x-system-broker-assertion", token)
+                .header(
+                    "authorization",
+                    format!("Bearer {}", crate::identity_fixture::runtime_bearer()),
+                )
                 .body(Body::from(
                     json!({"capability":cap,"arguments":args}).to_string(),
                 ))?,

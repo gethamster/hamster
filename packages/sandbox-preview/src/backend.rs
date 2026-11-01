@@ -111,7 +111,7 @@ fn uuid(value: &Value) -> Result<Uuid> {
         .ok_or_else(Error::denied)
 }
 
-fn request<T>(
+async fn request<T>(
     tenant: &Tenant,
     target: &Target,
     value: T,
@@ -119,11 +119,21 @@ fn request<T>(
 ) -> Result<tonic::Request<T>> {
     let mut request = tonic::Request::new(value);
     for (key, value) in [
-        ("authorization", format!("Bearer {}", tenant.token)),
-        ("x-foundry-actor-id", target.actor.to_string()),
-        ("x-foundry-organization-id", target.organization.to_string()),
-        ("x-foundry-conversation-id", target.conversation.to_string()),
-        ("x-foundry-operation-id", Uuid::new_v4().to_string()),
+        (
+            "authorization",
+            format!(
+                "Bearer {}",
+                tenant
+                    .identity
+                    .bearer()
+                    .await
+                    .map_err(|_| Error::unavailable())?
+            ),
+        ),
+        ("x-studio-actor-id", target.actor.to_string()),
+        ("x-studio-organization-id", target.organization.to_string()),
+        ("x-studio-conversation-id", target.conversation.to_string()),
+        ("x-studio-operation-id", Uuid::new_v4().to_string()),
     ] {
         let mut value = value
             .parse::<tonic::metadata::MetadataValue<_>>()
@@ -246,7 +256,7 @@ impl Backend for LiveBackend {
         uuid(&value["orgId"])
     }
     async fn authorize(&self, tenant: &Tenant, target: &Target) -> Result<()> {
-        let response = tenant.http.post(format!("{}/internal/sandbox/authorize",tenant.foundry_origin)).bearer_auth(&tenant.token)
+        let response = tenant.http.post(format!("{}/internal/sandbox/authorize",tenant.foundry_origin)).bearer_auth(tenant.identity.bearer().await.map_err(|_| Error::unavailable())?)
             .json(&json!({"tenant_id":tenant.id,"actor_id":target.actor,"organization_id":target.organization,
                 "conversation_id":target.conversation,"operation_id":Uuid::new_v4(),"backend_project":null,
                 "action":"execute","sandbox_ref":target.sandbox,"external_grant_id":null}))
@@ -261,15 +271,18 @@ impl Backend for LiveBackend {
         let mut client = open_shell_client::OpenShellClient::new(self.channel().await?)
             .max_decoding_message_size(4 * 1024 * 1024);
         let value = client
-            .get_sandbox(request(
-                tenant,
-                target,
-                GetSandboxRequest {
-                    name: target.sandbox.clone(),
-                    workspace_scope: scope(tenant),
-                },
-                None,
-            )?)
+            .get_sandbox(
+                request(
+                    tenant,
+                    target,
+                    GetSandboxRequest {
+                        name: target.sandbox.clone(),
+                        workspace_scope: scope(tenant),
+                    },
+                    None,
+                )
+                .await?,
+            )
             .await
             .map_err(|_| Error::denied())?
             .into_inner()
@@ -328,13 +341,13 @@ pub(crate) fn verify_sandbox(tenant: &Tenant, target: &Target, sandbox: &Sandbox
     Ok(id)
 }
 
-pub(super) fn forward_request<T>(
+pub(super) async fn forward_request<T>(
     tenant: &Tenant,
     target: &Target,
     value: T,
     id: Uuid,
 ) -> Result<tonic::Request<T>> {
-    request(tenant, target, value, Some(id))
+    request(tenant, target, value, Some(id)).await
 }
 
 pub(crate) type SharedBackend = Arc<dyn Backend>;

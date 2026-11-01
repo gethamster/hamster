@@ -2,7 +2,9 @@ use super::*;
 use crate::config::DeploymentProfile;
 
 fn binding(tenant: &str) -> Binding {
-    Binding::for_tenant(tenant, "private-fixture-token").expect("canonical binding")
+    let mut binding = Binding::for_tenant(tenant).expect("canonical binding");
+    binding.policy_principal = format!("tenant:{tenant}:network-policy");
+    binding
 }
 
 #[test]
@@ -27,7 +29,7 @@ fn policy_principal_is_canonical_disjoint_and_workspace_bound() {
             ..tenant.clone()
         },
         Binding {
-            tenant_principal: "tenant:other".into(),
+            policy_principal: tenant.tenant_principal.clone(),
             ..tenant.clone()
         },
         Binding {
@@ -259,12 +261,13 @@ async fn real_operator_enrollment_adds_exact_scoped_roles_and_rejects_role_drift
 }
 
 fn foundry_binding() -> Binding {
-    Binding::for_profile(
+    let mut value = Binding::for_profile(
         "foundry",
-        "private-fixture-token",
         crate::config::DeploymentProfile::StandaloneFoundry,
     )
-    .expect("operator-approved standalone binding")
+    .expect("operator-approved standalone binding");
+    value.policy_principal = "tenant:foundry:network-policy".into();
+    value
 }
 
 #[test]
@@ -300,7 +303,7 @@ fn hosted_tenant_boundary_keeps_foundry_reserved() {
             .is_err()
     );
     assert!(crate::config::tenant_name("foundry").is_err());
-    assert!(Binding::for_tenant("foundry", "private-fixture-token").is_err());
+    assert!(Binding::for_tenant("foundry").is_err());
 }
 
 #[test]

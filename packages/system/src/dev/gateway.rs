@@ -35,27 +35,77 @@ fn generate_pki(layout: &Layout, dir: &str) -> Result<()> {
     Ok(())
 }
 
-/// Gateway mTLS PKI, plus a separate CA for the minion ingress: workloads trust
-/// only the ingress CA, never the one that signs gateway client certificates.
+/// Listener TLS and an operator certificate bootstrap workspace membership.
 pub fn ensure_pki(layout: &Layout) -> Result<()> {
     generate_pki(layout, "tls")?;
-    generate_pki(layout, "ingress-pki")?;
-    let ingress = layout.path("mcp-tls");
-    private_dir(&ingress)?;
-    for (from, to) in [
-        ("ca.crt", "ca.pem"),
-        ("server/tls.crt", "server.pem"),
-        ("server/tls.key", "server.key"),
-    ] {
-        let target = ingress.join(to);
-        if !target.exists() {
-            private_file(&target, &fs::read(layout.path("ingress-pki").join(from))?)?;
-        }
+    let operator = layout.path("tls/operator");
+    if operator.join("tls.crt").is_file() {
+        return Ok(());
     }
+    private_dir(&operator)?;
+    let key = operator.join("tls.key");
+    private_file(&key, b"")?;
+    let extensions = operator.join("extensions.cnf");
+    private_file(&extensions, b"basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth\n")?;
+    let run = |args: &[&str]| -> Result<()> {
+        let result = Command::new("openssl").args(args).output()?;
+        anyhow::ensure!(
+            result.status.success(),
+            "local operator certificate generation failed"
+        );
+        Ok(())
+    };
+    let key = key.to_string_lossy();
+    let csr = operator.join("request.csr").to_string_lossy().into_owned();
+    run(&[
+        "ecparam",
+        "-name",
+        "prime256v1",
+        "-genkey",
+        "-noout",
+        "-out",
+        &key,
+    ])?;
+    run(&[
+        "req",
+        "-new",
+        "-key",
+        &key,
+        "-subj",
+        "/CN=System local operator/OU=operator",
+        "-out",
+        &csr,
+    ])?;
+    run(&[
+        "x509",
+        "-req",
+        "-in",
+        &csr,
+        "-CA",
+        &layout.path("tls/ca.crt").to_string_lossy(),
+        "-CAkey",
+        &layout.path("tls/ca.key").to_string_lossy(),
+        "-set_serial",
+        &format!("0x{}", uuid::Uuid::new_v4().simple()),
+        "-days",
+        "365",
+        "-sha256",
+        "-extfile",
+        &extensions.to_string_lossy(),
+        "-out",
+        &operator.join("tls.crt").to_string_lossy(),
+    ])?;
     Ok(())
 }
 
 pub fn write_config(layout: &Layout) -> Result<()> {
+    let identity = configured_identity("SYSTEM_STUDIO_IDENTITY_FILE")?;
+    let owner = configured_identity("SYSTEM_OWNER_IDENTITY_FILE")?;
+    anyhow::ensure!(
+        identity.principal().issuer() == owner.principal().issuer()
+            && identity.audience() == owner.audience(),
+        "local owner identity must use the installation issuer and audience"
+    );
     let host = docker(&[
         "context",
         "inspect",
@@ -81,6 +131,22 @@ key_path = "{tls}/server/tls.key"
 client_ca_path = "{tls}/ca.crt"
 [openshell.gateway.mtls_auth]
 enabled = true
+operator_enabled = true
+[openshell.gateway.gateway_jwt]
+signing_key_path = "{tls}/jwt/signing.pem"
+public_key_path = "{tls}/jwt/public.pem"
+kid_path = "{tls}/jwt/kid"
+gateway_id = "{GATEWAY}"
+ttl_secs = 300
+[openshell.gateway.oidc]
+issuer = {issuer}
+audience = {audience}
+roles_claim = "aud"
+user_role = "system-runtime"
+admin_role = "system-operator"
+scopes_claim = ""
+federation_registry_url = "http://127.0.0.1:{studio_port}/internal/openshell/issuers"
+dangerously_allow_insecure_http = true
 [openshell.drivers.docker]
 socket_path = "{socket}"
 sandbox_label = "{GATEWAY}"
@@ -91,7 +157,10 @@ sandbox_runtime_image = "{RUNTIME_IMAGE}"
 supervisor_image = "{SUPERVISOR_IMAGE}"
 enable_bind_mounts = false
 "#,
-        port = ports::GATEWAY
+        port = ports::GATEWAY,
+        studio_port = ports::STUDIO,
+        issuer = serde_json::to_string(identity.principal().issuer())?,
+        audience = serde_json::to_string(identity.audience())?,
     );
     private_file(&layout.path("gateway.toml"), config.as_bytes())?;
     // Register the gateway for the CLI in the stack's own XDG config.
@@ -105,8 +174,8 @@ enable_bind_mounts = false
     )?;
     for (from, to) in [
         ("ca.crt", "ca.crt"),
-        ("client/tls.crt", "tls.crt"),
-        ("client/tls.key", "tls.key"),
+        ("operator/tls.crt", "tls.crt"),
+        ("operator/tls.key", "tls.key"),
     ] {
         private_file(
             &registration.join("mtls").join(to),
@@ -117,7 +186,61 @@ enable_bind_mounts = false
         &layout.path("config/openshell/active_gateway"),
         GATEWAY.as_bytes(),
     )?;
+    let owner_registration = layout.path("config-owner/openshell/gateways").join(GATEWAY);
+    private_dir(&owner_registration.join("mtls"))?;
+    private_file(
+        &owner_registration.join("mtls/ca.crt"),
+        &fs::read(layout.path("tls/ca.crt"))?,
+    )?;
+    private_file(
+        &owner_registration.join("metadata.json"),
+        &serde_json::to_vec(&json!({
+            "name":GATEWAY,"gateway_endpoint":format!("https://127.0.0.1:{}",ports::GATEWAY),
+            "is_remote":false,"gateway_port":0,"auth_mode":"oidc",
+            "oidc_issuer":owner.principal().issuer(),"oidc_client_id":owner.client_id(),"oidc_audience":owner.audience()
+        }))?,
+    )?;
     private_dir(&layout.path("state"))
+}
+
+fn configured_identity(variable: &str) -> Result<system_identity::ServiceClient> {
+    let path = env::var_os(variable).with_context(|| format!("{variable} is required"))?;
+    Ok(system_identity::ServiceClient::load(std::path::Path::new(
+        &path,
+    ))?)
+}
+
+/// The operator grants only the two registered runtime principals their workspace.
+pub fn ensure_workspace(layout: &Layout) -> Result<()> {
+    let workspaces = cli(layout, &["workspace", "list", "-o", "json"])?;
+    let value: serde_json::Value = serde_json::from_str(&workspaces)?;
+    let workspaces = value["workspaces"]
+        .as_array()
+        .context("workspace listing omitted workspaces")?;
+    if !workspaces
+        .iter()
+        .any(|workspace| workspace["name"] == GATEWAY)
+    {
+        cli(layout, &["workspace", "create", "--name", GATEWAY])?;
+    }
+    for variable in ["SYSTEM_RUNTIME_IDENTITY_FILE", "SYSTEM_OWNER_IDENTITY_FILE"] {
+        let identity = configured_identity(variable)?;
+        cli(
+            layout,
+            &[
+                "workspace",
+                "member",
+                "add",
+                "--workspace",
+                GATEWAY,
+                "--subject",
+                &identity.principal().gateway_subject(),
+                "--role",
+                "user",
+            ],
+        )?;
+    }
+    Ok(())
 }
 
 pub fn cli(layout: &Layout, args: &[&str]) -> Result<String> {
@@ -131,6 +254,7 @@ fn cli_with(layout: &Layout, args: &[&str], extra: &[(&str, &str)]) -> Result<St
         .env_clear()
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
         .envs(layout.openshell_env())
+        .env("OPENSHELL_WORKSPACE", GATEWAY)
         .envs(extra.iter().copied())
         .stdin(Stdio::null())
         .output()?;

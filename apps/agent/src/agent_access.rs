@@ -14,12 +14,18 @@ pub use native_mcp::{front_door_only, guard_channel};
 #[derive(Clone)]
 pub struct StudioAccess {
     base: url::Url,
-    secret: String,
+    credential: Credential,
     client: reqwest::Client,
 }
 
+#[derive(Clone)]
+enum Credential {
+    Service(system_identity::ServiceClient),
+    Bound,
+}
+
 impl StudioAccess {
-    pub fn new(base: &str, secret: &str, local: bool) -> anyhow::Result<Self> {
+    fn new(base: &str, credential: Credential, local: bool) -> anyhow::Result<Self> {
         let base = url::Url::parse(base)?;
         let private = base.scheme() == "http"
             && base.host_str().is_some_and(|host| {
@@ -36,13 +42,9 @@ impl StudioAccess {
                 && base.fragment().is_none(),
             "Invalid Studio access transport"
         );
-        anyhow::ensure!(
-            secret.len() >= 32 && secret.is_ascii() && !secret.chars().any(char::is_control),
-            "Studio service authorization unavailable"
-        );
         Ok(Self {
             base,
-            secret: secret.into(),
+            credential,
             client: crate::minion::http_client(
                 reqwest::Client::builder()
                     .no_proxy()
@@ -63,16 +65,24 @@ impl StudioAccess {
         );
         Self::new(
             &crate::integration_config::var("ADAM_STUDIO_TOOLS_URL")?,
-            &crate::integration_config::var("ADAM_STUDIO_SERVICE_SECRET")?,
+            if crate::minion::active() {
+                Credential::Bound
+            } else {
+                let path = std::env::var_os("SYSTEM_SERVICE_IDENTITY_FILE")
+                    .ok_or_else(|| anyhow::anyhow!("SYSTEM_SERVICE_IDENTITY_FILE is required"))?;
+                Credential::Service(system_identity::ServiceClient::load(std::path::Path::new(
+                    &path,
+                ))?)
+            },
             std::env::var("ADAM_LOCAL_MODE").ok().as_deref() == Some("loopback-compose"),
         )
     }
 
     async fn post(&self, path: &str, body: Value) -> anyhow::Result<(u16, Value)> {
-        let mut request = self
-            .client
-            .post(self.base.join(path)?)
-            .bearer_auth(&self.secret);
+        let mut request = self.client.post(self.base.join(path)?);
+        if let Credential::Service(identity) = &self.credential {
+            request = request.bearer_auth(identity.bearer().await?);
+        }
         if let Some(binding) = crate::minion::binding()? {
             request = request.header(
                 crate::minion::BINDING_HEADER,
@@ -154,7 +164,9 @@ impl StudioAccess {
     ) -> anyhow::Result<(u16, Value)> {
         let grant_attribute = match (auth.authenticator.as_str(), auth.principal_type.as_str()) {
             ("external-agent", "user") => "agent_connection_id",
-            ("studio-service", "service") if auth.issuer.as_deref() == Some("studio") => {
+            ("studio-service", "service")
+                if crate::session_proof::authenticated_principal(auth).is_ok() =>
+            {
                 "studio_external_grant_id"
             }
             _ => anyhow::bail!("External-agent authorization required"),

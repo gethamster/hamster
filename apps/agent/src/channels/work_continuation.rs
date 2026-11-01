@@ -305,6 +305,11 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     #[ignore = "mutates isolated process environment; run this HTTP smoke alone"]
     async fn private_work_broker_transport_preserves_signed_scope() -> anyhow::Result<()> {
+        let identity = crate::openshell::identity_fixture::IdentityFixture::start().await;
+        unsafe {
+            std::env::set_var("SYSTEM_SERVICE_IDENTITY_FILE", &identity.path);
+        }
+
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let origin = format!("http://{}", listener.local_addr()?);
         let secret = uuid::Uuid::new_v4().to_string().repeat(2);
@@ -319,21 +324,14 @@ mod tests {
                     let expected = checked.clone();
                     let secret = key.clone();
                     async move {
-                        let mut validation =
-                            jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
-                        validation.set_issuer(&["system-agent"]);
-                        validation.set_audience(&["studio-broker"]);
-                        let claims = jsonwebtoken::decode::<serde_json::Value>(
+                        let claims = crate::session_proof::decode_callback(
                             headers
                                 .get("x-system-broker-assertion")
                                 .unwrap()
                                 .to_str()
                                 .unwrap(),
-                            &jsonwebtoken::DecodingKey::from_secret(secret.as_bytes()),
-                            &validation,
-                        )
-                        .unwrap()
-                        .claims;
+                            std::str::from_utf8(secret.as_bytes()).unwrap(),
+                        );
                         assert_eq!(claims["capability"], "conversation.work");
                         assert_eq!(claims["runtime_url"], "http://localhost:17521/");
                         assert_eq!(claims["application_id"], "system-agent");
@@ -350,7 +348,9 @@ mod tests {
         );
         let serving = tokio::spawn(async move { axum::serve(listener, peer).await.unwrap() });
         unsafe {
-            std::env::set_var("ADAM_STUDIO_SERVICE_SECRET", secret);
+            for (name, value) in crate::session_proof::test_environment(&secret) {
+                std::env::set_var(name, value);
+            }
             std::env::set_var("ADAM_STUDIO_TOOLS_URL", origin);
             std::env::set_var("ADAM_PUBLIC_URL", "http://localhost:17521/");
             std::env::set_var("ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON", json!({

@@ -4,6 +4,9 @@
 include!(concat!(env!("OUT_DIR"), "/adam_modules.rs"));
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("system-relay") {
+        std::process::exit(system_agent::system_relay::main());
+    }
     let serving = std::env::args().nth(1).is_some_and(|command| {
         matches!(
             command.as_str(),

@@ -11,6 +11,7 @@ use tower::ServiceExt;
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL on an isolated PostgreSQL database"]
 async fn postgres_external_agent_workspace_smoke() -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
     let url = std::env::var("TEST_DATABASE_URL")?;
     let scratch = studio_db::test_util::TestSchema::create("agent_adapter", 8).await?;
     let pool = scratch.pool();
@@ -33,10 +34,7 @@ async fn call(
                 .uri("/internal/agent-access/operations")
                 .header(
                     "authorization",
-                    format!(
-                        "Bearer {}",
-                        state.config.harness_service_secret.as_deref().unwrap()
-                    ),
+                    format!("Bearer {}", crate::identity_fixture::runtime_bearer()),
                 )
                 .header("content-type", "application/json")
                 .body(Body::from(
@@ -69,17 +67,14 @@ async fn callback(
     if external {
         claims["external_grant_id"] = json!(grant.id);
     }
-    let assertion = jsonwebtoken::encode(
-        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+    let assertion = crate::identity_fixture::proof(
         &claims,
-        &jsonwebtoken::EncodingKey::from_secret(
-            state
-                .config
-                .harness_service_secret
-                .as_ref()
-                .unwrap()
-                .as_bytes(),
-        ),
+        state
+            .config
+            .harness_service_secret
+            .as_ref()
+            .unwrap()
+            .as_bytes(),
     )?;
     let response = super::super::tools::router()
         .with_state(state.clone())
@@ -90,6 +85,10 @@ async fn callback(
                     "/internal/agent/conversations/{conversation}/document"
                 ))
                 .header("x-adam-tool-assertion", assertion)
+                .header(
+                    "authorization",
+                    format!("Bearer {}", crate::identity_fixture::runtime_bearer()),
+                )
                 .body(Body::empty())?,
         )
         .await?;

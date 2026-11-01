@@ -14,11 +14,12 @@ pub(crate) fn network_policy_principal(
         .tenant_name(&binding.tenant_id)
         .map_err(|_| mismatch("binding_invalid"))?;
     if binding.workspace_id != binding.tenant_id
-        || binding.tenant_principal != format!("tenant:{}", binding.tenant_id)
+        || (binding.policy_principal.is_empty()
+            || binding.policy_principal == binding.tenant_principal)
     {
         return Err(mismatch("binding_invalid"));
     }
-    let principal = format!("{}:network-policy", binding.tenant_principal);
+    let principal = binding.policy_principal.clone();
     if principal.len() > 192 {
         return Err(mismatch("binding_invalid"));
     }
@@ -31,13 +32,21 @@ pub(crate) fn expected_members(
     network_enabled: bool,
     deployment_profile: DeploymentProfile,
 ) -> Result<Vec<WorkspaceMember>, ApiError> {
-    let network = network_policy_principal(binding, deployment_profile)?;
+    deployment_profile
+        .tenant_name(&binding.tenant_id)
+        .map_err(|_| mismatch("binding_invalid"))?;
+    if binding.workspace_id != binding.tenant_id || binding.tenant_principal.is_empty() {
+        return Err(mismatch("binding_invalid"));
+    }
+    let network = network_enabled
+        .then(|| network_policy_principal(binding, deployment_profile))
+        .transpose()?;
     let user = WorkspaceMember {
         principal_subject: binding.tenant_principal.clone(),
         role: WorkspaceRole::User as i32,
         ..Default::default()
     };
-    let mut members = if network_enabled {
+    let mut members = if let Some(network) = network {
         vec![
             user,
             WorkspaceMember {
@@ -49,6 +58,16 @@ pub(crate) fn expected_members(
     } else {
         vec![user]
     };
+    if let Some(owner) = &binding.owner_principal {
+        if owner == &binding.tenant_principal || owner == &binding.policy_principal {
+            return Err(mismatch("binding_invalid"));
+        }
+        members.push(WorkspaceMember {
+            principal_subject: owner.clone(),
+            role: WorkspaceRole::User as i32,
+            ..Default::default()
+        });
+    }
     members.sort_by(|left, right| left.principal_subject.cmp(&right.principal_subject));
     Ok(members)
 }
@@ -78,7 +97,27 @@ pub(crate) async fn ensure_members(
     deployment_profile: DeploymentProfile,
 ) -> Result<(), ApiError> {
     let expected = expected_members(binding, network_enabled, deployment_profile)?;
-    let existing = read_members(client, binding).await?;
+    let mut existing = read_members(client, binding).await?;
+    // Replace only the two deterministic subjects from the retired local signer.
+    // All replacement memberships are installed before either old one is removed.
+    let previous = [
+        format!("tenant:{}", binding.tenant_id),
+        format!("tenant:{}:network-policy", binding.tenant_id),
+    ];
+    let retired: Vec<_> = existing
+        .members
+        .iter()
+        .filter(|member| {
+            previous.contains(&member.principal_subject)
+                && !expected
+                    .iter()
+                    .any(|current| current.principal_subject == member.principal_subject)
+        })
+        .map(|member| member.principal_subject.clone())
+        .collect();
+    existing
+        .members
+        .retain(|member| !retired.contains(&member.principal_subject));
     validate_subset(&expected, &existing)?;
     for member in expected.iter().filter(|expected| {
         !existing
@@ -99,6 +138,17 @@ pub(crate) async fn ensure_members(
         {
             return Err(remote(error));
         }
+    }
+    for subject in retired {
+        client
+            .remove_workspace_member(RemoveWorkspaceMemberRequest {
+                workspace_scope: scope(&binding.workspace_id),
+                principal_subject: subject,
+                allow_missing: true,
+                request_id: String::new(),
+            })
+            .await
+            .map_err(remote)?;
     }
     verify_members(
         binding,

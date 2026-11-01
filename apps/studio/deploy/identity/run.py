@@ -75,9 +75,12 @@ def action_manifest(args) -> dict:
         "database": args.database, "role": args.role, "image": IMAGE if not args.native_binary else None,
         "approval_required": ["create and retain identity database login credential, master key and service signing key",
             "create dedicated identity database and role only when absent; refuse foreign ownership",
-            "initialize Zitadel identity schemas and instance", "grant the Studio service account IAM_OWNER and IAM_LOGIN_CLIENT",
+            "initialize Zitadel identity schemas and instance", "grant the Studio service account IAM_OWNER, IAM_LOGIN_CLIENT and IAM_ADMIN_IMPERSONATOR",
             "set custom Studio LoginV2 routes and five-minute OIDC access/ID-token lifetimes",
-            "create or reconcile the Studio PKCE browser OAuth client and setup capability"],
+            "create or reconcile the Studio PKCE browser OAuth client and setup capability",
+            "register separate Studio, runtime and sandbox-owner principals with private credentials",
+            "register API introspection and agent exchange clients; select Ed25519 instance signing",
+            "enable token-exchange impersonation for registered agents while preserving existing instance login policy"],
         "preserves": ["Studio database", "existing identity database and role", "master key", "service key", "users", "sessions", "client IDs"],
         "apply_command": "Repeat this command with --apply only after reviewing these credential and access changes."}
 
@@ -188,6 +191,7 @@ def main() -> None:
     parser.add_argument("--postgres-host", default="127.0.0.1")
     parser.add_argument("--postgres-port", default=5432, type=int)
     parser.add_argument("--issuer", help="Public issuer origin; HTTPS outside loopback")
+    parser.add_argument("--issuer-ca-file", type=Path, help="Private local file containing the installation issuer CA")
     parser.add_argument("--identity-mode", choices=("local", "hosted"), default="local")
     parser.add_argument("--foreground", action="store_true", help="Remain under the native lifecycle owner and forward termination to the owned provider")
     parser.add_argument("--apply", action="store_true", help="Execute the reviewed credential/access action manifest")
@@ -329,7 +333,14 @@ def main() -> None:
     private_file(key_file)
     key = json.loads(key_file.read_text())
     token = service_token(issuer, key_file, state)
-    json_request(issuer, f"/admin/v1/members/{key['userId']}", token, {"roles": ["IAM_OWNER", "IAM_LOGIN_CLIENT"]}, "PUT")
+    json_request(issuer, f"/admin/v1/members/{key['userId']}", token, {"roles": ["IAM_OWNER", "IAM_LOGIN_CLIENT", "IAM_ADMIN_IMPERSONATOR"]}, "PUT")
+    security = json_request(issuer, "/admin/v1/policies/security", token)["policy"]
+    if not security.get("enableImpersonation", False):
+        json_request(issuer, "/admin/v1/policies/security", token, {
+            "enableIframeEmbedding": security.get("enableIframeEmbedding", False),
+            "allowedOrigins": security.get("allowedOrigins", []),
+            "enableImpersonation": True,
+        }, "PUT")
     login = {"required": True, "baseUri": args.studio_origin.rstrip("/")}
     current_login = json_request(issuer, "/v2/features/instance", token).get("loginV2", {})
     if any(current_login.get(key) != value for key, value in login.items()):
@@ -349,6 +360,12 @@ def main() -> None:
         known = next((p["id"] for p in projects if p["name"] == name), None)
         return known or json_request(issuer, "/management/v1/projects", token, {"name": name, "projectRoleAssertion": True})["id"]
     project_id = project("Studio")
+    import authorization
+    authorized_request = lambda path, data, method: json_request(issuer, path, token, data, method)
+    authorization.ed25519(state, authorized_request, private_write, private_file)
+    service_authorization = authorization.reconcile(
+        state, issuer, org, project_id, authorized_request, private_write, private_file,
+        args.issuer_ca_file.resolve() if args.issuer_ca_file else None)
     apps = json_request(issuer, f"/management/v1/projects/{project_id}/apps/_search", token, {"query": {"limit": 100}}).get("result", [])
     app = next((a for a in apps if a["name"] == "Studio browser"), None)
     if app:
@@ -376,6 +393,7 @@ def main() -> None:
         "STUDIO_OIDC_CLIENT_ID": client_id, "STUDIO_ZITADEL_ORG_ID": org, "STUDIO_ZITADEL_PROJECT_ID": project_id,
         "STUDIO_IDENTITY_ROLE_SYNC": "false", "STUDIO_IDENTITY_MODE": args.identity_mode, "STUDIO_IDENTITY_SETUP_TOKEN_FILE": str(setup_file),
     }
+    backend.update(service_authorization)
     private_write(state / "backend.env", "".join(f"{key}={shlex.quote(value)}\n" for key, value in backend.items()))
     private_write(state / "backend.json", json.dumps(backend, indent=2))
     proof = {"issuer": issuer, "image": IMAGE if not args.native_binary else None, "org_id": org, "project_id": project_id, "client_id": client_id, "node_runtime": False}

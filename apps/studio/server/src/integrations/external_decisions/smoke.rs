@@ -40,7 +40,7 @@ fn browser(
 }
 async fn agent(
     app: &Router,
-    secret: &str,
+    _secret: &str,
     grant: Uuid,
     operation: &str,
     arguments: Value,
@@ -51,7 +51,10 @@ async fn agent(
                 .method("POST")
                 .uri("/internal/agent-access/operations")
                 .header("content-type", "application/json")
-                .header("authorization", format!("Bearer {secret}"))
+                .header(
+                    "authorization",
+                    format!("Bearer {}", crate::identity_fixture::runtime_bearer()),
+                )
                 .body(Body::from(
                     json!({"grant_id":grant,"operation":operation,"arguments":arguments})
                         .to_string(),
@@ -112,6 +115,7 @@ async fn login(
     ))
 }
 pub(super) struct Fixture {
+    _identity: crate::identity_fixture::Fixture,
     pub(super) pool: PgPool,
     pub(super) app: Router,
     state: AppState,
@@ -182,6 +186,7 @@ where
     studio_db::test_util::isolated("external_decision_smoke", exercise).await
 }
 pub(super) async fn fixture(pool: PgPool) -> anyhow::Result<Fixture> {
+    let identity = crate::identity_fixture::Fixture::start().await?;
     studio_db::migrate(&pool).await?;
     // Random fixture credentials are never printed or persisted outside scratch SQL.
     let secret = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
@@ -264,6 +269,7 @@ pub(super) async fn fixture(pool: PgPool) -> anyhow::Result<Fixture> {
         .ok_or_else(|| anyhow::anyhow!("owning connection token missing"))?
         .to_owned();
     Ok(Fixture {
+        _identity: identity,
         pool,
         app,
         state,

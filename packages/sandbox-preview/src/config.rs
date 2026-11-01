@@ -31,7 +31,7 @@ struct TenantInput {
     origin: String,
     foundry_origin: String,
     foundry_ca_pem: String,
-    service_token_file: String,
+    service_identity_file: String,
     workspace_id: String,
     sandbox_image: String,
     workload_template: String,
@@ -53,7 +53,7 @@ pub(crate) struct Tenant {
     pub origin: String,
     pub foundry_origin: String,
     pub http: reqwest::Client,
-    pub token: String,
+    pub identity: system_identity::ServiceClient,
     pub workspace: String,
     pub image: String,
     pub template: String,
@@ -234,22 +234,19 @@ impl Config {
                     && version.to_string() == value.workload_template_version,
                 "invalid workload template"
             );
-            let token =
-                String::from_utf8(private_file(Path::new(&value.service_token_file), 8192)?)
-                    .map_err(|_| anyhow::anyhow!("invalid tenant credential"))?;
-            let token = token.trim_end_matches('\n').to_owned();
+            let identity =
+                system_identity::ServiceClient::load(Path::new(&value.service_identity_file))
+                    .context("invalid tenant identity")?;
             ensure!(
-                (32..=8192).contains(&token.len())
-                    && token.bytes().all(|b| b.is_ascii_graphic())
-                    && credentials.insert(crate::policy::digest(&token)),
-                "invalid or overlapping tenant credential"
+                credentials.insert(identity.principal().clone()),
+                "overlapping tenant principal"
             );
             let tenant = Arc::new(Tenant {
                 id: value.tenant_id,
                 origin: value.origin,
                 foundry_origin: value.foundry_origin,
                 http: client(&value.foundry_ca_pem)?,
-                token,
+                identity,
                 workspace: value.workspace_id,
                 image: value.sandbox_image,
                 template: value.workload_template,

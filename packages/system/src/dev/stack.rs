@@ -89,17 +89,34 @@ fn explain_studio_exit(layout: &Layout, error: anyhow::Error) -> anyhow::Error {
 }
 
 fn openshell_env(command: &mut Command, layout: &Layout) {
+    command.env_remove("OPENSHELL_LOCAL_TLS_DIR");
     command.envs(layout.openshell_env());
+    command.env("OPENSHELL_WORKSPACE", GATEWAY);
 }
 
-fn chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command {
+fn chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Result<Command> {
     let mut chief = command(&artifacts.agent);
+    for name in ["SYSTEM_SESSION_PRINCIPAL", "SYSTEM_STUDIO_IDENTITY_FILE"] {
+        if let Some(value) = env::var_os(name) {
+            chief.env(name, value);
+        }
+    }
+    chief.env(
+        "SYSTEM_SERVICE_IDENTITY_FILE",
+        env::var("SYSTEM_RUNTIME_IDENTITY_FILE").unwrap_or_default(),
+    );
     let origin = format!("http://127.0.0.1:{}", ports::CHIEF);
     chief.envs([
         ("ADAM_COMPATIBLE_DEPLOYMENTS_JSON", "[]".into()),
         (
-            "ADAM_FOUNDRY_SERVICE_SECRET",
-            secrets.service_secret.clone(),
+            "SYSTEM_SESSION_VERIFY_KEY",
+            system_identity::proof::SigningKey::derive(&secrets.service_secret, "system-to-agent")?
+                .public_key(),
+        ),
+        (
+            "SYSTEM_CALLBACK_SIGNING_KEY",
+            system_identity::proof::SigningKey::derive(&secrets.service_secret, "agent-to-system")?
+                .encoded_seed(),
         ),
         (
             "ADAM_FOUNDRY_TOOLS_URL",
@@ -123,13 +140,13 @@ fn chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command {
             secrets.service_secret.clone(),
         ),
     ]);
-    chief
+    Ok(chief)
 }
 
 fn compile_chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Result<()> {
     let source = layout.system.join("apps/agent");
     eprintln!("==> Compile Chief's definitions");
-    let status = chief(layout, secrets, artifacts)
+    let status = chief(layout, secrets, artifacts)?
         .arg("adam-compile")
         .arg(&source)
         .status()?;
@@ -152,6 +169,31 @@ fn compile_chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> R
 
 fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command {
     let mut studio = command(&artifacts.studio);
+    studio.env("SYSTEM_LOCAL_FEDERATION", "1");
+    for name in [
+        "STUDIO_ZITADEL_API_URL",
+        "STUDIO_OIDC_ISSUER",
+        "STUDIO_ZITADEL_SERVICE_KEY_FILE",
+        "STUDIO_OIDC_CLIENT_ID",
+        "STUDIO_ZITADEL_ORG_ID",
+        "STUDIO_ZITADEL_PROJECT_ID",
+        "STUDIO_IDENTITY_MODE",
+        "STUDIO_IDENTITY_SETUP_TOKEN_FILE",
+        "SYSTEM_SERVICE_AUDIENCE",
+        "SYSTEM_AGENT_SERVICE_SUBJECT",
+        "SYSTEM_SESSION_PRINCIPAL",
+        "SYSTEM_OWNER_SUBJECT",
+        "SYSTEM_TOKEN_EXCHANGE_CLIENT_ID",
+        "SYSTEM_TOKEN_EXCHANGE_CLIENT_SECRET_FILE",
+    ] {
+        if let Some(value) = env::var_os(name) {
+            studio.env(name, value);
+        }
+    }
+    studio.env(
+        "SYSTEM_SERVICE_IDENTITY_FILE",
+        env::var("SYSTEM_STUDIO_IDENTITY_FILE").unwrap_or_default(),
+    );
     let knowledge: Value =
         serde_json::from_slice(&fs::read(layout.path("knowledge-env.json")).unwrap_or_default())
             .unwrap_or_default();
@@ -223,11 +265,15 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
 
 /// The host lifecycle owner (`system-agent minion-owner`): it holds the
 /// lifecycle bearer and gateway configuration; neither enters a workload.
-fn owner(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command {
+fn owner(layout: &Layout, _secrets: &Secrets, artifacts: &Artifacts) -> Command {
     let mut owner = command(&artifacts.agent);
     openshell_env(&mut owner, layout);
+    owner.env("XDG_CONFIG_HOME", layout.path("config-owner"));
     owner
-        .env("SYSTEM_MINION_OWNER_TOKEN", &secrets.service_secret)
+        .env(
+            "SYSTEM_SERVICE_IDENTITY_FILE",
+            env::var("SYSTEM_OWNER_IDENTITY_FILE").unwrap_or_default(),
+        )
         .arg("minion-owner")
         .arg("--runtime")
         .arg(&layout.state)
@@ -245,35 +291,8 @@ fn owner(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command {
             &format!("http://127.0.0.1:{}", ports::STUDIO),
             "--first-port",
             &ports::SANDBOX_FORWARDS.to_string(),
-        ])
-        .arg("--ingress-ca")
-        .arg(layout.path("mcp-tls/ca.pem"))
-        .args([
-            "--ingress-url",
-            &format!("https://host.docker.internal:{}/", ports::INGRESS),
         ]);
     owner
-}
-
-/// TLS ingress for sandbox callbacks. It holds its TLS key and the harnesses' OAuth vaults,
-/// which stay on the host rather than in any sandbox (ADR 0008).
-fn ingress(layout: &Layout, artifacts: &Artifacts) -> Command {
-    let mut ingress = command(&artifacts.agent);
-    ingress
-        .arg("minion-ingress")
-        .arg("--certificate")
-        .arg(layout.path("mcp-tls/server.pem"))
-        .arg("--key")
-        .arg(layout.path("mcp-tls/server.key"))
-        .args([
-            "--port",
-            &ports::INGRESS.to_string(),
-            "--system-url",
-            &format!("http://127.0.0.1:{}", ports::STUDIO),
-        ])
-        .arg("--vault-dir")
-        .arg(layout.path("oauth-vault"));
-    ingress
 }
 
 fn web(layout: &Layout) -> Result<Command> {
@@ -305,7 +324,7 @@ fn web(layout: &Layout) -> Result<Command> {
     Ok(vite)
 }
 
-fn lifecycle(secrets: &Secrets, body: &Value) -> Result<Value> {
+fn lifecycle(_secrets: &Secrets, body: &Value) -> Result<Value> {
     let response = reqwest::blocking::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(30))
@@ -314,7 +333,12 @@ fn lifecycle(secrets: &Secrets, body: &Value) -> Result<Value> {
             "http://127.0.0.1:{}/internal/team/minions/lifecycle",
             ports::STUDIO
         ))
-        .bearer_auth(&secrets.service_secret)
+        .bearer_auth(tokio::runtime::Runtime::new()?.block_on(async {
+            let path = env::var("SYSTEM_OWNER_IDENTITY_FILE")
+                .context("source the installation identity backend.env")?;
+            let identity = system_identity::ServiceClient::load(Path::new(&path))?;
+            identity.bearer().await.map_err(anyhow::Error::from)
+        })?)
         .json(body)
         .send()?;
     if !response.status().is_success() {
@@ -367,6 +391,17 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     leftovers::stop(layout);
     check_ports()?;
     layout.load_dotenv()?;
+    for name in [
+        "SYSTEM_RUNTIME_IDENTITY_FILE",
+        "SYSTEM_STUDIO_IDENTITY_FILE",
+        "SYSTEM_OWNER_IDENTITY_FILE",
+        "SYSTEM_POLICY_IDENTITY_FILE",
+    ] {
+        anyhow::ensure!(
+            env::var_os(name).is_some(),
+            "source the installation identity backend.env before starting; missing {name}"
+        );
+    }
     let secrets = secrets::ensure(layout)?;
     secrets::write_runtime_files(layout, &secrets)?;
     let artifacts = build::all(layout)?;
@@ -388,8 +423,9 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     openshell_env(&mut gateway_process, layout);
     supervisor.spawn("gateway", &mut gateway_process)?;
     wait_for(&mut supervisor, "gateway", || {
-        gateway::cli(layout, &["provider", "list"]).is_ok()
+        gateway::cli(layout, &["workspace", "list"]).is_ok()
     })?;
+    gateway::ensure_workspace(layout)?;
     gateway::ensure_profiles(layout)?;
     let model = gateway::ensure_vertex(layout)?;
     compile_chief(layout, &secrets, &artifacts)?;
@@ -408,8 +444,7 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
         "claude-subscription",
         "CLAUDE_CODE_OAUTH_TOKEN",
     )?;
-    supervisor.spawn("ingress", &mut ingress(layout, &artifacts))?;
-    let mut chief_process = chief(layout, &secrets, &artifacts);
+    let mut chief_process = chief(layout, &secrets, &artifacts)?;
     chief_process
         .env("ADAM_FROZEN_ARTIFACTS", "1")
         .arg("serve")

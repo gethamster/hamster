@@ -23,19 +23,23 @@ async fn generation_bindings_suspension_and_wake() -> anyhow::Result<()> {
 
 fn assertion(key: &str, org: Uuid, conversation: Uuid, actor: Uuid, grant: Uuid) -> String {
     let now = chrono::Utc::now().timestamp() as u64;
-    jsonwebtoken::encode(
-        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+    crate::identity_fixture::proof_as(
         &json!({"iss":"adam","aud":"studio-tools","sub":format!("studio:{org}:{conversation}"),
             "iat":now,"exp":now+60,"organization_id":org,"conversation_id":conversation,
             "actor_id":actor,"session_id":"minion-session","external_grant_id":grant}),
-        &jsonwebtoken::EncodingKey::from_secret(key.as_bytes()),
+        key.as_bytes(),
+        if key == SECRET { "runtime" } else { "delivery" },
     )
     .unwrap()
 }
 
-fn headers(token: &str, binding: Option<Uuid>) -> axum::http::HeaderMap {
+fn headers(token: &str, binding: Option<Uuid>, principal: &str) -> axum::http::HeaderMap {
     let mut headers = axum::http::HeaderMap::new();
     headers.insert("x-adam-tool-assertion", token.parse().unwrap());
+    headers.insert(
+        "authorization",
+        format!("Bearer {principal}").parse().unwrap(),
+    );
     if let Some(binding) = binding {
         headers.insert(BINDING_HEADER, binding.to_string().parse().unwrap());
     }
@@ -44,6 +48,10 @@ fn headers(token: &str, binding: Option<Uuid>) -> axum::http::HeaderMap {
 
 async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     studio_db::migrate(pool).await?;
+    let identity = crate::identity_fixture::Fixture::start().await?;
+    identity.enable_management();
+    let delivery_bearer = identity.token("delivery");
+    let service_bearer = identity.token("runtime");
     let state = AppState {
         pool: pool.clone(),
         config: Arc::new(crate::config::Config {
@@ -97,6 +105,14 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256) VALUES($1,$2,$3,$4,$5,$6,'start','fixture')")
             .bind(thread).bind(org).bind(project).bind(conversation).bind(actor).bind(grant).execute(&mut *tx).await?;
     }
+    let principal_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO agent_principals(id,org_id,project_id,resource_id,kind,issuer,subject,state) VALUES($1,$2,$3,$4,'delivery',$5,'delivery','active')")
+        .bind(principal_id).bind(org).bind(project).bind(thread).bind(identity.issuer()).execute(&mut *tx).await?;
+    sqlx::query("UPDATE team_work SET agent_principal_id=$2 WHERE thread_id=$1")
+        .bind(thread)
+        .bind(principal_id)
+        .execute(&mut *tx)
+        .await?;
     place_in_tx(&mut tx, thread).await?;
     place_in_tx(&mut tx, thread).await?; // Placement is idempotent.
     tx.commit().await?;
@@ -132,6 +148,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         Err(AppError::Conflict(_))
     ));
     let b1: Uuid = serde_json::from_value(first["bindingId"].clone())?;
+    crate::identity_fixture::bind_token(pool, &delivery_bearer, b1).await?;
     let k1 = first["key"].as_str().unwrap().to_owned();
     assert_eq!(k1, binding_key(SECRET, b1)?);
     let mut tx = pool.begin().await?;
@@ -155,7 +172,15 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     // Callback verification: only the binding's derived key, for its own conversation.
     let verify = |token: String, binding: Option<Uuid>, id: Uuid| {
         let state = state.clone();
-        async move { crate::intelligence::verify_native(&state, &headers(&token, binding), id).await }
+        let principal = if binding.is_some() {
+            delivery_bearer.clone()
+        } else {
+            service_bearer.clone()
+        };
+        async move {
+            crate::intelligence::verify_native(&state, &headers(&token, binding, &principal), id)
+                .await
+        }
     };
     assert_eq!(
         verify(
@@ -166,6 +191,19 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .await?,
         Some(b1)
     );
+    for other in [identity.token("runtime"), identity.token("another-agent")] {
+        let request = headers(
+            &assertion(&k1, org, conversation, actor, grant),
+            Some(b1),
+            &other,
+        );
+        assert!(
+            crate::intelligence::verify_native(&state, &request, conversation)
+                .await
+                .is_err(),
+            "a valid token for another principal cannot use this binding"
+        );
+    }
     for (token, binding, id) in [
         (
             assertion(SECRET, org, conversation, actor, grant),
@@ -319,6 +357,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         Err(AppError::Conflict(_))
     ));
     let b2: Uuid = serde_json::from_value(winner["bindingId"].clone())?;
+    crate::identity_fixture::bind_token(pool, &delivery_bearer, b2).await?;
     assert_ne!(b1, b2);
     assert!(
         verify(
@@ -361,6 +400,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
                     "x-adam-tool-assertion",
                     assertion(&k2, org, conversation, actor, grant),
                 )
+                .header("authorization", format!("Bearer {delivery_bearer}"))
                 .header(BINDING_HEADER, b2.to_string())
                 .body(axum::body::Body::from(
                     json!({"capability":capability,"arguments":{}}).to_string(),
@@ -374,6 +414,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         use tower::ServiceExt;
         let app = app.clone();
         let token = assertion(&k2, org, conversation, actor, grant);
+        let delivery_bearer = delivery_bearer.clone();
         async move {
             app.oneshot(
                 axum::http::Request::post(format!(
@@ -381,6 +422,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
                 ))
                 .header("content-type", "application/json")
                 .header("x-adam-tool-assertion", token)
+                .header("authorization", format!("Bearer {delivery_bearer}"))
                 .header(BINDING_HEADER, b2.to_string())
                 .body(axum::body::Body::from(
                     json!({"capability":"team.coding","arguments":args}).to_string(),
@@ -432,20 +474,21 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .bind(chief).bind(org).bind(project).bind(actor).execute(pool).await?;
     sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,harness_session_id,application_id) VALUES($1,$2,$3,$4,'chief','chief-session','system-agent')")
         .bind(chief).bind(org).bind(project).bind(actor).execute(pool).await?;
-    let chief_token = |key: &str| {
+    let chief_token = |key: &str, subject: &str| {
         let now = chrono::Utc::now().timestamp() as u64;
-        jsonwebtoken::encode(
-            &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
-            &json!({"iss":"adam","aud":"studio-tools","sub":format!("studio:{org}:{chief}"),"iat":now,"exp":now+60,
-                "organization_id":org,"conversation_id":chief,"actor_id":actor,"session_id":"chief-session"}),
-            &jsonwebtoken::EncodingKey::from_secret(key.as_bytes()),
+        crate::identity_fixture::proof_as(&json!({"iss":"adam","aud":"studio-tools","sub":format!("studio:{org}:{chief}"),"iat":now,"exp":now+60,
+                "organization_id":org,"conversation_id":chief,"actor_id":actor,"session_id":"chief-session"}), key.as_bytes(), subject,
         )
         .unwrap()
     };
     assert!(
-        crate::intelligence::verify_native(&state, &headers(&chief_token(SECRET), None), chief)
-            .await
-            .is_ok(),
+        crate::intelligence::verify_native(
+            &state,
+            &headers(&chief_token(SECRET, "runtime"), None, &service_bearer),
+            chief
+        )
+        .await
+        .is_ok(),
         "unplaced Chief keeps the host path"
     );
     lifecycle_action(
@@ -453,6 +496,8 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         &json!({"action":"workspace_ensure","projectId":project}),
     )
     .await?;
+    let chief_subject: String = sqlx::query_scalar("SELECT p.subject FROM agent_principals p JOIN team_workspaces w ON w.agent_principal_id=p.id WHERE w.project_id=$1").bind(project).fetch_one(pool).await?;
+    let chief_bearer = identity.token(&chief_subject);
     let pending = lifecycle_action(&state, &json!({"action":"pending"})).await?;
     assert!(
         pending["work"]
@@ -475,6 +520,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     )
     .await?;
     let wb: Uuid = serde_json::from_value(ws["bindingId"].clone())?;
+    crate::identity_fixture::bind_token(pool, &chief_bearer, wb).await?;
     let wk = ws["key"].as_str().unwrap().to_owned();
     assert_eq!(
         crate::team_work::workspace::route(&state, chief)
@@ -490,20 +536,32 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         "thread work never routes to Chief's workspace"
     );
     assert!(
-        crate::intelligence::verify_native(&state, &headers(&chief_token(&wk), Some(wb)), chief)
-            .await
-            .is_ok()
+        crate::intelligence::verify_native(
+            &state,
+            &headers(&chief_token(&wk, &chief_subject), Some(wb), &chief_bearer),
+            chief
+        )
+        .await
+        .is_ok()
     );
     assert!(
-        crate::intelligence::verify_native(&state, &headers(&chief_token(SECRET), None), chief)
-            .await
-            .is_err(),
+        crate::intelligence::verify_native(
+            &state,
+            &headers(&chief_token(SECRET, "runtime"), None, &service_bearer),
+            chief
+        )
+        .await
+        .is_err(),
         "placed Chief rejects the service secret"
     );
     assert!(
         crate::intelligence::verify_native(
             &state,
-            &headers(&assertion(&wk, org, conversation, actor, grant), Some(wb)),
+            &headers(
+                &assertion(&wk, org, conversation, actor, grant),
+                Some(wb),
+                &chief_bearer
+            ),
             conversation
         )
         .await
@@ -511,9 +569,13 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         "workspace key cannot act for thread work"
     );
     assert!(
-        crate::intelligence::verify_native(&state, &headers(&chief_token(&k2), Some(wb)), chief)
-            .await
-            .is_err()
+        crate::intelligence::verify_native(
+            &state,
+            &headers(&chief_token(&k2, &chief_subject), Some(wb), &chief_bearer),
+            chief
+        )
+        .await
+        .is_err()
     );
     lifecycle_action(
         &state,
@@ -526,9 +588,13 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             .is_err()
     );
     assert!(
-        crate::intelligence::verify_native(&state, &headers(&chief_token(&wk), Some(wb)), chief)
-            .await
-            .is_err(),
+        crate::intelligence::verify_native(
+            &state,
+            &headers(&chief_token(&wk, &chief_subject), Some(wb), &chief_bearer),
+            chief
+        )
+        .await
+        .is_err(),
         "lost key revoked"
     );
     lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":2,"sandboxId":"ws-b","sandboxName":"tw-a","routeUrl":"http://127.0.0.1:18821/"})).await?;
@@ -613,7 +679,11 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     assert!(
         crate::intelligence::verify_native(
             &state,
-            &headers(&chief_token(&gen2_key), Some(gen2.binding)),
+            &headers(
+                &chief_token(&gen2_key, &chief_subject),
+                Some(gen2.binding),
+                &chief_bearer
+            ),
             chief
         )
         .await

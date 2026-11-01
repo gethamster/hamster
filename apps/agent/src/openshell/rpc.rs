@@ -18,6 +18,7 @@ pub struct Rpc {
     pub context: Context,
     pub sandbox_id: Option<String>,
     channel: Channel,
+    identity: system_identity::ServiceClient,
 }
 impl Rpc {
     pub async fn connect(config: Arc<Config>, context: Context) -> Result<Self> {
@@ -34,7 +35,9 @@ impl Rpc {
             .connect()
             .await
             .map_err(|_| anyhow::anyhow!("OpenShell access connection failed"))?;
+        let identity = system_identity::ServiceClient::load(&config.identity_file)?;
         Ok(Self {
+            identity,
             config,
             context,
             sandbox_id: None,
@@ -46,10 +49,13 @@ impl Rpc {
             workspace: self.config.workspace.clone(),
         })
     }
-    fn request<T>(&self, value: T, operation: &str) -> Result<Request<T>> {
+    async fn request<T>(&self, value: T, operation: &str) -> Result<Request<T>> {
         let mut request = Request::new(value);
         for (name, value) in [
-            ("authorization", format!("Bearer {}", self.config.token)),
+            (
+                "authorization",
+                format!("Bearer {}", self.identity.bearer().await?),
+            ),
             ("x-studio-actor-id", self.context.actor_id.clone()),
             (
                 "x-studio-organization-id",
@@ -90,7 +96,7 @@ impl Rpc {
             .ready()
             .await
             .map_err(|_| anyhow::anyhow!("OpenShell access unavailable"))?;
-        let request = self.request(body, operation)?;
+        let request = self.request(body, operation).await?;
         tokio::time::timeout(
             unary_timeout(method),
             client.unary(
@@ -114,7 +120,9 @@ impl Rpc {
             .ready()
             .await
             .map_err(|_| anyhow::anyhow!("OpenShell access unavailable"))?;
-        let request = self.request(body, &uuid::Uuid::new_v4().to_string())?;
+        let request = self
+            .request(body, &uuid::Uuid::new_v4().to_string())
+            .await?;
         let result = tokio::time::timeout(
             Duration::from_secs(30),
             client.unary(
@@ -173,7 +181,7 @@ impl Rpc {
         });
         use futures::StreamExt;
         let stream = initial.chain(stdin).chain(interactive);
-        let request = self.request(stream, &operation)?;
+        let request = self.request(stream, &operation).await?;
         let mut client = Grpc::new(self.channel.clone()).max_decoding_message_size(4 * 1024 * 1024);
         client
             .ready()
@@ -216,7 +224,9 @@ impl Rpc {
                 payload: Some(wire::forward::Payload::Data(bytes.to_vec())),
             }
         }));
-        let request = self.request(frames, &uuid::Uuid::new_v4().to_string())?;
+        let request = self
+            .request(frames, &uuid::Uuid::new_v4().to_string())
+            .await?;
         let mut client = Grpc::new(self.channel.clone()).max_decoding_message_size(4 * 1024 * 1024);
         client
             .ready()

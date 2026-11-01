@@ -49,5 +49,10 @@ ADAM_COMPATIBLE_DEPLOYMENTS_JSON='[]'
 export SYSTEM_MINION_CONFIG SYSTEM_AGENT_INTERNAL_SECRET SYSTEM_AGENT_PROFILE \
   SYSTEM_AGENT_MODEL_PROVIDER SYSTEM_AGENT_MODEL_ID SYSTEM_AGENT_SANDBOX_BACKEND \
   SYSTEM_OBSERVATION_SPOOL ADAM_FROZEN_ARTIFACTS ADAM_COMPATIBLE_DEPLOYMENTS_JSON
-exec "$agent" serve --cwd /sandbox --bind 127.0.0.1:18785 \
-  --public-url "$ADAM_PUBLIC_URL" --no-schedules
+"$agent" system-relay &
+relay_pid=$!
+"$agent" serve --cwd /sandbox --bind 127.0.0.1:18785 \
+  --public-url "$ADAM_PUBLIC_URL" --no-schedules &
+agent_pid=$!
+trap 'kill "$agent_pid" "$relay_pid" 2>/dev/null || true' EXIT INT TERM
+wait "$agent_pid"

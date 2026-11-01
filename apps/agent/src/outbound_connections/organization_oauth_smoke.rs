@@ -39,13 +39,14 @@ fn scoped_client(org: &str, actor: &str, conversation: &str) -> anyhow::Result<S
     .into_iter()
     .map(|(k, v)| (k.into(), AuthAttributeValue::One(v.into())))
     .collect();
+    let (_, principal) = crate::session_proof::receiver()?;
     StudioClient::from_session(
         &SessionAuthContext {
             principal_type: "service".into(),
-            principal_id: format!("studio:{org}:{conversation}"),
+            principal_id: principal.gateway_subject(),
             authenticator: "studio-service".into(),
-            issuer: Some("studio".into()),
-            subject: None,
+            issuer: Some(principal.issuer().into()),
+            subject: Some(principal.subject().into()),
             attributes,
         },
         "synthetic-org-chief-session",
@@ -134,19 +135,10 @@ async fn actual_sdk_organization_vault_fresh_guard_and_original_hook() -> anyhow
                 let expected_org = expected_org.clone();
                 let expected_actors = expected_actors.clone();
                 async move {
-                    let mut validation =
-                        jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
-                    validation.set_issuer(&["adam"]);
-                    validation.set_audience(&["studio-tools"]);
-                    let claims = jsonwebtoken::decode::<Value>(
+                    let claims = crate::session_proof::decode_callback(
                         headers["x-adam-tool-assertion"].to_str().unwrap(),
-                        &jsonwebtoken::DecodingKey::from_secret(
-                            b"synthetic-org-service-key-32-bytes-only",
-                        ),
-                        &validation,
-                    )
-                    .unwrap()
-                    .claims;
+                        std::str::from_utf8(b"synthetic-org-service-key-32-bytes-only").unwrap(),
+                    );
                     assert_eq!(claims["organization_id"], expected_org);
                     assert!(
                         expected_actors
@@ -187,6 +179,10 @@ async fn actual_sdk_organization_vault_fresh_guard_and_original_hook() -> anyhow
             },
         ),
     );
+    let identity = crate::openshell::identity_fixture::IdentityFixture::start().await;
+    unsafe {
+        std::env::set_var("SYSTEM_SERVICE_IDENTITY_FILE", &identity.path);
+    }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -198,10 +194,11 @@ async fn actual_sdk_organization_vault_fresh_guard_and_original_hook() -> anyhow
     );
     unsafe {
         std::env::set_var("ADAM_STUDIO_TOOLS_URL", format!("http://{address}/"));
-        std::env::set_var(
-            "ADAM_STUDIO_SERVICE_SECRET",
-            "synthetic-org-service-key-32-bytes-only",
-        );
+        for (name, value) in
+            crate::session_proof::test_environment("synthetic-org-service-key-32-bytes-only")
+        {
+            std::env::set_var(name, value);
+        }
     }
     let client = scoped_client(&org, &actor, &conversation)?;
     let provider = gated(client.clone(), &binding, &org, &credential_scope);

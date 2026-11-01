@@ -468,6 +468,38 @@ CREATE TABLE public.agent_conversations (
 );
 
 --
+-- Name: agent_principals; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.agent_principals (
+    id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    resource_id uuid NOT NULL,
+    kind text NOT NULL,
+    issuer text NOT NULL,
+    subject text NOT NULL,
+    state text DEFAULT 'pending'::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT agent_principals_kind_check CHECK ((kind = ANY (ARRAY['discovery'::text, 'delivery'::text]))),
+    CONSTRAINT agent_principals_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'active'::text, 'revoked'::text])))
+);
+
+--
+-- Name: agent_token_bindings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.agent_token_bindings (
+    token_sha256 text NOT NULL,
+    agent_principal_id uuid NOT NULL,
+    binding_id uuid NOT NULL,
+    generation bigint NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    CONSTRAINT agent_token_bindings_generation_check CHECK ((generation > 0)),
+    CONSTRAINT agent_token_bindings_token_sha256_check CHECK ((token_sha256 ~ '^[0-9a-f]{64}$'::text))
+);
+
+--
 -- Name: audit_events; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2217,7 +2249,8 @@ CREATE TABLE public.team_work (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     workspace_id uuid DEFAULT gen_random_uuid() NOT NULL,
     workspace_observation jsonb,
-    scope_binding jsonb
+    scope_binding jsonb,
+    agent_principal_id uuid
 );
 
 --
@@ -2257,6 +2290,7 @@ CREATE TABLE public.team_workspaces (
     last_activity_at timestamp with time zone DEFAULT now() NOT NULL,
     wake_requested_at timestamp with time zone,
     suspended_at timestamp with time zone,
+    agent_principal_id uuid,
     CONSTRAINT team_workspaces_phase_check CHECK ((phase = ANY (ARRAY['requested'::text, 'starting'::text, 'active'::text, 'idle'::text, 'stopping'::text, 'suspended'::text, 'lost'::text])))
 );
 
@@ -2468,6 +2502,34 @@ ALTER TABLE ONLY public.agent_conversations
 
 ALTER TABLE ONLY public.agent_conversations
     ADD CONSTRAINT agent_conversations_pkey PRIMARY KEY (id);
+
+--
+-- Name: agent_principals agent_principals_issuer_subject_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_principals
+    ADD CONSTRAINT agent_principals_issuer_subject_key UNIQUE (issuer, subject);
+
+--
+-- Name: agent_principals agent_principals_kind_resource_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_principals
+    ADD CONSTRAINT agent_principals_kind_resource_id_key UNIQUE (kind, resource_id);
+
+--
+-- Name: agent_principals agent_principals_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_principals
+    ADD CONSTRAINT agent_principals_pkey PRIMARY KEY (id);
+
+--
+-- Name: agent_token_bindings agent_token_bindings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_token_bindings
+    ADD CONSTRAINT agent_token_bindings_pkey PRIMARY KEY (token_sha256, binding_id);
 
 --
 -- Name: audit_events audit_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -3608,6 +3670,12 @@ CREATE INDEX agent_connections_actor ON public.agent_connections USING btree (ac
 CREATE UNIQUE INDEX agent_conversations_thread ON public.agent_conversations USING btree (thread_id) WHERE ((thread_id IS NOT NULL) AND (NOT isolated));
 
 --
+-- Name: agent_token_bindings_expiry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX agent_token_bindings_expiry ON public.agent_token_bindings USING btree (expires_at);
+
+--
 -- Name: audit_events_org_cursor; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4024,6 +4092,34 @@ ALTER TABLE ONLY public.agent_conversations
 
 ALTER TABLE ONLY public.agent_conversations
     ADD CONSTRAINT agent_conversations_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id);
+
+--
+-- Name: agent_principals agent_principals_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_principals
+    ADD CONSTRAINT agent_principals_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: agent_principals agent_principals_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_principals
+    ADD CONSTRAINT agent_principals_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id);
+
+--
+-- Name: agent_principals agent_principals_resource_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_principals
+    ADD CONSTRAINT agent_principals_resource_id_fkey FOREIGN KEY (resource_id) REFERENCES public.resources(id);
+
+--
+-- Name: agent_token_bindings agent_token_bindings_agent_principal_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_token_bindings
+    ADD CONSTRAINT agent_token_bindings_agent_principal_id_fkey FOREIGN KEY (agent_principal_id) REFERENCES public.agent_principals(id);
 
 --
 -- Name: audit_events audit_events_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -5629,6 +5725,13 @@ ALTER TABLE ONLY public.team_work
     ADD CONSTRAINT team_work_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.users(id);
 
 --
+-- Name: team_work team_work_agent_principal_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_work
+    ADD CONSTRAINT team_work_agent_principal_fkey FOREIGN KEY (agent_principal_id) REFERENCES public.agent_principals(id) NOT VALID;
+
+--
 -- Name: team_work team_work_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5669,6 +5772,13 @@ ALTER TABLE ONLY public.team_work
 
 ALTER TABLE ONLY public.team_workspace_bindings
     ADD CONSTRAINT team_workspace_bindings_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.team_workspaces(project_id);
+
+--
+-- Name: team_workspaces team_workspaces_agent_principal_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_workspaces
+    ADD CONSTRAINT team_workspaces_agent_principal_fkey FOREIGN KEY (agent_principal_id) REFERENCES public.agent_principals(id) NOT VALID;
 
 --
 -- Name: team_workspaces team_workspaces_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

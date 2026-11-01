@@ -2618,6 +2618,7 @@ dependencies = [
  "libc",
  "object_store",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -2627,6 +2628,7 @@ dependencies = [
  "studio-db",
  "studio-identity",
  "subtle",
+ "system-identity",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -2688,6 +2690,7 @@ dependencies = [
  "studio-core",
  "studio-db",
  "subtle",
+ "system-identity",
  "tempfile",
  "tokio",
  "tower",
@@ -2742,6 +2745,22 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.6",
+]
+
+[[package]]
+name = "system-identity"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "jsonwebtoken",
+ "libc",
+ "reqwest",
+ "ring",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
 ]
 
 [[package]]

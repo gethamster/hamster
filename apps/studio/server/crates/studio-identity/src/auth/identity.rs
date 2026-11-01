@@ -134,6 +134,7 @@ impl ZitadelClient {
         Ok(Self {
             config,
             client: reqwest::Client::builder()
+                .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(15))
                 .build()
@@ -141,6 +142,10 @@ impl ZitadelClient {
         })
     }
     pub async fn service_token(&self) -> AppResult<String> {
+        self.service_token_for(None).await
+    }
+
+    async fn service_token_for(&self, audience: Option<&str>) -> AppResult<String> {
         if let Some(path) = &self.config.service_key_file {
             use std::{collections::HashMap, sync::OnceLock};
             static TOKENS: OnceLock<tokio::sync::RwLock<HashMap<String, (String, i64)>>> =
@@ -152,7 +157,13 @@ impl ZitadelClient {
                 .map_err(|_| AppError::Unavailable("Invalid identity signing key.".into()))?;
             let user = value_string(&key, "/userId")?;
             let kid = value_string(&key, "/keyId")?;
-            let cache_key = format!("{}:{}:{}", self.config.issuer, user, kid);
+            let cache_key = format!(
+                "{}:{}:{}:{}",
+                self.config.issuer,
+                user,
+                kid,
+                audience.unwrap_or_default()
+            );
             let now = chrono::Utc::now().timestamp();
             let cache = TOKENS.get_or_init(Default::default);
             if let Some((token, expires)) = cache.read().await.get(&cache_key)
@@ -171,6 +182,12 @@ impl ZitadelClient {
             .map_err(|_| AppError::Unavailable("Identity signing failed.".into()))?;
             let issuer =
                 url::Url::parse(&self.config.issuer).map_err(|_| AppError::Unauthorized)?;
+            let scope = match audience {
+                Some(audience) => format!(
+                    "openid urn:zitadel:iam:org:project:id:zitadel:aud urn:zitadel:iam:org:project:id:{audience}:aud"
+                ),
+                None => "openid urn:zitadel:iam:org:project:id:zitadel:aud".into(),
+            };
             let r = self
                 .client
                 .post(format!("{}/oauth/v2/token", self.config.api_url))
@@ -181,7 +198,7 @@ impl ZitadelClient {
                 .form(&[
                     ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
                     ("assertion", assertion.as_str()),
-                    ("scope", "openid urn:zitadel:iam:org:project:id:zitadel:aud"),
+                    ("scope", scope.as_str()),
                 ])
                 .send()
                 .await
@@ -197,6 +214,11 @@ impl ZitadelClient {
                 .await
                 .insert(cache_key, (token.clone(), expires));
             return Ok(token);
+        }
+        if audience.is_some() {
+            return Err(AppError::Unavailable(
+                "Agent exchange requires the installation service key.".into(),
+            ));
         }
         let t = tokio::fs::read_to_string(&self.config.service_token_file)
             .await
@@ -438,6 +460,26 @@ impl ZitadelClient {
         ) {
             return Err(AppError::Unauthorized);
         }
+        let jwks = self.verification_keys().await?;
+        let key = verification_key(
+            &jwks,
+            header.kid.as_deref().ok_or(AppError::Unauthorized)?,
+            header.alg,
+        )?;
+        let mut validation = Validation::new(header.alg);
+        validation.set_audience(&[audience]);
+        validation.set_issuer(&[&self.config.issuer]);
+        validation.validate_nbf = true;
+        validation.leeway = 30;
+        let claims = decode::<Value>(token, &key, &validation)
+            .map_err(|_| AppError::Unauthorized)?
+            .claims;
+        if claims["sub"].as_str().is_none_or(str::is_empty) {
+            return Err(AppError::Unauthorized);
+        }
+        Ok(claims)
+    }
+    async fn verification_keys(&self) -> AppResult<JwkSet> {
         let discovery = self
             .send(
                 HttpMethod::GET,
@@ -459,24 +501,93 @@ impl ZitadelClient {
         let jwks: JwkSet =
             serde_json::from_value(self.send(HttpMethod::GET, path, None, false).await?)
                 .map_err(|_| AppError::Unauthorized)?;
-        let key = verification_key(
-            &jwks,
-            header.kid.as_deref().ok_or(AppError::Unauthorized)?,
-            header.alg,
-        )?;
-        let mut validation = Validation::new(header.alg);
-        validation.set_audience(&[audience]);
-        validation.set_issuer(&[&self.config.issuer]);
-        validation.validate_nbf = true;
-        validation.leeway = 30;
-        let claims = decode::<Value>(token, &key, &validation)
-            .map_err(|_| AppError::Unauthorized)?
-            .claims;
-        if claims["sub"].as_str().is_none_or(str::is_empty) {
+        Ok(jwks)
+    }
+
+    /// Obtain a short-lived token for a registered agent without exporting its credentials.
+    pub async fn agent_token(
+        &self,
+        principal: &system_identity::Principal,
+        audience: &str,
+    ) -> AppResult<(String, u64)> {
+        if principal.issuer() != self.config.issuer || audience.is_empty() {
+            return Err(AppError::Forbidden);
+        }
+        let client = env::var("SYSTEM_TOKEN_EXCHANGE_CLIENT_ID").map_err(|_| {
+            AppError::Unavailable("Token exchange client is not configured.".into())
+        })?;
+        let secret_path = env::var("SYSTEM_TOKEN_EXCHANGE_CLIENT_SECRET_FILE").map_err(|_| {
+            AppError::Unavailable("Token exchange client is not configured.".into())
+        })?;
+        let secret = system_identity::read_private_secret(std::path::Path::new(&secret_path))
+            .map_err(|_| {
+                AppError::Unavailable("Token exchange credential is unavailable.".into())
+            })?;
+        let actor = self.service_token_for(Some(audience)).await?;
+        let issuer = url::Url::parse(&self.config.issuer).map_err(|_| AppError::Unauthorized)?;
+        let response = self
+            .client
+            .post(format!("{}/oauth/v2/token", self.config.api_url))
+            .header(
+                "Host",
+                &issuer[url::Position::BeforeHost..url::Position::AfterPort],
+            )
+            .basic_auth(client, Some(secret.trim()))
+            .form(&[
+                (
+                    "grant_type",
+                    "urn:ietf:params:oauth:grant-type:token-exchange",
+                ),
+                ("subject_token", principal.subject()),
+                (
+                    "subject_token_type",
+                    "urn:zitadel:params:oauth:token-type:user_id",
+                ),
+                ("actor_token", actor.as_str()),
+                (
+                    "actor_token_type",
+                    "urn:ietf:params:oauth:token-type:access_token",
+                ),
+                (
+                    "requested_token_type",
+                    "urn:ietf:params:oauth:token-type:jwt",
+                ),
+                ("audience", audience),
+                ("scope", "openid"),
+            ])
+            .send()
+            .await
+            .map_err(|_| AppError::Unavailable("Token exchange is unavailable.".into()))?;
+        if !response.status().is_success() {
+            return Err(AppError::Forbidden);
+        }
+        let value: Value = response.json().await.map_err(|_| AppError::Unauthorized)?;
+        if value["token_type"] != "Bearer"
+            || value["issued_token_type"] != "urn:ietf:params:oauth:token-type:jwt"
+        {
             return Err(AppError::Unauthorized);
         }
-        Ok(claims)
+        let token = value["access_token"]
+            .as_str()
+            .ok_or(AppError::Unauthorized)?;
+        let now = chrono::Utc::now().timestamp().max(0) as u64;
+        let verified = system_identity::verify(
+            token,
+            &self.verification_keys().await?,
+            &system_identity::Trust {
+                issuer: &self.config.issuer,
+                audience,
+                max_lifetime_seconds: 300,
+            },
+            now,
+        )
+        .map_err(|_| AppError::Unauthorized)?;
+        if &verified.principal != principal {
+            return Err(AppError::Forbidden);
+        }
+        Ok((token.to_owned(), verified.expires_at))
     }
+
     pub async fn get_session(&self, id: &str) -> AppResult<Value> {
         self.request(
             HttpMethod::GET,
@@ -487,47 +598,9 @@ impl ZitadelClient {
     }
 }
 fn verification_key(jwks: &JwkSet, kid: &str, algorithm: Algorithm) -> AppResult<DecodingKey> {
-    use jsonwebtoken::jwk::{KeyAlgorithm, KeyOperations, PublicKeyUse};
-    if kid.is_empty() || kid.len() > 256 {
-        return Err(AppError::Unauthorized);
-    }
-    let mut matching = jwks
-        .keys
-        .iter()
-        .filter(|key| key.common.key_id.as_deref() == Some(kid));
-    let key = matching.next().ok_or(AppError::Unauthorized)?;
-    if matching.next().is_some() {
-        return Err(AppError::Unauthorized);
-    }
-    let expected = match algorithm {
-        Algorithm::RS256 => KeyAlgorithm::RS256,
-        Algorithm::RS384 => KeyAlgorithm::RS384,
-        Algorithm::RS512 => KeyAlgorithm::RS512,
-        Algorithm::ES256 => KeyAlgorithm::ES256,
-        Algorithm::ES384 => KeyAlgorithm::ES384,
-        Algorithm::EdDSA => KeyAlgorithm::EdDSA,
-        _ => return Err(AppError::Unauthorized),
-    };
-    if key
-        .common
-        .public_key_use
-        .as_ref()
-        .is_some_and(|purpose| *purpose != PublicKeyUse::Signature)
-        || key
-            .common
-            .key_operations
-            .as_ref()
-            .is_some_and(|ops| !ops.contains(&KeyOperations::Verify))
-        || key
-            .common
-            .key_algorithm
-            .as_ref()
-            .is_some_and(|alg| *alg != expected)
-    {
-        return Err(AppError::Unauthorized);
-    }
-    DecodingKey::from_jwk(key).map_err(|_| AppError::Unauthorized)
+    system_identity::verification_key(jwks, kid, algorithm).map_err(|_| AppError::Unauthorized)
 }
+
 pub fn segment(s: &str) -> AppResult<String> {
     if s.is_empty()
         || s.len() > 256
@@ -820,6 +893,9 @@ pub(super) async fn ensure_identity(
     email: Option<&str>,
     recovery: bool,
 ) -> AppResult<Uuid> {
+    let principal =
+        system_identity::Principal::new(issuer, subject).map_err(|_| AppError::Unauthorized)?;
+    let (issuer, subject) = (principal.issuer(), principal.subject());
     if let Some(id)=sqlx::query_scalar::<_,Uuid>("SELECT e.user_id FROM external_identities e JOIN users u ON u.id=e.user_id WHERE e.issuer=$1 AND e.subject=$2 AND u.active").bind(issuer).bind(subject).fetch_optional(&mut *conn).await?{return Ok(id);}
     if sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM external_identities WHERE issuer=$1 AND subject=$2)",
@@ -1753,6 +1829,49 @@ mod local_account_tests;
 
 #[cfg(test)]
 mod creation_tests {
+    #[tokio::test]
+    #[ignore = "requires an isolated live Zitadel installation"]
+    async fn live_registered_agent_exchange_preserves_issuer_subject_and_lifetime() {
+        use super::*;
+        let path = env::var("SYSTEM_IDENTITY_TEST_BACKEND").expect("live backend configuration");
+        let values: std::collections::HashMap<String, String> =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        // SAFETY: this ignored interoperability test runs alone in its process.
+        #[allow(unsafe_code)]
+        unsafe {
+            for name in [
+                "SYSTEM_TOKEN_EXCHANGE_CLIENT_ID",
+                "SYSTEM_TOKEN_EXCHANGE_CLIENT_SECRET_FILE",
+            ] {
+                env::set_var(name, &values[name]);
+            }
+        }
+        let config = IdentityConfig {
+            api_url: values["STUDIO_ZITADEL_API_URL"].clone(),
+            issuer: values["STUDIO_OIDC_ISSUER"].clone(),
+            service_key_file: Some(values["STUDIO_ZITADEL_SERVICE_KEY_FILE"].clone().into()),
+            service_token_file: PathBuf::new(),
+            client_id: values["STUDIO_OIDC_CLIENT_ID"].clone(),
+            client_secret_file: None,
+            org_id: values["STUDIO_ZITADEL_ORG_ID"].clone(),
+            project_id: values["STUDIO_ZITADEL_PROJECT_ID"].clone(),
+            hosted: false,
+            bootstrap_subject: None,
+            setup_token_file: None,
+        };
+        let client = ZitadelClient::new(config).unwrap();
+        let principal = system_identity::Principal::new(
+            &client.config.issuer,
+            env::var("SYSTEM_IDENTITY_TEST_SUBJECT").expect("registered test agent subject"),
+        )
+        .unwrap();
+        let (_, expiry) = client
+            .agent_token(&principal, &client.config.project_id)
+            .await
+            .expect("agent token exchange");
+        let now = chrono::Utc::now().timestamp().max(0) as u64;
+        assert!(expiry > now && expiry <= now + 300);
+    }
     use super::*;
 
     #[test]

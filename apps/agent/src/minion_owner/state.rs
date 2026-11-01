@@ -31,6 +31,10 @@ pub struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forward_pid: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_forward_pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_provider: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub member_id: Option<String>,

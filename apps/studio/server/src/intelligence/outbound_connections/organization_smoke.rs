@@ -12,6 +12,7 @@ use tower::ServiceExt;
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; actual owning Pg/HTTP, synthetic native history, zero provider/model actions"]
 async fn postgres_organization_outbound_admin_grant_cached_read_and_revoke() -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
     let scratch = studio_db::test_util::TestSchema::create("org_outbound", 8).await?;
     let pool = scratch.pool();
     let result = exercise(pool.clone()).await;
@@ -483,12 +484,9 @@ async fn native_call(
             .bind(conversation)
             .fetch_one(&state.pool)
             .await?;
-    let token = jsonwebtoken::encode(
-        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+    let token = crate::identity_fixture::proof(
         &json!({"iss":"adam","aud":"studio-tools","iat":now,"exp":now+60,"sub":format!("studio:{}:{}",ctx.organization_id,conversation),"organization_id":ctx.organization_id,"actor_id":ctx.actor_id,"conversation_id":conversation,"session_id":session}),
-        &jsonwebtoken::EncodingKey::from_secret(
-            studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
-        ),
+        studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?.as_bytes(),
     )?;
     let response = crate::intelligence::router()
         .with_state(state.clone())
@@ -500,6 +498,10 @@ async fn native_call(
                 ))
                 .header("Content-Type", "application/json")
                 .header("x-adam-tool-assertion", token)
+                .header(
+                    "authorization",
+                    format!("Bearer {}", crate::identity_fixture::runtime_bearer()),
+                )
                 .body(Body::from(
                     json!({"capability":capability,"arguments":args}).to_string(),
                 ))?,

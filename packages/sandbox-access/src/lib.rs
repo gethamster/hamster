@@ -1,5 +1,6 @@
 //! Private tenant authorization and streaming transport for the OpenShell gateway.
 pub mod config;
+mod federation;
 pub mod fences;
 pub mod identity;
 pub mod limits;
@@ -17,6 +18,8 @@ extern crate self as system_sandbox_access;
 #[path = "../tests/proxy.rs"]
 mod test_fixture;
 
+#[cfg(test)]
+mod live_identity;
 #[cfg(test)]
 mod local_dogfood;
 
@@ -75,11 +78,7 @@ pub fn router(app: App) -> Router {
             get(|| async { axum::http::StatusCode::NO_CONTENT }),
         )
         .route("/ready", get(provision::ready))
-        .route(
-            "/.well-known/openid-configuration",
-            get(identity::discovery),
-        )
-        .route("/.well-known/jwks.json", get(identity::jwks))
+        .route("/v1/federation/issuers", get(federation::registry))
         .route(
             "/v1/tenants/{tenant}/workspace",
             put(provision::enroll)

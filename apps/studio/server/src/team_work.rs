@@ -143,6 +143,20 @@ pub(crate) async fn external(
     } else {
         None
     };
+    let principal = if operation == "team.start" {
+        Some(
+            crate::auth::agents::ensure(
+                state,
+                grant.org_id,
+                grant.project_id,
+                thread,
+                crate::auth::agents::AgentKind::Delivery,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
     let mut tx = state.pool.begin().await?;
     state
         .authz
@@ -173,8 +187,8 @@ pub(crate) async fn external(
             if row.get::<Uuid,_>("actor_id") != grant.actor_id || row.get::<Uuid,_>("grant_id") != grant.id || row.get::<String,_>("start_operation") != op || row.get::<String,_>("request_sha256") != hash { return Err(AppError::Conflict("This thread already owns continuing work.".into())); }
         } else {
             let conversation = conversation.ok_or(AppError::Forbidden)?;
-            sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
-                .bind(thread).bind(grant.org_id).bind(grant.project_id).bind(conversation).bind(grant.actor_id).bind(grant.id).bind(op).bind(hash).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,agent_principal_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+                .bind(thread).bind(grant.org_id).bind(grant.project_id).bind(conversation).bind(grant.actor_id).bind(grant.id).bind(op).bind(hash).bind(principal.as_ref().map(|p| p.id)).execute(&mut *tx).await?;
             sqlx::query("INSERT INTO team_deliveries(id,thread_id,text) VALUES($1,$2,$3)").bind(Uuid::new_v4()).bind(thread).bind(message).execute(&mut *tx).await?;
             minion::place_in_tx(&mut tx, thread).await?;
         }

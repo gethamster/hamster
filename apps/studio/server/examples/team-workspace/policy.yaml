@@ -6,14 +6,6 @@ filesystem_policy:
 landlock:
   compatibility: hard_requirement
 network_policies:
-  system_workspace_ingress:
-    name: system_workspace_ingress
-    binaries:
-      - path: /usr/local/bin/system-agent
-    endpoints:
-      - host: host.docker.internal
-        port: 18793
-        tls: skip
   google_vertex:
     name: google_vertex
     binaries:

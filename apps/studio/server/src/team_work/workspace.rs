@@ -134,11 +134,20 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
             .fetch_optional(&state.pool)
             .await?
             .ok_or(AppError::NotFound)?;
+        let principal = crate::auth::agents::ensure(
+            state,
+            org,
+            project,
+            project,
+            crate::auth::agents::AgentKind::Discovery,
+        )
+        .await?;
         sqlx::query(
-            "INSERT INTO team_workspaces(project_id,org_id) VALUES($1,$2) ON CONFLICT DO NOTHING",
+            "INSERT INTO team_workspaces(project_id,org_id,agent_principal_id) VALUES($1,$2,$3) ON CONFLICT(project_id) DO UPDATE SET agent_principal_id=excluded.agent_principal_id WHERE team_workspaces.agent_principal_id IS NULL OR team_workspaces.agent_principal_id=excluded.agent_principal_id",
         )
         .bind(project)
         .bind(org)
+        .bind(principal.id)
         .execute(&state.pool)
         .await?;
         return Ok(json!({"projectId":project}));
@@ -262,7 +271,7 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
         }
     };
     tx.commit().await?;
-    Ok(result)
+    minion::activation_identity(state, result).await
 }
 
 pub(crate) async fn pending(state: &AppState) -> AppResult<Vec<Value>> {
@@ -285,22 +294,8 @@ pub(crate) async fn bearer(
     let Some(id) = minion::requested_binding(headers)? else {
         return Ok(None);
     };
-    let (binding, key) = active(state, id).await?;
-    let supplied = headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .ok_or(AppError::Unauthorized)?;
-    use subtle::ConstantTimeEq;
-    let expected = Sha256::digest(key.as_bytes());
-    if Sha256::digest(supplied.as_bytes())
-        .as_slice()
-        .ct_eq(expected.as_slice())
-        .unwrap_u8()
-        != 1
-    {
-        return Err(AppError::Unauthorized);
-    }
+    minion::authorize_binding(state, headers).await?;
+    let (binding, _) = active(state, id).await?;
     Ok(Some(binding))
 }
 

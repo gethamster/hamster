@@ -83,9 +83,8 @@ pub struct Config {
     pub google_audience: String,
     pub provisioner_emails: BTreeSet<String>,
     pub state_dir: PathBuf,
-    pub signing_key_file: PathBuf,
-    pub jwks_file: PathBuf,
-    pub signing_key_id: String,
+    pub service_identity_file: PathBuf,
+    pub policy_identity_file: PathBuf,
     pub private_ca_file: PathBuf,
     pub admin_client_cert_file: PathBuf,
     pub admin_client_key_file: PathBuf,
@@ -171,10 +170,6 @@ impl Config {
                     "fixed standalone gateway required"
                 );
                 ensure!(
-                    self.issuer == "https://127.0.0.1:17321" && self.google_audience == self.issuer,
-                    "fixed standalone identity audience required"
-                );
-                ensure!(
                     self.foundry_endpoint_template
                         == "https://127.0.0.1:17311/internal/sandbox/authorize",
                     "fixed standalone authorization endpoint required"
@@ -186,8 +181,8 @@ impl Config {
             "invalid gateway audience"
         );
         ensure!(
-            !self.signing_key_id.is_empty() && self.signing_key_id.len() <= 128,
-            "invalid signing key ID"
+            self.service_identity_file.is_absolute() && self.policy_identity_file.is_absolute(),
+            "private service identity files must be absolute"
         );
         ensure!(
             !self.provisioner_emails.is_empty(),
@@ -311,8 +306,8 @@ mod tests {
             "sandbox_image":format!("registry.example/guest@sha256:{}", "a".repeat(64)),
             "foundry_endpoint_template":"https://localhost/tenant/{tenant}/internal/sandbox/authorize",
             "google_audience":"https://localhost", "provisioner_emails":["manager@example.iam.gserviceaccount.com"],
-            "state_dir":"/tmp/state", "signing_key_file":"/tmp/signing-key",
-            "jwks_file":"/tmp/jwks", "signing_key_id":"test", "private_ca_file":"/tmp/ca",
+            "state_dir":"/tmp/state", "service_identity_file":"/tmp/service-identity",
+            "policy_identity_file":"/tmp/policy-identity", "private_ca_file":"/tmp/ca",
             "admin_client_cert_file":"/tmp/cert", "admin_client_key_file":"/tmp/key"
         });
         let default: super::Config =
@@ -346,8 +341,7 @@ mod tests {
             "gateway_endpoint":"https://localhost:29670", "sandbox_image":format!("registry.example/guest@sha256:{}", "a".repeat(64)),
             "foundry_endpoint_template":"https://localhost/tenant/{tenant}/internal/sandbox/authorize",
             "google_audience":"https://localhost", "provisioner_emails":["manager@example.iam.gserviceaccount.com"],
-            "state_dir":"/tmp/state", "signing_key_file":"/tmp/key", "jwks_file":"/tmp/jwks",
-            "signing_key_id":"test", "private_ca_file":"/tmp/ca", "admin_client_cert_file":"/tmp/cert",
+            "state_dir":"/tmp/state", "service_identity_file":"/tmp/service-identity", "policy_identity_file":"/tmp/policy-identity", "private_ca_file":"/tmp/ca", "admin_client_cert_file":"/tmp/cert",
             "admin_client_key_file":"/tmp/key", "network_profile_file":profile
         });
         std::fs::write(&config, serde_json::to_vec(&value).expect("configuration"))
@@ -454,22 +448,6 @@ mod standalone_tests {
             Config {
                 gateway_endpoint: "https://localhost:29670".into(),
                 ..config.clone()
-            }
-            .validate()
-            .is_err()
-        );
-        assert!(
-            Config {
-                issuer: "https://attacker.test".into(),
-                ..config.clone()
-            }
-            .validate()
-            .is_err()
-        );
-        assert!(
-            Config {
-                google_audience: "https://attacker.test".into(),
-                ..config
             }
             .validate()
             .is_err()

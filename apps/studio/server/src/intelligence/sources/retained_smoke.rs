@@ -30,6 +30,7 @@ impl Drop for Environment {
 #[ignore = "isolated TEST_DATABASE_URL; owning Pg/native callback with mocked history, zero models"]
 async fn postgres_retained_derived_history_preserves_acl_and_strict_freshness() -> anyhow::Result<()>
 {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
     let scratch = studio_db::test_util::TestSchema::create("retained_sources", 8).await?;
     let pool = scratch.pool();
     let result = exercise(pool.clone()).await;
@@ -40,14 +41,13 @@ async fn callback(state: &AppState, ctx: &ExecutionContext) -> anyhow::Result<St
     let now = chrono::Utc::now().timestamp();
     let id = ctx.conversation_id.unwrap();
     let secret = studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")?;
-    let token = jsonwebtoken::encode(
-        &jsonwebtoken::Header::default(),
+    let token = crate::identity_fixture::proof(
         &json!({
             "iss":"adam","aud":"studio-tools","iat":now,"exp":now+60,
             "sub":format!("studio:{}:{id}",ctx.organization_id),"organization_id":ctx.organization_id,
             "conversation_id":id,"actor_id":ctx.actor_id,"session_id":"retained-history-session"
         }),
-        &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()),
+        secret.as_bytes(),
     )?;
     let response = super::super::router()
         .with_state(state.clone())
@@ -57,6 +57,10 @@ async fn callback(state: &AppState, ctx: &ExecutionContext) -> anyhow::Result<St
                 .uri(format!("/internal/agent/conversations/{id}/operations"))
                 .header("content-type", "application/json")
                 .header("x-adam-tool-assertion", token)
+                .header(
+                    "authorization",
+                    format!("Bearer {}", crate::identity_fixture::runtime_bearer()),
+                )
                 .body(Body::from(
                     json!({"capability":"context","arguments":{}}).to_string(),
                 ))?,

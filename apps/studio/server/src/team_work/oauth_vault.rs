@@ -10,45 +10,21 @@ use crate::{
 };
 use axum::{Json, Router, extract::State, http::HeaderMap, routing::post};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use subtle::ConstantTimeEq;
 
 pub fn router() -> Router<AppState> {
     Router::new().route("/internal/agent/oauth/authorize", post(authorize))
 }
 
-fn presented(headers: &HeaderMap) -> AppResult<&str> {
-    headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .ok_or(AppError::Unauthorized)
-}
-
-fn matches(supplied: &str, key: &str) -> bool {
-    Sha256::digest(supplied.as_bytes())
-        .as_slice()
-        .ct_eq(Sha256::digest(key.as_bytes()).as_slice())
-        .unwrap_u8()
-        == 1
-}
-
-/// The vault scope for an authenticated binding.
+/// The vault scope is derived from an authenticated, live sandbox binding.
 pub(crate) async fn scope(state: &AppState, headers: &HeaderMap) -> AppResult<String> {
-    let id = minion::requested_binding(headers)?.ok_or(AppError::Unauthorized)?;
-    let supplied = presented(headers)?;
-    if let Ok((binding, key)) = workspace::active(state, id).await {
-        return if matches(supplied, &key) {
-            Ok(format!("workspace:{}", binding.project))
-        } else {
-            Err(AppError::Unauthorized)
-        };
-    }
-    let (binding, key) = minion::active(state, id).await?;
-    if matches(supplied, &key) {
-        Ok(format!("thread:{}", binding.thread))
-    } else {
-        Err(AppError::Unauthorized)
+    let (id, _) = minion::authorize_binding(state, headers).await?;
+    match workspace::active(state, id).await {
+        Ok((binding, _)) => Ok(format!("workspace:{}", binding.project)),
+        Err(AppError::Unauthorized) => {
+            let (binding, _) = minion::active(state, id).await?;
+            Ok(format!("thread:{}", binding.thread))
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -83,6 +59,8 @@ mod smoke {
     }
 
     async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
+        let identity = crate::identity_fixture::Fixture::start().await?;
+        let bearer = identity.token("vault-agent");
         let state = AppState {
             pool: pool.clone(),
             authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
@@ -116,6 +94,9 @@ mod smoke {
             .bind(org)
             .execute(&mut *tx)
             .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)").bind(project).bind(org).bind(actor).execute(&mut *tx).await?;
+        let principal = Uuid::new_v4();
+        sqlx::query("INSERT INTO agent_principals(id,org_id,project_id,resource_id,kind,issuer,subject,state) VALUES($1,$2,$3,$3,'discovery',$4,'vault-agent','active')").bind(principal).bind(org).bind(project).bind(identity.issuer()).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO team_workspaces(project_id,org_id,phase,generation) VALUES($1,$2,'active',1)")
             .bind(project)
             .bind(org)
@@ -127,19 +108,27 @@ mod smoke {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
-        let (_, key) = workspace::active(&state, binding).await?;
+        sqlx::query("UPDATE team_workspaces SET agent_principal_id=$2 WHERE project_id=$1")
+            .bind(project)
+            .bind(principal)
+            .execute(&pool)
+            .await?;
 
+        crate::identity_fixture::bind_token(&pool, &bearer, binding).await?;
         assert_eq!(
-            scope(&state, &headers(binding, Some(&key))).await?,
+            scope(&state, &headers(binding, Some(&bearer))).await?,
             format!("workspace:{project}")
         );
         for refused in [
             headers(binding, Some("not-the-binding-key")),
             headers(binding, None),
-            headers(Uuid::new_v4(), Some(&key)),
+            headers(Uuid::new_v4(), Some(&bearer)),
         ] {
             assert!(
-                matches!(scope(&state, &refused).await, Err(AppError::Unauthorized)),
+                matches!(
+                    scope(&state, &refused).await,
+                    Err(AppError::Unauthorized | AppError::Forbidden)
+                ),
                 "unauthenticated vault access must be refused"
             );
         }
