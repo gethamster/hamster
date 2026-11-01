@@ -48,7 +48,7 @@ class SmokeTests(unittest.TestCase):
             components[name] = {"version": "0.1.4", "source_commit": "a" * 40, "artifacts": {smoke.TARGET: artifact}}
             native_pins[name] = {**artifact, "kind": "application", "version": "0.1.4", "source_commit": "a" * 40}
             artifacts[name] = {"archive": asset.name, "sha256": sha, "bytes": asset.stat().st_size, "sourceCommit": "a" * 40, "platform": {"os": "darwin", "architecture": "arm64"}}
-        services = {name: {"artifact": name, "executable": "bin/app", "arguments": []} for name in names if name not in {"zitadel", "system-helper"}}
+        services = {name: {"artifact": name, "executable": "bin/app", "arguments": [], "ports": {"http": 17410}} for name in names if name not in {"zitadel", "system-helper"}}
         for service, artifact in [("identity", "zitadel"), ("admission", "system-helper"), ("clickstack-api", "clickstack"), ("horde-setup", "system-helper")]:
             services[service] = {"artifact": artifact, "executable": "bin/app", "arguments": []}
         order = [name for name in services if name not in {"postgres", "identity", "studio"}] + ["postgres", "identity", "studio"]
@@ -155,16 +155,40 @@ class SmokeTests(unittest.TestCase):
                                "catalog_sha256": native["catalog"]["sha256"],
                                "artifacts": {name: pin["version"] for name, pin in native["artifacts"].items()}}}
         names = json.loads((args.mirror / "r1/catalog.json").read_bytes())["profile"]["services"]
-        responses = [None, None, current, {"completeSystem": True, "ready": True, "services": {name: {"ready": True} for name in names}},
+        responses = [None, None, None, current, {"completeSystem": True, "ready": True, "services": {name: {"ready": True} for name in names}},
                      None, {"services": {"studio": {"running": False}}}, None, None, current]
-        with patch.object(smoke, "run", side_effect=responses) as runner, patch.object(smoke, "unregister_poller") as timer:
+        with patch.object(smoke, "run", side_effect=responses) as runner, patch.object(smoke, "unregister_poller") as timer, patch.object(smoke, "owner_session", return_value=(object(), "http://127.0.0.1:27410")), patch.object(smoke, "check_features") as features:
             smoke.exercise(Path("/verified/system"), args, entry, native, args.mirror / "r1/catalog.json", self.root / "private-config")
         self.assertEqual(timer.call_count, 2)
+        self.assertEqual(features.call_count, 2)
         calls = [call.args[0] for call in runner.call_args_list]
         poll = next(call for call in calls if "--poll" in call)
         self.assertEqual(poll[poll.index("--release-dir") + 1], args.mirror)
         self.assertTrue(any(call[1:3] == ["stop", "native"] for call in calls))
         self.assertTrue(any(call[1:3] == ["start", "native"] for call in calls))
+
+    def test_ephemeral_owner_uses_normal_signup_and_effective_feature_api(self):
+        state = self.root / "state/config/studio-identity"
+        state.mkdir(parents=True)
+        for name, data in [("backend.json", '{"STUDIO_PUBLIC_ORIGIN":"http://127.0.0.1:27410"}'), ("setup-token", "private-setup-capability")]:
+            (state / name).write_text(data)
+            (state / name).chmod(0o600)
+        with patch.object(smoke, "request_json", side_effect=[{"setupAvailable": True, "setupTokenRequired": True, "loginToken": "login-binding"}, {}]) as request:
+            client, origin = smoke.owner_session(self.root / "state", 27410)
+        self.assertEqual(origin, "http://127.0.0.1:27410")
+        signup = request.call_args_list[1]
+        self.assertEqual(signup.args[2], "/auth/signup")
+        self.assertEqual(signup.args[3]["setupToken"], "private-setup-capability")
+        self.assertTrue(signup.args[3]["email"].endswith("@example.test"))
+        self.assertGreaterEqual(len(signup.args[3]["password"]), 40)
+        entry = {"feature_flags": {"studio.release-details": True, "unsupported": True}}
+        response = {"track": "developer-preview", "manifest_digest": "a" * 64, "flags": {"studio.release-details": True}}
+        with patch.object(smoke, "request_json", return_value=response):
+            smoke.check_features(client, origin, entry, "developer-preview", "a" * 64)
+        response["flags"]["unsupported"] = True
+        with patch.object(smoke, "request_json", return_value=response):
+            with self.assertRaisesRegex(ValueError, "feature defaults"):
+                smoke.check_features(client, origin, entry, "developer-preview", "a" * 64)
 
     def test_unsupported_runner_holds_without_creating_installation(self):
         output, state = self.root / "result.json", self.root / "state"

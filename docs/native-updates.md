@@ -261,7 +261,9 @@ the catalog or substituting a provider.
 
 The script verifies the root, target, catalog and archives, installs every
 service, checks the installed digest, component versions, flags and health,
-and repeats reconciliation in a fresh process after stop/start. It removes only
+and repeats reconciliation in a fresh process after stop/start. A disposable owner is registered through the
+normal login-bound setup API, and authenticated feature values are checked before
+and after restart; its generated password and session remain in memory. The script removes
 the installation's own hashed LaunchAgent while using the frozen mirror. This
 proves browser-independent reconciliation; automatic updates from the ordinary
 live feed require their separate real installation check. Successful runs remove

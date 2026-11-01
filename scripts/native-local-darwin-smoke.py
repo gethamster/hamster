@@ -7,12 +7,14 @@ changes release policy, or imports another installation's credentials.
 import argparse
 import base64
 import hashlib
+import http.cookiejar
 import importlib.util
 import json
 import os
 from pathlib import Path
 import platform
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -21,6 +23,8 @@ import subprocess
 import tarfile
 import tempfile
 from urllib.parse import urlsplit
+import urllib.error
+import urllib.request
 
 TARGET = "local-darwin-arm64"
 CHECKS = ["artifact-integrity", "installed-configuration", "service-health",
@@ -262,6 +266,49 @@ def validate_status(value, entry, native, track, entry_digest):
     require(value.get("health", {}).get("healthy") is True, "complete native service health failed")
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, response, code, message, headers, location):
+        return None
+
+
+def request_json(client, origin, path, body=None):
+    headers = {"Origin": origin, "Content-Type": "application/json"}
+    request = urllib.request.Request(origin + path, data=None if body is None else encoded(body), headers=headers)
+    try:
+        with client.open(request, timeout=30) as response:
+            data = response.read(1024 ** 2 + 1)
+            require(response.status == 200 and len(data) <= 1024 ** 2, "local identity response differs")
+    except urllib.error.HTTPError as error:
+        raise ValueError("local identity request failed: HTTP " + str(error.code)) from None
+    return decode(data)
+
+
+def owner_session(state, studio_port):
+    origin = "http://127.0.0.1:" + str(studio_port)
+    backend = decode(read(state / "config/studio-identity/backend.json", private=True))
+    require(backend.get("STUDIO_PUBLIC_ORIGIN") == origin, "identity redirects differ from the installed Studio origin")
+    client = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect(),
+                                        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    config = request_json(client, origin, "/auth/config")
+    require(config.get("setupAvailable") is True and config.get("setupTokenRequired") is True
+            and isinstance(config.get("loginToken"), str), "fresh local identity setup unavailable")
+    setup = read(state / "config/studio-identity/setup-token", private=True).decode().strip()
+    require(setup and not any(character.isspace() for character in setup), "invalid local identity setup capability")
+    request_json(client, origin, "/auth/signup", {
+        "email": "native-smoke-" + secrets.token_hex(12) + "@example.test",
+        "name": "Native release smoke", "password": "Aa1!" + secrets.token_urlsafe(36),
+        "loginToken": config["loginToken"], "setupToken": setup,
+    })
+    return client, origin
+
+
+def check_features(client, origin, entry, track, entry_digest):
+    value = request_json(client, origin, "/api/v1/system/features")
+    require(value.get("track") == track and value.get("manifest_digest") == entry_digest
+            and value.get("flags") == {"studio.release-details": entry["feature_flags"].get("studio.release-details", False)},
+            "authenticated client feature defaults differ from installed policy")
+
+
 def exercise(cli, args, entry, native, catalog_path, config):
     common = ["--scope", "local", "--state-dir", args.state_dir]
     update = [cli, "update", *common, "--release-dir", args.mirror, "--config", config]
@@ -271,14 +318,18 @@ def exercise(cli, args, entry, native, catalog_path, config):
     # removing only its timer; exercise the same poll command against the mirror.
     unregister_poller(args.state_dir)
     run([*update, "--apply", "--track", args.track])
+    run([*update, "--poll"])
     validate_status(run([*update, "--status"], output=True), entry, native, args.track, args.entry_digest)
     health = run([cli, "status", "native", *common], output=True)
     require(health.get("completeSystem") is True and health.get("ready") is True,
             "full installation health failed")
-    expected_services = set(decode(read(catalog_path))["profile"]["services"])
+    services = decode(read(catalog_path))["profile"]["services"]
+    expected_services = set(services)
     require(set(health.get("services", {})) == expected_services
             and all(item.get("ready") is True for item in health["services"].values()),
             "installed service membership or readiness differs")
+    client, origin = owner_session(args.state_dir, services["studio"]["ports"]["http"] + args.port_offset)
+    check_features(client, origin, entry, args.track, args.entry_digest)
     run([cli, "stop", "native", *common])
     stopped = run([cli, "status", "native", *common], output=True)
     require(all(item.get("running") is False for item in stopped["services"].values()), "native stop left services running")
@@ -287,6 +338,7 @@ def exercise(cli, args, entry, native, catalog_path, config):
     # Each invocation is a fresh process. No Studio page or browser drives reconciliation.
     run([*update, "--poll"])
     validate_status(run([*update, "--status"], output=True), entry, native, args.track, args.entry_digest)
+    check_features(client, origin, entry, args.track, args.entry_digest)
 
 
 def unregister_poller(state):
@@ -386,7 +438,8 @@ def main():
         result.update(status="failed", reason="interrupted")
     except Exception as error:
         # Command output and private configuration never enter the portable result.
-        result.update(status="failed", reason=type(error).__name__)
+        result.update(status="failed", error_type=type(error).__name__,
+                      reason=str(error)[:512] if isinstance(error, ValueError) else "local smoke operation failed")
     if state_created:
         result.update(status="failed", cleanup="owned state retained; cleanup did not complete", retained_tools=str(tools))
     elif tools is not None:
