@@ -226,7 +226,7 @@ def browser(directory, context, mode, state):
 def prepare_fixture(directory, context, state, expires, native_release_id=None):
     seed = json.loads(state.read_bytes())
     saved = seed.get('preview')
-    if saved:
+    if saved and context['identity']['target'] != 'kubernetes-linux-x86_64':
         return saved
     fixture = release_fixture_transport.prepare(dict(context, seed=seed), directory, int(expires),
         native_release_id=native_release_id, ssh_key_file=context.get('ssh_key_file'))
@@ -453,7 +453,6 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
                     context['initial_manifest_digest'] = initial['manifest_digest']
                     initial_context = dict(context, entry=general, digest=general_digest, stage='general-release', purpose='baseline_repair')
                     browser(directory, initial_context, 'seed', state)
-                    context['fixture'] = prepare_fixture(directory, initial_context, state, expires, native_release_id=None)
                     storage.immutable(state, state_uri)
                 manager.call('PUT', path + '/runtime', {'expected_generation': view['desired']['generation'],
                              'track': stage, 'candidate_digest': digest})
@@ -466,10 +465,8 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
         if stage in ('early-release', 'general-release') and not saved:
             context['initial_track'], context['initial_manifest_digest'] = stage, digest
             browser(directory, context, 'seed', state)
-            context['fixture'] = prepare_fixture(directory, context, state, expires, native_release_id=None)
             storage.immutable(state, state_uri)
-        if saved:
-            context['fixture'] = json.loads(state.read_bytes())['preview']
+        context['fixture'] = prepare_fixture(directory, context, state, expires, native_release_id=None)
         contexts.append((context, state))
     record = rollout.update_tests(record['digest'], {'stage': stage,
         'tenants': [context['identity'] for context, _ in contexts]}, 'bind', storage)

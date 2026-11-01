@@ -23,6 +23,18 @@ class ProductionTests(unittest.TestCase):
         self.assertEqual(operation, production.operation_id(release, 123, names[0]))
         self.assertNotEqual(operation, production.operation_id(release, 124, names[0]))
 
+    def test_kubernetes_retry_refreshes_candidate_observation_baseline(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / 'state.json'
+            production.write_private(state, {'preview': {'sandbox_name': 'old'}})
+            context = {'identity': {'target': 'kubernetes-linux-x86_64'}}
+            with mock.patch.object(production.release_fixture_transport, 'prepare',
+                                   return_value={'sandbox_name': 'existing'}) as prepare:
+                result = production.prepare_fixture(Path(directory), context, state, time.time() + 60, None)
+                self.assertEqual(result, {'sandbox_name': 'existing'})
+                prepare.assert_called_once()
+                self.assertEqual(json.loads(state.read_bytes())['preview'], result)
+
     def test_exact_runtime_attestation_rejects_wrong_digest_versions_flags_and_staleness(self):
         entry = {'targets': {'standalone-linux-x86_64': {'components': ['studio']}},
                  'components': {'studio': {'version': '1'}}, 'feature_flags': {'delivery': True}}
