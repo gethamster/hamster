@@ -165,7 +165,8 @@ async fn connection_era_handshake_names_system_and_its_tools() -> anyhow::Result
     )
     .await?;
     let listed = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(listed.len(), 13);
+    assert_eq!(listed.len(), tools::definitions().len());
+    assert_eq!(listed.len(), 19);
     for (listed, expected) in listed.iter().zip(tools::definitions()) {
         assert_eq!(listed["name"], expected["name"]);
         assert_eq!(listed["description"], expected["description"]);

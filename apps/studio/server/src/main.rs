@@ -4,8 +4,7 @@ use studio::{AppState, authz::Authorization, config::Config};
 use studio_db::MigrateMode;
 use tracing_subscriber::EnvFilter;
 
-const USAGE: &str =
-    "usage: studio [migrate | db reset --confirm <database> | transcripts backfill]";
+const USAGE: &str = "usage: studio [migrate | db reset --confirm <database> | transcripts backfill | memory migrate | memory reindex]";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -38,8 +37,38 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         ["transcripts", "backfill"] => backfill().await,
+        ["memory", "migrate"] => migrate_memory(false).await,
+        ["memory", "reindex"] => migrate_memory(true).await,
         _ => anyhow::bail!(USAGE),
     }
+}
+
+/// Moves every remaining legacy private memory record into its owner's fact files
+/// (ADR 0011); owners also migrate on first use. `reindex` instead rebuilds the derived
+/// recall projection from each owner's head manifest, as after a database restore.
+async fn migrate_memory(reindex: bool) -> anyhow::Result<()> {
+    let config = Arc::new(Config::from_env()?);
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&config.database_url)
+        .await?;
+    studio_db::prepare(&pool, MigrateMode::Verify).await?;
+    let state = AppState {
+        pool: pool.clone(),
+        config,
+        authz: Arc::new(Authorization::new(pool).await?),
+    };
+    let storage = studio::knowledge_files::Storage::configured()?;
+    if reindex {
+        let (owners, facts) =
+            studio::intelligence::memory::store::reindex_all(&state, &storage).await?;
+        tracing::info!(owners, facts, "Private memory recall projection rebuilt");
+        return Ok(());
+    }
+    let (owners, live, forgotten) =
+        studio::intelligence::memory::migration::migrate_all(&state, &storage).await?;
+    tracing::info!(owners, live, forgotten, "Private memory migration complete");
+    Ok(())
 }
 
 /// Copies every live harness session into Studio once (ADR 0008), reporting the conversations
@@ -98,6 +127,9 @@ async fn serve() -> anyhow::Result<()> {
                 studio::integrations::sync_conversation_transcripts(&team_state).await
             {
                 tracing::warn!(%error, "Conversation transcript sync pending");
+            }
+            if let Err(error) = studio::intelligence::memory::dreaming::tick(&team_state).await {
+                tracing::warn!(%error, "Private memory dreaming step pending");
             }
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }

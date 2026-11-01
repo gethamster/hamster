@@ -474,6 +474,27 @@ pub(super) async fn send_with_provenance(
     };
     send_scoped(state, actor, id, operation, text, provenance, origin).await
 }
+/// A System-authored task message (for example a private dreaming run). Its source
+/// kind is never `human`, so it can neither prove an explicit preference nor become
+/// memory evidence.
+pub(crate) async fn send_system(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+    operation: &str,
+    text: &str,
+) -> AppResult<Value> {
+    send_scoped(
+        state,
+        actor,
+        id,
+        operation,
+        text,
+        None,
+        MessageOrigin::Ordinary("system"),
+    )
+    .await
+}
 pub(crate) async fn send_team(
     state: &AppState,
     actor: Uuid,
@@ -557,6 +578,17 @@ async fn send_scoped(
     )
     .await;
     operations::finish(state, conversation.org, actor, operation, &result).await?;
+    if result.is_ok() && source_kind == "human" && provenance.is_none() {
+        crate::intelligence::memory::evidence::capture_message(
+            state,
+            conversation.org,
+            actor,
+            id,
+            operation,
+            text,
+        )
+        .await;
+    }
     result
 }
 /// Result of one delivery attempt to the harness.

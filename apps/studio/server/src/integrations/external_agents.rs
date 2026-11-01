@@ -152,6 +152,14 @@ pub(crate) async fn execute(
         | "knowledge.context" => {
             crate::knowledge_files::execute(state, grant, operation, args).await
         }
+        "memory.recall"
+        | "memory.search"
+        | "memory.remember"
+        | "memory.forget"
+        | "memory.dreaming"
+        | "memory.lesson_share" => {
+            crate::intelligence::memory::execute_client(state, grant, operation, args).await
+        }
         "decisions.request" => {
             let request = serde_json::from_value(args.clone())
                 .map_err(|_| AppError::Invalid("Provide a supported decision proposal.".into()))?;

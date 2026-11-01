@@ -19,7 +19,8 @@ pub const INSTRUCTIONS: &str = concat!(
     "If status is input_required, answer every request with discovery_reply. ",
     "Reuse the same idempotencyKey to recover a lost response without asking twice. ",
     "Read published knowledge directly with knowledge_search, knowledge_list, knowledge_get, knowledge_links and knowledge_context. ",
-    "Follow and steer delivery threads with threads_list and thread_status, thread_steer, thread_answer and thread_retry.",
+    "Follow and steer delivery threads with threads_list and thread_status, thread_steer, thread_answer and thread_retry. ",
+    "Your private memory is yours alone: memory_remember, memory_forget, memory_search and memory_recall act on it immediately; memory_dreaming controls background consolidation.",
 );
 
 /// The first protocol revision that allows any JSON value as structured tool content.

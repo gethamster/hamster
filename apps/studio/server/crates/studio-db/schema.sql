@@ -1887,6 +1887,171 @@ CREATE TABLE public.memberships (
 );
 
 --
+-- Name: memory_dream_owners; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.memory_dream_owners (
+    org_id uuid NOT NULL,
+    owner_id uuid NOT NULL,
+    enabled boolean DEFAULT false NOT NULL,
+    next_due_at timestamp with time zone DEFAULT now() NOT NULL,
+    requested_at timestamp with time zone,
+    last_run_at timestamp with time zone,
+    capture_failures bigint DEFAULT 0 NOT NULL,
+    dropped bigint DEFAULT 0 NOT NULL,
+    expired bigint DEFAULT 0 NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: memory_dream_runs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.memory_dream_runs (
+    id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    owner_id uuid NOT NULL,
+    trigger text NOT NULL,
+    state text NOT NULL,
+    lease_until timestamp with time zone NOT NULL,
+    snapshot_revision uuid,
+    snapshot_sequence bigint NOT NULL,
+    suppression_sequence bigint NOT NULL,
+    evidence_ids uuid[] NOT NULL,
+    conversation_id uuid,
+    dispatch_operation text,
+    proposal_sha256 text,
+    outcome jsonb,
+    error text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT memory_dream_runs_state_check CHECK ((state = ANY (ARRAY['proposing'::text, 'applied'::text, 'no_change'::text, 'rejected'::text, 'stale'::text, 'expired'::text, 'failed'::text]))),
+    CONSTRAINT memory_dream_runs_trigger_check CHECK ((trigger = ANY (ARRAY['scheduled'::text, 'manual'::text])))
+);
+
+--
+-- Name: memory_evidence; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.memory_evidence (
+    id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    owner_id uuid NOT NULL,
+    source_kind text DEFAULT 'human_message'::text NOT NULL,
+    conversation_id uuid NOT NULL,
+    source_operation_id text NOT NULL,
+    excerpt text,
+    digest text NOT NULL,
+    captured_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    state text DEFAULT 'pending'::text NOT NULL,
+    run_id uuid,
+    attempts bigint DEFAULT 0 NOT NULL,
+    outcome text,
+    CONSTRAINT memory_evidence_excerpt_check CHECK (((excerpt IS NULL) OR (length(excerpt) <= 2000))),
+    CONSTRAINT memory_evidence_source_kind_check CHECK ((source_kind = 'human_message'::text)),
+    CONSTRAINT memory_evidence_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'claimed'::text, 'settled'::text, 'expired'::text, 'dropped'::text, 'revoked'::text, 'failed'::text])))
+);
+
+--
+-- Name: memory_fact_index; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.memory_fact_index (
+    org_id uuid NOT NULL,
+    owner_id uuid NOT NULL,
+    fact_id uuid NOT NULL,
+    version bigint NOT NULL,
+    origin text NOT NULL,
+    protected boolean NOT NULL,
+    digest text NOT NULL,
+    object_ref jsonb NOT NULL,
+    title text NOT NULL,
+    search tsvector NOT NULL,
+    valid_until date,
+    updated_at timestamp with time zone NOT NULL,
+    CONSTRAINT memory_fact_index_origin_check CHECK ((origin = ANY (ARRAY['explicit'::text, 'inferred'::text, 'migrated'::text]))),
+    CONSTRAINT memory_fact_index_version_check CHECK ((version >= 1))
+);
+
+--
+-- Name: memory_heads; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.memory_heads (
+    org_id uuid NOT NULL,
+    owner_id uuid NOT NULL,
+    revision uuid,
+    sequence bigint DEFAULT 0 NOT NULL,
+    suppression_sequence bigint DEFAULT 0 NOT NULL,
+    legacy_migrated_at timestamp with time zone
+);
+
+--
+-- Name: memory_lesson_offers; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.memory_lesson_offers (
+    id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    owner_id uuid NOT NULL,
+    run_id uuid NOT NULL,
+    digest text NOT NULL,
+    title text NOT NULL,
+    body text NOT NULL,
+    applies_to text[] DEFAULT '{}'::text[] NOT NULL,
+    evidence_ids uuid[] NOT NULL,
+    state text DEFAULT 'offered'::text NOT NULL,
+    project_id uuid,
+    document_id uuid,
+    revision uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    decided_at timestamp with time zone,
+    CONSTRAINT memory_lesson_offers_body_check CHECK ((length(body) <= 4000)),
+    CONSTRAINT memory_lesson_offers_state_check CHECK ((state = ANY (ARRAY['offered'::text, 'shared'::text, 'declined'::text]))),
+    CONSTRAINT memory_lesson_offers_title_check CHECK (((length(title) >= 1) AND (length(title) <= 200)))
+);
+
+--
+-- Name: memory_publications; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.memory_publications (
+    revision uuid NOT NULL,
+    org_id uuid NOT NULL,
+    owner_id uuid NOT NULL,
+    parent_revision uuid,
+    sequence bigint NOT NULL,
+    actor_id uuid NOT NULL,
+    operation_id text NOT NULL,
+    request_sha256 text NOT NULL,
+    manifest_ref jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT memory_publications_operation_id_check CHECK (((length(operation_id) >= 1) AND (length(operation_id) <= 300)))
+);
+
+--
+-- Name: memory_suppressions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.memory_suppressions (
+    id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    owner_id uuid NOT NULL,
+    fact_id uuid,
+    digest text,
+    word_hashes text[] DEFAULT '{}'::text[] NOT NULL,
+    evidence_refs text[] DEFAULT '{}'::text[] NOT NULL,
+    legacy_key_digest text,
+    forgotten_by uuid NOT NULL,
+    forget_operation text NOT NULL,
+    forgotten_at timestamp with time zone DEFAULT now() NOT NULL,
+    restored_at timestamp with time zone,
+    restored_by uuid,
+    restore_operation text
+);
+
+--
 -- Name: model_aggregate_budgets; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3295,6 +3460,90 @@ ALTER TABLE ONLY public.memberships
     ADD CONSTRAINT memberships_pkey PRIMARY KEY (org_id, user_id);
 
 --
+-- Name: memory_dream_owners memory_dream_owners_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_dream_owners
+    ADD CONSTRAINT memory_dream_owners_pkey PRIMARY KEY (org_id, owner_id);
+
+--
+-- Name: memory_dream_runs memory_dream_runs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_dream_runs
+    ADD CONSTRAINT memory_dream_runs_pkey PRIMARY KEY (id);
+
+--
+-- Name: memory_evidence memory_evidence_org_id_owner_id_conversation_id_source_oper_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_evidence
+    ADD CONSTRAINT memory_evidence_org_id_owner_id_conversation_id_source_oper_key UNIQUE (org_id, owner_id, conversation_id, source_operation_id);
+
+--
+-- Name: memory_evidence memory_evidence_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_evidence
+    ADD CONSTRAINT memory_evidence_pkey PRIMARY KEY (id);
+
+--
+-- Name: memory_fact_index memory_fact_index_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_fact_index
+    ADD CONSTRAINT memory_fact_index_pkey PRIMARY KEY (org_id, owner_id, fact_id);
+
+--
+-- Name: memory_heads memory_heads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_heads
+    ADD CONSTRAINT memory_heads_pkey PRIMARY KEY (org_id, owner_id);
+
+--
+-- Name: memory_lesson_offers memory_lesson_offers_org_id_owner_id_digest_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_lesson_offers
+    ADD CONSTRAINT memory_lesson_offers_org_id_owner_id_digest_key UNIQUE (org_id, owner_id, digest);
+
+--
+-- Name: memory_lesson_offers memory_lesson_offers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_lesson_offers
+    ADD CONSTRAINT memory_lesson_offers_pkey PRIMARY KEY (id);
+
+--
+-- Name: memory_publications memory_publications_org_id_owner_id_operation_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_publications
+    ADD CONSTRAINT memory_publications_org_id_owner_id_operation_id_key UNIQUE (org_id, owner_id, operation_id);
+
+--
+-- Name: memory_publications memory_publications_org_id_owner_id_sequence_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_publications
+    ADD CONSTRAINT memory_publications_org_id_owner_id_sequence_key UNIQUE (org_id, owner_id, sequence);
+
+--
+-- Name: memory_publications memory_publications_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_publications
+    ADD CONSTRAINT memory_publications_pkey PRIMARY KEY (revision);
+
+--
+-- Name: memory_suppressions memory_suppressions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_suppressions
+    ADD CONSTRAINT memory_suppressions_pkey PRIMARY KEY (id);
+
+--
 -- Name: model_aggregate_budgets model_aggregate_budgets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3848,6 +4097,36 @@ CREATE INDEX knowledge_draft_tree_latest ON public.knowledge_draft_checkpoints U
 --
 
 CREATE INDEX knowledge_file_acceptances_file ON public.knowledge_file_acceptances USING btree (project_id, file_id, accepted_at);
+
+--
+-- Name: memory_dream_runs_one_active; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX memory_dream_runs_one_active ON public.memory_dream_runs USING btree (org_id, owner_id) WHERE (state = 'proposing'::text);
+
+--
+-- Name: memory_dream_runs_owner; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX memory_dream_runs_owner ON public.memory_dream_runs USING btree (org_id, owner_id, created_at);
+
+--
+-- Name: memory_evidence_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX memory_evidence_pending ON public.memory_evidence USING btree (org_id, owner_id, captured_at) WHERE (state = 'pending'::text);
+
+--
+-- Name: memory_evidence_run; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX memory_evidence_run ON public.memory_evidence USING btree (run_id) WHERE (run_id IS NOT NULL);
+
+--
+-- Name: memory_suppressions_owner; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX memory_suppressions_owner ON public.memory_suppressions USING btree (org_id, owner_id) WHERE (restored_at IS NULL);
 
 --
 -- Name: model_connection_default; Type: INDEX; Schema: public; Owner: -
@@ -5422,6 +5701,97 @@ ALTER TABLE ONLY public.memberships
 
 ALTER TABLE ONLY public.memberships
     ADD CONSTRAINT memberships_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+--
+-- Name: memory_dream_owners memory_dream_owners_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_dream_owners
+    ADD CONSTRAINT memory_dream_owners_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: memory_dream_owners memory_dream_owners_owner_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_dream_owners
+    ADD CONSTRAINT memory_dream_owners_owner_id_fkey FOREIGN KEY (owner_id) REFERENCES public.users(id);
+
+--
+-- Name: memory_dream_runs memory_dream_runs_org_id_owner_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_dream_runs
+    ADD CONSTRAINT memory_dream_runs_org_id_owner_id_fkey FOREIGN KEY (org_id, owner_id) REFERENCES public.memory_dream_owners(org_id, owner_id);
+
+--
+-- Name: memory_evidence memory_evidence_org_id_owner_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_evidence
+    ADD CONSTRAINT memory_evidence_org_id_owner_id_fkey FOREIGN KEY (org_id, owner_id) REFERENCES public.memory_dream_owners(org_id, owner_id);
+
+--
+-- Name: memory_fact_index memory_fact_index_org_id_owner_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_fact_index
+    ADD CONSTRAINT memory_fact_index_org_id_owner_id_fkey FOREIGN KEY (org_id, owner_id) REFERENCES public.memory_heads(org_id, owner_id);
+
+--
+-- Name: memory_heads memory_heads_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_heads
+    ADD CONSTRAINT memory_heads_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: memory_heads memory_heads_owner_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_heads
+    ADD CONSTRAINT memory_heads_owner_id_fkey FOREIGN KEY (owner_id) REFERENCES public.users(id);
+
+--
+-- Name: memory_lesson_offers memory_lesson_offers_run_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_lesson_offers
+    ADD CONSTRAINT memory_lesson_offers_run_id_fkey FOREIGN KEY (run_id) REFERENCES public.memory_dream_runs(id);
+
+--
+-- Name: memory_publications memory_publications_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_publications
+    ADD CONSTRAINT memory_publications_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.users(id);
+
+--
+-- Name: memory_publications memory_publications_org_id_owner_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_publications
+    ADD CONSTRAINT memory_publications_org_id_owner_id_fkey FOREIGN KEY (org_id, owner_id) REFERENCES public.memory_heads(org_id, owner_id);
+
+--
+-- Name: memory_suppressions memory_suppressions_forgotten_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_suppressions
+    ADD CONSTRAINT memory_suppressions_forgotten_by_fkey FOREIGN KEY (forgotten_by) REFERENCES public.users(id);
+
+--
+-- Name: memory_suppressions memory_suppressions_org_id_owner_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_suppressions
+    ADD CONSTRAINT memory_suppressions_org_id_owner_id_fkey FOREIGN KEY (org_id, owner_id) REFERENCES public.memory_heads(org_id, owner_id);
+
+--
+-- Name: memory_suppressions memory_suppressions_restored_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_suppressions
+    ADD CONSTRAINT memory_suppressions_restored_by_fkey FOREIGN KEY (restored_by) REFERENCES public.users(id);
 
 --
 -- Name: model_aggregate_budgets model_aggregate_budgets_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
