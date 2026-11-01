@@ -86,16 +86,32 @@ pub fn from_env() -> AppResult<Option<Config>> {
         Ok("broker") => true,
         Ok(_) => return Err(AppError::Invalid("Invalid Vertex transport.".into())),
     };
-    let authority = crate::env::var(if brokered { "STUDIO_VERTEX_BROKER_AUTHORITY" } else { "STUDIO_HARNESS_SERVICE_SECRET" })
-        .map_err(|_| AppError::Invalid("Vertex transport authority is required.".into()))?;
-    if brokered && crate::env::var("STUDIO_HARNESS_SERVICE_SECRET").ok().as_ref() == Some(&authority) {
-        return Err(AppError::Invalid("Model broker authority must be separate from System authority.".into()));
+    let authority = crate::env::var(if brokered {
+        "STUDIO_VERTEX_BROKER_AUTHORITY"
+    } else {
+        "STUDIO_HARNESS_SERVICE_SECRET"
+    })
+    .map_err(|_| AppError::Invalid("Vertex transport authority is required.".into()))?;
+    if brokered
+        && crate::env::var("STUDIO_HARNESS_SERVICE_SECRET")
+            .ok()
+            .as_ref()
+            == Some(&authority)
+    {
+        return Err(AppError::Invalid(
+            "Model broker authority must be separate from System authority.".into(),
+        ));
     }
     let installation: Installation = serde_json::from_str(&binding)
         .map_err(|_| AppError::Invalid("Invalid native Vertex binding.".into()))?;
     let policy = serde_json::from_str(&policy)
         .map_err(|_| AppError::Invalid("Invalid native Vertex budget policy.".into()))?;
-    let mut config = Config::new(installation.tenant_id, installation.binding, authority, policy)?;
+    let mut config = Config::new(
+        installation.tenant_id,
+        installation.binding,
+        authority,
+        policy,
+    )?;
     config.brokered = brokered;
     Ok(Some(config))
 }
