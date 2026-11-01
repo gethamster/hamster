@@ -68,6 +68,20 @@ versions, artifact digests, target, and feature values. A flag-only update
 refreshes this snapshot without rebuilding components or restarting services
 that support live configuration reads.
 
+Studio's existing `/health` response identifies the installed entry with
+`x-system-release-digest` and `x-system-release-track`. When that installed
+configuration is valid, it also reports `x-system-health-instance` (a new UUID
+for each server instance), `x-system-health-observed-at` (Unix seconds), and
+cumulative `x-system-http-requests` and `x-system-http-server-errors` counters.
+The counters include completed HTTP responses except `/health` and `/healthz`;
+server errors are responses with a 5xx status. They contain no request paths,
+user identifiers, or payloads and do not send data to another service.
+
+Collectors compare counters only for the same process and installed entry.
+A process change, counter reset, missing sample, or changed entry starts a new
+observation window. Successful probes establish availability separately;
+probing the service does not manufacture application traffic.
+
 ## Publication and promotion
 
 The Release tracks workflow runs trusted `main` code. A component publisher
