@@ -30,6 +30,7 @@ try {
   assert.equal(await page.locator('[contenteditable=true]').count(), 0);
   await page.getByRole('button', { name: 'Add to thread', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Add link', exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: 'Release', exact: true }).count(), 0);
   await page.getByRole('button', { name: 'Add link', exact: true }).click();
   await page.getByRole('textbox', { name: 'Link URL' }).fill('https://example.com/browser-smoke');
   await page.getByRole('button', { name: 'Add link', exact: true }).last().click();

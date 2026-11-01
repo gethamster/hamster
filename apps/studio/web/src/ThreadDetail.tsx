@@ -564,14 +564,12 @@ export function Detail({
                   icon: AppWindow,
                   active: view === "prototype",
                   onClick: () => navigate("prototype"),
-                }] : []),
-                {
+                }, {
                   label: "Release",
                   icon: Rocket,
                   active: view === "release",
-                  disabled: !thread.revision,
                   onClick: () => navigate("release"),
-                },
+                }] : []),
               ]}
             />
             <div className="artifact-toolbar-slot" ref={setArtifactToolbar} />

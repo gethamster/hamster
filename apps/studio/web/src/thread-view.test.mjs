@@ -5,6 +5,7 @@ import { normalizeThreadView } from './thread-view.mjs';
 test('saved Build setup opens current conversation without creating work', () => {
   assert.equal(normalizeThreadView('brief', 0), 'conversation');
   assert.equal(normalizeThreadView('prototype', 0), 'conversation');
+  assert.equal(normalizeThreadView('release', 0), 'conversation');
 });
 test('historical prototype and release selections remain readable', () => {
   assert.equal(normalizeThreadView('brief', 3), 'prototype');
