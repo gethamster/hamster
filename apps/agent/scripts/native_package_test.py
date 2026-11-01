@@ -90,10 +90,8 @@ class AuthoredSourceInventoryTests(unittest.TestCase):
         self.assertIn(FIXTURE, original)
         with tempfile.TemporaryDirectory(prefix="native-source-inventory-") as temporary:
             snapshot = pathlib.Path(temporary)
-            for name in original:
-                target = snapshot / name
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(root / name, target)
+            package.stage_source(root, snapshot / "app", original)
+            snapshot = snapshot / "app"
             self.assertEqual(package.source_files(snapshot, generated=True), original)
             before = package.source_digest(original)
             with (snapshot / FIXTURE).open("a") as fixture:
@@ -114,6 +112,23 @@ class AuthoredSourceInventoryTests(unittest.TestCase):
                                     f"Module path escapes native snapshot: {source.relative_to(snapshot)}: {relative}")
                     self.assertTrue(target.is_file(),
                                     f"Module path absent from native snapshot: {source.relative_to(snapshot)}: {relative}")
+
+    def test_shared_identity_is_packaged_hashed_and_available_to_cargo(self):
+        root = pathlib.Path(__file__).resolve().parent.parent
+        original = package.source_files(root)
+        key = package.IDENTITY_PREFIX + "src/lib.rs"
+        self.assertIn(key, original)
+        with tempfile.TemporaryDirectory() as temporary:
+            app = pathlib.Path(temporary) / "release/app"
+            package.stage_source(root, app, original)
+            package.stage_build_dependencies(app)
+            dependency = app.parent.parent / "packages/identity/src/lib.rs"
+            self.assertEqual(package.digest(dependency), original[key])
+            self.assertEqual(package.source_files(app), original)
+            with (app / key).open("a") as source:
+                source.write("\n// changed shared identity\n")
+            self.assertNotEqual(package.source_digest(package.source_files(app)),
+                                package.source_digest(original))
 
     def test_staging_rejects_changes_after_the_authored_inventory(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -179,10 +194,11 @@ class IsolatedSnapshotCompileTests(unittest.TestCase):
         root = pathlib.Path(__file__).resolve().parent.parent
         target = pathlib.Path(os.environ["SYSTEM_AGENT_STAGED_COMPILE_TARGET"]).resolve()
         with tempfile.TemporaryDirectory(prefix="native-compile-snapshot-") as temporary:
-            snapshot = pathlib.Path(temporary).resolve() / "app"
+            snapshot = pathlib.Path(temporary).resolve() / "release/app"
             package.stage_source(root, snapshot, package.source_files(root))
+            package.stage_build_dependencies(snapshot)
             self.assertFalse((snapshot / ".git").exists())
-            self.assertFalse((snapshot.parent / "packages").exists())
+            self.assertTrue((snapshot.parent.parent / "packages/identity/Cargo.toml").is_file())
             env = {**package.clean_environment(), "CARGO_INCREMENTAL": "0",
                    **package.execution_environment({"sandboxBackend": "openshell", "profile": "studio",
                         "modelProvider": "anthropic", "modelId": "claude-haiku-5-5", "contextWindowTokens": 32768})}

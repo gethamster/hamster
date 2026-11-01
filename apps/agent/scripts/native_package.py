@@ -22,6 +22,7 @@ SOURCE_FILES = ("Cargo.toml", "Cargo.lock", "build.rs")
 # Rust and native agent sources; this is not a general Python payload allowance.
 QUALIFICATION_SOURCE_FILES = frozenset({"evals/fixtures/synthetic_oauth_provider.py"})
 HASH = re.compile(r"^[0-9a-f]{64}$")
+IDENTITY_PREFIX = "shared/identity/"
 
 
 def require(condition, message):
@@ -55,6 +56,15 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
 
 
+def identity_source(root):
+    if not re.search(r"^system-identity\s*=", (root / "Cargo.toml").read_text(), re.M):
+        return None
+    bundled = root / "shared/identity"
+    source = bundled if bundled.exists() else root.parent.parent / "packages/identity"
+    require(source.is_dir() and not source.is_symlink(), "Shared identity source is required")
+    return source
+
+
 def source_files(root, generated=False):
     paths = [root / name for name in SOURCE_FILES]
     for name in SOURCE_ROOTS:
@@ -77,7 +87,16 @@ def source_files(root, generated=False):
                         or (derived and generated), "Unrecognized authored source file")
                 paths.append(path)
     require(all(path.is_file() for path in paths), "Required application source missing")
-    return {path.relative_to(root).as_posix(): digest(path) for path in sorted(paths)}
+    result = {path.relative_to(root).as_posix(): digest(path) for path in sorted(paths)}
+    identity = identity_source(root)
+    if identity:
+        require((identity / "Cargo.toml").is_file(), "Shared identity manifest is required")
+        for path in sorted(identity.rglob("*")):
+            require(not path.is_symlink(), "Shared identity source must not contain symlinks")
+            if path.is_file():
+                require(path.name == "Cargo.toml" or path.suffix == ".rs", "Unrecognized shared identity source")
+                result[IDENTITY_PREFIX + path.relative_to(identity).as_posix()] = digest(path)
+    return result
 
 
 def source_digest(files):
@@ -89,8 +108,19 @@ def stage_source(root, destination, files):
     for name, expected in files.items():
         target = destination / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(root / name, target)
+        source = identity_source(root) / name[len(IDENTITY_PREFIX):] if name.startswith(IDENTITY_PREFIX) else root / name
+        shutil.copyfile(source, target)
         require(digest(target) == expected, "Authored source changed during staging")
+
+
+def stage_build_dependencies(app):
+    identity = identity_source(app)
+    if identity:
+        # Preserve the checked-in Cargo paths during compilation. The same
+        # sources remain inside app/shared for packaged identity verification.
+        destination = app.parent.parent / "packages/identity"
+        require(not destination.exists(), "Shared build dependency destination already exists")
+        shutil.copytree(identity, destination)
 
 
 def valid_model_id(value, provider="openai"):
@@ -239,6 +269,7 @@ def build(args):
         stage = pathlib.Path(temporary).resolve() / f"system-agent-{version}-{rust_target}"
         app = stage / "app"
         stage_source(root, app, files)
+        stage_build_dependencies(app)
         # No Adam CLI build helper: it would import development env files.
         cache = pathlib.Path(args.target_dir).resolve() if args.target_dir else root / "target"
         binaries = ["--bin", APPLICATION]
