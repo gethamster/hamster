@@ -51,7 +51,7 @@ async fn worker(
                     && response.status() != reqwest::StatusCode::NO_CONTENT,
                 "no model request"
             );
-            let body = crate::system_relay::read_body(response, 2 * INPUT_LIMIT).await?;
+            let body = crate::system_relay::read_body(response, 2 * INPUT_LIMIT + 4096).await?;
             Ok::<Request, anyhow::Error>(serde_json::from_slice(&body)?)
         }
         .await;

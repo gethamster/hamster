@@ -597,4 +597,65 @@ mod tls_tests {
         }
         task.await.unwrap();
     }
+    #[test]
+    fn sandbox_relay_configuration_is_exclusive() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let binding = directory.path().join("binding.json");
+        std::fs::write(
+            &binding,
+            json!({"bindingId":uuid::Uuid::new_v4(),"kind":"workspace",
+            "workspaceId":uuid::Uuid::new_v4(),"provider":"openshell","sandboxId":"test",
+            "sandboxName":"test","generation":1})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::set_permissions(&binding, std::fs::Permissions::from_mode(0o600)).unwrap();
+        for variant in ["valid", "credential", "endpoint", "unbound", "unbudgeted"] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .env_clear()
+                .arg("--ignored")
+                .arg("--exact")
+                .arg("model_broker::tls_tests::relay_configuration_child")
+                .env("MODEL_RELAY_TEST", variant)
+                .env("SYSTEM_AGENT_MODEL_BROKER_RELAY", "1")
+                .env("SYSTEM_AGENT_NATIVE_BUDGETS", "1")
+                .env("SYSTEM_MINION_CONFIG", &binding);
+            match variant {
+                "credential" => {
+                    child.env("SYSTEM_AGENT_MODEL_BROKER_TOKEN_FILE", "/not-used");
+                }
+                "endpoint" => {
+                    child.env(
+                        "SYSTEM_AGENT_MODEL_BROKER_URL",
+                        "https://elsewhere.example/",
+                    );
+                }
+                "unbound" => {
+                    child.env_remove("SYSTEM_MINION_CONFIG");
+                }
+                "unbudgeted" => {
+                    child.env_remove("SYSTEM_AGENT_NATIVE_BUDGETS");
+                }
+                _ => {}
+            }
+            assert!(child.status().unwrap().success(), "{variant}");
+        }
+    }
+
+    #[test]
+    #[ignore = "isolated child of sandbox_relay_configuration_is_exclusive"]
+    fn relay_configuration_child() {
+        let valid = std::env::var("MODEL_RELAY_TEST").as_deref() == Ok("valid");
+        assert_eq!(configure().is_ok(), valid);
+        if valid {
+            let config = CONFIG.get().unwrap().as_ref().unwrap();
+            assert_eq!(config.url, "http://127.0.0.1:18786");
+            assert!(
+                config.service.is_empty(),
+                "no service credential in a sandbox"
+            );
+        }
+    }
 }
