@@ -7,6 +7,7 @@ the exact enrolled team namespace except an optional fixed Access port-forward.
 import base64
 import datetime
 import json
+import importlib.util
 import os
 from pathlib import Path
 import re
@@ -22,6 +23,28 @@ import release_fixture_transport as base
 import release_preview_fixture as preview
 
 require = base.require
+TARGET = 'kubernetes-linux-x86_64'
+
+
+def oci_proof(pin):
+    spec = importlib.util.spec_from_file_location('release_kubernetes_images', Path(__file__).with_name('package-kubernetes-track.py'))
+    producer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(producer)
+    resolver = producer.DockerImages(runner=lambda command: base.run(command, timeout=90))
+    reference, manifest = resolver.resolve(pin)
+    return {'root_reference': producer.canonical_image(producer.image_reference(pin)),
+            'platform_reference': producer.canonical_image(reference),
+            'platform_sha256': reference.rsplit('@sha256:', 1)[1],
+            'config_digest': manifest['config']['digest']}
+
+
+def canonical_image(reference):
+    name, digest = reference.rsplit('@sha256:', 1)
+    if '/' not in name:
+        name = 'docker.io/library/' + name
+    elif '.' not in name.split('/')[0] and ':' not in name.split('/')[0]:
+        name = 'docker.io/' + name
+    return name + '@sha256:' + digest
 
 
 class Cluster:
@@ -48,6 +71,7 @@ class Cluster:
                     and placement.get('openshell_workspace') == self.tenant,
                     'Kubernetes placement differs from release enrollment')
         self.connection = config
+        self.image_proofs = {}
         self.env = dict(os.environ, KUBECONFIG=str(directory / 'kubeconfig'),
                         CLOUDSDK_CONTAINER_USE_APPLICATION_DEFAULT_CREDENTIALS='false')
         base.run(['gcloud', 'container', 'clusters', 'get-credentials', self.cluster,
@@ -92,6 +116,15 @@ class Cluster:
                 and snapshot.get('manifest_digest') == self.context['digest']
                 and isinstance(snapshot.get('artifact_digests'), dict)
                 and snapshot['artifact_digests'], 'Installed Kubernetes release differs from candidate')
+        selected = self.context['entry']
+        names = selected['targets'][TARGET]['components']
+        require(set(names) == set(snapshot['artifact_digests']), 'Snapshot component set differs from signed entry')
+        expected_pins = {name: selected['components'][name]['artifacts'][TARGET] for name in names}
+        for name, pin in expected_pins.items():
+            require(pin['sha256'] == snapshot['artifact_digests'][name], 'Snapshot digest differs from signed artifact')
+            cache_key = (pin['uri'], pin['sha256'], pin['bytes'])
+            if cache_key not in self.image_proofs:
+                self.image_proofs[cache_key] = oci_proof(pin)
         pods = self.get('pods').get('items', [])
         require(0 < len(pods) <= 32, 'Unexpected release tenant pod population')
         live, seen = [], set()
@@ -110,8 +143,13 @@ class Cluster:
             for row in statuses:
                 component = components.get(row['name'])
                 expected = snapshot['artifact_digests'].get(component)
+                pin = expected_pins.get(component)
+                proof = self.image_proofs[(pin['uri'], pin['sha256'], pin['bytes'])] if pin else {}
+                declared = next((container.get('image', '') for container in pod.get('spec', {}).get('containers', [])
+                                 if container.get('name') == row['name']), '')
                 require(expected and re.fullmatch(r'[0-9a-f]{64}', expected)
-                        and str(row.get('imageID', '')).endswith('sha256:' + expected),
+                        and '@sha256:' in declared and canonical_image(declared) == proof.get('root_reference')
+                        and str(row.get('imageID', '')).endswith('sha256:' + proof['platform_sha256']),
                         'Running container differs from signed release artifact')
                 seen.add(component)
             live.append(pod)
@@ -245,7 +283,8 @@ def prepare(context, directory, expires):
             _, pods = cluster.verify_release()
             preview.save(directory / (cluster.tenant + '-kubernetes-baseline.json'),
                 {'tenant_id': cluster.tenant, 'installation_id': context['identity']['installation_id'],
-                 'manifest_digest': context['digest'], 'started_at': int(time.time()), 'pods': pod_state(pods)})
+                 'manifest_digest': context['digest'], 'started_at': int(time.time()), 'pods': pod_state(pods),
+                 'image_proofs': list(cluster.image_proofs.values())})
             return result
         finally:
             try:
@@ -381,4 +420,5 @@ def collect(context, started_at, ended_at, directory):
         return {'tenant_id': cluster.tenant, 'namespace': cluster.namespace,
                 'installation_id': context['identity']['installation_id'], 'manifest_digest': context['digest'],
                 'started_at': started_at, 'ended_at': ended_at, 'logs': logs, 'restarts': restarts,
-                'raw_logs': raw, 'pods': current, 'events': events, 'cloud_logs': cloud}
+                'raw_logs': raw, 'pods': current, 'events': events, 'cloud_logs': cloud,
+                'image_proofs': list(cluster.image_proofs.values())}

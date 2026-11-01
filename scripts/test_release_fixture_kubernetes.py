@@ -15,6 +15,7 @@ import release_fixture_transport as base
 import release_preview_fixture as preview
 
 REAL_CLOUD_LOGS = kube.cloud_logs
+REAL_OCI_PROOF = kube.oci_proof
 
 
 class KubernetesTests(unittest.TestCase):
@@ -40,6 +41,9 @@ class KubernetesTests(unittest.TestCase):
         self.objects[('namespace', self.namespace)] = dict(metadata=dict(name=self.namespace, uid=uid,
             labels={'platform.tryhamster.dev/tenant': tenant, 'app.kubernetes.io/managed-by': 'oss-tenant-manager'}))
         self.digests = {name: str(index) * 64 for index, name in enumerate(('agent', 'studio', 'nginx', 'postgres'), 1)}
+        self.context['entry'] = dict(targets={kube.TARGET: dict(components=list(self.digests))},
+            components={name: dict(artifacts={kube.TARGET: dict(uri='oci://docker.io/fixture/' + name
+                + '@sha256:' + digest, sha256=digest, bytes=100)}) for name, digest in self.digests.items()})
         self.objects[('configmap', 'system-release')] = self.object('system-release', data={
             'snapshot.json': json.dumps(dict(track='developer-preview', manifest_digest='b' * 64,
                                              artifact_digests=self.digests))})
@@ -67,14 +71,20 @@ class KubernetesTests(unittest.TestCase):
         cloud = mock.patch.object(kube, 'cloud_logs', return_value=dict(query='scoped', entries=[], raw='[]', errors=[]))
         cloud.start()
         self.addCleanup(cloud.stop)
+        proof = mock.patch.object(kube, 'oci_proof', side_effect=lambda pin: dict(
+            root_reference=pin['uri'][6:], platform_reference=pin['uri'][6:],
+            platform_sha256=pin['sha256'], config_digest='sha256:' + 'f' * 64))
+        self.proof = proof.start()
+        self.addCleanup(proof.stop)
 
     def object(self, name, **value):
         return dict(metadata=dict(name=name, namespace=self.namespace, uid=str(uuid.uuid4())), **value)
 
     def pod(self, name, containers, env=None):
         return self.object(name,
-            spec=dict(containers=[dict(name=container, env=[dict(name=k, value=v) for k, v in (env or {}).items()])
-                                  for container, _ in containers]),
+            spec=dict(containers=[dict(name=container,
+                image=self.context['entry']['components'][component]['artifacts'][kube.TARGET]['uri'][6:],
+                env=[dict(name=k, value=v) for k, v in (env or {}).items()]) for container, component in containers]),
             status=dict(phase='Running', containerStatuses=[dict(name=container, ready=True,
                 imageID='registry/image@sha256:' + self.digests[component], restartCount=0, state=dict(running={}))
                 for container, component in containers]))
@@ -128,6 +138,45 @@ class KubernetesTests(unittest.TestCase):
         with mock.patch.object(base, 'run', side_effect=self.command), self.assertRaisesRegex(ValueError, 'artifact'):
             cluster.token()
         self.assertFalse(any('secret' in command for command in self.calls))
+
+    def test_index_child_matches_only_with_original_root_spec_and_cached_proof(self):
+        cluster = self.cluster()
+        child = 'e' * 64
+        original = self.proof.side_effect
+        self.proof.side_effect = lambda pin: {**original(pin), 'platform_sha256': child} if pin['sha256'] == self.digests['agent'] else original(pin)
+        self.pods[0]['status']['containerStatuses'][0]['imageID'] = 'containerd://sha256:' + child
+        with mock.patch.object(base, 'run', side_effect=self.command):
+            cluster.verify_release()
+            cluster.verify_release()
+            self.assertEqual(self.proof.call_count, len(self.digests))
+            self.pods[0]['spec']['containers'][0]['image'] = 'docker.io/fixture/agent@sha256:' + child
+            with self.assertRaisesRegex(ValueError, 'artifact'):
+                cluster.verify_release()
+            self.pods[0]['spec']['containers'][0]['image'] = self.context['entry']['components']['agent']['artifacts'][kube.TARGET]['uri'][6:]
+            self.pods[0]['status']['containerStatuses'][0]['imageID'] = 'containerd://sha256:' + 'f' * 64
+            with self.assertRaisesRegex(ValueError, 'artifact'):
+                cluster.verify_release()
+
+    def test_existing_oci_resolver_verifies_index_and_child_bytes_without_pulling(self):
+        child = json.dumps(dict(schemaVersion=2, config=dict(digest='sha256:' + 'c' * 64), layers=[])).encode()
+        digest = hashlib.sha256(child).hexdigest()
+        root = json.dumps(dict(schemaVersion=2, manifests=[dict(digest='sha256:' + digest, size=len(child),
+            platform=dict(os='linux', architecture='amd64'))])).encode()
+        root_digest = hashlib.sha256(root).hexdigest()
+        pin = dict(uri='oci://docker.io/fixture/agent@sha256:' + root_digest, sha256=root_digest, bytes=len(root))
+        calls = []
+        def command(args, timeout=180):
+            calls.append(args)
+            self.assertEqual(args[:4], ['docker', 'buildx', 'imagetools', 'inspect'])
+            return root if args[4].endswith(root_digest) else child
+        with mock.patch.object(base, 'run', side_effect=command):
+            proof = REAL_OCI_PROOF(pin)
+        self.assertEqual(proof['platform_sha256'], digest)
+        self.assertTrue(proof['root_reference'].endswith(root_digest))
+        self.assertEqual(len(calls), 2)
+        with mock.patch.object(base, 'run', return_value=root + b'tampered'):
+            with self.assertRaisesRegex(ValueError, 'checksum'):
+                REAL_OCI_PROOF(pin)
 
     def baseline(self, started):
         preview.save(self.root / (self.context['identity']['tenant_id'] + '-kubernetes-baseline.json'), dict(
@@ -220,6 +269,7 @@ class KubernetesTests(unittest.TestCase):
             ca_pem=self.context['fixture']['ca_pem'])
         cluster = mock.Mock()
         cluster.tenant = self.context['identity']['tenant_id']
+        cluster.image_proofs = {}
         cluster.token.return_value = dict(access_token='bounded-private-token',
             expires_at=int(time.time()) + 240, access=access)
         cluster.forward.return_value = (None, None)

@@ -123,7 +123,8 @@ class DockerImages:
         require(value.get('schemaVersion') == 2, 'Unsupported OCI manifest schema')
         return value
 
-    def inspect(self, pin):
+    def resolve(self, pin):
+        """Verify an immutable root and its unique Linux AMD64 manifest without pulling."""
         reference = image_reference(pin)
         value = self.manifest(reference, pin['sha256'], pin['bytes'])
         local_reference = reference
@@ -138,6 +139,11 @@ class DockerImages:
             value = self.manifest(local_reference, child['digest'][7:], child['size'])
         config = value.get('config', {}).get('digest')
         require(isinstance(config, str) and re.fullmatch('sha256:[0-9a-f]{64}', config), 'OCI config identity missing')
+        return local_reference, value
+
+    def inspect(self, pin):
+        local_reference, value = self.resolve(pin)
+        config = value['config']['digest']
         observed = json.loads(self.run(['docker', 'image', 'inspect', local_reference]), object_pairs_hook=unique)
         require(isinstance(observed, list) and len(observed) == 1, 'Expected one locally available pinned image')
         image = observed[0]

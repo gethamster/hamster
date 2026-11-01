@@ -80,7 +80,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: gethamster/oss-sre
-          ref: 5b9e91f6733f6a9d508b98036ef7069ba8519703
+          ref: 6929c429edaf6a4cb50174924175075ef3fec82f
           path: release-tools
           token: ${{ steps.release-tools-token.outputs.token }}
           persist-credentials: false
@@ -130,6 +130,9 @@ jobs:
       - name: Install existing Kubernetes client for enrolled tenant evidence
         if: steps.operation.outputs.kind == 'reconcile' || steps.operation.outputs.kind == 'baseline'
         run: gcloud components install kubectl gke-gcloud-auth-plugin --quiet
+      - name: Authenticate immutable Kubernetes image inspection
+        if: steps.operation.outputs.kind == 'reconcile' || steps.operation.outputs.kind == 'baseline'
+        run: gcloud auth configure-docker us-central1-docker.pkg.dev --quiet
       - name: Install production browser test dependencies
         if: steps.operation.outputs.kind == 'reconcile' || steps.operation.outputs.kind == 'baseline'
         working-directory: apps/studio/web
