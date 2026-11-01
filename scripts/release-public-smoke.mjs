@@ -100,17 +100,47 @@ async function privateJson(path) {
 }
 async function save(path, value) { const temporary = `${path}.${randomUUID()}.tmp`; await writeFile(temporary, JSON.stringify(value, null, 2) + '\n', {mode: 0o600, flag: 'wx'}); await rename(temporary, path); }
 async function json(response) { assert.equal(response.status(), 200, `Unexpected status from ${new URL(response.url()).pathname}.`); return response.json(); }
+export function validateIdentity(identity, tenantOrigin) {
+  assert.ok(identity && typeof identity === 'object' && !Array.isArray(identity));
+  assert.ok(typeof (identity.email || identity.username) === 'string' && /^[^\r\n]{1,254}$/.test(identity.email || identity.username));
+  assert.ok(typeof identity.password === 'string' && identity.password.length > 0 && identity.password.length <= 1024);
+  if (identity.provider !== undefined) {
+    assert.ok(typeof identity.provider === 'string' && /^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,79}$/.test(identity.provider));
+    const issuer = publicOrigin(identity.issuer_origin);
+    assert.notEqual(issuer, publicOrigin(tenantOrigin), 'Federated identity requires its explicitly trusted authority origin.');
+    return {provider: identity.provider, credentialOrigin: issuer};
+  }
+  assert.equal(identity.issuer_origin, undefined, 'An issuer origin requires an explicit provider.');
+  return {credentialOrigin: publicOrigin(tenantOrigin)};
+}
 async function authenticate(page, context, config) {
   const identity = await privateJson(config.identity_file);
-  assert.ok(typeof identity.password === 'string' && identity.password.length > 0);
+  const binding = validateIdentity(identity, config.public_url);
   await page.goto(config.public_url);
-  await page.getByLabel('Email', {exact: true}).fill(identity.email || identity.username);
-  await page.getByLabel('Password', {exact: true}).fill(identity.password);
-  await page.getByRole('button', {name: 'Sign in', exact: true}).click();
-  await page.getByRole('button', {name: /^Account menu for /}).waitFor();
+  if (binding.provider) {
+    await page.getByRole('button', {name: `Continue with ${binding.provider}`, exact: true}).click();
+    await page.waitForURL(url => url.origin === binding.credentialOrigin);
+  }
+  const atCredentialOrigin = () => assert.equal(new URL(page.url()).origin, binding.credentialOrigin, 'Refusing credentials on an unconfigured login origin.');
+  // Bind the actual password submission as well as the displayed form. A
+  // cross-origin provider redirect never receives the fixture password.
+  const guard = async route => {
+    if (new URL(route.request().url()).origin !== binding.credentialOrigin) await route.abort('blockedbyclient');
+    else await route.continue();
+  };
+  await context.route('**/auth/password', guard);
+  try {
+    atCredentialOrigin(); await page.getByLabel('Email', {exact: true}).fill(identity.email || identity.username);
+    atCredentialOrigin(); await page.getByLabel('Password', {exact: true}).fill(identity.password);
+    atCredentialOrigin(); await page.getByRole('button', {name: 'Sign in', exact: true}).click();
+    await page.waitForURL(url => url.origin === publicOrigin(config.public_url));
+    await page.getByRole('button', {name: /^Account menu for /}).waitFor();
+  } finally { await context.unroute('**/auth/password', guard); }
+  assert.equal(new URL(page.url()).origin, publicOrigin(config.public_url));
   const session = await json(await context.request.get('/auth/session'));
   assert.ok(uuid.test(session.user?.id) && session.organizations?.length && session.csrfToken); return session;
 }
+
 export function conversationContext(conversation, session, previous = {}) {
   assert.match(session.user?.id, uuid);
   assert.match(conversation.id, uuid); assert.match(conversation.orgId, uuid);
@@ -223,7 +253,7 @@ export async function execute(config, mode, output) {
   validateConfig(config, mode); await mkdir(output, {recursive: true, mode: 0o700});
   const {chromium} = require('playwright');
   const browser = await chromium.launch({headless: true, ...(process.env.CHROME_EXECUTABLE ? {executablePath: process.env.CHROME_EXECUTABLE} : {})});
-  const context = await browser.newContext({baseURL: config.public_url, viewport: {width: 1440, height: 1000}}); context.setDefaultTimeout(30000);
+  const context = await browser.newContext({baseURL: config.public_url, viewport: {width: 1440, height: 1000}, serviceWorkers: 'block'}); context.setDefaultTimeout(30000);
   const errors = {browser: [], resources: [], server: [], crashes: [], restarts: []}; const checks = []; const observed = {}; const processIds = new Set();
   const firstParty = value => { const url = new URL(value); return url.origin === publicOrigin(config.public_url) || (url.hostname.startsWith('pv-') && url.hostname.endsWith('.' + new URL(config.public_url).hostname.split('.').slice(1).join('.'))); };
   const started = Math.floor(Date.now() / 1000); let collecting = true;
