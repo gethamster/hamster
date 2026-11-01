@@ -14,6 +14,17 @@ spec.loader.exec_module(build)
 
 
 class SourceBuildTests(unittest.TestCase):
+    def test_agent_build_uses_selected_model_and_context(self):
+        execution = {'profile':'local','sandboxBackend':'process','modelProvider':'openai',
+                     'modelId':'qualified-model','contextWindowTokens':65536}
+        commands = build.commands('agent', execution)
+        argv = commands[0][1]
+        self.assertEqual(argv[argv.index('--model-provider')+1], 'openai')
+        self.assertEqual(argv[argv.index('--model-id')+1], 'qualified-model')
+        self.assertEqual(argv[argv.index('--context-window')+1], '65536')
+        with self.assertRaises(ValueError):
+            build.commands('agent', {**execution, 'sandboxBackend':'openshell'})
+
     def agent_archive(self,base,members=None):
         name="system-agent-0.1.0-"+build.producer.TARGET
         archive=base / (name+".tar.gz")
