@@ -210,8 +210,8 @@
       }
     },
     "developer-preview": {
-      "generation": 11,
-      "release_id": "system-v0.1.16-tracks.1",
+      "generation": 12,
+      "release_id": "system-v0.1.16-tracks.3",
       "components": {
         "agent": {
           "version": "5152076a9e28d3c37be596484177bf8e33fd44e2",
@@ -768,9 +768,9 @@
             "walgit"
           ],
           "manifest": {
-            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.16-tracks.1-artifacts/docker-linux-arm64.json",
-            "sha256": "ccfdd9dd5fee3f409367174430e139c05ccd144ef4f7e2e7807fa64f46c655cf",
-            "bytes": 32295
+            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.16-tracks.3/docker-linux-arm64.json",
+            "sha256": "9be220d4e49b11e5f36b5df4786410c16bbd9bc96404b8cbdf65d166e91a7d20",
+            "bytes": 32291
           }
         },
         "local-darwin-arm64": {
@@ -796,8 +796,8 @@
             "zitadel"
           ],
           "manifest": {
-            "uri": "https://github.com/gethamster/system/releases/download/v0.1.16-tracks.1/system-update-local-darwin-arm64.json",
-            "sha256": "b1b3dd4f28b2f364f0e2ee83ce7df741848c193eaecee11d6b8e309668e92259",
+            "uri": "https://github.com/gethamster/system/releases/download/v0.1.16-tracks.3/system-update-local-darwin-arm64.json",
+            "sha256": "98f2cd0e70a19b9e7ab2287d11bb03138b382d0f0ebf8002c410eb7633fb1be2",
             "bytes": 10071
           }
         },
@@ -827,8 +827,8 @@
             "zitadel"
           ],
           "manifest": {
-            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.16-tracks.1/manifest.json",
-            "sha256": "e66127036a4372d74c96d2ada3057149eebe7f327fa6588b30a4b3c990c3d4f4",
+            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.16-tracks.3/manifest.json",
+            "sha256": "99e8d49e2887d5becd62ec0f5033a6355a339eb4bb4894b463d8d94027c9c427",
             "bytes": 11543
           }
         },
