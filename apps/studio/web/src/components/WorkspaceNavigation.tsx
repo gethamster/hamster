@@ -217,9 +217,8 @@ export function WorkspaceNavigation({
         >
           <Menu size={20} />
         </Button>
-        <div className="nav-brand">
-          <HamsterLogo width={21} height={20} aria-hidden="true" />
-          <span>Studio</span>
+        <div className="nav-brand" role="img" aria-label="Hamster">
+          <HamsterLogo size={20} aria-hidden="true" />
         </div>
         <Button
           variant={creating ? "secondary" : "ghost"}
@@ -239,8 +238,8 @@ export function WorkspaceNavigation({
             finalFocus={mobileTrigger}
           >
             <div className="mobile-navigation-drawer-header">
-              <Dialog.Title className="nav-brand">
-                <HamsterLogo width={21} height={20} aria-hidden="true" />Studio
+              <Dialog.Title className="nav-brand" aria-label="Studio navigation">
+                <HamsterLogo size={20} aria-hidden="true" />
               </Dialog.Title>
               <Dialog.Close
                 render={<Button variant="ghost" size="icon" aria-label="Close navigation" />}
@@ -264,7 +263,7 @@ export function WorkspaceNavigation({
             title="Open menu"
             onClick={() => changeCollapsed(false)}
           >
-            <HamsterLogo className="nav-logo-icon" width={21} height={20} aria-hidden="true" />
+            <HamsterLogo className="nav-logo-icon" size={20} aria-hidden="true" />
             <PanelLeftOpen
               className="nav-open-icon"
               size={21}
@@ -273,9 +272,8 @@ export function WorkspaceNavigation({
           </Button>
           </div>
         ) : (
-          <div className="nav-brand">
-            <HamsterLogo width={21} height={20} aria-hidden="true" />
-            <span>Studio</span>
+          <div className="nav-brand" role="img" aria-label="Hamster">
+            <HamsterLogo size={20} aria-hidden="true" />
           </div>
         )}
         {navigationContent(!showContent)}

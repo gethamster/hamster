@@ -1,9 +1,11 @@
 import type { SVGProps } from "react";
 
 // The shared Hamster mark used across our applications.
-export function HamsterLogo({ width = 21, height = 20, ...props }: SVGProps<SVGSVGElement>) {
+type HamsterLogoProps = Omit<SVGProps<SVGSVGElement>, "width" | "height"> & { size?: number };
+
+export function HamsterLogo({ size = 20, ...props }: HamsterLogoProps) {
   return (
-    <svg viewBox="0 0 21 20" width={width} height={height} fill="currentColor" aria-hidden="true" focusable="false" {...props}>
+    <svg viewBox="0 0 21 20" width={size * 21 / 20} height={size} preserveAspectRatio="xMidYMid meet" fill="currentColor" aria-hidden="true" focusable="false" {...props}>
       <path d="M11.7188 6.11767C11.7673 3.66431 13.1895 0.212155 16.0025 0.00988082C19.1553 -0.215768 21.2095 3.33258 19.5068 5.98642C18.57 7.44549 16.7846 8.2429 15.0738 7.82037C13.8539 7.51831 12.8722 6.57976 11.7196 6.11857L11.7188 6.11767Z" />
       <path d="M3.29705 0.0251842C6.22778 -0.274182 7.89363 2.48484 8.28829 5.0317C8.31795 5.22409 8.44291 5.98913 8.34133 6.10331C8.29278 6.15815 7.59965 6.48448 7.45671 6.56719C5.69558 7.58755 4.36146 8.58364 2.24253 7.48147C-1.21861 5.68078 -0.384344 0.400965 3.29705 0.0251842Z" />
       <path d="M15.8821 12.0718L16.0457 12.0574C20.0526 12.1787 21.7966 17.6473 17.9759 19.5604C14.3772 21.362 11.8987 17.2473 11.7117 14.1484C11.7063 14.0576 11.6838 13.8931 11.7557 13.8338C13.1375 13.227 14.2855 12.0996 15.883 12.0718H15.8821Z" />
