@@ -6,6 +6,7 @@ service commands. This producer only replaces measured component archives and
 architecture-specific paths. It never downloads an unverified distribution.
 """
 import argparse
+from native_catalog import retire_publishers
 import copy
 import gzip
 import hashlib
@@ -234,7 +235,7 @@ def assemble_into(reference, plan, components, output, version):
     require(set(plan["components"]) == set(reference["profile"]["artifacts"]), "Producer must cover the complete catalog")
     require(not output.exists(), "Output already exists; reconcile rather than overwrite")
     output.mkdir(parents=True)
-    catalog = architecture_paths(copy.deepcopy(reference))
+    catalog = architecture_paths(retire_publishers(reference))
     artifacts, evidence = {}, {}
     for name, expected in plan["components"].items():
         require(NAME.fullmatch(name), "Invalid native artifact name")
@@ -273,7 +274,7 @@ def assemble_into(reference, plan, components, output, version):
         "sourceCommit":plan["systemCommit"],"sourceTree":system_source_tree(plan,evidence),"platform":TARGET,"compositionProfile":"native",
         "applications":embedded["applications"],"assets":embedded["assets"]}
     put(output / CATALOG, catalog)
-    for binary in ("system", "system-worker", "system-admission"):
+    for binary in ("system",):
         source = components / "system-helper/bin" / binary
         require(source.is_file(), "Missing complete System CLI")
         (output / "bin").mkdir(exist_ok=True)

@@ -1,5 +1,4 @@
 //! Explicit disposable fault exercises. Never targets installation containers.
-mod admission;
 mod browser;
 mod docker;
 mod git_http;
@@ -140,7 +139,6 @@ pub fn verify_cases(receipt: &Value) -> Result<()> {
     for case in [
         "interrupted_worker",
         "release_failures",
-        "admission_pressure",
         "browser_authorization",
     ] {
         ensure!(
@@ -150,7 +148,6 @@ pub fn verify_cases(receipt: &Value) -> Result<()> {
     }
     for (case, evidence) in [
         ("interrupted_worker", "account_reservations_released"),
-        ("admission_pressure", "existing_digest_reuse_verified"),
         ("browser_authorization", "lost_submission_reconciled"),
         ("browser_authorization", "lost_feedback_reconciled"),
         ("browser_authorization", "stale_controls_rejected"),
@@ -246,7 +243,6 @@ pub fn run(state_dir: &Path, key: &str) -> Result<Value> {
     for case in [
         "interrupted_worker",
         "release_failures",
-        "admission_pressure",
         "browser_authorization",
     ] {
         if receipt["cases"][case]["verified"] == true {
@@ -259,9 +255,6 @@ pub fn run(state_dir: &Path, key: &str) -> Result<Value> {
             "interrupted_worker" => worker::exercise(&directory, &owner, image),
             "release_failures" => {
                 releases::exercise(&state, &directory, &owner, &images, &foundations)
-            }
-            "admission_pressure" => {
-                admission::exercise(&state, &directory, &owner, image, &images, &foundations)
             }
             "browser_authorization" => {
                 browser::exercise(&state, &directory, &owner, &images, &foundations)

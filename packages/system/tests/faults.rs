@@ -94,19 +94,16 @@ fn completion_requires_every_actual_case_and_explicit_recovery_evidence() {
     let mut receipt = json!({"cases":{
         "interrupted_worker":{"verified":true,"account_reservations_released":true},
         "release_failures":{"verified":true},
-        "admission_pressure":{"verified":true,"existing_digest_reuse_verified":true},
         "browser_authorization":{"verified":true,"lost_submission_reconciled":true,"lost_feedback_reconciled":true,"stale_controls_rejected":true,"uncertain_reload_reconciled":true}
     }});
     faults::verify_cases(&receipt).unwrap();
     for field in [
         "account_reservations_released",
-        "existing_digest_reuse_verified",
         "stale_controls_rejected",
         "uncertain_reload_reconciled",
     ] {
         let owner = match field {
             "account_reservations_released" => "interrupted_worker",
-            "existing_digest_reuse_verified" => "admission_pressure",
             _ => "browser_authorization",
         };
         receipt["cases"][owner][field] = json!(false);

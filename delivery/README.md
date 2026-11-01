@@ -4,14 +4,9 @@ Delivery connects System to Horde, the independently maintained job runner. Syst
 
 ## Sources and configuration
 
-`bridge/` is a standalone Go module with API, project-scope, configuration-security, and Git proxy tests. `containers/delivery-tools/` builds the worker overlay. `bin/` contains the `system-worker` and `system-admission` Rust entrypoints, built by the existing `system-setup` package in `../packages/system`.
+`bridge/` is a standalone Go module with API, project-scope, configuration-security, and Git proxy tests. Artifact builds and publication belong to the agent running in its OpenShell sandbox.
 
-`config/installer-preview.json` contains the qualified publication defaults for
-the canonical Local and Foundry starter projects. The complete installer applies
-these defaults through Horde; existing nonempty installation policy stays
-authoritative.
-
-`compose/services.json` owns `deliver`, `deliver-bridge`, `deliver-setup`, `registry-admission`, and `deliver-observations`. `helm/` owns the bridge Service and private network policy. Shared chart inputs remain under `../distribution`; Horde's workloads use the common chart renderer with their existing identities.
+`compose/services.json` owns `deliver`, `deliver-bridge`, `deliver-setup`, and `deliver-observations`. `helm/` owns the bridge Service and private network policy. Shared chart inputs remain under `../distribution`; Horde's workloads use the common chart renderer with their existing identities.
 
 `compose/studio-candidate.json` owns this module's resources in the existing Studio workspace installation profile. Its shared networks and volumes live under `../distribution/compose/studio-candidate-shared.json`; the distribution assembler preserves the same scoped runtime identities.
 
@@ -23,4 +18,4 @@ Delivery depends on Sandboxes for isolated workspaces and execution, Foundations
 
 ## Verification
 
-Run `go test ./...` in `bridge/` for its project and authorization boundary. The root `../scripts/check.sh` also builds the helper binaries, checks composition, and runs integration regressions. Full qualification must exercise implementation, preview, revision, acceptance, release, finding, and repair with restart and lost-response recovery.
+Run `go test ./...` in `bridge/` for its project and authorization boundary. The root `../scripts/check.sh` checks composition, and runs integration regressions. Full qualification must exercise implementation, preview, revision, acceptance, release, finding, and repair with restart and lost-response recovery.

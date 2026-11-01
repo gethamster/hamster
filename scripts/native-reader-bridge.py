@@ -10,6 +10,7 @@ on managed Linux, with no fresh installer or standalone CLI assets. Do not chang
 default discovery or the shared stable channel.
 """
 import argparse
+from native_catalog import retire_publishers
 import base64
 import copy
 import hashlib
@@ -133,9 +134,9 @@ def helper_input(path, platform, repository=None):
     require(identifier(version), "helper version and source must match its owning receipt")
     if platform == "darwin-arm64":
         mac.host_binaries(root, inventory)
-    required = {"bin/system", "bin/system-worker", "bin/system-admission"}
+    required = {"bin/system"}
     require(required <= set(inventory) and all(inventory[name]["mode"] & 0o111 for name in required),
-            "all three helper executables are required")
+            "System CLI executable is required")
     for name in inventory:
         with (root / name).open("rb") as binary:
             header = binary.read(20)
@@ -183,7 +184,7 @@ def generate(envelope, catalog_path, helper_path, release_id, generation, system
     require(output.is_absolute() and not output.exists() and not output.is_symlink(), "output must be a new absolute directory")
     old = catalog["profile"]["artifacts"]["system-helper"]
     require(helper["sha256"] != old["sha256"], "bridge must replace the old helper")
-    next_catalog = copy.deepcopy(catalog)
+    next_catalog = retire_publishers(catalog)
     artifact = {**old, "archive": Path(helper["archive"]).name, "sha256": helper["sha256"],
                 "bytes": helper["bytes"], "sourceCommit": commit}
     next_catalog["profile"]["artifacts"]["system-helper"] = artifact

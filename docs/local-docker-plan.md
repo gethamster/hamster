@@ -98,7 +98,7 @@ privileges. Production Helm
 isolation and cloud worker configuration are separate and unchanged.
 
 Existing private DNS aliases remain available: `discover-runs`, `deliver-bridge`,
-`deliver-setup`, `registry-admission`, `deliver-observations`, `registry`, and
+`deliver-setup`, `deliver-observations`, `registry`, and
 `rustfs`. The registry remains `registry:5000` for private HTTP verification.
 The host daemon publishes through the actual loopback endpoint
 `127.0.0.1:<scope-port+50>`; the publisher verifies its real transport digest

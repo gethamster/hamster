@@ -13,8 +13,7 @@
       "restart": "unless-stopped",
       "networks": [
         "control",
-        "execution",
-        "admission"
+        "execution"
       ],
       "labels": {
         "sh.horde.installation": "$SCOPE"
@@ -49,12 +48,6 @@
           "type": "volume",
           "source": "build-socket",
           "target": "/var/run"
-        },
-        {
-          "type": "bind",
-          "source": "$STATE/config/registry-admission-token",
-          "target": "/run/system/admission-token",
-          "read_only": true
         }
       ],
       "command": [
@@ -187,70 +180,6 @@
       "depends_on": {
         "init-data": {
           "condition": "service_completed_successfully"
-        }
-      }
-    },
-    "registry-admission": {
-      "image": "$IMAGE:deliver",
-      "platform": "linux/arm64",
-      "pull_policy": "never",
-      "restart": "unless-stopped",
-      "user": "10001:10001",
-      "read_only": true,
-      "cap_drop": [
-        "ALL"
-      ],
-      "security_opt": [
-        "no-new-privileges:true"
-      ],
-      "tmpfs": [
-        "/tmp:size=16m,mode=1777"
-      ],
-      "networks": [
-        "admission"
-      ],
-      "entrypoint": [
-        "/usr/local/bin/system-admission"
-      ],
-      "command": [
-        "serve",
-        "--config",
-        "/run/system/admission.json"
-      ],
-      "labels": {
-        "sh.horde.installation": "$SCOPE"
-      },
-      "volumes": [
-        {
-          "type": "volume",
-          "source": "registry-data",
-          "target": "/registry",
-          "read_only": true
-        },
-        {
-          "type": "volume",
-          "source": "admission-data",
-          "target": "/data/admission"
-        },
-        {
-          "type": "bind",
-          "source": "$STATE/config/registry-admission-token",
-          "target": "/run/system/admission-token",
-          "read_only": true
-        },
-        {
-          "type": "bind",
-          "source": "$STATE/config/registry-admission.json",
-          "target": "/run/system/admission.json",
-          "read_only": true
-        }
-      ],
-      "depends_on": {
-        "init-data": {
-          "condition": "service_completed_successfully"
-        },
-        "registry": {
-          "condition": "service_started"
         }
       }
     },

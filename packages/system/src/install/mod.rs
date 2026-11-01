@@ -14,7 +14,6 @@ mod container;
 mod container_tests;
 mod core;
 mod docker_target;
-mod preview;
 pub mod provision;
 mod release;
 #[cfg(test)]

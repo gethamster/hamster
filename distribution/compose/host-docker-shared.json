@@ -8,9 +8,6 @@
       "name": "hamster-$SCOPE-setup-api",
       "driver": "bridge"
     },
-    "admission": {
-      "internal": true
-    },
     "telemetry": {
       "internal": true
     }
@@ -28,7 +25,6 @@
     "registry-data": {},
     "object-data": {},
     "mongo-data": {},
-    "admission-data": {},
     "deliver-telemetry": {}
   }
 }

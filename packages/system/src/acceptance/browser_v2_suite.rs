@@ -233,7 +233,6 @@ impl Acceptance {
             "signals",
             "walgit",
             "registry",
-            "registry-admission",
         ] {
             let name = format!("hamster-local-{component}-1");
             #[cfg(test)]
@@ -244,11 +243,7 @@ impl Acceptance {
             };
             #[cfg(not(test))]
             let image = inspect_image(&name)?;
-            let image_key = if component == "registry-admission" {
-                "deliver"
-            } else {
-                component
-            };
+            let image_key = component;
             ensure!(
                 image["image"] == pins["images"][image_key] && image["running"] == true,
                 "live runtime differs from pinned tested product snapshot"

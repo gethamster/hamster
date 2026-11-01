@@ -40,7 +40,7 @@ class CliArchiveTests(unittest.TestCase):
         self.source = self.git('rev-parse', 'HEAD')
         self.target = 'aarch64-unknown-linux-gnu'
         self.members = {}
-        for name in ('system', 'system-worker', 'system-admission'):
+        for name in ('system',):
             data = bytearray(32)
             data[:6] = b'\x7fELF\x02\x01'
             data[18:20] = struct.pack('<H', 183)
@@ -174,7 +174,7 @@ class CliArchiveTests(unittest.TestCase):
         self.write_archive()
         with self.assertRaises(ValueError): self.load()
         self.members = original.copy()
-        del self.members['bin/system-worker']
+        del self.members['bin/system']
         self.write_archive()
         with self.assertRaises(ValueError): self.load()
         self.members = original

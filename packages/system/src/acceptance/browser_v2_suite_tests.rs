@@ -108,13 +108,8 @@ fn full_browser_suite_requires_live_runtime_git_signal_and_denial_checks() {
             "signals",
             "walgit",
             "registry",
-            "registry-admission",
         ] {
-            let image_key = if component == "registry-admission" {
-                "deliver"
-            } else {
-                component
-            };
+            let image_key = component;
             requests.push(request(
                 "DOCKER",
                 &format!("/runtime/{component}"),

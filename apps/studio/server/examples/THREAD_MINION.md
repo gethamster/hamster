@@ -97,3 +97,9 @@ guest image it requires, are not yet implemented. Recipient inbox acknowledgemen
 and crash-after-send recovery, external channels and Studio acceptance are unrun.
 Committed-runtime observations from minions stay in the sandbox spool because
 minions have no broker authority.
+
+The Discovery workspace and delivery thread images use the same `system-agent`
+executable. Its prepared binding selects the corresponding isolated authored
+role: `workspace` uses Discovery and `thread` uses Delivery. For offline
+compilation or inspection, set `SYSTEM_AGENT_ROLE=delivery`; runtime selection
+rejects a role that conflicts with the prepared binding.

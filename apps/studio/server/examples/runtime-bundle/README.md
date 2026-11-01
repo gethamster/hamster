@@ -10,8 +10,8 @@ Run the lifecycle owner with `--runtime-bundle /opt/system-runtime`, the
 operator-selected generic guest image, `--policy` pointing to `minion-policy.yaml`,
 and `--workspace-policy` pointing to `chief-policy.yaml`. The policies authorize
 the staged executable paths. The owner verifies the bundle inventory before
-uploading it through OpenShell and starts the same Chief and Delivery entrypoints
-inside the generic guest. Credentials remain in the existing per-generation boot
+uploading it through OpenShell and starts the single `system-agent` executable with the matching Chief or
+Delivery compiler output inside the generic guest. Credentials remain in the existing per-generation boot
 channel and are never included in the image or bundle.
 
 This image is a verification artifact, not a release-track selection. It must not

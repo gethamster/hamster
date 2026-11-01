@@ -10,26 +10,24 @@ COPY adam adam
 COPY adam-override.toml adam-override.toml
 COPY packages/identity packages/identity
 COPY apps/agent apps/agent
-COPY apps/minion apps/minion
 COPY apps/studio/server apps/studio/server
 ARG SOURCE_COMMIT
 RUN --mount=type=cache,id=system-bundle-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=system-bundle-build,target=/build \
     cargo build --config /src/adam-override.toml --manifest-path apps/agent/Cargo.toml --release --bin system-agent --target-dir /build \
- && cargo build --config /src/adam-override.toml --manifest-path apps/minion/Cargo.toml --release --bin system-minion --target-dir /build \
  && cargo build --manifest-path apps/studio/server/Cargo.toml --release --bin studio --target-dir /build \
  && cargo install ripgrep --version 14.1.1 --locked --root /out/tools --target-dir /build/rg \
  && mkdir -p /out/bundle/bin /out/bundle/chief /out/bundle/minion \
- && cp /build/release/system-agent /build/release/system-minion /out/bundle/bin/ \
+ && cp /build/release/system-agent /out/bundle/bin/ \
  && cp /build/release/studio /out/studio \
  && cp /out/tools/bin/rg /out/bundle/bin/rg \
  && strip /out/studio /out/bundle/bin/*
 RUN SYSTEM_AGENT_PROFILE=local SYSTEM_AGENT_MODEL_PROVIDER=vertex SYSTEM_AGENT_MODEL_ID=gemini-4-argon SYSTEM_AGENT_SANDBOX_BACKEND=process \
     /out/bundle/bin/system-agent adam-compile apps/agent \
- && SYSTEM_AGENT_PROFILE=local SYSTEM_AGENT_MODEL_PROVIDER=vertex SYSTEM_AGENT_MODEL_ID=gemini-4-argon SYSTEM_AGENT_SANDBOX_BACKEND=process \
-    /out/bundle/bin/system-minion adam-compile apps/minion \
+ && SYSTEM_AGENT_ROLE=delivery SYSTEM_AGENT_PROFILE=local SYSTEM_AGENT_MODEL_PROVIDER=vertex SYSTEM_AGENT_MODEL_ID=gemini-4-argon SYSTEM_AGENT_SANDBOX_BACKEND=process \
+    /out/bundle/bin/system-agent adam-compile apps/agent/delivery \
  && cp -R apps/agent/.adam /out/bundle/chief/ \
- && cp -R apps/minion/.adam /out/bundle/minion/ \
+ && cp -R apps/agent/delivery/.adam /out/bundle/minion/ \
  && cp apps/studio/server/examples/thread-minion/entry.sh /out/bundle/entry.sh
 RUN SOURCE_COMMIT="$SOURCE_COMMIT" python3 - <<'PY'
 import hashlib,json,os,pathlib

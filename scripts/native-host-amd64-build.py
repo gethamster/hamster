@@ -25,7 +25,7 @@ spec.loader.exec_module(producer)
 def commands(component):
     cargo = ["cargo", "build", "--release", "--locked"]
     recipes = {
-        "system-helper": [(".", cargo + ["--bin", "system", "--bin", "system-worker", "--bin", "system-admission"])],
+        "system-helper": [(".", cargo + ["--bin", "system"])],
         "studio": [("apps/studio/web", ["npm", "ci", "--no-audit", "--no-fund"]),
                    ("apps/studio/web", ["npm", "run", "build"]),
                    (".", cargo + ["--manifest-path", "apps/studio/server/Cargo.toml"])],
@@ -187,7 +187,7 @@ def copy_binary(source, root, name):
 def stage_payload(name, source, target, packages, root):
     release = target / "release"
     if name == "system-helper":
-        for binary in ("system", "system-worker", "system-admission"):
+        for binary in ("system",):
             copy_binary(release / binary, root, binary)
     elif name == "studio":
         copy_binary(release / "studio", root / "studio", "studio")
@@ -334,7 +334,7 @@ def bundle_libraries(root):
 
 
 def build_outputs(name,source,target,packages):
-    names = {"system-helper":["system","system-worker","system-admission"], "studio":["studio"],
+    names = {"system-helper":["system",], "studio":["studio"],
              "discovery":["branch-agent"], "runs":["adam-runs-server"], "walgit":["walgit","walgit-server"],
              "releases":["releases"], "horde":["horde"]}
     if name in names: return [target / "release" / binary for binary in names[name]]

@@ -96,7 +96,7 @@ def commands(component, source, cache, work, python, catalog=None):
                 (source / 'apps/studio/web', ['npm', 'run', 'build']),
                 (source, [*cargo, '--manifest-path', 'apps/studio/server/Cargo.toml'])]
     if component == 'system-helper':
-        return [(source, [*cargo, '--bin', 'system', '--bin', 'system-worker', '--bin', 'system-admission'])]
+        return [(source, [*cargo, '--bin', 'system'])]
     if component == 'agent':
         configured = execution(catalog)
         return [(source, ['apps/agent/scripts/package.sh', '--execution-profile', configured['profile'],
@@ -183,7 +183,7 @@ def stage(component, source, cache, work, payload, catalog, python, env, probe_c
         copy_plain(source / 'apps/studio/web/dist', payload / 'studio/web')
         copy_plain(source / 'apps/studio/server/crates/studio-db/migrations', payload / 'studio/migrations')
     elif component == 'system-helper':
-        for name in ('system', 'system-worker', 'system-admission'):
+        for name in ('system',):
             copy_plain(cache / 'release' / name, payload / 'bin' / name)
     elif component == 'agent':
         archives = list((work / 'packages').glob('*.tar.gz'))

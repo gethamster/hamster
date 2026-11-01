@@ -27,7 +27,7 @@ PLATFORMS = {
 }
 APPLICATIONS = {'agent', 'bridge', 'clickstack', 'discovery', 'horde', 'openshell', 'openshell-kata', 'releases', 'runs', 'sandbox-access', 'sandbox-preview', 'signals', 'studio', 'system-helper', 'walgit'}
 DEPENDENCIES = {'clickhouse', 'codex', 'go', 'mongodb', 'native-tools', 'node', 'postgres', 'postgresql', 'rust', 'rustfs', 'zitadel'}
-REQUIRED_SERVICES = {'admission', 'agent', 'bridge', 'clickhouse', 'clickstack', 'clickstack-api', 'discovery', 'horde', 'horde-setup', 'mongodb', 'postgres', 'releases', 'runs', 'rustfs', 'signals', 'studio', 'walgit', 'identity'}
+REQUIRED_SERVICES = {'agent', 'bridge', 'clickhouse', 'clickstack', 'clickstack-api', 'discovery', 'horde', 'horde-setup', 'mongodb', 'postgres', 'releases', 'runs', 'rustfs', 'signals', 'studio', 'walgit', 'identity'}
 
 
 def require(condition, message):
