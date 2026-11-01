@@ -77,8 +77,14 @@ class PublicationTests(unittest.TestCase):
             proposal.propose(self.manifest, self.event, tracks)
 
     def test_target_metadata_must_match_every_selected_component(self):
-        target = next(iter(self.event['targets']))
         selected = self.manifest['tracks']['developer-preview']
+        original_target = next(iter(selected['targets']))
+        # This case exercises legacy native metadata independently of which
+        # deployment target the committed bootstrap currently selects.
+        target = 'local-linux-x86_64'
+        selected['targets'][target] = selected['targets'].pop(original_target)
+        for component in selected['components'].values():
+            component['artifacts'][target] = component['artifacts'].pop(original_target)
         native = {'artifacts': {
             name: dict(component['artifacts'][target], version=component['version'], source_commit=component['source_commit'])
             for name, component in selected['components'].items() if target in component['artifacts']

@@ -9,11 +9,10 @@ fn manifest() -> Value {
 fn initial_tracks_share_the_published_combination() -> Result<()> {
     let manifest = Manifest::parse(include_bytes!("../../../../distribution/tracks.json"))?;
     let digest = manifest.tracks[&Track::GeneralRelease].digest()?;
-    for track in Track::ALL {
-        assert_eq!(
-            manifest.resolve(track, "local-linux-x86_64")?.digest()?,
-            digest
-        );
+    for target in manifest.tracks[&Track::GeneralRelease].targets.keys() {
+        for track in Track::ALL {
+            assert_eq!(manifest.resolve(track, target)?.digest()?, digest);
+        }
     }
     assert!(
         manifest
@@ -44,6 +43,13 @@ fn unrelated_track_changes_do_not_change_qualification_identity() -> Result<()> 
 #[test]
 fn manifest_rejects_missing_targets_duplicate_keys_and_untrusted_artifacts() -> Result<()> {
     let initial = manifest();
+    let target = initial["tracks"]["general-release"]["targets"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
     for value in [
         {
             let mut v = initial.clone();
@@ -57,7 +63,7 @@ fn manifest_rejects_missing_targets_duplicate_keys_and_untrusted_artifacts() -> 
         },
         {
             let mut v = initial.clone();
-            v["tracks"]["general-release"]["targets"]["local-linux-x86_64"]["components"] =
+            v["tracks"]["general-release"]["targets"][target.as_str()]["components"] =
                 json!(["absent"]);
             v
         },
@@ -68,8 +74,8 @@ fn manifest_rejects_missing_targets_duplicate_keys_and_untrusted_artifacts() -> 
         },
         {
             let mut v = initial.clone();
-            v["tracks"]["general-release"]["components"]["agent"]["artifacts"]["local-linux-x86_64"]
-                ["uri"] = json!("http://example.com/artifact");
+            v["tracks"]["general-release"]["components"]["agent"]["artifacts"][target.as_str()]["uri"] =
+                json!("http://example.com/artifact");
             v
         },
     ] {
