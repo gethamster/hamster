@@ -28,7 +28,8 @@ try {
   assert.equal(await page.getByRole('button', { name: 'Agree brief & build prototype', exact: true }).count(), 0);
   // Documents are agent-authored OKF files; Studio shows no editor (ADR 0007).
   assert.equal(await page.locator('[contenteditable=true]').count(), 0);
-  await page.getByRole('button', { name: 'Links', exact: true }).click();
+  await page.getByRole('button', { name: 'Add to thread', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Add link', exact: true }).click();
   await page.getByRole('button', { name: 'Add link', exact: true }).click();
   await page.getByRole('textbox', { name: 'Link URL' }).fill('https://example.com/browser-smoke');
   await page.getByRole('button', { name: 'Add link', exact: true }).last().click();
