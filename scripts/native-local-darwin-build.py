@@ -305,6 +305,7 @@ def build_locked(component, source, commit, tree, version, work, cache, output,
         save(staged / 'provenance.json', receipt)
         archive = staged / (component + '-darwin-arm64.tar.gz')
         assembly.archive(payload, inventory, archive)
+        require(0 < archive.stat().st_size <= assembly.MAX_ARCHIVE, 'Built archive exceeds the native artifact limit')
         report = {'component':component,'version':version,'sourceCommit':component_commit,'sourceTree':component_tree,
                   'payload':str(output / 'payload'),'receipt':str(output / 'provenance.json'),
                   'archive':str(output / archive.name),'sha256':assembly.sha(archive),'bytes':archive.stat().st_size,

@@ -206,6 +206,11 @@ class BuildTests(unittest.TestCase):
         self.assertFalse(self.work.exists())
         self.assertEqual(self.calls,[])
 
+    def test_oversized_archive_is_not_exposed_as_a_completed_build(self):
+        with patch.object(builder.assembly,'MAX_ARCHIVE',1), self.assertRaisesRegex(ValueError,'artifact limit'):
+            self.build('studio')
+        self.assertFalse(self.output.exists())
+
     def test_helper_version_and_identity_python_guard_fail_closed(self):
         original = self.probe
         def wrong_version(command,cwd,env):
