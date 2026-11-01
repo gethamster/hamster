@@ -556,12 +556,13 @@ pub(super) fn transition_catalog(
             // A previous attempt may have removed and unloaded this exact unit.
             // Do not require systemctl stop to succeed for an absent unit, or
             // silently accept an active unit whose definition is now missing.
-            let status = systemctl(&["show", &filename, "--property=LoadState,ActiveState"])?;
+            let status = systemctl(&[
+                "show",
+                &filename,
+                "--property=LoadState,ActiveState,MainPID",
+            ])?;
             ensure!(
-                status.lines().any(|line| matches!(
-                    line,
-                    "LoadState=not-found" | "ActiveState=inactive" | "ActiveState=failed"
-                )),
+                retired_unit_stopped(&status),
                 "retired unit is active without its owned definition"
             );
         }
@@ -591,4 +592,29 @@ pub(super) fn transition_catalog(
         systemctl(&["start", &format!("system-native-{name}.service")])?;
     }
     health(path, &selected)
+}
+
+fn retired_unit_stopped(status: &str) -> bool {
+    let fields = status
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .collect::<BTreeMap<_, _>>();
+    fields.get("ActiveState") == Some(&"inactive") && fields.get("MainPID") == Some(&"0")
+}
+
+#[cfg(test)]
+mod retirement_status_tests {
+    use super::retired_unit_stopped;
+    #[test]
+    fn missing_unit_never_overrides_live_process_evidence() {
+        assert!(!retired_unit_stopped(
+            "LoadState=not-found\nActiveState=active\nMainPID=42\n"
+        ));
+        assert!(!retired_unit_stopped(
+            "LoadState=not-found\nActiveState=inactive\nMainPID=42\n"
+        ));
+        assert!(retired_unit_stopped(
+            "LoadState=not-found\nActiveState=inactive\nMainPID=0\n"
+        ));
+    }
 }

@@ -87,6 +87,8 @@ Native component updates (macOS installations and Linux tenant hosts):
   system update [--plan|--status|--apply|--rollback] [--component ID|--dependency ID]
   system update --pin --component ID --version RELEASE
   system update --unpin --component ID
+  system update --plan --retire-service NAME [--retire-service NAME...]
+  system update --apply --retire-service NAME --expected-manifest-digest SHA256
   system update --adopt --version RELEASE [--scope local|foundry] [--state-dir DIRECTORY]
 Mac installations use signed platform releases; adoption is for existing installations.
 Pins select immutable releases. Rollback retains schema and authored-owner protections.
