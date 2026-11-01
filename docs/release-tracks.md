@@ -1,5 +1,36 @@
 # Release tracks
 
+## Generate Kubernetes target metadata
+
+`scripts/package-kubernetes-track.py` derives the Kubernetes target from the
+selected root entry. With its exact pinned images already available in Docker:
+
+```sh
+python3 scripts/package-kubernetes-track.py \
+  --manifest distribution/tracks.json --track developer-preview \
+  --output /tmp/kubernetes-target.json
+```
+
+The generator verifies every pinned OCI manifest's digest and size, the selected
+Linux AMD64 image configuration, and its local repository digest. Studio and
+Agent image source labels must match their selected System commits. Dependency
+image labels may describe packaging recipes, so those labels do not replace the
+root's upstream component identity.
+
+The Agent's `application_revision` comes from its verified native package inside
+the exact image. The owning package verifier checks the source inventory,
+compiled graph, SDK, and executable before the revision is accepted. The
+generator creates only owned, stopped containers to copy this package and
+removes them before writing metadata. It does not pull, build, run, sign, or
+publish images. Missing images or failed verification hold generation.
+
+All component versions, source commits, and image references are copied from the
+root. The generated metadata and its printed digest/size are inputs to the
+existing authorized publisher; this command neither changes the track nor
+establishes runtime qualification.
+
+## Track contract
+
 `distribution/tracks.json` is the versioned source of truth for the whole
 installation. It contains `general-release`, `early-release`, and
 `developer-preview`. General release is the default. Track selection belongs

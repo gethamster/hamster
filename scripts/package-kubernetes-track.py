@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Generate Kubernetes metadata from root pins and read-only OCI/package proof.
+
+Images must already be available to Docker. This does not pull, build, start,
+sign, publish, or change a release track. Only owned stopped containers are used.
+"""
+import argparse
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import uuid
+from urllib.parse import urlsplit
+
+TARGET = 'kubernetes-linux-x86_64'
+LIMIT = 2 * 1024**2
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location('kubernetes_agent_package', ROOT / 'apps/agent/scripts/native_package.py')
+agent_package = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(agent_package)
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def unique(pairs):
+    value = {}
+    for name, item in pairs:
+        require(name not in value, 'Duplicate JSON field')
+        value[name] = item
+    return value
+
+
+def encoded(value):
+    return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False).encode()
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def identifier(value):
+    return isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', value)
+
+
+def image_reference(pin):
+    require(isinstance(pin, dict) and set(pin) == {'uri', 'sha256', 'bytes'}
+            and isinstance(pin['sha256'], str) and re.fullmatch('[0-9a-f]{64}', pin['sha256'])
+            and type(pin['bytes']) is int and 0 < pin['bytes'] <= LIMIT, 'Invalid OCI manifest pin')
+    parsed = urlsplit(pin['uri'])
+    require(parsed.scheme == 'oci' and parsed.netloc == parsed.hostname and not parsed.query and not parsed.fragment
+            and (parsed.netloc in ('docker.io', 'ghcr.io') or re.fullmatch('[a-z0-9-]+-docker[.]pkg[.]dev', parsed.netloc))
+            and re.fullmatch(r'/[A-Za-z0-9][A-Za-z0-9._/-]*@sha256:[0-9a-f]{64}', parsed.path)
+            and all(part not in ('', '.', '..') for part in parsed.path[1:].split('/'))
+            and pin['uri'].endswith('@sha256:' + pin['sha256']), 'Expected an immutable canonical OCI reference')
+    return pin['uri'][6:]
+
+
+def canonical_image(reference):
+    name, digest = reference.rsplit('@sha256:', 1)
+    if '/' not in name:
+        name = 'docker.io/library/' + name
+    elif '.' not in name.split('/')[0] and ':' not in name.split('/')[0]:
+        name = 'docker.io/' + name
+    return name + '@sha256:' + digest
+
+
+def selection(root, track):
+    require(isinstance(root, dict) and type(root.get('schema_version')) is int and root['schema_version'] == 1
+            and set(root.get('tracks', {})) == {'general-release', 'early-release', 'developer-preview'},
+            'Expected the versioned System track manifest')
+    require(track in root['tracks'], 'Unknown release track')
+    selected = root['tracks'][track]
+    required = selected.get('targets', {}).get(TARGET, {}).get('components')
+    require(isinstance(required, list) and 0 < len(required) <= 128
+            and all(identifier(name) for name in required) and len(required) == len(set(required)),
+            'Missing or invalid enrolled Kubernetes component set')
+    for name in required:
+        value = selected.get('components', {}).get(name, {})
+        require(identifier(value.get('version')) and isinstance(value.get('source_commit'), str)
+                and re.fullmatch('[0-9a-f]{40}', value['source_commit']), 'Invalid root component identity')
+        image_reference(value.get('artifacts', {}).get(TARGET))
+    return selected, required
+
+
+def run(arguments):
+    result = subprocess.run(arguments, capture_output=True)
+    require(result.returncode == 0, 'OCI inspection failed; inspect operator diagnostics privately')
+    return result.stdout
+
+
+class DockerImages:
+    """Read immutable images and remove only this inspection's stopped containers."""
+    def __init__(self, runner=run):
+        self.run = runner
+        self.containers = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, error, traceback):
+        failures = []
+        for container in self.containers:
+            try:
+                self.run(['docker', 'rm', '--volumes', container])
+            except (ValueError, OSError):
+                failures.append(container)
+        require(not failures, 'Could not remove owned stopped inspection containers')
+
+    def manifest(self, reference, digest, size):
+        data = self.run(['docker', 'buildx', 'imagetools', 'inspect', reference, '--raw'])
+        # Docker CLI versions may append a display newline to otherwise exact bytes.
+        if len(data) == size + 1 and data.endswith(b'\n'):
+            data = data[:-1]
+        require(len(data) == size and sha(data) == digest, 'OCI manifest checksum or byte length differs from root pin')
+        value = json.loads(data, object_pairs_hook=unique)
+        require(value.get('schemaVersion') == 2, 'Unsupported OCI manifest schema')
+        return value
+
+    def inspect(self, pin):
+        reference = image_reference(pin)
+        value = self.manifest(reference, pin['sha256'], pin['bytes'])
+        if 'manifests' in value:
+            candidates = [item for item in value['manifests'] if item.get('platform', {}).get('os') == 'linux'
+                          and item.get('platform', {}).get('architecture') == 'amd64']
+            require(len(candidates) == 1, 'OCI index must identify one Linux AMD64 image')
+            child = candidates[0]
+            require(isinstance(child.get('digest'), str) and re.fullmatch('sha256:[0-9a-f]{64}', child['digest'])
+                    and type(child.get('size')) is int and 0 < child['size'] <= LIMIT, 'Invalid OCI platform manifest')
+            value = self.manifest(reference.split('@')[0] + '@' + child['digest'], child['digest'][7:], child['size'])
+        config = value.get('config', {}).get('digest')
+        require(isinstance(config, str) and re.fullmatch('sha256:[0-9a-f]{64}', config), 'OCI config identity missing')
+        observed = json.loads(self.run(['docker', 'image', 'inspect', reference]), object_pairs_hook=unique)
+        require(isinstance(observed, list) and len(observed) == 1, 'Expected one locally available pinned image')
+        image = observed[0]
+        require(image.get('Id') == config and image.get('Os') == 'linux' and image.get('Architecture') == 'amd64'
+                and canonical_image(reference) in [canonical_image(item) for item in image.get('RepoDigests', [])],
+                'Local image config, platform or repository digest differs')
+        return image
+
+    def agent(self, image, source_commit):
+        container = 'system-k8-inspect-' + uuid.uuid4().hex
+        self.containers.append(container)
+        self.run(['docker', 'create', '--name', container, '--network', 'none', '--read-only',
+                  '--entrypoint', '/bin/true', image['Id']])
+        with tempfile.TemporaryDirectory(prefix='system-k8-agent-') as temporary:
+            package = Path(temporary) / 'package'
+            self.run(['docker', 'cp', container + ':/opt/system-native', str(package)])
+            paths = list(package.rglob('*'))
+            require(package.is_dir() and not package.is_symlink() and len(paths) <= 8192
+                    and all(not path.is_symlink() and (path.is_file() or path.is_dir()) for path in paths)
+                    and sum(path.stat().st_size for path in paths if path.is_file()) <= 2 * 1024**3,
+                    'Agent package exceeds bounds or contains unsafe files')
+            manifest = agent_package.verify(package)
+            require(manifest['source']['gitCommit'] == source_commit and manifest['source']['dirty'] is False
+                    and manifest['platform']['os'] == 'Linux' and manifest['platform']['architecture'] == 'x86_64',
+                    'Agent package source or platform differs from selected image')
+            revision = manifest['application']['revision']
+            require(re.fullmatch('source:[0-9a-f]{64}', revision), 'Invalid verified Agent application revision')
+            return revision
+
+
+def generate(root, track, images):
+    selected, required = selection(root, track)
+    verified = {}
+    for name in required:
+        component = selected['components'][name]
+        pin = component['artifacts'][TARGET]
+        image = images.inspect(pin)
+        # These two labels identify System code. Dependency labels may identify
+        # packaging recipes instead of the upstream commit selected by the root.
+        if name in ('agent', 'studio'):
+            labels = image.get('Config', {}).get('Labels') or {}
+            require(labels.get('org.opencontainers.image.revision') == component['source_commit'],
+                    'System application image source differs from root')
+        verified[name] = image
+    components = {}
+    for name in required:
+        component = selected['components'][name]
+        row = dict(version=component['version'], source_commit=component['source_commit'],
+                   image=image_reference(component['artifacts'][TARGET]))
+        if name == 'agent':
+            row['application_revision'] = images.agent(verified[name], component['source_commit'])
+        components[name] = row
+    result = dict(schema_version=1, platform='linux-x86_64', components=components)
+    require(len(encoded(result)) <= LIMIT, 'Generated target metadata exceeds limit')
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--manifest', type=Path, required=True)
+    parser.add_argument('--track', choices=('general-release','early-release','developer-preview'), default='developer-preview')
+    parser.add_argument('--output', type=Path, required=True)
+    args = parser.parse_args()
+    require(args.manifest.is_file() and not args.manifest.is_symlink() and args.manifest.stat().st_size <= LIMIT,
+            'Root manifest must be a bounded regular file')
+    root = json.loads(args.manifest.read_bytes(), object_pairs_hook=unique)
+    require(not args.output.exists() and not args.output.is_symlink(), 'Refusing to overwrite target metadata')
+    with DockerImages() as images:
+        result = generate(root, args.track, images)
+    data = encoded(result)
+    with args.output.open('xb') as output:
+        output.write(data)
+    print(json.dumps(dict(target=TARGET, sha256=sha(data), bytes=len(data), built=False, published=False)))
+
+
+if __name__ == '__main__': main()

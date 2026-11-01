@@ -170,6 +170,7 @@ jobs:
       - run: python3 distribution/check_modules.py
       - run: python3 -W error distribution/runtime/test_runtime.py
       - run: python3 -B scripts/package-docker-track-test.py
+      - run: python3 -B scripts/package-kubernetes-track-test.py
       - run: go test -mod=readonly ./...
         working-directory: delivery/bridge
   studio-runtime:
