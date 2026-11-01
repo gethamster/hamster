@@ -183,6 +183,24 @@ pub(super) fn prepare_initial_selection(
         &resolved.release.artifacts,
         &config.release_dir,
     )?;
+    // Artifact staging serializes its working catalog. Adoption authenticates the
+    // original bytes, including whitespace, against the signed catalog digest.
+    let authenticated = stage::acquire(
+        source,
+        &engine.state,
+        &resolved.release.catalog.uri,
+        &resolved.release.catalog.sha256,
+        resolved.release.catalog.bytes,
+        None,
+    )?;
+    let parent = catalog
+        .parent()
+        .context("staged catalog directory missing")?;
+    let mut exact = tempfile::NamedTempFile::new_in(parent)?;
+    std::io::copy(&mut fs::File::open(authenticated)?, &mut exact)?;
+    exact.as_file().sync_all()?;
+    exact.persist(&catalog).map_err(|error| error.error)?;
+    fs::File::open(parent)?.sync_all()?;
     let signed = engine
         .state
         .read::<serde_json::Value>(&format!("release-{}.json", resolved.release.release_id))?
