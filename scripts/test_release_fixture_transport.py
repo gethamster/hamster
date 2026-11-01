@@ -21,7 +21,7 @@ class TransportTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name).resolve()
         release = 'd' * 64
-        tenant = 'release-' + release[:20] + '-preview'
+        tenant = 'rt-' + release[:12] + '-p'
         self.context = dict(release_id=release, digest='a' * 64, stage='developer-preview',
             workflow_run_id='123', project_id='test-project-123',
             identity=dict(tenant_id=tenant, operation_id=str(uuid.UUID(bytes=hashlib.sha256(

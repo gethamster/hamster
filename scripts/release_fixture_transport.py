@@ -31,20 +31,24 @@ def scope(context, expires, native_release_id):
     release = context['release_id']
     require(re.fullmatch(r'[a-f0-9]{64}', release)
             and re.fullmatch(r'[a-f0-9]{64}', context['digest']), 'Invalid release digest')
-    role = identity['tenant_id'].removeprefix('release-' + release[:20] + '-')
-    require(identity['tenant_id'] == 'release-' + release[:20] + '-' + role
-            and role in ('preview', 'early-1', 'early-2')
-            and (context['stage'] == ('developer-preview' if role == 'preview' else 'early-release')
-                 or role == 'preview' and context['stage'] == 'general-release'
+    role = identity['tenant_id'].removeprefix('rt-' + release[:12] + '-')
+    require(identity['tenant_id'] == 'rt-' + release[:12] + '-' + role
+            and role in ('p', 'e1', 'e2')
+            and (context['stage'] == ('developer-preview' if role == 'p' else 'early-release')
+                 or role == 'p' and context['stage'] == 'general-release'
                  and context.get('purpose') == 'baseline_repair'),
             'Only an enrolled release-owned tenant can receive a fixture')
     expected = str(uuid.UUID(bytes=hashlib.sha256(
         f"{release}:{context['workflow_run_id']}:{identity['tenant_id']}:provision".encode()).digest()[:16]))
-    require(identity['operation_id'] == expected and re.fullmatch(r'[0-9]+', identity['instance_id']),
+    kubernetes = identity.get('target') == 'kubernetes-linux-x86_64'
+    require(identity['operation_id'] == expected and (
+                identity['instance_id'] == identity['installation_id'] if kubernetes
+                else re.fullmatch(r'[0-9]+', identity['instance_id'])),
             'Release tenant operation or VM identity differs')
     require(str(uuid.UUID(identity['installation_id'])) == identity['installation_id'], 'Invalid installation identity')
     require(re.fullmatch(r'[a-z][a-z0-9-]{4,28}[a-z0-9]', context['project_id']), 'Invalid tenant GCP project')
-    require(re.fullmatch(r'[A-Za-z0-9._-]{1,128}', native_release_id), 'Invalid native release identity')
+    require(kubernetes and native_release_id is None or isinstance(native_release_id, str)
+            and re.fullmatch(r'[A-Za-z0-9._-]{1,128}', native_release_id), 'Invalid native release identity')
     require(type(expires) is int and time.time() < expires <= time.time() + 7200, 'Expired release fixture ownership')
     seed = context['seed']
     for key in ('actor_id', 'organization_id', 'conversation_id'):
@@ -60,10 +64,10 @@ def scope(context, expires, native_release_id):
     return expected
 
 
-def run(command, timeout=180):
+def run(command, timeout=180, env=None):
     try:
         result = subprocess.run(command, check=True, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, timeout=timeout)
+                                stderr=subprocess.DEVNULL, timeout=timeout, env=env)
     except (subprocess.SubprocessError, OSError) as error:
         raise RuntimeError('Release-owned guest transport command failed') from error
     require(len(result.stdout) <= 1024 * 1024, 'Oversized guest transport response')
@@ -225,6 +229,9 @@ def fixture_config(context, access, temporary, expires):
 
 
 def prepare(context, directory, expires, *, native_release_id, ssh_key_file=None):
+    if context['identity'].get('target') == 'kubernetes-linux-x86_64':
+        import release_fixture_kubernetes
+        return release_fixture_kubernetes.prepare(context, directory, expires)
     expected = scope(context, expires, native_release_id)
     directory = Path(directory).resolve()
     require(directory.is_dir() and directory.stat().st_uid == os.geteuid()
@@ -282,3 +289,10 @@ def prepare(context, directory, expires, *, native_release_id, ssh_key_file=None
                     failures.append(error)
             if failures:
                 raise RuntimeError('Release fixture transport cleanup was not verified') from failures[0]
+
+
+def collect(context, started_at, ended_at, directory):
+    require(context['identity'].get('target') == 'kubernetes-linux-x86_64',
+            'Namespace collection requires the Kubernetes production profile')
+    import release_fixture_kubernetes
+    return release_fixture_kubernetes.collect(context, started_at, ended_at, directory)
