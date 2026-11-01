@@ -168,11 +168,15 @@ Providing an empty canary map for preflight does not enable scheduling. After
 the supported readers are installed and target canaries qualified, an explicitly
 non-validation dispatch or the enabled schedule can perform the normal cycle.
 
-The tracks started from the existing signed Foundry v0.1.12 combination. They
-currently cover only `foundry-linux-x86_64`; developer preview enables release
-diagnostics while the other tracks leave them disabled. This
-combination includes the identity service required by the current Studio.
-Other deployment targets remain held until their matching artifacts are
-qualified. Merging this implementation does not install bridge readers, enroll
-canaries, or publish the new format; the rollout remains incomplete until real
-component and flag updates pass on the supported deployment adapters.
+The tracks started from the existing signed Foundry v0.1.12 combination.
+Developer preview also includes the matching `kubernetes-linux-x86_64` baseline,
+with the same Studio, Agent, and identity source versions. Its target lists the
+additional PostgreSQL and ingress images it requires. General and early release
+continue to hold Kubernetes installations until that target is qualified and
+promoted. Developer preview enables release diagnostics; the other tracks leave
+them disabled.
+
+Target enrollment does not establish runtime qualification. Other deployment
+targets remain held until their matching artifacts are qualified. The rollout
+remains incomplete until real component and flag updates pass on the supported
+deployment adapters.

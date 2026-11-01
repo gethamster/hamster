@@ -210,7 +210,7 @@
       }
     },
     "developer-preview": {
-      "generation": 6,
+      "generation": 7,
       "release_id": "foundry-v0.1.12",
       "components": {
         "agent": {
@@ -221,6 +221,11 @@
               "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/agent-3a51a88a2bf42ae4.tar.gz",
               "sha256": "3a51a88a2bf42ae4bf23bc45761e0dcbaace60c907586105cbf9ab63640dc823",
               "bytes": 37481600
+            },
+            "kubernetes-linux-x86_64": {
+              "uri": "oci://us-central1-docker.pkg.dev/oss-foundry/dashboard/native-agent@sha256:d0d43902d51c0c4f848bb7059c7b25b92e89a250b1409946996b6628f70c1e82",
+              "sha256": "d0d43902d51c0c4f848bb7059c7b25b92e89a250b1409946996b6628f70c1e82",
+              "bytes": 953
             }
           }
         },
@@ -276,6 +281,11 @@
               "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/studio-86d0fd3202bed6a0.tar.gz",
               "sha256": "86d0fd3202bed6a03fd54fb6068bb4e064ac768682194bb70a6fb2bd183e588a",
               "bytes": 19086521
+            },
+            "kubernetes-linux-x86_64": {
+              "uri": "oci://us-central1-docker.pkg.dev/oss-foundry/dashboard/platform-studio@sha256:b47d6ff80238dc98e95db25f54917abd40380ae45130670e787b7bac30febe67",
+              "sha256": "b47d6ff80238dc98e95db25f54917abd40380ae45130670e787b7bac30febe67",
+              "bytes": 1162
             }
           }
         },
@@ -287,6 +297,33 @@
               "uri": "gs://oss-foundry-system-artifacts/releases/foundry-v0.1.12/zitadel-b83bbc3d5a5feb2d.tar.gz",
               "sha256": "b83bbc3d5a5feb2d2305d5937c7d13d2287eeb9bc6003db067452143d96b72d4",
               "bytes": 52424995
+            },
+            "kubernetes-linux-x86_64": {
+              "uri": "oci://us-central1-docker.pkg.dev/oss-foundry/dashboard/zitadel@sha256:d9bdccf3ae352a456a475ad5adef921e1287a3cfd5f488b86c767f91ea32d521",
+              "sha256": "d9bdccf3ae352a456a475ad5adef921e1287a3cfd5f488b86c767f91ea32d521",
+              "bytes": 1609
+            }
+          }
+        },
+        "nginx": {
+          "version": "1.28.2-alpine",
+          "source_commit": "61141700fbe3bb03ee7379fd0a5cba5c9c5fc885",
+          "artifacts": {
+            "kubernetes-linux-x86_64": {
+              "uri": "oci://docker.io/nginxinc/nginx-unprivileged@sha256:7377697a821c131a924a7105fafbe7414db4e9fcc77a6f08f776f33f141ec3f8",
+              "sha256": "7377697a821c131a924a7105fafbe7414db4e9fcc77a6f08f776f33f141ec3f8",
+              "bytes": 6791
+            }
+          }
+        },
+        "postgres": {
+          "version": "17.11-bookworm",
+          "source_commit": "2603e26e245e558218728ee14e0a42dcb020dc7f",
+          "artifacts": {
+            "kubernetes-linux-x86_64": {
+              "uri": "oci://docker.io/library/postgres@sha256:839fbb5a4942a7758dd93e18b42ea5649807491a0545b5eeeb8f0b8bb11857a5",
+              "sha256": "839fbb5a4942a7758dd93e18b42ea5649807491a0545b5eeeb8f0b8bb11857a5",
+              "bytes": 6496
             }
           }
         }
@@ -304,6 +341,20 @@
             "openshell-kata",
             "sandbox-access",
             "sandbox-preview",
+            "studio",
+            "zitadel"
+          ]
+        },
+        "kubernetes-linux-x86_64": {
+          "manifest": {
+            "uri": "gs://oss-foundry-system-artifacts/releases/kubernetes-aa63c0a/fbef6421d8793226dd4faef613ad245a02e407a6fec9cc84f9ec693650578752.json",
+            "sha256": "fbef6421d8793226dd4faef613ad245a02e407a6fec9cc84f9ec693650578752",
+            "bytes": 1283
+          },
+          "components": [
+            "agent",
+            "nginx",
+            "postgres",
             "studio",
             "zitadel"
           ]

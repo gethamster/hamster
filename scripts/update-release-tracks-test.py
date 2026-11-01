@@ -35,6 +35,8 @@ class PublicationTests(unittest.TestCase):
         self.component['source_commit'] = 'a' * 40
         for artifact in self.component['artifacts'].values():
             artifact['sha256'] = 'b' * 64
+            if artifact['uri'].startswith('oci://'):
+                artifact['uri'] = artifact['uri'].rsplit('@sha256:', 1)[0] + '@sha256:' + artifact['sha256']
         self.event = {'schema_version': 1, 'component': 'studio',
                       'expected_component_sha256': tracks.digest(preview['components']['studio']),
                       'release': self.component,
@@ -82,9 +84,11 @@ class PublicationTests(unittest.TestCase):
         # This case exercises legacy native metadata independently of which
         # deployment target the committed bootstrap currently selects.
         target = 'local-linux-x86_64'
-        selected['targets'][target] = selected['targets'].pop(original_target)
+        descriptor = selected['targets'][original_target]
+        selected['targets'] = {target: descriptor}
+        selected['components'] = {name: selected['components'][name] for name in descriptor['components']}
         for component in selected['components'].values():
-            component['artifacts'][target] = component['artifacts'].pop(original_target)
+            component['artifacts'] = {target: component['artifacts'][original_target]}
         native = {'artifacts': {
             name: dict(component['artifacts'][target], version=component['version'], source_commit=component['source_commit'])
             for name, component in selected['components'].items() if target in component['artifacts']
