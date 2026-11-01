@@ -107,3 +107,20 @@ jobs:
           EARLY_SECONDS: ${{ vars.SYSTEM_RELEASE_EARLY_SECONDS || '1800' }}
         run: |
           python3 scripts/release-track-automation.py reconcile --tools-dir release-tools/scripts --observations 32 --preview-seconds "$PREVIEW_SECONDS" --early-seconds "$EARLY_SECONDS"
+      - name: Report bounded SDK failure categories
+        if: failure()
+        run: |
+          python3 - <<'PYDIAG'
+          import json, pathlib, re
+          root = pathlib.Path.home() / '.config/gcloud/logs'
+          logs = sorted(root.rglob('*.log'), key=lambda path: path.stat().st_mtime)[-10:]
+          for path in logs:
+              text = path.read_bytes()[-1048576:].decode('utf-8', 'replace')
+              # Only fixed-shape error identifiers leave SDK logs; never print
+              # command arguments, credentials, response bodies or resource IDs.
+              permissions = sorted(set(re.findall(r"Permission ['\"]([a-z][a-z0-9_.]{1,100})['\"] denied", text)))
+              classes = sorted(set(re.findall(r"\b([A-Z][A-Za-z]{1,70}(?:Error|Exception))\b", text)))
+              statuses = sorted(set(re.findall(r"(?:HTTPError|status(?:_code)?[=:]?)[: ]+([45][0-9]{2})\b", text)))
+              if permissions or classes or statuses:
+                  print(json.dumps({'sdk_log': path.name, 'permissions': permissions, 'error_classes': classes, 'http_statuses': statuses}))
+          PYDIAG
