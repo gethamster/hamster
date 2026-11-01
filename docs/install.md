@@ -267,6 +267,24 @@ UUIDs. The packaged component catalog preserves its established UUIDs.
 The Studio database migrator accepts only the exact recorded historical SQL
 checksums and applies the canonical schema names in a forward migration.
 
+Acceptance signing is a coordinated Studio/Releases contract change. Before
+replacing the producer and verifier together, reconcile persisted acceptances
+and drain dispatched release operations while the matching deployed pair is
+still available. Read Releases' authenticated
+`GET /v1/releases/{key}?tenant_id={tenant_id}&project_id={project_id}` using the
+original release idempotency key and owning tenant/project. Match its receipt
+to Studio's stored operation and accepted checkpoint; an unknown or unfinished
+release needs reconciliation before rollout. Studio's `decisions.get` tool with
+`decisionId` reads the owning human-decision receipt when applicable.
+
+Preserve stored proof bytes, signatures, operation IDs, and immutable request
+hashes. Re-signing an existing acceptance changes the request identity and is
+not a migration. A restart or configuration rename does not migrate accepted
+proofs. **Production preflight is pending:** inventory retained acceptances,
+resolve any that still require promotion, and record the completed release
+reconciliation before deploying the new producer/verifier pair. Source checks
+alone do not establish that production state is ready.
+
 Private installer receipts and environment files require an operator migration
 before this version can adopt an older installation. Update their profile and
 configuration field names while preserving the stored identities, credentials,
