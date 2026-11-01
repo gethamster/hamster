@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {publicOrigin, validateConfig, installedProof, sandboxProof, conversationContext, validateIdentity} from './release-public-smoke.mjs';
+import {publicOrigin, validateConfig, installedProof, sandboxProof, conversationContext, validateIdentity, observationMinimum} from './release-public-smoke.mjs';
 const hash = 'a'.repeat(64);
 const config = {schema_version: 1, producer: 'gethamster/oss-system/.github/workflows/release-tracks.yml@refs/heads/main', workflow_run_id: '123', release_id: 'candidate-1', stage: 'developer-preview', manifest_digest: hash, tenant_id: 'release-test-1', installation_id: 'install-1', instance_id: 'instance-1', target: 'linux-amd64', public_url: 'https://release-test.example', identity_file: '/private/identity.json', state_file: '/private/state.json', artifacts: {studio: '1.0.0'}, artifact_digests: {studio: hash}, feature_flags: {'studio.release-details': true}, initial_track: 'general-release', initial_manifest_digest: hash, initial_evidence_uri: 'gs://test-evidence/immutable/initial.json', evidence_uri: 'gs://test-evidence/immutable/final.json', preview: {conversation_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', sandbox_name: 'sandbox-1', port: 8080, body_marker: 'release-test-marker'}};
 function report() { return {status: {installed_track: config.stage, manifest_digest: hash, installed: {target: config.target, artifacts: config.artifacts}, artifact_digests: config.artifact_digests, feature_flags: config.feature_flags, phase: 'ready'}}; }
@@ -62,4 +62,17 @@ test('federated credentials require the configured HTTPS authority and explicit 
   assert.deepEqual(validateIdentity(identity, config.public_url), {credentialOrigin: config.public_url});
   assert.deepEqual(validateIdentity({...identity, provider: 'Hamster', issuer_origin: 'https://identity.example.test'}, config.public_url), {provider: 'Hamster', credentialOrigin: 'https://identity.example.test'});
   for (const patch of [{provider: 'Hamster'}, {provider: 'Hamster', issuer_origin: 'http://identity.example.test'}, {provider: 'Hamster', issuer_origin: 'https://name:secret@identity.example.test'}, {provider: 'Hamster', issuer_origin: config.public_url}, {provider: 'Hamster\nInjected', issuer_origin: 'https://identity.example.test'}, {issuer_origin: 'https://identity.example.test'}]) assert.throws(() => validateIdentity({...identity, ...patch}, config.public_url));
+});
+
+test('general smoke is isolated to explicit baseline repair and never gains a release window', () => {
+  assert.throws(() => validateConfig({...config, stage: 'general-release'}, 'qualify'));
+  const repair = {...config, stage: 'general-release', purpose: 'baseline_repair'};
+  assert.equal(observationMinimum(repair), 0);
+  assert.equal(validateConfig(repair, 'qualify'), repair);
+  assert.equal(validateConfig({...repair, observation_seconds: 0}, 'qualify').observation_seconds, 0);
+  assert.throws(() => validateConfig({...repair, observation_seconds: 1}, 'qualify'));
+  assert.throws(() => validateConfig({...repair, purpose: 'release'}, 'qualify'));
+  assert.throws(() => validateConfig({...config, purpose: 'baseline_repair'}, 'qualify'));
+  assert.equal(observationMinimum(config), 300);
+  assert.equal(observationMinimum({...config, stage: 'early-release'}), 1800);
 });

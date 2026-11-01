@@ -19,9 +19,18 @@ export function publicOrigin(value) {
   assert.ok(!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname));
   return url.origin;
 }
+export function observationMinimum(input) {
+  if (input.stage === 'general-release') {
+    assert.equal(input.purpose, 'baseline_repair', 'General testing requires explicit baseline repair enrollment.');
+    return 0;
+  }
+  assert.equal(input.purpose, undefined, 'Baseline repair cannot authorize a normal release stage.');
+  assert.ok(['developer-preview', 'early-release'].includes(input.stage));
+  return input.stage === 'developer-preview' ? 300 : 1800;
+}
 export function validateConfig(input, mode) {
   assert.equal(input.schema_version, 1);
-  assert.ok(['developer-preview', 'early-release'].includes(input.stage));
+  observationMinimum(input);
   assert.match(input.manifest_digest, digest);
   assert.ok(typeof input.release_id === 'string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(input.release_id));
   assert.match(input.workflow_run_id, /^[1-9][0-9]*$/);
@@ -42,9 +51,9 @@ export function validateConfig(input, mode) {
     assert.match(input.evidence_uri, /^gs:\/\/[^/]+\/[^?#]+$/);
     assert.match(input.initial_evidence_uri, /^gs:\/\/[^/]+\/[^?#]+$/);
     assert.notEqual(input.evidence_uri, input.initial_evidence_uri);
-    const minimum = input.stage === 'developer-preview' ? 300 : 1800;
+    const minimum = observationMinimum(input);
     const observation = input.observation_seconds ?? minimum;
-    assert.ok(Number.isInteger(observation) && observation >= minimum && observation <= minimum + 300, 'Observation cannot shorten the stage window or exceed its five-minute alignment allowance.');
+    assert.ok(Number.isInteger(observation) && observation >= minimum && observation <= (minimum === 0 ? 0 : minimum + 300), 'Observation cannot shorten the stage window or exceed its five-minute alignment allowance.');
     const preview = input.preview;
     assert.ok(preview, 'A release-owned running sandbox preview fixture is required.');
     assert.match(preview.conversation_id, uuid);
@@ -274,7 +283,7 @@ export async function execute(config, mode, output) {
   let state; let session; let failure;
   async function persist(prefix, evidenceUri) {
     const finished = Math.floor(Date.now() / 1000);
-    const observationSeconds = observed.observation_finished_at ? observed.observation_finished_at - observed.observation_started_at : 0;
+    const observationSeconds = observationMinimum(config) > 0 && observed.observation_finished_at ? observed.observation_finished_at - observed.observation_started_at : 0;
     const evidence = {schema_version: 1, mode, workflow_run_id: config.workflow_run_id, release_id: config.release_id, tenant_id: config.tenant_id, stage: config.stage, manifest_digest: config.manifest_digest, public_url: publicOrigin(config.public_url), started_at: started, finished_at: finished, observation_seconds: observationSeconds, checks, errors, observed};
     const bytes = JSON.stringify(evidence, null, 2) + '\n'; const evidenceFile = join(output, `${prefix}-evidence.json`);
     await writeFile(evidenceFile, bytes, {mode: 0o600}); await chmod(evidenceFile, 0o600);
@@ -299,8 +308,8 @@ export async function execute(config, mode, output) {
       installedProof(await json(await context.request.get('/api/v1/system/updates')), await json(await context.request.get('/api/v1/system/features')), config);
       clean(); assert.equal(processIds.size, 1, 'Live process telemetry is required.');
       observed.observation_started_at = Math.floor(Date.now() / 1000);
-      console.log(JSON.stringify({status: 'observing', ...await persist('initial-browser', config.initial_evidence_uri), observation_seconds: config.observation_seconds ?? (config.stage === 'developer-preview' ? 300 : 1800)}));
-      const until = Date.now() + (config.observation_seconds ?? (config.stage === 'developer-preview' ? 300 : 1800)) * 1000;
+      console.log(JSON.stringify({status: 'observing', ...await persist('initial-browser', config.initial_evidence_uri), observation_seconds: config.observation_seconds ?? observationMinimum(config)}));
+      const until = Date.now() + (config.observation_seconds ?? observationMinimum(config)) * 1000;
       while (Date.now() < until) {
         await page.waitForTimeout(Math.min(30000, Math.max(1, until - Date.now())));
         const persisted = await json(await context.request.get(`/api/v1/threads/${state.thread_id}`));
