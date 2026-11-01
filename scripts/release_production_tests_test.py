@@ -156,12 +156,13 @@ class ProductionTests(unittest.TestCase):
         ready = {'state': 'ready', 'operation_id': 'original-operation'}
         manager.call.side_effect = [None, production.ManagerTransportUncertain('PUT'), ready]
         request = {'initial_track': 'general-release', 'initial_candidate_digest': 'a' * 64}
+        deadline = time.time() + 60
         with mock.patch.object(production.time, 'sleep'):
-            self.assertIs(production.provision(manager, 'release-owned-preview', request, time.time() + 60), ready)
+            self.assertIs(production.provision(manager, 'release-owned-preview', request, deadline), ready)
         self.assertEqual(manager.call.call_args_list, [
-            mock.call('GET', '/v1/tenants/release-owned-preview', missing=True),
-            mock.call('PUT', '/v1/tenants/release-owned-preview', request),
-            mock.call('GET', '/v1/tenants/release-owned-preview', missing=True)])
+            mock.call('GET', '/v1/tenants/release-owned-preview', missing=True, deadline=deadline),
+            mock.call('PUT', '/v1/tenants/release-owned-preview', request, deadline=deadline),
+            mock.call('GET', '/v1/tenants/release-owned-preview', missing=True, deadline=deadline)])
 
     def test_uncertain_and_busy_provisioning_reuses_exact_pending_request_and_operation(self):
         manager = mock.Mock()
@@ -227,7 +228,7 @@ class ProductionTests(unittest.TestCase):
              mock.patch.object(production.time, 'sleep') as sleep:
             with self.assertRaisesRegex(RuntimeError, 'provisioning did not complete'):
                 production.provision(manager, 'release-owned-preview', {}, 60)
-        manager.call.assert_called_once_with('GET', '/v1/tenants/release-owned-preview', missing=True)
+        manager.call.assert_called_once_with('GET', '/v1/tenants/release-owned-preview', missing=True, deadline=60)
         sleep.assert_not_called()
 
     def test_cleanup_deduplicates_baseline_and_preview_ownership(self):
@@ -508,6 +509,17 @@ class ManagerLockRetryTests(unittest.TestCase):
         self.assertEqual(failure.exception.status,423)
         self.assertEqual(self.clock,120)
         self.assertEqual(request.call_count,40)
+
+    def test_inner_lock_wait_cannot_send_after_outer_provisioning_deadline(self):
+        with mock.patch.object(production.subprocess, 'check_output', return_value='fixture-token'), \
+             mock.patch.object(production.urllib.request, 'urlopen', side_effect=lambda *args, **kwargs: (_ for _ in ()).throw(self.error())) as request, \
+             mock.patch.object(production.time, 'monotonic', side_effect=lambda: self.clock), \
+             mock.patch.object(production.time, 'time', side_effect=lambda: self.clock), \
+             mock.patch.object(production.time, 'sleep', side_effect=self.sleep):
+            with self.assertRaises(production.ManagerDeadlineExpired):
+                self.manager.call('PUT', '/v1/tenants/test', {}, deadline=5)
+        self.assertEqual(request.call_count, 2)
+        self.assertEqual([call.kwargs['timeout'] for call in request.call_args_list], [5, 2])
 
     def test_authorization_conflict_and_unconfirmed_423_fail_without_retry(self):
         cases=[(403,None),(409,None),(423,{'success':False,'error':{'code':'other','retryable':True}}),

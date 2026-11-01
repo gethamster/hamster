@@ -74,7 +74,7 @@ class Manager:
         self.url = config['manager_url'].rstrip('/')
         self.invoker = config.get('manager_invoker_service_account')
 
-    def call(self, method, path, body=None, missing=False):
+    def call(self, method, path, body=None, missing=False, deadline=None):
         # Tokens remain in memory, never command arguments or release evidence.
         command = ['gcloud', 'auth', 'print-identity-token']
         if self.invoker:
@@ -86,8 +86,11 @@ class Manager:
             headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'},
             data=None if body is None else json.dumps(body).encode())
         def send():
+            remaining = 140 if deadline is None else deadline - time.time()
+            if remaining <= 0:
+                raise ManagerDeadlineExpired('Tenant manager provisioning deadline expired')
             try:
-                with urllib.request.urlopen(request, timeout=140) as response:
+                with urllib.request.urlopen(request, timeout=min(140, remaining)) as response:
                     status, raw = response.status, response.read(2 * 1024**2)
             except urllib.error.HTTPError as error:
                 if missing and error.code == 404:
@@ -136,6 +139,10 @@ class ManagerTransportUncertain(RuntimeError):
 
     def __init__(self, method):
         super().__init__(f'Tenant manager {method} transport ended without confirmation')
+
+
+class ManagerDeadlineExpired(RuntimeError):
+    """No further request may start after the owning provisioning deadline."""
 
 
 def stable_selection(manager, config):
@@ -213,7 +220,9 @@ def provision(manager, tenant, request, deadline):
     path = '/v1/tenants/' + tenant
     while time.time() < deadline:
         try:
-            current = manager.call('GET', path, missing=True)
+            current = manager.call('GET', path, missing=True, deadline=deadline)
+        except ManagerDeadlineExpired:
+            break
         except ManagerTransportUncertain:
             # Never repeat a write until the same tenant can be reconciled.
             time.sleep(min(10, max(0, deadline - time.time())))
@@ -225,7 +234,9 @@ def provision(manager, tenant, request, deadline):
         if time.time() >= deadline:
             break
         try:
-            current = manager.call('PUT', path, request)
+            current = manager.call('PUT', path, request, deadline=deadline)
+        except ManagerDeadlineExpired:
+            break
         except (ManagerTransportUncertain, ManagerMutationLocked):
             current = None
         except ManagerError as error:
