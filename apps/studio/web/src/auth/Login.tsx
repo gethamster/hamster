@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { HamsterLogo } from '../components/HamsterLogo';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Field } from '../admin/AdminControls';
@@ -141,7 +142,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
   const normalLogin = !flow && !recovery && screen === 'login';
   function changeScreen(next: typeof screen) { restart(); setScreen(next); setError(''); }
   return <main className="flex min-h-screen items-center justify-center bg-background p-6"><div className="grid w-full max-w-sm gap-5">
-    <div><h1 className="text-2xl font-semibold">{config?.mode === 'dashboard' ? 'Your teams' : 'Studio'}</h1><p className="mt-2 text-sm text-muted-foreground">{flow ? flow.enrollment ? 'Set up your authenticator to finish signing in.' : 'Verify your authenticator code.' : recovery ? 'Choose your new password.' : screen === 'setup' ? 'Create your account.' : screen === 'recover' ? 'Request a password recovery link.' : 'Sign in to your workspace.'}</p></div>
+    <div><div className="mb-6 flex justify-center" role="img" aria-label="Hamster"><HamsterLogo size={40} /></div><h1 className="text-2xl font-semibold">{flow ? 'Verify sign-in' : recovery ? 'Reset password' : screen === 'setup' ? 'Create your account' : screen === 'recover' ? 'Recover your account' : 'Sign in'}</h1><p className="mt-2 text-sm text-muted-foreground">{flow ? flow.enrollment ? 'Set up your authenticator to finish signing in.' : 'Verify your authenticator code.' : recovery ? 'Choose your new password.' : screen === 'setup' ? 'Create your account.' : screen === 'recover' ? 'Request a password recovery link.' : 'Sign in to your workspace.'}</p></div>
     {(error || sessionError) && <p role="alert" className="text-sm text-destructive">{error || sessionError}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {invalidRecovery && <p role="alert" className="text-sm text-destructive">This recovery link is invalid. Request a new link to reset your password.</p>}
