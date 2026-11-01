@@ -12,10 +12,13 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
 import time
+
+from release_track_source import production_prefix
 
 
 def run(*args):
@@ -189,6 +192,82 @@ def preflight(envelope, key, tools, directory):
             'published': False, 'source_changes': False}
 
 
+def smoke_candidate(payload, result, key, tools, directory, commit, repository):
+    """Verify frozen metadata and the real configuration consumer, then attest."""
+    sys.path.insert(0, str(tools))
+    rollout = importlib.import_module('track_rollout')
+    def storage_run(args, **options):
+        if args and args[0] == 'gcloud':
+            args = [args[0], '--project=oss-foundry', *args[1:]]
+        return rollout.release.run(args, **options)
+    storage = rollout.release.Storage(storage_run)
+    digest, destination = result['digest'], result['destination']
+    frozen = storage.get(rollout.snapshot_uri(digest))
+    if frozen is None:
+        raise ValueError('Frozen smoke input is unavailable')
+    manifest = rollout.verify(frozen[0], key)
+    entry = manifest['tracks'][destination]
+    if (rollout.tracks.digest(entry) != digest
+            or json.loads(payload.read_bytes()) != manifest):
+        raise ValueError('Smoke input differs from the frozen signed destination')
+    if storage.get(rollout.track_smoke.uri(digest)):
+        rollout.track_smoke.read(storage, digest, destination, entry, entry, key, time.time())
+        return
+    run_id = os.environ.get('GITHUB_RUN_ID', '')
+    if (not re.fullmatch(r'[1-9][0-9]*', run_id)
+            or os.environ.get('GITHUB_REF') != 'refs/heads/main'
+            or os.environ.get('GITHUB_WORKFLOW_REF') != repository + '/.github/workflows/release-tracks.yml@refs/heads/main'):
+        raise ValueError('Only the protected main release workflow can attest smokes')
+    workflow = api(repository, 'actions/runs/' + run_id)
+    if (workflow['head_sha'] != commit or workflow['head_branch'] != 'main'
+            or workflow['path'] != '.github/workflows/release-tracks.yml'
+            or workflow['head_repository']['full_name'] != repository):
+        raise ValueError('Smoke workflow provenance differs from accepted main')
+    spec = importlib.util.spec_from_file_location('system_smoke_targets', Path(__file__).with_name('update-release-tracks.py'))
+    verifier = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(verifier)
+    target_dir = directory / ('smoke-targets-' + digest)
+    target_dir.mkdir()
+    verifier.verify_targets({'tracks': {'developer-preview': entry}}, {'targets': entry['targets']},
+                            rollout.tracks, rollout.release, key, target_dir)
+    studio_commit = entry['components']['studio']['source_commit']
+    # The ignored test is only a harness. Its production evaluator and wire
+    # types must be exactly those in the selected Studio component.
+    for file in ('features.rs', 'wire.rs'):
+        source = 'apps/studio/server/src/system_updates/' + file
+        try:
+            selected = run('git', 'show', studio_commit + ':' + source)
+        except subprocess.CalledProcessError:
+            run('git', 'fetch', '--no-tags', 'origin', studio_commit)
+            selected = run('git', 'show', studio_commit + ':' + source)
+        current = Path(source).read_text()
+        if production_prefix(selected) != production_prefix(current):
+            raise ValueError('Selected Studio feature evaluator differs from the workflow harness')
+    targets = rollout.track_smoke.required_targets(entry)
+    for target in sorted(targets):
+        resolved = json.loads(run('cargo', 'run', '--locked', '-q', '-p', 'system-setup', '--bin', 'system',
+                                  '--', 'tracks', 'resolve', str(payload), destination, target))
+        if resolved['manifest_digest'] != digest or resolved['release'] != entry:
+            raise ValueError('System consumer resolved a different configuration')
+    env = dict(os.environ, SYSTEM_RELEASE_SMOKE_PAYLOAD=str(payload.resolve()),
+               SYSTEM_RELEASE_SMOKE_TRACK=destination, SYSTEM_RELEASE_SMOKE_EXPECTED_DIGEST=digest)
+    output = subprocess.check_output([
+        'cargo', 'test', '--locked', '--manifest-path', 'apps/studio/server/Cargo.toml',
+        '-p', 'studio', '--lib', 'system_updates::features::tests::release_smoke_fixture',
+        '--', '--ignored', '--exact'], env=env, text=True)
+    if not re.search(r'test result: ok\. 1 passed;', output):
+        raise ValueError('Exact Studio configuration smoke did not execute once')
+    checks = sorted(rollout.track_smoke.CHECKS | {'feature-defaults'})
+    receipt = dict(schema_version=1, entry_digest=digest, track=destination, source_commit=commit,
+                   studio_source_commit=studio_commit,
+                   workflow_run_id=int(run_id), checked_at=int(time.time()),
+                   targets={target: dict(status='passed', checks=checks) for target in targets})
+    receipt_file, signed = directory / (digest + '-smoke.json'), directory / (digest + '-smoke.signed.json')
+    receipt_file.write_bytes(rollout.tracks.encoded(receipt))
+    rollout.release.sign(receipt_file, key, signed, validator=rollout.track_smoke.validate)
+    storage.immutable(signed, rollout.track_smoke.uri(digest))
+
+
 def publish_private_mirror(path, commit, repository, tools, key):
     """Mirror verified bytes privately without changing the binary Latest release."""
     if run('gh', 'api', f'repos/{repository}', '--jq', '.private') != 'true':
@@ -235,7 +314,6 @@ def main():
     parser.add_argument('operation', choices=['component', 'reconcile', 'preflight'])
     parser.add_argument('--event-uri')
     parser.add_argument('--tools-dir', type=Path, required=True)
-    parser.add_argument('--canaries', type=Path)
     parser.add_argument('--observations', type=int, default=1)
     parser.add_argument('--preview-seconds', type=int, default=300)
     parser.add_argument('--early-seconds', type=int, default=1800)
@@ -254,6 +332,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='system-track-automation-') as temporary:
         root = Path(temporary)
         proposal = root / 'proposed.json'
+        result = {'status': 'qualifying'}
         if args.operation == 'component':
             if not args.event_uri:
                 raise ValueError('signed component event URI is required')
@@ -266,8 +345,6 @@ def main():
                     '--envelope', str(envelope), '--public-key', str(key), '--repository', '.', '--commit', commit)
                 print(json.dumps(preflight(envelope, key, tools, root)))
                 return
-            if not args.canaries:
-                raise ValueError('explicitly enrolled canary configuration is required')
             pending = pending_component(root, tools)
             if pending:
                 print(json.dumps(propose(pending, repository)))
@@ -280,19 +357,29 @@ def main():
             run('python3', str(publisher), 'sign', '--payload', 'distribution/tracks.json',
                 '--envelope', str(envelope), '--public-key', str(key), '--repository', '.', '--commit', commit)
             published = False
-            for attempt in range(args.observations):
+            attempt, smokes = 0, 0
+            while attempt < args.observations:
                 output = run('python3', str(publisher), 'cycle', '--repository', '.', '--commit', commit,
-                             '--public-key', str(key), '--canaries', str(args.canaries),
+                             '--public-key', str(key),
                              '--envelope', str(envelope), '--output', str(proposal),
                              '--preview-seconds', str(args.preview_seconds),
                              '--early-seconds', str(args.early_seconds))
                 print(output, flush=True)
-                published = json.loads(output).get('published') is True
-                if proposal.exists():
+                result = json.loads(output)
+                published = result.get('published') is True
+                if result.get('status') == 'smoke-required':
+                    smoke_candidate(proposal, result, key, tools, root, commit, repository)
+                    proposal.unlink()
+                    smokes += 1
+                    if smokes > 3:
+                        raise ValueError('Smoke cycle did not advance')
+                    continue
+                attempt += 1
+                if proposal.exists() or result.get('status') in ('current', 'held'):
                     break
-                if attempt + 1 < args.observations:
+                if attempt < args.observations:
                     time.sleep(60)
-        result = propose(proposal, repository) if proposal.exists() else {'status': 'qualifying'}
+        result = propose(proposal, repository) if proposal.exists() else result
         if args.operation == 'reconcile':
             # The qualified SRE cycle already publishes and reads back the signed
             # private GCS channel. Repository visibility is unrelated to promotion.

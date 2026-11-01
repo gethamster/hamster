@@ -145,20 +145,43 @@ The source checkout can be inferred from an in-checkout artifact directory or
 supplied through the trusted publisher's `SYSTEM_COMPONENT_SOURCE_REPO` setting.
 
 The SRE `publish-tracks.py` tool signs only the accepted System manifest or an
-exact derived qualification snapshot. Its `cycle` command retains the snapshot,
-canary assignments, observation history, and publication receipts in the
+exact derived qualification snapshot. Its `cycle` command retains the frozen
+source and destination entries, observations, and publication receipts in the
 existing GCS control store. It proposes early release after five minutes of
-continuous healthy observations and general release after thirty minutes.
+healthy actual developer-preview usage and general release after thirty minutes
+of healthy actual early-release usage. There is no dedicated canary pool or
+manual browser-attestation gate.
+
+The existing hosted runtime collector writes complete population snapshots to
+`runtime-status/release-tracks.json`. Qualification checks actual installed
+track/digest, versions, flags, service readiness, and process-specific HTTP error
+counters. Missing, stale, failed, or empty populations hold; errors, restarts,
+changes in population, and counter regressions restart the health window.
+Ordinary local/self-hosted installations gain no cloud credentials or mandatory
+reporter, and Foundry remains its own build environment.
+
+The scheduled workflow can take 32 observations one minute apart, enough to
+complete the default thirty-minute window within one run. Configuration smokes
+do not consume that observation budget. Current, blocked, or proposal states
+exit promptly; a blocked observation is persisted before the next scheduled
+attempt. Qualification never bridges a report gap longer than 90 seconds.
+
+Before observing a frozen candidate, the protected workflow verifies signed
+artifact metadata and resolves its exact configuration through the real System
+reader. It runs the Studio feature-default test with that exact payload, track,
+and digest, explicitly requiring one successful test. It signs the fixed
+`artifact-integrity`, `configuration-validation`, and `feature-defaults` result
+at `releases/tracks/<entry-digest>/smoke.json` only after those commands pass.
+The test executes no downloaded application binaries, provisions no environment,
+and requires no model-provider credentials. Full Mac/Docker installation flows
+remain delivery verification, not a per-promotion infrastructure requirement.
+
 `SYSTEM_RELEASE_PREVIEW_SECONDS` and `SYSTEM_RELEASE_EARLY_SECONDS` configure
-these delays in the workflow; they default to 300 and 1800 seconds. The
-automation CLI accepts `--preview-seconds` and `--early-seconds` with the same
-defaults. Values must be integers from 1 through 86400. A new qualification
-candidate records its delay durably; changing the settings does not shorten
-or restart qualification already in progress. The recorded delay also applies
-to flag-only candidates.
-Canaries run the destination's actual flag configuration. Browser receipts are
-written through the authenticated controller and bound to the installed
-candidate, target, and instance. Stale or failed evidence holds promotion.
+the delays; defaults remain 300 and 1800 seconds. The automation CLI accepts
+`--preview-seconds` and `--early-seconds`, with integer values from 1 through
+86400. Each candidate retains its original delay through retries and policy
+changes. Differing destination flags are tested against the exact destination
+configuration before publication; users are never assigned hidden flags.
 
 The workflow reuses `OSS_CI_APP_ID` and `OSS_CI_APP_PRIVATE_KEY` only for
 read-only contents access to the private `oss-sre` tooling checkout. The shared
@@ -222,20 +245,17 @@ Use it to verify private access and signing before the reader-first rollout
 permits new-format publication.
 
 Scheduled publication remains disabled unless
-`SYSTEM_RELEASE_AUTOMATION_ENABLED=true` and `SYSTEM_RELEASE_CANARIES` is set.
-Providing an empty canary map for preflight does not enable scheduling. After
-the supported readers are installed and target canaries qualified, an explicitly
-non-validation dispatch or the enabled schedule can perform the normal cycle.
+`SYSTEM_RELEASE_AUTOMATION_ENABLED=true`. After the supported readers and hosted
+telemetry collector are installed, an explicitly non-validation dispatch or the
+enabled schedule can perform the normal cycle. Missing smoke evidence or actual
+track populations hold promotion.
 
-The tracks started from the existing signed Foundry v0.1.12 combination.
-Developer preview also includes the matching `kubernetes-linux-x86_64` baseline,
-with the same Studio, Agent, and identity source versions. Its target lists the
-additional PostgreSQL and ingress images it requires. General and early release
-continue to hold Kubernetes installations until that target is qualified and
-promoted. Developer preview enables release diagnostics; the other tracks leave
-them disabled.
+The checked-in manifest is the current source of component and target versions.
+Introducing a target requires its exact immutable metadata and artifacts before
+it can be selected. Installation and update checks remain adapter-specific;
+missing artifacts or an incompatible forward update hold the installation.
 
-Target enrollment does not establish runtime qualification. Other deployment
-targets remain held until their matching artifacts are qualified. The rollout
-remains incomplete until real component and flag updates pass on the supported
-deployment adapters.
+Metadata coverage alone does not establish runtime health. Delivery remains
+incomplete until real component and flag changes pass on the supported adapters;
+ongoing promotion uses the credential-free configuration checks and actual
+source-track population described above.
