@@ -155,18 +155,23 @@ fn stored_authority_field_migrates_without_changing_tenant_or_principal() {
     let mut binding = store.prepare("tenant-a").expect("tenant");
     binding.studio_ca_pem = Some("retained public trust".into());
     let mut stored = serde_json::to_value(&binding).expect("binding JSON");
-    let fields = stored.as_object_mut().unwrap();
-    let trust = fields.remove("studio_ca_pem").unwrap();
+    let fields = stored.as_object_mut().expect("binding object");
+    let trust = fields.remove("studio_ca_pem").expect("stored public trust");
     fields.insert("legacy_ca_pem".into(), trust);
     let path = root.path().join("bindings.json");
     fs::write(
         &path,
-        serde_json::to_vec(&serde_json::json!({"tenant-a":stored})).unwrap(),
+        serde_json::to_vec(&serde_json::json!({"tenant-a":stored})).expect("legacy binding JSON"),
     )
-    .unwrap();
+    .expect("write legacy binding");
     let reopened = Store::open(root.path()).expect("migrate stored authority field");
-    assert_eq!(reopened.binding("tenant-a").unwrap(), Some(binding));
-    let canonical: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(
+        reopened.binding("tenant-a").expect("read binding"),
+        Some(binding)
+    );
+    let canonical: serde_json::Value =
+        serde_json::from_slice(&fs::read(path).expect("read canonical state"))
+            .expect("canonical binding JSON");
     assert_eq!(
         canonical["tenant-a"]["studio_ca_pem"],
         "retained public trust"

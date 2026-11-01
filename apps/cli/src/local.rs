@@ -2,7 +2,6 @@ use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use std::{fs::File, io::Read, path::Path};
 use system_setup::{Manifest, Operation};
-use uuid::Uuid;
 
 // Read only installer-owned inputs. Delivery owns its database, configuration,
 // account homes, and all mutations behind the setup API.
@@ -27,10 +26,9 @@ fn projects(scope: &str) -> Result<Vec<(&'static str, String)>> {
     Ok(slugs
         .iter()
         .map(|slug| {
-            let name = format!("https://horde.sh/installations/{scope}/projects/{slug}");
             (
                 *slug,
-                Uuid::new_v5(&Uuid::NAMESPACE_URL, name.as_bytes()).to_string(),
+                system_setup::component_catalog::project_id(scope, slug),
             )
         })
         .collect())
@@ -195,7 +193,7 @@ mod tests {
         let state = State::new("standalone");
         fs::write(
             state.0.join("config/operational-observations.json"),
-            r#"{"schema_version":1,"scope":"standalone","projects":[{"schema_version":1,"project_id":"cf138992-6bec-59f7-bbe8-8218a9ed3312","enabled":false,"tenant_id":"standalone","telemetry_project_id":"system-operations","diagnostic_thread_id":"studio-operations","endpoint":"http://signals:8080/v1/observations","token_file":"/run/system/telemetry/token","start_cursor":0}]}"#,
+            r#"{"schema_version":1,"scope":"standalone","projects":[{"schema_version":1,"project_id":"cf138992-6bec-59f7-bbe8-8218a9ed3312","enabled":false,"tenant_id":"standalone","telemetry_project_id":"system-operations","diagnostic_thread_id":"standalone-operations","endpoint":"http://signals:8080/v1/observations","token_file":"/run/system/telemetry/token","start_cursor":0}]}"#,
         ).unwrap();
         let manifest = manifest_for("standalone", &state.0, "operational-observations").unwrap();
         assert_eq!(manifest.operations.len(), 1);

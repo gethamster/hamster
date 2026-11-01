@@ -33,11 +33,7 @@ pub fn valid_digest(value: &str) -> bool {
     })
 }
 pub fn project_id(scope: &str, project: &str) -> String {
-    uuid::Uuid::new_v5(
-        &uuid::Uuid::NAMESPACE_URL,
-        format!("https://horde.sh/installations/{scope}/projects/{project}").as_bytes(),
-    )
-    .to_string()
+    crate::component_catalog::project_id(scope, project)
 }
 pub fn safe_identity(value: &Value) -> Result<Value> {
     let object = value

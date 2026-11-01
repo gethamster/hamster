@@ -26,6 +26,7 @@ os.environ.update({
     'SYSTEM_PUBLIC_ORIGIN': 'https://instance.example.com',
     'SYSTEM_INSTANCE_ID': 'test-instance',
     'SYSTEM_RUNTIME_USER': 'system-runtime',
+    'SYSTEM_KATA_RESOURCE_PROFILE': 'standalone-build',
 })
 
 

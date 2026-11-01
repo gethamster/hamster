@@ -9,7 +9,6 @@ use std::{
     path::Path,
     process::Stdio,
 };
-use uuid::Uuid;
 pub(super) const GIT_IDENTITY_SCRIPT: &str = r#"git -C "$1" config --local --get user.name >/dev/null 2>&1 || git -C "$1" config user.name 'System Delivery'; git -C "$1" config --local --get user.email >/dev/null 2>&1 || git -C "$1" config user.email 'system-delivery@localhost';"#;
 
 pub fn reconcile(p: &PreparedInstall) -> Result<()> {
@@ -118,11 +117,7 @@ pub(crate) fn projects(scope: &str) -> Vec<(String, String)> {
         .map(|slug| {
             (
                 (*slug).into(),
-                Uuid::new_v5(
-                    &Uuid::NAMESPACE_URL,
-                    format!("https://horde.sh/installations/{scope}/projects/{slug}").as_bytes(),
-                )
-                .to_string(),
+                crate::component_catalog::project_id(scope, slug),
             )
         })
         .collect()

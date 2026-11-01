@@ -38,6 +38,7 @@ jobs:
       SYSTEM_PUBLIC_ORIGIN: ${{ vars.SYSTEM_PUBLIC_ORIGIN }}
       SYSTEM_INSTANCE_ID: ${{ vars.SYSTEM_INSTANCE_ID }}
       SYSTEM_RUNTIME_USER: ${{ vars.SYSTEM_RUNTIME_USER }}
+      SYSTEM_KATA_RESOURCE_PROFILE: ${{ vars.SYSTEM_KATA_RESOURCE_PROFILE }}
     steps:
       - name: Create release proposal token
         if: github.event_name != 'workflow_dispatch' || !inputs.validate_only
