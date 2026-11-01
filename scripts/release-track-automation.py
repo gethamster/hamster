@@ -52,6 +52,10 @@ def integration_ready(repository, sha, event, number=None, base=None):
     if not required.issubset({job['name'] for job in jobs
                              if job['status'] == 'completed' and job['conclusion'] == 'success'}):
         return False
+    if event == 'push':
+        # This publisher also runs on main and is still in progress here.
+        # The canonical integration run, not this run, gates publication.
+        return True
     checks = paged_items(repository, f'commits/{sha}/check-runs?filter=latest&per_page=100', 'check_runs')
     if not checks or any(check['status'] != 'completed' or check['conclusion'] not in
                          ('success', 'neutral', 'skipped') for check in checks):
@@ -231,9 +235,13 @@ def main():
     parser.add_argument('--tools-dir', type=Path, required=True)
     parser.add_argument('--canaries', type=Path)
     parser.add_argument('--observations', type=int, default=1)
+    parser.add_argument('--preview-seconds', type=int, default=300)
+    parser.add_argument('--early-seconds', type=int, default=1800)
     args = parser.parse_args()
     if not 1 <= args.observations <= 60:
         raise ValueError('observation count must be between one and sixty')
+    if not all(1 <= seconds <= 86400 for seconds in (args.preview_seconds, args.early_seconds)):
+        raise ValueError('promotion durations must be integer seconds between 1 and 86400')
     repository = os.environ.get('GITHUB_REPOSITORY', 'gethamster/oss-system')
     if repository != 'gethamster/oss-system':
         raise ValueError('release automation must run in the owning System repository')
@@ -273,7 +281,9 @@ def main():
             for attempt in range(args.observations):
                 output = run('python3', str(publisher), 'cycle', '--repository', '.', '--commit', commit,
                              '--public-key', str(key), '--canaries', str(args.canaries),
-                             '--envelope', str(envelope), '--output', str(proposal))
+                             '--envelope', str(envelope), '--output', str(proposal),
+                             '--preview-seconds', str(args.preview_seconds),
+                             '--early-seconds', str(args.early_seconds))
                 print(output, flush=True)
                 published = json.loads(output).get('published') is True
                 if proposal.exists():

@@ -119,16 +119,29 @@ class AutomationTests(unittest.TestCase):
 
     def test_trusted_integration_rejects_pending_or_failed_other_checks(self):
         sha = 'a' * 40
-        run = {'id': 7, 'run_attempt': 1, 'head_sha': sha, 'event': 'push', 'head_branch': 'main',
+        run = {'id': 7, 'run_attempt': 1, 'head_sha': sha, 'event': 'pull_request', 'head_branch': 'proposal',
                'path': '.github/workflows/check.yml', 'head_repository': {'full_name': 'gethamster/oss-system'},
+               'pull_requests': [{'number': 10, 'head': {'sha': sha}, 'base': {'sha': 'b' * 40}}],
                'status': 'completed', 'conclusion': 'success'}
         jobs = [{'name': name, 'status': 'completed', 'conclusion': 'success'} for name in ('system', 'studio', 'agent')]
         for check in [dict(jobs[0], status='queued'), dict(jobs[0], conclusion='failure')]:
             with self.subTest(check=check), mock.patch.object(automation, 'api', return_value={'workflow_runs': [run]}), mock.patch.object(automation, 'paged_items', side_effect=[jobs, jobs + [check]]):
-                self.assertFalse(automation.integration_ready('gethamster/oss-system', sha, 'push'))
+                self.assertFalse(automation.integration_ready('gethamster/oss-system', sha, 'pull_request', 10, 'b' * 40))
         for state in ('pending', 'failure', 'error', 'success'):
             with self.subTest(status=state), mock.patch.object(automation, 'api', side_effect=[{'workflow_runs': [run]}, {'total_count': 1, 'state': state}]), mock.patch.object(automation, 'paged_items', side_effect=[jobs, jobs]):
-                self.assertEqual(automation.integration_ready('gethamster/oss-system', sha, 'push'), state == 'success')
+                self.assertEqual(automation.integration_ready('gethamster/oss-system', sha, 'pull_request', 10, 'b' * 40), state == 'success')
+
+    def test_main_gate_uses_integration_without_waiting_for_its_own_publisher(self):
+        sha = 'a' * 40
+        run = {'id': 7, 'run_attempt': 1, 'head_sha': sha, 'event': 'push', 'head_branch': 'main',
+               'path': '.github/workflows/check.yml', 'head_repository': {'full_name': 'gethamster/oss-system'},
+               'status': 'completed', 'conclusion': 'success'}
+        jobs = [{'name': name, 'status': 'completed', 'conclusion': 'success'} for name in ('system', 'studio', 'agent')]
+        with mock.patch.object(automation, 'api', return_value={'workflow_runs': [run]}) as api, mock.patch.object(automation, 'paged_items', return_value=jobs) as pages:
+            self.assertTrue(automation.integration_ready('gethamster/oss-system', sha, 'push'))
+        self.assertEqual(api.call_count, 1)
+        self.assertEqual(pages.call_count, 1)
+        self.assertEqual(pages.call_args.args[-1], 'jobs')
 
     def test_proposal_retries_hold_update_base_or_merge_exact_tested_head(self):
         head, base = 'a' * 40, 'b' * 40
@@ -195,6 +208,24 @@ class AutomationTests(unittest.TestCase):
                 mirror.assert_not_called()
                 self.assertEqual(json.loads(output.call_args.args[0])['status'], 'held')
 
+    def test_promotion_durations_validate_before_external_access(self):
+        for option in ('--preview-seconds', '--early-seconds'):
+            for value in ('0', '-1', '86401', '1.5', 'invalid'):
+                with self.subTest(option=option, value=value), mock.patch.object(sys, 'argv', ['automation', 'reconcile', '--tools-dir', '/tmp/tools', option, value]), mock.patch.object(automation, 'run') as external, mock.patch('sys.stderr'):
+                    with self.assertRaises((ValueError, SystemExit)):
+                        automation.main()
+                external.assert_not_called()
+
+    def test_configured_promotion_durations_are_forwarded_to_sre(self):
+        def run(*args):
+            return json.dumps({'published': False}) if 'cycle' in args else 'a' * 40
+        argv = ['automation', 'reconcile', '--tools-dir', '/tmp/tools', '--canaries', '/tmp/canaries.json',
+                '--preview-seconds', '1', '--early-seconds', '86400']
+        with mock.patch.object(sys, 'argv', argv), mock.patch.object(automation, 'run', side_effect=run) as commands, mock.patch.object(automation, 'api', return_value={'object': {'sha': 'a' * 40}}), mock.patch.object(automation, 'integration_ready', return_value=True), mock.patch.object(automation, 'pending_component', return_value=None), mock.patch('builtins.print'):
+            automation.main()
+        cycle = next(call.args for call in commands.call_args_list if 'cycle' in call.args)
+        self.assertEqual(cycle[-4:], ('--preview-seconds', '1', '--early-seconds', '86400'))
+
     def test_preflight_cannot_publish_or_propose_changes(self):
         report = {'status': 'verified', 'tracks': 3, 'targets': 3,
                   'published': False, 'source_changes': False}
@@ -229,6 +260,8 @@ class AutomationTests(unittest.TestCase):
                 self.assertEqual(result.get('publication_uri'),
                                  'gs://oss-foundry-system-artifacts/channels/tracks.json' if published else None)
                 self.assertFalse(any(call.args[0] == 'gh' for call in commands.call_args_list))
+                cycle = next(call.args for call in commands.call_args_list if 'cycle' in call.args)
+                self.assertEqual(cycle[-4:], ('--preview-seconds', '300', '--early-seconds', '1800'))
                 self.assertEqual(mirror.call_count, int(published))
                 self.assertEqual(result.get('private_mirror'), 'tracks-fixture' if published else None)
 

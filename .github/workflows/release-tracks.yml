@@ -95,6 +95,8 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.release-proposal-token.outputs.token }}
           CANARIES: ${{ vars.SYSTEM_RELEASE_CANARIES }}
+          PREVIEW_SECONDS: ${{ vars.SYSTEM_RELEASE_PREVIEW_SECONDS || '300' }}
+          EARLY_SECONDS: ${{ vars.SYSTEM_RELEASE_EARLY_SECONDS || '1800' }}
         run: |
           python3 -c 'import json,os,pathlib; pathlib.Path(os.environ["RUNNER_TEMP"], "canaries.json").write_text(json.dumps(json.loads(os.environ["CANARIES"])))'
-          python3 scripts/release-track-automation.py reconcile --tools-dir release-tools/scripts --canaries "$RUNNER_TEMP/canaries.json" --observations 5
+          python3 scripts/release-track-automation.py reconcile --tools-dir release-tools/scripts --canaries "$RUNNER_TEMP/canaries.json" --observations 5 --preview-seconds "$PREVIEW_SECONDS" --early-seconds "$EARLY_SECONDS"

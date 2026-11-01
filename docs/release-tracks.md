@@ -84,6 +84,13 @@ exact derived qualification snapshot. Its `cycle` command retains the snapshot,
 canary assignments, observation history, and publication receipts in the
 existing GCS control store. It proposes early release after five minutes of
 continuous healthy observations and general release after thirty minutes.
+`SYSTEM_RELEASE_PREVIEW_SECONDS` and `SYSTEM_RELEASE_EARLY_SECONDS` configure
+these delays in the workflow; they default to 300 and 1800 seconds. The
+automation CLI accepts `--preview-seconds` and `--early-seconds` with the same
+defaults. Values must be integers from 1 through 86400. A new qualification
+candidate records its delay durably; changing the settings does not shorten
+or restart qualification already in progress. The recorded delay also applies
+to flag-only candidates.
 Canaries run the destination's actual flag configuration. Browser receipts are
 written through the authenticated controller and bound to the installed
 candidate, target, and instance. Stale or failed evidence holds promotion.
