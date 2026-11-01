@@ -511,26 +511,19 @@ class AutomationTests(unittest.TestCase):
                 access.assert_not_called()
 
     def test_outbox_missing_is_distinct_from_access_failure(self):
-        import subprocess
-        missing = (b'ERROR: (gcloud.storage.cat) The following URLs matched no objects or files:\n'
-                   b'gs://oss-foundry-system-artifacts/channels/component-events.json\n')
-        for stderr in (b'No URLs matched', missing):
-            response = subprocess.CompletedProcess([], 1, stdout=b'', stderr=stderr)
-            with self.subTest(stderr=stderr), mock.patch.object(automation.subprocess, 'run', return_value=response):
-                self.assertIsNone(automation.pending_component(Path('/tmp'), Path('/tmp')))
-        for stderr in (b'Permission denied', b'ERROR: (gcloud.storage.cat) HTTPError 403: Forbidden',
-                       missing.replace(b'component-events.json', b'other.json'),
-                       b'HTTPError 403: Forbidden\n' + missing):
-            response = subprocess.CompletedProcess([], 1, stdout=b'', stderr=stderr)
-            with self.subTest(stderr=stderr), mock.patch.object(automation.subprocess, 'run', return_value=response):
-                with self.assertRaises(RuntimeError):
-                    automation.pending_component(Path('/tmp'), Path('/tmp'))
+        with mock.patch.object(native_release, 'Storage') as storage:
+            storage.return_value.get.return_value = None
+            self.assertIsNone(automation.pending_component(Path('/tmp'), Path('/tmp')))
+            storage.return_value.get.assert_called_once_with(
+                'gs://oss-foundry-system-artifacts/channels/component-events.json')
+            storage.return_value.get.side_effect = RuntimeError('Permission denied')
+            with self.assertRaisesRegex(RuntimeError, 'Permission denied'):
+                automation.pending_component(Path('/tmp'), Path('/tmp'))
 
     def test_outbox_cannot_fetch_a_foreign_or_mutable_object(self):
-        import subprocess
         index = {'schema_version': 1, 'components': {'studio': {'uri': 'gs://foreign/file', 'sha256': 'a' * 64, 'bytes': 1}}}
-        response = subprocess.CompletedProcess([], 0, stdout=json.dumps(index).encode(), stderr=b'')
-        with mock.patch.object(automation.subprocess, 'run', return_value=response):
+        with mock.patch.object(native_release, 'Storage') as storage:
+            storage.return_value.get.return_value = (json.dumps(index).encode(), 7, {})
             with self.assertRaises(ValueError):
                 automation.pending_component(Path('/tmp'), Path('/tmp'))
 
