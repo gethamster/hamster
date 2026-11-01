@@ -158,6 +158,15 @@ class BridgeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "source tree differs"):
             self.generate()
 
+    def test_component_builder_report_accepts_an_explicit_source_checkout(self):
+        report = mac.load(self.helper)
+        del report["repository"]
+        self.helper.write_text(json.dumps(report))
+        with self.assertRaisesRegex(ValueError, "source checkout is required"):
+            self.generate()
+        result = self.generate(helper_source=self.repository)
+        self.assertEqual(result["helper_source_commit"], self.commit)
+
     def test_helper_executables_cannot_be_replaced_with_scripts(self):
         (self.payload / "bin/system").write_text("#!/bin/sh\nexit 0\n")
         value = mac.load(self.receipt)

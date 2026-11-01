@@ -154,7 +154,8 @@ release's envelope and catalog plus the new helper's owning build receipt. The
 generator preserves every other component pin, service, private configuration
 reference, authored-agent identity, and data path. It writes an unsigned payload
 for the existing release authority to verify and sign; it does not publish or
-install anything.
+install anything. When using the component builder's `build.json`, supply its
+owning source checkout through `--helper-source` to verify the recorded source tree.
 
 Publish this migration artifact as a **prerelease**, without changing GitHub's
 Latest release or publishing a new standalone CLI, installer metadata, or fresh

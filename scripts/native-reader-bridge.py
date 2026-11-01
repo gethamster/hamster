@@ -84,7 +84,7 @@ def bound_catalog(path, release):
     return catalog
 
 
-def helper_input(path, catalog):
+def helper_input(path, catalog, repository=None):
     helper = mac.load(path)
     require(helper.get("component") == "system-helper", "only the system-helper component may change")
     archive, root = Path(helper["archive"]), Path(helper["payload"])
@@ -93,8 +93,10 @@ def helper_input(path, catalog):
     version, commit = receipt.get("version"), receipt.get("sourceCommit")
     require(identifier(version) and mac.hexadecimal(commit, 40)
             and helper.get("sourceCommit") == commit, "helper version and source must match its owning receipt")
+    repository = repository or helper.get("repository")
+    require(repository is not None, "helper source checkout is required to verify its recorded tree")
     inventory, _ = mac.owning_payload("system-helper", {"version": version, "source_commit": commit},
-                                    root, receipt, Path(helper["repository"]), catalog)
+                                    root, receipt, Path(repository), catalog)
     required = {"bin/system", "bin/system-worker", "bin/system-admission"}
     require(required <= set(inventory) and all(inventory[name]["mode"] & 0o111 for name in required),
             "all three helper executables are required")
@@ -122,10 +124,11 @@ def helper_input(path, catalog):
     return helper, version, commit
 
 
-def generate(envelope, catalog_path, helper_path, release_id, generation, system_version, output, *, public_key=PUBLIC_KEY):
+def generate(envelope, catalog_path, helper_path, release_id, generation, system_version, output, *, public_key=PUBLIC_KEY,
+             helper_source=None):
     release = authenticated(envelope, public_key)
     catalog = bound_catalog(catalog_path, release)
-    helper, version, commit = helper_input(helper_path, catalog)
+    helper, version, commit = helper_input(helper_path, catalog, helper_source)
     require(identifier(release_id) and release_id != release["release_id"] and identifier(system_version),
             "a distinct explicit bridge release identity is required")
     require(type(generation) is int and release["generation"] < generation < 2**64,
@@ -179,13 +182,16 @@ def main():
     parser.add_argument("--baseline-envelope", type=Path, required=True)
     parser.add_argument("--baseline-catalog", type=Path, required=True)
     parser.add_argument("--helper-artifact", type=Path, required=True)
+    parser.add_argument("--helper-source", type=Path,
+                        help="Owning source checkout, required when the producer's build.json omits repository")
     parser.add_argument("--release-id", required=True)
     parser.add_argument("--generation", type=int, required=True)
     parser.add_argument("--system-version", required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     print(json.dumps(generate(args.baseline_envelope, args.baseline_catalog, args.helper_artifact,
-                              args.release_id, args.generation, args.system_version, args.output)))
+                              args.release_id, args.generation, args.system_version, args.output,
+                              helper_source=args.helper_source)))
 
 
 if __name__ == "__main__":
