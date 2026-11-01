@@ -36,6 +36,12 @@ pub(super) fn available(config: &Config) -> Result<()> {
 }
 fn os_available(config: &Config) -> Result<()> {
     available(config)?;
+    let reader = config.state_dir.join("updates/reader-journal.json");
+    config::no_symlinks(&reader)?;
+    ensure!(
+        !reader.exists(),
+        "an unfinished reader installation requires recovery before OS maintenance"
+    );
     // Every durable journal is unfinished: successful apply/restore removes it.
     // Do not parse or follow it, since malformed entries also require recovery.
     let journal = config.state_dir.join("updates/journal.json");

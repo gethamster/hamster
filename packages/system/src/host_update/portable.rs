@@ -111,6 +111,15 @@ struct PortableHost<'a> {
     private_config: Option<&'a Path>,
 }
 impl Host for PortableHost<'_> {
+    fn install_reader(&self, launcher: &Path, digest: &str) -> Result<()> {
+        super::portable_poller::register_launcher(
+            self.state,
+            self.scope,
+            self.private_config,
+            launcher,
+            digest,
+        )
+    }
     fn platform(&self) -> &str {
         platform()
     }
@@ -430,9 +439,18 @@ pub(crate) fn dispatch(args: &[String]) -> Result<()> {
     };
     if action == "update" {
         let parsed = options(&args[1..])?;
-        if !parsed.update.retired_services.is_empty() {
+        if !parsed.update.retired_services.is_empty()
+            || parsed.update.action == Action::InstallReader
+        {
             return Ok(());
         }
+    }
+    // Read-only status must remain available while a reader download needs retry.
+    if state.join("updates/reader-journal.json").exists()
+        && (action == "status"
+            || (action == "update" && options(&args[1..])?.update.action == Action::Status))
+    {
+        return Ok(());
     }
     if !state.join(CONFIG_FILE).is_file() || state.join("updates/journal.json").exists() {
         return Ok(());
@@ -456,7 +474,8 @@ pub(crate) fn dispatch(args: &[String]) -> Result<()> {
         private_config: None,
     };
     let engine = Engine::new(config, &source, &host)?;
-    let selected = engine.selected_catalog()?;
+    let lease = MaintenanceLease::acquire(&state)?;
+    let selected = engine.controller_catalog_locked()?;
     let baseline: Value = serde_json::from_slice(&fs::read(&engine.config.catalog_path)?)?;
     // Legacy baseline helpers predate portable updates; the bootstrap remains their controller.
     if selected["profile"]["artifacts"]["system-helper"]["sha256"]
@@ -467,6 +486,7 @@ pub(crate) fn dispatch(args: &[String]) -> Result<()> {
     if let Some(launcher) = super::portable_launcher::stage_selected(&state, &selected)?
         && std::env::current_exe()?.canonicalize()? != launcher.canonicalize()?
     {
+        drop(lease);
         use std::os::unix::process::CommandExt;
         let error = selected_command(&launcher, args).exec();
         return Err(error).context("cannot execute selected System CLI");
@@ -553,6 +573,16 @@ fn run_with_key(args: &[String], public_key: &str) -> Result<Value> {
             .or(config.private_config.as_deref()),
     };
     let engine = Engine::new(engine_config, &source, &host)?;
+    if options.update.action == Action::InstallReader {
+        return engine.install_reader(
+            options
+                .update
+                .version
+                .as_deref()
+                .context("reader release required")?,
+            options.update.reader_source.as_deref(),
+        );
+    }
     if let Some(track) = options.update.track {
         engine.select_track(track)?;
     }
@@ -574,6 +604,9 @@ fn run_with_key(args: &[String], public_key: &str) -> Result<Value> {
         }
     }
     match options.update.action {
+        Action::InstallReader => {
+            unreachable!("reader installation handled before application update")
+        }
         Action::Status => engine.status(),
         Action::Rollback => engine.rollback(),
         Action::Pin | Action::Unpin => engine.pin(
