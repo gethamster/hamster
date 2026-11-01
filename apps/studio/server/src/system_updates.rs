@@ -39,7 +39,9 @@ fn installation() -> AppResult<PathBuf> {
     std::env::var_os("STUDIO_SYSTEM_UPDATE_STATE").map(PathBuf::from).filter(|p| p.is_absolute()).ok_or_else(|| AppError::Unavailable("Updates are unavailable for this installation. Its launcher must supply the updater connection.".into()))
 }
 async fn installed_status() -> AppResult<Option<wire::Status>> {
-    if let Some(path) = std::env::var_os("SYSTEM_RELEASE_SNAPSHOT_FILE") {
+    if let Some(path) =
+        std::env::var_os("SYSTEM_RELEASE_SNAPSHOT_FILE").filter(|value| !value.is_empty())
+    {
         let path = PathBuf::from(path);
         if !path.is_absolute() {
             return Err(AppError::Unavailable(
@@ -48,7 +50,11 @@ async fn installed_status() -> AppResult<Option<wire::Status>> {
         }
         return tokio::task::spawn_blocking(move || -> anyhow::Result<Option<wire::Status>> {
             use std::io::Read;
-            let file = std::fs::File::open(path)?;
+            let file = match std::fs::File::open(path) {
+                Ok(file) => file,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error.into()),
+            };
             anyhow::ensure!(
                 file.metadata()?.is_file() && file.metadata()?.len() <= 65536,
                 "invalid installed release snapshot"

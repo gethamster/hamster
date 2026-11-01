@@ -68,6 +68,14 @@ proposes only the developer-preview update through a protected pull request.
 Duplicate events reuse the current selection; stale conflicting events fail.
 Unchanged component artifacts are retained.
 
+Verified native candidate publication emits these events automatically through
+the SRE publisher. Its bounded `channels/component-events.json` outbox points
+to immutable signed event objects; the System workflow consumes it with
+read-only artifact access. Missing source-ancestry evidence or incomplete
+target coverage holds integration without discarding the published candidate.
+The source checkout can be inferred from an in-checkout artifact directory or
+supplied through the trusted publisher's `SYSTEM_COMPONENT_SOURCE_REPO` setting.
+
 The SRE `publish-tracks.py` tool signs only the accepted System manifest or an
 exact derived qualification snapshot. Its `cycle` command retains the snapshot,
 canary assignments, observation history, and publication receipts in the

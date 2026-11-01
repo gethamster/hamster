@@ -99,9 +99,27 @@ class AutomationTests(unittest.TestCase):
                         return json.dumps({'status': 'qualifying', 'published': published})
                     return ''
                 argv = ['automation', 'reconcile', '--tools-dir', '/tmp/tools', '--canaries', '/tmp/canaries.json']
-                with mock.patch.object(sys, 'argv', argv), mock.patch.object(automation, 'run', side_effect=run), mock.patch.object(automation, 'publish_public') as upload, mock.patch('builtins.print'):
+                with mock.patch.object(sys, 'argv', argv), mock.patch.object(automation, 'run', side_effect=run), mock.patch.object(automation, 'pending_component', return_value=None), mock.patch.object(automation, 'publish_public') as upload, mock.patch('builtins.print'):
                     automation.main()
                 self.assertEqual(upload.call_count, int(published))
+
+    def test_outbox_missing_is_distinct_from_access_failure(self):
+        import subprocess
+        missing = subprocess.CompletedProcess([], 1, stdout=b'', stderr=b'No URLs matched')
+        denied = subprocess.CompletedProcess([], 1, stdout=b'', stderr=b'Permission denied')
+        with mock.patch.object(automation.subprocess, 'run', return_value=missing):
+            self.assertIsNone(automation.pending_component(Path('/tmp'), Path('/tmp')))
+        with mock.patch.object(automation.subprocess, 'run', return_value=denied):
+            with self.assertRaises(RuntimeError):
+                automation.pending_component(Path('/tmp'), Path('/tmp'))
+
+    def test_outbox_cannot_fetch_a_foreign_or_mutable_object(self):
+        import subprocess
+        index = {'schema_version': 1, 'components': {'studio': {'uri': 'gs://foreign/file', 'sha256': 'a' * 64, 'bytes': 1}}}
+        response = subprocess.CompletedProcess([], 0, stdout=json.dumps(index).encode(), stderr=b'')
+        with mock.patch.object(automation.subprocess, 'run', return_value=response):
+            with self.assertRaises(ValueError):
+                automation.pending_component(Path('/tmp'), Path('/tmp'))
 
 
 if __name__ == '__main__':

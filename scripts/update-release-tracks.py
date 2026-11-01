@@ -36,7 +36,7 @@ def fetch_event(uri, destination):
 
 def propose(manifest, event, contracts):
     contracts.validate(manifest)
-    if set(event) != {'schema_version', 'component', 'expected_component_sha256', 'release', 'targets'} or event['schema_version'] != 1:
+    if set(event) != {'schema_version', 'component', 'expected_component_sha256', 'release', 'targets'} or type(event['schema_version']) is not int or event['schema_version'] != 1:
         raise ValueError('unsupported component publication event')
     name = event['component']
     current = manifest['tracks']['developer-preview']
@@ -103,7 +103,10 @@ def verify_targets(manifest, event, contracts, releases, key, directory):
         target_directory.mkdir()
         path = target_directory / 'target.json'
         if artifact['uri'].startswith('gs://'):
-            subprocess.run(['gcloud', 'storage', 'cp', artifact['uri'], str(path), '--project', 'oss-foundry'], check=True)
+            metadata = json.loads(subprocess.check_output(['gcloud', 'storage', 'objects', 'describe', artifact['uri'], '--project', 'oss-foundry', '--format=json(size,generation)']))
+            if int(metadata['size']) != artifact['bytes'] or not 0 < artifact['bytes'] <= 2 * 1024**2 or not str(metadata['generation']).isdigit():
+                raise ValueError('target metadata storage identity or size differs')
+            subprocess.run(['gcloud', 'storage', 'cp', artifact['uri'] + '#' + str(metadata['generation']), str(path), '--project', 'oss-foundry'], check=True)
         else:
             fetched = fetch_event(artifact['uri'], target_directory)
             path = fetched

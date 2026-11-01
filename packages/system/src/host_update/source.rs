@@ -272,17 +272,98 @@ impl Storage for MetadataStorage {
 }
 
 pub(super) fn public_tracks(limit: u64, output: &mut dyn Write) -> Result<bool> {
-    public_download(
+    if public_download(
         "https://github.com/gethamster/oss-system/releases/latest/download/tracks.json",
         limit,
         output,
-    )
+    )? {
+        return Ok(true);
+    }
+    // Another component release may own GitHub's global Latest designation.
+    // Discover the newest actual track publication rather than changing policy.
+    let mut metadata = Vec::new();
+    if !public_download(
+        "https://api.github.com/repos/gethamster/oss-system/releases?per_page=100",
+        2 * 1024 * 1024,
+        &mut metadata,
+    )? {
+        return Ok(false);
+    }
+    match track_asset(&metadata)? {
+        Some(uri) => public_download(&uri, limit, output),
+        None => Ok(false),
+    }
+}
+
+fn track_asset(metadata: &[u8]) -> Result<Option<String>> {
+    #[derive(Deserialize)]
+    struct Asset {
+        name: String,
+        browser_download_url: String,
+    }
+    #[derive(Deserialize)]
+    struct Release {
+        tag_name: String,
+        draft: bool,
+        prerelease: bool,
+        published_at: Option<String>,
+        assets: Vec<Asset>,
+    }
+    let releases: Vec<Release> = serde_json::from_slice(metadata)?;
+    ensure!(
+        releases.len() <= 100,
+        "track discovery exceeds one bounded page"
+    );
+    let mut selected = None;
+    for release in releases {
+        if release.draft || release.prerelease {
+            continue;
+        }
+        let Some(published) = release.published_at else {
+            continue;
+        };
+        let published = chrono::DateTime::parse_from_rfc3339(&published)?;
+        for asset in release
+            .assets
+            .into_iter()
+            .filter(|asset| asset.name == "tracks.json")
+        {
+            let (tag, _) = super::model::github_asset(&asset.browser_download_url)?;
+            ensure!(
+                tag == release.tag_name,
+                "track asset release identity differs"
+            );
+            if selected.as_ref().is_none_or(|(time, _)| published > *time) {
+                selected = Some((published, asset.browser_download_url));
+            }
+        }
+    }
+    Ok(selected.map(|(_, uri)| uri))
+}
+
+#[cfg(test)]
+mod track_discovery_tests {
+    use super::*;
+    #[test]
+    fn unrelated_latest_release_does_not_hide_the_track_publication() -> Result<()> {
+        let metadata = serde_json::json!([
+            {"tag_name":"binary-new","draft":false,"prerelease":false,"published_at":"2026-11-01T02:00:00Z","assets":[]},
+            {"tag_name":"tracks-a","draft":false,"prerelease":false,"published_at":"2026-11-01T01:00:00Z","assets":[{"name":"tracks.json","browser_download_url":"https://github.com/gethamster/oss-system/releases/download/tracks-a/tracks.json"}]},
+            {"tag_name":"draft","draft":true,"prerelease":false,"published_at":"2026-11-01T03:00:00Z","assets":[{"name":"tracks.json","browser_download_url":"https://github.com/gethamster/oss-system/releases/download/draft/tracks.json"}]}
+        ]);
+        assert_eq!(
+            track_asset(&serde_json::to_vec(&metadata)?)?.as_deref(),
+            Some("https://github.com/gethamster/oss-system/releases/download/tracks-a/tracks.json")
+        );
+        Ok(())
+    }
 }
 
 pub(super) fn public_download(uri: &str, limit: u64, output: &mut dyn Write) -> Result<bool> {
     // Public artifacts carry no ambient/cloud credentials. Redirects are bounded
     // to GitHub's release hosts; signatures remain the content trust boundary.
     let client = Client::builder()
+        .user_agent("hamster-system-release-tracks")
         .redirect(Policy::custom(|attempt| {
             let trusted = attempt.url().scheme() == "https"
                 && matches!(

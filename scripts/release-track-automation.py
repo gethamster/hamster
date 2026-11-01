@@ -18,6 +18,47 @@ def run(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
+def pending_component(root, tools):
+    """Consume the durable publisher outbox without granting it source writes."""
+    uri = 'gs://oss-foundry-system-artifacts/channels/component-events.json'
+    result = subprocess.run(['gcloud', 'storage', 'cat', uri, '--project', 'oss-foundry'], capture_output=True)
+    if result.returncode:
+        if b'No URLs matched' in result.stderr or b'NOT_FOUND' in result.stderr or b'not found: 404' in result.stderr:
+            return None
+        raise RuntimeError('Cannot read the authenticated component publication outbox')
+    if len(result.stdout) > 2 * 1024**2:
+        raise ValueError('component publication outbox exceeds its limit')
+    index = json.loads(result.stdout)
+    if type(index.get('schema_version')) is not int or index['schema_version'] != 1 or not isinstance(index.get('components'), dict) or len(index['components']) > 128:
+        raise ValueError('invalid component publication outbox')
+    for offset, (component, artifact) in enumerate(sorted(index['components'].items())):
+        if (set(artifact) != {'uri', 'sha256', 'bytes'} or type(artifact['bytes']) is not int
+                or not 0 < artifact['bytes'] <= 2 * 1024**2
+                or artifact['uri'] != 'gs://oss-foundry-system-artifacts/releases/component-events/' + artifact['sha256'] + '.json'
+                or len(artifact['sha256']) != 64 or any(c not in '0123456789abcdef' for c in artifact['sha256'])):
+            raise ValueError('invalid immutable component event reference')
+        event = root / f'event-{offset}.json'
+        metadata = json.loads(run('gcloud', 'storage', 'objects', 'describe', artifact['uri'], '--project', 'oss-foundry', '--format=json(size,generation)'))
+        if int(metadata['size']) != artifact['bytes'] or not str(metadata['generation']).isdigit():
+            raise ValueError('component event storage identity differs from the outbox')
+        run('gcloud', 'storage', 'cp', artifact['uri'] + '#' + str(metadata['generation']), str(event), '--project', 'oss-foundry')
+        raw = event.read_bytes()
+        if len(raw) != artifact['bytes'] or hashlib.sha256(raw).hexdigest() != artifact['sha256']:
+            raise ValueError('component event bytes do not match the outbox')
+        proposed = root / f'proposal-{offset}.json'
+        process = subprocess.run(['python3', 'scripts/update-release-tracks.py', '--event', str(event),
+                                  '--tools-dir', str(tools), '--output', str(proposed)], capture_output=True, text=True)
+        if process.returncode:
+            # Keep failed inputs durable in the producer outbox; another component
+            # can still advance. Never echo the signed payload or private context.
+            print(json.dumps({'component': component, 'event_digest': artifact['sha256'], 'status': 'held',
+                              'reason': 'signature, expected component pin, or target validation failed'}), flush=True)
+            continue
+        if json.loads(proposed.read_bytes()) != json.loads(Path('distribution/tracks.json').read_bytes()):
+            return proposed
+    return None
+
+
 def propose(path, repository):
     source = Path('distribution/tracks.json')
     if json.loads(path.read_bytes()) == json.loads(source.read_bytes()):
@@ -91,6 +132,10 @@ def main():
         else:
             if not args.canaries:
                 raise ValueError('explicitly enrolled canary configuration is required')
+            pending = pending_component(root, tools)
+            if pending:
+                print(json.dumps(propose(pending, repository)))
+                return
             envelope = root / 'tracks.json'
             run('python3', str(publisher), 'sign', '--payload', 'distribution/tracks.json',
                 '--envelope', str(envelope), '--public-key', str(key), '--repository', '.', '--commit', commit)

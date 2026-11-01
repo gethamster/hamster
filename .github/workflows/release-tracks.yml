@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: gethamster/oss-sre
-          ref: d0e49c33d970fc113e980b079ac9d48208d59dd7
+          ref: 5a5c9a2fe3161996d29dc0a34df275de95f6db36
           path: release-tools
       - name: Select operation
         id: operation
