@@ -265,6 +265,10 @@ class PackagingTests(unittest.TestCase):
         self.assertEqual(proof["artifact_aliases"],{"postgresql":"postgres"})
         self.assertEqual(proof["artifacts"]["postgres"]["artifact_id"],"postgresql")
 
+    def test_canonical_postgres_keeps_its_dependency_kind_in_portable_release(self):
+        payload = portable.build(recipe.normalized_catalog(self.catalog))
+        self.assertEqual(payload["artifacts"]["postgres"]["kind"],"dependency")
+
     def test_postgres_alias_preserves_owning_receipt_identity(self):
         self.legacy_postgres()
         root, path = self.changed_payload(name="postgres")
