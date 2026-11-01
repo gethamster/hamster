@@ -1,9 +1,9 @@
 # Private sandbox access
 
 `system-sandbox-access` is the private authorization and transport boundary
-between tenant System services and an unmodified OpenShell **v0.1.6** gateway.
-It is not a human login service. Shared dashboard federation owns login;
-tenant Foundry owns current Casbin authorization.
+between tenant System services and the qualified System OpenShell build with
+issuer-scoped federation. Zitadel owns human and service identities; each tenant
+System owns its current resource authorization.
 
 ## Deployment
 
@@ -98,19 +98,22 @@ retain the full valid tenant ID. IDs over 55 characters use the first 24 hex
 characters of SHA-256 only for the namespace suffix. Certificate pins cannot be
 changed through an idempotent retry.
 
-The service creates an owned OpenShell workspace and grants `tenant:<tenant_id>`
-**Workspace User** membership. When `network_profile_file` is configured,
-enrollment also grants the separate `tenant:<tenant_id>:network-policy` subject
-**Workspace Admin** membership in that tenant's workspace. The tenant subject
-keeps its User role. The service derives both subjects from the validated tenant
-binding; enrollment callers cannot choose subjects or roles.
+The service creates an owned OpenShell workspace and grants the registered
+runtime principal **Workspace User** membership. A separately registered sandbox
+owner also receives **Workspace User** membership. When `network_profile_file`
+is configured, the installation's separate policy principal receives
+**Workspace Admin** membership in that workspace. Every gateway subject is the
+canonical JSON pair `[issuer, subject]`. Enrollment cannot choose the policy
+principal or elevate runtime and owner roles.
 
 Enrollment checks existing members before adding missing owned memberships and
 always verifies the complete set afterward. It rejects duplicate subjects,
 unexpected members and wrong roles without changing them. An existing User-only
 workspace can gain its separate policy broker when the operator enables the
-network profile. With the profile absent, enrollment requires only the User
-membership.
+network profile. With the profile absent, enrollment requires only the registered
+runtime and optional owner User memberships. During migration, enrollment adds
+the registered memberships before removing the two deterministic subjects from
+the retired local signer; unrelated members remain a conflict.
 
 The service also creates the workspace's `system-agent`
 workload template from the operator-configured, digest-pinned `sandbox_image`,
@@ -264,10 +267,9 @@ private keys are never returned.
 
 The live workspace must be active, have a stable nonempty ID and positive
 version, and retain platform ownership labels. With no network profile, its
-complete membership set must contain only the registered runtime subject as `user`. With
-the profile enabled, the set must also contain
-`tenant:<tenant_id>:network-policy` as `admin`, while the ordinary tenant remains
-`user`. Missing, duplicate, foreign or incorrectly assigned members fail the
+complete membership set must contain the registered runtime and optional owner
+principals as `user`. With the profile enabled, the set must also contain the
+installation's policy principal as `admin`. Missing, duplicate, foreign or incorrectly assigned members fail the
 snapshot. The response sorts all observed members by subject and records their
 actual roles, so enabling the broker changes `snapshot_sha256`.
 
