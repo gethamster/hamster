@@ -1,0 +1,1 @@
+ALTER TABLE model_connections VALIDATE CONSTRAINT model_connection_active_state;

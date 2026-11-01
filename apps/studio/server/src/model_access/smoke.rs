@@ -158,6 +158,64 @@ pub(super) fn enrollment(org: Uuid, id: Uuid, owner: &str) -> Value {
     let now = chrono::Utc::now() - chrono::Duration::seconds(1);
     json!({"tenant_id":"tenant-fixture","organization_id":org,"connection_id":id,"connection_revision":1,"provider":"openai.responses","ownership":owner,"enrollment_id":"verified-isolated-fixture","google_subject":"103490330938874148670","exchange_verified_at":now,"inference_verified_at":now})
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_google_broker_connection_uses_verified_enrollment() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("google_broker_enrollment", 2).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (_state, app, cookie, session) = seed(pool.clone()).await?;
+        let org = id(&session["organizations"][0], "id")?;
+        let connection = Uuid::new_v4();
+        let mut args = enrollment(org, connection, "platform");
+        args["provider"] = json!("google.vertex.chat");
+        let response = http(
+            &app,
+            "/internal/models/connections/enroll",
+            args,
+            Some(AUTH),
+            "",
+            "",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let row = body(response).await;
+        assert_eq!(row["state"], "active");
+        assert!(
+            row["binding"].is_null(),
+            "the broker owns the Google target"
+        );
+        let path = format!("/api/v1/organizations/{org}/model-connections/{connection}");
+        let csrf = text(&session, "csrfToken", 128)?;
+        assert_eq!(
+            http(
+                &app,
+                &path,
+                json!({"action":"select","revision":1}),
+                None,
+                &cookie,
+                csrf
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        let incomplete =
+            sqlx::query("UPDATE model_connections SET inference_verified_at=NULL WHERE id=$1")
+                .bind(connection)
+                .execute(&pool)
+                .await;
+        assert!(
+            incomplete.is_err(),
+            "an active broker enrollment requires inference proof"
+        );
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
 pub(super) fn claim(permit: &Value) -> Value {
     json!({"tenant_id":"tenant-fixture","permit":permit["callPermit"],"route":"openai.responses","model_id":"fixture-no-provider-call","wire_sha256":"b".repeat(64),"input_bytes":800,"max_output_tokens":1024})
 }
