@@ -162,7 +162,9 @@ class DockerImages:
                     'Agent package source or platform differs from selected image')
             revision = manifest['application']['revision']
             require(re.fullmatch('source:[0-9a-f]{64}', revision), 'Invalid verified Agent application revision')
-            return revision
+            deployment = manifest['artifacts']['nativeDeploymentId']
+            require(re.fullmatch('build:[0-9a-f]{32}', deployment), 'Invalid verified Agent deployment identity')
+            return dict(application_revision=revision, native_deployment_id=deployment)
 
 
 def generate(root, track, images):
@@ -185,7 +187,7 @@ def generate(root, track, images):
         row = dict(version=component['version'], source_commit=component['source_commit'],
                    image=image_reference(component['artifacts'][TARGET]))
         if name == 'agent':
-            row['application_revision'] = images.agent(verified[name], component['source_commit'])
+            row.update(images.agent(verified[name], component['source_commit']))
         components[name] = row
     result = dict(schema_version=1, platform='linux-x86_64', components=components)
     require(len(encoded(result)) <= LIMIT, 'Generated target metadata exceeds limit')

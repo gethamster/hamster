@@ -117,7 +117,9 @@ class MetadataTests(unittest.TestCase):
             self.assertEqual(row['source_commit'],pin['source_commit'])
             self.assertEqual(row['image'],pin['artifacts'][producer.TARGET]['uri'][6:])
         self.assertEqual(result['components']['agent']['application_revision'],self.manifest['application']['revision'])
+        self.assertEqual(result['components']['agent']['native_deployment_id'],self.manifest['artifacts']['nativeDeploymentId'])
         self.assertNotIn('application_revision',result['components']['studio'])
+        self.assertNotIn('native_deployment_id',result['components']['studio'])
         self.assertEqual(self.docker.root,before)
         self.assertFalse(self.docker.containers)
         self.assertTrue(any(command[:2]==['docker','create'] for command in self.docker.commands))
@@ -134,10 +136,11 @@ class MetadataTests(unittest.TestCase):
             self.assertFalse(any(command[:2]==['docker','create'] for command in docker.commands))
 
     def test_agent_package_must_match_image_source_and_all_file_hashes(self):
-        for change in ('source','revision','binary'):
+        for change in ('source','revision','deployment','binary'):
             manifest = copy.deepcopy(self.manifest)
             if change == 'source': manifest['source']['gitCommit'] = 'b'*40
             if change == 'revision': manifest['application']['revision'] = 'source:'+'b'*64
+            if change == 'deployment': manifest['artifacts']['nativeDeploymentId'] = 'build:'+'b'*32
             (self.path/'agent/manifest.json').write_text(json.dumps(manifest))
             if change == 'binary': (self.path/'agent/bin/system-agent').write_bytes(b'changed')
             with self.subTest(change=change), self.assertRaises(ValueError): self.generate()

@@ -17,17 +17,27 @@ Agent image source labels must match their selected System commits. Dependency
 image labels may describe packaging recipes, so those labels do not replace the
 root's upstream component identity.
 
-The Agent's `application_revision` comes from its verified native package inside
-the exact image. The owning package verifier checks the source inventory,
+The Agent's `application_revision` and `native_deployment_id` come from its
+verified native package inside the exact image. The owning package verifier checks the source inventory,
 compiled graph, SDK, and executable before the revision is accepted. The
 generator creates only owned, stopped containers to copy this package and
 removes them before writing metadata. It does not pull, build, run, sign, or
 publish images. Missing images or failed verification hold generation.
 
+The cloud installer requires both verified Agent identities before provisioning
+from a selected track and carries them into the effective Agent configuration.
+Missing or malformed identities hold the install; existing installed status
+remains readable. Other components cannot declare Agent package identities.
+
 All component versions, source commits, and image references are copied from the
 root. The generated metadata and its printed digest/size are inputs to the
 existing authorized publisher; this command neither changes the track nor
 establishes runtime qualification.
+
+A target must cover every image configured by its installation adapter. The
+hosted Dashboard's five-image target does not cover the full cloud installer's
+component, dependency, bridge, and AX image set; that installer continues to
+hold until a complete matching target is available.
 
 ## Track contract
 

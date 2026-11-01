@@ -20,6 +20,32 @@ pub(super) fn configure(config: &mut Value, selection: &Selection) -> Result<()>
         pins.len() == required.len(),
         "Kubernetes image lock component set differs from track"
     );
+    for (id, pin) in pins {
+        if id == "agent" {
+            for (field, prefix, length) in [
+                ("application_revision", "source:", 64),
+                ("native_deployment_id", "build:", 32),
+            ] {
+                let identity = pin[field]
+                    .as_str()
+                    .and_then(|value| value.strip_prefix(prefix))
+                    .with_context(|| format!("Kubernetes Agent {field} missing"))?;
+                ensure!(
+                    identity.len() == length
+                        && identity
+                            .bytes()
+                            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+                    "invalid Kubernetes Agent {field}"
+                );
+            }
+        } else {
+            ensure!(
+                pin.get("application_revision").is_none()
+                    && pin.get("native_deployment_id").is_none(),
+                "package identities are only supported for the Kubernetes Agent"
+            );
+        }
+    }
     let mut configured = BTreeSet::new();
     for group in ["components", "dependencies", "applications"] {
         if let Some(values) = config["images"][group].as_object() {
@@ -75,6 +101,10 @@ pub(super) fn configure(config: &mut Value, selection: &Selection) -> Result<()>
         );
         slot["image"] = pin["image"].clone();
         slot["source_revision"] = json!(component.source_commit);
+        if id == "agent" {
+            slot["application_revision"] = pin["application_revision"].clone();
+            slot["native_deployment_id"] = pin["native_deployment_id"].clone();
+        }
     }
     config["stack"]["applications"]["studio"]["release_snapshot"] = json!(true);
     Ok(())
@@ -295,6 +325,68 @@ mod tests {
         let mut invalid = selection();
         invalid.manifest["components"]["studio"]["source_commit"] = json!("d".repeat(40));
         assert!(configure(&mut original.clone(), &invalid).is_err());
+    }
+
+    #[test]
+    fn cloud_projection_requires_and_applies_verified_agent_revision() {
+        let mut selected = selection();
+        let component = selected.release.components["studio"].clone();
+        selected
+            .release
+            .components
+            .insert("agent".into(), component);
+        selected
+            .release
+            .targets
+            .get_mut(&selected.target)
+            .unwrap()
+            .components
+            .push("agent".into());
+        selected.manifest["components"]["agent"] =
+            selected.manifest["components"]["studio"].clone();
+        let revision = format!("source:{}", "e".repeat(64));
+        let deployment = format!("build:{}", "f".repeat(32));
+        selected.manifest["components"]["agent"]["application_revision"] = json!(revision);
+        selected.manifest["components"]["agent"]["native_deployment_id"] = json!(deployment);
+        let original = json!({"images":{"applications":{
+            "studio":{"image":"old"},
+            "agent":{"image":"old","application_revision":"stale","native_deployment_id":"retained"}}}});
+        let mut config = original.clone();
+        configure(&mut config, &selected).unwrap();
+        assert_eq!(
+            config["images"]["applications"]["agent"]["application_revision"],
+            revision
+        );
+        assert_eq!(
+            config["images"]["applications"]["agent"]["native_deployment_id"],
+            deployment
+        );
+        let verified_manifest = selected.manifest.clone();
+        for field in ["application_revision", "native_deployment_id"] {
+            for invalid in [Value::Null, json!("short"), json!("source:ABCDEF")] {
+                selected.manifest = verified_manifest.clone();
+                selected.manifest["components"]["agent"][field] = invalid;
+                let mut config = original.clone();
+                assert!(configure(&mut config, &selected).is_err());
+                assert_eq!(config, original);
+            }
+            selected.manifest = verified_manifest.clone();
+            selected.manifest["components"]["agent"]
+                .as_object_mut()
+                .unwrap()
+                .remove(field);
+            assert!(configure(&mut original.clone(), &selected).is_err());
+        }
+    }
+
+    #[test]
+    fn cloud_projection_rejects_application_revision_on_other_components() {
+        for field in ["application_revision", "native_deployment_id"] {
+            let mut selected = selection();
+            selected.manifest["components"]["studio"][field] = json!("unexpected");
+            let mut config = json!({"images":{"applications":{"studio":{"image":"old"}}}});
+            assert!(configure(&mut config, &selected).is_err());
+        }
     }
 
     #[test]
