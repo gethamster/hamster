@@ -14,6 +14,27 @@ import release_production_tests as production
 
 
 class ProductionTests(unittest.TestCase):
+    def test_failed_seed_is_preserved_before_the_temporary_directory_is_removed(self):
+        capture = mock.Mock(return_value={'uri': 'gs://test/seed-diagnostics', 'sha256': 'b' * 64})
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            state = directory / 'state.json'
+            context = {'identity': {'tenant_id': 'owned-tenant'}, 'digest': 'a' * 64}
+            def fail(command, **kwargs):
+                output = Path(command[-1])
+                output.mkdir()
+                production.write_private(output / 'browser-evidence.json', {'observed': {'phase': 'sign-in'}})
+                production.write_private(state, {'project_id': 'existing-project'})
+                raise production.subprocess.CalledProcessError(1, command)
+            with mock.patch.object(production, 'browser_input', return_value={}), \
+                 mock.patch.object(production.subprocess, 'run', side_effect=fail), mock.patch('builtins.print') as printed:
+                with self.assertRaises(production.subprocess.CalledProcessError):
+                    production.browser(directory, context, 'seed', state, capture)
+                self.assertEqual(json.loads(printed.call_args.args[0])['evidence']['uri'], 'gs://test/seed-diagnostics')
+            capture.assert_called_once_with({'tenant_id': 'owned-tenant', 'mode': 'seed', 'manifest_digest': 'a' * 64,
+                'browser': {'observed': {'phase': 'sign-in'}}, 'partial_seed': {'project_id': 'existing-project'}})
+        self.assertEqual(capture.call_args.args[0]['partial_seed']['project_id'], 'existing-project')
+
     def test_fresh_early_enrollment_uses_the_new_sre_lease_after_preview_expires(self):
         now = int(time.time())
         record = dict(digest='a' * 64, status='promoted', production_test=dict(
@@ -51,7 +72,7 @@ class ProductionTests(unittest.TestCase):
 
     def test_existing_stage_retries_keep_saved_lease_and_old_schema_fallback(self):
         now = int(time.time())
-        for saved in ({'expires_at': now + 100}, {}):
+        for saved in ({'expires_at': now + 100}, {'expires_at': now + 100.25}, {}):
             record = dict(digest='a' * 64, status='promoted', production_test=dict(
                 expires_at=now + 200, stages={'early-release': saved}))
             rollout = types.SimpleNamespace(update_tests=mock.Mock(return_value=record),

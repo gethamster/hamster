@@ -135,20 +135,34 @@ export function validateIdentity(identity, tenantOrigin) {
     assert.ok(typeof identity.provider === 'string' && /^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,79}$/.test(identity.provider));
     const issuer = publicOrigin(identity.issuer_origin);
     assert.notEqual(issuer, publicOrigin(tenantOrigin), 'Federated identity requires its explicitly trusted authority origin.');
-    return {provider: identity.provider, credentialOrigin: issuer};
+    const login = identity.login_origin === undefined ? issuer : publicOrigin(identity.login_origin);
+    assert.notEqual(login, publicOrigin(tenantOrigin), 'Federated credentials require the explicitly trusted login origin.');
+    return {provider: identity.provider, credentialOrigin: login};
   }
   assert.equal(identity.issuer_origin, undefined, 'An issuer origin requires an explicit provider.');
+  assert.equal(identity.login_origin, undefined, 'A login origin requires an explicit provider.');
   return {credentialOrigin: publicOrigin(tenantOrigin)};
 }
 export function firstPartyMatcher(tenantOrigin, identity, prefix = 'pv') {
   const tenant = publicOrigin(tenantOrigin);
   const authority = validateIdentity(identity, tenantOrigin).credentialOrigin;
   const origins = new Set([tenant, authority]);
+  if (identity.provider) origins.add(publicOrigin(identity.issuer_origin));
   return value => {
     const url = new URL(value);
     if (origins.has(url.origin)) return true;
     return previewOriginMatches(value, tenant, prefix);
   };
+}
+export function redactedFailure(error, identity) {
+  const redact = value => {
+    let text = String(value ?? '');
+    for (const secret of [identity.password, identity.email, identity.username].filter(Boolean)) {
+      for (const variant of new Set([secret, JSON.stringify(secret).slice(1, -1), encodeURIComponent(secret)])) text = text.split(variant).join('[redacted]');
+    }
+    return text.slice(0, 24000);
+  };
+  return {name: redact(error.name), message: redact(error.message), stack: redact(error.stack)};
 }
 async function authenticate(page, context, config, identity) {
   const binding = validateIdentity(identity, config.public_url);
@@ -168,7 +182,12 @@ async function authenticate(page, context, config, identity) {
   try {
     atCredentialOrigin(); await page.getByLabel('Email', {exact: true}).fill(identity.email || identity.username);
     atCredentialOrigin(); await page.getByLabel('Password', {exact: true}).fill(identity.password);
-    atCredentialOrigin(); await page.getByRole('button', {name: 'Sign in', exact: true}).click();
+    atCredentialOrigin();
+    const [login] = await Promise.all([
+      page.waitForResponse(response => new URL(response.url()).origin === binding.credentialOrigin && new URL(response.url()).pathname === '/auth/password' && response.request().method() === 'POST'),
+      page.getByRole('button', {name: 'Sign in', exact: true}).click(),
+    ]);
+    assert.ok(login.ok(), `Normal password sign-in returned HTTP ${login.status()}.`);
     await page.waitForURL(url => url.origin === publicOrigin(config.public_url));
     await page.getByRole('button', {name: /^Account menu for /}).waitFor();
   } finally { await context.unroute('**/auth/password', guard); }
@@ -352,22 +371,27 @@ export async function execute(config, mode, output) {
   try {
     try { state = await privateJson(config.state_file); } catch (error) { if (error.code !== 'ENOENT') throw error; state = {release_id: config.release_id, tenant_id: config.tenant_id}; }
     assert.equal(state.release_id, config.release_id); assert.equal(state.tenant_id, config.tenant_id);
-    const page = await context.newPage(); session = await authenticate(page, context, config, identity); checks.push('sign-in');
+    const page = await context.newPage(); observed.phase = 'sign-in';
+    session = await authenticate(page, context, config, identity); checks.push('sign-in');
+    observed.phase = 'installed-release';
     const before = await json(await context.request.get('/api/v1/system/updates'));
     if (mode === 'qualify') observed.installed = installedProof(before, await json(await context.request.get('/api/v1/system/features')), config);
     else { assert.equal(before.status?.installed_track, config.initial_track); assert.equal(before.status?.manifest_digest, config.initial_manifest_digest); }
-    state = await ensureProject(context, config, session, state);
+    observed.phase = 'project'; state = await ensureProject(context, config, session, state);
+    observed.phase = 'conversation';
     state = await ensureConversation(context, config, session, state);
     await page.reload();
     observed.conversation = {actor_id: state.actor_id, organization_id: state.organization_id, conversation_id: state.conversation_id, project_id: state.project_id};
-    observed.thread = await seed(page, context, config, session, state); checks.push('thread-persistence');
+    observed.phase = 'thread'; observed.thread = await seed(page, context, config, session, state); checks.push('thread-persistence');
     if (mode === 'qualify') {
-      observed.agent = await agentOperation(page, context, config, session, state); checks.push('agent-openshell');
-      observed.preview = await previewOperation(page, context, config); checks.push('preview-access');
+      observed.phase = 'agent'; observed.agent = await agentOperation(page, context, config, session, state); checks.push('agent-openshell');
+      observed.phase = 'preview'; observed.preview = await previewOperation(page, context, config); checks.push('preview-access');
+      observed.phase = 'authorization-denials';
       await denials(browser, context, config, state); checks.push('authorization-denials'); if (config.stage === 'early-release') checks.push('tenant-isolation');
       installedProof(await json(await context.request.get('/api/v1/system/updates')), await json(await context.request.get('/api/v1/system/features')), config);
       clean(); assert.equal(processIds.size, 1, 'Live process telemetry is required.');
       observed.observation_started_at = Math.floor(Date.now() / 1000);
+      observed.phase = 'observation';
       console.log(JSON.stringify({status: 'observing', ...await persist('initial-browser', config.initial_evidence_uri), observation_seconds: config.observation_seconds ?? observationMinimum(config)}));
       const until = Date.now() + (config.observation_seconds ?? observationMinimum(config)) * 1000;
       while (Date.now() < until) {
@@ -380,7 +404,19 @@ export async function execute(config, mode, output) {
       observed.observation_finished_at = Math.floor(Date.now() / 1000);
     }
     clean();
-  } catch (error) { failure = error; errors.browser.push(error.name || 'QualificationError'); }
+  } catch (error) {
+    failure = error; errors.browser.push(error.name || 'QualificationError');
+    observed.failure = redactedFailure(error, identity);
+    observed.pages = [];
+    for (const page of context.pages().slice(0, 4)) {
+      try {
+        const url = new URL(page.url());
+        const text = await page.locator('body').innerText({timeout: 3000});
+        observed.pages.push({url: url.origin + url.pathname, title: await page.title(),
+          text: redactedFailure({message: text}, identity).message});
+      } catch { /* Preserve the original failure when its page has already closed. */ }
+    }
+  }
   finally {
     collecting = false;
     if (session) { try { assert.equal((await context.request.post('/auth/session/end', {headers: {Origin: publicOrigin(config.public_url), 'X-Studio-CSRF': session.csrfToken}, data: {}})).status(), 200); } catch { errors.browser.push('test-session-cleanup-failed'); failure ??= new Error('Test session cleanup failed.'); } }

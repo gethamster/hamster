@@ -382,7 +382,7 @@ def browser_input(directory, context, state):
     return result
 
 
-def browser(directory, context, mode, state):
+def browser(directory, context, mode, state, capture=None):
     output = directory / (context['identity']['tenant_id'] + '-' + mode)
     path = directory / (context['identity']['tenant_id'] + '-browser-context.json')
     value = browser_input(directory, context, state)
@@ -390,7 +390,17 @@ def browser(directory, context, mode, state):
     if context.get('peer'):
         value['peer'] = context['peer']
     write_private(path, value)
-    subprocess.run(['node', 'scripts/release-public-smoke.mjs', mode, str(path), str(output)], check=True)
+    try:
+        subprocess.run(['node', 'scripts/release-public-smoke.mjs', mode, str(path), str(output)], check=True)
+    except subprocess.CalledProcessError:
+        if capture is not None:
+            evidence = {'tenant_id': context['identity']['tenant_id'], 'mode': mode, 'manifest_digest': context['digest']}
+            for name, source in (('browser', output / 'browser-evidence.json'), ('partial_seed', state)):
+                if source.is_file():
+                    require(not source.is_symlink() and source.stat().st_size <= 1024 * 1024, 'Invalid failed browser evidence')
+                    evidence[name] = json.loads(source.read_bytes())
+            print(json.dumps({'status': 'failed-public-browser', 'evidence': capture(evidence)}))
+        raise
     if mode == 'seed':
         return json.loads(state.read_bytes())
     return json.loads((output / 'browser-receipt.json').read_bytes()), output / 'browser-evidence.json'
@@ -606,13 +616,13 @@ def enroll_stage(record, stage, workflow, tenants, rollout, storage):
     stages = production.get('stages', {})
     fresh_early = stage == 'early-release' and record.get('status') == 'promoted' and stage not in stages
     expires = stage_expires_at(record, stage)
-    require(not production or fresh_early or type(expires) is int and time.time() < expires,
+    require(not production or fresh_early or type(expires) in (int, float) and time.time() < expires < float("inf"),
             'Release test ownership expired; cleanup required')
     updated = retry_mutation(rollout, rollout.update_tests, record['digest'],
                              {'stage': stage, 'workflow_run_id': workflow, 'tenants': tenants}, 'enroll', storage)
     require(stage in updated['production_test']['stages'], 'Release test stage was not enrolled')
     expires = stage_expires_at(updated, stage)
-    require(type(expires) is int and time.time() < expires, 'Release test enrollment returned an expired lease')
+    require(type(expires) in (int, float) and time.time() < expires < float("inf"), 'Release test enrollment returned an expired lease')
     return updated, expires
 
 
@@ -689,7 +699,8 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
                     context['initial_track'] = 'general-release'
                     context['initial_manifest_digest'] = initial['manifest_digest']
                     initial_context = dict(context, entry=general, digest=general_digest, stage='general-release', purpose='baseline_repair')
-                    browser(directory, initial_context, 'seed', state)
+                    browser(directory, initial_context, 'seed', state,
+                            lambda evidence: immutable_json(storage, rollout, directory, prefix + '/seed-diagnostics', evidence))
                     storage.immutable(state, state_uri)
                 manager.call('PUT', path + '/runtime', {'expected_generation': view['desired']['generation'],
                              'track': stage, 'candidate_digest': digest})
@@ -701,7 +712,8 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
             instance_id=observed['instance_id'], target=observed['target'], public_url=origin)
         if stage in ('early-release', 'general-release') and not saved:
             context['initial_track'], context['initial_manifest_digest'] = stage, digest
-            browser(directory, context, 'seed', state)
+            browser(directory, context, 'seed', state,
+                    lambda evidence: immutable_json(storage, rollout, directory, prefix + '/seed-diagnostics', evidence))
             storage.immutable(state, state_uri)
         context['fixture'] = prepare_fixture(directory, context, state, expires, native_release_id=None)
         contexts.append((context, state))
