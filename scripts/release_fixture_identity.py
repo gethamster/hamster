@@ -25,6 +25,7 @@ import urllib.parse
 import urllib.request
 
 MAX_RESPONSE = 1024 * 1024
+OPENSSL = "/usr/bin/openssl"
 
 
 def require(condition, message):
@@ -142,7 +143,7 @@ def verify_token(token, keys, config, now):
             with path.open('xb') as output:
                 os.chmod(path, 0o600)
                 output.write(data)
-        verified = subprocess.run(['openssl', 'pkeyutl', '-verify', '-pubin', '-keyform', 'DER',
+        verified = subprocess.run([OPENSSL, 'pkeyutl', '-verify', '-pubin', '-keyform', 'DER',
                                    '-inkey', str(paths[0]), '-sigfile', str(paths[1]), '-rawin', '-in', str(paths[2])],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
         require(verified.returncode == 0, 'Invalid access token signature')

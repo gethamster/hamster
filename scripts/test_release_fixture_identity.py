@@ -23,6 +23,12 @@ def encoded(value):
 
 class IdentityTests(unittest.TestCase):
     def setUp(self):
+        # macOS ships LibreSSL; production Ubuntu and Linux CI use /usr/bin/openssl.
+        openssl = Path('/opt/homebrew/opt/openssl@3/bin/openssl')
+        if openssl.is_file():
+            patcher = patch.object(identity, 'OPENSSL', str(openssl))
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.key = Ed25519PrivateKey.generate()
         self.config = dict(issuer='https://tenant.example.com', subject='runtime', audience='project',
                            client_id='runtime@tenant', client_secret_file='/state/runtime-secret',
