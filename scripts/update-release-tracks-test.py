@@ -80,7 +80,8 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(updated['tracks']['early-release'], self.manifest['tracks']['early-release'])
         self.assertEqual(updated['tracks']['developer-preview']['components']['agent'], self.manifest['tracks']['developer-preview']['components']['agent'])
         self.assertEqual(updated['tracks']['developer-preview']['components']['studio'], self.component)
-        self.assertEqual(updated['tracks']['developer-preview']['generation'], self.manifest['tracks']['developer-preview']['generation'] + 1)
+        self.assertEqual(updated['tracks']['developer-preview']['generation'],
+                         max(entry['generation'] for entry in self.manifest['tracks'].values()) + 1)
 
     def test_configured_target_cannot_receive_new_component_publication(self):
         target = os.environ['SYSTEM_INSTANCE_ID'] + '-linux-x86_64'
