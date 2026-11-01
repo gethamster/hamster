@@ -764,16 +764,10 @@ fn request(f: &Fixture, method: &str, payload: Vec<u8>) -> http::Request<Body> {
         .uri(format!("/openshell.v1.OpenShell/{method}"))
         .header("content-type", "application/grpc")
         .header("authorization", format!("Bearer {}", f.token))
-        .header("x-foundry-actor-id", uuid::Uuid::new_v4().to_string())
-        .header(
-            "x-foundry-organization-id",
-            uuid::Uuid::new_v4().to_string(),
-        )
-        .header(
-            "x-foundry-conversation-id",
-            uuid::Uuid::new_v4().to_string(),
-        )
-        .header("x-foundry-operation-id", operation)
+        .header("x-studio-actor-id", uuid::Uuid::new_v4().to_string())
+        .header("x-studio-organization-id", uuid::Uuid::new_v4().to_string())
+        .header("x-studio-conversation-id", uuid::Uuid::new_v4().to_string())
+        .header("x-studio-operation-id", operation)
         .header("x-openshell-sandbox-id", "fixture-sandbox-id")
         .body(Body::from(frame(payload)))
         .expect("test fixture succeeds")
@@ -904,7 +898,7 @@ async fn scoped_policy_updates_require_identity_and_operator_network_ceiling_bef
     assert_eq!(f.state.calls.load(Ordering::SeqCst), 0);
     let mut mismatched_operation = request(&f, "UpdateConfig", update.encode_to_vec());
     mismatched_operation.headers_mut().insert(
-        "x-foundry-operation-id",
+        "x-studio-operation-id",
         uuid::Uuid::new_v4()
             .to_string()
             .parse()
@@ -1255,7 +1249,7 @@ async fn standalone_foundry_keeps_request_identity_and_workspace_checks() {
     }
     .encode_to_vec();
     let mut missing_actor = request(&f, "GetSandbox", own.clone());
-    missing_actor.headers_mut().remove("x-foundry-actor-id");
+    missing_actor.headers_mut().remove("x-studio-actor-id");
     assert_eq!(
         app.clone()
             .oneshot(missing_actor)
@@ -1266,7 +1260,7 @@ async fn standalone_foundry_keeps_request_identity_and_workspace_checks() {
     );
     let mut duplicate_actor = request(&f, "GetSandbox", own.clone());
     duplicate_actor.headers_mut().append(
-        "x-foundry-actor-id",
+        "x-studio-actor-id",
         uuid::Uuid::new_v4().to_string().parse().expect("header"),
     );
     assert_eq!(

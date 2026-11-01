@@ -151,10 +151,10 @@ The service preserves the native OpenShell gRPC wire protocol. System can import
 `proto::openshell::v1` from this crate. Every request carries:
 
 - `Authorization: Bearer <tenant credential>`
-- `x-foundry-actor-id`, `x-foundry-organization-id`,
-  `x-foundry-conversation-id`, `x-foundry-operation-id`: nonzero UUIDs
-- Optional `x-foundry-project-id`: existing backend routing label
-- Optional `x-foundry-external-grant-id`: existing delegated-grant UUID
+- `x-studio-actor-id`, `x-studio-organization-id`,
+  `x-studio-conversation-id`, `x-studio-operation-id`: nonzero UUIDs
+- Optional `x-studio-project-id`: existing backend routing label
+- Optional `x-studio-external-grant-id`: existing delegated-grant UUID
 - `x-openshell-sandbox-id`: immutable sandbox ID after initial creation/lookup
 
 Supported methods are Create/Get/Delete/Start/StopSandbox, ExecSandbox,
