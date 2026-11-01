@@ -239,7 +239,7 @@ class FoundryTargetTests(unittest.TestCase):
     def test_current_standalone_target_uses_its_own_authority(self):
         self.native['kind'] = 'standalone-native-openshell-vertex'
         self.native['agent']['profile'] = 'studio'
-        self.native['sandbox']['resource_profile'] = 'standalone-build'
+        self.native['sandbox']['resource_profile'] = 'foundry-build'
         self.native['components']['studio']['entrypoints'] = {'server': 'bin/studio'}
         for selected in self.manifest['tracks'].values():
             selected['targets']['standalone-linux-x86_64'] = selected['targets'].pop(self.target)
@@ -247,6 +247,10 @@ class FoundryTargetTests(unittest.TestCase):
                 component['artifacts']['standalone-linux-x86_64'] = component['artifacts'].pop(self.target)
         self.target = 'standalone-linux-x86_64'
         self.verify(self.signed())
+        self.native['sandbox']['resource_profile'] = 'standalone-build'
+        with self.assertRaises(ValueError):
+            self.verify(self.signed())
+        self.native['sandbox']['resource_profile'] = 'foundry-build'
         self.native['kind'] = 'foundry-native-openshell-vertex'
         with self.assertRaises(ValueError):
             self.verify(self.signed())
