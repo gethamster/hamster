@@ -583,6 +583,15 @@ def qualify_cohort(contexts, record, stage, workflow, directory, prefix, rollout
                 immutable_json(storage, rollout, directory, prefix + '/diagnostics', json.loads(path.read_bytes()))
 
 
+def enrollment_request(record, stage, workflow, digest, expires):
+    request = {'schema_version': 1, 'producer': PRODUCER, 'release_id': record['digest'],
+               'workflow_run_id': str(workflow), 'stage': stage, 'candidate_digest': digest,
+               'expires_at': int(expires)}
+    if stage == 'general-release' or stage == 'developer-preview' and 'baseline_repair' in record:
+        request['purpose'] = 'baseline_repair'
+    return request
+
+
 def run_stage(record, stage, rollout, storage, key, directory, config, manager):
     baseline = stage == 'general-release' and 'baseline_repair' in record
     require(baseline or stage in ('developer-preview', 'early-release'), 'Unsupported release test stage')
@@ -613,12 +622,7 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
     for role in roles:
         identifier = tenant_id(record['digest'], role)
         require(identifier not in config['protected_tenant_ids'], 'Protected identity cannot be enrolled')
-        request = {
-            'schema_version': 1, 'producer': PRODUCER, 'release_id': record['digest'],
-            'workflow_run_id': str(workflow), 'stage': stage, 'candidate_digest': digest,
-            'expires_at': int(expires)}
-        if baseline or 'baseline_repair' in record:
-            request['purpose'] = 'baseline_repair'
+        request = enrollment_request(record, stage, workflow, digest, expires)
         enrollment = manager.call('PUT', '/v1/tenants/' + identifier + '/release-test', request)
         require(enrollment['operation_id'] == operation_id(record['digest'], workflow, identifier),
                 'Enrolled operation differs from deterministic lifecycle operation')

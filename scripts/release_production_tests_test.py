@@ -14,6 +14,20 @@ import release_production_tests as production
 
 
 class ProductionTests(unittest.TestCase):
+    def test_fresh_early_tenants_do_not_inherit_preview_baseline_repair_purpose(self):
+        record = {'digest': 'a' * 64, 'baseline_repair': {'entry_digest': 'b' * 64}}
+        for stage in ('general-release', 'developer-preview'):
+            self.assertEqual(production.enrollment_request(record, stage, '123', 'b' * 64, 456)['purpose'],
+                             'baseline_repair')
+        for role in ('early-1', 'early-2'):
+            with self.subTest(role=role):
+                request = production.enrollment_request(record, 'early-release', '123', 'a' * 64, 456)
+                self.assertNotIn('purpose', request)
+                self.assertEqual(request['candidate_digest'], record['digest'])
+                self.assertEqual(request['stage'], 'early-release')
+        self.assertNotIn('purpose', production.enrollment_request({'digest': 'a' * 64},
+                                                                 'developer-preview', '123', 'b' * 64, 456))
+
     def test_cohort_baseline_precedes_browser_launch_and_rejects_unhealthy_dependencies(self):
         with tempfile.TemporaryDirectory() as name:
             directory = Path(name)
