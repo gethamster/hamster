@@ -1,6 +1,6 @@
 # Retained branch-based Run contract, version 1
 
-These schemas describe the existing branch/Run integration, not the native System/OpenShell lifecycle. Some Studio workspace commands still call this API. Preserve its signed bytes, branch refs, opaque IDs, and exact request identity while reconciling existing work. Native runtime ownership is documented in [the agent guide](../../apps/agent/README.md).
+These schemas describe the existing branch/Run integration, not the native System/OpenShell lifecycle. Existing recorded operations and historical reads still use this API; fresh legacy Build requests are rejected. Preserve its signed bytes, branch refs, opaque IDs, and exact request identity while reconciling existing work. Native runtime ownership is documented in [the agent guide](../../apps/agent/README.md).
 
 These JSON Schemas define the identities exchanged by Adam, Horde, Releases, and Signals. A Run owns one mutable Git branch. A checkpoint identifies an immutable commit on that branch; a preview identifies the exact commit and OCI image it serves. Feedback stays attached to its target commit even after the branch moves.
 

@@ -30,12 +30,16 @@ the bundle; they are not separate runtime binaries. See the
 [agent guide](../apps/agent/README.md) and
 [thread lifecycle](../apps/studio/server/examples/THREAD_MINION.md).
 
-A retained integration is still callable: native `system_work_start` maps to
-Studio's workspace `build` command, whose current backend calls the
-project-scoped Run bridge. The [retained delivery module](../delivery/README.md)
-documents this implementation boundary. It must not be described as fully
-migrated native delivery, nor made a reason to release Horde for unrelated
-System changes. Existing requests retain their original endpoint and identity.
+Chief delegates new delivery through `system_team_delegate` (`team.delegate`).
+The native catalog omits the former Run start, inspect, and question-answer shims;
+the generic workspace action schema has no Build action. Studio rejects fresh
+legacy Build requests before reserving a command. The browser no longer offers
+the old Build setup or a fresh Prototype entrypoint.
+
+The [retained delivery module](../delivery/README.md) supports historical reads
+and exact recorded-request reconciliation. Existing requests retain their original
+endpoint and identity; this does not permit a new legacy Run or require a new
+Horde release. Historical previews and accepted release evidence remain readable.
 
 ## Interfaces, ownership, and invariants
 

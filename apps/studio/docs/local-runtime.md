@@ -28,9 +28,9 @@ The binding chooses Discovery or Delivery; `chief` and `minion` name the separat
 compiler outputs, not two executable products. See [thread lifecycle](../server/examples/THREAD_MINION.md)
 and the [agent runtime roles](../../agent/README.md#runtime-roles).
 
-Some Studio commands still call the retained project-scoped Run API through
-`STUDIO_HORDE_URL`. This is a callable integration, not proof that current native
-execution requires the Horde binary. Preserve any existing Run's endpoint,
+Historical reads and exact recorded-request reconciliation still use the retained
+project-scoped Run API through `STUDIO_HORDE_URL`. Fresh legacy Build requests
+are rejected before reservation. New work uses native team delegation. Preserve any existing Run's endpoint,
 opaque request IDs, checkpoint bytes, and receipts until it is reconciled.
 The [retained bridge](../../../delivery/README.md) describes that boundary.
 

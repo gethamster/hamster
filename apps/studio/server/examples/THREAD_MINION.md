@@ -91,9 +91,9 @@ place as its next generation; drafts restore from checkpoints after replacement.
 
 ## Not covered here
 
-The owner drives OpenShell through its CLI against one local gateway. Hosted
-placement through the tenant `sandbox-access` service, and the single-template
-guest image it requires, are not yet implemented. Recipient inbox acknowledgement
+The owner drives OpenShell through its CLI against one local gateway. This example does not qualify hosted
+placement through the tenant `sandbox-access` service or its immutable guest
+image. Those belong to the separate production-backend qualification. Recipient inbox acknowledgement
 and crash-after-send recovery, external channels and Studio acceptance are unrun.
 Committed-runtime observations from minions stay in the sandbox spool because
 minions have no broker authority.

@@ -15,7 +15,7 @@ and durable operations; their names do not define separate product navigation.
 | --- | --- | --- |
 | Agree an outcome | Shared thread and versioned documents | Studio owns shared objects, Yjs edits, checkpoints, and permissions |
 | Resolve a question | Assigned decision and contextual discussion | Studio owns the authorized response; the native agent coordinates continuation |
-| Build and revise | Work progress and revision context | Native System executes in OpenShell; retained Run commands still use their existing backend and Studio receipts |
+| Build and revise | Work progress and revision context | Chief delegates native System work in OpenShell; historical Run reads and exact recorded requests retain their existing receipts |
 | Inspect a revision | Preview and its associated evidence | Releases owns preview records; the configured sandbox provides the running artifact |
 | Review exact content | Document review and comments | Studio binds the authorized actor and decision to immutable content |
 | Release accepted work | Acceptance, release policy, and progress | Studio owns human authority; Releases verifies and promotes the accepted checkpoint and digest |

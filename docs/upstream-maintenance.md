@@ -13,9 +13,11 @@ candidate histories.
 
 ## Execution boundary
 
-The source still contains a retained Run adapter used by workspace build commands.
-The operator policy and callbacks below apply to that adapter only. They are not
-the native System/OpenShell architecture. Before moving unfinished work to a
+New delivery uses native team delegation. Fresh legacy Build requests are rejected,
+including from upstream-maintenance work; its former native Run shims are absent.
+The retained Run adapter supports historical reads and exact recorded-request
+reconciliation. The operator policy and callbacks below describe that retained
+authority, not permission to start new legacy work. Before moving unfinished work to a
 new execution path, reconcile its original request, Run, grant, and receipts.
 Do not rename or redispatch a committed operation to make a migration appear done.
 

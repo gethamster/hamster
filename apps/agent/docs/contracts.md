@@ -2,7 +2,7 @@
 
 The native application uses Studio's private owning-operation adapter:
 `POST /internal/agent/conversations/{id}/operations` with `capability` and
-`arguments`. A short-lived HS256 assertion from the verified Adam session binds
+`arguments`. A short-lived signed proof from the verified Adam session binds
 organization, conversation, acting user, session and optional external grant.
 The model cannot supply those claims. Studio derives the current project,
 audience and policy revision and rechecks authorization on every operation.
@@ -34,6 +34,16 @@ Existing conversations retain their application and runtime affinity. New
 conversations select the qualified application without replaying old messages.
 Organization-level conversations need no repository binding. Delivery selects
 an explicitly authorized project when that operation requires one.
+
+## Native delivery entrypoints
+
+New work uses `system_team_delegate` through Studio's `team.delegate` operation.
+The former native Run start, inspect, and question-answer shims are absent from
+the catalog, and generic workspace actions do not expose Build. Studio rejects
+fresh legacy Build commands before reservation, including maintenance dispatch.
+Exact previously recorded commands may reconcile their original receipt;
+historical Run, preview, and release reads retain their original identities.
+`system_checkpoint_evidence` remains a scoped evidence read.
 
 ## Native execution and recovery
 
