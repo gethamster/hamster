@@ -25,6 +25,15 @@ the same reservation. A missing or disabled established principal fails closed;
 it is not silently recreated. A new sandbox generation retains the agent's
 principal and receives new execution authority.
 
+A Zitadel `tenant_admin` grant authorizes both organization administration and
+content operations, including agent execution, within that tenant. System
+projects it into its existing organization-administrator and content-steward
+permissions automatically; administrators do not need a separate content grant.
+The `tenant_member` grant remains read-only until additional resource access is
+granted. Removing or downgrading the identity grant removes its projected
+permissions, while local suspensions and independently authored grants remain
+authoritative.
+
 Internal access tokens use Ed25519 signatures, explicit issuer and audience,
 `iat`, `exp` and `jti`, and a maximum lifetime of five minutes. Receivers verify
 signature and claims before using the principal. System also checks active token
