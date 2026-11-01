@@ -396,6 +396,60 @@ class CohortCleanupTests(unittest.TestCase):
         self.rollout.complete_cleanup.assert_not_called()
         self.rollout.release.sign.assert_not_called()
 
+    def enrollment_config(self):
+        expires = int(time.time()) + 600
+        self.record['production_test']['expires_at'] = expires
+        self.descriptor['expires_at'] = expires
+        self.config['release_test_services'] = {'release_id': self.digest, 'workflow_run_id': '123',
+            'expires_at': expires, 'preview_host_prefix': self.config['preview_host_prefix'],
+            'private_ca_pem': 'public certificate'}
+        return [(dict(identity=tenant), None) for tenant in self.tenants[1:]]
+
+    def test_preview_enrollment_uses_minimal_descriptor_after_all_stage_tenants_ready(self):
+        contexts = self.enrollment_config()
+        def enroll(arguments, **kwargs):
+            self.assertEqual(arguments[1:4], ['/tools/sandbox-runtime/release_cohort.py', 'enroll-preview', '--config'])
+            self.assertLessEqual(kwargs['timeout'], 300)
+            payload = json.loads(Path(arguments[4]).read_bytes())
+            self.assertEqual(payload, {'cohort': self.descriptor, 'services': self.config['release_test_services']})
+            return types.SimpleNamespace(returncode=0, stderr='', stdout=json.dumps({
+                'tenants': [row['tenant_id'] for row in self.tenants]}))
+        with tempfile.TemporaryDirectory() as temporary, \
+             mock.patch.object(production.subprocess, 'run', side_effect=enroll) as command:
+            result = production.refresh_cohort_preview(self.record, self.config, contexts,
+                self.rollout, mock.Mock(), Path(temporary))
+            evidence = json.loads((Path(temporary) / 'cohort-enroll-preview-command.json').read_bytes())
+        command.assert_called_once()
+        self.assertEqual(result['receipt']['tenants'], [row['tenant_id'] for row in self.tenants])
+        self.assertEqual(len(evidence['config_sha256']), 64)
+
+    def test_preview_enrollment_requires_every_expected_tenant_and_no_unenrolled_tenant(self):
+        contexts = self.enrollment_config()
+        for tenants in ([self.tenants[0]['tenant_id']], [row['tenant_id'] for row in self.tenants] + ['foreign']):
+            with self.subTest(tenants=tenants), tempfile.TemporaryDirectory() as temporary, \
+                 mock.patch.object(production.subprocess, 'run', return_value=types.SimpleNamespace(
+                     returncode=0, stderr='', stdout=json.dumps({'tenants': tenants}))):
+                with self.assertRaisesRegex(ValueError, 'expected tenants'):
+                    production.refresh_cohort_preview(self.record, self.config, contexts,
+                        self.rollout, mock.Mock(), Path(temporary))
+
+    def test_preview_enrollment_rejects_wrong_or_expired_service_identity_before_effects(self):
+        contexts = self.enrollment_config()
+        for patch in ({'workflow_run_id': '999'}, {'release_id': 'b' * 64}, {'expires_at': 100},
+                      {'preview_host_prefix': 'pv-r' + 'b' * 12}):
+            with self.subTest(patch=patch), mock.patch.object(production.subprocess, 'run') as command:
+                config = dict(self.config, release_test_services=dict(self.config['release_test_services'], **patch))
+                with self.assertRaises(ValueError):
+                    production.refresh_cohort_preview(self.record, config, contexts,
+                        self.rollout, mock.Mock(), Path('/unused'))
+                command.assert_not_called()
+
+    def test_ordinary_tenants_do_not_run_a_cohort_refresh(self):
+        with mock.patch.object(production.subprocess, 'run') as command:
+            self.assertIsNone(production.refresh_cohort_preview(self.record, {}, [],
+                self.rollout, mock.Mock(), Path('/unused')))
+        command.assert_not_called()
+
 
 class MutationRetryTests(unittest.TestCase):
     class BusyMutation(RuntimeError):

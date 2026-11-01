@@ -293,31 +293,69 @@ def cohort_cleanup_descriptor(record, config):
     return descriptor
 
 
-def cleanup_cohort(descriptor, record, rollout, storage, directory):
-    if descriptor is None:
-        return None
-    path = directory / 'release-cohort-cleanup-config.json'
-    write_private(path, descriptor)
+def cohort_command(action, payload, record, rollout, storage, directory, timeout=300):
+    require(action in ('cleanup', 'enroll-preview') and timeout > 0, 'Invalid cohort operation')
+    path = directory / ('release-cohort-' + action + '-config.json')
+    write_private(path, payload)
+    config_sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
     tool = Path(rollout.__file__).resolve().parents[1] / 'sandbox-runtime/release_cohort.py'
     try:
-        result = subprocess.run([sys.executable, str(tool), 'cleanup', '--config', str(path)],
-                                capture_output=True, text=True, timeout=300)
+        result = subprocess.run([sys.executable, str(tool), action, '--config', str(path)],
+                                capture_output=True, text=True, timeout=timeout)
         execution = {'returncode': result.returncode, 'stdout': result.stdout, 'stderr': result.stderr}
     except subprocess.TimeoutExpired as error:
         text = lambda value: value.decode('utf-8', 'replace') if isinstance(value, bytes) else value or ''
         execution = {'returncode': None, 'stdout': text(error.stdout), 'stderr': text(error.stderr), 'timed_out': True}
-    require(len(execution['stdout']) <= 65536 and len(execution['stderr']) <= 65536, 'Oversized cohort cleanup diagnostics')
-    write_private(directory / 'cohort-cleanup-command.json', execution)
+    execution.update(action=action, release_id=record['digest'],
+                     config_sha256=config_sha256)
+    require(len(execution['stdout']) <= 65536 and len(execution['stderr']) <= 65536, 'Oversized cohort command diagnostics')
+    write_private(directory / ('cohort-' + action + '-command.json'), execution)
     evidence = immutable_json(storage, rollout, directory,
-        rollout.PREFIX + '/releases/tracks/' + record['digest'] + '/cohort-cleanup',
+        rollout.PREFIX + '/releases/tracks/' + record['digest'] + '/cohort-' + action,
         execution)
-    require(execution['returncode'] == 0, 'Release-owned cohort cleanup failed')
-    receipt = json.loads(execution['stdout'])
+    require(execution['returncode'] == 0, 'Release-owned cohort ' + action + ' failed')
+    return {'receipt': json.loads(execution['stdout']), 'evidence': evidence}
+
+
+def cleanup_cohort(descriptor, record, rollout, storage, directory):
+    if descriptor is None:
+        return None
+    result = cohort_command('cleanup', descriptor, record, rollout, storage, directory)
+    receipt = result['receipt']
     require(isinstance(receipt, dict) and receipt.get('cleaned') is True
             and receipt.get('release_id') == record['digest']
             and str(receipt.get('workflow_run_id')) == str(record['production_test']['workflow_run_id']),
             'Cohort cleanup did not verify the enrolled release')
-    return {'receipt': receipt, 'evidence': evidence}
+    return result
+
+
+def cohort_enrollment_descriptor(record, config):
+    descriptor = cohort_cleanup_descriptor(record, config)
+    if descriptor is None:
+        return None
+    services = config.get('release_test_services')
+    require(isinstance(services, dict) and services.get('release_id') == descriptor['release_id']
+            and str(services.get('workflow_run_id')) == str(descriptor['workflow_run_id'])
+            and services.get('expires_at') == descriptor['expires_at']
+            and services.get('preview_host_prefix') == config['preview_host_prefix']
+            and time.time() < descriptor['expires_at'], 'Cohort service descriptor differs or has expired')
+    return {'cohort': descriptor, 'services': services}
+
+
+def refresh_cohort_preview(record, config, contexts, rollout, storage, directory):
+    descriptor = cohort_enrollment_descriptor(record, config)
+    if descriptor is None:
+        return None
+    timeout = min(300, descriptor['cohort']['expires_at'] - time.time(),
+                  record['production_test']['expires_at'] - time.time())
+    result = cohort_command('enroll-preview', descriptor, record, rollout, storage, directory, timeout)
+    tenants = result['receipt'].get('tenants') if isinstance(result['receipt'], dict) else None
+    expected = {context['identity']['tenant_id'] for context, _ in contexts}
+    enrolled = {tenant['tenant_id'] for stage in record['production_test']['stages'].values() for tenant in stage['tenants']}
+    require(isinstance(tenants, list) and all(isinstance(tenant, str) for tenant in tenants)
+            and expected and len(tenants) == len(set(tenants)) and expected <= set(tenants) <= enrolled,
+            'Cohort Preview has not enrolled the expected tenants')
+    return result
 
 
 def browser_input(directory, context, state):
@@ -451,7 +489,7 @@ def signed_smoke(reports, contexts, record, stage, workflow, directory, prefix, 
     return retry_mutation(rollout, rollout.public_smoke, record['digest'], signed, key, storage)
 
 
-def qualify_cohort(contexts, record, stage, workflow, directory, prefix, rollout, storage, key, manager, config):
+def qualify_cohort(contexts, record, stage, workflow, directory, prefix, rollout, storage, key, manager, config, cohort_preview=None):
     """Run both early browsers together while the existing collector accrues health."""
     processes = []
     attempt = str(time.time_ns())
@@ -509,6 +547,8 @@ def qualify_cohort(contexts, record, stage, workflow, directory, prefix, rollout
             reports.append(report)
         logs = cloud_evidence(config, contexts, min(report['started_at'] for report in reports),
                               directory, storage, rollout, prefix)
+        if cohort_preview is not None:
+            logs = {'runtime': logs, 'cohort_preview': cohort_preview}
         return signed_smoke(reports, contexts, record, stage, workflow, directory, prefix, rollout, storage, key, logs)
     finally:
         for process, output in processes:
@@ -526,7 +566,7 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
     require(set(record['source_entry']['targets']) == TARGETS
             and set(record['entry']['targets']) == TARGETS, 'Complete five-target candidate required')
     preview_host_prefix = cohort_preview_prefix(record['digest'], config.get('preview_host_prefix', 'pv'))
-    cohort_cleanup_descriptor(record, config)
+    cohort_enrollment_descriptor(record, config)
     before = None if baseline else stable_selection(manager, config)
     workflow = (record.get('production_test') or {}).get('workflow_run_id') or int(os.environ['GITHUB_RUN_ID'])
     roles = ['early-1', 'early-2'] if stage == 'early-release' else ['preview']
@@ -623,7 +663,8 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
             if peer['origin'] != context['origin']:
                 context['peer'] = {'tenant_id': peer['identity']['tenant_id'], 'public_url': peer['origin'],
                                    'thread_id': json.loads(peer_state.read_bytes())['thread_id']}
-    record = qualify_cohort(contexts, record, stage, workflow, directory, prefix, rollout, storage, key, manager, config)
+    cohort_preview = refresh_cohort_preview(record, config, contexts, rollout, storage, directory)
+    record = qualify_cohort(contexts, record, stage, workflow, directory, prefix, rollout, storage, key, manager, config, cohort_preview)
     if not baseline:
         require(stable_selection(manager, config) == before, 'Protected stable selection changed during test stage')
     return record
