@@ -70,40 +70,8 @@ fn command_checked(
     for (name, value) in &service.environment {
         environment.insert(name.clone(), expand(value, &root, state, service)?.into());
     }
-    // Producer files are provisioned by the pinned Signals bundle. Only the
-    // telemetry variables are admitted; the file is data, never a shell script.
-    let producer = if name == "agent" {
-        "system-agent"
-    } else {
-        name
-    };
-    let telemetry = state.join("telemetry").join(producer).join("environment");
-    if telemetry.exists() {
-        use std::os::unix::fs::PermissionsExt;
-        let metadata = std::fs::symlink_metadata(&telemetry)?;
-        ensure!(
-            metadata.is_file()
-                && metadata.permissions().mode() & 0o777 == 0o600
-                && metadata.len() <= 16384,
-            "telemetry environment must be a private regular file"
-        );
-        for line in std::fs::read_to_string(&telemetry)?.lines() {
-            let (key, value) = line
-                .split_once('=')
-                .ok_or_else(|| anyhow::anyhow!("invalid telemetry environment"))?;
-            ensure!(
-                matches!(
-                    key,
-                    "OTEL_EXPORTER_OTLP_ENDPOINT"
-                        | "OTEL_EXPORTER_OTLP_PROTOCOL"
-                        | "OTEL_EXPORTER_OTLP_HEADERS"
-                        | "OTEL_SERVICE_NAME"
-                        | "SYSTEM_TELEMETRY_TOKEN_FILE"
-                ),
-                "unsupported telemetry environment variable"
-            );
-            environment.insert(key.to_owned(), value.into());
-        }
+    for (key, value) in crate::telemetry::environment(state, name)? {
+        environment.insert(key, value.into());
     }
     let settings_enabled = cfg!(target_os = "macos")
         || std::fs::read(state.join("host-service.json"))
