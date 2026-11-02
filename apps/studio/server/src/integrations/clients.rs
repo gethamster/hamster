@@ -399,11 +399,7 @@ pub async fn json_response(
             match body["code"].as_str() {
                 // Eve guarantees these rejections have not delivered this message.
                 // A starting session must retain its original delivery identity.
-                Some("session_not_ready") => {
-                    return Err(AppError::Unavailable(
-                        "The agent session is starting. Retry with the same operation ID.".into(),
-                    ));
-                }
+                Some("session_not_ready") => return Err(AppError::AgentSessionStarting),
                 // A terminal session cannot accept a retry. Keep its history and
                 // let the caller explicitly choose a new conversation.
                 Some("session_not_active") => return Err(AppError::AgentSessionEnded),
