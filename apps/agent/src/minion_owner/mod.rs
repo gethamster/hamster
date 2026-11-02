@@ -400,9 +400,13 @@ impl Owner {
             .await?;
         let binding = boot::Binding::thread(&activation, sandbox, &record.name, generation)?;
         let (verify_key, principal) = boot::verifier(&activation)?;
+        // Recorded before booting for the same reason as a workspace generation.
         self.store.update(thread, |r| Record {
             verify_key: Some(verify_key),
             system_principal: Some(principal),
+            sandbox_id: Some(sandbox.to_owned()),
+            generation: Some(generation),
+            binding_id: Some(binding.binding_id.clone()),
             ..r
         })?;
         self.boot(thread, &binding, &activation).await?;
@@ -411,12 +415,6 @@ impl Owner {
         self.publish_route(thread)?;
         self.api(json!({"action": "ready", "threadId": thread, "generation": generation}))
             .await?;
-        self.store.update(thread, |r| Record {
-            sandbox_id: Some(sandbox.to_owned()),
-            generation: Some(generation),
-            binding_id: Some(binding.binding_id.clone()),
-            ..r
-        })?;
         self.store.record(
             json!({"event": "ready", "threadId": thread, "sandboxName": record.name,
             "sandboxId": sandbox, "generation": generation, "bindingId": binding.binding_id,
@@ -810,9 +808,15 @@ impl Owner {
         let binding =
             boot::Binding::workspace(&activation, project, sandbox, &record.name, generation)?;
         let (verify_key, principal) = boot::verifier(&activation)?;
+        // System now holds this generation as starting. Record it before booting so a
+        // failed boot is reconciled, and reported lost, as this generation rather than
+        // the superseded one System would reject as stale.
         self.store.update(&key, |r| Record {
             verify_key: Some(verify_key),
             system_principal: Some(principal),
+            sandbox_id: Some(sandbox.to_owned()),
+            generation: Some(generation),
+            binding_id: Some(binding.binding_id.clone()),
             ..r
         })?;
         self.boot(&key, &binding, &activation).await?;
@@ -823,12 +827,6 @@ impl Owner {
             json!({"action": "workspace_ready", "projectId": project, "generation": generation}),
         )
         .await?;
-        self.store.update(&key, |r| Record {
-            sandbox_id: Some(sandbox.to_owned()),
-            generation: Some(generation),
-            binding_id: Some(binding.binding_id.clone()),
-            ..r
-        })?;
         self.store
             .record(json!({"event": "workspace_ready", "projectId": project,
             "sandboxName": record.name, "sandboxId": sandbox, "generation": generation,
