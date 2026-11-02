@@ -19,6 +19,7 @@ use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
+use std::time::Duration;
 use uuid::Uuid;
 
 pub mod transcripts;
@@ -796,7 +797,7 @@ async fn send_upstream_once(
             work_identity.as_ref().map(|i| &i.attributes),
         )?
         .json(&body);
-    let receipt = match json_response(request.send().await).await {
+    let receipt = match deliver(request).await {
         Err(AppError::NotFound) if has_session => {
             return Ok(Upstream::SessionMissing(session.unwrap_or_default()));
         }
@@ -827,6 +828,39 @@ async fn send_upstream_once(
     Ok(Upstream::Sent(
         json!({"conversationId":conversation.id,"agentSessionId":returned,"delivery":receipt,"authorId":actor,"operationId":operation,"provenance":provenance}),
     ))
+}
+/// Delivers one message, waiting out a session the agent is still starting.
+///
+/// A new Eve session is accepted asynchronously, so the first message can arrive
+/// before it is ready. Eve guarantees a `session_not_ready` rejection delivered
+/// nothing, so the same request (same delivery identity) is resent with the backoff
+/// and readiness deadline Eve's own client uses.
+async fn deliver(request: reqwest::RequestBuilder) -> AppResult<Value> {
+    deliver_within(request, Duration::from_secs(20)).await
+}
+
+async fn deliver_within(
+    request: reqwest::RequestBuilder,
+    ready_timeout: Duration,
+) -> AppResult<Value> {
+    const BASE_DELAY: Duration = Duration::from_millis(250);
+    const MAX_DELAY: Duration = Duration::from_secs(2);
+    let deadline = tokio::time::Instant::now() + ready_timeout;
+    let mut delay = BASE_DELAY;
+    loop {
+        let attempt = request
+            .try_clone()
+            .ok_or_else(|| AppError::Unavailable("The agent request cannot be resent.".into()))?;
+        match json_response(attempt.send().await).await {
+            Err(AppError::AgentSessionStarting)
+                if tokio::time::Instant::now() + delay < deadline =>
+            {
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(MAX_DELAY);
+            }
+            other => return other,
+        }
+    }
 }
 async fn history(
     State(state): State<AppState>,
@@ -954,4 +988,71 @@ async fn stream(
         .headers_mut()
         .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     Ok(output)
+}
+
+#[cfg(test)]
+mod delivery_tests {
+    use super::{deliver, deliver_within};
+    use crate::error::AppError;
+    use axum::{Json, Router, http::StatusCode, routing::post};
+    use serde_json::json;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use std::time::Duration;
+
+    /// An agent that rejects the first `starting` deliveries as not ready.
+    async fn agent(starting: usize) -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let seen = attempts.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = Router::new().route(
+            "/",
+            post(move || {
+                let seen = seen.clone();
+                async move {
+                    if seen.fetch_add(1, Ordering::SeqCst) < starting {
+                        (
+                            StatusCode::CONFLICT,
+                            Json(json!({"ok":false,"code":"session_not_ready"})),
+                        )
+                    } else {
+                        (
+                            StatusCode::ACCEPTED,
+                            Json(json!({"ok":true,"sessionId":"wrun_ready"})),
+                        )
+                    }
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (format!("http://{address}/"), attempts, server)
+    }
+
+    #[tokio::test]
+    async fn a_starting_session_receives_the_message_once_it_is_ready() {
+        let (url, attempts, server) = agent(2).await;
+        let request = reqwest::Client::new()
+            .post(url)
+            .json(&json!({"message":"hello","deliveryId":"actor:operation"}));
+        let receipt = deliver(request).await.unwrap();
+        assert_eq!(receipt["sessionId"], "wrun_ready");
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_session_that_never_becomes_ready_is_reported_as_starting() {
+        let (url, _, server) = agent(usize::MAX).await;
+        let request = reqwest::Client::new()
+            .post(url)
+            .json(&json!({"message":"hello"}));
+        assert!(matches!(
+            deliver_within(request, Duration::from_secs(1)).await,
+            Err(AppError::AgentSessionStarting)
+        ));
+        server.abort();
+    }
 }
