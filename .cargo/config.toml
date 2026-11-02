@@ -1,3 +1,14 @@
 [alias]
 # The complete local stack from one command; see apps/cli/README.md.
 dev = "run --locked --quiet --bin system -- dev"
+
+# Keep every checkout's target/ small; see .agents/skills/rust-build-disk.
+# Environment variables (CARGO_INCREMENTAL, CARGO_PROFILE_DEV_DEBUG) override these.
+[build]
+incremental = false
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
