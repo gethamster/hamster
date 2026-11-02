@@ -116,13 +116,15 @@ impl SandboxAccess {
         name: &str,
         done: impl Fn(&Sandbox) -> bool + Send,
     ) -> Result<Sandbox> {
-        for _ in 0..960 {
-            if let Some(sandbox) = self.sandbox(authority, name).await?
+        // Every lookup is a rate-limited access operation (120/min per tenant):
+        // poll every 2 s, and treat an unanswered lookup as one more poll.
+        for _ in 0..120 {
+            if let Ok(Some(sandbox)) = self.sandbox(authority, name).await
                 && done(&sandbox)
             {
                 return Ok(sandbox);
             }
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
         }
         bail!("sandbox {name} did not reach the expected phase within four minutes")
     }

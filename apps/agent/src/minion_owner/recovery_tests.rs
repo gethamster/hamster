@@ -25,6 +25,8 @@ struct Scripted {
     unreachable: Mutex<bool>,
     /// A provider start leaves the sandbox failed.
     start_fails: Mutex<bool>,
+    /// A failing start also leaves access unreachable, as under a 429 burst.
+    start_fails_unanswered: Mutex<bool>,
 }
 
 impl Scripted {
@@ -73,6 +75,9 @@ impl Placement for Scripted {
         self.log(format!("start {name}"));
         if *self.start_fails.lock().unwrap() {
             self.set(name, id, Phase::Failed)?;
+            if *self.start_fails_unanswered.lock().unwrap() {
+                *self.unreachable.lock().unwrap() = true;
+            }
             bail!("OpenShell sandbox failed readiness");
         }
         self.set(name, id, Phase::Ready)
@@ -396,6 +401,22 @@ async fn a_stuck_sandbox_that_will_not_restart_is_replaced() {
             format!("delete {NAME}"),
             "create tm-thread1-4".into()
         ]
+    );
+}
+
+#[tokio::test]
+async fn an_unanswered_restart_never_deletes_the_sandbox() {
+    let mut h = Harness::thread(Some(Phase::Failed), vec![lifecycle("activate", 409)]).await;
+    *h.placement.start_fails.lock().unwrap() = true;
+    *h.placement.start_fails_unanswered.lock().unwrap() = true;
+    assert!(
+        h.owner.converge(&desired("run", "lost")).await.is_err(),
+        "retried later"
+    );
+    assert_eq!(
+        h.placement.calls(),
+        [format!("stop {NAME}"), format!("start {NAME}")],
+        "a 429 says nothing about the sandbox, so its files are kept"
     );
 }
 

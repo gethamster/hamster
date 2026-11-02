@@ -370,9 +370,17 @@ impl Owner {
                         Err(error) => {
                             self.store.record(json!({"event": "restart_failed", "threadId": thread,
                                 "error": format!("{error:#}").chars().take(200).collect::<String>()}));
-                            self.placement
-                                .delete(&authority, &prior.name, &sandbox)
-                                .await?;
+                            // Delete only what the provider confirms is still stuck: an
+                            // unanswered restart (for example a 429) is retried instead.
+                            match self.presence(&prior).await {
+                                Presence::Starting(_) => {
+                                    self.placement
+                                        .delete(&authority, &prior.name, &sandbox)
+                                        .await?
+                                }
+                                Presence::Missing(_) => {}
+                                other => bail!("restart unsettled ({other:?}); retrying"),
+                            }
                         }
                     }
                 }
