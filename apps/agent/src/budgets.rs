@@ -452,12 +452,12 @@ async fn metered_stream(
     let request_hash = format!("{:x}", Sha256::digest(&bytes));
     let receipt=budget_rpc(&client, "budget.reserve",json!({"scope":scope,"callId":call_id,"requestHash":request_hash,"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":input,"requestedOutputTokens":request.max_output_tokens.unwrap_or(original.max_tokens).min(original.max_tokens)})).await.map_err(error)?;
     let max_bytes = reserved_output_bytes(&receipt, &call_id, &original)?;
-    if model.provider() == "google.vertex.chat" {
+    if model.provider() == "google.vertex.chat" || original.budget_id.is_some() {
         request.max_output_tokens = Some(
             receipt["outputTokens"]
                 .as_u64()
                 .filter(|limit| *limit > 0 && *limit <= original.max_tokens)
-                .ok_or_else(|| error("Invalid native Vertex output token ceiling"))?,
+                .ok_or_else(|| error("Invalid native output token ceiling"))?,
         );
     }
     // Once reserved, no failure path refunds this call or its output allowance.
