@@ -19,24 +19,19 @@
   min-width: 0;
   flex: 1;
 }
-/* v1 WorkspacePageTitle: the page's one big, bold heading. */
+/* The page's one heading: 24/32 semibold in the body family, so it leads the
+   14px rows without dwarfing them. */
 .page-heading h1 {
   margin: 0;
   font-family: var(--font-heading);
-  font-size: var(--text-title);
-  line-height: var(--text-title--line-height);
-  font-weight: var(--text-title--font-weight);
-  letter-spacing: -0.02em;
+  font-size: var(--text-title-compact);
+  line-height: var(--text-title-compact--line-height);
+  font-weight: var(--weight-semibold);
+  letter-spacing: -0.01em;
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-}
-@media (max-width: 800px) {
-  .page-heading h1 {
-    font-size: var(--text-title-compact);
-    line-height: var(--text-title-compact--line-height);
-  }
 }
 .page-count {
   color: var(--text-muted);
