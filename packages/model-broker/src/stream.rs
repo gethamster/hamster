@@ -156,10 +156,15 @@ impl Usage {
                     Some(
                         "response.output_text.delta" | "response.function_call_arguments.delta",
                     ) => value["delta"].as_str().is_some_and(|v| !v.is_empty()),
-                    Some("content_block_delta") => matches!(
-                        value["delta"]["type"].as_str(),
-                        Some("text_delta" | "input_json_delta")
-                    ),
+                    Some("content_block_delta") => match value["delta"]["type"].as_str() {
+                        Some("text_delta") => value["delta"]["text"]
+                            .as_str()
+                            .is_some_and(|s| !s.is_empty()),
+                        Some("input_json_delta") => value["delta"]["partial_json"]
+                            .as_str()
+                            .is_some_and(|s| !s.is_empty()),
+                        _ => false,
+                    },
                     _ => value["candidates"].as_array().is_some_and(|items| {
                         items.iter().any(|item| {
                             item["content"]["parts"].as_array().is_some_and(|parts| {
@@ -233,5 +238,28 @@ impl Usage {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod content_tests {
+    use super::Usage;
+    #[test]
+    fn reasoning_and_empty_deltas_do_not_start_visible_content() {
+        let mut usage = Usage::default();
+        for event in [
+            r#"{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"private"}}"#,
+            r#"{"type":"content_block_delta","delta":{"type":"text_delta","text":""}}"#,
+        ] {
+            usage
+                .push(
+                    format!("data: {event}\n\n").as_bytes(),
+                    "anthropic.messages",
+                )
+                .unwrap();
+            assert!(!usage.first_content);
+        }
+        usage.push(b"data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}\n\n","anthropic.messages").unwrap();
+        assert!(usage.first_content);
     }
 }
