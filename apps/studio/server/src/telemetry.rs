@@ -21,6 +21,7 @@ use uuid::Uuid;
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .merge(crate::telemetry_grpc::router())
         .route(
             "/api/v1/organizations/{org}/projects/{project}/telemetry",
             get(list).post(create),
@@ -99,7 +100,9 @@ async fn list(
         .cloned()
         .collect::<Vec<_>>();
     let endpoint = format!("{}/otlp", state.config.public_origin.trim_end_matches('/'));
-    Ok(private(json!({"items":items,"endpoint":endpoint})))
+    Ok(private(
+        json!({"items":items,"endpoint":endpoint,"grpc_endpoint":state.config.public_origin}),
+    ))
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

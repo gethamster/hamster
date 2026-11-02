@@ -13,6 +13,7 @@ mod release_health;
 pub mod system_mcp;
 pub mod system_updates;
 pub mod telemetry;
+mod telemetry_grpc;
 mod telemetry_http;
 pub mod telemetry_investigation;
 pub mod webhooks;
