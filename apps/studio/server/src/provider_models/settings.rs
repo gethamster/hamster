@@ -21,9 +21,9 @@ fn response(value: Value) -> Response {
     result
 }
 async fn list(State(state): State<AppState>, user: CurrentUser) -> AppResult<Response> {
-    let rows=sqlx::query("SELECT * FROM provider_connections WHERE tenant_id=$1 AND state='active' AND selected AND (scope='instance' OR (scope='personal' AND owner_user_id=$2)) ORDER BY label,id")
+    let rows=sqlx::query("SELECT * FROM provider_connections WHERE tenant_id=$1 AND state<>'revoked' AND (scope='instance' OR (scope='personal' AND owner_user_id=$2)) ORDER BY label,id")
         .bind(tenant()?).bind(user.user_id).fetch_all(&state.pool).await?;
-    let connections:Vec<_>=rows.iter().filter(|row|compatible(&row.get::<String,_>("library_id")).is_some()).map(|row|json!({"id":row.get::<Uuid,_>("id"),"libraryId":row.get::<String,_>("library_id"),"name":row.get::<String,_>("label"),"scope":row.get::<String,_>("scope"),"state":"active","selected":true})).collect();
+    let connections:Vec<_>=rows.iter().filter(|row|compatible(&row.get::<String,_>("library_id")).is_some()).map(|row|json!({"id":row.get::<Uuid,_>("id"),"libraryId":row.get::<String,_>("library_id"),"name":row.get::<String,_>("label"),"scope":row.get::<String,_>("scope"),"state":row.get::<String,_>("state"),"selected":row.get::<bool,_>("selected")})).collect();
     let rows=sqlx::query("SELECT role,scope,connection_id,model_id FROM provider_model_defaults WHERE tenant_id=$1 AND (scope='instance' OR owner_user_id=$2)")
         .bind(tenant()?).bind(user.user_id).fetch_all(&state.pool).await?;
     let defaults:Vec<_>=rows.iter().map(|row|json!({"role":row.get::<String,_>("role"),"scope":row.get::<String,_>("scope"),"connectionId":row.get::<Uuid,_>("connection_id"),"modelId":row.get::<String,_>("model_id")})).collect();
@@ -86,10 +86,10 @@ async fn models(
     Query(input): Query<Catalog>,
 ) -> AppResult<Response> {
     let row = connection(&state, user.user_id, input.connection_id).await?;
-    let models = if row.get::<String, _>("library_id") == "openrouter" {
-        catalog::openrouter().await?
-    } else {
-        Vec::new()
+    let models = match row.get::<String, _>("library_id").as_str() {
+        "openrouter" => catalog::openrouter().await?,
+        "codex" => crate::providers::codex_models().await?,
+        _ => Vec::new(),
     };
     Ok(response(json!({"models":models})))
 }

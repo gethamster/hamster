@@ -16,6 +16,7 @@ impl Selection {
             "tuara" => "tuara.chat",
             "openai" => "openai.responses",
             "anthropic" => "anthropic.messages",
+            "chatgpt" => "codex.responses",
             _ => "google.vertex.chat",
         }
     }

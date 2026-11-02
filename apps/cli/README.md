@@ -54,7 +54,10 @@ dedicated database in the stack's PostgreSQL and one container on
 `127.0.0.1:28783`, with its state under `identity/` in the state directory.
 The fixture's founder and teammate get verified password accounts there, linked
 to their Studio users; `cargo dev login [--teammate]` prints the email and
-password. Setting the identity variables (`SYSTEM_*_IDENTITY_FILE` and the
+password. The local launcher makes the founder the instance owner; the teammate
+keeps ordinary member access. Instance model defaults are managed in
+Settings → Models → Entire instance and use providers connected for the entire instance.
+Setting the identity variables (`SYSTEM_*_IDENTITY_FILE` and the
 `STUDIO_ZITADEL_*`/`STUDIO_OIDC_*` settings from another helper's `backend.env`)
 in your shell or `.env` uses that identity service instead.
 

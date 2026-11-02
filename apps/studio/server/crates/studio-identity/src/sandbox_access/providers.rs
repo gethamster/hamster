@@ -125,6 +125,12 @@ impl SandboxAccess {
             .await
         {
             Ok(mut existing) => {
+                let version = existing["profile"]["resourceVersion"].as_u64().or_else(|| {
+                    existing["profile"]["resourceVersion"]
+                        .as_str()?
+                        .parse()
+                        .ok()
+                });
                 if let Some(object) = existing["profile"].as_object_mut() {
                     for key in ["resourceVersion", "source", "scope"] {
                         object.remove(key);
@@ -139,10 +145,27 @@ impl SandboxAccess {
                 {
                     return Err(Error::ExecutionScopeMismatch);
                 }
-                wire::validate_profile_for_scope(&bytes, resolved.execution_scope)
-                    .map_err(|_| Error::Unavailable)?;
                 if existing["profile"]["annotations"] != resolved.profile["annotations"] {
                     return Err(Error::NotConfigured);
+                }
+                if wire::is_previous_codex_profile(&bytes, resolved.execution_scope)
+                    .map_err(|_| Error::Unavailable)?
+                {
+                    let version = version
+                        .filter(|version| *version > 0)
+                        .ok_or(Error::Unavailable)?;
+                    let result = self.provider_rpc(
+                        "UpdateProviderProfiles", "UpdateProviderProfilesRequest",
+                        "UpdateProviderProfilesResponse",
+                        json!({"id":profile,"expectedResourceVersion":version,"profile":{"profile":resolved.profile}}),
+                        &nonce, member, organization,
+                    ).await?;
+                    if result["updated"] != true {
+                        return Err(Error::Unavailable);
+                    }
+                } else {
+                    wire::validate_profile_for_scope(&bytes, resolved.execution_scope)
+                        .map_err(|_| Error::Unavailable)?;
                 }
             }
             Err(Error::Status(tonic::Code::NotFound)) => {

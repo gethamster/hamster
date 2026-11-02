@@ -10,7 +10,7 @@ import type { ProviderConnection, ProviderScope } from './provider-connections';
 
 type Choice = { connectionId: string; modelId: string };
 const roles: {id:ModelRole;name:string}[] = [{id:'system',name:'Default'},{id:'discovery',name:'Discovery'},{id:'delivery',name:'Delivery'}];
-const modelProviders = new Set(['openrouter','tuara','openai','anthropic','gcp']);
+const modelProviders = new Set(['openrouter','tuara','openai','anthropic','gcp','codex']);
 const emptyChoice: Choice = {connectionId:'',modelId:''};
 const key = (scope:ProviderScope,role:ModelRole) => `${scope}:${role}`;
 const choice = (defaults:ModelDefault[],scope:ProviderScope,role:ModelRole): Choice => defaults.find(item=>item.scope===scope&&item.role===role)??emptyChoice;
@@ -68,14 +68,15 @@ export function Models() {
     {settings&&<>
       <SettingsSection><DividedList as="div" card><SettingsRow label="Access" description={scope==='personal'?'Personal choices apply to private work. Shared work uses instance defaults.':undefined} control={<PageTabs ariaLabel="Model defaults access" value={scope} onChange={value=>{setScope(value);setError('');}} items={[
         {value:'personal',label:'Just me',disabled:!!busy},
-        {value:'instance',label:'Entire instance',disabled:!!busy||!settings.canManageInstance},
+        {value:'instance',label:'Entire instance',disabled:!!busy},
       ]}/>}/></DividedList></SettingsSection>
+      {scope==='instance'&&!settings.canManageInstance&&<p className="text-sm text-muted-foreground">An instance administrator can change these defaults.</p>}
       <div className="grid gap-6">
         {roles.map(role=>{
           const selected=drafts[key(scope,role.id)]??emptyChoice;
-          const connections=settings.connections.filter(item=>item.state==='active'&&item.selected&&modelProviders.has(item.libraryId)&&(scope==='personal'?item.scope==='personal'||item.scope==='instance':item.scope==='instance'));
+          const connections=settings.connections.filter(item=>modelProviders.has(item.libraryId)&&(scope==='personal'?item.scope==='personal'||item.scope==='instance':item.scope==='instance'));
           return <ModelChoice key={`${scope}:${role.id}`} role={role.id} name={role.name} scope={scope} selected={selected}
-            connections={connections} inherited={inherited(settings,scope,role.id)} busy={!!busy} saving={busy===role.id}
+            connections={connections} inherited={inherited(settings,scope,role.id)} busy={!!busy||(scope==='instance'&&!settings.canManageInstance)} saving={busy===role.id}
             onChange={value=>setDrafts(current=>({...current,[key(scope,role.id)]:value}))}
             onApply={value=>void apply(role.id,value)}/>;
         })}
@@ -107,7 +108,7 @@ function ModelChoice({role,name,scope,selected,connections,inherited,busy,saving
   const options=models.map(model=>({value:model.id,label:`${model.name} · ${model.id}`}));
   if(selected.modelId&&!options.some(item=>item.value===selected.modelId))options.unshift({value:selected.modelId,label:selected.modelId});
   const defaultLabel=role!=='system'?'Use default':scope==='personal'?'Use instance default':'Use installation default';
-  const providerOptions=[{value:'',label:defaultLabel},...connections.map(item=>({value:item.id,label:item.name}))];
+  const providerOptions=[{value:'',label:defaultLabel},...connections.map(item=>({value:item.id,label:item.state!=='active'?`${item.name} — Reconnect required`:!item.selected?`${item.name} — Select in Providers`:item.name,disabled:item.state!=='active'||!item.selected}))];
   if(selected.connectionId&&!provider)providerOptions.push({value:selected.connectionId,label:'Unavailable provider'});
   return <section className="grid gap-2" aria-label={`${name} model`}>
     <SettingsSection label={name} actions={saving&&<span role="status" className="text-sm text-muted-foreground">Applying…</span>}>

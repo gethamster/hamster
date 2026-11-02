@@ -11,7 +11,7 @@ export type PillPickerProps = {
   value?: string;
   defaultValue?: string;
   onChange?: (value: string) => void;
-  options: { value: string; label: string }[];
+  options: { value: string; label: string; disabled?: boolean }[];
   ariaLabel: string;
   disabled?: boolean;
   autoFocus?: boolean;
@@ -43,7 +43,7 @@ export function PillPicker({ value, defaultValue, onChange, options, ariaLabel, 
           <Select.Popup className={`pill-picker-popup${field ? " pill-picker-field-popup" : ""}`} aria-label={ariaLabel}>
             <Select.List className="pill-picker-list">
               {options.map((option) => (
-                <Select.Item key={option.value} value={option.value} className="overlay-item pill-picker-option">
+                <Select.Item key={option.value} value={option.value} disabled={option.disabled} className="overlay-item pill-picker-option">
                   <Select.ItemText>{option.label}</Select.ItemText>
                   <Select.ItemIndicator><Check size={14} /></Select.ItemIndicator>
                 </Select.Item>
@@ -72,7 +72,7 @@ function SearchablePillPicker({value,defaultValue,onChange,options,ariaLabel,dis
           <Combobox.Input render={<Input/>} aria-label={`Search ${ariaLabel.toLowerCase()}`} placeholder="Search models…" className="pill-picker-search"/>
           <Combobox.Empty className="pill-picker-empty">No matching models</Combobox.Empty>
           <Combobox.List className="pill-picker-list">
-            {(item: string)=><Combobox.Item key={item} value={item} className="overlay-item pill-picker-option">{label(item)}<Combobox.ItemIndicator><Check size={14}/></Combobox.ItemIndicator></Combobox.Item>}
+            {(item: string)=><Combobox.Item key={item} value={item} disabled={options.find(option=>option.value===item)?.disabled} className="overlay-item pill-picker-option">{label(item)}<Combobox.ItemIndicator><Check size={14}/></Combobox.ItemIndicator></Combobox.Item>}
           </Combobox.List>
         </Combobox.Popup>
       </Combobox.Positioner>

@@ -252,6 +252,36 @@ async fn discard_output(output: impl AsyncRead + Unpin) -> AppResult<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Read the installed client's catalog without reading the user's saved login.
+pub(crate) async fn codex_models() -> AppResult<Vec<Value>> {
+    tokio::time::timeout(START_TIMEOUT, async {
+        let binary = executable("SYSTEM_CODEX_BINARY", "codex")?;
+        let directory = private_directory()?;
+        let mut command = Command::new(binary);
+        command.args(["-c", "cli_auth_credentials_store=\"file\"", "app-server"])
+            .current_dir(directory.path()).env("CODEX_HOME", directory.path())
+            .env_remove("OPENAI_API_KEY").env_remove("CODEX_API_KEY")
+            .env_remove("CODEX_ACCESS_TOKEN").env_remove("SYSTEM_CODEX_ACCESS_TOKEN")
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut process = ClientProcess::spawn(command, directory)?;
+        let mut input = process.child.stdin.take().ok_or_else(|| unavailable("Codex input is unavailable."))?;
+        let mut output = BufReader::new(process.child.stdout.take().ok_or_else(|| unavailable("Codex output is unavailable."))?);
+        write_message(&mut input, json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"system","version":env!("CARGO_PKG_VERSION")}}})).await?;
+        response(&mut output, 1).await?;
+        write_message(&mut input, json!({"method":"initialized"})).await?;
+        write_message(&mut input, json!({"id":2,"method":"model/list","params":{"limit":100}})).await?;
+        let result = response(&mut output, 2).await?;
+        let models = result["data"].as_array().ok_or_else(|| unavailable("Codex returned an invalid model catalog."))?
+            .iter().filter(|model| model["hidden"] != true).filter_map(|model| {
+                let id = model["model"].as_str().filter(|id| !id.is_empty() && id.len()<=128)?;
+                let name = model["displayName"].as_str().filter(|name| name.len()<=256).unwrap_or(id);
+                Some(json!({"id":id,"name":name,"contextWindowTokens":32000}))
+            }).collect();
+        process.finish().await?;
+        Ok(models)
+    }).await.map_err(|_| unavailable("The Codex model catalog did not respond."))?
+}
+
 async fn codex() -> AppResult<NativeLogin> {
     let binary = executable("SYSTEM_CODEX_BINARY", "codex")?;
     let directory = private_directory()?;

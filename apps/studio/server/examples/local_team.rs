@@ -238,6 +238,18 @@ async fn seed_logins(pool: &PgPool, root: &std::path::Path) -> anyhow::Result<()
             .bind(principal.subject())
             .execute(pool)
             .await?;
+        // Only the owning local launcher opts its seeded founder into installation
+        // administration. Organization founders in other profiles gain no authority.
+        if fixture == "smoke:team-founder"
+            && std::env::var("SYSTEM_TEAM_BOOTSTRAP_INSTANCE_OWNER").as_deref() == Ok("1")
+        {
+            anyhow::ensure!(
+                !config.hosted,
+                "Local owner bootstrap cannot run in hosted mode"
+            );
+            sqlx::query("INSERT INTO identity_administrators(identity_id) SELECT id FROM external_identities WHERE user_id=$1 AND issuer=$2 AND subject=$3 ON CONFLICT DO NOTHING")
+                .bind(user).bind(principal.issuer()).bind(principal.subject()).execute(pool).await?;
+        }
     }
     Ok(())
 }

@@ -27,6 +27,7 @@ fn compatible(library: &str) -> Option<&'static str> {
         "tuara" => Some("tuara"),
         "openai" => Some("openai"),
         "anthropic" => Some("anthropic"),
+        "codex" => Some("chatgpt"),
         "gcp" => Some("vertex"),
         _ => None,
     }

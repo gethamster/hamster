@@ -236,6 +236,7 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
             secrets::execution(secrets, Some(agent)).to_string(),
         ),
         ("SYSTEM_TEAM_RENEW_GRANTS", "1".into()),
+        ("SYSTEM_TEAM_BOOTSTRAP_INSTANCE_OWNER", "1".into()),
         // Studio holds no OpenShell configuration: only its sandbox access and tenant.
         ("STUDIO_SANDBOX_ACCESS_URL", access::origin()),
         ("STUDIO_SANDBOX_ACCESS_TENANT", TENANT.into()),
