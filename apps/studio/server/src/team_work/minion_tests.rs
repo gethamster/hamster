@@ -126,6 +126,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     tx.commit().await?;
     let pending = lifecycle_action(&state, &json!({"action":"pending"})).await?;
     assert_eq!(pending["work"][0]["action"], "provision");
+    assert_eq!(pending["work"][0]["projectId"], json!(project));
     assert!(
         route(&state, conversation).await.is_err(),
         "no fallback route"

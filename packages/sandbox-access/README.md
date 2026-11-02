@@ -258,6 +258,30 @@ installation providers (empty when a model broker serves models) or member
 subscriptions named `claude-sub-<12 hex>`; member providers are forwarded to
 Studio as `providers` for authorization against the requesting actor.
 
+A deployment can also configure `project_placements`. Each one is a snapshot
+image for the threads of one project:
+
+```json
+"project_placements": [
+  {"project": "0123456789ab4def8123456789abcdef",
+   "template": "project-0123456789ab4def8123456789abcdef",
+   "image": "registry.example/project@sha256:…"}
+]
+```
+
+The template name must be `project-` followed by the project UUID as 32
+lowercase hex digits without dashes. Template names must be unique, and the
+image must be pinned by digest like every other guest image. A project placement
+has no resources or policy of its own. It uses the `thread-minion` resources and
+native policy, so a project cannot widen policy or capacity. Enrollment converges
+and removal deletes project templates together with the owner templates.
+
+When an owner CreateSandbox names a project template, Access adds
+`template_project` (the hyphenated project UUID from its own configuration) to the
+Studio authorization request. Studio denies the placement when the thread's
+project is a different project. Other templates and other actions do not send
+`template_project`.
+
 Studio may write member subscriptions: type `claude-subscription`, name
 `claude-sub-<12 hex>`, exactly one `CLAUDE_CODE_OAUTH_TOKEN` credential, and
 `profile_workspace` empty or the tenant workspace. The authorization action is

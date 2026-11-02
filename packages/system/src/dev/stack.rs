@@ -267,6 +267,8 @@ fn owner(layout: &Layout, _secrets: &Secrets, artifacts: &Artifacts) -> Command 
         .arg("--workspace-policy")
         .arg(layout.path("policies/team-workspace.yaml"))
         .args(["--model-provider", "vertex-local"])
+        .arg("--snapshots")
+        .arg(layout.path("snapshots.json"))
         .args(["--ingress-listen", &ingress])
         .args(["--ingress-url", &format!("http://{ingress}/")])
         .args([

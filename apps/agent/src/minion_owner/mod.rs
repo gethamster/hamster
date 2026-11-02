@@ -70,6 +70,14 @@ struct Owner {
     backoff: backoff::Backoff,
 }
 
+/// A project with a snapshot gets its own template; otherwise the shared one.
+fn thread_template<'a>(snapshots: &'a HashMap<String, String>, work: &Value) -> &'a str {
+    work["projectId"]
+        .as_str()
+        .and_then(|project| snapshots.get(&project.to_ascii_lowercase()))
+        .map_or(placement::THREAD_TEMPLATE, String::as_str)
+}
+
 /// A sandbox that has not become Ready within this window is not serving.
 const STARTUP_WINDOW: Duration = Duration::from_secs(180);
 /// How often serving records are checked for provider loss or terminal failure.
@@ -345,13 +353,14 @@ impl Owner {
             .into_iter()
             .chain(subscribed.then_some(member.clone()))
             .collect();
+        let template = thread_template(&self.config.snapshots, work).to_owned();
         let sandbox = self
             .placement
             .create(
                 &authority,
                 &Create {
                     name: &record.name,
-                    template: placement::THREAD_TEMPLATE,
+                    template: &template,
                     policy: &self.config.policy,
                     providers: &providers,
                     command: &[ENTRY],
@@ -365,7 +374,7 @@ impl Owner {
         })?;
         self.store
             .record(json!({"event": "created", "threadId": thread,
-            "sandboxName": record.name, "sandboxId": sandbox.id, "template": placement::THREAD_TEMPLATE,
+            "sandboxName": record.name, "sandboxId": sandbox.id, "template": template,
             "claudeSubscription": subscribed.then_some(member)}));
         Ok(sandbox.id)
     }
@@ -1178,6 +1187,23 @@ impl Owner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_projects_snapshot_chooses_its_template() {
+        let snapshots = HashMap::from([("p1".to_owned(), "project-p1".to_owned())]);
+        assert_eq!(
+            thread_template(&snapshots, &json!({"projectId": "P1"})),
+            "project-p1"
+        );
+        assert_eq!(
+            thread_template(&snapshots, &json!({"projectId": "p2"})),
+            placement::THREAD_TEMPLATE
+        );
+        assert_eq!(
+            thread_template(&snapshots, &json!({})),
+            placement::THREAD_TEMPLATE
+        );
+    }
 
     #[test]
     fn the_sweep_recovers_only_loss_and_terminal_failure() {

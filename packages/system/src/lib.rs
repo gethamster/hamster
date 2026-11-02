@@ -18,6 +18,7 @@ pub mod release_tracks;
 
 pub mod resources;
 pub mod runtime;
+pub mod snapshot;
 use anyhow::{Context, Result, bail};
 use reqwest::{StatusCode, blocking::Client as Http, redirect::Policy};
 use serde::{Deserialize, Serialize};

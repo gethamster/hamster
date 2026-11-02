@@ -43,6 +43,34 @@ It archives the committed Run checkpoint inside Deliver and publishes through
 Local's sandbox Docker daemon. The general `system build request.json` publisher
 is reserved for the external bootstrap stage. Neither is a deployment hook.
 
+## Project snapshot recipe
+
+A project can commit `.system/sandbox.Dockerfile`. It builds that project's
+sandbox snapshot: the thread image plus the toolchain and dependencies the
+project needs. See `notes/.system/sandbox.Dockerfile`.
+
+Rules:
+
+- Start with `ARG BASE` and `FROM ${BASE}`. The builder supplies the thread image.
+- The build context is the repository root. Use `COPY` paths relative to it.
+- Put the project at `/usr/local/share/system-minion/app/`. Do not change the
+  base image's entrypoint (`/usr/local/bin/system-minion-entry`).
+- Keep dependencies inside the app tree (Notes uses `cargo vendor` and
+  `.cargo/config.toml`). Thread sandboxes are offline.
+- Copy the lockfile and manifests first and install dependencies in that layer.
+  Copy source last. The dependency layer is then reused until the lockfile changes.
+
+Build a snapshot for the running dev stack:
+
+```sh
+cargo dev snapshot <project-uuid> examples/local-projects/notes
+```
+
+This uses the stack's thread image and writes `snapshots.json` in the dev state
+directory. The repository must be committed (or pass `--allow-dirty`). If the base
+image, recipe and source are unchanged, the command prints "snapshot up to date".
+Restart `cargo dev up` to apply the snapshot; there is no hot reload.
+
 ## Native verification
 
 Use a shared target directory to reuse dependencies:

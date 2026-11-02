@@ -25,6 +25,8 @@ set SUPABUILD_ADAM_DIR to build against a local Adam checkout instead.
 Credentials come from a gitignored .env there; see .env.example.
   cargo dev [up] [--no-open]   Build and run everything; Ctrl-C stops it
   cargo dev login [--teammate] Print how to sign in (seeded account or a two-minute link)
+  cargo dev snapshot <project-uuid> <repo-path> [--allow-dirty]
+                               Build the project's sandbox snapshot (.system/sandbox.Dockerfile)
   cargo dev status             Show ports and sandboxes
   cargo dev reset              Delete all local data (asks first)
 ";
@@ -48,6 +50,12 @@ pub fn run(args: &[String]) -> Result<()> {
             println!("{}", login::sign_in(&layout, &secrets, who).0);
             Ok(())
         }
+        Some("snapshot") => {
+            let [_, project, repo, ..] = args.as_slice() else {
+                bail!("usage: cargo dev snapshot <project-uuid> <repo-path> [--allow-dirty]");
+            };
+            snapshot(project, repo, args.contains(&"--allow-dirty"))
+        }
         Some("status") => stack::status(&layout::Layout::discover()?),
         Some("reset") => {
             let layout = layout::Layout::discover()?;
@@ -62,6 +70,22 @@ pub fn run(args: &[String]) -> Result<()> {
         }
         Some(other) => bail!("unknown dev command `{other}`\n{USAGE}"),
     }
+}
+
+/// Builds a project snapshot on the stack's thread minion image. The running stack
+/// reads the registry at start, so it must be restarted to apply it.
+fn snapshot(project: &str, repo: &str, allow_dirty: bool) -> Result<()> {
+    let layout = layout::Layout::discover()?;
+    let base = build::minion_image(&layout)?;
+    crate::snapshot::build(&crate::snapshot::Request {
+        project: project.parse()?,
+        repo: repo.into(),
+        base,
+        registry: layout.path("snapshots.json"),
+        allow_dirty,
+    })?;
+    println!("Restart `cargo dev up` to apply the snapshot.");
+    Ok(())
 }
 
 fn confirm(layout: &layout::Layout) -> Result<bool> {

@@ -680,7 +680,7 @@ async fn replacement_continuation(
 /// lost environment, or stop after quiescence.
 async fn pending(state: &AppState) -> AppResult<Value> {
     // A completed thread whose environment has stopped (or was lost) is retired.
-    let rows = sqlx::query("SELECT e.thread_id,e.phase,e.generation,e.sandbox_id,e.sandbox_name,e.wake_requested_at,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.state='completed' AND e.phase IN ('suspended','lost') AS retire,s.claude_saved_at IS NOT NULL AS claude FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id WHERE e.phase IN ('requested','quiesced') OR (e.phase IN ('suspended','lost') AND e.wake_requested_at IS NOT NULL) OR (w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL) ORDER BY e.updated_at LIMIT 20")
+    let rows = sqlx::query("SELECT e.thread_id,e.phase,e.generation,e.sandbox_id,e.sandbox_name,e.wake_requested_at,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.project_id,w.state='completed' AND e.phase IN ('suspended','lost') AS retire,s.claude_saved_at IS NOT NULL AS claude FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id WHERE e.phase IN ('requested','quiesced') OR (e.phase IN ('suspended','lost') AND e.wake_requested_at IS NOT NULL) OR (w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL) ORDER BY e.updated_at LIMIT 20")
         .fetch_all(&state.pool).await?;
     let work: Vec<Value> = rows
         .iter()
@@ -700,7 +700,7 @@ async fn pending(state: &AppState) -> AppResult<Value> {
                 "action":action,"claudeSubscription":r.get::<bool,_>("claude"),
                 "generation":r.get::<i64,_>("generation"),"sandboxId":r.get::<Option<String>,_>("sandbox_id"),
                 "sandboxName":r.get::<Option<String>,_>("sandbox_name"),"workspaceId":r.get::<Uuid,_>("workspace_id"),
-                "conversationId":r.get::<Uuid,_>("conversation_id"),"organizationId":r.get::<Uuid,_>("org_id"),"actorId":r.get::<Uuid,_>("actor_id")})
+                "conversationId":r.get::<Uuid,_>("conversation_id"),"organizationId":r.get::<Uuid,_>("org_id"),"actorId":r.get::<Uuid,_>("actor_id"),"projectId":r.get::<Uuid,_>("project_id")})
         })
         .collect();
     Ok(json!({"work":work}))
