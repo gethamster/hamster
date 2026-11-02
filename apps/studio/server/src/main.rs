@@ -116,6 +116,8 @@ async fn serve() -> anyhow::Result<()> {
             }
         }
     });
+    // MCP Events: deliver stored Discovery and delivery-thread changes to subscribers.
+    let event_sweep = tokio::spawn(studio::system_mcp::events::run(state.clone()));
     let update_poller = studio::system_updates::start_poller();
     let shutdown = shutdown()?;
     let listener = tokio::net::TcpListener::bind(config.bind).await?;
@@ -128,6 +130,7 @@ async fn serve() -> anyhow::Result<()> {
     .await?;
     team_dispatch.abort();
     workspace_sweep.abort();
+    event_sweep.abort();
     if let Some(poller) = update_poller {
         poller.abort();
     }

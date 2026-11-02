@@ -11,6 +11,7 @@ pub mod model_access;
 mod release_health;
 pub mod system_mcp;
 pub mod system_updates;
+pub mod webhooks;
 pub mod workspace;
 
 use axum::{Router, extract::DefaultBodyLimit, routing::get};

@@ -61,3 +61,38 @@ superseded) or `reference`. Every result names its exact revision.
 `operationId`: 1–128 ASCII letters, digits, `.`, `:`, `_`, `-`. Persist it with
 the request; after an uncertain result retry with the same ID and arguments.
 Reusing an ID with different arguments is a conflict.
+
+## MCP Events
+
+Instead of polling, a client can be told when something changes. System implements
+OpenAI's [MCP Events](https://developers.openai.com/plugins/build/mcp-events) webhook
+profile (protocol `2026-07-28`): `initialize` and `server/discover` advertise
+`capabilities.events`, and `events/list`, `events/subscribe` and `events/unsubscribe`
+are served at `/mcp` with the same grant as the tools.
+
+| Event | Argument | `change` |
+| --- | --- | --- |
+| `discovery.updated` | `invocationId?` | `completed`, `input_required`, `failed`. The payload is the `discovery_status` result plus `change`. |
+| `thread.updated` | `threadId?` | `started`, `ready`, `question`, `blocked`, `completed`, `failed`, with `state`, `progress`, open `questions`, `results` and undelivered `deliveries`. |
+
+- A subscription belongs to the subscribing grant and only reports what that grant can
+  read through `discovery_status` or `thread_status`; the read runs again, under the
+  grant's current authorization, before every event. Revoking the connection ends its
+  subscriptions.
+- **Subscribe** takes `delivery: {mode: "webhook", url, secret}`. The `whsec_` secret
+  decodes to 24–64 bytes, and a signed `{"type":"verification","challenge"}` request must
+  be answered with the same `challenge` before the subscription is active. IDs are
+  deterministic over grant, URL, event and canonical arguments, so subscribing again
+  refreshes. The default lifetime is 24 hours; `ttlMs: null` means no expiry. A grant
+  holds at most 50 subscriptions.
+- **Delivery** follows Standard Webhooks (`webhook-id`, `webhook-timestamp`,
+  `webhook-signature`) plus `X-MCP-Subscription-Id`: one event of at most 256 KiB per
+  request, up to three retries with the same `eventId`. `410` drops the subscription,
+  `413` drops the event. Events are not replayable (`cursor: null`).
+- **Callbacks** must be HTTPS and every resolved address public; the vetted address is
+  pinned for the connection and redirects are refused.
+- Agent-written text (`result`, `inputRequests`, `error`, `progress`, `questions`) is
+  untrusted content, named in the payload's `untrusted` list and truncated to 4000
+  characters.
+- Studio sweeps stored state every 5 seconds, so an event arrives up to one sweep after
+  the change is stored.

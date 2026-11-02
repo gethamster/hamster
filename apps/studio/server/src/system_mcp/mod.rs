@@ -21,6 +21,8 @@ use rmcp::transport::streamable_http_server::{
 use serde_json::json;
 use std::sync::Arc;
 
+mod capabilities;
+pub mod events;
 mod server;
 mod tools;
 
@@ -40,6 +42,8 @@ struct Access {
 pub fn router(state: AppState) -> Router<AppState> {
     Router::new()
         .route_service("/mcp", service(state.clone()))
+        // Inside authentication: only verified requests are buffered for the rewrite.
+        .route_layer(middleware::from_fn(capabilities::advertise_events))
         .route_layer(middleware::from_fn_with_state(state, authorize))
         .route(METADATA_PATH, get(metadata))
         // RFC 9728 places `/mcp`'s metadata at METADATA_PATH; some clients probe the root.

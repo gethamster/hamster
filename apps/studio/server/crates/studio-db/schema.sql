@@ -1891,6 +1891,41 @@ CREATE TABLE public.local_credentials (
 );
 
 --
+-- Name: mcp_event_observations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.mcp_event_observations (
+    subscription_id text NOT NULL,
+    resource_id uuid NOT NULL,
+    state_key text NOT NULL,
+    revision bigint DEFAULT 1 NOT NULL,
+    observed_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT mcp_event_observations_revision_check CHECK ((revision > 0))
+);
+
+--
+-- Name: mcp_event_subscriptions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.mcp_event_subscriptions (
+    id text NOT NULL,
+    grant_id uuid NOT NULL,
+    event text NOT NULL,
+    arguments jsonb NOT NULL,
+    url text NOT NULL,
+    secret text NOT NULL,
+    expires_at timestamp with time zone,
+    observed_through timestamp with time zone DEFAULT now() NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT mcp_event_subscriptions_arguments_check CHECK ((jsonb_typeof(arguments) = 'object'::text)),
+    CONSTRAINT mcp_event_subscriptions_event_check CHECK ((event = ANY (ARRAY['discovery.updated'::text, 'thread.updated'::text]))),
+    CONSTRAINT mcp_event_subscriptions_id_check CHECK ((id ~ '^sub_[0-9a-f]{32}$'::text)),
+    CONSTRAINT mcp_event_subscriptions_secret_check CHECK (((secret ~ '^whsec_'::text) AND (char_length(secret) <= 128))),
+    CONSTRAINT mcp_event_subscriptions_url_check CHECK ((char_length(url) <= 2048))
+);
+
+--
 -- Name: member_coding_subscriptions; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3329,6 +3364,20 @@ ALTER TABLE ONLY public.local_credentials
     ADD CONSTRAINT local_credentials_username_key UNIQUE (username);
 
 --
+-- Name: mcp_event_observations mcp_event_observations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mcp_event_observations
+    ADD CONSTRAINT mcp_event_observations_pkey PRIMARY KEY (subscription_id, resource_id);
+
+--
+-- Name: mcp_event_subscriptions mcp_event_subscriptions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mcp_event_subscriptions
+    ADD CONSTRAINT mcp_event_subscriptions_pkey PRIMARY KEY (id);
+
+--
 -- Name: member_coding_subscriptions member_coding_subscriptions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3927,6 +3976,12 @@ CREATE INDEX knowledge_draft_tree_latest ON public.knowledge_draft_checkpoints U
 --
 
 CREATE INDEX knowledge_file_acceptances_file ON public.knowledge_file_acceptances USING btree (project_id, file_id, accepted_at);
+
+--
+-- Name: mcp_event_subscriptions_grant; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX mcp_event_subscriptions_grant ON public.mcp_event_subscriptions USING btree (grant_id);
 
 --
 -- Name: model_connection_default; Type: INDEX; Schema: public; Owner: -
@@ -5487,6 +5542,20 @@ ALTER TABLE ONLY public.local_auth_grants
 
 ALTER TABLE ONLY public.local_credentials
     ADD CONSTRAINT local_credentials_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+--
+-- Name: mcp_event_observations mcp_event_observations_subscription_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mcp_event_observations
+    ADD CONSTRAINT mcp_event_observations_subscription_id_fkey FOREIGN KEY (subscription_id) REFERENCES public.mcp_event_subscriptions(id) ON DELETE CASCADE;
+
+--
+-- Name: mcp_event_subscriptions mcp_event_subscriptions_grant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mcp_event_subscriptions
+    ADD CONSTRAINT mcp_event_subscriptions_grant_id_fkey FOREIGN KEY (grant_id) REFERENCES public.agent_connections(id) ON DELETE CASCADE;
 
 --
 -- Name: member_coding_subscriptions member_coding_subscriptions_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
