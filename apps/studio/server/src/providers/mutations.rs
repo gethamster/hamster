@@ -14,17 +14,21 @@ pub(super) async fn guard() -> AppResult<tokio::sync::SemaphorePermit<'static>> 
         .await
         .map_err(|_| AppError::Unavailable("Providers are unavailable.".into()))
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Create {
-    operation_id: Uuid,
-    library_id: String,
-    method: String,
-    scope: String,
-    name: String,
-    values: BTreeMap<String, String>,
+    pub(super) operation_id: Uuid,
+    pub(super) library_id: String,
+    pub(super) method: String,
+    pub(super) scope: String,
+    pub(super) name: String,
+    pub(super) values: BTreeMap<String, String>,
 }
-async fn authorize_scope(state: &AppState, user: &CurrentUser, scope: &str) -> AppResult<()> {
+pub(super) async fn authorize_scope(
+    state: &AppState,
+    user: &CurrentUser,
+    scope: &str,
+) -> AppResult<()> {
     match scope {
         "personal" => Ok(()),
         "instance" if instance_admin(state, user).await? => Ok(()),
@@ -36,13 +40,67 @@ pub(super) async fn create(
     user: CurrentUser,
     Json(args): Json<Create>,
 ) -> AppResult<Response> {
+    reject_oauth_fields(&args.library_id, &args.method)?;
+    create_connection(&state, &user, args).await
+}
+
+pub(super) fn reject_oauth_fields(library: &str, method: &str) -> AppResult<()> {
+    let entry = system_provider_library::entry(library).ok_or(AppError::NotFound)?;
+    let method = entry
+        .methods
+        .iter()
+        .find(|item| item.id == method)
+        .ok_or(AppError::Forbidden)?;
+    if method.flow == "oauth" {
+        return Err(invalid("Use Sign in to connect this provider."));
+    }
+    Ok(())
+}
+
+enum CredentialSource {
+    Form,
+    OAuth,
+}
+impl CredentialSource {
+    fn prepare(
+        &self,
+        library: &str,
+        method: &str,
+        values: &BTreeMap<String, String>,
+    ) -> AppResult<credentials::Prepared> {
+        match self {
+            Self::Form => credentials::prepare(library, method, values),
+            Self::OAuth => credentials::prepare_oauth(library, method, values),
+        }
+    }
+}
+pub(super) async fn create_connection(
+    state: &AppState,
+    user: &CurrentUser,
+    args: Create,
+) -> AppResult<Response> {
+    create_with_source(state, user, args, CredentialSource::Form).await
+}
+pub(super) async fn create_oauth_connection(
+    state: &AppState,
+    user: &CurrentUser,
+    args: Create,
+) -> AppResult<Response> {
+    create_with_source(state, user, args, CredentialSource::OAuth).await
+}
+async fn create_with_source(
+    state: &AppState,
+    user: &CurrentUser,
+    args: Create,
+    source: CredentialSource,
+) -> AppResult<Response> {
     let _guard = guard().await?;
-    authorize_scope(&state, &user, &args.scope).await?;
+    authorize_scope(state, user, &args.scope).await?;
     import_legacy(&state.pool, user.user_id).await?;
     if args.name.trim().is_empty() || args.name.len() > 120 {
         return Err(invalid("Enter a provider name."));
     }
-    let prepared = credentials::prepare(&args.library_id, &args.method, &args.values)?;
+    let prepared = source.prepare(&args.library_id, &args.method, &args.values)?;
     let entry = system_provider_library::entry(&args.library_id).ok_or(AppError::NotFound)?;
     let id = args.operation_id;
     let name = system_provider_library::connection_name(&id.simple().to_string());
@@ -186,15 +244,53 @@ async fn changed(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> AppResult<()
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Replace {
-    revision: i64,
-    values: BTreeMap<String, String>,
-    scope: Option<String>,
+    pub(super) revision: i64,
+    pub(super) values: BTreeMap<String, String>,
+    pub(super) scope: Option<String>,
 }
 pub(super) async fn replace(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(id): Path<Uuid>,
     Json(args): Json<Replace>,
+) -> AppResult<Response> {
+    let row = sqlx::query(
+        "SELECT library_id,method FROM provider_connections WHERE id=$1 AND tenant_id=$2",
+    )
+    .bind(id)
+    .bind(tenant()?)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    reject_oauth_fields(
+        &row.get::<String, _>("library_id"),
+        &row.get::<String, _>("method"),
+    )?;
+    replace_connection(&state, &user, id, args).await
+}
+
+pub(super) async fn replace_connection(
+    state: &AppState,
+    user: &CurrentUser,
+    id: Uuid,
+    args: Replace,
+) -> AppResult<Response> {
+    replace_with_source(state, user, id, args, CredentialSource::Form).await
+}
+pub(super) async fn replace_oauth_connection(
+    state: &AppState,
+    user: &CurrentUser,
+    id: Uuid,
+    args: Replace,
+) -> AppResult<Response> {
+    replace_with_source(state, user, id, args, CredentialSource::OAuth).await
+}
+async fn replace_with_source(
+    state: &AppState,
+    user: &CurrentUser,
+    id: Uuid,
+    args: Replace,
+    source: CredentialSource,
 ) -> AppResult<Response> {
     let _guard = guard().await?;
     let before = sqlx::query("SELECT * FROM provider_connections WHERE id=$1 AND tenant_id=$2")
@@ -217,7 +313,7 @@ pub(super) async fn replace(
     let old_scope = before.get::<String, _>("scope");
     let scope = args.scope.as_deref().unwrap_or(&old_scope);
     authorize_scope(&state, &user, scope).await?;
-    let prepared = credentials::prepare(
+    let prepared = source.prepare(
         &before.get::<String, _>("library_id"),
         &before.get::<String, _>("method"),
         &args.values,

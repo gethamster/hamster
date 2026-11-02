@@ -10,6 +10,7 @@ use serde::Deserialize;
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .merge(super::oauth::router())
         .merge(super::migration::router())
         .route("/api/v1/provider-library", get(library))
         .route("/api/v1/providers", get(list).post(mutations::create))

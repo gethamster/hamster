@@ -176,3 +176,43 @@ pub(super) fn prepare(
     }
     Ok(result)
 }
+
+/// Accept only credentials produced by a server-owned sign-in flow.
+pub(super) fn prepare_oauth(
+    library: &str,
+    method: &str,
+    values: &BTreeMap<String, String>,
+) -> AppResult<Prepared> {
+    if library != "cursor" {
+        let mut prepared = prepare(library, method, values)?;
+        if library == "claude-code" {
+            prepared.expires_at = Some(chrono::Utc::now().timestamp() + 31_536_000);
+        }
+        return Ok(prepared);
+    }
+    if method != "subscription" || values.len() != 1 {
+        return Err(AppError::Forbidden);
+    }
+    let token = input(values, "oauthAccessToken")?;
+    let payload = token
+        .split('.')
+        .nth(1)
+        .ok_or_else(|| AppError::Invalid("Cursor returned an invalid access token.".into()))?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload)
+        .map_err(|_| AppError::Invalid("Cursor returned an invalid access token.".into()))?;
+    let claims: Value = serde_json::from_slice(&bytes)
+        .map_err(|_| AppError::Invalid("Cursor returned an invalid access token.".into()))?;
+    let expiry = claims["exp"]
+        .as_i64()
+        .filter(|expiry| *expiry > chrono::Utc::now().timestamp())
+        .ok_or_else(|| {
+            AppError::Invalid("Cursor returned an expired access token. Sign in again.".into())
+        })?;
+    Ok(Prepared {
+        public: BTreeMap::new(),
+        credentials: BTreeMap::from([("CURSOR_AUTH_TOKEN".into(), token)]),
+        material: BTreeMap::new(),
+        expires_at: Some(expiry),
+    })
+}

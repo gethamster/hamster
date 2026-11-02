@@ -2,6 +2,9 @@
 mod credentials;
 mod migration;
 mod mutations;
+mod oauth;
+mod oauth_cursor;
+mod oauth_native;
 mod repository;
 mod routes;
 #[cfg(test)]
