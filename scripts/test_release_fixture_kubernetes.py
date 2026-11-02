@@ -395,7 +395,8 @@ class CohortTests(unittest.TestCase):
                              'platform.tryhamster.dev/expires-at': str(self.descriptor['expires_at'])}))
             self.objects[(namespace, 'events', None)] = dict(items=[])
             if row['cluster'] == 'systems':
-                pods = [self.pod(namespace, 'access-abc', [('sandbox-access', 'access'), ('tls-proxy', 'nginx')]),
+                pods = [self.pod(namespace, 'access-abc', [('sandbox-access', 'access'), ('tls-proxy', 'nginx')],
+                                 [('identity-files', 'nginx', False)]),
                         self.pod(namespace, 'preview-abc', [('sandbox-preview', 'preview'), ('tls-proxy', 'nginx')],
                                  [('private-config', 'nginx', False)])]
             else:
@@ -493,6 +494,7 @@ class CohortTests(unittest.TestCase):
         self.assertEqual(snapshot['dependency_images'], self.images)
         self.assertEqual(len(snapshot['namespaces']), 2)
         containers = [row for namespace in snapshot['namespaces'] for pod in namespace['pods'] for row in pod['containers']]
+        self.assertIn('identity-files', [row['name'] for row in containers])
         self.assertIn('bootstrap', [row['name'] for row in containers])
         self.assertIn('kata-adapter', [row['name'] for row in containers])
         results = self.collect(snapshot)

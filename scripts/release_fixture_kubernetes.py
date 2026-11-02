@@ -308,7 +308,7 @@ class CohortCluster(Cluster):
         pods = self.get('pods').get('items', [])
         require(0 < len(pods) <= 32, 'Unexpected cohort pod population')
         roles = {'sandbox-access': 'access', 'sandbox-preview': 'preview', 'tls-proxy': 'nginx',
-                 'proxy': 'nginx', 'private-config': 'nginx', 'gateway': 'gateway',
+                 'proxy': 'nginx', 'private-config': 'nginx', 'identity-files': 'nginx', 'gateway': 'gateway',
                  'bootstrap': 'gateway', 'trust': 'adapter', 'kata-adapter': 'adapter', 'controller': 'adapter'}
         seen = set()
         allowed = {'access', 'preview', 'nginx'} if self.row['cluster'] == 'systems' else {'gateway', 'adapter'}
