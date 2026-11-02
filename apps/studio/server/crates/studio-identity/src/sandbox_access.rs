@@ -32,6 +32,9 @@ struct Provider {
     r#type: String,
     #[prost(btree_map = "string, string", tag = "3")]
     credentials: std::collections::BTreeMap<String, String>,
+    /// The tenant workspace holding the provider's type profile.
+    #[prost(string, tag = "6")]
+    profile_workspace: String,
 }
 #[derive(Clone, PartialEq, Message)]
 struct CreateProvider {
@@ -182,12 +185,13 @@ impl SandboxAccess {
             }),
             r#type: CLAUDE_TYPE.into(),
             credentials: [(CLAUDE_CREDENTIAL.to_owned(), token.to_owned())].into(),
+            profile_workspace: self.workspace.clone(),
         };
         let operation = Uuid::new_v4();
-        let updated = self
+        let created = self
             .call(
-                "/openshell.v1.OpenShell/UpdateProvider",
-                UpdateProvider {
+                "/openshell.v1.OpenShell/CreateProvider",
+                CreateProvider {
                     provider: Some(value.clone()),
                     workspace_scope: self.scope(),
                     request_id: operation.to_string(),
@@ -197,13 +201,17 @@ impl SandboxAccess {
                 organization,
             )
             .await;
-        match updated {
-            Err(Error::Status(tonic::Code::NotFound)) => {
+        match created {
+            // An existing provider is replaced in place; its type never changes.
+            Err(Error::Status(tonic::Code::AlreadyExists)) => {
                 let operation = Uuid::new_v4();
                 self.call(
-                    "/openshell.v1.OpenShell/CreateProvider",
-                    CreateProvider {
-                        provider: Some(value),
+                    "/openshell.v1.OpenShell/UpdateProvider",
+                    UpdateProvider {
+                        provider: Some(Provider {
+                            r#type: String::new(),
+                            ..value
+                        }),
                         workspace_scope: self.scope(),
                         request_id: operation.to_string(),
                     },

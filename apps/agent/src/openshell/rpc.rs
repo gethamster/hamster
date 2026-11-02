@@ -99,7 +99,7 @@ impl Rpc {
             .await?
             .map_err(|status| anyhow::anyhow!("OpenShell access returned {}", status.code()))
     }
-    async fn unary_status<B, T>(
+    pub async fn unary_status<B, T>(
         &self,
         method: &'static str,
         body: B,

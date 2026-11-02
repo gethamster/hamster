@@ -7,7 +7,7 @@ use axum::{
     Json, Router,
     extract::State,
     http::HeaderMap,
-    routing::{get, post},
+    routing::post,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -37,33 +37,6 @@ const SYSTEM_PLACEMENT_ACTOR: Uuid = Uuid::from_u128(0x00000000_0000_4000_8000_0
 pub(super) fn router() -> Router<AppState> {
     Router::new()
         .route("/internal/sandbox/authorize", post(authorize))
-        .route("/internal/openshell/issuers", get(local_issuers))
-}
-
-/// Local installations expose the same public federation metadata as sandbox-access.
-/// Hosted gateways use the aggregate registry maintained by sandbox-access.
-async fn local_issuers(State(state): State<AppState>) -> AppResult<Json<Value>> {
-    if !state.config.bind.ip().is_loopback()
-        || studio_core::env::var("SYSTEM_LOCAL_FEDERATION").as_deref() != Ok("1")
-    {
-        return Err(AppError::NotFound);
-    }
-    let path = studio_core::env::var("SYSTEM_SERVICE_IDENTITY_FILE")
-        .map_err(|_| AppError::Unauthorized)?;
-    let identity = system_identity::ServiceClient::load(std::path::Path::new(&path))
-        .map_err(|_| AppError::Unauthorized)?;
-    let mut subjects = Vec::new();
-    for key in ["SYSTEM_AGENT_SERVICE_SUBJECT", "SYSTEM_OWNER_SUBJECT"] {
-        let subject = studio_core::env::var(key).map_err(|_| AppError::Unauthorized)?;
-        let principal = system_identity::Principal::new(identity.principal().issuer(), subject)
-            .map_err(|_| AppError::Unauthorized)?;
-        subjects.push(principal.subject().to_owned());
-    }
-    subjects.sort();
-    subjects.dedup();
-    Ok(Json(json!({"version":1,"issuers":[{
-        "issuer":identity.principal().issuer(),"audience":identity.audience(),"subjects":subjects
-    }]})))
 }
 
 async fn authorize(

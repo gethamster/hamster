@@ -7,6 +7,8 @@ use std::{
 
 /// The registered OpenShell gateway and Docker label for this stack.
 pub const GATEWAY: &str = "supabuild-dev";
+/// The local tenant enrolled with sandbox access; also its OpenShell workspace.
+pub const TENANT: &str = "local-team";
 
 /// Loopback ports, chosen away from the 18xxx qualification candidates.
 pub mod ports {
@@ -19,13 +21,15 @@ pub mod ports {
     pub const SANDBOX_FORWARDS: u16 = 28810;
     pub const WEB: u16 = 28765;
     pub const IDENTITY: u16 = 28783;
-    pub const ALL: [(&str, u16); 8] = [
+    pub const SANDBOX_ACCESS: u16 = 28796;
+    pub const ALL: [(&str, u16); 9] = [
         ("Postgres", POSTGRES),
         ("RustFS", RUSTFS),
         ("OpenShell gateway", GATEWAY),
         ("Studio API", STUDIO),
         ("Chief", CHIEF),
-        ("minion ingress", INGRESS),
+        ("owner ingress", INGRESS),
+        ("sandbox access", SANDBOX_ACCESS),
         ("Studio web", WEB),
         ("Identity (Zitadel)", IDENTITY),
     ];

@@ -15,7 +15,7 @@ async fn generation_bindings_suspension_and_wake() -> anyhow::Result<()> {
     // SAFETY: this ignored contract test runs alone in its own process invocation.
     unsafe {
         std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", SECRET);
-        std::env::set_var("STUDIO_TEAM_MINION_PROVIDER", "openshell");
+        std::env::set_var("STUDIO_SANDBOX_ACCESS_URL", "http://127.0.0.1:1");
     }
     let scratch = studio_db::test_util::TestSchema::create("team_minion", 8).await?;
     let pool = scratch.pool();

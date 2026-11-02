@@ -21,6 +21,7 @@ const ADAM_GIT: &str = "git+https://github.com/gethamster/adam.git";
 pub struct Artifacts {
     pub studio: PathBuf,
     pub agent: PathBuf,
+    pub sandbox_access: PathBuf,
     pub minion_image: String,
     pub workspace_image: String,
 }
@@ -324,6 +325,7 @@ fn image(layout: &Layout, adam: &Path, what: &str, folder: &str, tag: &str) -> R
 }
 
 /// Sandbox policies have no direct System egress; callbacks use gateway forwarding.
+/// The owner and sandbox access both read these exact files; access admits only them.
 fn render_policies(layout: &Layout) -> Result<()> {
     let dir = layout.path("policies");
     private_dir(&dir)?;
@@ -341,6 +343,12 @@ pub fn all(layout: &Layout) -> Result<Artifacts> {
         "Build Studio API",
         &system.join("apps/studio/server/Cargo.toml"),
         &["--example", "local_team"],
+    )?;
+    cargo(
+        layout,
+        "Build sandbox access",
+        &system.join("packages/sandbox-access/Cargo.toml"),
+        &[],
     )?;
     let adam = Adam::resolve(layout)?;
     match &adam {
@@ -371,6 +379,7 @@ pub fn all(layout: &Layout) -> Result<Artifacts> {
     Ok(Artifacts {
         studio: system.join("apps/studio/server/target/debug/examples/local_team"),
         agent: system.join("apps/agent/target/debug/system-agent"),
+        sandbox_access: system.join("packages/sandbox-access/target/debug/system-sandbox-access"),
         minion_image,
         workspace_image,
     })

@@ -109,24 +109,20 @@ pub async fn route(state: &AppState, conversation: Uuid) -> AppResult<Option<Rou
     }))
 }
 
-/// Place new managed work in a thread minion when the installation selects it.
+/// Give new managed work its own thread environment when the installation has
+/// sandbox access. How it is placed is the lifecycle owner's concern, not Studio's.
 pub(crate) async fn place_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
 ) -> AppResult<()> {
-    match studio_core::env::var("STUDIO_TEAM_MINION_PROVIDER").as_deref() {
-        Err(_) => Ok(()),
-        Ok("openshell") => {
-            sqlx::query("INSERT INTO team_minion_environments(thread_id,provider) VALUES($1,'openshell') ON CONFLICT DO NOTHING")
-                .bind(thread)
-                .execute(&mut **tx)
-                .await?;
-            Ok(())
-        }
-        Ok(_) => Err(AppError::Unavailable(
-            "Unsupported thread minion provider.".into(),
-        )),
+    if studio_core::env::var("STUDIO_SANDBOX_ACCESS_URL").is_err() {
+        return Ok(());
     }
+    sqlx::query("INSERT INTO team_minion_environments(thread_id,provider) VALUES($1,'openshell') ON CONFLICT DO NOTHING")
+        .bind(thread)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 /// Before admission: a sleeping or unprovisioned environment records one durable
@@ -554,11 +550,9 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                 "conversationId":env.get::<Uuid,_>("conversation_id"),"generation":generation});
             // The owner learns the starter's current Codex revision on every boot and
             // collects a newly saved sign-in exactly once.
-            let coding = crate::coding_subscriptions::owner_handoff(
-                &mut tx,
-                env.get::<Uuid, _>("actor_id"),
-            )
-            .await?;
+            let coding =
+                crate::coding_subscriptions::owner_handoff(&mut tx, env.get::<Uuid, _>("actor_id"))
+                    .await?;
             activation["codexRevision"] = coding["codexRevision"].clone();
             activation["codexAuth"] = coding["codexAuth"].clone();
             activation

@@ -1,9 +1,10 @@
 //! The complete local stack: Studio, Chief's team workspace and thread minions
 //! in OpenShell sandboxes (ADR 0005/0006), supervised in one terminal.
 use super::{
+    access,
     build::{self, Artifacts},
     gateway, identity,
-    layout::{GATEWAY, Layout, ports},
+    layout::{GATEWAY, Layout, TENANT, ports},
     leftovers, login, secrets,
     secrets::Secrets,
     services::{self, listening},
@@ -170,7 +171,6 @@ fn compile_chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> R
 
 fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command {
     let mut studio = command(&artifacts.studio);
-    studio.env("SYSTEM_LOCAL_FEDERATION", "1");
     for name in [
         "STUDIO_ZITADEL_API_URL",
         "STUDIO_OIDC_ISSUER",
@@ -234,22 +234,10 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
             "STUDIO_ORGANIZATION_EXECUTION_JSON",
             secrets::execution(secrets, Some(agent)).to_string(),
         ),
-        ("STUDIO_TEAM_MINION_PROVIDER", "openshell".into()),
         ("SYSTEM_TEAM_RENEW_GRANTS", "1".into()),
-        // Settings > Coding subscriptions stores members' own sign-ins here.
-        (
-            "STUDIO_CODING_OPENSHELL_CLI",
-            layout.openshell.to_string_lossy().into_owned(),
-        ),
-        ("STUDIO_CODING_OPENSHELL_GATEWAY", GATEWAY.into()),
-        (
-            "STUDIO_CODING_OPENSHELL_HOME",
-            layout.state.to_string_lossy().into_owned(),
-        ),
-        (
-            "STUDIO_CODING_CREDENTIALS_DIR",
-            layout.path("credentials").to_string_lossy().into_owned(),
-        ),
+        // Studio holds no OpenShell configuration: only its sandbox access and tenant.
+        ("STUDIO_SANDBOX_ACCESS_URL", access::origin()),
+        ("STUDIO_SANDBOX_ACCESS_TENANT", TENANT.into()),
     ]);
     // Optional shorter idle window for exercising workspace sleep and wake.
     if let Some(idle) = env::var_os("STUDIO_WORKSPACE_IDLE_SECONDS") {
@@ -258,12 +246,12 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
     studio
 }
 
-/// The host lifecycle owner (`system-agent minion-owner`): it holds the
-/// lifecycle bearer and gateway configuration; neither enters a workload.
+/// The lifecycle owner (`system-agent minion-owner`): the only component that
+/// places sandboxes. It reaches OpenShell through sandbox access with the
+/// sandbox-owner principal and serves Studio through its private ingress.
 fn owner(layout: &Layout, _secrets: &Secrets, artifacts: &Artifacts) -> Command {
     let mut owner = command(&artifacts.agent);
-    openshell_env(&mut owner, layout);
-    owner.env("XDG_CONFIG_HOME", layout.path("config-owner"));
+    let ingress = format!("127.0.0.1:{}", ports::INGRESS);
     owner
         .env(
             "SYSTEM_SERVICE_IDENTITY_FILE",
@@ -272,15 +260,16 @@ fn owner(layout: &Layout, _secrets: &Secrets, artifacts: &Artifacts) -> Command 
         .arg("minion-owner")
         .arg("--runtime")
         .arg(&layout.state)
-        .arg("--openshell-cli")
-        .arg(&layout.openshell)
-        .args(["--gateway", GATEWAY])
+        .args(["--sandbox-access", &access::origin(), "--workspace", TENANT])
         .args(["--image", &artifacts.minion_image])
         .args(["--workspace-image", &artifacts.workspace_image])
         .arg("--policy")
         .arg(layout.path("policies/thread-minion.yaml"))
         .arg("--workspace-policy")
         .arg(layout.path("policies/team-workspace.yaml"))
+        .args(["--model-provider", "vertex-local"])
+        .args(["--ingress-listen", &ingress])
+        .args(["--ingress-url", &format!("http://{ingress}/")])
         .args([
             "--system-url",
             &format!("http://127.0.0.1:{}", ports::STUDIO),
@@ -370,7 +359,7 @@ fn banner(layout: &Layout, secrets: &Secrets, model: bool) -> Result<String> {
          \n  Sign in (founder) {founder}\
          \n  Teammate          run `cargo dev login --teammate`\
          \n  System MCP        {}/mcp  (grants: {})\
-         \n  Claude coding     CLAUDE_CODE_OAUTH_TOKEN in .env, or Studio Settings > Coding subscriptions\
+         \n  Claude coding     Studio Settings > Coding subscriptions\
          \n  Logs and state    {}\
          \n\n  Ctrl-C stops everything; data and sandboxes persist.\n",
         login::origin(),
@@ -410,25 +399,19 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     wait_for(&mut supervisor, "gateway", || {
         gateway::cli(layout, &["workspace", "list"]).is_ok()
     })?;
-    gateway::ensure_workspace(layout)?;
+    access::write_config(layout, &artifacts.minion_image, &artifacts.workspace_image)?;
+    let mut access_process = command(&artifacts.sandbox_access);
+    access_process.env("SANDBOX_ACCESS_CONFIG", layout.path("access.json"));
+    supervisor.spawn("access", &mut access_process)?;
+    wait_for(&mut supervisor, "access", access::ready)?;
+    eprintln!("==> Enroll the local workspace with sandbox access");
+    access::enroll()?;
     gateway::ensure_profiles(layout)?;
     let model = gateway::ensure_vertex(layout)?;
     compile_chief(layout, &secrets, &artifacts)?;
     supervisor.spawn("studio", &mut studio(layout, &secrets, &artifacts))?;
     wait_for(&mut supervisor, "studio", || listening(ports::STUDIO))
         .map_err(|error| explain_studio_exit(layout, error))?;
-    // The founder's own subscription for coding sessions; teammates connect
-    // theirs in Studio under Settings, Coding subscriptions.
-    let founder = fixture(layout)?["clients"][0]["actor"]
-        .as_str()
-        .context("fixture founder")?
-        .to_owned();
-    gateway::sync_provider(
-        layout,
-        &claude_provider(&founder),
-        "claude-subscription",
-        "CLAUDE_CODE_OAUTH_TOKEN",
-    )?;
     let mut chief_process = chief(layout, &secrets, &artifacts)?;
     chief_process
         .env("ADAM_FROZEN_ARTIFACTS", "1")
@@ -491,12 +474,6 @@ pub fn status(layout: &Layout) -> Result<()> {
     Ok(())
 }
 
-/// The gateway provider name the thread-minion owner attaches for a member.
-fn claude_provider(member: &str) -> String {
-    let compact: String = member.chars().filter(|c| *c != '-').take(12).collect();
-    format!("claude-sub-{compact}")
-}
-
 /// Removes all local data: containers, volumes, sandboxes and private state.
 pub fn reset(layout: &Layout) -> Result<()> {
     if [ports::STUDIO, ports::GATEWAY].into_iter().any(listening) {
@@ -504,7 +481,7 @@ pub fn reset(layout: &Layout) -> Result<()> {
     }
     let label = format!("label={GATEWAY}");
     // OpenShell labels its sandbox containers with the workspace, not a bare key.
-    let sandboxes = format!("label=openshell.ai/sandbox-workspace={GATEWAY}");
+    let sandboxes = format!("label=openshell.ai/sandbox-workspace={TENANT}");
     for filter in ["label=supabuild.dev=1", label.as_str(), sandboxes.as_str()] {
         let ids = services::docker(&["ps", "-aq", "--filter", filter])?;
         for id in ids.lines().filter(|id| !id.is_empty()) {

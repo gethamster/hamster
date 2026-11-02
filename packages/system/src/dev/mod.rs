@@ -2,6 +2,7 @@
 //! Studio, Chief in its team workspace sandbox and thread minions in OpenShell
 //! sandboxes (ADR 0005/0006). Credentials and data stay in a private state
 //! directory outside the checkout; see apps/cli/README.md.
+mod access;
 mod build;
 mod gateway;
 mod identity;

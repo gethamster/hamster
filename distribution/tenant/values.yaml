@@ -13,6 +13,7 @@ secrets:
   database: postgres
   platformCa: platform-ca
   studioTls: studio-tls
+  ownerExecution: owner-execution
 native:
   applicationRevision: ""
   deploymentId: ""
@@ -24,5 +25,17 @@ native:
   guestImage: ""
 studio:
   replicas: 1
+# The System lifecycle owner: the only component that places thread (tm-) and
+# team workspace (tw-) sandboxes, through sandbox access with the tenant's
+# sandbox-owner principal. Images and policies must equal the pairs pinned in
+# sandbox access's owner_placements.
+owner:
+  threadImage: ""
+  workspaceImage: ""
+  # Installation model provider to attach; empty when the model broker serves models.
+  modelProvider: ""
+  # ConfigMap with thread-minion.yaml and team-workspace.yaml (OpenShell policies).
+  policies: owner-policies
+  storageGi: 10
 # PostgreSQL, namespace isolation, service identities and public NEGs belong to
 # the enclosing infrastructure module. This chart consumes their existing state.

@@ -39,6 +39,21 @@ struct PlacementCreate {
     request_id: String,
 }
 
+/// Only the identity and phase of a placed sandbox. Its full native policy is not
+/// the runtime client's network-only policy shape, so the spec is never decoded.
+#[derive(Clone, PartialEq, Message)]
+struct Placed {
+    #[prost(message, optional, tag = "1")]
+    metadata: Option<wire::Meta>,
+    #[prost(message, optional, tag = "3")]
+    status: Option<wire::Status>,
+}
+#[derive(Clone, PartialEq, Message)]
+struct PlacedResponse {
+    #[prost(message, optional, tag = "1")]
+    sandbox: Option<Placed>,
+}
+
 pub struct SandboxAccess {
     rpc: Rpc,
 }
@@ -84,7 +99,7 @@ impl SandboxAccess {
         id: &str,
     ) -> Result<()> {
         let operation = uuid::Uuid::new_v4().to_string();
-        let _: wire::SandboxResponse = self
+        let _: PlacedResponse = self
             .rpc(authority, Some(id))
             .unary(
                 method,
@@ -146,8 +161,27 @@ fn phase(value: i32) -> Phase {
 #[async_trait]
 impl Placement for SandboxAccess {
     async fn sandbox(&self, authority: &Authority, name: &str) -> Result<Option<Sandbox>> {
-        let Some(found) = self.rpc(authority, None).find(name).await? else {
-            return Ok(None);
+        let lookup = self
+            .rpc(authority, None)
+            .unary_status::<_, PlacedResponse>(
+                "/openshell.v1.OpenShell/GetSandbox",
+                wire::Get {
+                    name: name.into(),
+                    workspace_scope: self.rpc.scope(),
+                },
+                &uuid::Uuid::new_v4().to_string(),
+            )
+            .await?;
+        let found = match lookup {
+            Ok(response) => response
+                .sandbox
+                .context("OpenShell response omitted sandbox")?,
+            Err(status) if status.code() == tonic::Code::NotFound => return Ok(None),
+            Err(status) => bail!(
+                "OpenShell lookup returned {}: {}",
+                status.code(),
+                status.message().chars().take(160).collect::<String>()
+            ),
         };
         let id = found
             .metadata
@@ -168,7 +202,7 @@ impl Placement for SandboxAccess {
             spec.name
         );
         let operation = uuid::Uuid::new_v4().to_string();
-        let created: wire::SandboxResponse = self
+        let created: PlacedResponse = self
             .rpc(authority, None)
             .unary(
                 "/openshell.v1.OpenShell/CreateSandbox",

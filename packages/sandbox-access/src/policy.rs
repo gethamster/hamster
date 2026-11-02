@@ -319,7 +319,19 @@ impl Policy {
         } else {
             closed(target, &["provider", "workspace_scope", "request_id"])?;
             let provider = nested(target, "provider")?;
-            closed(&provider, &["metadata", "type", "credentials"])?;
+            closed(
+                &provider,
+                &["metadata", "type", "credentials", "profile_workspace"],
+            )?;
+            // A workspace-scoped type profile may only come from the caller's workspace.
+            if let Some(Value::String(profile)) =
+                provider.get_field_by_name("profile_workspace").as_deref()
+            {
+                ensure!(
+                    profile.is_empty() || *profile == self.workspace,
+                    "profile workspace mismatch"
+                );
+            }
             let metadata = nested(&provider, "metadata")?;
             closed(&metadata, &["name"])?;
             let kind = match provider.get_field_by_name("type").as_deref() {

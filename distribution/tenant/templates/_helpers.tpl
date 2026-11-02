@@ -8,6 +8,9 @@ system.horde.sh/tenant: {{ required "tenantId is required" .Values.tenantId | qu
 {{- range $name := list "studio" "agent" "nginx" }}
 {{- if not (regexMatch "^[^@]+@sha256:[a-f0-9]{64}$" (index $.Values.images $name)) }}{{ fail (printf "%s image must be pinned by digest" $name) }}{{ end -}}
 {{- end -}}
+{{- range $name := list "threadImage" "workspaceImage" }}
+{{- if not (regexMatch "^[^@]+@sha256:[a-f0-9]{64}$" (index $.Values.owner $name)) }}{{ fail (printf "owner %s must be pinned by digest" $name) }}{{ end -}}
+{{- end -}}
 {{- if not (regexMatch "^[^@]+@sha256:[a-f0-9]{64}$" .Values.native.guestImage) }}{{ fail "guestImage must be pinned by digest" }}{{ end -}}
 {{- if not (regexMatch "^source:[a-f0-9]{64}$" .Values.native.applicationRevision) }}{{ fail "verified native applicationRevision is required" }}{{ end -}}
 {{- if not (regexMatch "^build:[a-f0-9]{32}$" .Values.native.deploymentId) }}{{ fail "verified native deploymentId is required" }}{{ end -}}

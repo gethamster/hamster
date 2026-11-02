@@ -42,6 +42,8 @@ spec:
             - {name: STUDIO_PUBLIC_ORIGIN, value: {{ .Values.publicOrigin | quote }}}
             - {name: STUDIO_FEDERATION_TENANT_ID, value: {{ .Values.tenantId | quote }}}
             - {name: STUDIO_SANDBOX_ACCESS_TENANT, value: {{ .Values.tenantId | quote }}}
+            - {name: STUDIO_SANDBOX_ACCESS_URL, value: {{ .Values.native.sandboxEndpoint | quote }}}
+            - {name: STUDIO_SANDBOX_ACCESS_CA_FILE, value: /etc/platform/ca.crt}
             - {name: SYSTEM_SERVICE_IDENTITY_FILE, value: /run/system-identity/studio.json}
             - {name: STUDIO_ZITADEL_SERVICE_KEY_FILE, value: /run/system-identity/service-key.json}
           readinessProbe: {httpGet: {path: /healthz, port: app}}
@@ -50,6 +52,7 @@ spec:
           volumeMounts:
             - {name: temporary, mountPath: /tmp}
             - {name: runtime-identity, mountPath: /run/system-identity, readOnly: true}
+            - {name: platform-ca, mountPath: /etc/platform, readOnly: true}
         - name: tenant-edge
           image: {{ .Values.images.nginx | quote }}
           command: [/usr/sbin/nginx, -c, /etc/nginx/platform.conf, -g, "daemon off;"]
@@ -84,6 +87,8 @@ spec:
           configMap: {name: studio-edge}
         - name: studio-tls
           secret: {secretName: {{ .Values.secrets.studioTls | quote }}, defaultMode: 0440}
+        - name: platform-ca
+          secret: {secretName: {{ .Values.secrets.platformCa | quote }}, defaultMode: 0444}
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -163,3 +168,105 @@ spec:
       spec:
         accessModes: [ReadWriteOnce]
         resources: {requests: {storage: "{{ .Values.native.storageGi }}Gi"}}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: minion-owner
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+spec:
+  # One owner per tenant: its runtime lock and records live on the volume.
+  replicas: 1
+  serviceName: minion-owner
+  selector:
+    matchLabels: {app.kubernetes.io/name: minion-owner}
+  template:
+    metadata:
+      labels:
+        {{- include "tenant.labels" . | nindent 8 }}
+        app.kubernetes.io/name: minion-owner
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      initContainers:
+        - name: owner-files
+          image: {{ .Values.images.nginx | quote }}
+          command: [/bin/sh, -ec, "umask 077; cp -L /source/* /target/; chmod 600 /target/*; mkdir -p /data/owner; cp -L /execution/execution.json /data/owner/execution.json; chmod 600 /data/owner/execution.json"]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {cpu: 100m, memory: 32Mi}}
+          volumeMounts:
+            - {name: owner-identity-source, mountPath: /source, readOnly: true}
+            - {name: owner-identity, mountPath: /target}
+            - {name: owner-execution, mountPath: /execution, readOnly: true}
+            - {name: data, mountPath: /data}
+      containers:
+        - name: minion-owner
+          image: {{ .Values.images.agent | quote }}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          ports: [{name: ingress, containerPort: 8082}]
+          args:
+            - minion-owner
+            - --runtime
+            - /data/owner
+            - --sandbox-access
+            - {{ .Values.native.sandboxEndpoint | quote }}
+            - --sandbox-access-ca
+            - /etc/platform/ca.crt
+            - --workspace
+            - {{ .Values.native.workspace | default .Values.tenantId | quote }}
+            - --image
+            - {{ .Values.owner.threadImage | quote }}
+            - --policy
+            - /etc/owner-policies/thread-minion.yaml
+            - --workspace-image
+            - {{ .Values.owner.workspaceImage | quote }}
+            - --workspace-policy
+            - /etc/owner-policies/team-workspace.yaml
+            {{- with .Values.owner.modelProvider }}
+            - --model-provider
+            - {{ . | quote }}
+            {{- end }}
+            - --system-url
+            - "http://studio-app.{{ .Release.Namespace }}.svc.cluster.local:8080"
+            - --ingress-listen
+            - "0.0.0.0:8082"
+            - --ingress-url
+            - "http://minion-owner.{{ .Release.Namespace }}.svc.cluster.local:8082/"
+          env:
+            - {name: SYSTEM_SERVICE_IDENTITY_FILE, value: /run/system-identity/sandbox-owner.json}
+          resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: "1", memory: 1Gi}}
+          volumeMounts:
+            - {name: owner-identity, mountPath: /run/system-identity, readOnly: true}
+            - {name: data, mountPath: /data}
+            - {name: temporary, mountPath: /tmp}
+            - {name: platform-ca, mountPath: /etc/platform, readOnly: true}
+            - {name: owner-policies, mountPath: /etc/owner-policies, readOnly: true}
+      volumes:
+        - name: owner-identity-source
+          secret:
+            secretName: {{ .Values.secrets.runtimeIdentity | quote }}
+            defaultMode: 0444
+            items:
+              - {key: sandbox-owner.json, path: sandbox-owner.json}
+              - {key: sandbox-owner.secret, path: sandbox-owner.secret}
+              - {key: api.secret, path: api.secret}
+        - name: owner-identity
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+        - name: owner-execution
+          secret:
+            secretName: {{ .Values.secrets.ownerExecution | quote }}
+            defaultMode: 0444
+            items: [{key: execution.json, path: execution.json}]
+        - name: owner-policies
+          configMap: {name: {{ .Values.owner.policies | quote }}}
+        - name: temporary
+          emptyDir: {sizeLimit: 256Mi}
+        - name: platform-ca
+          secret: {secretName: {{ .Values.secrets.platformCa | quote }}, defaultMode: 0444}
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: "{{ .Values.owner.storageGi }}Gi"}}

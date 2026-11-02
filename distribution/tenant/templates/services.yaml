@@ -32,3 +32,12 @@ spec:
   type: ClusterIP
   selector: {app.kubernetes.io/name: native-agent}
   ports: [{name: http, port: 8080, targetPort: http}]
+---
+# Private ingress Studio uses to reach each environment at /sandboxes/<name>/.
+apiVersion: v1
+kind: Service
+metadata: {name: minion-owner}
+spec:
+  type: ClusterIP
+  selector: {app.kubernetes.io/name: minion-owner}
+  ports: [{name: ingress, port: 8082, targetPort: ingress}]
