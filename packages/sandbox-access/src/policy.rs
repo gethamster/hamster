@@ -97,17 +97,24 @@ pub fn member_provider(name: &str) -> bool {
 pub fn model_provider(name: &str) -> bool {
     ["openrouter-", "tuara-"].iter().any(|prefix| {
         name.strip_prefix(prefix).is_some_and(|id| {
-            id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            id.len() == 32
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         })
     })
 }
 
 fn credential_shape(name: &str) -> Option<(&'static str, &'static str)> {
-    if member_provider(name) { return Some((MEMBER_PROVIDER_TYPE, MEMBER_PROVIDER_CREDENTIAL)); }
+    if member_provider(name) {
+        return Some((MEMBER_PROVIDER_TYPE, MEMBER_PROVIDER_CREDENTIAL));
+    }
     if model_provider(name) {
         return if name.starts_with("openrouter-") {
             Some(("openrouter", "OPENROUTER_API_KEY"))
-        } else { Some(("tuara", "TUARA_API_KEY")) };
+        } else {
+            Some(("tuara", "TUARA_API_KEY"))
+        };
     }
     None
 }
@@ -374,8 +381,7 @@ impl Policy {
                 _ => String::new(),
             };
             ensure!(
-                kind == expected_type
-                    || (self.method == "UpdateProvider" && kind.is_empty()),
+                kind == expected_type || (self.method == "UpdateProvider" && kind.is_empty()),
                 "unsupported provider type"
             );
             let Some(Value::Map(credentials)) = provider
@@ -644,11 +650,28 @@ mod tests {
             ("tuara", "tuara", "TUARA_API_KEY"),
         ] {
             let name = format!("{prefix}-0123456789abcdef0123456789abcdef");
-            assert!(studio("CreateProvider").unwrap().accept(&create(&name, kind, key)).is_ok());
-            assert!(studio("CreateProvider").unwrap().accept(&create(&name, "claude-subscription", key)).is_err());
-            assert!(studio("CreateProvider").unwrap().accept(&create(&name, kind, "OTHER")).is_err());
-            let operation = owner("CreateSandbox").unwrap()
-                .accept(&placement("thread-minion", PINNED, &[&name])).unwrap();
+            assert!(
+                studio("CreateProvider")
+                    .expect("test fixture succeeds")
+                    .accept(&create(&name, kind, key))
+                    .is_ok()
+            );
+            assert!(
+                studio("CreateProvider")
+                    .expect("test fixture succeeds")
+                    .accept(&create(&name, "claude-subscription", key))
+                    .is_err()
+            );
+            assert!(
+                studio("CreateProvider")
+                    .expect("test fixture succeeds")
+                    .accept(&create(&name, kind, "OTHER"))
+                    .is_err()
+            );
+            let operation = owner("CreateSandbox")
+                .expect("test fixture succeeds")
+                .accept(&placement("thread-minion", PINNED, &[&name]))
+                .expect("test fixture succeeds");
             assert_eq!(operation.providers, [name]);
         }
         for request in [
@@ -660,7 +683,11 @@ mod tests {
             ),
             create("claude-sub-0123456789ab", "claude-subscription", "OTHER"),
             create("openrouter-short", "openrouter", "OPENROUTER_API_KEY"),
-            create("tuara-0123456789ABCDEF0123456789ABCDEF", "tuara", "TUARA_API_KEY"),
+            create(
+                "tuara-0123456789ABCDEF0123456789ABCDEF",
+                "tuara",
+                "TUARA_API_KEY",
+            ),
         ] {
             assert!(
                 studio("CreateProvider")
