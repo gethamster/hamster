@@ -45,3 +45,5 @@ pub mod knowledge_files;
 pub mod minion;
 pub mod minion_owner;
 pub mod system_relay;
+
+pub mod telemetry;
