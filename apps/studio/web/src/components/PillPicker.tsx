@@ -1,7 +1,9 @@
 import type { RefObject } from "react";
 import { Select } from "@base-ui/react/select";
+import { Combobox } from "@base-ui/react/combobox";
 import { Check, ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import "./overlay.css";
 import "./pill-picker.css";
 
@@ -19,12 +21,14 @@ export type PillPickerProps = {
   required?: boolean;
   placeholder?: string;
   variant?: "compact" | "field";
+  searchable?: boolean;
   portalContainer?: HTMLElement | RefObject<HTMLElement | null> | null;
 };
 
 export function PillPicker({ value, defaultValue, onChange, options, ariaLabel, disabled = false, autoFocus, portalContainer,
-  name, form, id, required, placeholder, variant = "compact" }: PillPickerProps) {
+  name, form, id, required, placeholder, variant = "compact", searchable = false }: PillPickerProps) {
   const field = variant === "field";
+  if (searchable) return <SearchablePillPicker {...{value,defaultValue,onChange,options,ariaLabel,disabled,autoFocus,portalContainer,name,form,id,required,placeholder,variant}} />;
   return (
     <Select.Root value={value} defaultValue={defaultValue} items={options} disabled={disabled}
       name={name} form={form} id={id} required={required}
@@ -50,4 +54,28 @@ export function PillPicker({ value, defaultValue, onChange, options, ariaLabel, 
       </Select.Portal>
     </Select.Root>
   );
+}
+
+function SearchablePillPicker({value,defaultValue,onChange,options,ariaLabel,disabled,autoFocus,portalContainer,name,form,id,required,placeholder,variant}: PillPickerProps) {
+  const field = variant === "field";
+  const label = (item: string) => options.find(option=>option.value===item)?.label ?? item;
+  return <Combobox.Root items={options.map(option=>option.value)} value={value} defaultValue={defaultValue}
+    itemToStringLabel={label} disabled={disabled} name={name} form={form} id={id} required={required}
+    onValueChange={next=>{if(next!==null)onChange?.(next);}}>
+    <Combobox.Trigger className={`pill-picker-trigger${field ? " pill-picker-field" : ""}`} aria-label={ariaLabel} autoFocus={autoFocus}
+      render={<Button type="button" size="sm" variant={field ? "outline" : "secondary"} />}>
+      <Combobox.Value placeholder={placeholder}/><Combobox.Icon><ChevronDown size={14}/></Combobox.Icon>
+    </Combobox.Trigger>
+    <Combobox.Portal container={portalContainer}>
+      <Combobox.Positioner align="start" sideOffset={4} collisionPadding={16} className={`pill-picker-positioner${field ? " pill-picker-field-positioner" : ""}`}>
+        <Combobox.Popup className="pill-picker-popup" aria-label={ariaLabel}>
+          <Combobox.Input render={<Input/>} aria-label={`Search ${ariaLabel.toLowerCase()}`} placeholder="Search models…" className="pill-picker-search"/>
+          <Combobox.Empty className="pill-picker-empty">No matching models</Combobox.Empty>
+          <Combobox.List className="pill-picker-list">
+            {(item: string)=><Combobox.Item key={item} value={item} className="overlay-item pill-picker-option">{label(item)}<Combobox.ItemIndicator><Check size={14}/></Combobox.ItemIndicator></Combobox.Item>}
+          </Combobox.List>
+        </Combobox.Popup>
+      </Combobox.Positioner>
+    </Combobox.Portal>
+  </Combobox.Root>;
 }

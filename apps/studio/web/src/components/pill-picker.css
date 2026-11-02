@@ -8,3 +8,5 @@
 .pill-picker-field { width: 100%; justify-content: space-between; min-width: 0; font-size: var(--text-body); font-weight: var(--weight-normal); }
 .pill-picker-field > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pill-picker-field-positioner { min-width: var(--anchor-width); }
+.pill-picker-search { margin-block-end: var(--space-1); }
+.pill-picker-empty { padding: var(--space-2); color: var(--text-muted); font-size: var(--text-body); }

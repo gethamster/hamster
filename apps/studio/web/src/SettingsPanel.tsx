@@ -1,7 +1,7 @@
 import { OrganizationAdmin, type OrganizationPage } from "./admin/OrganizationAdmin";
 import { useEffect, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
-import { BadgeCheck, Building2, Clock, CloudDownload, Cpu, Fingerprint, Folder, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, UserRound, Users, X, type LucideIcon } from "lucide-react";
+import { BadgeCheck, Building2, Clock, CloudDownload, Cpu, Fingerprint, Folder, History, LockKeyhole, Monitor, Moon, Plug, Shield, SlidersHorizontal, Sun, SunMoon, UserRound, Users, X, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -11,6 +11,7 @@ import { SettingsRow, SettingsSection } from "./components/SettingsSection";
 import { APPEARANCE_EVENT, readAppearance, setAppearance } from "./appearance.mjs";
 import "./settings-panel.css";
 import { Providers } from "./Providers";
+import { Models } from "./Models";
 import { PillPicker } from "./components/PillPicker";
 import { AgentConnections } from "./AgentConnections";
 import { IntelligenceRoutines } from "./IntelligenceRecords";
@@ -19,7 +20,7 @@ import { AccountSecurity } from "./AccountSecurity";
 
 import { SystemUpdates } from "./SystemUpdates";
 
-export type SettingsPage = "updates" | "appearance" | "security" | "identity" | "agents" | "routines" | "providers" | OrganizationPage;
+export type SettingsPage = "updates" | "appearance" | "security" | "identity" | "agents" | "routines" | "providers" | "models" | OrganizationPage;
 type SettingsNavItem = { id: SettingsPage; label: string; icon: LucideIcon };
 const personalPages: SettingsNavItem[] = [
   { id: "appearance", label: "Appearance", icon: SunMoon },
@@ -66,7 +67,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
         <aside className="settings-navigation">
           <Dialog.Title>Settings</Dialog.Title>
           <nav aria-label="Settings pages" className="settings-page-links">
-            <section className="settings-navigation-group">{navItem({id:"providers",label:"Providers",icon:Cpu})}</section>
+            <section className="settings-navigation-group">{navItem({id:"providers",label:"Providers",icon:Cpu})}{navItem({id:"models",label:"Models",icon:SlidersHorizontal})}</section>
             <section aria-labelledby="personal-settings-label" className="settings-navigation-group">
               <h3 id="personal-settings-label">Personal</h3>
               {personalPages.map(navItem)}
@@ -82,7 +83,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
           </nav>
           <div className="settings-mobile-pages">
             <PillPicker variant="field" ariaLabel="Settings page" value={page} onChange={value=>setPage(value as SettingsPage)} options={[
-              {value:'providers',label:'Providers'}, ...personalPages.map(item=>({value:item.id,label:item.label})),
+              {value:'providers',label:'Providers'}, {value:'models',label:'Models'}, ...personalPages.map(item=>({value:item.id,label:item.label})),
               ...(orgId ? organizationPages.map(item=>({value:item.id,label:item.label})) : []),
               ...installationPages.map(item=>({value:item.id,label:item.label})),
             ]}/>
@@ -90,11 +91,12 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
         </aside>
         <div className="settings-content" key={`${orgId}:${page}`}>
           <PageContent spacing="responsive" align="start">
-            {page !== "updates" && page !== "appearance" && page !== "security" && page !== "identity" && page !== "agents" && page !== "routines" && page !== "providers" && orgId && <OrganizationAdmin orgId={orgId} page={page} />}
+            {page !== "updates" && page !== "appearance" && page !== "security" && page !== "identity" && page !== "agents" && page !== "routines" && page !== "providers" && page !== "models" && orgId && <OrganizationAdmin orgId={orgId} page={page} />}
             {open && page === "updates" && <SystemUpdates />}
             {open && page === "security" && <AccountSecurity />}
             {open && page === "identity" && orgId && <IdentitySettings orgId={orgId} />}
             {open && page === "providers" && <Providers />}
+            {open && page === "models" && <Models />}
             {open && page === "agents" && <AgentConnections orgId={orgId} />}
             {open && page === "routines" && <IntelligenceRoutines orgId={orgId}/>}
             {page === "appearance" && <>
