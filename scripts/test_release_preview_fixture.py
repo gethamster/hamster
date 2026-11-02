@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -24,6 +25,18 @@ class Stream:
 
 
 class MetadataTests(unittest.TestCase):
+    def test_sandbox_name_uses_the_existing_routable_format_without_changing_request_id(self):
+        config = {'release_id': 'candidate', 'conversation_id': str(uuid.uuid4()),
+                  'bearer_file': '/private/token', 'ca_file': '/private/ca'}
+        scope = {key: value for key, value in config.items() if key not in ('bearer_file', 'ca_file')}
+        digest = hashlib.sha256(json.dumps(scope, sort_keys=True).encode()).hexdigest()
+        record = fixture.intent(config)
+        self.assertEqual(record['sandbox_name'], 's' + digest[:18])
+        self.assertEqual(len(record['sandbox_name']), 19)
+        self.assertEqual(record['create_request_id'], str(uuid.UUID(digest[:32])))
+        self.assertEqual(fixture.intent(config), record)
+        self.assertEqual(fixture.intent(dict(config, bearer_file='/other/token', ca_file='/other/ca')), record)
+
     def test_studio_project_identity_is_not_sent_as_optional_backend_route(self):
         with tempfile.TemporaryDirectory() as directory:
             token = Path(directory).resolve() / 'token.json'
