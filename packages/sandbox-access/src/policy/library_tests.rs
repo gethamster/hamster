@@ -11,10 +11,29 @@ fn recipe(library: &str, method: &str) -> Resolved {
         .expect("valid library fixture")
 }
 
-fn request(method: &str, mut body: Json, caller: Caller) -> anyhow::Result<Operation> {
+fn request(method: &str, body: Json, caller: Caller) -> anyhow::Result<Operation> {
+    request_for_scope(method, body, caller, Default::default())
+}
+
+fn request_for_scope(
+    method: &str,
+    mut body: Json,
+    caller: Caller,
+    scope: system_provider_library::ExecutionScope,
+) -> anyhow::Result<Operation> {
     body["workspaceScope"] = json!({"workspace": WORKSPACE});
     let bytes = wire::encode(&format!("{method}Request"), &body).map_err(anyhow::Error::msg)?;
-    Policy::for_caller(method, WORKSPACE, caller, None, OwnerRules::default())?.accept(&bytes)
+    Policy::for_caller(
+        method,
+        WORKSPACE,
+        caller,
+        None,
+        OwnerRules {
+            provider_execution_scope: scope,
+            ..Default::default()
+        },
+    )?
+    .accept(&bytes)
 }
 
 fn import(profile: Json) -> anyhow::Result<Operation> {
@@ -76,6 +95,60 @@ fn imported_profiles_cannot_widen_the_library_endpoint_or_binary() {
     for changed in [endpoint, binary, extra_endpoint] {
         assert!(import(changed).is_err());
     }
+}
+
+#[test]
+fn execution_scope_is_selected_only_by_trusted_access_configuration() {
+    use system_provider_library::ExecutionScope;
+    let process = recipe("openrouter", "api-key");
+    let sandbox = system_provider_library::resolve_for_scope(
+        "openrouter",
+        "api-key",
+        ID,
+        &BTreeMap::new(),
+        ExecutionScope::Sandbox,
+    )
+    .expect("sandbox recipe");
+    let import = |profile: Json, scope| {
+        request_for_scope(
+            "ImportProviderProfiles",
+            json!({"profiles":[{"profile":profile}],"requestId":REQUEST_ID}),
+            Caller::Studio,
+            scope,
+        )
+    };
+    assert!(import(process.profile.clone(), ExecutionScope::Sandbox).is_err());
+    assert!(import(sandbox.profile.clone(), ExecutionScope::Process).is_err());
+    assert!(import(sandbox.profile, ExecutionScope::Sandbox).is_ok());
+    let mut sandbox_provider = provider();
+    sandbox_provider["provider"]["config"] = json!(sandbox.config);
+    assert!(
+        request_for_scope(
+            "CreateProvider",
+            sandbox_provider.clone(),
+            Caller::Studio,
+            ExecutionScope::Sandbox
+        )
+        .is_ok()
+    );
+    assert!(
+        request_for_scope(
+            "CreateProvider",
+            sandbox_provider,
+            Caller::Studio,
+            ExecutionScope::Process
+        )
+        .is_err()
+    );
+    assert!(
+        request_for_scope(
+            "CreateProvider",
+            provider(),
+            Caller::Studio,
+            ExecutionScope::Sandbox
+        )
+        .is_err()
+    );
 }
 
 #[test]

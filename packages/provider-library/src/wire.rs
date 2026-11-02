@@ -23,6 +23,13 @@ pub fn decode(name: &str, value: &[u8]) -> Result<Value, String> {
     serde_json::to_value(message).map_err(|_| "Invalid OpenShell response.".into())
 }
 pub fn validate_profile(bytes: &[u8]) -> Result<(), String> {
+    validate_profile_for_scope(bytes, crate::ExecutionScope::Process)
+}
+
+pub fn validate_profile_for_scope(
+    bytes: &[u8],
+    execution_scope: crate::ExecutionScope,
+) -> Result<(), String> {
     let descriptor = descriptor("ProviderProfile")?;
     let message = DynamicMessage::decode(descriptor.clone(), bytes)
         .map_err(|_| "Invalid provider profile.")?;
@@ -32,6 +39,10 @@ pub fn validate_profile(bytes: &[u8]) -> Result<(), String> {
         .and_then(crate::profile_id)
         .ok_or("Invalid provider profile name.")?;
     let annotations = &value["annotations"];
+    let expected_scope = (execution_scope == crate::ExecutionScope::Sandbox).then_some("sandbox");
+    if annotations["system.provider-execution-scope"].as_str() != expected_scope {
+        return Err("Provider execution scope differs from the installation.".into());
+    }
     let library = annotations["system.library"]
         .as_str()
         .ok_or("Missing provider library entry.")?;
@@ -44,7 +55,7 @@ pub fn validate_profile(bytes: &[u8]) -> Result<(), String> {
             .ok_or("Missing provider configuration.")?,
     )
     .map_err(|_| "Invalid provider configuration.")?;
-    let expected = crate::resolve(library, method, id, &public)?;
+    let expected = crate::resolve_for_scope(library, method, id, &public, execution_scope)?;
     let encoded = encode("ProviderProfile", &expected.profile)?;
     let expected = DynamicMessage::decode(descriptor, encoded.as_slice())
         .map_err(|_| "Invalid provider profile.")?;

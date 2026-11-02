@@ -1,5 +1,22 @@
 use super::super::{InstallOptions, ReleaseSource};
 use super::*;
+#[test]
+fn provider_scope_comes_from_explicit_installation_configuration() {
+    let empty = Environment::new();
+    assert_eq!(provider_execution_scope(&empty, None).unwrap(), "process");
+    let sandbox = Environment::from([("SYSTEM_PROVIDER_EXECUTION_SCOPE".into(), "sandbox".into())]);
+    assert_eq!(
+        provider_execution_scope(&empty, Some(&sandbox)).unwrap(),
+        "sandbox"
+    );
+    let process = Environment::from([("SYSTEM_PROVIDER_EXECUTION_SCOPE".into(), "process".into())]);
+    assert_eq!(
+        provider_execution_scope(&process, Some(&sandbox)).unwrap(),
+        "process"
+    );
+    let forged = Environment::from([("SYSTEM_PROVIDER_EXECUTION_SCOPE".into(), "auto".into())]);
+    assert!(provider_execution_scope(&forged, None).is_err());
+}
 #[path = "apps_environment_migration_tests.rs"]
 mod environment_migration;
 #[path = "apps_owner_update_fixtures.rs"]

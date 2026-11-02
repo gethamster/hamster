@@ -294,6 +294,7 @@ pub(crate) async fn fixture() -> Fixture {
         gateway_endpoint: base.clone(),
         sandbox_image: format!("registry.example/guest@sha256:{}", "a".repeat(64)),
         deployment_profile: Default::default(),
+        provider_execution_scope: Default::default(),
         instance_id: None,
         sandbox_resource_profile: Default::default(),
         network_profile_file: None,
@@ -1251,6 +1252,7 @@ async fn standalone_studio_keeps_request_identity_and_workspace_checks() {
     let state_dir = f._dir.path().join("standalone");
     let config = Config {
         deployment_profile: DeploymentProfile::Standalone,
+        provider_execution_scope: Default::default(),
         instance_id: Some("studio".into()),
         listen: "127.0.0.1:17320".parse().expect("loopback"),
         google_audience: "https://127.0.0.1:17321".into(),

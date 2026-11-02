@@ -239,6 +239,7 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         // Studio holds no OpenShell configuration: only its sandbox access and tenant.
         ("STUDIO_SANDBOX_ACCESS_URL", access::origin()),
         ("STUDIO_SANDBOX_ACCESS_TENANT", TENANT.into()),
+        ("SYSTEM_PROVIDER_EXECUTION_SCOPE", "process".into()),
     ]);
     // Optional shorter idle window for exercising workspace sleep and wake.
     if let Some(idle) = env::var_os("STUDIO_WORKSPACE_IDLE_SECONDS") {

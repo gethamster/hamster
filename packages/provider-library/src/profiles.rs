@@ -1,7 +1,8 @@
-use crate::{Configuration, entry, profile_name};
+use crate::{Configuration, ExecutionScope, entry, profile_name};
 use serde_json::{Value, json};
 
 pub struct Resolved {
+    pub execution_scope: ExecutionScope,
     pub profile: Value,
     pub config: Configuration,
     pub credentials: Vec<String>,
@@ -50,6 +51,16 @@ pub fn resolve(
     method: &str,
     connection: &str,
     public: &Configuration,
+) -> Result<Resolved, String> {
+    resolve_for_scope(id, method, connection, public, ExecutionScope::Process)
+}
+
+pub fn resolve_for_scope(
+    id: &str,
+    method: &str,
+    connection: &str,
+    public: &Configuration,
+    execution_scope: ExecutionScope,
 ) -> Result<Resolved, String> {
     let entry = entry(id).ok_or("Unknown provider.")?;
     if !entry.methods.iter().any(|choice| choice.id == method) {
@@ -246,7 +257,16 @@ pub fn resolve(
         }
         value
     }).collect::<Vec<_>>();
-    let profile = json!({"id":profile_name(connection),"displayName":entry.name,"category":1,"inferenceCapable":true,"credentials":credentials,"endpoints":endpoints,"binaries":binaries.into_iter().map(|path|json!({"path":path})).collect::<Vec<_>>(),"annotations":{"system.library":id,"system.method":method,"system.config":serde_json::to_string(public).map_err(|_|"Invalid configuration.")?}});
+    if execution_scope == ExecutionScope::Sandbox {
+        binaries = vec!["/**"];
+    }
+    let mut profile = json!({"id":profile_name(connection),"displayName":entry.name,"category":1,"inferenceCapable":true,"credentials":credentials,"endpoints":endpoints,"binaries":binaries.into_iter().map(|path|json!({"path":path})).collect::<Vec<_>>(),"annotations":{"system.library":id,"system.method":method,"system.config":serde_json::to_string(public).map_err(|_|"Invalid configuration.")?}});
+    // Process is the original exact recipe. Only the broader VM enforcement
+    // scope changes its canonical bytes; existing process providers can rotate.
+    if execution_scope == ExecutionScope::Sandbox {
+        profile["annotations"]["system.provider-execution-scope"] = json!("sandbox");
+        config.insert("SYSTEM_PROVIDER_EXECUTION_SCOPE".into(), "sandbox".into());
+    }
     config.insert("SYSTEM_PROVIDER_LIBRARY".into(), id.into());
     config.insert("SYSTEM_PROVIDER_METHOD".into(), method.into());
     config.insert(
@@ -254,6 +274,7 @@ pub fn resolve(
         serde_json::to_string(public).map_err(|_| "Invalid configuration.")?,
     );
     Ok(Resolved {
+        execution_scope,
         profile,
         config,
         credentials: keys,

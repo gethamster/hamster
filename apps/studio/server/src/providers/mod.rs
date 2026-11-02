@@ -23,6 +23,9 @@ fn tenant() -> AppResult<String> {
         AppError::Unavailable("Providers are unavailable for this installation.".into())
     })
 }
+fn execution_scope() -> AppResult<system_provider_library::ExecutionScope> {
+    crate::sandbox_access::provider_execution_scope().map_err(AppError::Internal)
+}
 async fn instance_admin(state: &AppState, user: &CurrentUser) -> AppResult<bool> {
     let Some(config) = crate::auth::identity::IdentityConfig::from_env()? else {
         return Ok(false);

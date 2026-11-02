@@ -93,11 +93,12 @@ pub(super) async fn connect(
     prepared: credentials::Prepared,
 ) -> AppResult<()> {
     let id = row.get::<Uuid, _>("id").simple().to_string();
-    let resolved = system_provider_library::resolve(
+    let resolved = system_provider_library::resolve_for_scope(
         &row.get::<String, _>("library_id"),
         &row.get::<String, _>("method"),
         &id,
         &prepared.public,
+        execution_scope()?,
     )
     .map_err(invalid)?;
     let name = system_provider_library::connection_name(&id);
@@ -121,6 +122,9 @@ pub(super) async fn connect(
         .await
         .map_err(|error| {
             tracing::warn!(%error,"provider connection failed");
+            if matches!(error, crate::sandbox_access::Error::ExecutionScopeMismatch) {
+                return AppError::Unavailable("This provider uses a different execution scope. Disconnect it and create a new connection for this installation.".into());
+            }
             AppError::Unavailable(
                 "Could not connect this provider. Check the credentials and retry.".into(),
             )

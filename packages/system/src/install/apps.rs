@@ -113,6 +113,7 @@ fn application_environment(command: &mut Command, values: &Environment) {
                 || key.starts_with("ADAM_")
                 || key.starts_with("SYSTEM_AGENT_")
                 || key == "SYSTEM_OBSERVATION_SPOOL"
+                || key == "SYSTEM_PROVIDER_EXECUTION_SCOPE"
                 || key == "OPENAI_API_KEY"
         }) {
             command.env_remove(key);
@@ -158,6 +159,7 @@ pub(crate) fn input(p: &PreparedInstall) -> Result<Environment> {
         "STUDIO_TUARA_API_KEY",
         "TUARA_API_KEY",
         "OPENROUTER_API_KEY",
+        "SYSTEM_PROVIDER_EXECUTION_SCOPE",
     ] {
         if !values.contains_key(key)
             && let Ok(value) = std::env::var(key)
@@ -203,6 +205,22 @@ fn required(values: &mut Environment, key: &str, label: &str, secret: bool) -> R
         "{key} must be nonempty and contain no control characters"
     );
     Ok(value)
+}
+
+fn provider_execution_scope(
+    values: &Environment,
+    previous: Option<&Environment>,
+) -> Result<String> {
+    let scope = values
+        .get("SYSTEM_PROVIDER_EXECUTION_SCOPE")
+        .or_else(|| previous.and_then(|values| values.get("SYSTEM_PROVIDER_EXECUTION_SCOPE")))
+        .map(String::as_str)
+        .unwrap_or("process");
+    ensure!(
+        matches!(scope, "process" | "sandbox"),
+        "SYSTEM_PROVIDER_EXECUTION_SCOPE must be process or sandbox"
+    );
+    Ok(scope.into())
 }
 fn secret() -> String {
     format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
@@ -365,6 +383,7 @@ fn configure_environment(p: &PreparedInstall, native: bool) -> Result<()> {
         return Ok(());
     }
     let mut values = input(p)?;
+    let provider_scope = provider_execution_scope(&values, None)?;
     if native && !local_auth::KEYS.iter().any(|key| values.contains_key(*key)) {
         values.insert(
             "SYSTEM_IDENTITY_CONFIG_FILE".into(),
@@ -431,6 +450,7 @@ fn configure_environment(p: &PreparedInstall, native: bool) -> Result<()> {
             p.studio_root.join("web").to_string_lossy().into_owned(),
         ),
         ("STUDIO_INSTALLATION".into(), p.options.scope.clone()),
+        ("SYSTEM_PROVIDER_EXECUTION_SCOPE".into(), provider_scope),
         ("STUDIO_BOOTSTRAP_ORGANIZATION_ID".into(), org.clone()),
         (
             "STUDIO_HARNESS_URL".into(),
@@ -577,6 +597,9 @@ fn postgres_image(p: &PreparedInstall) -> Result<String> {
 }
 fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
     let mut values = input(p)?;
+    let provider_scope = provider_execution_scope(&values, Some(&r.studio_env))?;
+    r.studio_env
+        .insert("SYSTEM_PROVIDER_EXECUTION_SCOPE".into(), provider_scope);
     if native
         && !local_auth::KEYS.iter().any(|key| values.contains_key(*key))
         && r.studio_env.contains_key("SYSTEM_IDENTITY_CONFIG_FILE")

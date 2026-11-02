@@ -110,6 +110,23 @@ GCP refresh material and AWS credentials also stay at the gateway, which perform
 the configured token refresh or request signing. API-key providers receive the
 same endpoint and binary restrictions.
 
+The installation selects provider enforcement with
+`SYSTEM_PROVIDER_EXECUTION_SCOPE=process|sandbox`; the connection form cannot
+override it. Local Docker uses `process`, with exact executable paths. A Kata VM
+uses `sandbox`: profiles carry `system.provider-execution-scope=sandbox` and the
+single `/**` selector, since the mediator cannot attest guest executables. Its
+owner and sandbox-access must both mount the same
+[`provider-sandbox-policy.yaml`](provider-sandbox-policy.yaml) base, with no
+filesystem, Landlock, process or independent provider egress clauses. The gateway
+composes permitted endpoints from attached profiles.
+
+Sandbox access independently pins `provider_execution_scope` in its operator
+configuration. A profile or provider configuration from another execution scope
+is rejected. Changing a backend requires draining/disconnecting old providers
+and creating connections under the new scope; the system never broadens an
+existing process-scoped provider automatically. Installation-owned providers,
+including Vertex, must also use the backend's scope before they are attached.
+
 Existing organization-scoped OpenRouter and Tuara records retain their original
 scope during migration. Existing Claude connections remain personal. The owner
 imports retained Codex handoff or private cache material into OpenShell, then

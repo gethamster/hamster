@@ -1,10 +1,12 @@
 //! The connection recipes shared by Studio and the OpenShell authorization boundary.
 mod catalog;
+mod execution_scope;
 mod profiles;
 mod public_egress;
 pub mod wire;
 pub use catalog::{Entry, Field, Method, catalog, entry};
-pub use profiles::{Resolved, resolve};
+pub use execution_scope::ExecutionScope;
+pub use profiles::{Resolved, resolve, resolve_for_scope};
 use std::collections::BTreeMap;
 
 pub type Configuration = BTreeMap<String, String>;
@@ -120,6 +122,62 @@ mod tests {
         assert_eq!(
             connection_id("system-provider-0123456789ABCDEF0123456789ABCDEF"),
             None
+        );
+    }
+
+    #[test]
+    fn execution_scope_is_bound_to_the_profile_and_provider_configuration() {
+        let public = Configuration::new();
+        let process = resolve("openrouter", "api-key", ID, &public).unwrap();
+        let sandbox = resolve_for_scope(
+            "openrouter",
+            "api-key",
+            ID,
+            &public,
+            ExecutionScope::Sandbox,
+        )
+        .unwrap();
+        assert_eq!(
+            process.profile["binaries"],
+            serde_json::json!([{"path":"/usr/local/bin/system-agent"}])
+        );
+        assert_eq!(
+            sandbox.profile["binaries"],
+            serde_json::json!([{"path":"/**"}])
+        );
+        assert!(
+            !process
+                .config
+                .contains_key("SYSTEM_PROVIDER_EXECUTION_SCOPE")
+        );
+        assert_eq!(sandbox.config["SYSTEM_PROVIDER_EXECUTION_SCOPE"], "sandbox");
+        assert_ne!(process.profile, sandbox.profile);
+        for (resolved, scope) in [
+            (&process, ExecutionScope::Process),
+            (&sandbox, ExecutionScope::Sandbox),
+        ] {
+            let bytes = wire::encode("ProviderProfile", &resolved.profile).unwrap();
+            wire::validate_profile_for_scope(&bytes, scope).unwrap();
+            let other = if scope == ExecutionScope::Process {
+                ExecutionScope::Sandbox
+            } else {
+                ExecutionScope::Process
+            };
+            assert!(wire::validate_profile_for_scope(&bytes, other).is_err());
+        }
+        let mut forged = sandbox.profile;
+        forged["annotations"]["system.provider-execution-scope"] = serde_json::json!("process");
+        assert!(
+            wire::validate_profile(&wire::encode("ProviderProfile", &forged).unwrap()).is_err()
+        );
+        assert!(
+            resolve(
+                "openrouter",
+                "api-key",
+                ID,
+                &[("SYSTEM_PROVIDER_EXECUTION_SCOPE".into(), "sandbox".into())].into()
+            )
+            .is_err()
         );
     }
 }

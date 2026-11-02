@@ -86,6 +86,9 @@ pub struct Config {
     /// Defaults to the hosted tenant and destination boundary.
     #[serde(default)]
     pub deployment_profile: DeploymentProfile,
+    /// Execution identity enforced by this installation's sandbox backend.
+    #[serde(default)]
+    pub provider_execution_scope: system_provider_library::ExecutionScope,
     /// The single tenant served by a standalone deployment, supplied by its operator.
     #[serde(default)]
     pub instance_id: Option<String>,
@@ -179,6 +182,13 @@ impl Config {
             self.owner_placements.len() == self.owner_policies.len(),
             "owner placement policies must be loaded before startup"
         );
+        for (_, policy) in &self.owner_policies {
+            crate::policy::validate_owner_policy(
+                policy,
+                self.provider_execution_scope,
+                self.network_profile.as_ref(),
+            )?;
+        }
         let mut templates: Vec<&str> = self
             .owner_placements
             .iter()
@@ -607,6 +617,7 @@ mod standalone_tests {
         let fixture = crate::test_fixture::fixture().await;
         let config = Config {
             deployment_profile: DeploymentProfile::Standalone,
+            provider_execution_scope: Default::default(),
             instance_id: Some("studio".into()),
             listen: "127.0.0.1:17320".parse().expect("loopback address"),
             issuer: "https://127.0.0.1:17321".into(),
@@ -630,6 +641,7 @@ mod standalone_tests {
         assert!(
             Config {
                 deployment_profile: DeploymentProfile::Hosted,
+                provider_execution_scope: Default::default(),
                 instance_id: None,
                 ..native.clone()
             }
@@ -644,6 +656,7 @@ mod standalone_tests {
         assert!(
             Config {
                 deployment_profile: DeploymentProfile::Hosted,
+                provider_execution_scope: Default::default(),
                 ..config.clone()
             }
             .validate()
@@ -709,6 +722,7 @@ mod standalone_resource_tests {
         );
         let standalone = Config {
             deployment_profile: DeploymentProfile::Standalone,
+            provider_execution_scope: Default::default(),
             instance_id: Some("studio".into()),
             listen: "127.0.0.1:17320".parse().expect("loopback"),
             issuer: "https://127.0.0.1:17321".into(),

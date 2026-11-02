@@ -105,7 +105,8 @@ impl SandboxAccess {
         organization: Uuid,
     ) -> Result<(), Error> {
         let fingerprint = Sha256::digest(
-            serde_json::to_vec(&(&credentials, &material)).map_err(|_| Error::NotConfigured)?,
+            serde_json::to_vec(&(&resolved.profile, &resolved.config, &credentials, &material))
+                .map_err(|_| Error::NotConfigured)?,
         );
         let nonce = format!("{name}:{revision}:{}", hex::encode(fingerprint));
         let profile = resolved.profile["id"]
@@ -131,7 +132,15 @@ impl SandboxAccess {
                 }
                 let bytes = wire::encode("ProviderProfile", &existing["profile"])
                     .map_err(|_| Error::Unavailable)?;
-                wire::validate_profile(&bytes).map_err(|_| Error::Unavailable)?;
+                if existing["profile"]["annotations"]["system.provider-execution-scope"]
+                    .as_str()
+                    .unwrap_or("process")
+                    != resolved.execution_scope.as_str()
+                {
+                    return Err(Error::ExecutionScopeMismatch);
+                }
+                wire::validate_profile_for_scope(&bytes, resolved.execution_scope)
+                    .map_err(|_| Error::Unavailable)?;
                 if existing["profile"]["annotations"] != resolved.profile["annotations"] {
                     return Err(Error::NotConfigured);
                 }
