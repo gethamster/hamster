@@ -13,6 +13,9 @@ pub enum Presence {
     Stopped,
     /// The sandbox exists but is still starting or in a provider-specific phase.
     Starting(String),
+    /// The exact recorded sandbox reached the provider's terminal Error phase
+    /// (for example, the runtime stopped it); it never serves again.
+    Failed(String),
     /// The provider confirmed the recorded sandbox is gone.
     Missing(&'static str),
     /// The provider could not be asked or did not answer conclusively.
@@ -30,6 +33,7 @@ pub fn classify(recorded: Option<&str>, lookup: Result<Option<Sandbox>, String>)
         Ok(Some(sandbox)) => match sandbox.phase {
             Phase::Ready => Presence::Ready,
             Phase::Stopped => Presence::Stopped,
+            Phase::Failed => Presence::Failed(format!("{:?}", Phase::Failed)),
             other => Presence::Starting(format!("{other:?}")),
         },
         Ok(None) => Presence::Missing("provider confirmed the sandbox is missing"),
@@ -87,5 +91,17 @@ mod tests {
             classify(Some("a"), sandbox("b", Phase::Ready)),
             Presence::Missing(_)
         ));
+    }
+
+    #[test]
+    fn a_terminal_error_phase_is_failure_not_startup() {
+        assert_eq!(
+            classify(Some("a"), sandbox("a", Phase::Failed)),
+            Presence::Failed("Failed".into())
+        );
+        assert_eq!(
+            classify(None, sandbox("a", Phase::Failed)),
+            Presence::Failed("Failed".into())
+        );
     }
 }
