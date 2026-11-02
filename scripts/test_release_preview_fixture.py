@@ -23,6 +23,26 @@ class Stream:
         self.cancelled = True
 
 
+class MetadataTests(unittest.TestCase):
+    def test_studio_project_identity_is_not_sent_as_optional_backend_route(self):
+        with tempfile.TemporaryDirectory() as directory:
+            token = Path(directory).resolve() / 'token.json'
+            fixture.save(token, {'access_token': 'private-test-token', 'expires_at': 1200})
+            config = dict(bearer_file=str(token), actor_id=str(uuid.uuid4()),
+                          organization_id=str(uuid.uuid4()), conversation_id=str(uuid.uuid4()),
+                          project_id=str(uuid.uuid4()))
+            original = copy.deepcopy(config)
+            operation = str(uuid.uuid4())
+            self.assertEqual(dict(fixture.metadata(config, operation, 1000)), {
+                'authorization': 'Bearer private-test-token',
+                'x-studio-actor-id': config['actor_id'],
+                'x-studio-organization-id': config['organization_id'],
+                'x-studio-conversation-id': config['conversation_id'],
+                'x-studio-operation-id': operation,
+            })
+            self.assertEqual(config, original)
+
+
 class FixtureTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
