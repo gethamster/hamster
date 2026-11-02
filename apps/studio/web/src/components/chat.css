@@ -39,8 +39,11 @@
   background: var(--action-hover);
 }
 
-/* Composer card, after Studio v1 thread-chat-input: bordered card with
-   8px inset and 8px gaps, `+` left and send right as 32px circles. */
+/* Composer pill, after Studio v1 thread-chat-input: 8px inset and 8px gaps,
+   `+` left and send right as matching 32px circles, every child on one
+   centre line. The radius is half the one-line height (v1's 25px), so one
+   line is a full pill and taller drafts keep round ends instead of a
+   stadium that clips the text. */
 .chat-composer {
   position: relative;
   margin-top: var(--space-4);
@@ -51,8 +54,13 @@
 }
 .chat-composer .chat-composer-bar {
   --field-inset: var(--space-2);
-  align-items: flex-end;
-  border-radius: var(--radius-panel);
+  align-items: center;
+  border-radius: calc(var(--field-control-size) / 2 + var(--field-inset) + 1px);
+}
+/* Body line-height with equal padding fills the 32px control height, so the
+   text sits on the buttons' centre line (the JS auto-size keeps the padding). */
+.chat-composer .chat-composer-bar > textarea {
+  padding-block: calc((var(--field-control-size) - var(--text-body--line-height)) / 2);
 }
 .chat-composer .chat-composer-bar > button {
   border-radius: 50%;
@@ -62,37 +70,38 @@
   height: var(--space-4);
 }
 .chat-composer .chat-composer-add {
-  border: 1px solid var(--stroke-default);
+  border: 0;
   border-radius: 50%;
-  background: transparent;
+  background: var(--surface-hover);
   color: var(--text-primary);
 }
 .chat-composer .chat-composer-add:hover,
 .chat-composer .chat-composer-add[data-popup-open] {
-  background: var(--surface-hover);
+  background: var(--surface-selected);
 }
 
-/* With inline controls the text takes the first row and `+`, the controls
-   and send share the action row below it (v1's stacked layout). */
-.chat-composer .chat-composer-bar.chat-composer-stacked {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-areas: "text text" "controls send";
-  align-items: center;
-}
-.chat-composer .chat-composer-bar.chat-composer-stacked > textarea {
-  grid-area: text;
-  padding-inline: var(--space-2);
-}
-.chat-composer .chat-composer-bar.chat-composer-stacked > .field-submit {
-  grid-area: send;
-}
 .chat-composer-controls {
-  grid-area: controls;
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
+  max-width: 50%;
+}
+/* Narrow screens: the text takes the first row, `+`, controls and send share the row under it. */
+@media (max-width: 600px) {
+  .chat-composer .chat-composer-bar:has(> .chat-composer-controls) {
+    flex-wrap: wrap;
+    align-content: center;
+  }
+  .chat-composer .chat-composer-bar:has(> .chat-composer-controls) > textarea {
+    order: -1;
+    flex-basis: 100%;
+    padding-inline: var(--space-2);
+  }
+  .chat-composer .chat-composer-bar:has(> .chat-composer-controls) > .field-submit {
+    margin-left: auto;
+  }
 }
 .chat-composer-controls .pill-picker-trigger {
   min-width: 0;
@@ -115,10 +124,13 @@
   margin-top: var(--space-3);
 }
 
-/* New thread: v1 home chat column (max-w-2xl), composer at its foot. */
+/* New thread: v1 home chat column (max-w-2xl). The empty view holds the
+   composer at the optical centre: the bottom padding lifts it a fixed
+   amount above true centre at any height. */
 .page-content.new-thread-page[data-centered] {
   --page-content-limit: 42rem;
-  justify-content: flex-end;
+  justify-content: center;
+  padding-bottom: var(--space-16);
 }
 .new-thread-commands {
   display: flex;

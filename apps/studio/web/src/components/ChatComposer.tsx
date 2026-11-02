@@ -33,7 +33,7 @@ type ChatComposerProps = {
   error?: string;
   recoveryAction?: { label: string; onSelect: () => void };
   sticky?: boolean;
-  /** Compact controls (e.g. a project picker) placed beside `+` in an action row under the text. */
+  /** Compact controls (e.g. a project picker) placed beside `+`; on narrow screens they drop under the text. */
   controls?: ReactNode;
 };
 
@@ -163,8 +163,13 @@ export function ChatComposer({
       {suggestions && (
         <div className="chat-composer-suggestions">{suggestions}</div>
       )}
-      <FieldShell className={`chat-composer-bar${controls ? " chat-composer-stacked" : ""}`}>
-        {!controls && addMenu}
+      <FieldShell className="chat-composer-bar">
+        {controls ? (
+          <div className="chat-composer-controls">
+            {addMenu}
+            {controls}
+          </div>
+        ) : addMenu}
         <textarea
           rows={1}
           maxLength={4000}
@@ -201,12 +206,6 @@ export function ChatComposer({
             }
           }}
         />
-        {controls && (
-          <div className="chat-composer-controls">
-            {addMenu}
-            {controls}
-          </div>
-        )}
         <FieldSubmit label={submitLabel} disabled={disabled || !!recoveryAction || !value.trim()} />
       </FieldShell>
       {hint && (
