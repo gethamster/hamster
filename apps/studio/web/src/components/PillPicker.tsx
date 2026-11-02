@@ -4,26 +4,38 @@ import { Check, ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import "./pill-picker.css";
 
-export function PillPicker({ value, onChange, options, ariaLabel, disabled = false, autoFocus, portalContainer }: {
-  value: string;
-  onChange: (value: string) => void;
+export type PillPickerProps = {
+  value?: string;
+  defaultValue?: string;
+  onChange?: (value: string) => void;
   options: { value: string; label: string }[];
   ariaLabel: string;
   disabled?: boolean;
   autoFocus?: boolean;
+  name?: string;
+  form?: string;
+  id?: string;
+  required?: boolean;
+  placeholder?: string;
+  variant?: "compact" | "field";
   portalContainer?: HTMLElement | RefObject<HTMLElement | null> | null;
-}) {
+};
+
+export function PillPicker({ value, defaultValue, onChange, options, ariaLabel, disabled = false, autoFocus, portalContainer,
+  name, form, id, required, placeholder, variant = "compact" }: PillPickerProps) {
+  const field = variant === "field";
   return (
-    <Select.Root value={value} items={options} disabled={disabled}
-      onValueChange={(next) => { if (next !== null) onChange(next); }}>
-      <Select.Trigger className="pill-picker-trigger" aria-label={ariaLabel} autoFocus={autoFocus}
-        render={<Button size="sm" variant="secondary" />}>
-        <Select.Value />
+    <Select.Root value={value} defaultValue={defaultValue} items={options} disabled={disabled}
+      name={name} form={form} id={id} required={required}
+      onValueChange={(next) => { if (next !== null) onChange?.(next); }}>
+      <Select.Trigger className={`pill-picker-trigger${field ? " pill-picker-field" : ""}`} aria-label={ariaLabel} autoFocus={autoFocus}
+        render={<Button size="sm" variant={field ? "outline" : "secondary"} />}>
+        <Select.Value placeholder={placeholder} />
         <Select.Icon><ChevronDown size={14} /></Select.Icon>
       </Select.Trigger>
       <Select.Portal container={portalContainer}>
-        <Select.Positioner alignItemWithTrigger align="end" className="pill-picker-positioner">
-          <Select.Popup className="pill-picker-popup" aria-label={ariaLabel}>
+        <Select.Positioner alignItemWithTrigger={!field} align={field ? "start" : "end"} sideOffset={field ? 6 : 0} className={`pill-picker-positioner${field ? " pill-picker-field-positioner" : ""}`}>
+          <Select.Popup className={`pill-picker-popup${field ? " pill-picker-field-popup" : ""}`} aria-label={ariaLabel}>
             <Select.List className="pill-picker-list">
               {options.map((option) => (
                 <Select.Item key={option.value} value={option.value} className="pill-picker-option">

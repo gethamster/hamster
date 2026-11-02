@@ -29,8 +29,8 @@ export function BasicPages({ page, data, base, busy, mutate }: PageProps & { pag
     {adding && <form onSubmit={submit} className={formClass}>
       <fieldset disabled={busy} className="grid gap-4">
         <NameField />
-        {data.units.length > 0 && <Choice label={page === 'units' ? 'Parent business unit' : 'Business unit'} name="parent" items={data.units} empty="Organization" />}
-        {page === 'projects' && (data.repositories || []).length > 0 && <Choice label="Repository" name="repository" items={data.repositories || []} empty="No repository" />}
+        {data.units.length > 0 && <Choice label={page === 'units' ? 'Parent business unit' : 'Business unit'} name="parent" items={data.units} empty="Organization" disabled={busy} />}
+        {page === 'projects' && (data.repositories || []).length > 0 && <Choice label="Repository" name="repository" items={data.repositories || []} empty="No repository" disabled={busy} />}
         <FormActions busy={busy} label={page === 'units' ? 'Create business unit' : 'Create project'} />
       </fieldset>
     </form>}
@@ -53,7 +53,7 @@ export function BasicPages({ page, data, base, busy, mutate }: PageProps & { pag
       {data.repositoriesUnavailable && <p role="alert" className="text-sm text-destructive">Repository connections could not be loaded.</p>}
       {!data.projects.length && <Empty>No projects yet.</Empty>}
       <DividedList>{data.projects.map(project => <DetailRow key={project.id} icon={<Folder size={16} />} title={project.name} meta={<>{unitName(project.unit_id)}{project.repositoryName && ` · ${project.repositoryName}`}</>} actions={!project.executionConfigured && <Button size="sm" variant="ghost" disabled={busy || !(data.repositories || []).length} onClick={() => setConnecting(connecting === project.id ? null : project.id)}>{connecting === project.id ? 'Cancel' : 'Connect repository'}</Button>}>
-        {connecting === project.id && <form className="grid gap-3" onSubmit={async event => { event.preventDefault(); const values = new FormData(event.currentTarget); if (await mutate(`${base}/projects/${project.id}/connection`, { repositoryId: formValue(values, 'repository') })) setConnecting(null); }}><fieldset disabled={busy} className="grid gap-3"><Choice label="Repository" name="repository" items={data.repositories || []} /><FormActions busy={busy} label="Connect repository" /></fieldset></form>}
+        {connecting === project.id && <form className="grid gap-3" onSubmit={async event => { event.preventDefault(); const values = new FormData(event.currentTarget); if (await mutate(`${base}/projects/${project.id}/connection`, { repositoryId: formValue(values, 'repository') })) setConnecting(null); }}><fieldset disabled={busy} className="grid gap-3"><Choice label="Repository" name="repository" items={data.repositories || []} disabled={busy} /><FormActions busy={busy} label="Connect repository" /></fieldset></form>}
       </DetailRow>)}</DividedList>
     </>}
   </>;

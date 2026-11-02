@@ -36,7 +36,7 @@ export function GroupsPage({ data, base, busy, mutate }: PageProps) {
     {group && <section className="grid gap-4">
       <Button variant="ghost" size="sm" className="justify-self-start" onClick={() => setSelected(null)}>Back to groups</Button>
       <PanelContentHeader title={group.name} actions={<PanelAddAction label="Add person" open={addingMember} disabled={busy || (!addingMember && !available.length)} onToggle={() => setAddingMember(!addingMember)} />} />
-      {addingMember && <form onSubmit={addMember} className={formClass}><fieldset disabled={busy} className="grid gap-4"><Choice label="Person" name="person" items={available.map(person => ({ id: person.id, name: personLabel(person) }))} /><FormActions busy={busy} label="Add to group" /></fieldset></form>}
+      {addingMember && <form onSubmit={addMember} className={formClass}><fieldset disabled={busy} className="grid gap-4"><Choice label="Person" name="person" items={available.map(person => ({ id: person.id, name: personLabel(person) }))} disabled={busy} /><FormActions busy={busy} label="Add to group" /></fieldset></form>}
       {!members.length && <Empty>No people in this group.</Empty>}
       <DividedList>{members.map(person => <DetailRow key={person.id} icon={<UserRound size={16} />} title={person.name} meta={<>{person.email}{!person.active && ' · Suspended'}</>} actions={<Button size="sm" variant="ghost" disabled={busy} aria-label={`Remove ${person.name} from ${group.name}`} onClick={() => void mutate(`${base}/groups/${group.id}/members`, { userId: person.id, remove: true })}>Remove</Button>} />)}</DividedList>
     </section>}

@@ -4,3 +4,10 @@ body:has(.pill-picker-positioner[data-side="none"]) .pill-picker-trigger[data-po
 .pill-picker-list { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .pill-picker-option { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-height: 32px; padding: 0 10px; border-radius: 999px; background: var(--surface-hover); font-size: 12px; font-weight: 500; line-height: 18px; cursor: pointer; outline: none; }
 .pill-picker-option[data-highlighted] { background: var(--surface-selected); }
+.pill-picker-field { width: 100%; justify-content: space-between; min-width: 0; font-size: 14px; font-weight: 400; background: var(--surface-control); }
+.pill-picker-field > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pill-picker-field-positioner { min-width: var(--anchor-width); }
+.pill-picker-field-popup { padding: 5px; border: 1px solid var(--stroke-default); border-radius: 14px; background: var(--surface-control); outline: none; }
+.pill-picker-field-popup .pill-picker-list { align-items: stretch; gap: 2px; }
+.pill-picker-field-popup .pill-picker-option { justify-content: space-between; background: transparent; font-size: 14px; font-weight: 400; }
+.pill-picker-field-popup .pill-picker-option[data-highlighted] { background: var(--surface-selected); }
