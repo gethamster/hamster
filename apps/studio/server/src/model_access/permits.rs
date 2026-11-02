@@ -91,7 +91,7 @@ async fn reserve_owned(
    .bind(budget).bind(context.organization_id).bind(conversation).bind(cfg.policy.max_calls).bind(cfg.policy.max_input_bytes).bind(cfg.policy.max_output_bytes).bind(cfg.policy.max_output_tokens).bind(Utc::now()+Duration::seconds(cfg.policy.duration_seconds)).execute(&mut *tx).await?;
         let row=sqlx::query("SELECT * FROM model_interactive_budgets WHERE org_id=$1 AND conversation_id=$2 FOR UPDATE").bind(context.organization_id).bind(conversation).fetch_one(&mut *tx).await?;
         let budget: Uuid = row.get("id");
-        let totals=sqlx::query("SELECT count(*) AS calls,coalesce(sum(coalesce(wire_input_bytes,input_reserved)),0)::bigint AS input,coalesce(sum(CASE WHEN completion->>'outcome'='completed' THEN (completion->>'output_bytes')::bigint ELSE output_reserved END),0)::bigint AS output FROM model_call_permits WHERE interactive_budget_id=$1").bind(budget).fetch_one(&mut *tx).await?;
+        let totals=sqlx::query("SELECT count(*) AS calls,coalesce(sum(input),0)::bigint AS input,coalesce(sum(output),0)::bigint AS output FROM (SELECT coalesce(wire_input_bytes,input_reserved) AS input,CASE WHEN completion->>'outcome'='completed' THEN (completion->>'output_bytes')::bigint ELSE output_reserved END AS output FROM model_call_permits WHERE interactive_budget_id=$1 UNION ALL SELECT input_bytes,coalesce((receipt->>'outputBytes')::bigint,output_reserved) FROM provider_model_calls WHERE budget_id=$1) calls").bind(budget).fetch_one(&mut *tx).await?;
         let input = row
             .get::<i64, _>("max_input_bytes")
             .checked_sub(totals.get("input"))
@@ -120,7 +120,7 @@ async fn reserve_owned(
         )
     };
     let aggregate = aggregate(&mut tx, cfg, context.organization_id).await?;
-    let totals=sqlx::query("SELECT count(*) AS calls,coalesce(sum(coalesce(wire_input_bytes,input_reserved)),0)::bigint AS input,coalesce(sum(CASE WHEN completion->>'outcome'='completed' THEN (completion->>'output_bytes')::bigint ELSE output_reserved END),0)::bigint AS output FROM model_call_permits WHERE aggregate_budget_id=$1").bind(aggregate.get::<Uuid,_>("id")).fetch_one(&mut *tx).await?;
+    let totals=sqlx::query("SELECT count(*) AS calls,coalesce(sum(input),0)::bigint AS input,coalesce(sum(output),0)::bigint AS output FROM (SELECT coalesce(wire_input_bytes,input_reserved) AS input,CASE WHEN completion->>'outcome'='completed' THEN (completion->>'output_bytes')::bigint ELSE output_reserved END AS output FROM model_call_permits WHERE aggregate_budget_id=$1 UNION ALL SELECT input_bytes,coalesce((receipt->>'outputBytes')::bigint,output_reserved) FROM provider_model_calls WHERE aggregate_budget_id=$1) calls").bind(aggregate.get::<Uuid,_>("id")).fetch_one(&mut *tx).await?;
     if totals.get::<i64, _>("calls") >= aggregate.get::<i64, _>("max_calls") {
         return Err(exhausted());
     }
@@ -184,7 +184,7 @@ fn call_deadline(
     invocation_deadline.map_or(limit, |deadline| deadline.min(limit))
 }
 
-pub(super) async fn aggregate(
+pub(crate) async fn aggregate(
     conn: &mut PgConnection,
     cfg: &config::Config,
     org: Uuid,

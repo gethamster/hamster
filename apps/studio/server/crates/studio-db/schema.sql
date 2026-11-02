@@ -2128,6 +2128,59 @@ CREATE TABLE public.provider_connections (
 );
 
 --
+-- Name: provider_model_calls; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.provider_model_calls (
+    id uuid NOT NULL,
+    tenant_id text NOT NULL,
+    org_id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    conversation_id uuid NOT NULL,
+    session_id text NOT NULL,
+    scope jsonb NOT NULL,
+    connection_id uuid NOT NULL,
+    connection_revision bigint NOT NULL,
+    budget_id uuid NOT NULL,
+    aggregate_budget_id uuid NOT NULL,
+    provider text NOT NULL,
+    model_id text NOT NULL,
+    request_hash text NOT NULL,
+    input_bytes bigint NOT NULL,
+    output_reserved bigint NOT NULL,
+    max_output_tokens bigint NOT NULL,
+    receipt jsonb,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT provider_model_calls_connection_revision_check CHECK ((connection_revision > 0)),
+    CONSTRAINT provider_model_calls_input_bytes_check CHECK ((input_bytes >= 0)),
+    CONSTRAINT provider_model_calls_max_output_tokens_check CHECK ((max_output_tokens > 0)),
+    CONSTRAINT provider_model_calls_output_reserved_check CHECK ((output_reserved > 0)),
+    CONSTRAINT provider_model_calls_request_hash_check CHECK ((length(request_hash) = 64)),
+    CONSTRAINT provider_model_calls_session_id_check CHECK (((length(session_id) >= 1) AND (length(session_id) <= 256)))
+);
+
+--
+-- Name: provider_model_defaults; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.provider_model_defaults (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    tenant_id text NOT NULL,
+    scope text NOT NULL,
+    owner_user_id uuid,
+    role text NOT NULL,
+    connection_id uuid NOT NULL,
+    model_id text NOT NULL,
+    updated_by uuid NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT provider_model_defaults_check CHECK ((((scope = 'personal'::text) AND (owner_user_id IS NOT NULL) AND (role <> 'system'::text)) OR ((scope = 'instance'::text) AND (owner_user_id IS NULL)))),
+    CONSTRAINT provider_model_defaults_model_id_check CHECK (((length(model_id) >= 1) AND (length(model_id) <= 256))),
+    CONSTRAINT provider_model_defaults_role_check CHECK ((role = ANY (ARRAY['system'::text, 'discovery'::text, 'delivery'::text]))),
+    CONSTRAINT provider_model_defaults_scope_check CHECK ((scope = ANY (ARRAY['personal'::text, 'instance'::text]))),
+    CONSTRAINT provider_model_defaults_tenant_id_check CHECK (((length(tenant_id) >= 1) AND (length(tenant_id) <= 128)))
+);
+
+--
 -- Name: resources; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3563,6 +3616,27 @@ ALTER TABLE ONLY public.provider_connections
     ADD CONSTRAINT provider_connections_tenant_id_provider_name_key UNIQUE (tenant_id, provider_name);
 
 --
+-- Name: provider_model_calls provider_model_calls_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.provider_model_calls
+    ADD CONSTRAINT provider_model_calls_pkey PRIMARY KEY (id);
+
+--
+-- Name: provider_model_defaults provider_model_defaults_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.provider_model_defaults
+    ADD CONSTRAINT provider_model_defaults_pkey PRIMARY KEY (id);
+
+--
+-- Name: provider_model_defaults provider_model_defaults_tenant_id_scope_owner_user_id_role_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.provider_model_defaults
+    ADD CONSTRAINT provider_model_defaults_tenant_id_scope_owner_user_id_role_key UNIQUE NULLS NOT DISTINCT (tenant_id, scope, owner_user_id, role);
+
+--
 -- Name: resources resources_org_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4067,6 +4141,18 @@ CREATE INDEX organization_outbound_provider ON public.intelligence_organization_
 --
 
 CREATE UNIQUE INDEX provider_instance_default ON public.provider_connections USING btree (tenant_id, slot) WHERE (selected AND (scope = 'instance'::text));
+
+--
+-- Name: provider_model_calls_aggregate; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX provider_model_calls_aggregate ON public.provider_model_calls USING btree (aggregate_budget_id);
+
+--
+-- Name: provider_model_calls_budget; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX provider_model_calls_budget ON public.provider_model_calls USING btree (budget_id);
 
 --
 -- Name: provider_organization_default; Type: INDEX; Schema: public; Owner: -
@@ -5776,6 +5862,69 @@ ALTER TABLE ONLY public.provider_connections
 
 ALTER TABLE ONLY public.provider_connections
     ADD CONSTRAINT provider_connections_owner_user_id_fkey FOREIGN KEY (owner_user_id) REFERENCES public.users(id);
+
+--
+-- Name: provider_model_calls provider_model_calls_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.provider_model_calls
+    ADD CONSTRAINT provider_model_calls_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.users(id);
+
+--
+-- Name: provider_model_calls provider_model_calls_aggregate_budget_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.provider_model_calls
+    ADD CONSTRAINT provider_model_calls_aggregate_budget_id_fkey FOREIGN KEY (aggregate_budget_id) REFERENCES public.model_aggregate_budgets(id);
+
+--
+-- Name: provider_model_calls provider_model_calls_budget_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.provider_model_calls
+    ADD CONSTRAINT provider_model_calls_budget_id_fkey FOREIGN KEY (budget_id) REFERENCES public.model_interactive_budgets(id);
+
+--
+-- Name: provider_model_calls provider_model_calls_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.provider_model_calls
+    ADD CONSTRAINT provider_model_calls_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.provider_connections(id);
+
+--
+-- Name: provider_model_calls provider_model_calls_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.provider_model_calls
+    ADD CONSTRAINT provider_model_calls_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES public.agent_conversations(id);
+
+--
+-- Name: provider_model_calls provider_model_calls_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.provider_model_calls
+    ADD CONSTRAINT provider_model_calls_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: provider_model_defaults provider_model_defaults_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.provider_model_defaults
+    ADD CONSTRAINT provider_model_defaults_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.provider_connections(id);
+
+--
+-- Name: provider_model_defaults provider_model_defaults_owner_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.provider_model_defaults
+    ADD CONSTRAINT provider_model_defaults_owner_user_id_fkey FOREIGN KEY (owner_user_id) REFERENCES public.users(id);
+
+--
+-- Name: provider_model_defaults provider_model_defaults_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.provider_model_defaults
+    ADD CONSTRAINT provider_model_defaults_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES public.users(id);
 
 --
 -- Name: resources resources_creator_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

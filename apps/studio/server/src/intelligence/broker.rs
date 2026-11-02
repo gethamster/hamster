@@ -23,6 +23,7 @@ mod scheduled;
 mod signals;
 const CAPABILITIES: &[&str] = &[
     "conversation.work",
+    "model.selection",
     "budget.policy",
     "budget.reserve",
     "budget.settle",
@@ -586,6 +587,16 @@ async fn execute_scoped(state: &AppState, operation: &str, mut args: Value) -> A
         | "notification.complete"
         | "notification.reply" => super::outreach::broker(state, operation, args).await,
         "invocation.completions" => completion::pending(state, &args).await,
+        "model.selection" => {
+            let (scoped, context) = super::budgets::scoped(state, &args["scope"]).await?;
+            crate::provider_models::native(
+                &scoped,
+                &context,
+                &args,
+                args["scope"]["specialist"].as_str(),
+            )
+            .await
+        }
         "budget.policy" | "budget.reserve" | "budget.settle" => {
             crate::intelligence::budgets::execute(state, operation, args).await
         }

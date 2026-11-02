@@ -1,0 +1,138 @@
+use super::*;
+use crate::model_access::smoke::{body, get, http, seed};
+use axum::http::StatusCode;
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_model_defaults_respect_scope_and_current_provider() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("model_defaults", 12).await?;
+    let result = exercise(scratch.pool()).await;
+    scratch.drop().await?;
+    result
+}
+async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    studio_db::migrate(&pool).await?;
+    // The repository runs each database case in its own process.
+    unsafe {
+        std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "model-settings-test");
+        for name in [
+            "STUDIO_MODEL_TENANT_ID",
+            "STUDIO_MODEL_BROKER_AUTHORITY",
+            "STUDIO_MODEL_INTERACTIVE_POLICY_JSON",
+            "STUDIO_VERTEX_BINDING_JSON",
+            "STUDIO_VERTEX_POLICY_JSON",
+            "STUDIO_VERTEX_TRANSPORT",
+        ] {
+            std::env::remove_var(name);
+        }
+    }
+    let (state, app, cookie, session) = seed(pool.clone()).await?;
+    let app = app.merge(router().with_state(state.clone()));
+    let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+    let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+    let csrf = session["csrfToken"].as_str().unwrap();
+    let personal = Uuid::new_v4();
+    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,created_by,label,provider_name,profile_name,state,selected) VALUES($1,'model-settings-test','openrouter','oauth','openrouter','personal',$2,$2,'Mine',$3,$4,'active',true)")
+        .bind(personal).bind(actor).bind(system_provider_library::connection_name(&personal.simple().to_string())).bind(system_provider_library::profile_name(&personal.simple().to_string())).execute(&pool).await?;
+    let request = |role: &str| json!({"role":role,"scope":"personal","connectionId":personal,"modelId":"openai/test-model:free"});
+    assert_eq!(
+        http(
+            &app,
+            "/api/v1/models/settings",
+            request("system"),
+            None,
+            &cookie,
+            csrf
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        http(
+            &app,
+            "/api/v1/models/settings",
+            request("delivery"),
+            None,
+            &cookie,
+            csrf
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let listed = body(get(&app, "/api/v1/models/settings", &cookie).await).await;
+    assert_eq!(listed["defaults"][0]["connectionId"], personal.to_string());
+    let context = ExecutionContext {
+        organization_id: org,
+        actor_id: actor,
+        initiating_actor_id: actor,
+        conversation_id: None,
+        audience: vec![actor],
+        project_id: None,
+        resource_id: None,
+        policy_revision: 0,
+        automation_grant_id: None,
+        external_grant_id: None,
+        capabilities: vec![],
+    };
+    assert!(
+        selection::for_scope(&state, &context, false, "delivery")
+            .await?
+            .is_none(),
+        "personal provider must not enter shared workspace"
+    );
+    let selected = selection::for_scope(&state, &context, true, "delivery")
+        .await?
+        .unwrap();
+    assert_eq!(selected.connection_id, personal);
+    assert_eq!(selected.model_id, "openai/test-model:free");
+    let other = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Other')")
+        .bind(other)
+        .execute(&pool)
+        .await?;
+    assert!(
+        connection(&state, other, personal).await.is_err(),
+        "other member cannot load personal provider"
+    );
+    let other_context = ExecutionContext {
+        actor_id: other,
+        initiating_actor_id: other,
+        ..context.clone()
+    };
+    assert!(
+        selection::for_scope(&state, &other_context, true, "delivery")
+            .await?
+            .is_none()
+    );
+    sqlx::query("UPDATE provider_connections SET state='revoked',selected=false WHERE id=$1")
+        .bind(personal)
+        .execute(&pool)
+        .await?;
+    assert!(
+        selection::for_scope(&state, &context, true, "delivery")
+            .await
+            .is_err(),
+        "explicit disconnected choice must not silently fall back"
+    );
+    let cleared = json!({"scope":"personal","role":"delivery","connectionId":null,"modelId":null});
+    assert_eq!(
+        http(
+            &app,
+            "/api/v1/models/settings",
+            cleared,
+            None,
+            &cookie,
+            csrf
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert!(
+        selection::for_scope(&state, &context, true, "delivery")
+            .await?
+            .is_none()
+    );
+    Ok(())
+}

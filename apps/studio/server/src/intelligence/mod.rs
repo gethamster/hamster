@@ -170,6 +170,9 @@ fn minion_permits(capability: &str) -> bool {
     matches!(
         capability,
         "context"
+            | "model.selection"
+            | "budget.policy"
+            | "budget.settle"
             | "budget.reserve"
             | "knowledge.read"
             | "knowledge.accepted"
@@ -715,6 +718,17 @@ async fn native_operation(
             }
         }
     }
+    if input.capability == "model.selection" {
+        return Ok(Json(
+            crate::provider_models::native(
+                &state,
+                &context,
+                &input.arguments,
+                claims.specialist.as_deref(),
+            )
+            .await?,
+        ));
+    }
     if input.capability == "specialist.register" {
         if let Some(guard) = guard {
             guard.commit().await?;
@@ -722,6 +736,26 @@ async fn native_operation(
         return Ok(Json(
             serde_json::to_value(context).map_err(anyhow::Error::from)?,
         ));
+    }
+    if matches!(
+        input.capability.as_str(),
+        "budget.policy" | "budget.reserve" | "budget.settle"
+    ) && input.arguments["hostedBroker"] != true
+    {
+        if crate::team_work::minion::requested_binding(&headers)?.is_none()
+            || input.arguments["scope"] != model_budget_scope(&claims)
+        {
+            return Err(AppError::Forbidden);
+        }
+        let mut arguments = input.arguments;
+        arguments["scope"]["sandboxBindingId"] = serde_json::json!(
+            crate::team_work::minion::requested_binding(&headers)?.ok_or(AppError::Forbidden)?
+        );
+        let result = budgets::execute(&state, &input.capability, arguments).await?;
+        if let Some(guard) = guard {
+            guard.commit().await?;
+        }
+        return Ok(Json(result));
     }
     if input.capability == "budget.reserve" {
         // Budget admission is runtime plumbing, never an advertised model tool.

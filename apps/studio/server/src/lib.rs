@@ -8,6 +8,7 @@ pub mod integrations;
 pub mod intelligence;
 pub mod knowledge_files;
 pub mod model_access;
+pub mod provider_models;
 pub mod providers;
 mod release_health;
 pub mod system_mcp;
@@ -78,6 +79,7 @@ pub fn router(state: AppState) -> Router {
         .merge(authz::router())
         .merge(model_access::router())
         .merge(providers::router())
+        .merge(provider_models::router())
         .merge(knowledge_files::router())
         .merge(team_work::minion::router())
         .merge(team_work::oauth_vault::router())
