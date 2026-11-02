@@ -1092,5 +1092,69 @@ class ManagerLockRetryTests(unittest.TestCase):
             sleep.assert_not_called()
 
 
+
+class RuntimeReadinessRetryTests(unittest.TestCase):
+    setUp = ManagerLockRetryTests.setUp
+    sleep = ManagerLockRetryTests.sleep
+    error = ManagerLockRetryTests.error
+    success = ManagerLockRetryTests.success
+    def ready_view(self):
+        return {'track':'developer-preview','observed_at':self.clock,'observed':{
+            'target':'kubernetes-linux-x86_64','installed_track':'developer-preview',
+            'manifest_digest':'a'*64,'status':'ready','artifacts':{'studio':'version'},'feature_flags':{}}}
+
+    def pending_error(self, **changes):
+        detail={'code':'conflict','message':'selected workload image or readiness does not match','retryable':False}
+        detail.update(changes)
+        return self.error(409, {'success':False,'data':None,'error':detail})
+
+    def await_ready(self, replies, deadline=15):
+        response=self.success()
+        response.status=200
+        response.read.return_value=json.dumps({'success':True,'data':self.ready_view()}).encode()
+        entry={'targets':{'kubernetes-linux-x86_64':{'components':['studio']}},
+               'components':{'studio':{'version':'version'}},'feature_flags':{}}
+        with mock.patch.object(production.subprocess,'check_output',return_value='never-log-token'), \
+             mock.patch.object(production.urllib.request,'urlopen',side_effect=replies(response)) as request, \
+             mock.patch.object(production.time,'time',side_effect=lambda:self.clock), \
+             mock.patch.object(production.time,'sleep',side_effect=self.sleep):
+            result=production.wait_ready(self.manager,'test','developer-preview','a'*64,entry,deadline)
+        return result,request
+
+    def test_confirmed_pending_readiness_retries_read_with_same_absolute_deadline(self):
+        result,request=self.await_ready(lambda response:[self.pending_error(),response])
+        self.assertEqual(result['manifest_digest'],'a'*64)
+        self.assertEqual(self.delays,[10])
+        self.assertEqual([call.kwargs['timeout'] for call in request.call_args_list],[15,5])
+        self.assertTrue(all(call.args[0].method=='GET' for call in request.call_args_list))
+
+    def test_pending_readiness_stops_at_deadline_without_extra_request(self):
+        def replies(response):
+            def pending(*args,**kwargs):raise self.pending_error()
+            return pending
+        with self.assertRaisesRegex(RuntimeError,'before its deadline'):
+            self.await_ready(replies)
+        self.assertEqual(self.clock,15)
+        self.assertEqual(self.delays,[10,5])
+
+    def test_other_errors_and_unverified_bodies_fail_once_without_leaking_message(self):
+        cases=[self.pending_error(code='inconsistent_runtime'),self.pending_error(message='private-token'),
+               self.pending_error(retryable=True),self.error(409,b'invalid'),self.error(409,b'x'*65537),
+               self.error(403),self.error(500),self.error(409,{'success':True,'error':{'code':'conflict'}})]
+        for error in cases:
+            with self.subTest(error=error), self.assertRaises(production.ManagerError) as failure:
+                self.await_ready(lambda response:[error,response])
+            self.assertEqual(self.delays,[])
+            self.assertNotIn('private-token',str(failure.exception))
+            self.assertNotIn('never-log-token',str(failure.exception))
+
+    def test_same_conflict_on_mutation_remains_an_error_without_pending_marker(self):
+        with mock.patch.object(production.subprocess,'check_output',return_value='token'), \
+             mock.patch.object(production.urllib.request,'urlopen',side_effect=self.pending_error()):
+            with self.assertRaises(production.ManagerError) as failure:
+                self.manager.call('PUT','/v1/tenants/test/runtime',{})
+        self.assertEqual(failure.exception.code,'conflict')
+        self.assertIsNone(failure.exception.condition)
+
 if __name__ == '__main__':
     unittest.main()

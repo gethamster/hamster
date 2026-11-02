@@ -32,7 +32,8 @@ jobs:
 
           base, head = os.environ['BASE_SHA'], os.environ['HEAD_SHA']
           release_paths = {'distribution/tracks.json', '.github/workflows/release-tracks.yml',
-                           'scripts/release_production_tests.py', 'scripts/release_tenant_setup.py',
+                           'scripts/release_production_tests.py', 'scripts/release_production_tests_test.py',
+                           'scripts/release_tenant_setup.py',
                            'scripts/test_release_tenant_setup.py'}
           release_tools = False
           if not base or set(base) == {'0'}:
