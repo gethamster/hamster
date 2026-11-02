@@ -82,8 +82,8 @@ created/ready/stopped. Both members read `team.get` while the sandbox is `Stoppe
 wakes the next generation and the same Adam session continues, then suspends.
 
 Inspect without waking: `team.get`; `openshell sandbox get tm-…`; the owner's
-`owner-journal.jsonl`; and read-only SQL on `team_minion_environments`,
-`team_minion_bindings` and `team_minion_suspensions` in the candidate schema.
+`owner-journal.jsonl`; and read-only SQL on `team_delivery_environments`,
+`team_delivery_bindings` and `team_delivery_suspensions` in the candidate schema.
 Private Adam history lives in the sleeping sandbox; a transcript read returns
 unavailable rather than waking it. The lifecycle contract itself is covered by
 `team_work::minion_tests` (run with `TEST_DATABASE_URL`).

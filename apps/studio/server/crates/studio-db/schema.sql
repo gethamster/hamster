@@ -2179,6 +2179,44 @@ CREATE SEQUENCE public.team_deliveries_sequence_seq
 ALTER SEQUENCE public.team_deliveries_sequence_seq OWNED BY public.team_deliveries.sequence;
 
 --
+-- Name: team_delivery_bindings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.team_delivery_bindings (
+    id uuid NOT NULL,
+    thread_id uuid NOT NULL,
+    generation bigint NOT NULL,
+    sandbox_id text NOT NULL,
+    sandbox_name text NOT NULL,
+    route_url text NOT NULL,
+    state text DEFAULT 'active'::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    revoked_at timestamp with time zone,
+    revoke_reason text,
+    CONSTRAINT team_delivery_bindings_generation_check CHECK ((generation > 0)),
+    CONSTRAINT team_delivery_bindings_state_check CHECK ((state = ANY (ARRAY['active'::text, 'revoked'::text])))
+);
+
+--
+-- Name: team_delivery_environments; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.team_delivery_environments (
+    thread_id uuid NOT NULL,
+    provider text NOT NULL,
+    phase text DEFAULT 'requested'::text NOT NULL,
+    generation bigint DEFAULT 0 NOT NULL,
+    sandbox_id text,
+    sandbox_name text,
+    route_url text,
+    wake_requested_at timestamp with time zone,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    lost_reason text,
+    CONSTRAINT team_delivery_environments_generation_check CHECK ((generation >= 0)),
+    CONSTRAINT team_delivery_environments_provider_check CHECK ((provider = 'openshell'::text))
+);
+
+--
 -- Name: team_delivery_retries; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2192,48 +2230,10 @@ CREATE TABLE public.team_delivery_retries (
 );
 
 --
--- Name: team_minion_bindings; Type: TABLE; Schema: public; Owner: -
+-- Name: team_delivery_suspensions; Type: TABLE; Schema: public; Owner: -
 --
 
-CREATE TABLE public.team_minion_bindings (
-    id uuid NOT NULL,
-    thread_id uuid NOT NULL,
-    generation bigint NOT NULL,
-    sandbox_id text NOT NULL,
-    sandbox_name text NOT NULL,
-    route_url text NOT NULL,
-    state text DEFAULT 'active'::text NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    revoked_at timestamp with time zone,
-    revoke_reason text,
-    CONSTRAINT team_minion_bindings_generation_check CHECK ((generation > 0)),
-    CONSTRAINT team_minion_bindings_state_check CHECK ((state = ANY (ARRAY['active'::text, 'revoked'::text])))
-);
-
---
--- Name: team_minion_environments; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.team_minion_environments (
-    thread_id uuid NOT NULL,
-    provider text NOT NULL,
-    phase text DEFAULT 'requested'::text NOT NULL,
-    generation bigint DEFAULT 0 NOT NULL,
-    sandbox_id text,
-    sandbox_name text,
-    route_url text,
-    wake_requested_at timestamp with time zone,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    lost_reason text,
-    CONSTRAINT team_minion_environments_generation_check CHECK ((generation >= 0)),
-    CONSTRAINT team_minion_environments_provider_check CHECK ((provider = 'openshell'::text))
-);
-
---
--- Name: team_minion_suspensions; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.team_minion_suspensions (
+CREATE TABLE public.team_delivery_suspensions (
     thread_id uuid NOT NULL,
     generation bigint NOT NULL,
     binding_id uuid NOT NULL,
@@ -3527,6 +3527,34 @@ ALTER TABLE ONLY public.team_deliveries
     ADD CONSTRAINT team_deliveries_thread_id_id_key UNIQUE (thread_id, id);
 
 --
+-- Name: team_delivery_bindings team_delivery_bindings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_delivery_bindings
+    ADD CONSTRAINT team_delivery_bindings_pkey PRIMARY KEY (id);
+
+--
+-- Name: team_delivery_bindings team_delivery_bindings_thread_id_generation_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_delivery_bindings
+    ADD CONSTRAINT team_delivery_bindings_thread_id_generation_key UNIQUE (thread_id, generation);
+
+--
+-- Name: team_delivery_environments team_delivery_environments_phase_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.team_delivery_environments
+    ADD CONSTRAINT team_delivery_environments_phase_check CHECK ((phase = ANY (ARRAY['requested'::text, 'starting'::text, 'active'::text, 'suspend_requested'::text, 'quiesced'::text, 'suspending'::text, 'suspended'::text, 'lost'::text, 'retired'::text]))) NOT VALID;
+
+--
+-- Name: team_delivery_environments team_delivery_environments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_delivery_environments
+    ADD CONSTRAINT team_delivery_environments_pkey PRIMARY KEY (thread_id);
+
+--
 -- Name: team_delivery_retries team_delivery_retries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3534,39 +3562,11 @@ ALTER TABLE ONLY public.team_delivery_retries
     ADD CONSTRAINT team_delivery_retries_pkey PRIMARY KEY (thread_id, actor_id, operation_id);
 
 --
--- Name: team_minion_bindings team_minion_bindings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+-- Name: team_delivery_suspensions team_delivery_suspensions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.team_minion_bindings
-    ADD CONSTRAINT team_minion_bindings_pkey PRIMARY KEY (id);
-
---
--- Name: team_minion_bindings team_minion_bindings_thread_id_generation_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.team_minion_bindings
-    ADD CONSTRAINT team_minion_bindings_thread_id_generation_key UNIQUE (thread_id, generation);
-
---
--- Name: team_minion_environments team_minion_environments_phase_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE public.team_minion_environments
-    ADD CONSTRAINT team_minion_environments_phase_check CHECK ((phase = ANY (ARRAY['requested'::text, 'starting'::text, 'active'::text, 'suspend_requested'::text, 'quiesced'::text, 'suspending'::text, 'suspended'::text, 'lost'::text, 'retired'::text]))) NOT VALID;
-
---
--- Name: team_minion_environments team_minion_environments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.team_minion_environments
-    ADD CONSTRAINT team_minion_environments_pkey PRIMARY KEY (thread_id);
-
---
--- Name: team_minion_suspensions team_minion_suspensions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.team_minion_suspensions
-    ADD CONSTRAINT team_minion_suspensions_pkey PRIMARY KEY (thread_id, generation);
+ALTER TABLE ONLY public.team_delivery_suspensions
+    ADD CONSTRAINT team_delivery_suspensions_pkey PRIMARY KEY (thread_id, generation);
 
 --
 -- Name: team_questions team_questions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -3961,6 +3961,12 @@ CREATE INDEX resources_project_kind ON public.resources USING btree (org_id, pro
 CREATE UNIQUE INDEX routine_source_event_identity ON public.intelligence_routine_occurrences USING btree (routine_id, source_event_id) WHERE (source_event_id IS NOT NULL);
 
 --
+-- Name: team_delivery_one_active; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX team_delivery_one_active ON public.team_delivery_bindings USING btree (thread_id) WHERE (state = 'active'::text);
+
+--
 -- Name: team_delivery_operation; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -3971,12 +3977,6 @@ CREATE UNIQUE INDEX team_delivery_operation ON public.team_deliveries USING btre
 --
 
 CREATE INDEX team_delivery_order ON public.team_deliveries USING btree (thread_id, sequence) WHERE (state <> 'delivered'::text);
-
---
--- Name: team_minion_one_active; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX team_minion_one_active ON public.team_minion_bindings USING btree (thread_id) WHERE (state = 'active'::text);
 
 --
 -- Name: team_workspace_one_active; Type: INDEX; Schema: public; Owner: -
@@ -5659,7 +5659,7 @@ ALTER TABLE ONLY public.team_coding_attempts
 --
 
 ALTER TABLE ONLY public.team_coding_attempts
-    ADD CONSTRAINT team_coding_attempts_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.team_minion_environments(thread_id);
+    ADD CONSTRAINT team_coding_attempts_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.team_delivery_environments(thread_id);
 
 --
 -- Name: team_coding_operations team_coding_operations_thread_id_attempt_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -5711,6 +5711,20 @@ ALTER TABLE ONLY public.team_deliveries
     ADD CONSTRAINT team_deliveries_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.team_work(thread_id);
 
 --
+-- Name: team_delivery_bindings team_delivery_bindings_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_delivery_bindings
+    ADD CONSTRAINT team_delivery_bindings_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.team_delivery_environments(thread_id);
+
+--
+-- Name: team_delivery_environments team_delivery_environments_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_delivery_environments
+    ADD CONSTRAINT team_delivery_environments_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.team_work(thread_id);
+
+--
 -- Name: team_delivery_retries team_delivery_retries_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5739,32 +5753,18 @@ ALTER TABLE ONLY public.team_delivery_retries
     ADD CONSTRAINT team_delivery_retries_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.team_work(thread_id);
 
 --
--- Name: team_minion_bindings team_minion_bindings_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: team_delivery_suspensions team_delivery_suspensions_binding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.team_minion_bindings
-    ADD CONSTRAINT team_minion_bindings_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.team_minion_environments(thread_id);
+ALTER TABLE ONLY public.team_delivery_suspensions
+    ADD CONSTRAINT team_delivery_suspensions_binding_id_fkey FOREIGN KEY (binding_id) REFERENCES public.team_delivery_bindings(id);
 
 --
--- Name: team_minion_environments team_minion_environments_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: team_delivery_suspensions team_delivery_suspensions_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.team_minion_environments
-    ADD CONSTRAINT team_minion_environments_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.team_work(thread_id);
-
---
--- Name: team_minion_suspensions team_minion_suspensions_binding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.team_minion_suspensions
-    ADD CONSTRAINT team_minion_suspensions_binding_id_fkey FOREIGN KEY (binding_id) REFERENCES public.team_minion_bindings(id);
-
---
--- Name: team_minion_suspensions team_minion_suspensions_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.team_minion_suspensions
-    ADD CONSTRAINT team_minion_suspensions_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.team_minion_environments(thread_id);
+ALTER TABLE ONLY public.team_delivery_suspensions
+    ADD CONSTRAINT team_delivery_suspensions_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.team_delivery_environments(thread_id);
 
 --
 -- Name: team_questions team_questions_answered_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

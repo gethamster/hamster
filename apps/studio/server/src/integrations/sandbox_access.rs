@@ -3,12 +3,7 @@ use crate::{
     AppState,
     error::{AppError, AppResult},
 };
-use axum::{
-    Json, Router,
-    extract::State,
-    http::HeaderMap,
-    routing::post,
-};
+use axum::{Json, Router, extract::State, http::HeaderMap, routing::post};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -35,8 +30,7 @@ struct AuthorizationRequest {
 const SYSTEM_PLACEMENT_ACTOR: Uuid = Uuid::from_u128(0x00000000_0000_4000_8000_000000000001);
 
 pub(super) fn router() -> Router<AppState> {
-    Router::new()
-        .route("/internal/sandbox/authorize", post(authorize))
+    Router::new().route("/internal/sandbox/authorize", post(authorize))
 }
 
 async fn authorize(

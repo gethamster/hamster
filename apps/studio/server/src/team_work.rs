@@ -747,7 +747,7 @@ async fn minion_binding(
     thread: Uuid,
 ) -> AppResult<Option<minion::Binding>> {
     let placed: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM team_minion_environments WHERE thread_id=$1)",
+        "SELECT EXISTS(SELECT 1 FROM team_delivery_environments WHERE thread_id=$1)",
     )
     .bind(thread)
     .fetch_one(&state.pool)
@@ -891,7 +891,7 @@ pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
         tracing::warn!(%error, "Thread minion quiescence pending");
     }
     // A sleeping thread environment is not contacted; its stored state is authoritative.
-    let row = sqlx::query("SELECT thread_id,conversation_id,actor_id,grant_id,updated_at FROM team_work WHERE state='running' AND updated_at<now()-interval '5 seconds' AND NOT EXISTS(SELECT 1 FROM team_minion_environments e WHERE e.thread_id=team_work.thread_id AND e.phase NOT IN ('active','suspend_requested')) ORDER BY updated_at LIMIT 1")
+    let row = sqlx::query("SELECT thread_id,conversation_id,actor_id,grant_id,updated_at FROM team_work WHERE state='running' AND updated_at<now()-interval '5 seconds' AND NOT EXISTS(SELECT 1 FROM team_delivery_environments e WHERE e.thread_id=team_work.thread_id AND e.phase NOT IN ('active','suspend_requested')) ORDER BY updated_at LIMIT 1")
         .fetch_optional(&state.pool).await?;
     let Some(row) = row else {
         return Ok(false);
