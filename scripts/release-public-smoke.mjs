@@ -102,6 +102,11 @@ export function sandboxProof(events, marker) {
   }
   return proof && current.some(event => event.type === 'turn.completed') ? proof : null;
 }
+export function initialInstalledProof(features, expected) {
+  assert.equal(features?.track, expected.initial_track, 'Initial installed track differs.');
+  assert.equal(features?.manifest_digest, expected.initial_manifest_digest, 'Initial installed digest differs.');
+  return {track: features.track, manifest_digest: features.manifest_digest};
+}
 export function installedProof(report, features, expected) {
   const status = report.status;
   assert.ok(status, 'Installed release status is unavailable.');
@@ -423,9 +428,8 @@ export async function execute(config, mode, output) {
     const page = await context.newPage(); observed.phase = 'sign-in';
     session = await authenticate(page, context, config, identity); checks.push('sign-in');
     observed.phase = 'installed-release';
-    const before = await json(await context.request.get('/api/v1/system/updates'));
-    if (mode === 'qualify') observed.installed = installedProof(before, await json(await context.request.get('/api/v1/system/features')), config);
-    else { assert.equal(before.status?.installed_track, config.initial_track); assert.equal(before.status?.manifest_digest, config.initial_manifest_digest); }
+    if (mode === 'qualify') observed.installed = installedProof(await json(await context.request.get('/api/v1/system/updates')), await json(await context.request.get('/api/v1/system/features')), config);
+    else observed.initial = initialInstalledProof(await json(await context.request.get('/api/v1/system/features')), config);
     const learned = state.client_write_header;
     if (learned?.manifest_digest === config.manifest_digest && /^x-[a-z0-9-]+$/.test(learned.name)) session.writeHeader = learned.name;
     context.on('request', request => {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {publicOrigin, validateConfig, installedProof, sandboxProof, conversationContext, validateIdentity, observationMinimum, firstPartyMatcher, ensureProject, previewPrefix, previewOriginMatches, redactedFailure, clientWriteHeader} from './release-public-smoke.mjs';
+import {publicOrigin, validateConfig, initialInstalledProof, installedProof, sandboxProof, conversationContext, validateIdentity, observationMinimum, firstPartyMatcher, ensureProject, previewPrefix, previewOriginMatches, redactedFailure, clientWriteHeader} from './release-public-smoke.mjs';
 const hash = 'a'.repeat(64);
 const config = {schema_version: 1, producer: 'gethamster/oss-system/.github/workflows/release-tracks.yml@refs/heads/main', workflow_run_id: '123', release_id: 'candidate-1', stage: 'developer-preview', manifest_digest: hash, tenant_id: 'release-test-1', installation_id: 'install-1', instance_id: 'instance-1', target: 'linux-amd64', public_url: 'https://release-test.example', identity_file: '/private/identity.json', state_file: '/private/state.json', artifacts: {studio: '1.0.0'}, artifact_digests: {studio: hash}, feature_flags: {'studio.release-details': true}, initial_track: 'general-release', initial_manifest_digest: hash, initial_evidence_uri: 'gs://test-evidence/immutable/initial.json', evidence_uri: 'gs://test-evidence/immutable/final.json', preview: {conversation_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', sandbox_name: 'sandbox-1', port: 8080, body_marker: 'release-test-marker'}};
 function report() { return {status: {installed_track: config.stage, manifest_digest: hash, installed: {target: config.target, artifacts: config.artifacts}, artifact_digests: config.artifact_digests, feature_flags: config.feature_flags, phase: 'ready'}}; }
@@ -27,6 +27,13 @@ test('accepts only exact public origin and production stage inputs', () => {
   assert.throws(() => validateConfig({...config, observation_seconds: 601}, 'qualify'));
   assert.throws(() => validateConfig({...config, initial_evidence_uri: config.evidence_uri}, 'qualify'));
   assert.throws(() => validateConfig({...config, workflow_run_id: '1; echo bad'}, 'qualify'));
+});
+test('seed verifies the actual public installed snapshot independently of an empty update inbox', () => {
+  const snapshot = {track: config.initial_track, manifest_digest: config.initial_manifest_digest, flags: {}};
+  assert.deepEqual(initialInstalledProof(snapshot, config), {track: config.initial_track, manifest_digest: hash});
+  for (const value of [null, {}, {...snapshot, track: 'early-release'}, {...snapshot, manifest_digest: 'b'.repeat(64)}]) {
+    assert.throws(() => initialInstalledProof(value, config));
+  }
 });
 test('installed proof binds exact track, digest, target, artifacts and defaults', () => {
   assert.deepEqual(installedProof(report(), features, config).artifact_digests, config.artifact_digests);
