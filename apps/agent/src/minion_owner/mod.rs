@@ -322,10 +322,9 @@ impl Owner {
                 "routeUrl": format!("http://127.0.0.1:{}/", record.port)}),
             )
             .await?;
-        // A fresh sandbox (first or replacement generation) needs the sign-in once.
-        let codex = record
-            .binding_id
-            .is_none()
+        // A sandbox without the member's Codex sign-in receives it once: on a fresh
+        // sandbox, or on a later boot after the member connected it.
+        let codex = (record.binding_id.is_none() || record.codex_sign_in != Some(true))
             .then(|| {
                 boot::codex_auth(
                     &self.config.root,
@@ -344,10 +343,11 @@ impl Owner {
             sandbox_id: Some(sandbox.to_owned()),
             generation: Some(generation),
             binding_id: Some(binding.binding_id.clone()),
+            codex_sign_in: Some(r.codex_sign_in == Some(true) || codex.is_some()),
             ..r
         })?;
         self.store.record(
-            json!({"event": "ready", "threadId": thread, "sandboxName": record.name,
+            json!({"event": "ready", "threadId": thread, "codexSignIn": codex.is_some(), "sandboxName": record.name,
             "sandboxId": sandbox, "generation": generation, "bindingId": binding.binding_id,
             "seconds": started.elapsed().as_secs_f64()}),
         );
