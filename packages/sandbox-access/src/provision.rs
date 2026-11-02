@@ -289,7 +289,7 @@ pub async fn enroll(
     .await?;
     // The owner places thread and team environments only from these templates.
     for placement in &app.config.owner_placements {
-        crate::templates::ensure_named(
+        crate::templates::converge_named(
             &mut client,
             &binding,
             &placement.template,
@@ -388,14 +388,7 @@ pub async fn remove(
     )
     .await?;
     for placement in &app.config.owner_placements {
-        crate::templates::remove_named(
-            &mut client,
-            &binding,
-            &placement.template,
-            &placement.image,
-            placement.resources,
-        )
-        .await?;
+        crate::templates::remove_named(&mut client, &binding, &placement.template).await?;
     }
     membership::remove_members(&mut client, &binding, app.config.deployment_profile).await?;
     client

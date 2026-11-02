@@ -64,10 +64,24 @@ fn verify_named(
     profile: SandboxResourceProfile,
 ) -> Result<String, ApiError> {
     let target = expected_named(binding, name, image, profile);
+    let metadata = owned(template, binding, name)?;
+    if template.spec != target.spec {
+        return Err(ApiError(StatusCode::CONFLICT, "template_mismatch"));
+    }
+    Ok(metadata.resource_version.to_string())
+}
+
+/// A live template this access service created for the tenant, whatever its spec.
+fn owned<'a>(
+    template: &'a SandboxWorkloadTemplate,
+    binding: &Binding,
+    name: &str,
+) -> Result<&'a ObjectMeta, ApiError> {
     let metadata = template
         .metadata
         .as_ref()
         .ok_or(ApiError(StatusCode::CONFLICT, "template_metadata_missing"))?;
+    let target = expected_named(binding, name, "", Default::default());
     let labels = target.metadata.as_ref().expect("expected metadata");
     if metadata.name != name
         || metadata.workspace != binding.workspace_id
@@ -78,11 +92,10 @@ fn verify_named(
             .labels
             .iter()
             .all(|(key, value)| metadata.labels.get(key) == Some(value))
-        || template.spec != target.spec
     {
         return Err(ApiError(StatusCode::CONFLICT, "template_mismatch"));
     }
-    Ok(metadata.resource_version.to_string())
+    Ok(metadata)
 }
 
 async fn get(
@@ -175,26 +188,60 @@ pub(crate) async fn ensure_named(
     verify_named(&template, binding, name, image, profile)
 }
 
-pub(crate) async fn remove(
-    client: &mut open_shell_client::OpenShellClient<Channel>,
-    binding: &Binding,
-    image: &str,
-    profile: SandboxResourceProfile,
-) -> Result<(), ApiError> {
-    remove_named(client, binding, NAME, image, profile).await
-}
-
-pub(crate) async fn remove_named(
+/// Converges one owner-placement template to the operator configuration.
+///
+/// The gateway cannot update a template, so an owned template whose image or
+/// resources differ is deleted and recreated. Sandboxes already created from it
+/// keep their own resolved workload; only later placements use the new one.
+/// A foreign template is never adopted or replaced.
+pub(crate) async fn converge_named(
     client: &mut open_shell_client::OpenShellClient<Channel>,
     binding: &Binding,
     name: &str,
     image: &str,
     profile: SandboxResourceProfile,
+) -> Result<String, ApiError> {
+    if let Some(template) = get_named(client, binding, name).await? {
+        if let Ok(version) = verify_named(&template, binding, name, image, profile) {
+            return Ok(version);
+        }
+        owned(&template, binding, name)?;
+        delete_named(client, binding, name).await?;
+    }
+    ensure_named(client, binding, name, image, profile).await
+}
+
+/// Converges the named owner placement before the owner creates a sandbox from it.
+/// Serialized with enrollment so concurrent placements never delete a fresh template.
+pub(crate) async fn converge_owner_placement(
+    app: &crate::App,
+    binding: &Binding,
+    template: &str,
 ) -> Result<(), ApiError> {
-    let Some(template) = get_named(client, binding, name).await? else {
-        return Ok(());
-    };
-    verify_named(&template, binding, name, image, profile)?;
+    let placement = app
+        .config
+        .owner_placements
+        .iter()
+        .find(|placement| placement.template == template)
+        .ok_or(ApiError(StatusCode::FORBIDDEN, "template_denied"))?;
+    let _guard = app.store.mutation.lock().await;
+    let mut client = crate::provision::admin_client(app).await?;
+    converge_named(
+        &mut client,
+        binding,
+        &placement.template,
+        &placement.image,
+        placement.resources,
+    )
+    .await
+    .map(|_| ())
+}
+
+async fn delete_named(
+    client: &mut open_shell_client::OpenShellClient<Channel>,
+    binding: &Binding,
+    name: &str,
+) -> Result<(), ApiError> {
     let result = client
         .delete_sandbox_template(DeleteSandboxTemplateRequest {
             workspace_scope: crate::provision::scope(&binding.workspace_id),
@@ -218,6 +265,33 @@ pub(crate) async fn remove_named(
         ));
     }
     Ok(())
+}
+
+pub(crate) async fn remove(
+    client: &mut open_shell_client::OpenShellClient<Channel>,
+    binding: &Binding,
+    image: &str,
+    profile: SandboxResourceProfile,
+) -> Result<(), ApiError> {
+    let Some(template) = get(client, binding).await? else {
+        return Ok(());
+    };
+    verify(&template, binding, image, profile)?;
+    delete_named(client, binding, NAME).await
+}
+
+/// Removes an owner-placement template this service owns, even one left with
+/// an earlier image or resources.
+pub(crate) async fn remove_named(
+    client: &mut open_shell_client::OpenShellClient<Channel>,
+    binding: &Binding,
+    name: &str,
+) -> Result<(), ApiError> {
+    let Some(template) = get_named(client, binding, name).await? else {
+        return Ok(());
+    };
+    owned(&template, binding, name)?;
+    delete_named(client, binding, name).await
 }
 
 #[cfg(test)]
@@ -259,6 +333,121 @@ mod tests {
             .expect_err("hosted profile must reject a local template");
         assert_eq!(error.0, StatusCode::CONFLICT);
         assert_eq!(*fixture.state.templates.lock().await, before);
+    }
+
+    #[tokio::test]
+    async fn owner_placements_converge_to_a_new_operator_image_without_touching_sandboxes() {
+        let fixture = crate::test_fixture::fixture().await;
+        let binding = fixture
+            .app
+            .store
+            .prepare("tenant-a")
+            .expect("private fixture binding");
+        let placement = fixture.app.config.owner_placements[0].clone();
+        let key = format!("tenant-a/{}", placement.template);
+        let existing = crate::proto::openshell::v1::Sandbox {
+            metadata: Some(ObjectMeta {
+                name: "tw-existing".into(),
+                workspace: "tenant-a".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        fixture
+            .state
+            .sandboxes
+            .lock()
+            .await
+            .insert("tenant-a".into(), vec![existing.clone()]);
+        let mut client = crate::provision::admin_client(&fixture.app)
+            .await
+            .expect("authenticated operator channel");
+        // A template left by an earlier release with another image.
+        ensure_named(
+            &mut client,
+            &binding,
+            &placement.template,
+            "registry.example/old@sha256:0000",
+            placement.resources,
+        )
+        .await
+        .expect("earlier template");
+        converge_owner_placement(&fixture.app, &binding, &placement.template)
+            .await
+            .expect("converged at placement");
+        let converged = fixture.state.templates.lock().await[&key].clone();
+        assert_eq!(
+            converged
+                .spec
+                .as_ref()
+                .and_then(|spec| spec.workload.as_ref())
+                .map(|workload| workload.image.as_str()),
+            Some(placement.image.as_str())
+        );
+        // Converged templates are left alone; existing sandboxes are untouched.
+        converge_owner_placement(&fixture.app, &binding, &placement.template)
+            .await
+            .expect("idempotent");
+        assert_eq!(fixture.state.templates.lock().await[&key], converged);
+        assert_eq!(
+            fixture.state.sandboxes.lock().await["tenant-a"],
+            vec![existing]
+        );
+        assert_eq!(
+            converge_owner_placement(&fixture.app, &binding, "system-agent")
+                .await
+                .expect_err("only owner placements")
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        // A foreign template is never replaced.
+        let mut foreign = converged.clone();
+        foreign
+            .metadata
+            .as_mut()
+            .expect("metadata")
+            .labels
+            .insert("platform.managed-by".into(), "someone-else".into());
+        foreign
+            .spec
+            .as_mut()
+            .expect("spec")
+            .workload
+            .as_mut()
+            .expect("workload")
+            .image = "registry.example/foreign".into();
+        fixture
+            .state
+            .templates
+            .lock()
+            .await
+            .insert(key.clone(), foreign.clone());
+        assert!(
+            converge_owner_placement(&fixture.app, &binding, &placement.template)
+                .await
+                .is_err()
+        );
+        assert_eq!(fixture.state.templates.lock().await[&key], foreign);
+        // Removal accepts an owned template with an earlier image.
+        let mut stale = converged;
+        stale
+            .spec
+            .as_mut()
+            .expect("spec")
+            .workload
+            .as_mut()
+            .expect("workload")
+            .image = "registry.example/old@sha256:0000".into();
+        fixture
+            .state
+            .templates
+            .lock()
+            .await
+            .insert(key.clone(), stale);
+        remove_named(&mut client, &binding, &placement.template)
+            .await
+            .expect("owned stale template removed");
+        assert!(!fixture.state.templates.lock().await.contains_key(&key));
     }
 
     #[test]

@@ -160,6 +160,10 @@ pub async fn forward(
     if let Some(expected) = expected_id {
         verify_sandbox_id(&app, &binding, &operation, &expected, &token).await?;
     }
+    // A restart with a new operator image converges the template before its next placement.
+    if let Some(template) = &operation.workload_template {
+        crate::templates::converge_owner_placement(&app, &binding, template).await?;
+    }
     // Member credential writes need Workspace Admin; Studio never holds that authority.
     let downstream_token = if provider_write {
         app.identity.policy_token().await?

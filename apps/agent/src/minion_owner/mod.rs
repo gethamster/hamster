@@ -5,6 +5,7 @@
 //! generation's binding and derived key, and reports each transition back.
 //! It holds the lifecycle bearer and gateway configuration; neither enters a
 //! workload. System's generation checks refuse stale or concurrent owners.
+mod backoff;
 mod boot;
 mod config;
 mod ingress;
@@ -62,6 +63,8 @@ struct Owner {
     checked_at: Option<Instant>,
     /// When each record was first seen starting; startup is bounded.
     starting_since: HashMap<String, Instant>,
+    /// Paces retries of failed work per thread or project.
+    backoff: backoff::Backoff,
 }
 
 /// A sandbox that has not become Ready within this window is not serving.
@@ -133,6 +136,7 @@ impl Owner {
             unverified: BTreeSet::new(),
             checked_at: None,
             starting_since: HashMap::new(),
+            backoff: backoff::Backoff::default(),
             config,
         })
     }
@@ -192,11 +196,25 @@ impl Owner {
             match self.api(json!({"action": "pending"})).await {
                 Ok(pending) => {
                     for work in pending["work"].as_array().cloned().unwrap_or_default() {
-                        if let Err(error) = self.dispatch(&work).await {
-                            // System retains the request; the journal keeps the reason.
-                            self.store.record(json!({"event": "failed",
-                                "action": work["action"], "subject": work.get("threadId").or(work.get("projectId")),
-                                "error": format!("{error:#}").chars().take(300).collect::<String>()}));
+                        let subject = work
+                            .get("threadId")
+                            .or(work.get("projectId"))
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned();
+                        if !self.backoff.ready(&subject, Instant::now()) {
+                            continue;
+                        }
+                        match self.dispatch(&work).await {
+                            Ok(()) => self.backoff.succeeded(&subject),
+                            Err(error) => {
+                                let retry = self.backoff.failed(&subject, Instant::now());
+                                // System retains the request; the journal keeps the reason.
+                                self.store.record(json!({"event": "failed",
+                                    "action": work["action"], "subject": subject,
+                                    "retryAfterMs": retry.as_millis() as u64,
+                                    "error": format!("{error:#}").chars().take(300).collect::<String>()}));
+                            }
                         }
                     }
                 }
