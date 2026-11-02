@@ -796,6 +796,38 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
     return record
 
 
+def deletion_verification(manager, identifier):
+    """Use the deletion owner after its tenant's Access service has been retired."""
+    try:
+        verified = manager.call('GET', '/v1/tenants/' + identifier + '/deletion')
+    except ManagerError as error:
+        if error.status == 409:
+            # This endpoint reports an incomplete deletion as a conflict.
+            return {'tenant_id': identifier, 'deleted': False}, None
+        if error.status != 503:
+            raise
+        tenant = manager.call('GET', '/v1/tenants/' + identifier)
+        operation_id = tenant.get('operation_id')
+        require(tenant.get('tenant_id') == identifier and tenant.get('state') == 'deleted'
+                and tenant.get('route_enabled') is False
+                and isinstance(operation_id, str)
+                and re.fullmatch(r'[A-Za-z0-9._-]{1,128}', operation_id),
+                'Tenant deletion is not terminal')
+        operation = manager.call('GET', '/v1/operations/' + operation_id)
+        require(operation.get('operation_id') == operation_id
+                and operation.get('tenant_id') == identifier
+                and operation.get('desired') == 'absent' and operation.get('status') == 'deleted'
+                and operation.get('resume_required') is not True,
+                'Tenant deletion operation is not complete')
+        # The manager persists Deleted only after its provisioner destroys the
+        # tenant namespaces. Rechecking Access would depend on the deleted cohort.
+        return {'tenant_id': identifier, 'deleted': True}, {
+            'tenant': tenant, 'operation': operation}
+    require(verified.get('tenant_id') == identifier and type(verified.get('deleted')) is bool,
+            'Invalid deletion verification')
+    return verified, None
+
+
 def cleanup(record, rollout, storage, key, directory, config, manager):
     descriptor = cohort_cleanup_descriptor(record, config)
     incomplete_repair = (record.get('status') == 'cleanup_required' and not record.get('baseline_repair', {}).get('tenant_only')
@@ -817,27 +849,36 @@ def cleanup(record, rollout, storage, key, directory, config, manager):
                 continue
             deleted_identities.add(owned)
             require(identifier not in config['protected_tenant_ids'], 'Protected tenant cleanup forbidden')
-            verified = manager.call('GET', '/v1/tenants/' + identifier + '/deletion')
-            require(verified.get('tenant_id') == identifier and type(verified.get('deleted')) is bool, 'Invalid deletion verification')
+            verified, terminal = deletion_verification(manager, identifier)
             owner = manager.call('GET', '/v1/tenants/' + identifier + '/release-test')
             require(owner['enrollment']['release_id'] == record['digest']
                     and owner['operation_id'] == tenant['operation_id'], 'Cleanup owner mismatch')
             deadline = time.time() + 1200
             deleted = None
             while not verified['deleted'] and time.time() < deadline:
-                deleted = manager.call('DELETE', '/v1/tenants/' + identifier + '/release-test', {
-                    'release_id': record['digest'], 'workflow_run_id': str(production['workflow_run_id'])})
-                if deleted['state'] == 'deleted':
-                    verified = manager.call('GET', '/v1/tenants/' + identifier + '/deletion')
+                try:
+                    deleted = manager.call('DELETE', '/v1/tenants/' + identifier + '/release-test', {
+                        'release_id': record['digest'], 'workflow_run_id': str(production['workflow_run_id'])})
+                except ManagerError as error:
+                    if error.status != 409:
+                        raise
+                    # Cascading workspace deletion is asynchronous. Keep the
+                    # same owned request and verify its effects before retrying.
+                    deleted = None
+                if deleted and deleted['state'] == 'deleted':
+                    verified, terminal = deletion_verification(manager, identifier)
                     require(verified == {'tenant_id': identifier, 'deleted': True}, 'Deletion is not verified')
                     break
                 time.sleep(10)
-                verified = manager.call('GET', '/v1/tenants/' + identifier + '/deletion')
-                require(verified.get('tenant_id') == identifier and type(verified.get('deleted')) is bool, 'Invalid deletion verification')
+                verified, terminal = deletion_verification(manager, identifier)
             require(verified['deleted'], 'Release-owned tenant cleanup is incomplete')
             receipts.append({'tenant_id': identifier, 'operation_id': tenant['operation_id'],
-                'deletion_operation_id': deleted['operation_id'] if deleted else None, 'status': 'absent'})
-            verifications.append({'tenant_id': identifier, 'response': verified, 'checked_at': int(time.time())})
+                'deletion_operation_id': deleted['operation_id'] if deleted else
+                    terminal['operation']['operation_id'] if terminal else None, 'status': 'absent'})
+            verification = {'tenant_id': identifier, 'response': verified, 'checked_at': int(time.time())}
+            if terminal:
+                verification['terminal_deletion'] = terminal
+            verifications.append(verification)
     cohort = cleanup_cohort(descriptor, record, rollout, storage, directory)
     after = (release_baseline_repair.protected_state(config) if incomplete_repair
              else stable_selection(manager, config))

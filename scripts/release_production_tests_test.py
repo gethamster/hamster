@@ -625,6 +625,132 @@ class CohortCleanupTests(unittest.TestCase):
             ('GET', '/v1/tenants/release-preview/release-test'), ('DELETE', '/v1/tenants/release-preview/release-test'),
             ('GET', '/v1/tenants/release-preview/deletion')])
 
+    def test_incomplete_deletion_conflicts_resume_the_owned_delete(self):
+        original = self.call
+        attempts = {}
+        absent = set()
+        def lookup(method, path, body=None):
+            tenant = path.split('/')[3]
+            if path.endswith('/deletion') and tenant not in absent:
+                raise production.ManagerError(409, method)
+            if method == 'DELETE':
+                attempts[tenant] = attempts.get(tenant, 0) + 1
+                if attempts[tenant] == 1:
+                    raise production.ManagerError(409, method)
+                absent.add(tenant)
+            return original(method, path, body)
+        self.manager.call.side_effect = lookup
+        with tempfile.TemporaryDirectory() as temporary, \
+             mock.patch.object(production, 'stable_selection', return_value={'stable': 'b' * 64}), \
+             mock.patch.object(production.time, 'sleep'), \
+             mock.patch.object(production.subprocess, 'run', side_effect=self.command):
+            production.cleanup(self.record, self.rollout, mock.Mock(), None, Path(temporary),
+                               self.config, self.manager)
+        self.assertEqual(attempts, {row['tenant_id']: 2 for row in self.tenants})
+        self.assertEqual(len(absent), 3)
+        self.rollout.complete_cleanup.assert_called_once()
+
+    def terminal_records(self, identifier):
+        operation = 'delete-' + identifier
+        return ({'tenant_id': identifier, 'state': 'deleted', 'route_enabled': False,
+                 'operation_id': operation},
+                {'tenant_id': identifier, 'operation_id': operation, 'desired': 'absent',
+                 'status': 'deleted', 'resume_required': False})
+
+    def test_deleted_cohort_retry_uses_terminal_owner_records_and_keeps_proof(self):
+        original = self.call
+        def lookup(method, path, body=None):
+            identifier = path.split('/')[3]
+            if path.endswith('/deletion'):
+                raise production.ManagerError(503, method)
+            if path.startswith('/v1/operations/'):
+                return self.terminal_records(identifier.removeprefix('delete-'))[1]
+            if not path.endswith('/release-test'):
+                return self.terminal_records(identifier)[0]
+            if method == 'DELETE':
+                self.fail('A terminal owned deletion must not be submitted again')
+            return original(method, path, body)
+        self.manager.call.side_effect = lookup
+        with tempfile.TemporaryDirectory() as temporary, \
+             mock.patch.object(production, 'stable_selection', return_value={'stable': 'b' * 64}), \
+             mock.patch.object(production.subprocess, 'run', side_effect=self.command):
+            production.cleanup(self.record, self.rollout, mock.Mock(), None, Path(temporary),
+                               self.config, self.manager)
+            receipt = json.loads((Path(temporary) / 'cleanup.json').read_bytes())
+            evidence = json.loads((Path(temporary) / (receipt['evidence']['sha256'] + '.json')).read_bytes())
+        for tenant, proof in zip(receipt['tenants'], evidence['deletion_verifications']):
+            self.assertEqual(tenant['deletion_operation_id'], 'delete-' + tenant['tenant_id'])
+            self.assertEqual(proof['terminal_deletion']['tenant']['state'], 'deleted')
+            self.assertEqual(proof['terminal_deletion']['operation']['status'], 'deleted')
+
+    def test_terminal_deletion_fallback_rejects_wrong_or_unfinished_records(self):
+        for target, change in [('tenant', {'tenant_id': 'foreign'}),
+                               ('tenant', {'state': 'destroying'}),
+                               ('tenant', {'route_enabled': True}),
+                               ('tenant', {'operation_id': '../foreign'}),
+                               ('operation', {'tenant_id': 'foreign'}),
+                               ('operation', {'operation_id': 'other'}),
+                               ('operation', {'desired': 'present'}),
+                               ('operation', {'status': 'failed'}),
+                               ('operation', {'resume_required': True})]:
+            tenant, operation = self.terminal_records('release-preview')
+            (tenant if target == 'tenant' else operation).update(change)
+            def lookup(method, path):
+                if path.endswith('/deletion'):
+                    raise production.ManagerError(503, method)
+                return operation if path.startswith('/v1/operations/') else tenant
+            with self.subTest(target=target, change=change):
+                with self.assertRaises(ValueError):
+                    production.deletion_verification(types.SimpleNamespace(call=lookup), 'release-preview')
+
+    def test_deletion_authorization_and_unknown_failures_are_not_hidden(self):
+        for status in (401, 403, 500):
+            manager = mock.Mock()
+            manager.call.side_effect = production.ManagerError(status, 'GET')
+            with self.subTest(status=status), self.assertRaises(production.ManagerError):
+                production.deletion_verification(manager, 'release-preview')
+            manager.call.assert_called_once()
+
+    def test_uncertain_delete_failure_does_not_repeat_the_mutation(self):
+        original = self.call
+        def lookup(method, path, body=None):
+            if method == 'DELETE':
+                raise production.ManagerError(503, method)
+            if path.endswith('/deletion'):
+                return {'tenant_id': path.split('/')[3], 'deleted': False}
+            return original(method, path, body)
+        self.manager.call.side_effect = lookup
+        with tempfile.TemporaryDirectory() as temporary, \
+             mock.patch.object(production, 'stable_selection', return_value={'stable': 'b' * 64}), \
+             mock.patch.object(production.time, 'sleep') as sleep, \
+             mock.patch.object(production.subprocess, 'run') as command:
+            with self.assertRaises(production.ManagerError):
+                production.cleanup(self.record, self.rollout, mock.Mock(), None, Path(temporary),
+                                   self.config, self.manager)
+        sleep.assert_not_called()
+        command.assert_not_called()
+        self.assertEqual(sum(c.args[0] == 'DELETE' for c in self.manager.call.call_args_list), 1)
+
+    def test_terminal_deletion_still_requires_release_enrollment_ownership(self):
+        tenant, operation = self.terminal_records('release-preview')
+        def lookup(method, path, body=None):
+            if path.endswith('/deletion'):
+                raise production.ManagerError(503, method)
+            if path.startswith('/v1/operations/'):
+                return operation
+            if path.endswith('/release-test'):
+                return {'enrollment': {'release_id': 'foreign'}, 'operation_id': 'preview-op'}
+            return tenant
+        self.manager.call.side_effect = lookup
+        with tempfile.TemporaryDirectory() as temporary, \
+             mock.patch.object(production, 'stable_selection', return_value={'stable': 'b' * 64}), \
+             mock.patch.object(production.subprocess, 'run') as command:
+            with self.assertRaisesRegex(ValueError, 'owner mismatch'):
+                production.cleanup(self.record, self.rollout, mock.Mock(), None, Path(temporary),
+                                   self.config, self.manager)
+        command.assert_not_called()
+        self.rollout.complete_cleanup.assert_not_called()
+
     def test_verified_absence_does_not_bypass_owner_checks(self):
         original = self.call
         self.manager.call.side_effect = lambda method, path, body=None: (
