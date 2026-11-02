@@ -78,10 +78,13 @@ export function ReorderablePanels({
   scope,
   children,
   className = "",
+  hidden,
 }: {
   scope: string;
   children: ReactNode;
   className?: string;
+  /** Keeps a mounted view (Chief) out of the layout while another page shows. */
+  hidden?: boolean;
 }) {
   const panels = Children.toArray(children).filter(
     (child): child is ReactElement<PanelProps> =>
@@ -299,6 +302,7 @@ export function ReorderablePanels({
   return (
     <div
       ref={container}
+      hidden={hidden}
       className={`reorderable-panels ${className}${multiple ? " is-split" : ""}${resizing ? " is-resizing" : ""}`}
       data-orientation={orientation}
       style={

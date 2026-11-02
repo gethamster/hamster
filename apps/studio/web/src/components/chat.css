@@ -62,9 +62,19 @@
   position: relative;
   margin-top: var(--space-4);
 }
-.chat-composer-sticky {
-  position: sticky;
-  bottom: var(--space-4);
+/* An empty conversation holds its prompt and composer at the optical centre,
+   the same lift as the new-thread page; the first message docks it to the bottom. */
+.conversation[data-empty] {
+  justify-content: center;
+  padding-bottom: var(--space-16);
+}
+.conversation[data-empty] > .messages {
+  flex: none;
+}
+.conversation-empty {
+  margin: 0;
+  color: var(--text-muted);
+  text-align: center;
 }
 .chat-composer .chat-composer-bar {
   --field-inset: var(--space-2);

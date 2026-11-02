@@ -2,11 +2,11 @@ import { agentMessages } from "./agent-events";
 import { agentDeliveryError } from "./agent-delivery.mjs";
 import { ApiError,apiSession,consumeNdjson,post,request } from "./api";
 import { useEffect,useRef,useState } from "react";
-import { History,Plus,MessageCircle,Users,Lock } from "lucide-react";
+import { History,Plus,MessageCircle,Users,Lock,Plug } from "lucide-react";
 import { ChatComposer } from "./components/ChatComposer";
 import { MessageBubble } from "./components/MessageBubble";
-import { PageContent } from "./components/PageContent";
-import { PanelContentHeader } from "./components/PanelContentHeader";
+import { PageHeader } from "./components/PageHeader";
+import { Panel,ReorderablePanels } from "./components/ReorderablePanels";
 import { PanelActions } from "./components/PanelActions";
 import { PanelActionMenu } from "./components/PanelActionMenu";
 import { ListPanel } from "./components/ListPanel";
@@ -16,7 +16,6 @@ import { Button } from "./components/ui/button";
 import { durableAction,pendingOperation,useIntelligence } from "./agent-intelligence";
 import { IntelligenceInbox } from "./IntelligenceInbox";
 import { ConnectionRequests } from "./outbound/ConnectionRequests";
-import "./system-conversation.css";
 
 type ConversationScope="organization"|"personal";
 type Conversation={id:string;orgId?:string;scope?:ConversationScope;agentSessionId?:string;title?:string;createdAt?:string;events?:any[]};
@@ -112,21 +111,26 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
   const creationRecovery=!conversationId&&organizationCreationDenied;
   const recoveryAction=creationRecovery?{label:"Start personal conversation",onSelect:()=>void create("personal",true)}:sessionEnded&&recoveryScope?{label:"Start new conversation",onSelect:recover}:undefined;
   const scopeLabel=(scope?:ConversationScope)=>scope==="organization"?"Organization":scope==="personal"?"Personal":undefined;
-  const actions=<div className="flex items-center gap-2"><div className="flex items-center gap-0.5"><PanelActions ariaLabel="Chief conversations" items={[{label:"Conversation history",icon:History,active:historyOpen,onClick:()=>setHistoryOpen(value=>!value)}]}/><PanelActionMenu label="New conversation" icon={Plus} disabled={pending} items={[{label:"New organization conversation",icon:Users,onSelect:()=>void create("organization")},{label:"New personal conversation",icon:Lock,onSelect:()=>void create("personal")}]}/></div><Button variant="ghost" size="sm" onClick={onConnectAgent}>Connect your agent</Button></div>;
+  const actions=<><PanelActions ariaLabel="Chief conversations" items={[{label:"Conversation history",icon:History,active:historyOpen,onClick:()=>setHistoryOpen(value=>!value)}]}/><PanelActionMenu label="New conversation" icon={Plus} disabled={pending} items={[{label:"New organization conversation",icon:Users,onSelect:()=>void create("organization")},{label:"New personal conversation",icon:Lock,onSelect:()=>void create("personal")}]}/><Button variant="ghost" size="icon-sm" aria-label="Connect your agent" title="Connect your agent" onClick={onConnectAgent}><Plug size={17} aria-hidden="true"/></Button></>;
   if(historyOpen&&active)return <ListPanel title="Chief" actions={actions}>
     {catalog.map(item=><ListRow key={item.id} icon={<MessageCircle size={20}/>} title={item.title||`Chief conversation ${item.id.slice(0,8)}`} subtitle={[scopeLabel(item.scope),item.createdAt?new Date(item.createdAt).toLocaleString():undefined].filter(Boolean).join(" · ")} onClick={()=>select(item.id)}/>)}
     {!catalog.length&&<p>No conversations.</p>}{error&&<p role="alert">{error}</p>}
   </ListPanel>;
-  return <PageContent width="conversation" className="system-conversation" hidden={!active} aria-label="Chief conversation">
-    <PanelContentHeader title="Chief" titleAccessory={scopeLabel(selected?.scope)&&<span className="text-sm text-muted-foreground">{scopeLabel(selected?.scope)}</span>} actions={actions}/>
-    <ConnectionRequests key={conversationId||"new"} conversationId={conversationId||undefined} active={active&&!historyOpen}/>
-    <div className="system-messages" ref={container} role="log" aria-label="Conversation" aria-live="polite">
-      {messages.length===0&&<p className="system-empty">What’s on your mind?</p>}
-      {messages.map((message,index)=><MessageBubble key={message.id||index} author={message.role==="user"?"You":message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.text||message.content}</MessageBubble>)}
-      <IntelligenceInbox orgId={orgId} conversationId={conversationId||undefined} decisions={intelligence.decisions} inputs={intelligence.inputs} automation={intelligence.automation} onReplied={intelligence.refresh}/>
-      {intelligence.error&&<p role="alert">{intelligence.error}</p>}
-    </div>
-    <ChatComposer sticky label="Message Chief" value={draft} error={error||deliveryError} disabled={pending||(!conversationId&&!creationRecovery)||(sessionEnded&&!recoveryScope)} submitLabel={pendingOperation(`chief-message:${conversationId}`)?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",readOnly:!!pendingOperation(`chief-message:${conversationId}`),onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} onSubmit={()=>void send()}/>
-  </PageContent>;
+  // Chief is a thread-shaped conversation: the same single chat pane, header and composer as a thread.
+  return <ReorderablePanels scope="chief-panes" className="workspace-panes" hidden={!active}>
+    <Panel id="chat" label="Chief" contentWidth="conversation">
+      <PageHeader title="Chief" subtitle={scopeLabel(selected?.scope)} actions={actions}/>
+      <ConnectionRequests key={conversationId||"new"} conversationId={conversationId||undefined} active={active&&!historyOpen}/>
+      <section className="conversation" aria-label="Chief conversation" data-empty={messages.length===0||undefined}>
+        <div className="messages" ref={container} role="log" aria-label="Conversation" aria-live="polite">
+          {messages.length===0&&<p className="conversation-empty">What’s on your mind?</p>}
+          {messages.map((message,index)=><MessageBubble key={message.id||index} author={message.role==="user"?"You":message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.text||message.content}</MessageBubble>)}
+          <IntelligenceInbox orgId={orgId} conversationId={conversationId||undefined} decisions={intelligence.decisions} inputs={intelligence.inputs} automation={intelligence.automation} onReplied={intelligence.refresh}/>
+          {intelligence.error&&<p role="alert">{intelligence.error}</p>}
+        </div>
+        <ChatComposer label="Message Chief" value={draft} error={error||deliveryError} disabled={pending||(!conversationId&&!creationRecovery)||(sessionEnded&&!recoveryScope)} submitLabel={pendingOperation(`chief-message:${conversationId}`)?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",readOnly:!!pendingOperation(`chief-message:${conversationId}`),onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} onSubmit={()=>void send()}/>
+      </section>
+    </Panel>
+  </ReorderablePanels>;
 }
 function transcript(conversation:any):Message[]{return Array.isArray(conversation.messages)?conversation.messages:agentMessages(conversation.events||[]);}

@@ -32,7 +32,6 @@ type ChatComposerProps = {
   suggestions?: ReactNode;
   error?: string;
   recoveryAction?: { label: string; onSelect: () => void };
-  sticky?: boolean;
   /** Compact controls (e.g. a project picker) placed beside `+`; on narrow screens they drop under the text. */
   controls?: ReactNode;
 };
@@ -50,7 +49,6 @@ export function ChatComposer({
   suggestions,
   error,
   recoveryAction,
-  sticky = false,
   controls,
 }: ChatComposerProps) {
   const input = useRef<HTMLTextAreaElement>(null);
@@ -149,7 +147,7 @@ export function ChatComposer({
   );
   return (
     <form
-      className={`chat-composer${sticky ? " chat-composer-sticky" : ""}`}
+      className="chat-composer"
       onSubmit={(event) => {
         event.preventDefault();
         if (!disabled && !recoveryAction && value.trim()) {
