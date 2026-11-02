@@ -26,8 +26,10 @@ class SetupTests(unittest.TestCase):
         self.context = dict(release_id=self.release, workflow_run_id='123', stage='developer-preview', digest='b' * 64,
             identity=dict(tenant_id=self.tenant, operation_id=operation, target=setup.kube.TARGET,
                           installation_id=str(uuid.uuid4()), instance_id='same'))
-        self.enrollment = dict(operation_id=operation, enrollment=dict(release_id=self.release, workflow_run_id='123'))
         self.expires = int(time.time()) + 600
+        self.enrollment = dict(tenant_id=self.tenant, operation_id=operation, enrollment=dict(
+            schema_version=1,purpose='release_qualification',release_id=self.release,workflow_run_id='123',
+            stage=self.context['stage'],candidate_digest=self.context['digest'],expires_at=self.expires))
         self.ca = '-----BEGIN CERTIFICATE-----\npublic\n-----END CERTIFICATE-----'
         self.config = dict(release_id=self.release, workflow_run_id='123',
             knowledge={self.tenant: dict(endpoint='https://store.example.com', region='us-east-1', bucket='release-p',
@@ -117,7 +119,10 @@ class SetupTests(unittest.TestCase):
                        lambda:self.context.update(stage='general-release'),
                        lambda:self.context['identity'].update(tenant_id='customer'),
                        lambda:self.config.update(extra='no'),
-                       lambda:self.enrollment.update(operation_id=str(uuid.uuid4()))):
+                       lambda:self.enrollment.update(operation_id=str(uuid.uuid4())),
+                       lambda:self.enrollment['enrollment'].update(candidate_digest='c'*64),
+                       lambda:self.enrollment['enrollment'].update(stage='early-release'),
+                       lambda:self.enrollment['enrollment'].update(expires_at=0)):
             with self.subTest(mutate=mutate):
                 old = copy.deepcopy((self.config,self.context,self.enrollment,self.expires))
                 mutate()

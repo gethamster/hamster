@@ -124,9 +124,15 @@ def prepare(context, config, enrollment, protected, expires, directory, *, sre_r
     if config is None:
         return None
     validate(config, context, protected, expires)
-    require(enrollment.get('operation_id') == context['identity']['operation_id']
-            and enrollment.get('enrollment', {}).get('release_id') == context['release_id']
-            and str(enrollment['enrollment'].get('workflow_run_id')) == str(context['workflow_run_id']), 'Tenant setup enrollment changed')
+    lease = enrollment.get('enrollment', {})
+    require(enrollment.get('tenant_id') == context['identity']['tenant_id']
+            and enrollment.get('operation_id') == context['identity']['operation_id']
+            and lease.get('schema_version') == 1 and lease.get('purpose') == 'release_qualification'
+            and lease.get('release_id') == context['release_id']
+            and str(lease.get('workflow_run_id')) == str(context['workflow_run_id'])
+            and lease.get('stage') == context['stage'] and lease.get('candidate_digest') == context['digest']
+            and type(lease.get('expires_at')) is int and time.time() < lease['expires_at'] == expires,
+            'Tenant setup enrollment changed or expired')
     directory = Path(directory) / (context['identity']['tenant_id'] + '-setup')
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     cluster = kube.Cluster(context, directory)
