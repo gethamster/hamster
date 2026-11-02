@@ -502,6 +502,31 @@ class CohortTests(unittest.TestCase):
         self.assertTrue(all(row['baseline'] == snapshot for row in results))
         self.assertEqual(self.cloud.call_count, 2)
 
+    def test_optional_broker_requires_both_pins_and_observes_its_runtime(self):
+        self.images.update(broker='ghcr.io/fixture/broker@sha256:' + '6' * 64,
+                           materializer='ghcr.io/fixture/materializer@sha256:' + '7' * 64)
+        namespace = self.descriptor['resources'][0]['name']
+        pod = self.pod(namespace, 'cohort-model-broker-abc', [('model-broker', 'broker'), ('tls-proxy', 'nginx')],
+                       [('broker-runtime-files', 'materializer', False)])
+        self.objects[(namespace, 'pods', None)]['items'].append(pod)
+        snapshot = self.snapshot()
+        self.assertIn('broker', snapshot['image_proofs'])
+        self.assertTrue(all(not row['logs'] for row in self.collect(snapshot)))
+        pod['status']['containerStatuses'][0]['restartCount'] = 1
+        self.assertTrue(next(row for row in self.collect(snapshot) if row['namespace'] == namespace)['restarts'])
+        del self.images['materializer']
+        with self.assertRaisesRegex(ValueError, 'broker/materializer'):
+            self.snapshot()
+
+    def test_unenrolled_broker_container_cannot_join_the_cohort(self):
+        namespace = self.descriptor['resources'][0]['name']
+        self.images['broker'] = 'ghcr.io/fixture/broker@sha256:' + '6' * 64
+        pod = self.pod(namespace, 'unexpected-broker', [('model-broker', 'broker')])
+        self.objects[(namespace, 'pods', None)]['items'].append(pod)
+        del self.images['broker']
+        with self.assertRaisesRegex(ValueError, 'Unexpected cohort container'):
+            self.snapshot()
+
     def test_namespace_replacement_wrong_full_owner_and_shared_scope_fail_closed(self):
         row = self.descriptor['resources'][0]
         metadata = self.objects[(row['name'], 'namespace', row['name'])]['metadata']
