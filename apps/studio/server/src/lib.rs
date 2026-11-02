@@ -13,6 +13,7 @@ mod release_health;
 pub mod system_mcp;
 pub mod system_updates;
 pub mod telemetry;
+mod telemetry_http;
 pub mod telemetry_investigation;
 pub mod webhooks;
 pub mod workspace;
@@ -89,6 +90,7 @@ pub fn router(state: AppState) -> Router {
         .merge(intelligence::router())
         .merge(workspace::router())
         .fallback_service(web)
+        .layer(axum::middleware::from_fn(telemetry_http::observe))
         .layer(axum::middleware::from_fn(http::boundary))
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .layer(TraceLayer::new_for_http().make_span_with(|request: &axum::http::Request<axum::body::Body>| {
