@@ -6,7 +6,7 @@ A Google issuer registration is reusable across Google Cloud projects. Platform 
 
 ## Tenant enrollment
 
-`MODEL_BROKER_CONFIG_FILE` names an absolute, private regular JSON file. `MODEL_BROKER_BIND_ADDRESS` defaults to loopback; port is 8080. `GET /healthz` is liveness; `GET /readyz` returns 503 until at least one verified nonempty connection is enrolled. Empty tenants/connections and unverified pending connections start in a default-deny state. Expose it only through a private authenticated TLS service. The binary does not terminate TLS. NetworkPolicy must permit only trusted callers and required Studio/provider/Google endpoints.
+`MODEL_BROKER_CONFIG_FILE` names an absolute, private regular JSON file. `MODEL_BROKER_BIND_ADDRESS` defaults to loopback and `MODEL_BROKER_BIND_PORT` to 8080. `GET /healthz` is liveness; `GET /readyz` returns 503 until at least one verified nonempty connection is enrolled. Empty tenants/connections and unverified pending connections start in a default-deny state. Expose it only through a private authenticated TLS service. The binary does not terminate TLS. NetworkPolicy must permit only trusted callers and required Studio/provider/Google endpoints.
 
 Configuration shape (identifiers are examples, not credentials):
 
