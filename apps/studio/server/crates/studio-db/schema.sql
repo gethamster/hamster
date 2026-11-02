@@ -468,6 +468,22 @@ CREATE TABLE public.agent_conversations (
 );
 
 --
+-- Name: agent_oauth_registrations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.agent_oauth_registrations (
+    client_id text NOT NULL,
+    name text NOT NULL,
+    redirect_uris text[] NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    last_used_at timestamp with time zone,
+    expires_at timestamp with time zone NOT NULL,
+    CONSTRAINT agent_oauth_registrations_client_id_check CHECK ((client_id ~ '^dcr_[A-Za-z0-9_-]{43}$'::text)),
+    CONSTRAINT agent_oauth_registrations_name_check CHECK (((char_length(name) >= 1) AND (char_length(name) <= 100))),
+    CONSTRAINT agent_oauth_registrations_redirect_uris_check CHECK (((cardinality(redirect_uris) >= 1) AND (cardinality(redirect_uris) <= 10)))
+);
+
+--
 -- Name: agent_principals; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -721,7 +737,8 @@ CREATE TABLE public.browser_logins (
     nonce text NOT NULL,
     verifier text NOT NULL,
     expires_at timestamp with time zone NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    return_path text
 );
 
 --
@@ -2503,6 +2520,13 @@ ALTER TABLE ONLY public.agent_conversations
     ADD CONSTRAINT agent_conversations_pkey PRIMARY KEY (id);
 
 --
+-- Name: agent_oauth_registrations agent_oauth_registrations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_oauth_registrations
+    ADD CONSTRAINT agent_oauth_registrations_pkey PRIMARY KEY (client_id);
+
+--
 -- Name: agent_principals agent_principals_issuer_subject_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3674,6 +3698,12 @@ CREATE INDEX agent_connections_actor ON public.agent_connections USING btree (ac
 --
 
 CREATE UNIQUE INDEX agent_conversations_thread ON public.agent_conversations USING btree (thread_id) WHERE ((thread_id IS NOT NULL) AND (NOT isolated));
+
+--
+-- Name: agent_oauth_registrations_expiry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX agent_oauth_registrations_expiry ON public.agent_oauth_registrations USING btree (expires_at);
 
 --
 -- Name: agent_token_bindings_expiry; Type: INDEX; Schema: public; Owner: -

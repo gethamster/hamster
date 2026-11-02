@@ -1276,6 +1276,7 @@ pub async fn oidc_login(
     s: &AppState,
     h: &HeaderMap,
     continuation: Option<Uuid>,
+    return_path: Option<&str>,
 ) -> AppResult<Response> {
     if h.get(header::ORIGIN)
         .is_some_and(|v| v.to_str().ok() != Some(&s.config.public_origin))
@@ -1304,7 +1305,7 @@ pub async fn oidc_login(
     let nonce = random()?;
     let verifier = random()?;
     let mut tx = s.pool.begin().await?;
-    sqlx::query("INSERT INTO browser_logins(state_hash,binding_hash,nonce,verifier,expires_at) VALUES($1,$2,$3,$4,now()+interval '10 minutes')").bind(hash(&state)).bind(hash(&binding)).bind(&nonce).bind(&verifier).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO browser_logins(state_hash,binding_hash,nonce,verifier,expires_at,return_path) VALUES($1,$2,$3,$4,now()+interval '10 minutes',$5)").bind(hash(&state)).bind(hash(&binding)).bind(&nonce).bind(&verifier).bind(return_path).execute(&mut *tx).await?;
     if let Some(request) = continuation {
         sqlx::query("INSERT INTO federation_logins(state_hash,binding_hash,provider,issuer,nonce,verifier,continuation) VALUES($1,$2,'dedicated_identity',$3,$4,$5,$6)").bind(hash(&state)).bind(hash(&binding)).bind(&z.config.issuer).bind(&nonce).bind(&verifier).bind(request).execute(&mut *tx).await?;
     }
@@ -1341,7 +1342,8 @@ pub async fn oidc_callback(
     state: &str,
 ) -> AppResult<Response> {
     let binding = cookie(h, &cookie_name(s, "login"))?;
-    let row=sqlx::query("DELETE FROM browser_logins WHERE state_hash=$1 AND binding_hash=$2 AND expires_at>now() RETURNING nonce,verifier").bind(hash(state)).bind(hash(&binding)).fetch_optional(&s.pool).await?.ok_or(AppError::Unauthorized)?;
+    let row=sqlx::query("DELETE FROM browser_logins WHERE state_hash=$1 AND binding_hash=$2 AND expires_at>now() RETURNING nonce,verifier,return_path").bind(hash(state)).bind(hash(&binding)).fetch_optional(&s.pool).await?.ok_or(AppError::Unauthorized)?;
+    let return_path: Option<String> = row.get("return_path");
     let z = ZitadelClient::for_state(s)?;
     let mut form = vec![
         ("client_id".to_owned(), z.config.client_id.clone()),
@@ -1409,12 +1411,18 @@ pub async fn oidc_callback(
     let mut response = redirect_completion(completed).await?;
     if successful {
         let continuation = take_continuation(s, state, &binding, &z.config.issuer).await?;
-        if let Some(request) = continuation {
+        // Checked again on the way out: only a Studio consent path is ever a destination.
+        let target = match continuation {
+            Some(request) => Some(format!("/auth/continue?request={request}")),
+            None => return_path
+                .as_deref()
+                .and_then(crate::agent_access::consent_return)
+                .map(str::to_owned),
+        };
+        if let Some(target) = target {
             response.headers_mut().insert(
                 header::LOCATION,
-                format!("/auth/continue?request={request}")
-                    .parse()
-                    .map_err(|_| AppError::Unauthorized)?,
+                target.parse().map_err(|_| AppError::Unauthorized)?,
             );
         }
     }

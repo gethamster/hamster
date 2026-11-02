@@ -14,7 +14,7 @@ delivery requires an explicitly authorized project with a backend binding.
 
 The current workspace exposes **Connect your agent** in its main conversation and **Agents** in personal settings. Users keep their existing Studio account and project permissions across connections. Each connection grants one project; its token cannot select another actor, organization, or project. Multiple connections do not create people or workspaces.
 
-Studio issues hashed, expiring access tokens after its existing session and CSRF checks. Configured OAuth clients use authorization-code flow with S256 PKCE, exact registered redirect URLs, explicit project consent, and an MCP resource binding. The existing Google login remains the identity authority. Claude, OpenAI, and Grok are client choices, not alternate identity providers. Internal model credentials remain separate.
+Studio issues hashed, expiring access tokens after its existing session and CSRF checks. OAuth clients use authorization-code flow with S256 PKCE, exact registered redirect URLs, explicit project consent, and an MCP resource binding. The installation's identity service remains the identity authority; Studio, not that service, is the authorization server for MCP. Claude, OpenAI, and Grok are client choices, not alternate identity providers. Internal model credentials remain separate.
 
 Studio resolves the external credential on every MCP request; nothing is kept between requests. Every tool operation rechecks the grant and live resource policy in Studio and is audited as `agent.operation`; private thread and document permissions still apply. Browser cookies are never accepted as MCP credentials, and browser requests from another origin are refused. Reconnecting replaces the grant, and revoking removes further agent access. Work already accepted by an owning delivery service remains subject to that service’s lifecycle and permissions.
 
@@ -22,16 +22,25 @@ An active external turn retains its admitted actor and grant. Adam rejects steer
 
 ## Configuration
 
-Configure these values privately; never put access tokens or service secrets in a repository or browser bundle. System MCP and its OAuth resource (`{STUDIO_PUBLIC_ORIGIN}/mcp`) need no setting of their own; OAuth authorization needs a registered client.
+Configure these values privately; never put access tokens or service secrets in a repository or browser bundle. System MCP and its OAuth resource (`{STUDIO_PUBLIC_ORIGIN}/mcp`) need no setting of their own, and MCP clients can register themselves.
 
 | Setting | Purpose |
 | --- | --- |
-| `STUDIO_AGENT_OAUTH_CLIENTS_JSON` | Array of registered clients: `client_id`, `name`, `provider` (`claude`, `openai`, `grok`, `other`), and exact `redirect_uris`. |
+| `STUDIO_AGENT_OAUTH_CLIENTS_JSON` | Optional array of verified clients: `client_id` (not starting with `dcr_`), `name`, `provider` (`claude`, `openai`, `grok`, `other`), and exact `redirect_uris`. |
+| `STUDIO_AGENT_OAUTH_REGISTRATION` | `open` (default) or `off`. Off, only configured clients can connect: `/oauth/register` refuses, metadata omits `registration_endpoint`, and earlier registrations can no longer start a connection. Any other value fails startup. |
 | `STUDIO_HARNESS_SERVICE_SECRET` | Private service authentication shared with Adam. |
 | `ADAM_STUDIO_SERVICE_SECRET` | Same private service secret. |
 | `ADAM_STUDIO_TOOLS_URL` | Private Studio origin accessible only by trusted services. |
 
-The authorization server publishes `/.well-known/oauth-authorization-server`, `/oauth/authorize`, and `/oauth/token`. This implementation requires registered clients; it does not offer dynamic registration or refresh tokens. A compatible client may instead use a manually issued access token. Settings display native OAuth as unconfigured when that provider has no registered client.
+The authorization server publishes `/.well-known/oauth-authorization-server`, `/oauth/authorize`, `/oauth/token`, and `/oauth/register`. The protected-resource metadata is served at `/.well-known/oauth-protected-resource/mcp` and, for clients that probe it, `/.well-known/oauth-protected-resource`. It does not offer refresh tokens. A compatible client may instead use a manually issued access token. Settings display native OAuth as unconfigured when that provider has no configured client.
+
+`/oauth/register` is dynamic client registration (RFC 7591), open to any MCP client, because registering grants nothing:
+- Every registration is a public client: no secret, S256 PKCE, `authorization_code` only, scope `system:access`. Requested secrets, refresh tokens and other metadata are replaced or ignored in the response.
+- Redirect URLs must be exact HTTPS or loopback HTTP URLs, at most 10.
+- A connection still needs a signed-in member to choose a project on Studio's consent page. That page marks the client unverified, since it chose its own name, and shows the host it will return the member to.
+- An unused registration lapses after one day, and a used one 90 days after its last token exchange. Unused registrations are capped at 1,000, and registration has its own rate limit (10 a minute per caller, 60 overall), separate from sign-in.
+
+A member who is not signed in sees a sign-in link on the consent page. With the dedicated identity service, sign-in returns straight to that consent page; Studio accepts only its own `/oauth/authorize?…` path as the return destination, checked when the sign-in starts and again when it completes. Other sign-in modes open sign-in beside the page and the member continues there.
 
 Public installation routing must preserve the authenticated Adam ingress and keep downstream services private. Publishing Studio OAuth authorization endpoints through the approved ingress requires explicit installation composition; adding these routes does not by itself expose another public service. Production composition and the System readiness gates remain required.
 
