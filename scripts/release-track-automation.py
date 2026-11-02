@@ -406,7 +406,7 @@ def main():
                     record = release_production_tests.retry_mutation(
                         rollout, rollout.stage_baseline_repair, args.candidate_digest, envelope, key, storage)
                 record = release_baseline_repair.execute(record, envelope, rollout, storage, key, root, tools)
-                print(json.dumps({'status': record['baseline_repair']['status'], 'digest': record['digest'],
+                print(json.dumps({'status': record['status'] if record['status'] == 'failed_cleaned' else record['baseline_repair']['status'], 'digest': record['digest'],
                                   'baseline_digest': record['baseline_repair']['entry_digest']}))
                 return
             published = False

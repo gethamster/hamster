@@ -20,6 +20,35 @@ def encoded(value):
 
 
 class IdentityTests(unittest.TestCase):
+    def test_oidc_get_and_post_identify_the_qualification_client(self):
+        http = identity.Http()
+        class Response:
+            status = 200
+            def __enter__(self):
+                return self
+            def __exit__(self, *_):
+                pass
+            def read(self, size):
+                self_size = identity.MAX_RESPONSE + 1
+                self_test.assertEqual(size, self_size)
+                return b'{"ok":true}'
+        self_test = self
+        with patch.object(http.opener, 'open', return_value=Response()) as opened:
+            self.assertEqual(http.json('https://tenant.example.com/.well-known/openid-configuration'), {'ok': True})
+            self.assertEqual(http.json('https://tenant.example.com/token', {'grant_type': 'client_credentials'},
+                                       ('runtime', 'private-secret')), {'ok': True})
+        for call in opened.call_args_list:
+            request = call.args[0]
+            self.assertEqual(request.get_header('User-agent'), 'System-Release-Qualification/1.0')
+            self.assertEqual(request.get_header('Accept'), 'application/json')
+            self.assertEqual(call.kwargs, {'timeout': 5})
+        get, post = [call.args[0] for call in opened.call_args_list]
+        self.assertIsNone(get.data)
+        self.assertFalse(get.has_header('Authorization'))
+        self.assertEqual(post.get_header('Content-type'), 'application/x-www-form-urlencoded')
+        self.assertEqual(post.data, b'grant_type=client_credentials')
+        self.assertEqual(post.get_header('Authorization'), 'Basic ' + base64.b64encode(b'runtime:private-secret').decode())
+
     def setUp(self):
         # macOS ships LibreSSL; production Ubuntu and Linux CI use /usr/bin/openssl.
         openssl = Path('/opt/homebrew/opt/openssl@3/bin/openssl')

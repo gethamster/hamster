@@ -26,6 +26,7 @@ import urllib.request
 
 MAX_RESPONSE = 1024 * 1024
 OPENSSL = "/usr/bin/openssl"
+USER_AGENT = 'System-Release-Qualification/1.0'
 
 
 def require(condition, message):
@@ -99,7 +100,7 @@ class Http:
                                                   urllib.request.HTTPSHandler(context=context))
 
     def json(self, url, form=None, client=None):
-        headers = {'Accept': 'application/json'}
+        headers = {'Accept': 'application/json', 'User-Agent': USER_AGENT}
         if client:
             encoded = ':'.join(urllib.parse.quote_plus(value, safe='') for value in client)
             headers['Authorization'] = 'Basic ' + base64.b64encode(encoded.encode()).decode()

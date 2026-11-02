@@ -641,6 +641,50 @@ class MutationRetryTests(unittest.TestCase):
         self.assertEqual(rollout.baseline_proof.call_args_list[0], rollout.baseline_proof.call_args_list[1])
 
 
+class BaselineCleanupTests(unittest.TestCase):
+    def test_expired_baseline_observes_then_uses_existing_cleanup_without_publication(self):
+        import release_baseline_repair as baseline
+        original = {'digest': 'a' * 64, 'status': 'baseline_pending',
+                    'baseline_repair': {'status': 'qualifying'}}
+        expired = dict(original, status='cleanup_required')
+        closed = dict(original, status='failed_cleaned')
+        rollout = types.SimpleNamespace(observe=mock.Mock(return_value=expired),
+            publisher=types.SimpleNamespace(BusyMutation=type('Busy', (Exception,), {})), publish=mock.Mock())
+        config, manager, storage, directory = {}, object(), object(), Path('/private/evidence')
+        with mock.patch.object(production, 'configuration', return_value=config), \
+             mock.patch.object(production, 'Manager', return_value=manager), \
+             mock.patch.object(production, 'cleanup', return_value=closed) as cleanup, \
+             mock.patch.object(production, 'run_stage') as stage, mock.patch.object(baseline, 'attest') as attest:
+            self.assertIs(baseline.execute(original, 'envelope', rollout, storage, 'key', directory, 'tools'), closed)
+        rollout.observe.assert_called_once_with(original['digest'], storage)
+        cleanup.assert_called_once_with(expired, rollout, storage, 'key', directory, config, manager)
+        stage.assert_not_called()
+        attest.assert_not_called()
+        rollout.publish.assert_not_called()
+
+    def test_already_cleaned_baseline_returns_without_new_authentication_or_mutation(self):
+        import release_baseline_repair as baseline
+        closed = {'digest': 'a' * 64, 'status': 'failed_cleaned'}
+        rollout = mock.Mock()
+        with mock.patch.object(production, 'configuration') as config:
+            self.assertIs(baseline.execute(closed, None, rollout, None, None, None, None), closed)
+        config.assert_not_called()
+        rollout.observe.assert_not_called()
+        rollout.publish.assert_not_called()
+
+    def test_failed_expiry_observation_cannot_publish_or_claim_cleanup(self):
+        import release_baseline_repair as baseline
+        record = {'digest': 'a' * 64, 'status': 'baseline_pending'}
+        rollout = types.SimpleNamespace(observe=mock.Mock(side_effect=RuntimeError('unverified observation')),
+            publisher=types.SimpleNamespace(BusyMutation=type('Busy', (Exception,), {})), publish=mock.Mock())
+        with mock.patch.object(production, 'configuration', return_value={}), \
+             mock.patch.object(production, 'Manager'), mock.patch.object(production, 'cleanup') as cleanup:
+            with self.assertRaisesRegex(RuntimeError, 'unverified observation'):
+                baseline.execute(record, None, rollout, None, None, None, None)
+        cleanup.assert_not_called()
+        rollout.publish.assert_not_called()
+
+
 class ManagerLockRetryTests(unittest.TestCase):
     def setUp(self):
         self.manager = production.Manager({'manager_url': 'https://manager.example'})
