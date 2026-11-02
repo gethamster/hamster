@@ -84,6 +84,7 @@ pub(crate) fn relay(
         timing.finish(
             match outcome {
                 Outcome::Completed => "completed",
+                Outcome::Cancelled if proxy::now_ms() >= lease.deadline_unix_ms => "timed_out",
                 Outcome::Cancelled => "cancelled",
                 Outcome::Failed => "failed",
                 Outcome::Unknown => "unknown",
@@ -151,17 +152,28 @@ impl Usage {
                     continue;
                 }
                 let value: Value = serde_json::from_str(&data)?;
-                self.first_content |= matches!(
-                    value["type"].as_str(),
-                    Some("response.output_text.delta" | "response.function_call_arguments.delta")
-                ) || value["type"] == "content_block_delta"
-                    || value["candidates"].as_array().is_some_and(|items| {
+                self.first_content |= match value["type"].as_str() {
+                    Some(
+                        "response.output_text.delta" | "response.function_call_arguments.delta",
+                    ) => value["delta"].as_str().is_some_and(|v| !v.is_empty()),
+                    Some("content_block_delta") => matches!(
+                        value["delta"]["type"].as_str(),
+                        Some("text_delta" | "input_json_delta")
+                    ),
+                    _ => value["candidates"].as_array().is_some_and(|items| {
                         items.iter().any(|item| {
-                            item["content"]["parts"]
-                                .as_array()
-                                .is_some_and(|parts| !parts.is_empty())
+                            item["content"]["parts"].as_array().is_some_and(|parts| {
+                                parts.iter().any(|part| {
+                                    part["thought"] != true
+                                        && (part["text"]
+                                            .as_str()
+                                            .is_some_and(|text| !text.is_empty())
+                                            || part["functionCall"].is_object())
+                                })
+                            })
                         })
-                    });
+                    }),
+                };
                 if provider == crate::google::ROUTE {
                     anyhow::ensure!(value.get("error").is_none(), "Google inference failed");
                     if let Some(usage) = value.get("usageMetadata") {

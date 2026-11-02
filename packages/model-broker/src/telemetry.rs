@@ -189,6 +189,15 @@ impl Drop for RequestTrace {
         let Some(send) = self.sink.0.clone() else {
             return;
         };
+        if let Some(last) = self.last_chunk {
+            self.max_gap = self.max_gap.max(last.elapsed());
+        }
+        if !self.first_token {
+            self.number(
+                "inference.waiting_first_token_ms",
+                self.started.elapsed().as_secs_f64() * 1000.0,
+            );
+        }
         self.attribute("inference.outcome", self.outcome.into());
         self.number(
             "inference.max_chunk_gap_ms",
