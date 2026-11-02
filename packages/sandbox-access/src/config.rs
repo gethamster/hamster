@@ -193,9 +193,12 @@ impl Config {
         );
         for placement in &self.owner_placements {
             validate_image(&placement.image, local)?;
+            // A standalone host sizes every Kata guest from its one operator VM profile.
             ensure!(
-                placement.resources == SandboxResourceProfile::Owner4Cpu8Gib,
-                "owner placements use the owner-4cpu-8gib resource profile"
+                placement.resources == SandboxResourceProfile::Owner4Cpu8Gib
+                    || (placement.resources == SandboxResourceProfile::Standalone32Cpu128Gib
+                        && self.deployment_profile == DeploymentProfile::Standalone),
+                "owner placements use owner-4cpu-8gib, or standalone-32cpu-128gib on a standalone host"
             );
             ensure!(
                 placement.policy_file.is_absolute(),
@@ -614,6 +617,23 @@ mod standalone_tests {
             .expect("explicit standalone operator config");
         assert_eq!(config.tenant_name("studio").expect("own tenant"), "studio");
         assert!(config.tenant_name("tenant-a").is_err());
+        let mut native = config.clone();
+        for placement in &mut native.owner_placements {
+            placement.resources = SandboxResourceProfile::Standalone32Cpu128Gib;
+        }
+        native
+            .validate()
+            .expect("standalone hosts size owner guests from the operator VM profile");
+        assert!(
+            Config {
+                deployment_profile: DeploymentProfile::Hosted,
+                instance_id: None,
+                ..native.clone()
+            }
+            .validate()
+            .is_err(),
+            "only a standalone host may place owner guests at native build capacity"
+        );
         assert!(
             tenant_name("studio").is_err(),
             "hosted reserved ID guard is unchanged"
