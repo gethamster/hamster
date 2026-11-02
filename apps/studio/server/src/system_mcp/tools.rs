@@ -115,9 +115,9 @@ fn specs() -> Vec<Spec> {
         Spec {
             name: "knowledge_context",
             operation: "knowledge.context",
-            description: "Prepare context for a feature request: the accepted decisions that apply (with any pending replacements), the method, open proposals, relevant documents, open questions and related work, at one revision. No lookup key needed.",
+            description: "Prepare context for a feature request at one revision. applicableDecisions and method are the complete required guidance, each with why it applies: accepted records linked by constrained_by/depends_on from the matched or seeded feature/scope, records whose applies_to matches, and methods scoped to the work. selection reports completeness, unresolved gaps, dependencies, excluded methods and omitted supporting items. Also returns pending replacements, open proposals, relevant documents, open questions and related work. No lookup key needed; seeds optionally names the feature or scope documents.",
             input: object(
-                json!({"request":{"type":"string","minLength":1},"revision":revision()}),
+                json!({"request":{"type":"string","minLength":1},"seeds":{"type":"array","maxItems":20,"items":uuid()},"revision":revision()}),
                 &["request"],
             ),
             read_only: true,

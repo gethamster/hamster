@@ -11,15 +11,21 @@ mod config;
 mod ingress;
 mod model_relay;
 mod openshell;
+mod presence;
 mod relay;
 mod state;
 
 use anyhow::{Context, Result, bail};
 use config::Config;
 use openshell::{Create, OpenShell};
+use presence::Presence;
 use serde_json::{Value, json};
 use state::{Record, Store, workspace_key};
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::process::Child;
 
 /// Port the in-sandbox agent serves on.
@@ -48,7 +54,15 @@ struct Owner {
     relays: HashMap<String, tokio::task::JoinHandle<()>>,
     ingress: Arc<ingress::Ingress>,
     model_broker: bool,
+    /// Serving records whose provider presence is not yet established.
+    unverified: BTreeSet<String>,
+    checked_at: Option<Instant>,
+    /// When each record was first seen starting; startup is bounded.
+    starting_since: HashMap<String, Instant>,
 }
+
+/// A sandbox that has not become Ready within this window is not serving.
+const STARTUP_WINDOW: Duration = Duration::from_secs(180);
 
 struct Forward {
     agent: Child,
@@ -87,6 +101,9 @@ impl Owner {
                 .build()?,
             forwards: HashMap::new(),
             relays: HashMap::new(),
+            unverified: BTreeSet::new(),
+            checked_at: None,
+            starting_since: HashMap::new(),
             config,
         })
     }
@@ -130,6 +147,7 @@ impl Owner {
         }
         loop {
             self.supervise_forwards().await?;
+            self.reverify().await;
             match self.api(json!({"action": "pending"})).await {
                 Ok(pending) => {
                     for work in pending["work"].as_array().cloned().unwrap_or_default() {
@@ -156,6 +174,7 @@ impl Owner {
         match text(work, "action")? {
             "provision" => self.provision(work).await,
             "wake" => self.wake(work).await,
+            "replace" => self.replace(work).await,
             "stop" => self.stop(work).await,
             "provision_workspace" => self.provision_workspace(work).await,
             "stop_workspace" => self.stop_workspace(work).await,
@@ -190,6 +209,57 @@ impl Owner {
             ..Record::default()
         };
         self.store.put(thread, record.clone())?;
+        let sandbox = self.create_thread_sandbox(thread, &record, actor).await?;
+        self.start_thread(thread, &sandbox, 1).await
+    }
+
+    /// Replaces a provider-confirmed lost thread environment (ADR 0010): a new
+    /// sandbox under a generation-suffixed name, the next generation, and the
+    /// lost record retained. System refuses a stale or concurrent replacement.
+    async fn replace(&mut self, work: &Value) -> Result<()> {
+        let thread = text(work, "threadId")?;
+        let prior = self.store.get(thread)?.clone();
+        let lost = text(work, "sandboxId")?;
+        if prior.sandbox_id.as_deref() != Some(lost) {
+            bail!("System and owner sandbox identities differ");
+        }
+        let generation = work["generation"].as_i64().context("generation")? + 1;
+        // Only replace what the provider still confirms missing.
+        if !matches!(self.presence(&prior).await, Presence::Missing(_)) {
+            bail!("the recorded sandbox is not confirmed missing; refusing replacement");
+        }
+        let actor = prior
+            .member_id
+            .clone()
+            .or_else(|| work["actorId"].as_str().map(str::to_owned))
+            .context("thread member")?;
+        self.unforward(thread).await;
+        let retired = serde_json::to_value(Record {
+            replaced: vec![],
+            ..prior.clone()
+        })?;
+        let record = Record {
+            name: format!("tm-{}-{generation}", compact(thread)),
+            port: prior.port,
+            workspace_id: prior.workspace_id.clone(),
+            member_id: Some(actor.clone()),
+            replaced: prior.replaced.iter().cloned().chain([retired]).collect(),
+            ..Record::default()
+        };
+        self.store.put(thread, record.clone())?;
+        let sandbox = self.create_thread_sandbox(thread, &record, &actor).await?;
+        self.store
+            .record(json!({"event": "replaced", "threadId": thread,
+            "lostSandboxId": lost, "sandboxId": sandbox, "generation": generation}));
+        self.start_thread(thread, &sandbox, generation).await
+    }
+
+    async fn create_thread_sandbox(
+        &mut self,
+        thread: &str,
+        record: &Record,
+        actor: &str,
+    ) -> Result<String> {
         // Coding sessions bill the member who started the thread (ADR 0006).
         let member = format!("claude-sub-{}", compact(actor));
         let subscribed = !self.model_broker && self.openshell.has_provider(&member).await?;
@@ -223,7 +293,7 @@ impl Owner {
             .record(json!({"event": "created", "threadId": thread,
             "sandboxName": record.name, "sandboxId": sandbox.id, "image": self.config.image,
             "claudeSubscription": subscribed.then_some(member), "codexSignIn": codex}));
-        self.start_thread(thread, &sandbox.id, 1).await
+        Ok(sandbox.id)
     }
 
     async fn wake(&mut self, work: &Value) -> Result<()> {
@@ -252,7 +322,9 @@ impl Owner {
                 "routeUrl": format!("http://127.0.0.1:{}/", record.port)}),
             )
             .await?;
-        let codex = (generation == 1)
+        // A sandbox without the member's Codex sign-in receives it once: on a fresh
+        // sandbox, or on a later boot after the member connected it.
+        let codex = (record.binding_id.is_none() || record.codex_sign_in != Some(true))
             .then(|| {
                 boot::codex_auth(
                     &self.config.root,
@@ -271,10 +343,11 @@ impl Owner {
             sandbox_id: Some(sandbox.to_owned()),
             generation: Some(generation),
             binding_id: Some(binding.binding_id.clone()),
+            codex_sign_in: Some(r.codex_sign_in == Some(true) || codex.is_some()),
             ..r
         })?;
         self.store.record(
-            json!({"event": "ready", "threadId": thread, "sandboxName": record.name,
+            json!({"event": "ready", "threadId": thread, "codexSignIn": codex.is_some(), "sandboxName": record.name,
             "sandboxId": sandbox, "generation": generation, "bindingId": binding.binding_id,
             "seconds": started.elapsed().as_secs_f64()}),
         );
@@ -477,8 +550,11 @@ impl Owner {
             .workspace_policy
             .clone()
             .context("--workspace-policy is required for team workspaces")?;
-        // A provider rejection leaves the intended name and port in the journal.
-        // Retry that allocation; a name collision remains an explicit failure.
+        // A failed or uncertain launch leaves the intended name and port in the
+        // journal. Retry that allocation, reconciling a sandbox the launch created.
+        let uncertain = prior
+            .as_ref()
+            .is_some_and(|record| record.sandbox_id.is_none());
         let record =
             if let Some(record) = prior.as_ref().filter(|record| record.sandbox_id.is_none()) {
                 record.clone()
@@ -515,20 +591,48 @@ impl Owner {
             .then(|| "vertex-local".to_owned())
             .into_iter()
             .collect();
-        let sandbox = self
-            .openshell
-            .create(&Create {
-                name: &record.name,
-                image: &image,
-                policy: &policy,
-                providers: &providers,
-                command: if self.config.runtime_bundle.is_some() {
-                    &["/bin/sleep", "infinity"]
-                } else {
-                    &[ENTRY, "/usr/local/bin/system-agent"]
-                },
-            })
-            .await?;
+        // ADR 0010: reconcile an uncertain launch before retrying. Only this owner's
+        // journaled, unrecorded allocation is reconciled; any other name collision
+        // still fails explicitly in `create`.
+        let launched = if uncertain {
+            let lookup = self
+                .openshell
+                .sandbox(&record.name)
+                .await
+                .map_err(|error| format!("{error:#}"));
+            match presence::classify(None, lookup.clone()) {
+                Presence::Missing(_) => None,
+                Presence::Unknown(error) => bail!("cannot reconcile the earlier launch: {error}"),
+                _ => {
+                    let found = lookup.map_err(anyhow::Error::msg)?;
+                    self.openshell.wake(&record.name, &found.id).await?;
+                    self.store
+                        .record(json!({"event": "workspace_launch_reconciled",
+                        "projectId": project, "sandboxName": record.name, "sandboxId": found.id}));
+                    Some(found)
+                }
+            }
+        } else {
+            None
+        };
+        let sandbox = match launched {
+            Some(sandbox) => sandbox,
+            None => {
+                self.openshell
+                    .create(&Create {
+                        name: &record.name,
+                        image: &image,
+                        policy: &policy,
+                        providers: &providers,
+                        command: if self.config.runtime_bundle.is_some() {
+                            &["/bin/sleep", "infinity"]
+                        } else {
+                            &[ENTRY, "/usr/local/bin/system-agent"]
+                        },
+                    })
+                    .await?
+            }
+        };
         self.store.update(&key, |r| Record {
             sandbox_id: Some(sandbox.id.clone()),
             ..r
@@ -577,41 +681,181 @@ impl Owner {
     }
 
     /// Restarted owner: re-establish forwards for generations still serving,
-    /// and record a workspace whose agent no longer serves as lost.
+    /// report provider-confirmed loss, and keep checking anything the provider
+    /// could not yet answer for (ADR 0010).
     async fn restore(&mut self) {
-        let records: Vec<(String, Record)> = self
+        let keys: Vec<String> = self
             .store
             .records
             .iter()
             .filter(|(_, r)| r.generation.is_some())
-            .map(|(k, r)| (k.clone(), r.clone()))
+            .map(|(k, _)| k.clone())
             .collect();
-        for (key, record) in records {
-            let Ok(sandbox) = self.openshell.sandbox(&record.name).await else {
-                continue;
-            };
-            if sandbox.phase == "Ready" && self.forward(&key).await.is_err() {
-                continue;
+        for key in keys {
+            if !self.reconcile(&key, "owner restart").await {
+                self.unverified.insert(key);
             }
-            if sandbox.phase == "Ready"
-                && let (Some(binding), Some(generation)) = (&record.binding_id, record.generation)
-            {
-                let _ = self.start_relay(&key, binding, generation);
+        }
+    }
+
+    /// Re-asks the provider about unverified records at most every five seconds.
+    async fn reverify(&mut self) {
+        if self.unverified.is_empty()
+            || self
+                .checked_at
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(5))
+        {
+            return;
+        }
+        self.checked_at = Some(Instant::now());
+        for key in std::mem::take(&mut self.unverified) {
+            if !self.reconcile(&key, "retry").await {
+                self.unverified.insert(key);
             }
-            if record.is_workspace() && boot::healthy(&self.http, record.port, 20).await.is_err() {
-                let project = key.trim_start_matches("workspace:");
-                let lost = self
-                    .api(json!({"action": "workspace_lost", "projectId": project,
-                        "generation": record.generation,
-                        "reason": "workspace agent not serving after owner restart"}))
-                    .await;
-                let event = match lost {
-                    Ok(_) => json!({"event": "workspace_lost", "projectId": project,
-                        "generation": record.generation}),
-                    Err(error) => json!({"event": "workspace_recovery_pending",
-                        "projectId": project, "error": format!("{error:#}")}),
-                };
-                self.store.record(event);
+        }
+    }
+
+    async fn presence(&self, record: &Record) -> Presence {
+        let lookup = self
+            .openshell
+            .sandbox(&record.name)
+            .await
+            .map_err(|error| format!("{error:#}"));
+        presence::classify(record.sandbox_id.as_deref(), lookup)
+    }
+
+    /// Establishes one serving record's state; true when nothing is left to check.
+    async fn reconcile(&mut self, key: &str, cause: &str) -> bool {
+        let Some(record) = self.store.records.get(key).cloned() else {
+            return true;
+        };
+        let Some(generation) = record.generation else {
+            return true;
+        };
+        let observed = self.presence(&record).await;
+        if !matches!(observed, Presence::Starting(_)) {
+            self.starting_since.remove(key);
+        }
+        match observed {
+            Presence::Missing(reason) => self.report_lost(key, &record, generation, reason).await,
+            Presence::Unknown(error) => {
+                self.store
+                    .record(json!({"event": "presence_unknown", "subject": key,
+                    "generation": generation, "cause": cause, "error": error}));
+                false
+            }
+            Presence::Starting(phase) => {
+                let since = *self
+                    .starting_since
+                    .entry(key.to_owned())
+                    .or_insert_with(Instant::now);
+                if since.elapsed() < STARTUP_WINDOW {
+                    self.store
+                        .record(json!({"event": "presence_starting", "subject": key,
+                        "generation": generation, "cause": cause, "phase": phase}));
+                    return false;
+                }
+                // Present but never serving: a workspace is replaced; a thread is held
+                // for explicit recovery because its sandbox is not confirmed missing.
+                self.starting_since.remove(key);
+                let reason = format!("sandbox stayed {phase} beyond the startup window");
+                if record.is_workspace() {
+                    self.report_lost(key, &record, generation, &reason).await
+                } else {
+                    self.report_unserving_thread(key, generation, &reason).await
+                }
+            }
+            // System's suspension and wake records own a stopped environment.
+            Presence::Stopped => true,
+            Presence::Ready => {
+                if let Err(error) = self.forward(key).await {
+                    self.store.record(json!({"event": "forward_pending", "subject": key,
+                        "cause": cause, "error": format!("{error:#}").chars().take(200).collect::<String>()}));
+                    return false;
+                }
+                if let Some(binding) = &record.binding_id {
+                    let _ = self.start_relay(key, binding, generation);
+                }
+                if record.is_workspace()
+                    && boot::healthy(&self.http, record.port, 20).await.is_err()
+                {
+                    return self
+                        .report_lost(key, &record, generation, "workspace agent not serving")
+                        .await;
+                }
+                true
+            }
+        }
+    }
+
+    /// Holds a thread whose sandbox exists but never served: System revokes the
+    /// generation and blocks the work for explicit recovery (no automatic replacement).
+    async fn report_unserving_thread(&mut self, key: &str, generation: i64, reason: &str) -> bool {
+        self.unforward(key).await;
+        match self
+            .api(
+                json!({"action": "lost", "threadId": key, "generation": generation,
+                "reason": reason}),
+            )
+            .await
+        {
+            Ok(_) => {
+                self.store
+                    .record(json!({"event": "thread_unserving", "subject": key,
+                    "generation": generation, "reason": reason}));
+                true
+            }
+            Err(error) if format!("{error:#}").contains("409") => true,
+            Err(error) => {
+                self.store.record(json!({"event": "recovery_pending", "subject": key,
+                    "generation": generation, "error": format!("{error:#}").chars().take(200).collect::<String>()}));
+                false
+            }
+        }
+    }
+
+    /// Records loss with System, which fences the generation and revokes its key.
+    /// System then requests a replacement: `provision_workspace` for a workspace,
+    /// `replace` for a thread. True once System holds the outcome.
+    async fn report_lost(
+        &mut self,
+        key: &str,
+        record: &Record,
+        generation: i64,
+        reason: &str,
+    ) -> bool {
+        self.unforward(key).await;
+        let (event, body) = match key.strip_prefix("workspace:") {
+            Some(project) => (
+                "workspace_lost",
+                json!({"action": "workspace_lost", "projectId": project,
+                    "generation": generation, "reason": reason}),
+            ),
+            None => (
+                "thread_lost",
+                // The owner reports only provider-confirmed thread loss, which
+                // asks System for one replacement generation.
+                json!({"action": "lost", "threadId": key, "generation": generation,
+                    "reason": reason, "confirmed": true}),
+            ),
+        };
+        match self.api(body).await {
+            Ok(_) => {
+                self.store.record(json!({"event": event, "subject": key,
+                    "sandboxId": record.sandbox_id, "generation": generation, "reason": reason}));
+                true
+            }
+            // A newer generation or an already recorded loss: System holds the outcome.
+            Err(error) if format!("{error:#}").contains("409") => {
+                self.store
+                    .record(json!({"event": "loss_already_recorded", "subject": key,
+                    "generation": generation}));
+                true
+            }
+            Err(error) => {
+                self.store.record(json!({"event": "recovery_pending", "subject": key,
+                    "generation": generation, "error": format!("{error:#}").chars().take(200).collect::<String>()}));
+                false
             }
         }
     }
@@ -712,7 +956,15 @@ impl Owner {
             tokio::time::sleep(Duration::from_secs(5)).await;
             self.store
                 .record(json!({"event": "forward_restarted", "subject": key}));
-            self.forward(&key).await?;
+            // An exited forward may mean the sandbox is gone: ask the provider
+            // instead of failing the owner or reopening a forward to nothing.
+            if let Some(mut forward) = self.forwards.remove(&key) {
+                let _ = forward.agent.start_kill();
+                let _ = forward.relay.start_kill();
+            }
+            if !self.reconcile(&key, "forward exited").await {
+                self.unverified.insert(key);
+            }
         }
         Ok(())
     }

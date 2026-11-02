@@ -14,7 +14,7 @@ import "./knowledge.css";
 type Summary = { id: string; path: string; revision: string; type?: string | null; title?: string | null; status?: string | null; standing: Standing; appliesTo?: string[]; snippet?: string; score?: number };
 type Link = { rel: string; document: Summary };
 type HistoryEntry = { revision: string; path: string; actor: string; at: string };
-type Receipt = { id: string; action: "accept" | "reject"; reviewedRevision: string; revision: string | null; rationale: string; actor: string; at: string; superseded: string[] };
+type Receipt = { id: string; action: "accept" | "reject" | "retire"; reviewedRevision: string; revision: string | null; rationale: string; actor: string; at: string; superseded: string[] };
 type DocumentView = {
   revision: string;
   head: string | null;
@@ -79,7 +79,7 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
   }, [route.project, route.doc, route.revision, reload]);
 
   const open = (doc: string, revision?: string) => { window.location.hash = knowledgeHash({ project: route.project, doc, revision }); };
-  async function decide(action: "accept" | "reject") {
+  async function decide(action: "accept" | "reject" | "retire") {
     if (!view || !route.project) return;
     setPending(true); setError("");
     try {
@@ -93,6 +93,7 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
 
   const atHead = view !== null && view.revision === view.head;
   const decidable = view !== null && atHead && view.canDecide && view.document.standing !== "accepted" && view.document.standing !== "historical";
+  const retirable = view !== null && atHead && view.canDecide && view.document.standing === "accepted";
   return <div className="app-shell">
     <PageShell screenKey="knowledge">
       <PageContent className="knowledge-page" spacing="responsive">
@@ -133,6 +134,11 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
                 <Button disabled={pending} onClick={() => void decide("accept")}>Accept this revision</Button>{" "}
                 <Button variant="outline" disabled={pending} onClick={() => void decide("reject")}>Reject</Button>
               </div>}
+              {retirable && <div className="knowledge-decision" aria-label="Retirement">
+                <label>Retirement note<textarea value={rationale} maxLength={4000} onChange={event => setRationale(event.target.value)} /></label>
+                <p>Retiring withdraws this accepted revision {view.revision.slice(0, 8)} from future guidance. Its text and decisions stay in history.</p>
+                <Button variant="outline" disabled={pending} onClick={() => void decide("retire")}>Retire this revision</Button>
+              </div>}
               <h3>Links</h3>
               <ul className="knowledge-links">
                 {view.links.outgoing.map(link => <li key={`o-${link.rel}-${link.document.id}`}>{link.rel} → <button type="button" onClick={() => open(link.document.id)}>{link.document.title || link.document.path}</button> <em>{standingLabel(link.document.standing)}</em></li>)}
@@ -146,7 +152,7 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
               </ul>
               {view.receipts.length > 0 && <><h3>Decisions</h3>
                 <ul className="knowledge-history">
-                  {view.receipts.map(receipt => <li key={receipt.id}>{receipt.actor} {receipt.action === "accept" ? "accepted" : "rejected"} revision {receipt.reviewedRevision.slice(0, 8)} · {new Date(receipt.at).toLocaleString()}{receipt.rationale ? ` · “${receipt.rationale}”` : ""}</li>)}
+                  {view.receipts.map(receipt => <li key={receipt.id}>{receipt.actor} {receipt.action === "accept" ? "accepted" : receipt.action === "retire" ? "retired" : "rejected"} revision {receipt.reviewedRevision.slice(0, 8)} · {new Date(receipt.at).toLocaleString()}{receipt.rationale ? ` · “${receipt.rationale}”` : ""}</li>)}
                 </ul></>}
             </> : <p className="knowledge-meta">Select a document to read it.</p>}
           </section>

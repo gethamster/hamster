@@ -35,6 +35,21 @@ pub struct OpenShell {
     token_path: PathBuf,
 }
 
+/// The first JSON object in CLI output. Credential-refresh notices can surround the
+/// document; they are not part of the provider's answer.
+pub fn first_object(text: &str) -> Result<Value> {
+    let start = text
+        .find("\n{")
+        .map(|at| at + 1)
+        .or_else(|| text.starts_with('{').then_some(0))
+        .context("no JSON object in output")?;
+    let mut values = serde_json::Deserializer::from_str(&text[start..]).into_iter::<Value>();
+    values
+        .next()
+        .context("no JSON object in output")?
+        .context("invalid JSON object")
+}
+
 /// Provider-safe sandbox names: lowercase letters, digits and '-'.
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
@@ -166,7 +181,7 @@ impl OpenShell {
 
     pub async fn sandbox(&self, name: &str) -> Result<Sandbox> {
         let text = self.run(&["sandbox", "get", name, "-o", "json"]).await?;
-        let value: Value = serde_json::from_str(&text).context("sandbox get JSON")?;
+        let value = first_object(&text).context("sandbox get JSON")?;
         let id = value["id"]
             .as_str()
             .context("OpenShell sandbox ID missing")?;
@@ -364,5 +379,20 @@ mod tests {
         let listing = "NAME TYPE\nanthropic anthropic\nclaude-sub-abc claude\n";
         assert!(first_columns(listing).any(|c| c == "anthropic"));
         assert!(!first_columns(listing).any(|c| c == "claude"));
+    }
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::first_object;
+
+    #[test]
+    fn provider_json_survives_surrounding_notices() {
+        let doc = "{\n  \"id\": \"a\",\n  \"phase\": \"Ready\"\n}\n";
+        assert_eq!(first_object(doc).unwrap()["id"], "a");
+        let noisy =
+            format!("Warning: OIDC token refresh failed; continuing\n{doc}trailing notice\n");
+        assert_eq!(first_object(&noisy).unwrap()["phase"], "Ready");
+        assert!(first_object("Error: nothing").is_err());
     }
 }

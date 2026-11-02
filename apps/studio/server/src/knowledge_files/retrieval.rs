@@ -172,16 +172,20 @@ pub(super) async fn execute(
             if !graph.nodes.contains_key(&input.id) {
                 return Err(AppError::NotFound);
             }
+            let walk = graph.traverse(
+                input.id,
+                input.depth.unwrap_or(1).clamp(1, 4),
+                &input.rels,
+                direction,
+                input.limit.unwrap_or(25).clamp(1, 100),
+            );
             Ok(json!({
                 "revision": graph.revision,
                 "start": graph.summary(input.id),
-                "neighbors": graph.traverse(
-                    input.id,
-                    input.depth.unwrap_or(1).clamp(1, 4),
-                    &input.rels,
-                    direction,
-                    input.limit.unwrap_or(25).clamp(1, 100),
-                ),
+                "complete": walk.complete(),
+                "limitReached": walk.limit_reached,
+                "depthReached": walk.depth_reached,
+                "neighbors": walk.neighbors,
             }))
         }
         _ => Err(invalid("Unknown knowledge operation.")),

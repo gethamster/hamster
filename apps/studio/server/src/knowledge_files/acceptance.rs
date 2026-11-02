@@ -45,7 +45,8 @@ pub(crate) async fn decide_tx(
     let status = match input.action.as_str() {
         "accept" => Status::Accepted,
         "reject" => Status::Rejected,
-        _ => return Err(invalid("Decide with accept or reject.")),
+        "retire" => Status::Retired,
+        _ => return Err(invalid("Decide with accept, reject or retire.")),
     };
     if input.rationale.len() > 4000 || input.rationale.chars().any(|c| c.is_control() && c != '\n')
     {
@@ -87,22 +88,34 @@ pub(crate) async fn decide_tx(
             .collect(),
     );
     let node = graph.nodes.get(&input.file_id).ok_or(AppError::NotFound)?;
-    if node
-        .concept
-        .as_ref()
-        .and_then(|c| c.status)
-        .is_some_and(|s| s != Status::Proposed)
-    {
+    let current = node.concept.as_ref().and_then(|c| c.status);
+    if status == Status::Retired {
+        // Retirement withdraws accepted guidance at the reviewed revision; its
+        // bytes and receipts stay as audit history.
+        if current != Some(Status::Accepted) {
+            return Err(AppError::Conflict(
+                "Only an accepted record can be retired.".into(),
+            ));
+        }
+    } else if current.is_some_and(|s| s != Status::Proposed) {
         return Err(AppError::Conflict(
             "Only a proposed record can be decided; author a new proposal instead.".into(),
         ));
     }
     let decided_at = chrono::Utc::now().to_rfc3339();
-    let mut fields = vec![
-        ("decided_by", text(actor.to_string())),
-        ("decided_at", text(decided_at.clone())),
-        ("decided_revision", text(input.revision.to_string())),
-    ];
+    let mut fields = if status == Status::Retired {
+        vec![
+            ("retired_by", text(actor.to_string())),
+            ("retired_at", text(decided_at.clone())),
+            ("retired_revision", text(input.revision.to_string())),
+        ]
+    } else {
+        vec![
+            ("decided_by", text(actor.to_string())),
+            ("decided_at", text(decided_at.clone())),
+            ("decided_revision", text(input.revision.to_string())),
+        ]
+    };
     if !input.rationale.trim().is_empty() {
         fields.push(("decision_note", text(input.rationale.trim().to_owned())));
     }

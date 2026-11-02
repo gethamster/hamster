@@ -2,7 +2,8 @@
 //! applicable accepted decisions, method, relevant documents, open questions and
 //! related work, each cited by exact revision. Derived without model inference.
 use super::graph::{self, Graph};
-use super::okf::Status;
+use super::okf::{self, Status};
+use super::selection;
 use super::*;
 use std::collections::BTreeSet;
 
@@ -11,39 +12,47 @@ use std::collections::BTreeSet;
 struct Prepare {
     request: String,
     revision: Option<Uuid>,
+    /// Feature or scope documents the work starts from; their binding links apply.
+    #[serde(default)]
+    seeds: Vec<Uuid>,
 }
 
-const DECISIONS: usize = 8;
 const DOCUMENTS: usize = 6;
+const PROPOSALS: usize = 8;
 const WORK: usize = 6;
 const EXCERPT: usize = 1200;
-/// A hit is applicable when it scores near the best match and above a floor, so an
+/// Excerpt budget shared by all required records. Excerpts shorten to fit it; the
+/// records themselves are never dropped (ADR 0010).
+const REQUIRED_EXCERPTS: usize = 24_000;
+const MAX_SEEDS: usize = 20;
+/// A hit is relevant when it scores near the best match and above a floor, so an
 /// unrelated accepted decision is not swept in by a stray shared word.
 const RELATIVE: f64 = 0.35;
 const FLOOR: f64 = 1.5;
 
-fn excerpt(graph: &Graph, id: Uuid) -> String {
+fn excerpt(graph: &Graph, id: Uuid, limit: usize) -> String {
     let node = &graph.nodes[&id];
     let body = node
         .concept
         .as_ref()
         .map_or(node.content.as_str(), |c| &c.body);
-    let mut text: String = body.trim().chars().take(EXCERPT).collect();
-    if body.trim().chars().count() > EXCERPT {
+    let mut text: String = body.trim().chars().take(limit).collect();
+    if body.trim().chars().count() > limit {
         text.push('…');
     }
     text
 }
 
-fn entry(graph: &Graph, id: Uuid, score: Option<f64>) -> Value {
+fn entry(graph: &Graph, id: Uuid, score: Option<f64>, limit: usize) -> Value {
     let mut value = graph.summary(id);
-    value["excerpt"] = json!(excerpt(graph, id));
+    value["excerpt"] = json!(excerpt(graph, id, limit));
     value["rationale"] = json!(
         graph.nodes[&id]
             .concept
             .as_ref()
             .and_then(|c| c.rationale.clone())
     );
+    value["contentSha256"] = json!(digest(graph.nodes[&id].content.as_bytes()));
     if let Some(score) = score {
         value["score"] = json!((score * 1000.0).round() / 1000.0);
     }
@@ -67,18 +76,53 @@ fn overlap(request: &BTreeSet<String>, text: &str) -> usize {
         .count()
 }
 
+/// Ranked supporting items plus how many matching items were left out.
+fn ranked<'a>(
+    items: impl Iterator<Item = &'a (Uuid, f64)>,
+    limit: usize,
+    mut render: impl FnMut(Uuid, f64) -> Value,
+) -> (Vec<Value>, usize) {
+    let all: Vec<_> = items.collect();
+    let omitted = all.len().saturating_sub(limit);
+    (
+        all.into_iter()
+            .take(limit)
+            .map(|(id, s)| render(*id, *s))
+            .collect(),
+        omitted,
+    )
+}
+
+fn reasoned(graph: &Graph, items: &[(Uuid, Value)]) -> Vec<Value> {
+    items
+        .iter()
+        .map(|(id, why)| {
+            let mut value = graph.summary(*id);
+            value["why"] = why.clone();
+            value
+        })
+        .collect()
+}
+
 pub(super) async fn prepare(
     state: &AppState,
     authority: &Authority<'_>,
     args: &Value,
     storage: &Storage,
 ) -> AppResult<Value> {
-    let input: Prepare = serde_json::from_value(args.clone())
-        .map_err(|_| invalid("Provide the feature request text and an optional revision."))?;
+    let input: Prepare = serde_json::from_value(args.clone()).map_err(|_| {
+        invalid("Provide the feature request text, an optional revision and optional seed document IDs.")
+    })?;
     if input.request.trim().is_empty() || input.request.len() > 8000 {
         return Err(invalid("Provide a feature request up to 8000 characters."));
     }
+    if input.seeds.len() > MAX_SEEDS {
+        return Err(invalid("Provide at most 20 seed documents."));
+    }
     let graph = retrieval::graph_at(state, authority, input.revision, storage).await?;
+    if input.seeds.iter().any(|id| !graph.nodes.contains_key(id)) {
+        return Err(AppError::NotFound);
+    }
     let hits = graph.search(&input.request, None, 50);
     let top = hits.first().map_or(0.0, |h| h.1);
     let relevant: Vec<(Uuid, f64)> = hits
@@ -87,39 +131,47 @@ pub(super) async fn prepare(
         .filter(|(_, score)| *score >= FLOOR && *score >= top * RELATIVE)
         .collect();
     let request_terms: BTreeSet<String> = graph::tokens(&input.request).into_iter().collect();
-    // Applicability also follows explicit `applies_to` keys named by the request.
-    let keyed = graph.nodes.values().filter(|n| {
-        n.concept.as_ref().is_some_and(|c| {
-            c.applies_to.iter().any(|key| {
-                !graph::tokens(key).is_empty()
-                    && graph::tokens(key).iter().all(|t| request_terms.contains(t))
-            })
-        })
-    });
-    let mut applicable: Vec<(Uuid, Option<f64>)> = relevant
+    // Explicit seeds first; then relevant work documents (features, scopes, notes) the
+    // request matches. Decisions and methods are never seeds by relevance alone.
+    let mut seeds: Vec<selection::Seed> = input
+        .seeds
         .iter()
-        .filter(|(id, _)| {
-            graph.status(*id) == Some(Status::Accepted) && kind(&graph, *id) != "method"
+        .map(|id| selection::Seed {
+            id: *id,
+            why: json!({"kind":"explicit"}),
         })
-        .map(|(id, s)| (*id, Some(*s)))
         .collect();
-    for node in keyed {
-        if graph.status(node.id) == Some(Status::Accepted)
-            && kind(&graph, node.id) != "method"
-            && !applicable.iter().any(|a| a.0 == node.id)
+    for (id, score) in &relevant {
+        let standing = graph.standing(*id);
+        let kind = kind(&graph, *id);
+        if kind != "decision"
+            && !okf::is_method_like(&kind)
+            && matches!(standing, "accepted" | "reference")
+            && !seeds.iter().any(|s| s.id == *id)
         {
-            applicable.push((node.id, None));
+            seeds.push(selection::Seed {
+                id: *id,
+                why: json!({"kind":"relevant","score":(score * 1000.0).round() / 1000.0}),
+            });
         }
     }
-    applicable.truncate(DECISIONS);
-    let decisions: Vec<Value> = applicable
+    let selected = selection::select(&graph, &seeds, &request_terms, &relevant);
+    let required_count = (selected.required.len() + selected.methods.len()).max(1);
+    let per_item = (REQUIRED_EXCERPTS / required_count).clamp(160, EXCERPT);
+    let render = |(id, reasons): &(Uuid, Vec<Value>)| {
+        let mut value = entry(&graph, *id, None, per_item);
+        value["why"] = json!(reasons);
+        value
+    };
+    let decisions: Vec<Value> = selected
+        .required
         .iter()
-        .map(|(id, score)| {
-            let mut value = entry(&graph, *id, *score);
+        .map(|item| {
+            let mut value = render(item);
             // A replacement under discussion does not change accepted guidance.
             value["pendingReplacements"] = json!(
                 graph
-                    .incoming(*id)
+                    .incoming(item.0)
                     .filter(
                         |e| e.rel == "supersedes" && graph.status(e.from) == Some(Status::Proposed)
                     )
@@ -129,35 +181,58 @@ pub(super) async fn prepare(
             value
         })
         .collect();
-    let method: Vec<Value> = graph
-        .nodes
-        .values()
-        .filter(|n| kind(&graph, n.id) == "method" && graph.status(n.id) == Some(Status::Accepted))
-        .take(4)
-        .map(|n| entry(&graph, n.id, None))
-        .collect();
-    let proposals: Vec<Value> = relevant
+    let method: Vec<Value> = selected.methods.iter().map(render).collect();
+    let required: BTreeSet<Uuid> = selected
+        .required
         .iter()
-        .filter(|(id, _)| graph.status(*id) == Some(Status::Proposed))
-        .take(DECISIONS)
-        .map(|(id, s)| entry(&graph, *id, Some(*s)))
+        .chain(&selected.methods)
+        .map(|r| r.0)
         .collect();
-    let documents: Vec<Value> = relevant
-        .iter()
-        .filter(|(id, _)| graph.status(*id).is_none() && kind(&graph, *id) != "method")
-        .take(DOCUMENTS)
-        .map(|(id, s)| entry(&graph, *id, Some(*s)))
-        .collect();
-    let historical: Vec<Value> = relevant
-        .iter()
-        .filter(|(id, _)| graph.standing(*id) == "historical")
-        .take(DOCUMENTS)
-        .map(|(id, s)| {
-            let mut value = graph.summary(*id);
+    let (proposals, omitted_proposals) = ranked(
+        relevant
+            .iter()
+            .filter(|(id, _)| graph.status(*id) == Some(Status::Proposed)),
+        PROPOSALS,
+        |id, s| entry(&graph, id, Some(s), EXCERPT),
+    );
+    // Relevant accepted records that are not required are suggestions, labelled so.
+    let (documents, omitted_documents) = ranked(
+        relevant.iter().filter(|(id, _)| {
+            !required.contains(id)
+                && !okf::is_method_like(&kind(&graph, *id))
+                && matches!(graph.standing(*id), "reference" | "accepted")
+        }),
+        DOCUMENTS,
+        |id, s| entry(&graph, id, Some(s), EXCERPT),
+    );
+    let (historical, omitted_historical) = ranked(
+        relevant
+            .iter()
+            .filter(|(id, _)| graph.standing(*id) == "historical"),
+        DOCUMENTS,
+        |id, s| {
+            let mut value = graph.summary(id);
             value["score"] = json!((s * 1000.0).round() / 1000.0);
             value
-        })
-        .collect();
+        },
+    );
+    let selection_report = json!({
+        "complete": selected.complete(),
+        "unresolved": selected.unresolved,
+        "seeds": seeds.iter().map(|s| { let mut v = graph.summary(s.id); v["why"] = s.why.clone(); v }).collect::<Vec<_>>(),
+        "dependencies": reasoned(&graph, &selected.dependencies),
+        "pendingConstraints": reasoned(&graph, &selected.pending_constraints),
+        "excludedMethods": reasoned(&graph, &selected.excluded_methods),
+        "requiredCount": selected.required.len() + selected.methods.len(),
+        "excerptChars": per_item,
+        "omitted": {"openProposals": omitted_proposals, "documents": omitted_documents, "historical": omitted_historical},
+        "relations": {
+            "binding": selection::BINDING,
+            "inverseBinding": selection::INVERSE_BINDING,
+            "lifecycle": ["supersedes"],
+            "supporting": "references and every other relation are context, never policy",
+        },
+    });
     let questions = sqlx::query("SELECT q.id,q.question,q.thread_id,t.title FROM team_questions q JOIN team_work w ON w.thread_id=q.thread_id JOIN workspace_threads t ON t.id=q.thread_id WHERE w.project_id=$1 AND q.answer IS NULL ORDER BY q.id LIMIT 50")
         .bind(authority.project_id)
         .fetch_all(&state.pool)
@@ -212,12 +287,13 @@ pub(super) async fn prepare(
         "request": input.request,
         "applicableDecisions": decisions,
         "method": method,
+        "selection": selection_report,
         "openProposals": proposals,
         "documents": documents,
         "historical": historical,
         "openQuestions": open_questions,
         "relatedWork": related,
-        "guidance": "Accepted decisions are effective guidance at this revision. If the request conflicts with one, explain it with its path and revision before delegating; a pending replacement changes nothing until a human accepts it. Proposals and historical records are context, not guidance.",
+        "guidance": "applicableDecisions and method are the complete required guidance at this revision; each says why it applies. When selection.complete is false, resolve selection.unresolved before delegating. Accepted decisions are effective guidance at this revision. If the request conflicts with one, explain it with its path and revision before delegating; a pending replacement changes nothing until a human accepts it. Proposals and historical records are context, not guidance.",
     });
     let bytes = package.to_string().len();
     let mut package = package;
@@ -233,8 +309,34 @@ fn pin(graph: &Graph, id: Uuid) -> Value {
     value
 }
 
-/// Delivery binding for delegated work: the accepted scope plus every applicable
-/// accepted decision and the accepted method, all at one exact revision.
+/// Explains every gap in a refused binding, so the delegation waits visibly.
+fn incomplete(selection: &Value) -> AppError {
+    let gaps: Vec<String> = selection["unresolved"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|gap| {
+            let at = gap["target"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| gap["document"]["path"].as_str().map(str::to_owned))
+                .unwrap_or_default();
+            format!(
+                "{} {at}: {}",
+                gap["gap"].as_str().unwrap_or("gap"),
+                gap["detail"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+    AppError::Conflict(format!(
+        "Required guidance for this scope is incomplete; resolve it before delegating. {}",
+        gaps.join("; ")
+    ))
+}
+
+/// Delivery binding for delegated work: the accepted scope plus every required
+/// accepted decision and applicable method, all at one exact revision, each with
+/// its reasons. Refuses when the required set cannot be established completely.
 pub(crate) async fn bind(
     state: &AppState,
     grant: &Grant,
@@ -258,23 +360,40 @@ pub(crate) async fn bind(
     let package = prepare(
         state,
         &authority,
-        &json!({"request":format!("{request}\n{scope_text}"),"revision":graph.revision}),
+        &json!({"request":format!("{request}\n{scope_text}"),"revision":graph.revision,"seeds":[scope]}),
         &storage,
     )
     .await?;
-    let ids = |key: &str| -> Vec<Uuid> {
+    if package["selection"]["complete"] != json!(true) {
+        return Err(incomplete(&package["selection"]));
+    }
+    let pins = |key: &str| -> Vec<Value> {
         package[key]
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|d| d["id"].as_str()?.parse().ok())
-            .filter(|id| *id != scope)
+            .filter_map(|d| {
+                let id: Uuid = d["id"].as_str()?.parse().ok()?;
+                (id != scope).then(|| {
+                    let mut value = pin(&graph, id);
+                    value["why"] = d["why"].clone();
+                    value
+                })
+            })
             .collect()
     };
+    let selection = &package["selection"];
     Ok(json!({
         "revision": graph.revision,
         "scope": pin(&graph, scope),
-        "decisions": ids("applicableDecisions").into_iter().map(|id| pin(&graph, id)).collect::<Vec<_>>(),
-        "method": ids("method").into_iter().map(|id| pin(&graph, id)).collect::<Vec<_>>(),
+        "decisions": pins("applicableDecisions"),
+        "method": pins("method"),
+        "selection": {
+            "complete": true,
+            "requiredCount": selection["requiredCount"],
+            "dependencies": selection["dependencies"],
+            "pendingConstraints": selection["pendingConstraints"],
+            "excludedMethods": selection["excludedMethods"],
+        },
     }))
 }

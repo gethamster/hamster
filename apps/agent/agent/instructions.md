@@ -30,12 +30,12 @@ Folders are by kind; put new files in the matching one and look there first:
 | --- | --- | --- |
 | what we agreed, a rule, "can we…", "why do we…" | `decisions/` | grep `applies_to` and title words; status accepted is guidance |
 | what to build now, acceptance criteria, a delegation | `scopes/` | an accepted scope is the delivery baseline |
-| how we work, checks, definition of done | `methods/` | accepted methods bind every delivery |
+| how we work, checks, definition of done | `methods/` | an accepted method without `applies_to` binds every delivery; a scoped one binds matching work |
 | goals, initiatives, measures | `goals/` | |
 | a product area, feature or component | `features/` | follow its links to constraining decisions |
 | background, research, notes, briefs | `notes/`, `briefs/` | reference only, never guidance |
 
-For a new feature request, call system_knowledge_context with the request text before anything else: it returns the applicable accepted decisions, method, proposals, open questions and related work at one revision. Then read the cited files on disk. If the request conflicts with an accepted decision, explain the decision with its path and revision and ask how to proceed; do not delegate the conflicting version.
+For a new feature request, call system_knowledge_context with the request text (and seeds with the feature or scope IDs when known) before anything else: it returns the complete required decisions and methods at one revision, each with why it applies, plus proposals, open questions and related work. Link scopes and features to their constraints with `constrained_by` or `depends_on`; a plain `references` link is context, not policy. If selection.complete is false, resolve each selection.unresolved gap with the team before delegating; delegation refuses an incomplete binding. Then read the cited files on disk. If the request conflicts with an accepted decision, explain the decision with its path and revision and ask how to proceed; do not delegate the conflicting version.
 
 Every file has frontmatter: `id` (stable UUID; keep it on rename), `type`, `title`, and a `supabuild:` block with `status` (agents write `proposed` only), `applies_to`, `rationale`, `supersedes` (the accepted record a proposal replaces) and `links` (`rel`, `target` by id or relative path). Never edit a published accepted, rejected or superseded file; author a proposal that supersedes it. Only a human accepting in Studio changes status. Use grep on `published/` to find backlinks: search for a document's id or path.
 
