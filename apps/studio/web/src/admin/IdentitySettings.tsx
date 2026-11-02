@@ -5,7 +5,7 @@ import { useAuth } from '@/auth/AuthBoundary';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
-import { Field, formClass } from './AdminControls';
+import { Choice, Field, formClass } from './AdminControls';
 
 type Member = { id: string; name: string; email?: string; active: boolean; recovery: boolean; subject?: string };
 type IdentityData = {
@@ -92,7 +92,7 @@ export function IdentitySettings({ orgId }: { orgId: string }) {
       <form className={formClass} onSubmit={invite} aria-label="Invite a member">
         <h3 className="text-sm font-medium">Invite a member</h3>
         <fieldset className="grid min-w-0 gap-3" disabled={busy}>
-          {manageIdentity && data.mode !== 'hosted' && <Field label="Identity"><select value={invitationKind} onChange={e => setInvitationKind(e.target.value as 'existing' | 'new')} className="min-h-8 rounded-full border border-input bg-background px-2.5 text-sm"><option value="existing">Existing identity account</option><option value="new">Create a new identity account</option></select></Field>}
+          {manageIdentity && data.mode !== 'hosted' && <Choice label="Identity" value={invitationKind} disabled={busy} onValueChange={value => setInvitationKind(value as 'existing' | 'new')} items={[{ id: 'existing', name: 'Existing identity account' }, { id: 'new', name: 'Create a new identity account' }]} />}
           <Field label="Member name"><Input name="name" autoComplete="off" maxLength={200} required /></Field>
           {!(manageIdentity && data.mode !== 'hosted' && invitationKind === 'new') ? <Field label="Identity user ID"><Input name="subject" autoComplete="off" required /></Field> : <Field label="Member email"><Input name="email" type="email" autoComplete="off" required /></Field>}
           <Button type="submit" className="justify-self-start">Create invitation</Button>

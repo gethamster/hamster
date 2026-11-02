@@ -42,7 +42,7 @@ try {
   await page.getByRole('button', { name: /^Account menu for / }).click();
   await page.getByRole('menuitem', { name: 'Settings', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Settings', exact: true });
-  for (const label of ['Appearance', 'Security', 'Agents', 'Coding subscriptions', 'Routines', 'Identity', 'Models']) {
+  for (const label of ['Appearance', 'Security', 'Agents', 'Providers', 'Routines', 'Identity']) {
     assert.equal(await dialog.getByRole('button', { name: label, exact: true }).count(), 1, `${label} settings retained`);
   }
   await dialog.getByRole('button', { name: 'Security', exact: true }).click();
@@ -55,7 +55,8 @@ try {
   await dialog.getByText('Suspending a membership removes access to this organization.', { exact: false }).waitFor();
   checks.push('organization membership scope and retained settings modules');
   await page.setViewportSize({ width: 390, height: 844 });
-  await dialog.getByRole('combobox', { name: 'Settings page', exact: true }).selectOption('security');
+  await dialog.getByRole('combobox', { name: 'Settings page', exact: true }).click();
+  await page.getByRole('option', { name: 'Security', exact: true }).click();
   await dialog.getByRole('form', { name: 'Change password', exact: true }).waitFor();
   // Check the changed Settings surface; the workspace behind this modal has its
   // own responsive layout and must not turn this identity smoke into an app-wide gate.

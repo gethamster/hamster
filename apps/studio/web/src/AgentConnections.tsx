@@ -86,7 +86,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
       {!data.mcpUrl ? <p role="status" className="text-sm">Agent connections are not configured for this instance.</p> : <div className="grid gap-4 text-sm">
         <Field label="MCP server"><Input readOnly value={data.mcpUrl} /></Field>
         {provider !== 'other' ? oauthConfigured ? <p>Add this MCP server in {selected.label}, sign in to your instance, and authorize a project.</p> : <p>Native OAuth setup for {selected.label} is not configured on this instance. Choose Other MCP client to connect with a bearer token.</p> : <>
-          <Choice label="Project" items={projects} value={project?.id ?? ''} disabled={busy || !projects.length} empty={!projects.length ? 'No authorized projects' : undefined} onChange={event => { setProjectId(event.target.value); setAccess(null); }} />
+          <Choice label="Project" items={projects} value={project?.id ?? ''} disabled={busy || !projects.length} empty={!projects.length ? 'No authorized projects' : undefined} onValueChange={value => { setProjectId(value); setAccess(null); }} />
           <p>The agent can use your existing permissions in this project. Use a client that accepts a bearer token.</p>
           {!access && <Button className="justify-self-start" disabled={busy || !project} onClick={() => { if (project) void act(() => saveAccess(() => createAgentAccess(project.id, provider))); }}>Create MCP access token</Button>}
         </>}
