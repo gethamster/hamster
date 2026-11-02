@@ -1,8 +1,7 @@
-body:has(.pill-picker-positioner[data-side="none"]) .pill-picker-trigger[data-popup-open] { opacity: 0; }
-.pill-picker-trigger { height: var(--height-control); padding-inline: var(--space-3); border-radius: var(--radius-control); font-size: var(--text-meta); line-height: var(--text-meta--line-height); font-weight: var(--weight-medium); }
-.pill-picker-trigger:hover { background: var(--hover); }
-.pill-picker-positioner { z-index: 110; max-width: calc(100vw - var(--space-6)); }
-.pill-picker-popup { padding: 0; border: 0; background: transparent; box-shadow: none; color: var(--text-primary); max-height: var(--available-height); overflow: auto; }
-.pill-picker-list { display: flex; flex-direction: column; align-items: flex-end; gap: var(--space-1); }
-.pill-picker-option { display: flex; align-items: center; justify-content: space-between; gap: var(--space-1); min-height: var(--height-control); padding: 0 var(--space-3); border-radius: var(--radius-control); background: var(--surface-hover); font-size: var(--text-meta); line-height: var(--text-meta--line-height); font-weight: var(--weight-medium); outline: none; }
-.pill-picker-option[data-highlighted] { outline: 2px solid var(--ring); outline-offset: -2px; }
+.pill-picker-trigger { height: var(--height-control); padding-inline: var(--space-3) var(--space-2); gap: var(--space-1_5); border-radius: var(--radius-pill); font-size: var(--text-meta); line-height: var(--text-meta--line-height); font-weight: var(--weight-medium); }
+.pill-picker-trigger > span:last-child { display: inline-flex; color: var(--text-secondary); }
+.pill-picker-positioner { z-index: 110; }
+/* The popup and its rows come from overlay.css. The check sits in a fixed leading
+   slot so labels line up whether or not the row is selected. */
+.pill-picker-option { position: relative; padding-inline-start: calc(var(--space-2) * 2 + var(--space-4)); border-radius: var(--radius-control); }
+.pill-picker-option > span { position: absolute; inset-inline-start: var(--space-2); display: inline-flex; width: var(--space-4); justify-content: center; }

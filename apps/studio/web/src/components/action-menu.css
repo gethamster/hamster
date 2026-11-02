@@ -1,34 +1,3 @@
-.action-menu-positioner {
-  z-index: 100;
-}
-.action-menu {
-  min-width: 188px;
-  max-width: calc(100vw - var(--space-6));
-  border: 1px solid var(--stroke-default);
-  border-radius: var(--radius-control);
-  padding: var(--space-1);
-  background: var(--surface-control);
-  color: var(--text-primary);
-  outline: none;
-}
-.action-menu-item {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-height: var(--target-min);
-  padding: var(--space-1_5) var(--space-2);
-  border-radius: var(--radius-xs);
-  font-size: var(--text-body);
-  line-height: var(--text-body--line-height);
-  outline: none;
-  transition: background-color var(--duration-fast) var(--ease-standard);
-}
-.action-menu-item[data-highlighted],
-.action-menu-item:hover,
-.action-menu-item:focus-visible {
-  background: var(--hover);
-}
-.action-menu { max-height: var(--available-height); overflow-y: auto; }
-.action-menu-item[data-disabled] { opacity: 0.5; }
-.action-menu-item[data-disabled]:hover { background: none; }
-.action-menu-separator { height: 1px; margin: var(--space-1); background: var(--stroke-default); }
+/* Surface and row styles come from overlay.css. */
+.action-menu-positioner { z-index: 100; }
+.action-menu-separator { height: 1px; margin: var(--space-1) calc(var(--overlay-padding) * -1); background: var(--stroke-default); }

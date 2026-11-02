@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Menu } from "@base-ui/react/menu";
-import { Building2, Check, LogOut, Settings } from "lucide-react";
+import { Check, LogOut, Settings } from "lucide-react";
 import { useAuth } from "../auth/AuthBoundary";
 import { Button } from "./ui/button";
 import { ActionMenuContent } from "./ActionMenuContent";
@@ -44,10 +44,11 @@ export function AccountMenu({ orgId, onOrganizationChange, onSettings }: {
           <Menu.RadioGroup aria-label="Organization" value={orgId} disabled={pending}
             onValueChange={id => { if (id !== orgId) onOrganizationChange(id); }}>
             {session.organizations.map(org => <Menu.RadioItem key={org.id} value={org.id}
-              className="action-menu-item account-organization" closeOnClick>
-              <Building2 size={16} aria-hidden="true" />
-              <span>{org.name}</span>
-              <Menu.RadioItemIndicator><Check size={16} aria-hidden="true" /></Menu.RadioItemIndicator>
+              className="action-menu-item" closeOnClick>
+              <span className="overlay-item-check">
+                <Menu.RadioItemIndicator><Check size={16} aria-hidden="true" /></Menu.RadioItemIndicator>
+              </span>
+              <span className="overlay-item-label">{org.name}</span>
             </Menu.RadioItem>)}
           </Menu.RadioGroup>
         </>}

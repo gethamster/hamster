@@ -6,12 +6,23 @@
 .list-panel-toolbar-right { justify-content: flex-end; gap: var(--space-2); }
 .list-panel-tools { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .list-panel-toolbar-right .list-panel-tools { margin-left: auto; }
-.list-display-trigger { border-radius: var(--radius-control); }
+/* v1 display-settings.tsx:73-158: outline trigger, p-3 panel at least 16rem wide,
+   space-y-4 groups, text-sm medium labels (mb-2), gap-1 chip rows; View chips h-7 px-3
+   with icons, option chips h-6 px-2; selected = secondary fill, others outline. */
+.list-display-trigger { border-radius: var(--radius-pill); }
 .list-display-positioner { z-index: 100; }
-.list-display-popup { padding: var(--space-1_5); border: 1px solid var(--border); border-radius: var(--radius-panel); background: var(--popover); color: var(--popover-foreground); max-width: calc(100vw - var(--space-6)); }
-.list-display-popup > span { display: block; font-size: var(--text-meta); line-height: var(--text-meta--line-height); color: var(--muted-foreground); margin: var(--space-2) var(--space-2) var(--space-1_5); }
-.list-display-popup .page-tabs { margin: 0 0 var(--space-2); flex-wrap: wrap; }
-.list-display-popup .page-tabs:last-child { margin-bottom: 0; }
+.list-display-popup { display: flex; flex-direction: column; gap: var(--space-4); width: max-content; min-width: 16rem; padding: var(--space-3); }
+.list-display-label { margin-bottom: var(--space-2); font-size: var(--text-body); line-height: var(--text-body--line-height); font-weight: var(--weight-medium); color: var(--text-primary); }
+/* Option rows wrap to the width the View row sets instead of stretching the panel. */
+.list-display-chips { display: flex; flex-wrap: wrap; gap: var(--space-1); width: 0; min-width: 100%; }
+.list-display-chips-view { flex-wrap: nowrap; width: auto; }
+.list-display-chip { display: inline-flex; align-items: center; gap: var(--space-1_5); height: var(--height-control-xs); padding-inline: var(--space-2); border: 1px solid var(--stroke-default); border-radius: var(--radius-pill); background: var(--surface-control); color: var(--text-primary); font: inherit; font-size: var(--text-meta); line-height: var(--text-meta--line-height); font-weight: var(--weight-medium); white-space: nowrap; cursor: pointer; transition: background-color var(--duration-fast) var(--ease-standard); }
+.list-display-chips-view .list-display-chip { height: var(--height-control-sm); padding-inline: var(--space-3); }
+.list-display-chip:is(:hover, :focus-visible) { background: var(--hover-solid); }
+.list-display-chip:focus-visible { border-color: var(--stroke-strong); }
+.list-display-chip[aria-pressed="true"] { border-color: transparent; background: var(--surface-selected); }
+.list-display-chip[aria-pressed="true"]:is(:hover, :focus-visible) { background: var(--hover-secondary); }
+.list-display-chip[aria-pressed="true"]:focus-visible { border-color: var(--stroke-strong); }
 /* Group headings inside a list use the v1 small uppercase label. */
 .thread-list-group h2 {
   margin: 0;

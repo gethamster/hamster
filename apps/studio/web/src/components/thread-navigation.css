@@ -1,12 +1,7 @@
 .thread-navigation-positioner { z-index: 100; }
+/* Surface comes from overlay.css. */
 .thread-navigation-popover {
   width: min(280px, calc(100vw - var(--space-8)));
-  padding: var(--space-2);
-  border: 1px solid var(--stroke-default);
-  border-radius: var(--radius-panel);
-  background: var(--surface-control);
-  color: var(--text-primary);
-  box-shadow: 0 8px 28px #00000012;
   text-align: left;
   font-size: var(--text-body);
   line-height: var(--text-body--line-height);

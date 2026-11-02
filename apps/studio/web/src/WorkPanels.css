@@ -41,6 +41,7 @@
   font-size: var(--text-body);
   line-height: var(--text-body--line-height);
 }
+.work-panel-ui select { border-radius: var(--radius-pill); }
 .work-panel-ui textarea:not(.field-shell *) {
   resize: vertical;
 }
@@ -291,37 +292,13 @@
   line-height: var(--text-meta--line-height);
 }
 .artifact-approval-action > button {
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-pill);
 }
 .artifact-approver-positioner {
   z-index: 100;
 }
-.artifact-approver-popup {
-  width: max-content;
-  min-width: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  box-shadow: none;
-}
-.artifact-approver-popup > [role="group"] {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: var(--space-1);
-}
-.artifact-approver-option {
-  width: auto;
-  min-width: 0;
-  justify-content: flex-start;
-  border-radius: var(--radius-control);
-  padding-inline: var(--space-3);
-  background: var(--secondary);
-}
-.artifact-approver-option:hover,
-.artifact-approver-option:focus-visible {
-  background: var(--surface-hover);
-}
+/* Surface and option rows come from components/overlay.css; options are select-like (v1 rounded-md rows). */
+.artifact-approver-option { border-radius: var(--radius-control); }
 
 .artifact-approval-toolbar { flex-wrap: wrap; justify-content: flex-end; }
 .artifact-reviewer-badge {
@@ -335,13 +312,10 @@
   white-space: nowrap;
 }
 
+/* Shared surface from components/overlay.css; this one holds a form, so it keeps v1 p-3. */
 .artifact-review-details {
   width: min(320px, calc(100vw - var(--space-8)));
   padding: var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-panel);
-  background: var(--popover);
-  color: var(--popover-foreground);
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
@@ -349,6 +323,6 @@
 .artifact-review-decision { font-size: var(--text-body); line-height: var(--text-body--line-height); color: var(--muted-foreground); }
 .artifact-review-details p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .artifact-review-actions { display: flex; gap: var(--space-1_5); flex-wrap: wrap; }
-.artifact-review-details button { border-radius: var(--radius-control); }
+.artifact-review-details button { border-radius: var(--radius-pill); }
 
 .artifact-reviewer-static { height: var(--height-control); font-size: var(--text-meta); font-weight: var(--weight-medium); line-height: var(--text-meta--line-height); }

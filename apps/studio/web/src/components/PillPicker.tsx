@@ -2,6 +2,7 @@ import type { RefObject } from "react";
 import { Select } from "@base-ui/react/select";
 import { Check, ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import "./overlay.css";
 import "./pill-picker.css";
 
 export function PillPicker({ value, onChange, options, ariaLabel, disabled = false, autoFocus, portalContainer }: {
@@ -22,11 +23,11 @@ export function PillPicker({ value, onChange, options, ariaLabel, disabled = fal
         <Select.Icon><ChevronDown size={14} /></Select.Icon>
       </Select.Trigger>
       <Select.Portal container={portalContainer}>
-        <Select.Positioner alignItemWithTrigger align="end" className="pill-picker-positioner">
+        <Select.Positioner alignItemWithTrigger={false} align="start" sideOffset={4} collisionPadding={16} className="pill-picker-positioner">
           <Select.Popup className="pill-picker-popup" aria-label={ariaLabel}>
             <Select.List className="pill-picker-list">
               {options.map((option) => (
-                <Select.Item key={option.value} value={option.value} className="pill-picker-option">
+                <Select.Item key={option.value} value={option.value} className="overlay-item pill-picker-option">
                   <Select.ItemText>{option.label}</Select.ItemText>
                   <Select.ItemIndicator><Check size={14} /></Select.ItemIndicator>
                 </Select.Item>
