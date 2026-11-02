@@ -1,4 +1,4 @@
-.settings-backdrop { position: fixed; inset: 0; z-index: 100; background: oklch(0 0 0 / .22); }
+.settings-backdrop { position: fixed; inset: 0; z-index: 100; background: var(--scrim); }
 .settings-panel { position: fixed; z-index: 101; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(68rem, calc(100vw - var(--space-8))); height: min(46rem, calc(100dvh - var(--space-8))); display: grid; grid-template-columns: 200px minmax(0, 1fr); overflow: hidden; border: 1px solid var(--stroke-default); border-radius: var(--radius-panel); background: var(--surface-control); color: var(--text-primary); }
 .settings-navigation { min-height: 0; overflow-y: auto; padding: var(--space-6) var(--space-4); background: var(--surface-page); }
 .settings-navigation h2 { display: flex; align-items: center; min-height: var(--height-control); margin: 0 var(--space-2) var(--space-6); font-family: var(--font-heading); font-size: var(--text-heading); line-height: var(--text-heading--line-height); font-weight: var(--weight-semibold); }

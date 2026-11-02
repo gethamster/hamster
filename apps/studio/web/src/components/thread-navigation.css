@@ -45,7 +45,7 @@
   color: var(--text-primary);
 }
 .thread-message-dialog::backdrop {
-  background: #0006;
+  background: var(--scrim);
 }
 .thread-message-dialog-content {
   display: grid;
