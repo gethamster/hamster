@@ -309,9 +309,12 @@ class CohortCluster(Cluster):
         require(0 < len(pods) <= 32, 'Unexpected cohort pod population')
         roles = {'sandbox-access': 'access', 'sandbox-preview': 'preview', 'tls-proxy': 'nginx',
                  'proxy': 'nginx', 'private-config': 'nginx', 'identity-files': 'nginx', 'gateway': 'gateway',
-                 'bootstrap': 'gateway', 'trust': 'adapter', 'kata-adapter': 'adapter', 'controller': 'adapter'}
+                 'bootstrap': 'gateway', 'trust': 'adapter', 'kata-adapter': 'adapter', 'controller': 'adapter',
+                 'model-broker': 'broker', 'broker-runtime-files': 'materializer'}
         seen = set()
         allowed = {'access', 'preview', 'nginx'} if self.row['cluster'] == 'systems' else {'gateway', 'adapter'}
+        if self.row['cluster'] == 'systems' and 'broker' in self.image_proofs:
+            allowed |= {'broker', 'materializer'}
         for pod in pods:
             metadata, spec, status = (pod.get(key, {}) for key in ('metadata', 'spec', 'status'))
             require(metadata.get('namespace') == self.namespace and metadata.get('uid')
@@ -347,8 +350,9 @@ class CohortCluster(Cluster):
 
 
 def snapshot_cohort(descriptor, images, directory):
-    require(isinstance(images, dict) and set(images) == {'access', 'preview', 'gateway', 'adapter', 'nginx'},
-            'All five cohort dependency image pins are required')
+    required = {'access', 'preview', 'gateway', 'adapter', 'nginx'}
+    require(isinstance(images, dict) and set(images) in (required, required | {'broker', 'materializer'}),
+            'All five cohort dependency image pins and any optional broker/materializer pair are required')
     rows = cohort_namespaces(descriptor)
     proofs = {name: dependency_proof(reference) for name, reference in images.items()}
     namespaces = []
