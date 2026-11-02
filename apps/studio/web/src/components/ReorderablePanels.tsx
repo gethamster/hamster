@@ -64,6 +64,9 @@ function persist(scope: string, layout: Layout) {
     return false;
   }
 }
+/** Panes stack vertically at this width; reorderable-panels.css uses the same breakpoint. */
+export const STACKED_PANES_QUERY = "(max-width: 700px)";
+
 const arrowSide: Record<string, Side> = {
   ArrowLeft: "left",
   ArrowRight: "right",
@@ -99,7 +102,7 @@ export function ReorderablePanels({
   );
   const multiple = visible.length > 1;
   const [narrow, setNarrow] = useState(
-    () => window.matchMedia("(max-width: 700px)").matches,
+    () => window.matchMedia(STACKED_PANES_QUERY).matches,
   );
   const orientation = narrow ? "vertical" : requested.orientation;
   const container = useRef<HTMLDivElement>(null);
@@ -167,7 +170,7 @@ export function ReorderablePanels({
     setResizing(false);
   }
   useEffect(() => {
-    const media = window.matchMedia("(max-width: 700px)");
+    const media = window.matchMedia(STACKED_PANES_QUERY);
     const update = () => setNarrow(media.matches);
     media.addEventListener("change", update);
     return () => media.removeEventListener("change", update);
