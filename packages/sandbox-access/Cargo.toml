@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 system-identity = { path = "../identity" }
 system-sandbox-network-profile = { path = "../../apps/agent/extensions/sandbox-network-profile" }
+system-sandbox-placement-policy = { path = "../../apps/agent/extensions/sandbox-placement-policy" }
 anyhow = "1"
 async-stream = "0.3"
 axum = "0.8"

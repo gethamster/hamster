@@ -12,7 +12,7 @@ pub(crate) async fn registry(State(app): State<App>) -> Result<impl IntoResponse
     for (tenant, registration) in registrations {
         if app
             .store
-            .for_principal(&registration.principal)
+            .caller(&registration.principal)
             .map_err(|_| unavailable())?
             .is_none()
         {
@@ -38,7 +38,7 @@ pub(crate) async fn registry(State(app): State<App>) -> Result<impl IntoResponse
         }
         active = true;
     }
-    if active && app.config.network_profile.is_some() {
+    if active && app.config.policy_broker() {
         let principal = app.identity.policy_principal();
         let (audience, subjects) = issuers
             .entry(principal.issuer().to_owned())
@@ -77,6 +77,7 @@ mod tests {
             principal: principal.clone(),
             audience: fixture.app.config.audience.clone(),
             owner_subject: Some("other-owner".into()),
+            studio_subject: None,
             issuer_ca_pem: None,
         };
         fixture

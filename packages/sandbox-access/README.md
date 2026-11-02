@@ -223,6 +223,51 @@ the wait and cancels it on revocation; a longer lifecycle deadline does not
 extend credentials or suppress authority checks. Clients should allow a small
 margin beyond the proxy deadline to receive its bounded failure response.
 
+## Owner placements and member credentials
+
+Every tenant principal is resolved to its registered role. The **runtime**
+principal keeps the method set above. The optional **sandbox owner**
+(`identity.owner_subject`, the System lifecycle owner) may only
+Create/Get/Delete/Start/StopSandbox, ExecSandbox(Interactive) and ForwardTcp.
+The optional **Studio** principal (`identity.studio_subject`) may only
+Create/Update/DeleteProvider. Each call still carries its own tenant Zitadel
+token, the `x-studio-*` context headers, and fresh Studio authorization; the
+Studio subject is not published to the gateway federation registry.
+
+An owner CreateSandbox must name an explicit template image and a native policy
+that exactly equal one operator `owner_placements` entry:
+
+```json
+"owner_placements": [
+  {"image": "registry.example/thread-minion@sha256:…", "policy_file": "/etc/access/thread-minion.yaml"},
+  {"image": "registry.example/team-workspace@sha256:…", "policy_file": "/etc/access/team-workspace.yaml"}
+],
+"owner_installation_providers": ["vertex"]
+```
+
+Policy files use the OpenShell policy format and are encoded with
+`system-sandbox-placement-policy`, which the owner shares; unsupported keys fail
+closed. Only `template.image`, `policy`, `providers` and `command` may be set.
+Providers must be operator-listed installation providers or member
+subscriptions named `claude-sub-<12 hex>`; member providers are forwarded to
+Studio as `providers` for authorization against the requesting actor.
+
+With `"provider_broker": true`, Studio may write member subscriptions:
+type `claude-subscription`, name `claude-sub-<12 hex>`, exactly one
+`CLAUDE_CODE_OAUTH_TOKEN` credential. The authorization action is `credential`
+with the provider name as `sandbox_ref`. Provider mutations need Workspace Admin,
+so Access forwards them with its separate policy principal token after Studio
+approves, exactly as for scoped UpdateConfig; enabling the broker therefore
+enrolls the policy principal as Workspace Admin like the network profile does.
+The gateway keeps placeholder injection, so guests see only placeholders.
+
+The `local` deployment profile (one `instance_id`, loopback listener) is for
+`cargo dev`. It changes transport only: the issuer, gateway and Studio
+endpoints must be loopback and may use plain HTTP, a loopback HTTP Studio needs
+no pinned CA, and guest images may be local image IDs (`sha256:…`). Token
+verification, Google provisioner enrollment and Studio authorization are
+unchanged.
+
 ## Verification and limits
 
 ```sh

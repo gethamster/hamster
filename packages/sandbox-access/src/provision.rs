@@ -172,7 +172,7 @@ pub async fn enroll(
     input.validate(&binding)?;
     let _expected_members = expected_members(
         &binding,
-        app.config.network_profile.is_some(),
+        app.config.policy_broker(),
         app.config.deployment_profile,
     )?;
     let endpoint = crate::proxy::studio_endpoint(&app.config, &binding);
@@ -205,7 +205,10 @@ pub async fn enroll(
         }
         binding.studio_ca_pem = Some(certificate);
     }
-    if binding.studio_ca_pem.is_none() {
+    // Only a local installation may authorize against loopback Studio without TLS.
+    let plain_local = app.config.deployment_profile == crate::config::DeploymentProfile::Local
+        && endpoint.starts_with("http://");
+    if binding.studio_ca_pem.is_none() && !plain_local {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
             "studio_certificate_required",
@@ -262,7 +265,7 @@ pub async fn enroll(
     ensure_members(
         &mut client,
         &binding,
-        app.config.network_profile.is_some(),
+        app.config.policy_broker(),
         app.config.deployment_profile,
     )
     .await?;
@@ -278,7 +281,7 @@ pub async fn enroll(
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
     use axum::response::IntoResponse;
     Ok(([("cache-control","no-store")], Json(
-        json!({"tenant_id":binding.tenant_id,"workspace_id":binding.workspace_id,"team_namespace":binding.team_namespace,"sandbox_namespace":binding.sandbox_namespace,"principal":principal,"audience":registration.audience,"owner_subject":registration.owner_subject,"workload_template":crate::templates::NAME,"workload_template_version":template_version,"sandbox_image":app.config.sandbox_image}),
+        json!({"tenant_id":binding.tenant_id,"workspace_id":binding.workspace_id,"team_namespace":binding.team_namespace,"sandbox_namespace":binding.sandbox_namespace,"principal":principal,"audience":registration.audience,"owner_subject":registration.owner_subject,"studio_subject":registration.studio_subject,"workload_template":crate::templates::NAME,"workload_template_version":template_version,"sandbox_image":app.config.sandbox_image}),
     )).into_response())
 }
 

@@ -298,6 +298,10 @@ pub(crate) async fn fixture() -> Fixture {
         sandbox_resource_profile: Default::default(),
         network_profile_file: None,
         network_profile: None,
+        owner_placements: Vec::new(),
+        owner_policies: Vec::new(),
+        owner_installation_providers: Default::default(),
+        provider_broker: false,
         studio_endpoint_template: format!("{base}/tenant/{{tenant}}/internal/sandbox/authorize"),
         google_audience: base,
         provisioner_emails: ["manager@example.iam.gserviceaccount.com".into()].into(),
@@ -327,6 +331,7 @@ pub(crate) async fn fixture() -> Fixture {
             "tenant-a",
             &system_sandbox_access::store::Registration {
                 owner_subject: None,
+                studio_subject: None,
                 principal: system_identity::Principal::new(&config.issuer, "tenant:tenant-a")
                     .expect("valid test fixture"),
                 audience: config.audience.clone(),
@@ -1271,6 +1276,7 @@ async fn standalone_studio_keeps_request_identity_and_workspace_checks() {
             "studio",
             &system_sandbox_access::store::Registration {
                 owner_subject: None,
+                studio_subject: None,
                 principal: system_identity::Principal::new(&config.issuer, "tenant:tenant-a")
                     .expect("valid test fixture"),
                 audience: config.audience.clone(),

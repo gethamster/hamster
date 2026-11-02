@@ -13,15 +13,30 @@ pub enum DeploymentProfile {
     Hosted,
     /// One operator-named instance with fixed loopback TLS authorities.
     Standalone,
+    /// One developer instance (`cargo dev`) whose services all listen on loopback.
+    /// Authentication is unchanged; only loopback transports may omit TLS.
+    Local,
 }
 impl DeploymentProfile {
     /// Validate an ID within the operator-selected deployment boundary.
     pub fn tenant_name(self, tenant: &str) -> anyhow::Result<String> {
         match self {
             Self::Hosted => tenant_name(tenant),
-            Self::Standalone => instance_name(tenant),
+            Self::Standalone | Self::Local => instance_name(tenant),
         }
     }
+    /// Whether the deployment serves exactly one operator-named instance.
+    pub fn single_instance(self) -> bool {
+        self != Self::Hosted
+    }
+}
+
+/// One operator-pinned image and native policy the lifecycle owner may place.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerPlacement {
+    pub image: String,
+    pub policy_file: PathBuf,
 }
 
 /// Operator-selected capacities; enrollment callers cannot select or enlarge them.
@@ -79,6 +94,18 @@ pub struct Config {
     /// Validated profile captured once at startup, never read from request data.
     #[serde(skip)]
     pub network_profile: Option<crate::network_profile::Profile>,
+    /// Thread and team images with their exact policies; absent means no owner placement.
+    #[serde(default)]
+    pub owner_placements: Vec<OwnerPlacement>,
+    /// Canonical policy bytes per placement, loaded once at startup.
+    #[serde(skip)]
+    pub owner_policies: Vec<(String, Vec<u8>)>,
+    /// Installation provider names the owner may attach to any placement (e.g. Vertex).
+    #[serde(default)]
+    pub owner_installation_providers: BTreeSet<String>,
+    /// Broker Studio's member provider writes through the policy principal.
+    #[serde(default)]
+    pub provider_broker: bool,
     pub studio_endpoint_template: String,
     pub google_audience: String,
     pub provisioner_emails: BTreeSet<String>,
@@ -114,8 +141,17 @@ impl Config {
             .as_deref()
             .map(crate::network_profile::Profile::load)
             .transpose()?;
+        let owner_policies = config
+            .owner_placements
+            .iter()
+            .map(|placement| {
+                system_sandbox_placement_policy::SandboxPolicy::load(&placement.policy_file)
+                    .map(|policy| (placement.image.clone(), policy.canonical()))
+            })
+            .collect::<anyhow::Result<_>>()?;
         let config = Self {
             network_profile,
+            owner_policies,
             ..config
         };
         config.validate()?;
@@ -125,12 +161,26 @@ impl Config {
     pub fn validate(&self) -> anyhow::Result<()> {
         match (self.deployment_profile, self.instance_id.as_deref()) {
             (DeploymentProfile::Hosted, None) => {}
-            (DeploymentProfile::Standalone, Some(instance)) => {
+            (DeploymentProfile::Standalone | DeploymentProfile::Local, Some(instance)) => {
                 instance_name(instance)?;
             }
-            _ => anyhow::bail!("standalone deployments require an explicit instance_id"),
+            _ => anyhow::bail!("single-instance deployments require an explicit instance_id"),
         }
-        validate_image(&self.sandbox_image)?;
+        let local = self.deployment_profile == DeploymentProfile::Local;
+        validate_image(&self.sandbox_image, local)?;
+        ensure!(
+            self.owner_placements.len() == self.owner_policies.len(),
+            "owner placement policies must be loaded before startup"
+        );
+        for placement in &self.owner_placements {
+            validate_image(&placement.image, local)?;
+        }
+        for provider in &self.owner_installation_providers {
+            ensure!(
+                provider_name(provider) && !provider.starts_with("claude-sub-"),
+                "invalid installation provider"
+            );
+        }
         ensure!(
             self.sandbox_resource_profile != SandboxResourceProfile::Standalone32Cpu128Gib
                 || self.deployment_profile == DeploymentProfile::Standalone,
@@ -153,10 +203,30 @@ impl Config {
             (1..=30).contains(&self.authorization_recheck_seconds),
             "authorization recheck must be within 30 seconds"
         );
-        for endpoint in [&self.issuer, &self.gateway_endpoint, &self.google_audience] {
-            secure_url(endpoint)?;
+        if local {
+            ensure!(
+                self.listen.ip().is_loopback(),
+                "the local profile listens only on loopback"
+            );
+            for endpoint in [
+                &self.issuer,
+                &self.gateway_endpoint,
+                &self.studio_endpoint_template,
+            ] {
+                loopback_url(endpoint)?;
+            }
+            ensure!(
+                self.studio_endpoint_template
+                    .ends_with("/internal/sandbox/authorize"),
+                "fixed Studio authorization path required"
+            );
+        } else {
+            for endpoint in [&self.issuer, &self.gateway_endpoint, &self.google_audience] {
+                secure_url(endpoint)?;
+            }
         }
         match self.deployment_profile {
+            DeploymentProfile::Local => {}
             DeploymentProfile::Hosted => {
                 ensure!(
                     self.studio_endpoint_template.matches("{tenant}").count()
@@ -214,7 +284,35 @@ impl Config {
         Ok(())
     }
 }
-fn validate_image(value: &str) -> anyhow::Result<()> {
+impl Config {
+    /// Whether the separate policy principal holds Workspace Admin membership.
+    pub fn policy_broker(&self) -> bool {
+        self.network_profile.is_some() || self.provider_broker
+    }
+}
+
+/// Provider-safe names: lowercase letters, digits and '-'.
+pub fn provider_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 63
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn validate_image(value: &str, local: bool) -> anyhow::Result<()> {
+    // A developer machine places locally built images by their immutable image ID.
+    if local && let Some(id) = value.strip_prefix("sha256:") {
+        ensure!(
+            id.len() == 64
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            "invalid local image ID"
+        );
+        return Ok(());
+    }
     let (image, digest) = value
         .rsplit_once("@sha256:")
         .context("sandbox image must be pinned by digest")?;
@@ -230,6 +328,19 @@ fn validate_image(value: &str) -> anyhow::Result<()> {
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
         "invalid sandbox image digest"
+    );
+    Ok(())
+}
+fn loopback_url(value: &str) -> anyhow::Result<()> {
+    let url = Url::parse(value)?;
+    ensure!(
+        matches!(url.scheme(), "http" | "https")
+            && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "loopback endpoint without credentials required"
     );
     Ok(())
 }
@@ -293,7 +404,11 @@ mod tests {
     #[test]
     fn guest_images_require_an_immutable_oci_digest() {
         assert!(
-            validate_image(&format!("registry.example/guest@sha256:{}", "a".repeat(64))).is_ok()
+            validate_image(
+                &format!("registry.example/guest@sha256:{}", "a".repeat(64)),
+                false
+            )
+            .is_ok()
         );
         for image in [
             "registry.example/guest:latest",
@@ -301,8 +416,17 @@ mod tests {
             "https://registry.example/guest@sha256:abc",
             "registry.example/guest@sha256:ABC",
         ] {
-            assert!(validate_image(image).is_err(), "reject {image}");
+            assert!(validate_image(image, false).is_err(), "reject {image}");
         }
+        let id = format!("sha256:{}", "b".repeat(64));
+        assert!(
+            validate_image(&id, false).is_err(),
+            "hosted guests need a registry digest"
+        );
+        assert!(
+            validate_image(&id, true).is_ok(),
+            "local guests use their image ID"
+        );
     }
 
     #[test]

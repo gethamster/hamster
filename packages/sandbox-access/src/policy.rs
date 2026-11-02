@@ -1,7 +1,8 @@
 //! Decode every admitted gRPC message before crossing the tenant boundary.
-use crate::network_profile::Profile;
+use crate::{network_profile::Profile, store::Caller};
 use anyhow::{Context, bail, ensure};
 use prost_reflect::{DescriptorPool, DynamicMessage, Value};
+use std::collections::BTreeSet;
 
 #[path = "policy_network.rs"]
 mod network;
@@ -19,15 +20,77 @@ pub struct Operation {
     pub request_id: Option<String>,
     /// Canonical policy requested by a scoped network mutation.
     pub update_profile: Option<Profile>,
+    /// Member subscription providers an owner placement attaches; Studio authorizes them.
+    pub providers: Vec<String>,
 }
 /// Per-call parser that prevents retargeting a bidirectional stream.
 pub struct Policy {
     descriptor: prost_reflect::MessageDescriptor,
+    pool: DescriptorPool,
     operation: Option<Operation>,
     workspace: String,
     method: String,
     network_profile: Option<Profile>,
+    caller: Caller,
+    owner: OwnerRules,
 }
+
+/// Operator-pinned placements and installation credentials for the lifecycle owner.
+#[derive(Clone, Default)]
+pub struct OwnerRules {
+    pub policies: Vec<(String, Vec<u8>)>,
+    pub installation_providers: BTreeSet<String>,
+}
+impl OwnerRules {
+    pub fn from_config(config: &crate::config::Config) -> Self {
+        Self {
+            policies: config.owner_policies.clone(),
+            installation_providers: config.owner_installation_providers.clone(),
+        }
+    }
+}
+
+const RUNTIME_METHODS: &[&str] = &[
+    "CreateSandbox",
+    "GetSandbox",
+    "DeleteSandbox",
+    "StartSandbox",
+    "StopSandbox",
+    "ExecSandbox",
+    "ExecSandboxInteractive",
+    "ForwardTcp",
+    "CreateSshSession",
+    "UpdateConfig",
+    "GetSandboxPolicyStatus",
+];
+/// Whole thread and team environments: lifecycle, boot uploads and private ingress.
+const OWNER_METHODS: &[&str] = &[
+    "CreateSandbox",
+    "GetSandbox",
+    "DeleteSandbox",
+    "StartSandbox",
+    "StopSandbox",
+    "ExecSandbox",
+    "ExecSandboxInteractive",
+    "ForwardTcp",
+];
+/// Member coding subscriptions, written through the policy principal's admin authority.
+const STUDIO_METHODS: &[&str] = &["CreateProvider", "UpdateProvider", "DeleteProvider"];
+/// The only member credential shape Studio may broker.
+const MEMBER_PROVIDER_PREFIX: &str = "claude-sub-";
+const MEMBER_PROVIDER_TYPE: &str = "claude-subscription";
+const MEMBER_PROVIDER_CREDENTIAL: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+
+/// A member subscription provider: `claude-sub-` and 12 lowercase hex digits.
+pub fn member_provider(name: &str) -> bool {
+    name.strip_prefix(MEMBER_PROVIDER_PREFIX).is_some_and(|id| {
+        id.len() == 12
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
 impl Policy {
     /// Select an explicitly supported method. Unknown and administrative methods are rejected.
     pub fn new(method: &str, workspace: &str) -> anyhow::Result<Self> {
@@ -39,23 +102,28 @@ impl Policy {
         workspace: &str,
         profile: Option<&Profile>,
     ) -> anyhow::Result<Self> {
-        ensure!(
-            [
-                "CreateSandbox",
-                "GetSandbox",
-                "DeleteSandbox",
-                "StartSandbox",
-                "StopSandbox",
-                "ExecSandbox",
-                "ExecSandboxInteractive",
-                "ForwardTcp",
-                "CreateSshSession",
-                "UpdateConfig",
-                "GetSandboxPolicyStatus"
-            ]
-            .contains(&method),
-            "unsupported method"
-        );
+        Self::for_caller(
+            method,
+            workspace,
+            Caller::Runtime,
+            profile,
+            OwnerRules::default(),
+        )
+    }
+    /// Admit only the methods the caller's registered role may use.
+    pub fn for_caller(
+        method: &str,
+        workspace: &str,
+        caller: Caller,
+        profile: Option<&Profile>,
+        owner: OwnerRules,
+    ) -> anyhow::Result<Self> {
+        let allowed = match caller {
+            Caller::Runtime => RUNTIME_METHODS,
+            Caller::Owner => OWNER_METHODS,
+            Caller::Studio => STUDIO_METHODS,
+        };
+        ensure!(allowed.contains(&method), "unsupported method");
         let pool = DescriptorPool::decode(
             include_bytes!(concat!(env!("OUT_DIR"), "/openshell.bin")).as_ref(),
         )?;
@@ -69,10 +137,13 @@ impl Policy {
             .input();
         Ok(Self {
             descriptor,
+            pool,
             operation: None,
             workspace: workspace.to_owned(),
             method: method.to_owned(),
             network_profile: profile.map(Profile::canonical).transpose()?,
+            caller,
+            owner,
         })
     }
     /// Validate one complete uncompressed protobuf message and retain its target.
@@ -118,6 +189,9 @@ impl Policy {
             text(&nested(&target, "workspace_scope")?, "workspace")?
         };
         ensure!(workspace == self.workspace, "workspace mismatch");
+        if self.caller == Caller::Studio {
+            return self.accept_provider(&target);
+        }
         let sandbox_ref = if [
             "CreateSandbox",
             "GetSandbox",
@@ -139,13 +213,18 @@ impl Policy {
                     .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
             "explicit sandbox name required"
         );
+        let mut providers = Vec::new();
         if self.method == "CreateSandbox" {
             ensure!(
                 !target.has_field_by_name("service_exposures"),
                 "direct service exposure denied"
             );
             let spec = nested(&target, "spec")?;
-            validate_network_policy(&nested(&spec, "policy")?, self.network_profile.as_ref())?;
+            if self.caller == Caller::Owner {
+                providers = self.validate_placement(&target, &spec)?;
+            } else {
+                validate_network_policy(&nested(&spec, "policy")?, self.network_profile.as_ref())?;
+            }
         }
         let update_profile = if self.method == "UpdateConfig" {
             network::validate_update(&target)?;
@@ -175,9 +254,138 @@ impl Policy {
                 None
             },
             update_profile,
+            providers,
         };
         self.operation = Some(operation.clone());
         Ok(operation)
+    }
+
+    /// An owner placement must be an exact operator-pinned image and native policy.
+    /// Returns the member providers Studio must authorize for the thread's actor.
+    fn validate_placement(
+        &self,
+        target: &DynamicMessage,
+        spec: &DynamicMessage,
+    ) -> anyhow::Result<Vec<String>> {
+        closed(target, &["workspace_scope", "spec", "name", "request_id"])?;
+        closed(spec, &["template", "policy", "providers", "command"])?;
+        let template = nested(spec, "template")?;
+        closed(&template, &["image"])?;
+        let image = text(&template, "image")?;
+        let policy = nested(spec, "policy")?;
+        ensure!(
+            policy.unknown_fields().next().is_none(),
+            "unknown native policy field"
+        );
+        let descriptor = self
+            .pool
+            .get_message_by_name("openshell.sandbox.v1.SandboxPolicy")
+            .context("missing native policy descriptor")?;
+        let pinned = self.owner.policies.iter().any(|(pinned_image, bytes)| {
+            pinned_image == &image
+                && DynamicMessage::decode(descriptor.clone(), bytes.as_slice())
+                    .is_ok_and(|pinned| pinned == policy)
+        });
+        ensure!(
+            pinned,
+            "placement differs from operator-pinned image and policy"
+        );
+        ensure!(
+            !strings(spec, "command")?.is_empty(),
+            "placement requires an explicit command"
+        );
+        let mut members = Vec::new();
+        for provider in strings(spec, "providers")? {
+            if member_provider(&provider) {
+                members.push(provider);
+            } else {
+                ensure!(
+                    self.owner.installation_providers.contains(&provider),
+                    "provider is not attachable"
+                );
+            }
+        }
+        Ok(members)
+    }
+
+    /// Studio may create, replace or delete only member subscription providers.
+    fn accept_provider(&mut self, target: &DynamicMessage) -> anyhow::Result<Operation> {
+        let name = if self.method == "DeleteProvider" {
+            closed(
+                target,
+                &["name", "workspace_scope", "allow_missing", "request_id"],
+            )?;
+            text(target, "name")?
+        } else {
+            closed(target, &["provider", "workspace_scope", "request_id"])?;
+            let provider = nested(target, "provider")?;
+            closed(&provider, &["metadata", "type", "credentials"])?;
+            let metadata = nested(&provider, "metadata")?;
+            closed(&metadata, &["name"])?;
+            let kind = match provider.get_field_by_name("type").as_deref() {
+                Some(Value::String(kind)) => kind.clone(),
+                _ => String::new(),
+            };
+            ensure!(
+                kind == MEMBER_PROVIDER_TYPE
+                    || (self.method == "UpdateProvider" && kind.is_empty()),
+                "unsupported provider type"
+            );
+            let Some(Value::Map(credentials)) = provider
+                .get_field_by_name("credentials")
+                .as_deref()
+                .cloned()
+            else {
+                bail!("provider credentials required")
+            };
+            ensure!(
+                credentials.len() == 1
+                    && credentials.iter().all(|(key, value)| {
+                        matches!(key, prost_reflect::MapKey::String(key) if key == MEMBER_PROVIDER_CREDENTIAL)
+                            && matches!(value, Value::String(value) if !value.is_empty() && value.len() <= 4096)
+                    }),
+                "unsupported provider credential"
+            );
+            text(&metadata, "name")?
+        };
+        ensure!(member_provider(&name), "only member subscription providers");
+        let operation = Operation {
+            action: "credential",
+            sandbox_ref: name,
+            method: self.method.clone(),
+            request_id: None,
+            update_profile: None,
+            providers: Vec::new(),
+        };
+        self.operation = Some(operation.clone());
+        Ok(operation)
+    }
+}
+
+/// Reject unset-by-design fields and unknown protobuf data in a message.
+fn closed(message: &DynamicMessage, names: &[&str]) -> anyhow::Result<()> {
+    ensure!(
+        message.unknown_fields().next().is_none(),
+        "unknown protobuf field"
+    );
+    ensure!(
+        message
+            .fields()
+            .all(|(field, _)| names.contains(&field.name())),
+        "unsupported request field"
+    );
+    Ok(())
+}
+fn strings(message: &DynamicMessage, name: &str) -> anyhow::Result<Vec<String>> {
+    match message.get_field_by_name(name).as_deref() {
+        Some(Value::List(values)) => values
+            .iter()
+            .map(|value| match value {
+                Value::String(value) => Ok(value.clone()),
+                _ => bail!("invalid string list"),
+            })
+            .collect(),
+        _ => bail!("invalid string list"),
     }
 }
 
@@ -283,6 +491,133 @@ mod tests {
         );
         assert!(policy.accept(&data).is_ok());
         assert!(policy.accept(&start).is_err());
+    }
+    const PINNED: &str = "version: 1\nlandlock:\n  compatibility: hard_requirement\nnetwork_policies:\n  claude_code:\n    name: claude_code\n    binaries:\n      - path: /usr/local/bin/claude\n    endpoints:\n      - host: api.anthropic.com\n        port: 443\n        protocol: rest\n        access: read-write\n        enforcement: enforce\n";
+    fn owner_rules() -> OwnerRules {
+        let policy = system_sandbox_placement_policy::SandboxPolicy::parse(PINNED)
+            .expect("test fixture succeeds");
+        OwnerRules {
+            policies: vec![("registry/thread@sha256:aa".into(), policy.canonical())],
+            installation_providers: ["vertex".to_owned()].into(),
+        }
+    }
+    fn placement(image: &str, policy: &str, providers: &[&str]) -> Vec<u8> {
+        let policy = system_sandbox_placement_policy::SandboxPolicy::parse(policy)
+            .expect("test fixture succeeds")
+            .canonical();
+        CreateSandboxRequest {
+            workspace_scope: scope("mine"),
+            name: "tm-0123456789ab".into(),
+            spec: Some(SandboxSpec {
+                template: Some(SandboxTemplate {
+                    image: image.into(),
+                    ..Default::default()
+                }),
+                policy: Some(
+                    prost::Message::decode(policy.as_slice()).expect("test fixture succeeds"),
+                ),
+                providers: providers.iter().map(|p| (*p).to_owned()).collect(),
+                command: vec!["/usr/local/bin/system-minion-entry".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+        .encode_to_vec()
+    }
+    fn owner(method: &str) -> anyhow::Result<Policy> {
+        Policy::for_caller(method, "mine", Caller::Owner, None, owner_rules())
+    }
+    #[test]
+    fn owner_places_only_pinned_images_and_policies() {
+        let operation = owner("CreateSandbox")
+            .expect("test fixture succeeds")
+            .accept(&placement(
+                "registry/thread@sha256:aa",
+                PINNED,
+                &["vertex", "claude-sub-0123456789ab"],
+            ))
+            .expect("test fixture succeeds");
+        assert_eq!(operation.providers, ["claude-sub-0123456789ab"]);
+        let wider = PINNED.replace("api.anthropic.com", "example.com");
+        for request in [
+            placement("registry/other@sha256:aa", PINNED, &[]),
+            placement("registry/thread@sha256:aa", &wider, &[]),
+            placement("registry/thread@sha256:aa", PINNED, &["github"]),
+            placement("registry/thread@sha256:aa", PINNED, &["claude-sub-XYZ"]),
+        ] {
+            assert!(
+                owner("CreateSandbox")
+                    .expect("test fixture succeeds")
+                    .accept(&request)
+                    .is_err()
+            );
+        }
+        for method in [
+            "UpdateConfig",
+            "CreateSshSession",
+            "CreateProvider",
+            "ListSandboxes",
+        ] {
+            assert!(owner(method).is_err(), "{method}");
+        }
+    }
+    #[test]
+    fn studio_writes_only_member_subscription_credentials() {
+        let studio = |method| {
+            Policy::for_caller(method, "mine", Caller::Studio, None, OwnerRules::default())
+        };
+        let create = |name: &str, kind: &str, key: &str| {
+            CreateProviderRequest {
+                workspace_scope: scope("mine"),
+                provider: Some(crate::proto::openshell::datamodel::v1::Provider {
+                    metadata: Some(crate::proto::openshell::datamodel::v1::ObjectMeta {
+                        name: name.into(),
+                        ..Default::default()
+                    }),
+                    r#type: kind.into(),
+                    credentials: [(key.to_owned(), "secret".to_owned())].into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }
+            .encode_to_vec()
+        };
+        let operation = studio("CreateProvider")
+            .expect("test fixture succeeds")
+            .accept(&create(
+                "claude-sub-0123456789ab",
+                "claude-subscription",
+                "CLAUDE_CODE_OAUTH_TOKEN",
+            ))
+            .expect("test fixture succeeds");
+        assert_eq!(
+            (operation.action, operation.sandbox_ref.as_str()),
+            ("credential", "claude-sub-0123456789ab")
+        );
+        for request in [
+            create("vertex", "claude-subscription", "CLAUDE_CODE_OAUTH_TOKEN"),
+            create(
+                "claude-sub-0123456789ab",
+                "github",
+                "CLAUDE_CODE_OAUTH_TOKEN",
+            ),
+            create("claude-sub-0123456789ab", "claude-subscription", "OTHER"),
+        ] {
+            assert!(
+                studio("CreateProvider")
+                    .expect("test fixture succeeds")
+                    .accept(&request)
+                    .is_err()
+            );
+        }
+        for method in [
+            "CreateSandbox",
+            "ExecSandbox",
+            "GetProviderCredentials",
+            "ConfigureProviderRefresh",
+        ] {
+            assert!(studio(method).is_err(), "{method}");
+        }
     }
     #[test]
     fn no_empty_or_all_workspace_fallback() {

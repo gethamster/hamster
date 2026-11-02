@@ -24,6 +24,7 @@ fn principals_keep_issuer_identity_and_cannot_move_between_tenants() {
     );
     let registration = Registration {
         owner_subject: None,
+        studio_subject: None,
         principal: principal.clone(),
         audience: "api".into(),
         issuer_ca_pem: None,
@@ -63,6 +64,7 @@ fn principals_keep_issuer_identity_and_cannot_move_between_tenants() {
         principal: system_identity::Principal::new(principal.issuer(), "new-runtime")
             .expect("valid test fixture"),
         owner_subject: Some(principal.subject().into()),
+        studio_subject: None,
         audience: registration.audience.clone(),
         issuer_ca_pem: None,
     };

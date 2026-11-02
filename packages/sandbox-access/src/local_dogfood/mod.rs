@@ -111,6 +111,10 @@ impl FixtureConfig {
                 .as_deref()
                 .map(crate::network_profile::Profile::load)
                 .transpose()?,
+            owner_placements: Vec::new(),
+            owner_policies: Vec::new(),
+            owner_installation_providers: Default::default(),
+            provider_broker: false,
             studio_endpoint_template: format!(
                 "{access_origin}/dogfood/tenant/{{tenant}}/internal/sandbox/authorize"
             ),
@@ -151,6 +155,7 @@ async fn serve_real_gateway() -> Result<()> {
         &binding.tenant_id,
         &crate::store::Registration {
             owner_subject: None,
+            studio_subject: None,
             principal: service.principal().clone(),
             audience: service.audience().to_owned(),
             issuer_ca_pem: Some(fs::read_to_string(&config.private_ca_file)?),
