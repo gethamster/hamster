@@ -22,6 +22,23 @@ const ORGANIZATION: &str = "11111111-1111-4111-8111-111111111111";
 const CONVERSATION: &str = "22222222-2222-4222-8222-222222222222";
 const ACTOR: &str = "33333333-3333-4333-8333-333333333333";
 const SECRET: &str = "synthetic-native-budget-boundary-secret-not-a-credential";
+/// The agent's own principal, which signs its broker callbacks.
+const AGENT_ISSUER: &str = "https://identity.native-budget.invalid";
+const AGENT_SUBJECT: &str = "native-budget-agent";
+
+fn agent_principal() -> system_identity::Principal {
+    system_identity::Principal::new(AGENT_ISSUER, AGENT_SUBJECT).unwrap()
+}
+
+/// Studio's principal, which the agent requires on every verified session.
+fn studio_principal() -> system_identity::Principal {
+    system_identity::Principal::new(AGENT_ISSUER, "native-budget-studio").unwrap()
+}
+
+/// Directional proof keys, derived as the installation derives them.
+fn proof_key(direction: &str) -> system_identity::proof::SigningKey {
+    system_identity::proof::SigningKey::derive(SECRET, direction).unwrap()
+}
 #[path = "native_budget_boundary/completion.rs"]
 mod completion;
 
@@ -68,10 +85,10 @@ fn policy(kind: &str) -> Value {
 fn auth() -> SessionAuthContext {
     SessionAuthContext {
         authenticator: "studio-service".into(),
-        issuer: Some("studio".into()),
+        issuer: Some(studio_principal().issuer().into()),
         principal_type: "service".into(),
-        principal_id: format!("studio:{ORGANIZATION}:{CONVERSATION}"),
-        subject: None,
+        principal_id: studio_principal().gateway_subject(),
+        subject: Some(studio_principal().subject().into()),
         attributes: [
             ("studio_organization_id", ORGANIZATION),
             ("studio_conversation_id", CONVERSATION),
@@ -242,16 +259,15 @@ async fn broker(
     headers: axum::http::HeaderMap,
     body: Value,
 ) -> impl IntoResponse {
-    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
-    validation.set_issuer(&["system-agent"]);
-    validation.set_audience(&["studio-broker"]);
-    let claims = jsonwebtoken::decode::<Value>(
+    // Broker callbacks are Ed25519 proofs from the agent's callback key.
+    let claims: Value = system_identity::proof::verify(
         headers["x-system-broker-assertion"].to_str().unwrap(),
-        &jsonwebtoken::DecodingKey::from_secret(SECRET.as_bytes()),
-        &validation,
+        &proof_key("agent-to-system").public_key(),
+        &agent_principal(),
+        "studio-broker",
+        now_ms() / 1000,
     )
-    .unwrap()
-    .claims;
+    .unwrap();
     assert_eq!(claims["capability"], body["capability"]);
     assert_eq!(claims["application_revision"], "native-budget-boundary");
     assert_eq!(claims["application_id"], "system-agent");
@@ -704,10 +720,18 @@ async fn installed_native_budget_boundary_fences_real_resolver_http_and_receipts
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}", listener.local_addr()?);
+    // The broker client authenticates with the installation's service identity.
+    let identity = system_identity::test_util::IdentityFixture::start().await;
     let _environment=Environment::set(&[
+        ("SYSTEM_SERVICE_IDENTITY_FILE",identity.path.to_string_lossy().into_owned()),
         ("ADAM_STUDIO_TOOLS_URL",origin.clone()),("ADAM_STUDIO_SERVICE_SECRET",SECRET.into()),
         ("ADAM_PUBLIC_URL","http://localhost:17521/".into()),
         ("ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON",json!({ORGANIZATION:{"applicationId":"system-agent","revision":"native-budget-boundary"}}).to_string()),
+        // System and agent keys are separate since root keys left agent runtimes.
+        ("SYSTEM_SESSION_VERIFY_KEY",proof_key("system-to-agent").public_key()),
+        ("SYSTEM_CALLBACK_SIGNING_KEY",proof_key("agent-to-system").encoded_seed()),
+        ("SYSTEM_AGENT_PRINCIPAL",serde_json::to_string(&agent_principal()).unwrap()),
+        ("SYSTEM_SESSION_PRINCIPAL",serde_json::to_string(&studio_principal()).unwrap()),
     ]);
     let broker_peer = peer.clone();
     let provider_peer = peer.clone();

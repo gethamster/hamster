@@ -907,8 +907,11 @@ impl Owner {
     }
 
     async fn presence(&self, record: &Record) -> Presence {
+        // A record from before placement authority names a sandbox this owner cannot
+        // reach or serve (it was placed outside sandbox access). It is lost; System's
+        // replacement carries the authority for the new environment.
         let Some(authority) = &record.authority else {
-            return Presence::Unknown("record lacks its placement authority".into());
+            return Presence::Missing("record predates placement authority");
         };
         let lookup = self
             .placement
