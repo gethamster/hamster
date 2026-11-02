@@ -15,7 +15,8 @@ steps:
       - --label=org.opencontainers.image.revision=${_SOURCE_COMMIT}
       - --tag=${_AGENT_IMAGE}
       - .
-  # Owner-placed environment image from the same verified bundles and model profile.
+  # Owner-placed environment image from the same verified bundles. Environments reach
+  # models through the tenant's installation Vertex provider, so they compile for it.
   - id: thread-minion
     name: gcr.io/cloud-builders/docker@sha256:0aca0f95e1ba8f9107263d3e9782d5ce99a5b60d35b3f8985e4534b65552636f
     waitFor: ['-']
@@ -27,12 +28,13 @@ steps:
       - --platform=linux/amd64
       - --build-arg=SOURCE=bundles
       - --build-arg=SYSTEM_SOURCE_COMMIT=${_SOURCE_COMMIT}
-      - --build-arg=MODEL_PROVIDER=${_MODEL_PROVIDER}
-      - --build-arg=MODEL_ID=${_MODEL_ID}
+      - --build-arg=MODEL_PROVIDER=${_ENVIRONMENT_MODEL_PROVIDER}
+      - --build-arg=MODEL_ID=${_ENVIRONMENT_MODEL_ID}
       - --label=org.opencontainers.image.revision=${_SOURCE_COMMIT}
       - --tag=${_THREAD_IMAGE}
       - .
-  # Owner-placed environment image from the same verified bundles and model profile.
+  # Owner-placed environment image from the same verified bundles. Environments reach
+  # models through the tenant's installation Vertex provider, so they compile for it.
   - id: team-workspace
     name: gcr.io/cloud-builders/docker@sha256:0aca0f95e1ba8f9107263d3e9782d5ce99a5b60d35b3f8985e4534b65552636f
     waitFor: ['-']
@@ -44,8 +46,8 @@ steps:
       - --platform=linux/amd64
       - --build-arg=SOURCE=bundles
       - --build-arg=SYSTEM_SOURCE_COMMIT=${_SOURCE_COMMIT}
-      - --build-arg=MODEL_PROVIDER=${_MODEL_PROVIDER}
-      - --build-arg=MODEL_ID=${_MODEL_ID}
+      - --build-arg=MODEL_PROVIDER=${_ENVIRONMENT_MODEL_PROVIDER}
+      - --build-arg=MODEL_ID=${_ENVIRONMENT_MODEL_ID}
       - --label=org.opencontainers.image.revision=${_SOURCE_COMMIT}
       - --tag=${_WORKSPACE_IMAGE}
       - .
@@ -53,6 +55,8 @@ images: ['${_AGENT_IMAGE}', '${_THREAD_IMAGE}', '${_WORKSPACE_IMAGE}']
 substitutions:
   _MODEL_PROVIDER: openai
   _MODEL_ID: gpt-6.1-sol
+  _ENVIRONMENT_MODEL_PROVIDER: vertex
+  _ENVIRONMENT_MODEL_ID: gemini-4-argon
 options:
   logging: CLOUD_LOGGING_ONLY
   machineType: E2_HIGHCPU_32
