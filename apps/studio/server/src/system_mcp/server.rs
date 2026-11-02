@@ -82,6 +82,12 @@ impl ServerHandler for SystemMcp {
                 // A held Discovery ask reports progress on the request's stream when the
                 // client asked for it; the SDK then answers over SSE instead of JSON.
                 let token = context.meta.get_progress_token();
+                // Progress keeps the stream alive, so a client receiving it waits for the answer.
+                let wait = if token.is_some() {
+                    external_agents::ASK_WAIT_WITH_PROGRESS
+                } else {
+                    external_agents::ASK_WAIT
+                };
                 let peer = context.peer.clone();
                 let report = |elapsed: std::time::Duration| {
                     let (token, peer) = (token.clone(), peer.clone());
@@ -103,6 +109,7 @@ impl ServerHandler for SystemMcp {
                         &access.grant,
                         tool.operation,
                         &arguments,
+                        wait,
                         report,
                     )
                     .await,

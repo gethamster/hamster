@@ -12,7 +12,11 @@ const POLL_AFTER_MS: u64 = 2000;
 /// How long `discovery_ask` holds the call open for the turn to settle: below the 60 s
 /// tool-call timeout common MCP clients use, so a long turn returns `working` and the
 /// client continues with `discovery_status`.
-pub(super) const ASK_WAIT: Duration = Duration::from_secs(50);
+pub(crate) const ASK_WAIT: Duration = Duration::from_secs(50);
+/// How long a held `discovery_ask` waits when the client asked for progress: a
+/// notification on every re-read keeps the stream alive, so long turns still answer in
+/// the same call instead of falling back to `discovery_status` polling.
+pub(crate) const ASK_WAIT_WITH_PROGRESS: Duration = Duration::from_secs(600);
 /// How often a held `discovery_ask` re-reads the stored transcript.
 pub(super) const ASK_RECHECK: Duration = Duration::from_secs(1);
 
@@ -91,6 +95,41 @@ pub(super) fn status(events: &[Value], requests: &[Value]) -> (&'static str, Opt
     }
 }
 
+/// What a working turn has done so far, so a client that gets `working` back still learns
+/// the ask was accepted and is moving: completed steps and the most recent tools run.
+/// Tool names are Studio's identifiers, not agent-written text.
+pub(super) fn progress(events: &[Value]) -> Value {
+    let start = events
+        .iter()
+        .position(|e| e["type"] == "message.received")
+        .unwrap_or(events.len());
+    let turn = &events[start..];
+    let steps = turn
+        .iter()
+        .filter(|e| e["type"] == "step.completed")
+        .count();
+    let mut recent: Vec<&str> = turn
+        .iter()
+        .rev()
+        .filter(|e| e["type"] == "action.input.appended")
+        .filter_map(|e| {
+            e["data"]["name"]
+                .as_str()
+                .or(e["data"]["toolName"].as_str())
+        })
+        .take(3)
+        .collect();
+    recent.reverse();
+    let summary = match (start < events.len(), recent.last()) {
+        (false, _) => "The Discovery agent has the ask and is starting.".to_owned(),
+        (true, None) => "The Discovery agent is thinking about the ask.".to_owned(),
+        (true, Some(last)) => {
+            format!("The Discovery agent is working: {steps} step(s) done, most recently {last}.")
+        }
+    };
+    json!({"summary": summary, "stepsCompleted": steps, "recentTools": recent})
+}
+
 /// The final reply as a result object; structured when the caller asked for a schema.
 fn result(reply: Value, structured: bool) -> Value {
     let text = reply
@@ -153,6 +192,7 @@ async fn invocation(state: &AppState, grant: &Grant, id: Uuid) -> AppResult<Valu
         }
         _ => {
             value["status"] = json!("working");
+            value["progress"] = progress(&events);
             value["pollAfterMs"] = json!(POLL_AFTER_MS);
         }
     }
@@ -275,6 +315,34 @@ pub(super) async fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_working_ask_reports_its_progress() {
+        let events = vec![
+            json!({"type":"message.received"}),
+            json!({"type":"action.input.appended","data":{"name":"system_orient"}}),
+            json!({"type":"step.completed"}),
+            json!({"type":"action.input.appended","data":{"name":"system_create_thread"}}),
+            json!({"type":"step.completed"}),
+            json!({"type":"step.started"}),
+        ];
+        let progress = progress(&events);
+        assert_eq!(progress["stepsCompleted"], 2);
+        assert_eq!(
+            progress["recentTools"],
+            json!(["system_orient", "system_create_thread"])
+        );
+        assert!(
+            progress["summary"]
+                .as_str()
+                .unwrap()
+                .contains("system_create_thread")
+        );
+        assert_eq!(
+            super::progress(&[])["summary"],
+            "The Discovery agent has the ask and is starting."
+        );
+    }
 
     #[test]
     fn a_failed_turn_fails_the_ask_while_the_session_waits() {
@@ -412,6 +480,7 @@ mod tests {
     #[test]
     fn the_held_ask_stays_below_client_tool_timeouts() {
         assert!(ASK_WAIT < Duration::from_secs(60) && ASK_RECHECK < ASK_WAIT);
+        assert!(ASK_WAIT_WITH_PROGRESS > ASK_WAIT);
     }
 
     #[test]
