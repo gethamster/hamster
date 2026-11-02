@@ -1,0 +1,72 @@
+# Local/non-production observability profile. The collector and database are private.
+services:
+  signals:
+    image: ${SIGNALS_IMAGE:?Set a built Signals image}
+    environment:
+      TENANT_TOKENS_JSON: ${TENANT_TOKENS_JSON:?Set local operator credentials}
+      DATABASE_PATH: /data/signals.sqlite
+      OTLP_COLLECTOR_URL: http://collector:4318
+      CLICKSTACK_SCOPES_JSON: ${CLICKSTACK_SCOPES_JSON:-}
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_USER: signals
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?Set local ClickHouse password}
+    ports:
+      - "127.0.0.1:${SIGNALS_PORT:-18080}:8080"
+    volumes: [signals-data:/data]
+    depends_on: [collector]
+    restart: unless-stopped
+  collector:
+    user: "0:0"
+    image: otel/opentelemetry-collector-contrib@sha256:340c9ca6a36617084c6661bdc4f0fe92b7cda5a805d61673ec8db375fddc522b
+    command: ["--config=/etc/otelcol/config.yaml"]
+    environment:
+      CLICKHOUSE_ENDPOINT: tcp://clickhouse:9000
+      CLICKHOUSE_USER: signals
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?Set local ClickHouse password}
+    volumes:
+      - ../collector/config.yaml:/etc/otelcol/config.yaml:ro
+      - collector-data:/var/lib/otelcol
+    depends_on: [clickhouse]
+    restart: unless-stopped
+  clickhouse:
+    image: clickhouse/clickhouse-server@sha256:42acb460c63b4e76b64bea7798b9e414178d59ef42eb92e86fe2abf7ceb6c51c
+    environment:
+      CLICKHOUSE_USER: signals
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?Set local ClickHouse password}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    volumes: [clickhouse-data:/var/lib/clickhouse]
+    restart: unless-stopped
+  clickstack:
+    image: docker.hyperdx.io/hyperdx/hyperdx@sha256:619783ca66d6c81f72a0106f4013d65865ac42e064491b19c0019ffec268f316
+    profiles: [clickstack]
+    environment:
+      HYPERDX_API_PORT: "8000"
+      HYPERDX_APP_PORT: "18947"
+      HYPERDX_APP_URL: http://127.0.0.1
+      MONGO_URI: mongodb://mongo:27017/hyperdx
+      EXPRESS_SESSION_SECRET: ${CLICKSTACK_SESSION_SECRET:?Set local session secret}
+      USAGE_STATS_ENABLED: "false"
+    ports:
+      - "127.0.0.1:18942:8000"
+      - "127.0.0.1:18947:18947"
+    depends_on:
+      mongo:
+        condition: service_healthy
+      clickhouse:
+        condition: service_started
+    restart: unless-stopped
+  mongo:
+    image: mongo@sha256:8bb4442761a63a8dda452744082cdac9644b429807eb977b42324a63cef59ca4
+    profiles: [clickstack]
+    volumes: [mongo-data:/data/db]
+    healthcheck:
+      test: [CMD, mongosh, --quiet, --eval, "db.adminCommand({ping:1})"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+volumes:
+  mongo-data: {}
+  signals-data: {}
+  collector-data: {}
+  clickhouse-data: {}
