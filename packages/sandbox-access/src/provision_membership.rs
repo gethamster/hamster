@@ -95,15 +95,20 @@ pub(crate) async fn ensure_members(
     binding: &Binding,
     network_enabled: bool,
     deployment_profile: DeploymentProfile,
+    replaced_owner: Option<&str>,
 ) -> Result<(), ApiError> {
     let expected = expected_members(binding, network_enabled, deployment_profile)?;
     let mut existing = read_members(client, binding).await?;
-    // Replace only the two deterministic subjects from the retired local signer.
-    // All replacement memberships are installed before either old one is removed.
-    let previous = [
+    // Replace only the two deterministic subjects from the retired local signer
+    // and a lifecycle owner that re-enrollment replaced. All replacement
+    // memberships are installed before any old one is removed.
+    let previous: Vec<String> = [
         format!("tenant:{}", binding.tenant_id),
         format!("tenant:{}:network-policy", binding.tenant_id),
-    ];
+    ]
+    .into_iter()
+    .chain(replaced_owner.map(str::to_owned))
+    .collect();
     let retired: Vec<_> = existing
         .members
         .iter()

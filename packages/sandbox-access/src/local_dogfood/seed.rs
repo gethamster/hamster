@@ -62,6 +62,7 @@ pub(super) async fn seed(app: &App, binding: &Binding) -> Result<String> {
         binding,
         config.network_profile.is_some(),
         config.deployment_profile,
+        None,
     )
     .await
     .map_err(|error| anyhow::anyhow!("fixture membership enrollment rejected: {}", error.1))?;

@@ -125,24 +125,23 @@ pub(crate) async fn route(
     }))
 }
 
-/// Privileged owner actions for workspaces; called from the minion lifecycle API.
-pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> AppResult<Value> {
-    if action == "workspace_ensure" {
-        let project = id(input, "projectId")?;
-        let org: Uuid = sqlx::query_scalar("SELECT org_id FROM projects WHERE id=$1")
-            .bind(project)
-            .fetch_optional(&state.pool)
-            .await?
-            .ok_or(AppError::NotFound)?;
-        let principal = crate::auth::agents::ensure(
-            state,
-            org,
-            project,
-            project,
-            crate::auth::agents::AgentKind::Discovery,
-        )
-        .await?;
-        sqlx::query(
+/// Request the project's team workspace under its stable Discovery principal.
+/// Idempotent; the lifecycle owner provisions a `requested` workspace.
+async fn ensure(state: &AppState, project: Uuid) -> AppResult<()> {
+    let org: Uuid = sqlx::query_scalar("SELECT org_id FROM projects WHERE id=$1")
+        .bind(project)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let principal = crate::auth::agents::ensure(
+        state,
+        org,
+        project,
+        project,
+        crate::auth::agents::AgentKind::Discovery,
+    )
+    .await?;
+    sqlx::query(
             "INSERT INTO team_workspaces(project_id,org_id,agent_principal_id) VALUES($1,$2,$3) ON CONFLICT(project_id) DO UPDATE SET agent_principal_id=excluded.agent_principal_id WHERE team_workspaces.agent_principal_id IS NULL OR team_workspaces.agent_principal_id=excluded.agent_principal_id",
         )
         .bind(project)
@@ -150,6 +149,34 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
         .bind(principal.id)
         .execute(&state.pool)
         .await?;
+    Ok(())
+}
+
+/// Seconds between sweeps that request a team workspace for every project.
+pub const ENSURE_INTERVAL_SECONDS: u64 = 10;
+
+/// Request a team workspace for each project that lacks one, including
+/// projects created since the last sweep. A project whose principal cannot be
+/// registered yet is retried on the next sweep without blocking the others.
+pub async fn ensure_all(state: &AppState) -> AppResult<usize> {
+    let missing: Vec<Uuid> = sqlx::query_scalar("SELECT p.id FROM projects p JOIN resources r ON r.id=p.id AND r.org_id=p.org_id AND r.kind='project' WHERE NOT EXISTS(SELECT 1 FROM team_workspaces w WHERE w.project_id=p.id) ORDER BY p.id")
+        .fetch_all(&state.pool)
+        .await?;
+    let mut ensured = 0;
+    for project in missing {
+        match ensure(state, project).await {
+            Ok(()) => ensured += 1,
+            Err(error) => tracing::warn!(%project, %error, "team workspace request pending"),
+        }
+    }
+    Ok(ensured)
+}
+
+/// Privileged owner actions for workspaces; called from the minion lifecycle API.
+pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> AppResult<Value> {
+    if action == "workspace_ensure" {
+        let project = id(input, "projectId")?;
+        ensure(state, project).await?;
         return Ok(json!({"projectId":project}));
     }
     let project = id(input, "projectId")?;
