@@ -1140,7 +1140,8 @@ class RuntimeReadinessRetryTests(unittest.TestCase):
     def test_other_errors_and_unverified_bodies_fail_once_without_leaking_message(self):
         cases=[self.pending_error(code='inconsistent_runtime'),self.pending_error(message='private-token'),
                self.pending_error(retryable=True),self.error(409,b'invalid'),self.error(409,b'x'*65537),
-               self.error(403),self.error(500),self.error(409,{'success':True,'error':{'code':'conflict'}})]
+               self.error(403),self.error(500),self.error(409,{'success':True,'error':{'code':'conflict'}}),
+               self.error(409,{'success':False,'error':{'code':'conflict','message':'selected workload image or readiness does not match','retryable':False}})]
         for error in cases:
             with self.subTest(error=error), self.assertRaises(production.ManagerError) as failure:
                 self.await_ready(lambda response:[error,response])

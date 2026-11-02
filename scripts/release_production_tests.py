@@ -109,6 +109,7 @@ class Manager:
                                 code = detail['code']
                             locked = (error.code == 423 and code == 'mutation_locked' and detail.get('retryable') is True)
                             if (error.code == 409 and method == 'GET' and path.endswith('/runtime')
+                                    and 'data' in payload and payload['data'] is None
                                     and code == 'conflict' and detail.get('retryable') is False
                                     and detail.get('message') == 'selected workload image or readiness does not match'):
                                 condition = 'runtime_readiness_pending'
