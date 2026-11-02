@@ -23,9 +23,15 @@ if [ -d "$state/current/knowledge" ]; then
   find /sandbox/knowledge -type f -exec chmod 444 {} +
 fi
 find "$state/current" -maxdepth 1 -type f -exec chmod 600 {} +
-# Application source persists in the thread environment after first preparation.
+# The example application persists in the thread environment after first
+# preparation. It is a local git repository, so a project without GitHub
+# repositories still delivers on a branch with reviewable commits.
 if [ -d /usr/local/share/system-minion/app ] && [ ! -d /sandbox/app ]; then
   cp -R /usr/local/share/system-minion/app /sandbox/app
+  git -C /sandbox/app init --quiet --initial-branch=main
+  git -C /sandbox/app add -A
+  git -C /sandbox/app -c user.name=System -c user.email=system@localhost \
+    commit --quiet -m "Example application"
 fi
 # A member's Codex sign-in (when provided for this generation) reaches only Codex.
 mkdir -p /sandbox/.coding/codex-home && chmod 700 /sandbox/.coding /sandbox/.coding/codex-home
