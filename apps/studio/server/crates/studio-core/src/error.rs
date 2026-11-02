@@ -25,6 +25,9 @@ pub enum AppError {
     Conflict(String),
     #[error("This conversation has ended. Start a new conversation to continue.")]
     AgentSessionEnded,
+    /// The agent has not yet made a new session ready; the message was not delivered.
+    #[error("The agent session is starting. Retry with the same operation ID.")]
+    AgentSessionStarting,
     #[error("{0}")]
     Unavailable(String),
     #[error(transparent)]
@@ -44,6 +47,7 @@ impl IntoResponse for AppError {
             Self::Invalid(message) => (StatusCode::BAD_REQUEST, message.clone()),
             Self::Conflict(message) => (StatusCode::CONFLICT, message.clone()),
             Self::AgentSessionEnded => (StatusCode::GONE, self.to_string()),
+            Self::AgentSessionStarting => (StatusCode::SERVICE_UNAVAILABLE, self.to_string()),
             Self::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message.clone()),
             Self::Database(_) | Self::Internal(_) => {
                 tracing::error!(error = %self, "request failed");
