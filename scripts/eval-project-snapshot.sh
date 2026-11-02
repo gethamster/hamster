@@ -7,7 +7,7 @@
 #
 # Inputs (environment):
 #   PROJECT        project uuid that has the snapshot            (required)
-#   OTHER_PROJECT  project uuid without a snapshot               (required for --live)
+#   OTHER_PROJECT  project uuid without a snapshot, with a team workspace (optional; E5 is skipped without it)
 #   REPO           project source (default examples/local-projects/notes)
 #   STATE          dev state dir (default ~/.local/share/supabuild/dev)
 #   ORIGIN         Studio web origin (default http://localhost:28765)
@@ -49,8 +49,10 @@ E7_FILE=""; E7_BACKUP=""
 THREAD=""; CSRF=""; ORG=""
 
 header() { printf '\n%s▶ %s%s\n' "$CYAN" "$1" "$OFF"; }
-waiting() { printf '%s… waiting for %s%s\n' "$DIM" "$1" "$OFF"; }
+# stderr: several callers return their result on stdout.
+waiting() { printf '%s… waiting for %s%s\n' "$DIM" "$1" "$OFF" >&2; }
 pass() { printf '%sPASS%s %s\n' "$GREEN" "$OFF" "$2"; RESULTS+=("$1|PASS|$2"); }
+skip() { printf '%sSKIP%s %s\n' "$DIM" "$OFF" "$2"; RESULTS+=("$1|SKIP|$2"); }
 fail() { printf '%sFAIL%s %s\n' "$RED" "$OFF" "$2"; RESULTS+=("$1|FAIL|$2"); FAILED=1; }
 die() { printf '%s%s%s\n' "$RED" "$1" "$OFF" >&2; exit 2; }
 need() { command -v "$1" >/dev/null || die "$1 is required"; }
@@ -71,11 +73,11 @@ summary() {
   local row id verdict evidence
   for row in "${RESULTS[@]}"; do
     IFS='|' read -r id verdict evidence <<<"$row"
-    if [ "$verdict" = PASS ]; then
-      printf '%s%-4s PASS%s  %s\n' "$GREEN" "$id" "$OFF" "$evidence"
-    else
-      printf '%s%-4s FAIL%s  %s\n' "$RED" "$id" "$OFF" "$evidence"
-    fi
+    case "$verdict" in
+      PASS) printf '%s%-4s PASS%s  %s\n' "$GREEN" "$id" "$OFF" "$evidence" ;;
+      SKIP) printf '%s%-4s SKIP%s  %s\n' "$DIM" "$id" "$OFF" "$evidence" ;;
+      *) printf '%s%-4s FAIL%s  %s\n' "$RED" "$id" "$OFF" "$evidence" ;;
+    esac
   done
   if [ "${#CREATED_THREADS[@]}" -gt 0 ]; then
     printf '\nThreads this run caused (nothing is deleted; retire them yourself):\n'
@@ -249,7 +251,6 @@ obtain_thread() { # project preset-thread label -> sets THREAD
 # ---------------------------------------------------------------- live phase
 phase_live() {
   [ -n "$PROJECT" ] || die "PROJECT is required"
-  [ -n "$OTHER_PROJECT" ] || die "OTHER_PROJECT is required"
   need jq; need curl; need node
   [ -x "$OPENSHELL" ] || die "openshell not found at $OPENSHELL"
   [ -f "$JOURNAL" ] || die "no owner journal at $JOURNAL (is the stack up?)"
@@ -312,7 +313,11 @@ phase_live() {
   fi
 
   header "E5: thread in a project without a snapshot gets thread-minion and cannot run cargo"
-  if obtain_thread "$OTHER_PROJECT" "$OTHER_THREAD" other-project; then
+  if [ -z "$OTHER_PROJECT" ]; then
+    # Chief delegates only in a project with a team workspace; the local_team fixture
+    # seeds one project, so a second project cannot start a thread there.
+    skip E5 "no OTHER_PROJECT with a team workspace; the generic-image gap is proven offline"
+  elif obtain_thread "$OTHER_PROJECT" "$OTHER_THREAD" other-project; then
     local sb5 tpl5 o5 rc5
     created="$(created_of "$THREAD")"
     tpl5="$(jq -r '.template // empty' <<<"$created")"
@@ -346,12 +351,12 @@ e6() {
   header "E6 (component proof): a project template is refused for another project's thread"
   local ok=1 studio="skipped"
   printf 'sandbox access: only the configured project may name its template\n'
-  (cd "$ROOT" && cargo test --locked -p system-sandbox-access \
+  (cd "$ROOT" && cargo test --locked --manifest-path packages/sandbox-access/Cargo.toml --lib \
      only_project_template_placements_name_their_configured_project 2>&1 | tail -4) || ok=0
   if [ -n "${TEST_DATABASE_URL:-}" ]; then
     printf "Studio authorize_placement: template must belong to the thread's project (isolated test DB)\n"
-    (cd "$ROOT" && cargo test --locked -p studio postgres_placement_template_belongs_to_the_thread_project \
-       -- --ignored 2>&1 | tail -4) || ok=0
+    (cd "$ROOT" && cargo test --locked --manifest-path apps/studio/server/Cargo.toml -p studio --lib \
+       postgres_placement_template_belongs_to_the_thread_project -- --ignored 2>&1 | tail -4) || ok=0
     studio="ran"
   else
     printf 'Studio test skipped: set TEST_DATABASE_URL to an isolated PostgreSQL (never the dev stack)\n'

@@ -59,6 +59,12 @@ Rules:
   `.cargo/config.toml`). Thread sandboxes are offline.
 - Copy the lockfile and manifests first and install dependencies in that layer.
   Copy source last. The dependency layer is then reused until the lockfile changes.
+- End with `WORKDIR /sandbox`, and do not set `USER`, `ENTRYPOINT`, `CMD` or `ENV`.
+  The sandbox policy makes the image's working directory writable, so a different
+  `WORKDIR` makes `/sandbox` read-only and the thread cannot start. Sandboxes keep
+  some image `ENV` (`PATH`) and drop the rest, so put tools on the default `PATH`
+  (Notes links its toolchain into `/usr/local/bin`). The builder refuses a snapshot
+  that starts differently from its base.
 
 Build a snapshot for the running dev stack:
 

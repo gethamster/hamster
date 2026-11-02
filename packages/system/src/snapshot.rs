@@ -278,6 +278,31 @@ fn layers_extend(base: &[String], snapshot: &[String]) -> bool {
     !base.is_empty() && snapshot.starts_with(base)
 }
 
+/// The runtime settings that decide how a thread sandbox starts. The sandbox policy
+/// makes the image's working directory writable (`include_workdir`), so a recipe that
+/// leaves a different WORKDIR makes `/sandbox` read-only and the minion entry fails.
+/// Sandboxes keep some image ENV (PATH) and drop the rest (RUSTUP_HOME), so a recipe
+/// cannot rely on ENV either.
+const RUNTIME: &str = "{{json .Config.WorkingDir}} {{json .Config.User}} \
+                       {{json .Config.Entrypoint}} {{json .Config.Cmd}} {{json .Config.Env}}";
+
+fn runtime(reference: &str) -> Result<String> {
+    docker(&["image", "inspect", "--format", RUNTIME, reference])
+}
+
+/// The snapshot may add files only; it must start exactly like its base.
+fn runtime_unchanged(base: &str, snapshot: &str) -> Result<()> {
+    if base != snapshot {
+        bail!(
+            "the snapshot is not valid: it changes how the sandbox starts \
+             (WORKDIR, USER, ENTRYPOINT, CMD or ENV: base {base}, snapshot {snapshot}). \
+             End the recipe with `WORKDIR /sandbox`, do not set USER, ENTRYPOINT, CMD or ENV, \
+             and put tools on the default PATH (for example in /usr/local/bin)"
+        );
+    }
+    Ok(())
+}
+
 fn verify(id: &str, base_id: &str) -> Result<()> {
     for (flag, path, what) in [
         ("-d", APP_DIR, "a directory"),
@@ -297,7 +322,7 @@ fn verify(id: &str, base_id: &str) -> Result<()> {
              The recipe must start with `FROM ${{BASE}}` and must not change the base"
         );
     }
-    Ok(())
+    runtime_unchanged(&runtime(base_id)?, &runtime(id)?)
 }
 
 pub fn build(request: &Request) -> Result<()> {
@@ -422,6 +447,19 @@ mod tests {
         assert!(!layers_extend(&base, &["a".into(), "x".into(), "c".into()]));
         assert!(!layers_extend(&base, &["a".into()]));
         assert!(!layers_extend(&[], &["a".into()]));
+    }
+
+    #[test]
+    fn a_snapshot_must_start_like_its_base() {
+        let base = r#""/sandbox" "" null ["/bin/sleep","infinity"] ["PATH=/usr/bin"]"#;
+        assert!(runtime_unchanged(base, base).is_ok());
+        // The live failure: a recipe left WORKDIR at the app folder.
+        let moved = r#""/usr/local/share/system-minion/app" "" null ["/bin/sleep","infinity"] ["PATH=/usr/bin"]"#;
+        let error = runtime_unchanged(base, moved).unwrap_err().to_string();
+        assert!(error.contains("WORKDIR /sandbox"), "{error}");
+        // The second live failure: a rustup proxy put first on PATH by ENV.
+        let path = r#""/sandbox" "" null ["/bin/sleep","infinity"] ["PATH=/usr/local/cargo/bin:/usr/bin"]"#;
+        assert!(runtime_unchanged(base, path).is_err());
     }
 
     #[test]
