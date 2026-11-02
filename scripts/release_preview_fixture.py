@@ -123,7 +123,6 @@ def metadata(config, operation, now):
             ('x-studio-actor-id', config['actor_id']),
             ('x-studio-organization-id', config['organization_id']),
             ('x-studio-conversation-id', config['conversation_id']),
-            ('x-studio-project-id', config['project_id']),
             ('x-studio-operation-id', operation)]
 
 
