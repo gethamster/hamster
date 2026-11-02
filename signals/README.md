@@ -28,3 +28,5 @@ files in Signals, commit them, then run
 `python3 scripts/sync-signals-bundle.py --source /path/to/oss-signals`.
 Run that command without `--source` to verify the imported hashes offline.
 System owns the integration tests and installation bindings.
+
+See [Telemetry and Signals](../docs/telemetry.md) for ingestion, producer identities, diagnosis authority, and qualification.

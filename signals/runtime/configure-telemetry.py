@@ -37,7 +37,7 @@ def write_private(path,text):
     fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
     with os.fdopen(fd,'w') as out:out.write(text)
 records=[]
-for name,scope in [('studio','system'),('system-agent','system'),('model-broker','system'),('openshell','system'),('delivery','delivery'),('releases','delivery'),('signals','system')]:
+for name,scope in [('system','system'),('studio','system'),('system-agent','system'),('model-broker','system'),('openshell','system'),('delivery','delivery'),('releases','delivery'),('signals','system')]:
     folder=a.output/name;folder.mkdir(mode=0o700,exist_ok=True)
     token_file=folder/'token';record_file=folder/'credential.json';env_file=folder/'environment'
     if record_file.exists():

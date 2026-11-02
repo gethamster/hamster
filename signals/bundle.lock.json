@@ -19,7 +19,7 @@
     "compose/host-docker.json": "9394dc297e179bc4af9879f2de37752dc01c1479f576bcbe942b97fbb0e4665b",
     "compose/services.json": "003718f968db5c81cc4ca7b5a4c0fdb2b0135174abf2dff5fa572b49fb1e38b8",
     "compose/studio-candidate.json": "78b3668ceb04bef67241a3e7526841fe82197a8930ad9d5e973dcea062329d4c",
-    "compose/telemetry.yaml": "8e0150cef20b20f5f698822b4ab14c1de0e88fd517914d02acdb16ca9acb58e7",
+    "compose/telemetry.yaml": "03476a204ec586f0bc0815a543c56a3ab8c5631ce2711d46765284b687563ab9",
     "containers/host-docker/Dockerfile": "80c24e2edcfd7ac9309038dbceaddbdb7aa0255bead5dbfe863e67814397f85e",
     "containers/host-docker/entrypoint.sh": "29569ab559eb4f8a85c3a9c66f8eaad25b5192a6d052ebda263ac52d3de70594",
     "native/hyperdx-loopback.cjs": "3b2017d16fbbade99a439ffaaaff17f53b2615539cd67cda8e8933a4e3152652",
@@ -29,8 +29,9 @@
     "probes/clickstack-sdk-canary/main.go": "2f747b0efa36fb22f8550630d51809caa88a5506259ebb3c4de055503a31164b",
     "probes/clickstack-sdk-canary/main_test.go": "6e65435d662ae94405c25b2e0e7e27ad0490c9720a3dc32e6f1368873e142a02",
     "runtime/bootstrap-clickstack.py": "1c7be67043ac66d119a06d76bd694de4800c23eddc089f56913edc9e67473b4c",
-    "runtime/configure-telemetry.py": "872e9050c221fc5ba4cfc74c17e4c404ad2e3ef79522a5baf485e877f10429ad"
+    "runtime/configure-telemetry.py": "39f106a0efaad09f5c10a66dd645fac497acaeb86d5338b3900c0ff5fb111a53"
   },
   "repository": "https://github.com/gethamster/oss-signals",
-  "revision": "e6a3c2eb0802596a1c74b2a8584842d0830e1d57"
+  "revision": "bec2ef8bb0fd5a21ed655d0c96a25883960e2bb7",
+  "version": "0.2.0"
 }

@@ -7,6 +7,7 @@ services:
       DATABASE_PATH: /data/signals.sqlite
       OTLP_COLLECTOR_URL: http://collector:4318
       CLICKSTACK_SCOPES_JSON: ${CLICKSTACK_SCOPES_JSON:-}
+      CLICKSTACK_PROVISIONING_JSON: ${CLICKSTACK_PROVISIONING_JSON:-}
       CLICKHOUSE_URL: http://clickhouse:8123
       CLICKHOUSE_USER: signals
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?Set local ClickHouse password}
