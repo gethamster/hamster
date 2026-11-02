@@ -1,6 +1,7 @@
 //! One generation's boot files: binding and derived key. They live owner-only
 //! on the host until uploaded.
 use super::{config::Config, state::private_file};
+use crate::execution::{ExecutionConfig, ModelProvider};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use serde_json::Value;
@@ -126,6 +127,31 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', r"'\''"))
 }
 
+/// Forward model selection only; the owner's broker transport and credentials stay on the host.
+fn model_relay_environment(config: &ExecutionConfig) -> String {
+    let provider = match config.provider {
+        ModelProvider::Anthropic => "anthropic",
+        ModelProvider::OpenAi => "openai",
+        ModelProvider::ChatGpt => "chatgpt",
+        ModelProvider::Tuara => "tuara",
+        ModelProvider::Vertex => "vertex",
+    };
+    [
+        ("SYSTEM_AGENT_MODEL_BROKER_RELAY", "1".to_owned()),
+        ("SYSTEM_AGENT_NATIVE_BUDGETS", "1".to_owned()),
+        ("SYSTEM_AGENT_PROFILE", "studio".to_owned()),
+        ("SYSTEM_AGENT_MODEL_PROVIDER", provider.to_owned()),
+        ("SYSTEM_AGENT_MODEL_ID", config.model_id.clone()),
+        (
+            "SYSTEM_AGENT_CONTEXT_WINDOW_TOKENS",
+            config.context_window_tokens.to_string(),
+        ),
+    ]
+    .iter()
+    .map(|(name, value)| format!("{name}={}\n", shell_quote(value)))
+    .collect()
+}
+
 /// The owner's private copy of a member's Codex sign-in, collected once from System.
 /// Returns the sign-in to place in a thread's first generation, if the member has one.
 pub fn codex_sign_in(
@@ -228,7 +254,7 @@ pub fn prepare(
     .map(|(name, value)| format!("{name}={}\n", shell_quote(value)))
     .collect::<String>();
     if crate::model_broker::owner_config()?.is_some() {
-        environment.push_str("SYSTEM_AGENT_MODEL_BROKER_RELAY='1'\nSYSTEM_AGENT_NATIVE_BUDGETS='1'\nSYSTEM_AGENT_PROFILE='studio'\n");
+        environment.push_str(&model_relay_environment(&ExecutionConfig::from_env()?));
     }
     private_file(&files.path("binding.json"), &serde_json::to_vec(binding)?)?;
     private_file(&files.path("minion.env"), environment.as_bytes())?;
@@ -291,6 +317,42 @@ mod tests {
     fn values_survive_posix_sourcing() {
         assert_eq!(shell_quote("plain"), "'plain'");
         assert_eq!(shell_quote(r#"{"a":"it's"}"#), r#"'{"a":"it'\''s"}'"#);
+    }
+
+    #[test]
+    fn broker_minion_keeps_the_owners_model_and_context_without_credentials() {
+        let mut execution =
+            ExecutionConfig::parse("studio", "vertex", Some("gemini-4-argon")).unwrap();
+        execution.context_window_tokens = 96_000;
+        let environment = model_relay_environment(&execution);
+        for assignment in [
+            "SYSTEM_AGENT_MODEL_PROVIDER='vertex'",
+            "SYSTEM_AGENT_MODEL_ID='gemini-4-argon'",
+            "SYSTEM_AGENT_CONTEXT_WINDOW_TOKENS='96000'",
+            "SYSTEM_AGENT_MODEL_BROKER_RELAY='1'",
+            "SYSTEM_AGENT_NATIVE_BUDGETS='1'",
+            "SYSTEM_AGENT_PROFILE='studio'",
+        ] {
+            assert!(
+                environment.lines().any(|line| line == assignment),
+                "{assignment}"
+            );
+        }
+        assert_eq!(environment.lines().count(), 6);
+        for forbidden in [
+            "KEY",
+            "TOKEN_FILE",
+            "CA_FILE",
+            "BROKER_URL",
+            "CREDENTIAL",
+            "FEDERATION_JSON",
+        ] {
+            assert!(!environment.contains(forbidden), "{forbidden}");
+        }
+        let explicit = ExecutionConfig::parse("studio", "openai", Some("gpt-exact-model")).unwrap();
+        let environment = model_relay_environment(&explicit);
+        assert!(environment.contains("SYSTEM_AGENT_MODEL_PROVIDER='openai'\n"));
+        assert!(environment.contains("SYSTEM_AGENT_MODEL_ID='gpt-exact-model'\n"));
     }
 
     #[test]
