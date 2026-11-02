@@ -58,31 +58,7 @@
   min-width: 0;
 }
 
-/* Rows */
-.workspace-nav nav button {
-  justify-content: flex-start;
-  gap: var(--space-2);
-  min-width: 0;
-  height: var(--height-control-sm);
-  min-height: var(--target-min);
-  padding: 0 var(--space-2);
-  border-radius: var(--radius-control);
-  font-size: var(--text-body);
-  line-height: var(--text-body--line-height);
-  font-weight: var(--weight-regular);
-  color: var(--text-muted);
-}
-/* v1 sidebar rows: hover and press fill with the opaque soft fill (hover-solid);
-   the label stays muted until the row is active. */
-.workspace-nav .system-navigation > button:is(:hover, :active) { background: var(--hover-solid); }
-.workspace-nav nav button[aria-current="page"] {
-  font-weight: var(--weight-medium);
-  color: var(--text-primary);
-}
-.workspace-nav nav button svg { opacity: 0.8; }
-.dark .workspace-nav nav button svg { opacity: 0.6; }
-.workspace-nav nav button[aria-current="page"] svg { opacity: 1; }
-.dark .workspace-nav nav button[aria-current="page"] svg { opacity: 0.8; }
+/* Rows use the shared .nav-row and .nav-row-action (nav-row.css). */
 
 /* Threads row: the label button plus an inline new-thread action share one row. */
 .workspace-nav .nav-title-row {
@@ -98,23 +74,11 @@
 .workspace-nav .nav-title-row:has(:focus-visible) { background: var(--hover-solid); }
 /* The active row already carries the soft fill, so hover and keyboard focus step one tint darker. */
 .workspace-nav .nav-title-row[data-active]:hover,
-.workspace-nav .nav-title-row[data-active]:has(:focus-visible),
-.workspace-nav nav button[aria-current="page"]:focus-visible { background: var(--hover-secondary); }
+.workspace-nav .nav-title-row[data-active]:has(:focus-visible) { background: var(--hover-secondary); }
 .workspace-nav .nav-title-row > button:first-child,
 .workspace-nav .nav-title-row > button:first-child:hover { background: transparent; }
-.workspace-nav .nav-title-row > .nav-new-thread {
-  flex: 0 0 auto;
-  width: var(--height-control-sm);
-  height: var(--height-control-sm);
-  min-width: var(--target-min);
-  min-height: var(--target-min);
-  margin-inline: var(--space-0_5);
-  padding: 0;
-  justify-content: center;
-  border-radius: var(--radius-pill);
-}
-.workspace-nav .nav-title-row:hover > .nav-new-thread,
-.workspace-nav .nav-title-row:has(:focus-visible) > .nav-new-thread { background: var(--surface-control); }
+/* Equal 4px inset from the row's right edge, centred in the 32px row. */
+.workspace-nav .nav-title-row > .nav-row-action { margin-inline: var(--space-1); }
 
 /* Small uppercase muted group label (v1 SidebarGroupLabel). */
 .nav-section-label {
@@ -188,7 +152,6 @@
 }
 .workspace-nav.mobile-navigation-drawer .nav-brand { margin: 0; }
 .workspace-nav.mobile-navigation-drawer .nav-content { flex: 1; }
-.workspace-nav.mobile-navigation-drawer nav button { height: var(--height-control); }
 .workspace-nav.mobile-navigation-drawer .nav-title-row .nav-new-thread { display: none; }
 @media (max-width: 800px) {
   .has-navigation:has(.workspace-nav) {

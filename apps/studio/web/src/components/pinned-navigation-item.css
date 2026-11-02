@@ -34,21 +34,12 @@
 .workspace-nav .pinned-nav-unpin {
   position: absolute;
   top: 50%;
-  right: var(--space-0_5);
+  right: var(--space-1);
   transform: translateY(-50%);
-  width: var(--height-control-xs);
-  height: var(--height-control-xs);
-  min-width: var(--target-min);
-  min-height: var(--target-min);
-  padding: 0;
-  justify-content: center;
-  border-radius: var(--radius-pill);
-  background: var(--surface-control);
   opacity: 0;
   pointer-events: none;
   transition: opacity 120ms ease;
 }
-.workspace-nav .pinned-nav-unpin:hover { background: var(--surface-control); }
 .pinned-nav-item:hover .pinned-nav-unpin,
 .pinned-nav-item:has(:focus-visible) .pinned-nav-unpin {
   opacity: 1;

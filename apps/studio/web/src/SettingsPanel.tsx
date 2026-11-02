@@ -58,7 +58,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
     window.addEventListener(APPEARANCE_EVENT, change);
     return () => window.removeEventListener(APPEARANCE_EVENT, change);
   }, []);
-  const navItem = ({ id, label, icon: Icon }: SettingsNavItem) => <Button key={id} variant="ghost" className="settings-nav-item"
+  const navItem = ({ id, label, icon: Icon }: SettingsNavItem) => <Button key={id} variant="ghost" className="nav-row"
     aria-current={page === id ? "page" : undefined} onClick={() => setPage(id)}><Icon size={16} aria-hidden="true" />{label}</Button>;
   const options = (items: SettingsNavItem[]) => items.map(({ id, label }) => <option key={id} value={id}>{label}</option>);
 

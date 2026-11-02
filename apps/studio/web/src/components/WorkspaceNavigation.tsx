@@ -25,6 +25,7 @@ import {
   SIDEBAR_COLLAPSED_WIDTH,
   SIDEBAR_EXPANDED_WIDTH,
 } from "../sidebar-state.mjs";
+import "./nav-row.css";
 import "./workspace-navigation.css";
 
 export function WorkspaceNavigation({
@@ -126,7 +127,7 @@ export function WorkspaceNavigation({
   const navigationContent = (compact = false) => (
     <div className={`nav-content${compact ? " nav-content-compact" : ""}`}>
       <nav aria-label="Chief" className="system-navigation">
-        <Button
+        <Button className="nav-row"
           aria-label="Chief"
           title={compact ? "Chief" : undefined}
           variant={systemActive ? "secondary" : "ghost"}
@@ -143,7 +144,7 @@ export function WorkspaceNavigation({
         <Button
           aria-label="Threads"
           title={compact ? "Threads" : undefined}
-          className="nav-threads"
+          className="nav-row nav-threads"
           variant={threadsActive ? "secondary" : "ghost"}
           aria-current={threadsActive ? "page" : undefined}
           onClick={() => navigate(onThreads)}
@@ -155,7 +156,7 @@ export function WorkspaceNavigation({
         <Button
           variant={creating ? "secondary" : "ghost"}
           size="icon"
-          className="nav-new-thread"
+          className="nav-row-action nav-new-thread"
           aria-label="New thread"
           title="New thread"
           onClick={() => {
@@ -167,7 +168,7 @@ export function WorkspaceNavigation({
         )}
       </nav>
       {onKnowledge && <nav aria-label="Knowledge" className="nav-title-row">
-        <Button
+        <Button className="nav-row"
           aria-label="Knowledge"
           title={compact ? "Knowledge" : undefined}
           variant="ghost"

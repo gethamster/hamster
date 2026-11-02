@@ -2,16 +2,7 @@
 .settings-panel { position: fixed; z-index: 101; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(68rem, calc(100vw - var(--space-8))); height: min(46rem, calc(100dvh - var(--space-8))); display: grid; grid-template-columns: 200px minmax(0, 1fr); overflow: hidden; border: 1px solid var(--stroke-default); border-radius: var(--radius-panel); background: var(--surface-control); color: var(--text-primary); }
 .settings-navigation { min-height: 0; overflow-y: auto; padding: var(--space-6) var(--space-4); background: var(--surface-page); }
 .settings-navigation h2 { display: flex; align-items: center; min-height: var(--height-control); margin: 0 var(--space-2) var(--space-6); font-family: var(--font-heading); font-size: var(--text-heading); line-height: var(--text-heading--line-height); font-weight: var(--weight-semibold); }
-/* Rows match the main sidebar (workspace-navigation.css): fixed 16px icon column, muted until hovered or current. */
-.settings-nav-item { width: 100%; height: var(--height-control-sm); min-height: var(--target-min); justify-content: flex-start; gap: var(--space-2); padding: 0 var(--space-2); border-radius: var(--radius-control); color: var(--text-muted); font-size: var(--text-body); line-height: var(--text-body--line-height); font-weight: var(--weight-regular); transition: background-color var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard); }
-.settings-nav-item svg { flex: 0 0 var(--space-4); opacity: .8; }
-.dark .settings-nav-item svg { opacity: .6; }
-.settings-nav-item:hover { background: var(--hover-solid); color: var(--text-primary); }
-.settings-nav-item[aria-current="page"] { background: var(--surface-selected); color: var(--text-primary); font-weight: var(--weight-medium); }
-/* The current row already carries the soft fill, so its hover and keyboard focus step one tint darker. */
-.settings-nav-item[aria-current="page"]:is(:hover, :focus-visible) { background: var(--hover-secondary); }
-.settings-nav-item[aria-current="page"] svg { opacity: 1; }
-.dark .settings-nav-item[aria-current="page"] svg { opacity: .8; }
+/* Nav rows are the shared .nav-row (components/nav-row.css), the same as the sidebar. */
 .settings-page-links, .settings-navigation-group { display: grid; gap: var(--space-0_5); }
 .settings-navigation-group + .settings-navigation-group { margin-top: var(--space-6); }
 .settings-navigation-group h3 { margin: 0 var(--space-2) var(--space-2); color: var(--text-muted); font-size: var(--text-label); line-height: var(--text-label--line-height); letter-spacing: var(--text-label--letter-spacing); text-transform: uppercase; font-weight: var(--weight-medium); }
