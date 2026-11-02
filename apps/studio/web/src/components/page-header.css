@@ -1,5 +1,5 @@
 .page-header {
-  margin-bottom: 18px;
+  margin-bottom: var(--space-4);
 }
 .page-header[data-align="center"] .page-heading {
   justify-content: center;
@@ -9,45 +9,54 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--space-3);
   flex-wrap: wrap;
 }
 .page-heading {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-3);
   min-width: 0;
   flex: 1;
 }
+/* v1 WorkspacePageTitle: the page's one big, bold heading. */
 .page-heading h1 {
   margin: 0;
-  font-size: 20px;
-  line-height: 28px;
-  font-weight: 600;
-  letter-spacing: -0.4px;
+  font-family: var(--font-heading);
+  font-size: var(--text-title);
+  line-height: var(--text-title--line-height);
+  font-weight: var(--text-title--font-weight);
+  letter-spacing: -0.02em;
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+@media (max-width: 800px) {
+  .page-heading h1 {
+    font-size: var(--text-title-compact);
+    line-height: var(--text-title-compact--line-height);
+  }
+}
 .page-count {
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
 }
 .page-actions {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 2px;
+  gap: var(--space-0_5);
   margin-left: auto;
   flex-shrink: 0;
 }
 .page-subtitle {
   color: var(--text-muted);
-  font-size: 13px;
-  margin-top: 8px;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
+  margin-top: var(--space-2);
 }
-
 
 .workspace-panes [data-panel-id="chat"] .page-header-row {
   flex-wrap: nowrap;
@@ -57,5 +66,5 @@
 }
 
 .page-heading:has(> .thread-back-flush) {
-  gap: 4px;
+  gap: var(--space-1);
 }

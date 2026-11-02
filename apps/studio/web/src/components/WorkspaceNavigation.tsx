@@ -22,6 +22,8 @@ import {
   sidebarWidth,
   sidebarDragWidth,
   sidebarPointerOutcome,
+  SIDEBAR_COLLAPSED_WIDTH,
+  SIDEBAR_EXPANDED_WIDTH,
 } from "../sidebar-state.mjs";
 import "./workspace-navigation.css";
 
@@ -133,7 +135,7 @@ export function WorkspaceNavigation({
             navigate(onSystem);
           }}
         >
-          <MessageCircle size={17} />
+          <MessageCircle size={16} aria-hidden="true" />
           {!compact && "Chief"}
         </Button>
       </nav>
@@ -146,7 +148,7 @@ export function WorkspaceNavigation({
           aria-current={threadsActive ? "page" : undefined}
           onClick={() => navigate(onThreads)}
         >
-          <MessagesSquare size={17} aria-hidden="true" />
+          <MessagesSquare size={16} aria-hidden="true" />
           {!compact && "Threads"}
         </Button>
         {!compact && (
@@ -160,7 +162,7 @@ export function WorkspaceNavigation({
             navigate(onNewThread);
           }}
         >
-          <Plus size={17} />
+          <Plus size={16} aria-hidden="true" />
         </Button>
         )}
       </nav>
@@ -171,11 +173,12 @@ export function WorkspaceNavigation({
           variant="ghost"
           onClick={() => navigate(onKnowledge)}
         >
-          <Library size={17} aria-hidden="true" />
+          <Library size={16} aria-hidden="true" />
           {!compact && "Knowledge"}
         </Button>
       </nav>}
-      {!compact && <nav aria-label="Workspace">
+      {!compact && pins.length > 0 && <nav aria-label="Pinned">
+        <div className="nav-section-label" aria-hidden="true">Pinned</div>
         {pins.map(({ target, title, description, active }) => (
           <PinnedNavigationItem
             key={pinKey(target)}
@@ -287,8 +290,8 @@ export function WorkspaceNavigation({
         tabIndex={0}
         aria-label="Resize menu"
         aria-orientation="vertical"
-        aria-valuemin={64}
-        aria-valuemax={208}
+        aria-valuemin={SIDEBAR_COLLAPSED_WIDTH}
+        aria-valuemax={SIDEBAR_EXPANDED_WIDTH}
         aria-valuenow={Math.round(width)}
         aria-valuetext={
           collapsed

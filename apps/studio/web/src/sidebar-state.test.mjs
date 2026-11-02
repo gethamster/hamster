@@ -42,11 +42,11 @@ test("sidebar saves its preference independently and survives unavailable storag
 });
 test("sidebar follows either drag direction and clamps at both endpoints", () => {
   assert.equal(sidebarWidth(true), 64);
-  assert.equal(sidebarWidth(false), 208);
+  assert.equal(sidebarWidth(false), 218);
   assert.equal(sidebarDragWidth(64, 100, 150), 114);
-  assert.equal(sidebarDragWidth(208, 200, 150), 158);
+  assert.equal(sidebarDragWidth(218, 200, 150), 168);
   assert.equal(sidebarDragWidth(64, 100, -500), 64);
-  assert.equal(sidebarDragWidth(208, 100, 900), 208);
+  assert.equal(sidebarDragWidth(218, 100, 900), 218);
 });
 test("sidebar toggles for a click or small pointer jitter", () => {
   assert.equal(sidebarPointerOutcome(false, 0, 0), true);

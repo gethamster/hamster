@@ -18,7 +18,8 @@ export function saveSidebarCollapsed(storage, collapsed) {
 }
 
 export const SIDEBAR_COLLAPSED_WIDTH = 64;
-export const SIDEBAR_EXPANDED_WIDTH = 208;
+// Studio v1 sidebar width (13.6rem).
+export const SIDEBAR_EXPANDED_WIDTH = 218;
 
 export function sidebarWidth(collapsed) {
   return collapsed ? SIDEBAR_COLLAPSED_WIDTH : SIDEBAR_EXPANDED_WIDTH;
