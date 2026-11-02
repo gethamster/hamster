@@ -8,6 +8,7 @@ import { PanelContentHeader } from './components/PanelContentHeader';
 import { Choice, Field } from './admin/AdminControls';
 
 type RecordRow = { id?: string; name?: string; scope?: string; environment?: string; revoked_at?: string; last_received_at?: string; status?: string; service?: string; kind?: string; issue_id?: string; trace_id?: string; model?: string; provider?: string; outcome?: string; first_token_ms?: number | null; duration_ms?: number | null; max_chunk_gap_ms?: number | null; opened_at?: string; recovered_at?: string; summary?: string };
+type IssueDetail = { finding: { source_ref: string; summary: string }; occurrences: { observed_at: string; failed: boolean; source_ref: string }[]; incidents: RecordRow[]; investigations: (RecordRow & { hypotheses?: string[]; limitations?: string[]; evidence?: string[] })[] };
 type Data = { items: RecordRow[]; endpoint: string; grpc_endpoint: string };
 export function TelemetrySettings({ orgId, signals = false }: { orgId: string; signals?: boolean }) {
   const { session } = useAuth();
@@ -21,6 +22,10 @@ export function TelemetrySettings({ orgId, signals = false }: { orgId: string; s
   const [environment, setEnvironment] = useState('development');
   const [token, setToken] = useState('');
   const [protocol, setProtocol] = useState('http/protobuf');
+  const [filterEnvironment, setFilterEnvironment] = useState('');
+  const [filterScope, setFilterScope] = useState('');
+  const [detail, setDetail] = useState<IssueDetail | null>(null);
+  const [selectedIssue, setSelectedIssue] = useState('');
   const [copied, setCopied] = useState(false);
   const [adding, setAdding] = useState(false);
   const operation = useRef(crypto.randomUUID());
@@ -29,7 +34,7 @@ export function TelemetrySettings({ orgId, signals = false }: { orgId: string; s
   useEffect(() => { setProject(projects[0]?.id ?? ''); }, [orgId]);
   useEffect(() => {
     const abort = new AbortController();
-    ++generation.current; setData(null); setToken(''); setError(''); setAdding(false); setBusy(false);
+    ++generation.current; setDetail(null); setSelectedIssue(''); setData(null); setToken(''); setError(''); setAdding(false); setBusy(false);
     if (project) void refresh(abort.signal).catch(failure => { if (!abort.signal.aborted) setError(failure.message); });
     return () => { ++generation.current; abort.abort(); };
   }, [base, view]);
@@ -45,11 +50,19 @@ export function TelemetrySettings({ orgId, signals = false }: { orgId: string; s
     finally { if (current === generation.current) setBusy(false); }
   }
   const snippet = data && token ? `OTEL_EXPORTER_OTLP_ENDPOINT=${protocol === 'grpc' ? data.grpc_endpoint : data.endpoint}\nOTEL_EXPORTER_OTLP_PROTOCOL=${protocol}\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20${token}\nOTEL_SERVICE_NAME=${name || 'my-application'}` : '';
+  const visible = data?.items.filter(item => (!filterEnvironment || item.environment === filterEnvironment) && (!filterScope || item.scope === filterScope)) ?? [];
+  const environments = [...new Set(data?.items.map(item => item.environment).filter((value): value is string => Boolean(value)))];
+  async function openIssue(id: string) {
+    setSelectedIssue(id); setDetail(null);
+    const current = generation.current;
+    await act(async () => { const result = await request<IssueDetail>(`${base}/issues/${id}`); if (current === generation.current) setDetail(result); });
+  }
   const milliseconds = (value: number | null | undefined) => value == null ? 'Not observed' : `${(value / 1000).toFixed(2)} s`;
   return <section className="grid gap-5" aria-label={signals ? 'Signals' : 'Telemetry'} aria-busy={busy}>
     <PanelContentHeader title={signals ? 'Signals' : 'Telemetry'} actions={<Button variant="ghost" size="icon-sm" aria-label="Refresh telemetry" disabled={!project || busy} onClick={() => void act(refresh)}><RefreshCw size={16} /></Button>} />
     {projects.length === 0 ? <p className="text-sm text-muted-foreground">Connect a project to enable telemetry.</p> : <Choice label="Project" items={projects} value={project} onChange={event => setProject(event.target.value)} />}
     {signals && <div className="flex flex-wrap gap-2" role="group" aria-label="Signals view">{['issues', 'incidents', 'inference'].map(item => <Button key={item} size="sm" variant={view === item ? 'secondary' : 'ghost'} aria-pressed={view === item} onClick={() => setView(item)}>{item[0].toUpperCase() + item.slice(1)}</Button>)}</div>}
+    {data && <div className="flex flex-wrap gap-3"><Choice label="Environment filter" value={filterEnvironment} onChange={event => setFilterEnvironment(event.target.value)} items={[{id:'',name:'All environments'},...environments.map(id => ({id,name:id}))]} />{signals && <Choice label="Scope" value={filterScope} onChange={event => setFilterScope(event.target.value)} items={[{id:'',name:'All scopes'},...['system','delivery','product'].map(id => ({id,name:id}))]} />}</div>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {project && !data && !error && <p role="status" className="text-sm">Loading telemetry…</p>}
     {!signals && data && <>
@@ -67,15 +80,26 @@ export function TelemetrySettings({ orgId, signals = false }: { orgId: string; s
       </form>}
       {token && <div className="grid gap-2"><p className="text-sm">Save this configuration now. The token is shown once.</p><pre className="overflow-x-auto rounded-lg border p-3 text-xs">{snippet}</pre><div className="flex gap-2"><Button size="sm" variant="secondary" onClick={() => void act(async () => { await navigator.clipboard.writeText(snippet); setCopied(true); })}><Copy size={14} />{copied ? 'Copied' : 'Copy configuration'}</Button><Button size="sm" variant="ghost" onClick={() => setToken('')}>Dismiss token</Button></div></div>}
     </>}
-    {data?.items.length === 0 && <p className="text-sm text-muted-foreground">{signals ? `No ${view} in this project.` : 'No application credentials yet.'}</p>}
-    <div className="divide-y divide-border">{data?.items.map((item, index) => <article key={item.id ?? item.trace_id ?? index} className="grid gap-2 py-3 text-sm">
+    {data && visible.length === 0 && <p className="text-sm text-muted-foreground">{signals ? `No ${view} in this project.` : 'No application credentials yet.'}</p>}
+    <div className="divide-y divide-border">{visible.map((item, index) => <article key={item.id ?? item.trace_id ?? index} className="grid gap-2 py-3 text-sm">
       <div className="flex items-start justify-between gap-3"><div><p className="font-medium">{item.name ?? item.service ?? item.model ?? item.kind}</p><p className="text-muted-foreground">{[item.environment, item.kind, item.status ?? item.outcome].filter(Boolean).join(' · ')}</p></div>
         {!signals && !item.revoked_at && <Button size="sm" variant="ghost" disabled={busy || item.scope !== 'product'} onClick={() => void act(async () => { await post(`${base}/${item.id}/revoke`, { operationId: crypto.randomUUID() }); await refresh(); })}>Revoke</Button>}
       </div>
       {!signals && <p>{item.revoked_at ? 'Revoked' : item.last_received_at ? `Last received ${new Date(item.last_received_at).toLocaleString()}` : 'Waiting for the first telemetry batch'}</p>}
       {view === 'inference' && <dl className="grid grid-cols-2 gap-1"><dt>First token</dt><dd>{milliseconds(item.first_token_ms)}</dd><dt>Total duration</dt><dd>{milliseconds(item.duration_ms)}</dd><dt>Longest stream gap</dt><dd>{milliseconds(item.max_chunk_gap_ms)}</dd><dt>Trace</dt><dd className="break-all font-mono text-xs">{item.trace_id}</dd></dl>}
+      {signals && (view === 'issues' || view === 'incidents') && <Button className="justify-self-start" size="sm" variant="ghost" disabled={busy} onClick={() => void openIssue(item.issue_id ?? item.id!)}>View issue history</Button>}
       {item.opened_at && <p>Opened {new Date(item.opened_at).toLocaleString()}{item.recovered_at ? ` · Recovered ${new Date(item.recovered_at).toLocaleString()}` : ''}</p>}
       {item.summary && <p>{item.summary}</p>}
     </article>)}</div>
+    {selectedIssue && <section aria-label="Issue history" className="grid gap-4 rounded-lg border p-4">
+      <div className="flex justify-between"><h2 className="font-medium">Issue history</h2><Button variant="ghost" size="sm" onClick={() => { setSelectedIssue(''); setDetail(null); }}>Close history</Button></div>
+      {!detail ? <p role="status">Loading history…</p> : <>
+        <p>{detail.finding.summary}</p><p className="break-all font-mono text-xs">{detail.finding.source_ref}</p>
+        <h3 className="font-medium">Incidents</h3>{detail.incidents.map(incident => <p key={incident.id}>{new Date(incident.opened_at!).toLocaleString()} · {incident.status}{incident.recovered_at ? ` · Recovered ${new Date(incident.recovered_at).toLocaleString()}` : ''}</p>)}
+        <h3 className="font-medium">Investigations</h3>{detail.investigations.length === 0 && <p>No investigations yet.</p>}{detail.investigations.map(investigation => <div className="grid gap-1" key={investigation.id}><p>{investigation.status} · {investigation.summary ?? 'Awaiting diagnosis'}</p>{investigation.hypotheses?.map((value,index) => <p key={index}>Hypothesis: {value}</p>)}{investigation.limitations?.map((value,index) => <p key={index}>Coverage limit: {value}</p>)}{investigation.evidence?.map(value => <p key={value} className="break-all text-xs">Evidence: {value}</p>)}</div>)}
+        <h3 className="font-medium">Observations</h3><ol className="grid gap-2">{detail.occurrences.map((occurrence,index) => <li key={index}><p>{new Date(occurrence.observed_at).toLocaleString()} · {occurrence.failed ? 'Failure' : 'Successful observation'}</p><p className="break-all font-mono text-xs">{occurrence.source_ref}</p></li>)}</ol>
+        <p className="text-xs text-muted-foreground">Recovery describes successful observations. Release-verified fixes remain a separate finding record.</p>
+      </>}
+    </section>}
   </section>;
 }
