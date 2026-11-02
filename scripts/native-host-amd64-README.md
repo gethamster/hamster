@@ -40,9 +40,9 @@ receipt retains the tool version actually used.
 
 ## Plan and build
 
-Derive unchanged source revisions from the **published native catalog**, which
-can differ from source-inputs.v1.json. Explicitly override components changed by
-this delivery. All revisions must be complete Git commit hashes.
+Derive unchanged source revisions from the **published native catalog**.
+Explicitly override components changed by this delivery. All revisions must be
+complete Git commit hashes.
 
 The published v0.1.11 reference catalog selects Node source
 a08700240de25be6b1a20f74980c63ae14e64fb3. The current acquisition manifest selects

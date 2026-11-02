@@ -8,7 +8,7 @@ Signals composes the independently maintained Signals investigation service with
 
 `compose/studio-candidate.json` owns this module's resources in the existing Studio workspace installation profile. Its shared networks and volumes live under `../distribution/compose/studio-candidate-shared.json`; the distribution assembler preserves the same scoped runtime identities.
 
-`native/hyperdx-loopback.cjs` is the native HyperDX API composition adapter. It binds only the configured API and OpAMP TCP ports to loopback while retaining upstream listener behavior elsewhere. Native packaging includes the actual HyperDX production API, standalone web assets, pinned Node runtime, and MongoDB; `distribution/native/source-inputs.v1.json` records their owning revisions and build inputs.
+`native/hyperdx-loopback.cjs` is the native HyperDX API composition adapter. It binds only the configured API and OpAMP TCP ports to loopback while retaining upstream listener behavior elsewhere. Native packaging includes the actual HyperDX production API, standalone web assets, pinned Node runtime, and MongoDB. The selected catalog and its verified artifact receipts record the source revisions and build inputs.
 
 ## APIs and state
 

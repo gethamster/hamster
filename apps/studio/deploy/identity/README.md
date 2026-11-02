@@ -111,8 +111,8 @@ receipt. The existing native service owner must control launch, stop and restart
 
 A complete native release must include the measured `zitadel` archive, a dedicated
 `identity` service, and readiness after PostgreSQL and before Studio. The source
-pin lives in `distribution/native/source-inputs.v1.json`; measured archive
-receipts belong to the release. Supplying environment settings alone does not
+pin and source checksum live in [build-native.py](build-native.py); measured
+archive receipts belong to the release. Supplying environment settings alone does not
 qualify a complete native installation. [assemble-native.py](assemble-native.py) adds the measured archive, foreground
 identity service, private libpq service file and readiness to an existing catalog.
 The native installer renders ports/origins from the selected installation, starts
