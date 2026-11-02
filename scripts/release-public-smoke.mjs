@@ -107,6 +107,17 @@ export function initialInstalledProof(features, expected) {
   assert.equal(features?.manifest_digest, expected.initial_manifest_digest, 'Initial installed digest differs.');
   return {track: features.track, manifest_digest: features.manifest_digest};
 }
+export async function waitForInstalled(read, verify, timeoutMs, pause) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await read();
+    try { return verify(value); }
+    catch (error) {
+      if (error.code !== 'ERR_ASSERTION' || Date.now() >= deadline) throw error;
+    }
+    await pause(Math.max(1, Math.min(1000, deadline - Date.now())));
+  }
+}
 export function installedProof(report, features, expected) {
   const status = report.status;
   assert.ok(status, 'Installed release status is unavailable.');
@@ -428,8 +439,16 @@ export async function execute(config, mode, output) {
     const page = await context.newPage(); observed.phase = 'sign-in';
     session = await authenticate(page, context, config, identity); checks.push('sign-in');
     observed.phase = 'installed-release';
-    if (mode === 'qualify') observed.installed = installedProof(await json(await context.request.get('/api/v1/system/updates')), await json(await context.request.get('/api/v1/system/features')), config);
-    else observed.initial = initialInstalledProof(await json(await context.request.get('/api/v1/system/features')), config);
+    const installed = await waitForInstalled(async () => {
+      const features = await json(await context.request.get('/api/v1/system/features'));
+      if (mode === 'seed') return {features};
+      const report = await json(await context.request.get('/api/v1/system/updates'));
+      if (report.status?.error || ['failed', 'held', 'recovery_required'].includes(report.status?.phase)) throw new Error('Installed updater reports a failure.');
+      return {report, features};
+    }, value => mode === 'seed' ? initialInstalledProof(value.features, config) : installedProof(value.report, value.features, config),
+    (config.timeout_seconds ?? 180) * 1000, delay => page.waitForTimeout(delay));
+    if (mode === 'qualify') observed.installed = installed;
+    else observed.initial = installed;
     const learned = state.client_write_header;
     if (learned?.manifest_digest === config.manifest_digest && /^x-[a-z0-9-]+$/.test(learned.name)) session.writeHeader = learned.name;
     context.on('request', request => {
