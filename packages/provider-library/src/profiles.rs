@@ -22,11 +22,18 @@ fn identifier(value: &str) -> bool {
 fn endpoint(value: &str) -> Result<url::Url, String> {
     let url = url::Url::parse(value).map_err(|_| "Enter an HTTPS endpoint.")?;
     let host = url.host_str().ok_or("Enter an HTTPS endpoint.")?;
+    let normalized = host.trim_end_matches('.');
     if url.scheme() != "https"
         || !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
+        || [
+            "host.openshell.internal",
+            "host.containers.internal",
+            "host.docker.internal",
+        ]
+        .contains(&normalized)
         || !host.contains('.')
         || host.ends_with(".localhost")
         || host.ends_with(".local")
@@ -233,6 +240,7 @@ pub fn resolve(
         .collect();
     let endpoints=hosts.into_iter().map(|host| {
         let mut value=json!({"host":host,"port":endpoint_port,"protocol":"rest","access":2,"enforcement":1});
+        if matches!(id, "openai-compatible" | "azure") { value["allowedIps"] = json!(crate::public_egress::CIDRS); }
         if id=="bedrock" && method=="aws-credentials" {
             value["credentialSigning"]=json!("sigv4:body"); value["signingService"]=json!("bedrock"); value["signingRegion"]=json!(public["region"]);
         }
