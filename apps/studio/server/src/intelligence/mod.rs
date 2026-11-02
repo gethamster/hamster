@@ -344,6 +344,9 @@ async fn native_context(
 }
 
 fn specialist_permits(name: &str, capability: &str) -> bool {
+    if name == "signals-investigator" {
+        return capability == "signals.investigate";
+    }
     let read = matches!(
         capability,
         "workspace.orient"
@@ -432,22 +435,23 @@ fn automation_permits(action: &str, capability: &str) -> bool {
             read || capability == "workspace.command" || capability == "decision.create"
         }
         "agent.invoke" | "agent.continue" => {
-            read || matches!(
-                capability,
-                "workspace.create_thread"
-                    | "workspace.command"
-                    | "knowledge.publish"
-                    | "decision.create"
-                    | "invocation.finish"
-                    | "outreach.prepare"
-                    | "outreach.cancel"
-                    | "outbound.list"
-                    | "outbound.prepare"
-                    | "outbound.resume"
-                    | "outbound.guard"
-                    | "outbound.challenge"
-                    | "outbound.verified"
-            )
+            read || capability == "signals.investigate"
+                || matches!(
+                    capability,
+                    "workspace.create_thread"
+                        | "workspace.command"
+                        | "knowledge.publish"
+                        | "decision.create"
+                        | "invocation.finish"
+                        | "outreach.prepare"
+                        | "outreach.cancel"
+                        | "outbound.list"
+                        | "outbound.prepare"
+                        | "outbound.resume"
+                        | "outbound.guard"
+                        | "outbound.challenge"
+                        | "outbound.verified"
+                )
         }
         _ => read,
     }
@@ -587,6 +591,7 @@ fn capability_catalog() -> Vec<String> {
         "workspace.command",
         "workspace.read_document",
         "signals.inspect",
+        "signals.investigate",
         "goals.list",
         "goals.get",
         "organization.list",
@@ -878,6 +883,9 @@ pub async fn execute(
                 coordination::signal_closure::record(state, context, &intent).await?;
             }
             Ok(result)
+        }
+        "signals" if capability == "signals.investigate" => {
+            crate::telemetry_investigation::execute(state, context, args).await
         }
         "signals" if capability == "signals.inspect" => {
             #[derive(Deserialize)]

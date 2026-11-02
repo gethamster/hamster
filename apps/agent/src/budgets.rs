@@ -106,6 +106,7 @@ fn scope() -> ModelResult<(StudioClient, adam_protocol::SessionAuthContext)> {
     let specialist = match bundle.node_id.as_deref() {
         None | Some("__root__") => None,
         Some("subagents/researcher") => Some("researcher"),
+        Some("subagents/signals-investigator") => Some("signals-investigator"),
         Some("subagents/product-author") => Some("product-author"),
         Some("subagents/architect") => Some("architect"),
         Some("subagents/planner") => Some("planner"),

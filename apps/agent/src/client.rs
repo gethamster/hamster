@@ -151,6 +151,7 @@ impl SessionLineage {
                     matches!(
                         name,
                         "researcher"
+                            | "signals-investigator"
                             | "product-author"
                             | "architect"
                             | "planner"
