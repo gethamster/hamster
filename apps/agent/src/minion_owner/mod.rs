@@ -60,7 +60,10 @@ struct Owner {
     model_broker: bool,
     /// Serving records whose provider presence is not yet established.
     unverified: BTreeSet<String>,
-    checked_at: Option<Instant>,
+    /// Paces provider re-checks of each unverified record.
+    presence_backoff: backoff::Backoff,
+    /// When serving records were last swept for provider loss or failure.
+    swept_at: Option<Instant>,
     /// When each record was first seen starting; startup is bounded.
     starting_since: HashMap<String, Instant>,
     /// Paces retries of failed work per thread or project.
@@ -69,6 +72,13 @@ struct Owner {
 
 /// A sandbox that has not become Ready within this window is not serving.
 const STARTUP_WINDOW: Duration = Duration::from_secs(180);
+/// How often serving records are checked for provider loss or terminal failure.
+const SWEEP_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Loss and terminal failure are recovered from the periodic sweep.
+fn needs_recovery(presence: &Presence) -> bool {
+    matches!(presence, Presence::Missing(_) | Presence::Failed(_))
+}
 
 fn text<'a>(work: &'a Value, field: &str) -> Result<&'a str> {
     work[field]
@@ -134,7 +144,8 @@ impl Owner {
             relays: HashMap::new(),
             routes,
             unverified: BTreeSet::new(),
-            checked_at: None,
+            presence_backoff: backoff::Backoff::default(),
+            swept_at: None,
             starting_since: HashMap::new(),
             backoff: backoff::Backoff::default(),
             config,
@@ -193,6 +204,7 @@ impl Owner {
         self.restore().await;
         loop {
             self.reverify().await;
+            self.sweep().await;
             match self.api(json!({"action": "pending"})).await {
                 Ok(pending) => {
                     for work in pending["work"].as_array().cloned().unwrap_or_default() {
@@ -681,6 +693,20 @@ impl Owner {
             match presence::classify(None, lookup.clone()) {
                 Presence::Missing(_) => None,
                 Presence::Unknown(error) => bail!("cannot reconcile the earlier launch: {error}"),
+                // A launch that reached the terminal Error phase never serves: discard
+                // it; the paced retry then places this allocation afresh.
+                Presence::Failed(_) => {
+                    let found = lookup
+                        .map_err(anyhow::Error::msg)?
+                        .context("failed sandbox vanished")?;
+                    self.placement
+                        .delete(&authority, &record.name, &found.id)
+                        .await?;
+                    self.store
+                        .record(json!({"event": "failed_sandbox_deleted", "subject": key,
+                        "sandboxName": record.name, "sandboxId": found.id}));
+                    bail!("discarded the earlier launch in its terminal Error phase");
+                }
                 _ => {
                     let found = lookup
                         .map_err(anyhow::Error::msg)?
@@ -828,19 +854,54 @@ impl Owner {
         }
     }
 
-    /// Re-asks the provider about unverified records at most every five seconds.
+    /// Re-asks the provider about each unverified record once its backoff elapses.
     async fn reverify(&mut self) {
-        if self.unverified.is_empty()
-            || self
-                .checked_at
-                .is_some_and(|at| at.elapsed() < Duration::from_secs(5))
+        let now = Instant::now();
+        let due: Vec<String> = self
+            .unverified
+            .iter()
+            .filter(|key| self.presence_backoff.ready(key, now))
+            .cloned()
+            .collect();
+        for key in due {
+            if self.reconcile(&key, "retry").await {
+                self.unverified.remove(&key);
+                self.presence_backoff.succeeded(&key);
+            } else {
+                self.presence_backoff.failed(&key, Instant::now());
+            }
+        }
+    }
+
+    /// Periodically asks the provider about every serving record so a sandbox
+    /// that disappears or fails is recovered without an owner restart. Only
+    /// loss and terminal failure are acted on here; serving records keep their
+    /// tunnels untouched.
+    async fn sweep(&mut self) {
+        if self
+            .swept_at
+            .is_some_and(|at| at.elapsed() < SWEEP_INTERVAL)
         {
             return;
         }
-        self.checked_at = Some(Instant::now());
-        for key in std::mem::take(&mut self.unverified) {
-            if !self.reconcile(&key, "retry").await {
-                self.unverified.insert(key);
+        self.swept_at = Some(Instant::now());
+        let keys: Vec<String> = self
+            .store
+            .records
+            .iter()
+            .filter(|(key, record)| record.generation.is_some() && !self.unverified.contains(*key))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in keys {
+            let Some(record) = self.store.records.get(&key).cloned() else {
+                continue;
+            };
+            if !needs_recovery(&self.presence(&record).await) {
+                continue;
+            }
+            if !self.reconcile(&key, "sweep").await {
+                self.unverified.insert(key.clone());
+                self.presence_backoff.failed(&key, Instant::now());
             }
         }
     }
@@ -871,6 +932,7 @@ impl Owner {
         }
         match observed {
             Presence::Missing(reason) => self.report_lost(key, &record, generation, reason).await,
+            Presence::Failed(phase) => self.discard_failed(key, &record, generation, &phase).await,
             Presence::Unknown(error) => {
                 self.store
                     .record(json!({"event": "presence_unknown", "subject": key,
@@ -920,6 +982,37 @@ impl Owner {
                 true
             }
         }
+    }
+
+    /// A sandbox in the provider's terminal Error phase never serves again. It is
+    /// deleted (idempotently) and its loss reported, so System requests the next
+    /// generation through the normal replacement path.
+    async fn discard_failed(
+        &mut self,
+        key: &str,
+        record: &Record,
+        generation: i64,
+        phase: &str,
+    ) -> bool {
+        self.unforward(key).await;
+        if let (Some(authority), Some(sandbox)) = (&record.authority, &record.sandbox_id) {
+            if let Err(error) = self
+                .placement
+                .delete(authority, &record.name, sandbox)
+                .await
+            {
+                self.store
+                    .record(json!({"event": "failed_sandbox_delete_pending",
+                    "subject": key, "generation": generation,
+                    "error": format!("{error:#}").chars().take(200).collect::<String>()}));
+                return false;
+            }
+            self.store
+                .record(json!({"event": "failed_sandbox_deleted", "subject": key,
+                "sandboxName": record.name, "sandboxId": sandbox, "generation": generation}));
+        }
+        let reason = format!("sandbox entered the provider's terminal {phase} phase");
+        self.report_lost(key, record, generation, &reason).await
     }
 
     /// Holds a thread whose sandbox exists but never served: System revokes the
@@ -1078,6 +1171,25 @@ impl Owner {
         }
         if let Some(record) = self.store.records.get(key) {
             self.routes.remove(&record.name);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sweep_recovers_only_loss_and_terminal_failure() {
+        assert!(needs_recovery(&Presence::Missing("gone")));
+        assert!(needs_recovery(&Presence::Failed("Failed".into())));
+        for serving in [
+            Presence::Ready,
+            Presence::Stopped,
+            Presence::Starting("Provisioning".into()),
+            Presence::Unknown("transport".into()),
+        ] {
+            assert!(!needs_recovery(&serving), "{serving:?}");
         }
     }
 }
