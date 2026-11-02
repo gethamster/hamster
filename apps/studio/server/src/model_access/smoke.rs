@@ -29,10 +29,10 @@ pub(super) fn config() -> config::Config {
     )
     .unwrap()
 }
-async fn body(r: axum::response::Response) -> Value {
+pub(crate) async fn body(r: axum::response::Response) -> Value {
     serde_json::from_slice(&to_bytes(r.into_body(), 1_048_576).await.unwrap()).unwrap()
 }
-async fn http(
+pub(crate) async fn http(
     app: &Router,
     path: &str,
     data: Value,
@@ -55,7 +55,7 @@ async fn http(
         .await
         .unwrap()
 }
-async fn get(app: &Router, path: &str, cookie: &str) -> axum::response::Response {
+pub(crate) async fn get(app: &Router, path: &str, cookie: &str) -> axum::response::Response {
     app.clone()
         .oneshot(
             Request::builder()
@@ -67,7 +67,7 @@ async fn get(app: &Router, path: &str, cookie: &str) -> axum::response::Response
         .await
         .unwrap()
 }
-pub(super) async fn seed(pool: PgPool) -> anyhow::Result<(AppState, Router, String, Value)> {
+pub(crate) async fn seed(pool: PgPool) -> anyhow::Result<(AppState, Router, String, Value)> {
     let state = AppState {
         pool: pool.clone(),
         config: Arc::new(crate::config::Config {

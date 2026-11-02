@@ -8,6 +8,8 @@ publish = false
 [package.metadata.adam]
 
 [dependencies]
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 system-identity = { path = "../../packages/identity" }
 libc = "0.2"
 bytes = "1"

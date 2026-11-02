@@ -20,6 +20,44 @@ struct PlacementSpec {
     #[prost(string, repeated, tag = "12")]
     command: Vec<String>,
 }
+
+#[derive(Clone, PartialEq, Message)]
+struct ProviderAttachment {
+    #[prost(string, tag = "1")]
+    sandbox: String,
+    #[prost(string, tag = "2")]
+    provider: String,
+    #[prost(message, optional, tag = "4")]
+    workspace_scope: Option<wire::Workspace>,
+    #[prost(string, tag = "5")]
+    request_id: String,
+}
+#[derive(Clone, PartialEq, Message)]
+struct ProviderList {
+    #[prost(string, tag = "1")]
+    sandbox: String,
+    #[prost(message, optional, tag = "2")]
+    workspace_scope: Option<wire::Workspace>,
+    #[prost(int32, tag = "3")]
+    page_size: i32,
+}
+#[derive(Clone, PartialEq, Message)]
+struct ProviderMetadata {
+    #[prost(string, tag = "2")]
+    name: String,
+}
+#[derive(Clone, PartialEq, Message)]
+struct AttachedProvider {
+    #[prost(message, optional, tag = "1")]
+    metadata: Option<ProviderMetadata>,
+}
+#[derive(Clone, PartialEq, Message)]
+struct AttachedProviders {
+    #[prost(message, repeated, tag = "1")]
+    providers: Vec<AttachedProvider>,
+}
+#[derive(Clone, PartialEq, Message)]
+struct IgnoredProviderResponse {}
 #[derive(Clone, PartialEq, Message)]
 struct PlacementCreate {
     #[prost(message, optional, tag = "1")]
@@ -159,6 +197,74 @@ fn phase(value: i32) -> Phase {
 
 #[async_trait]
 impl Placement for SandboxAccess {
+    async fn sync_providers(
+        &self,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        desired: &[String],
+        installation: Option<&str>,
+    ) -> Result<()> {
+        let current: AttachedProviders = self
+            .rpc(authority, Some(id))
+            .unary(
+                "/openshell.v1.OpenShell/ListSandboxProviders",
+                ProviderList {
+                    sandbox: name.into(),
+                    workspace_scope: self.rpc.scope(),
+                    page_size: 100,
+                },
+                &uuid::Uuid::new_v4().to_string(),
+            )
+            .await?;
+        let current = current
+            .providers
+            .into_iter()
+            .filter_map(|provider| provider.metadata.map(|metadata| metadata.name))
+            .collect::<Vec<_>>();
+        for provider in &current {
+            let managed = provider.starts_with("system-provider-")
+                || provider.starts_with("claude-sub-")
+                || provider.starts_with("openrouter-")
+                || provider.starts_with("tuara-")
+                || installation == Some(provider.as_str());
+            if managed && !desired.contains(provider) {
+                let operation = uuid::Uuid::new_v4().to_string();
+                let _: IgnoredProviderResponse = self
+                    .rpc(authority, Some(id))
+                    .unary(
+                        "/openshell.v1.OpenShell/DetachSandboxProvider",
+                        ProviderAttachment {
+                            sandbox: name.into(),
+                            provider: provider.clone(),
+                            workspace_scope: self.rpc.scope(),
+                            request_id: operation.clone(),
+                        },
+                        &operation,
+                    )
+                    .await?;
+            }
+        }
+        for provider in desired {
+            if !current.contains(provider) {
+                let operation = uuid::Uuid::new_v4().to_string();
+                let _: IgnoredProviderResponse = self
+                    .rpc(authority, Some(id))
+                    .unary(
+                        "/openshell.v1.OpenShell/AttachSandboxProvider",
+                        ProviderAttachment {
+                            sandbox: name.into(),
+                            provider: provider.clone(),
+                            workspace_scope: self.rpc.scope(),
+                            request_id: operation.clone(),
+                        },
+                        &operation,
+                    )
+                    .await?;
+            }
+        }
+        Ok(())
+    }
     async fn sandbox(&self, authority: &Authority, name: &str) -> Result<Option<Sandbox>> {
         let lookup = self
             .rpc(authority, None)

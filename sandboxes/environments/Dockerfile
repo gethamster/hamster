@@ -69,7 +69,7 @@ RUN find system/packages/identity/src system/apps/agent/src system/apps/agent/ex
  && cp system/apps/studio/server/examples/thread-minion/entry.sh /out/entry.sh
 
 # Pinned coding harnesses and a Node runtime for the native architecture.
-# Checksums are the registry/upstream published digests.
+# Archive digests pin the registry and official upstream artifacts.
 FROM base AS tools
 ARG TARGETARCH
 RUN set -eu; mkdir -p /tools /x; cd /x; \
@@ -96,6 +96,18 @@ RUN set -eu; mkdir -p /tools /x; cd /x; \
     tar -xJf node.tar.xz "node-v22.22.0-linux-$npm/bin/node" && mv "node-v22.22.0-linux-$npm/bin/node" /tools/node; \
     cd /tools && sha256sum claude codex codex-code-mode-host rg node > tools.sha256
 
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) cursor_arch=x64; digest=3b475c18ac93af2141892088a14b6c06858a0427608f745cd7bf276dac45bbae ;; \
+      arm64) cursor_arch=arm64; digest=26949ec9fae95fdbdc02edf29a7e21065a26b911a7a305455d0e7c35a0a84b3f ;; \
+      *) exit 1 ;; \
+    esac; \
+    curl -fsSLo /tmp/cursor.tgz "https://downloads.cursor.com/lab/2026.03.18-f6873f7/linux/$cursor_arch/agent-cli-package.tar.gz"; \
+    echo "$digest  /tmp/cursor.tgz" | sha256sum -c -; \
+    mkdir -p /tools/cursor-agent; tar -xzf /tmp/cursor.tgz --strip-components=1 -C /tools/cursor-agent; \
+    rm /tmp/cursor.tgz; \
+    cd /tools && sha256sum cursor-agent/cursor-agent cursor-agent/node cursor-agent/index.js >> tools.sha256
+
 FROM nvcr.io/nvidia/base/ubuntu@sha256:d9461f428eea54e553add3a5158a0f245c6e1ea73efc59fff8e98e3d4a38e378 AS environment
 COPY --from=builder /out/system-agent /usr/local/bin/system-agent
 COPY --from=builder /out/source.sha256 /out/binary.sha256 /out/model.env /usr/local/share/system-minion/
@@ -112,4 +124,6 @@ FROM environment AS thread-minion
 COPY --from=builder /out/adam-openshell-file /usr/local/bin/adam-openshell-file
 COPY --from=builder --chown=1000:1000 /out/delivery/.adam/ /sandbox/.adam/
 COPY --from=tools /tools/claude /tools/codex /tools/codex-code-mode-host /tools/node /usr/local/bin/
+COPY --from=tools /tools/cursor-agent /opt/cursor-agent
+RUN ln -s /opt/cursor-agent/cursor-agent /usr/local/bin/cursor-agent
 COPY --from=builder /out/app/ /usr/local/share/system-minion/app/

@@ -1,20 +1,8 @@
 //! Organization API keys live only in scoped OpenShell providers.
 use super::*;
 use sqlx::Row;
-use studio_identity::sandbox_access::SandboxAccess;
 
 pub(crate) const PROVIDERS: [&str; 2] = ["openrouter.chat", "tuara.chat"];
-
-// Provider RPCs call back into this Studio pool. Admit one mutation before
-// acquiring a connection, leaving capacity for that independent authorization.
-static MUTATIONS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
-
-pub(super) async fn mutation_guard() -> AppResult<tokio::sync::SemaphorePermit<'static>> {
-    MUTATIONS
-        .acquire()
-        .await
-        .map_err(|_| AppError::Unavailable("Model connections are unavailable.".into()))
-}
 
 fn profile(provider: &str) -> AppResult<(&'static str, &'static str)> {
     match provider {
@@ -29,114 +17,8 @@ pub(crate) fn provider_name(provider: &str, id: Uuid) -> AppResult<String> {
     Ok(format!("{profile}-{}", id.simple()))
 }
 
-fn access() -> AppResult<SandboxAccess> {
-    SandboxAccess::from_env()
-        .ok_or_else(|| AppError::Unavailable("Model connections are unavailable.".into()))
-}
-
-pub(super) async fn create(
-    state: &AppState,
-    actor: Uuid,
-    org: Uuid,
-    args: &Value,
-) -> AppResult<Value> {
-    let provider = text(args, "provider", 128)?;
-    let (profile, credential) = profile(provider)?;
-    let key = text(args, "apiKey", 4096)?;
-    if key
-        .bytes()
-        .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
-    {
-        return Err(AppError::Invalid("Enter a valid API key.".into()));
-    }
-    let label = text(args, "label", 120)?.trim();
-    if label.is_empty() {
-        return Err(AppError::Invalid("Enter a connection name.".into()));
-    }
-    let id = id(args, "operationId")?;
-    let name = provider_name(provider, id)?;
-    let tenant =
-        studio_core::env::var("STUDIO_SANDBOX_ACCESS_TENANT").map_err(|_| AppError::Forbidden)?;
-    let access = access()?;
-    let _mutation = mutation_guard().await?;
-    let mut tx = state.pool.begin().await?;
-    connections::admin(state, &mut tx, actor, org).await?;
-    // Commit the intent so sandbox access can independently authorize the callback.
-    sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label,authorized_by,provider_binding) VALUES($1,$2,$3,$4,'customer',$5,$6,$7) ON CONFLICT(id) DO NOTHING")
-        .bind(id).bind(org).bind(&tenant).bind(provider).bind(label).bind(actor)
-        .bind(json!({"kind":"openshell","providerName":name})).execute(&mut *tx).await?;
-    tx.commit().await?;
-    let mut tx = state.pool.begin().await?;
-    // Hold only the connection row across the RPC. The independent callback
-    // rechecks the administrator under the organization's authorization lock.
-    let row = sqlx::query("SELECT * FROM model_connections WHERE id=$1 FOR UPDATE")
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await?;
-    if row.get::<Uuid, _>("org_id") != org
-        || row.get::<String, _>("tenant_id") != tenant
-        || row.get::<String, _>("provider") != provider
-        || row.get::<String, _>("label") != label
-        || row.get::<Option<Uuid>, _>("authorized_by") != Some(actor)
-        || row.get::<String, _>("state") == "revoked"
-    {
-        return Err(AppError::Conflict(
-            "Connection operation identity was reused.".into(),
-        ));
-    }
-    if row.get::<String, _>("state") == "pending" {
-        access
-            .save(&name, profile, credential, key, actor, org)
-            .await
-            .map_err(|error| {
-                tracing::warn!(%error, "OpenShell model provider save failed");
-                AppError::Unavailable("Could not save the provider. Retry this connection.".into())
-            })?;
-        sqlx::query("UPDATE model_connections SET state='active',updated_at=now() WHERE id=$1")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-    }
-    let row = sqlx::query("SELECT * FROM model_connections WHERE id=$1")
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await?;
-    tx.commit().await?;
-    Ok(connections::projection(&row))
-}
-
-pub(super) async fn revoke(
-    state: &AppState,
-    provider: &str,
-    id: Uuid,
-    actor: Uuid,
-    org: Uuid,
-    revision: i64,
-) -> AppResult<Value> {
-    let mut tx = state.pool.begin().await?;
-    let row = sqlx::query("SELECT * FROM model_connections WHERE id=$1 AND org_id=$2 FOR UPDATE")
-        .bind(id)
-        .bind(org)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(AppError::NotFound)?;
-    if row.get::<i64, _>("revision") != revision || row.get::<String, _>("provider") != provider {
-        return Err(AppError::Conflict("Reload the changed connection.".into()));
-    }
-    access()?
-        .delete(&provider_name(provider, id)?, actor, org)
-        .await
-        .map_err(|error| {
-            tracing::warn!(%error, "OpenShell model provider revocation failed");
-            AppError::Unavailable("Could not revoke the provider. Retry revocation.".into())
-        })?;
-    let row = sqlx::query("UPDATE model_connections SET state='revoked',is_default=false,revision=revision+CASE WHEN state='revoked' THEN 0 ELSE 1 END,updated_at=now() WHERE id=$1 RETURNING *")
-        .bind(id).fetch_one(&mut *tx).await?;
-    tx.commit().await?;
-    Ok(connections::projection(&row))
-}
-
 /// Recheck the administrator behind each selected connection before placement.
+#[cfg(test)]
 pub(crate) async fn selected(pool: &sqlx::PgPool, org: Uuid) -> AppResult<Vec<String>> {
     let rows = sqlx::query("SELECT id,provider,authorized_by FROM model_connections WHERE org_id=$1 AND provider IN ('openrouter.chat','tuara.chat') AND state='active' AND is_default ORDER BY provider")
         .bind(org).fetch_all(pool).await?;

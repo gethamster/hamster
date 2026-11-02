@@ -7,7 +7,7 @@ mod permits;
 pub(crate) mod router_providers;
 mod routes;
 #[cfg(test)]
-mod smoke;
+pub(crate) mod smoke;
 pub mod vertex;
 use crate::{
     AppState,

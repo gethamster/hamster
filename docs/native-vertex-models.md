@@ -1,5 +1,11 @@
 # Native Vertex model access
 
+This document covers the retained operator-configured VM metadata and budget
+admission path. Human-managed cloud credentials now use **Settings → Providers**
+and the [Provider Library](../apps/studio/server/examples/THREAD_MINION.md#provider-connections),
+which stores credential and refresh material in OpenShell. Adding a GCP provider
+does not by itself configure or attest this separate VM model binding.
+
 Studio's native Agent uses the VM metadata credential source for the operator's
 configured attached service account. It calls `gemini-4-argon` through Vertex AI
 in the configured project, location `global`.
@@ -55,9 +61,9 @@ SYSTEM_AGENT_VERTEX_SERVICE_ACCOUNT=example-vertex@example-project.iam.gservicea
 
 ## Authorize the configured model
 
-An organization administrator signs into Studio normally, opens Models, adds a
-Vertex AI connection, and chooses **Use connection**. The existing authenticated
-HTTP operations are:
+The operator-configured model is authorized through the retained authenticated
+organization-admin admission API. These operations manage the configured VM
+model binding, not the user-facing Provider Library:
 
 ```text
 POST /api/v1/organizations/<org>/model-connections

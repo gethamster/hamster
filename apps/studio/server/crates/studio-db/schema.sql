@@ -2062,6 +2062,37 @@ CREATE TABLE public.projects (
 );
 
 --
+-- Name: provider_connections; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.provider_connections (
+    id uuid NOT NULL,
+    tenant_id text NOT NULL,
+    library_id text NOT NULL,
+    method text NOT NULL,
+    slot text NOT NULL,
+    scope text NOT NULL,
+    owner_user_id uuid,
+    org_id uuid,
+    created_by uuid,
+    label text NOT NULL,
+    provider_name text NOT NULL,
+    profile_name text NOT NULL,
+    public_config jsonb DEFAULT '{}'::jsonb NOT NULL,
+    state text DEFAULT 'pending'::text NOT NULL,
+    selected boolean DEFAULT false NOT NULL,
+    revision bigint DEFAULT 1 NOT NULL,
+    legacy_kind text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT provider_connections_check CHECK ((((scope = 'personal'::text) AND (owner_user_id IS NOT NULL) AND (org_id IS NULL)) OR ((scope = 'instance'::text) AND (owner_user_id IS NULL) AND (org_id IS NULL)) OR ((scope = 'organization'::text) AND (owner_user_id IS NULL) AND (org_id IS NOT NULL)))),
+    CONSTRAINT provider_connections_check1 CHECK (((NOT selected) OR (state = 'active'::text))),
+    CONSTRAINT provider_connections_label_check CHECK (((length(label) >= 1) AND (length(label) <= 120))),
+    CONSTRAINT provider_connections_scope_check CHECK ((scope = ANY (ARRAY['personal'::text, 'instance'::text, 'organization'::text]))),
+    CONSTRAINT provider_connections_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'active'::text, 'error'::text, 'revoking'::text, 'revoked'::text])))
+);
+
+--
 -- Name: resources; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2112,7 +2143,6 @@ CREATE TABLE public.team_coding_attempts (
     member_id uuid NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT team_coding_attempts_harness_check CHECK ((harness = ANY (ARRAY['claude'::text, 'codex'::text]))),
     CONSTRAINT team_coding_attempts_turn_check CHECK ((turn > 0))
 );
 
@@ -2210,6 +2240,8 @@ CREATE TABLE public.team_delivery_environments (
     wake_requested_at timestamp with time zone,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     lost_reason text,
+    provider_revision bigint DEFAULT 1 NOT NULL,
+    applied_provider_revision bigint DEFAULT 0 NOT NULL,
     CONSTRAINT team_delivery_environments_generation_check CHECK ((generation >= 0)),
     CONSTRAINT team_delivery_environments_provider_check CHECK ((provider = 'openshell'::text))
 );
@@ -2318,6 +2350,8 @@ CREATE TABLE public.team_workspaces (
     wake_requested_at timestamp with time zone,
     suspended_at timestamp with time zone,
     agent_principal_id uuid,
+    provider_revision bigint DEFAULT 1 NOT NULL,
+    applied_provider_revision bigint DEFAULT 0 NOT NULL,
     CONSTRAINT team_workspaces_phase_check CHECK ((phase = ANY (ARRAY['requested'::text, 'starting'::text, 'active'::text, 'idle'::text, 'stopping'::text, 'suspended'::text, 'lost'::text])))
 );
 
@@ -3466,6 +3500,20 @@ ALTER TABLE ONLY public.projects
     ADD CONSTRAINT projects_pkey PRIMARY KEY (id);
 
 --
+-- Name: provider_connections provider_connections_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.provider_connections
+    ADD CONSTRAINT provider_connections_pkey PRIMARY KEY (id);
+
+--
+-- Name: provider_connections provider_connections_tenant_id_provider_name_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.provider_connections
+    ADD CONSTRAINT provider_connections_tenant_id_provider_name_key UNIQUE (tenant_id, provider_name);
+
+--
 -- Name: resources resources_org_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3492,6 +3540,13 @@ ALTER TABLE ONLY public.sandbox_access_bindings
 
 ALTER TABLE ONLY public.sandbox_access_bindings
     ADD CONSTRAINT sandbox_access_bindings_pkey PRIMARY KEY (tenant_id, sandbox_ref);
+
+--
+-- Name: team_coding_attempts team_coding_attempts_harness_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.team_coding_attempts
+    ADD CONSTRAINT team_coding_attempts_harness_check CHECK ((harness = ANY (ARRAY['claude'::text, 'codex'::text, 'cursor'::text]))) NOT VALID;
 
 --
 -- Name: team_coding_attempts team_coding_attempts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -3951,6 +4006,24 @@ CREATE INDEX model_permit_interactive_budget ON public.model_call_permits USING 
 --
 
 CREATE INDEX organization_outbound_provider ON public.intelligence_organization_outbound_connections USING btree (org_id, provider_id, state);
+
+--
+-- Name: provider_instance_default; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX provider_instance_default ON public.provider_connections USING btree (tenant_id, slot) WHERE (selected AND (scope = 'instance'::text));
+
+--
+-- Name: provider_organization_default; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX provider_organization_default ON public.provider_connections USING btree (tenant_id, org_id, slot) WHERE (selected AND (scope = 'organization'::text));
+
+--
+-- Name: provider_personal_default; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX provider_personal_default ON public.provider_connections USING btree (tenant_id, owner_user_id, slot) WHERE (selected AND (scope = 'personal'::text));
 
 --
 -- Name: resources_authorized_listing; Type: INDEX; Schema: public; Owner: -
@@ -5613,6 +5686,27 @@ ALTER TABLE ONLY public.projects
 
 ALTER TABLE ONLY public.projects
     ADD CONSTRAINT projects_org_id_unit_id_fkey FOREIGN KEY (org_id, unit_id) REFERENCES public.business_units(org_id, id);
+
+--
+-- Name: provider_connections provider_connections_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.provider_connections
+    ADD CONSTRAINT provider_connections_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.users(id);
+
+--
+-- Name: provider_connections provider_connections_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.provider_connections
+    ADD CONSTRAINT provider_connections_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: provider_connections provider_connections_owner_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.provider_connections
+    ADD CONSTRAINT provider_connections_owner_user_id_fkey FOREIGN KEY (owner_user_id) REFERENCES public.users(id);
 
 --
 -- Name: resources resources_creator_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

@@ -85,9 +85,10 @@ A stack created before sandbox access placed its sandboxes in the old
   the Application Default Credentials from the setup above. OpenShell's `google-vertex-ai`
   provider stores the ADC refresh grant in the local gateway and refreshes
   short-lived tokens automatically. Sandboxes receive only token placeholders.
-Every member, including the founder, connects their own Claude Code or Codex
-sign-in in Studio under Settings, Coding subscriptions. Studio writes the Claude
-token to the gateway through sandbox access; threads that member starts attach it. `cargo dev help`
+Connect Claude, Codex, Cursor, or API credentials in **Settings → Providers**.
+Choose **Just me** for private threads or **Entire instance** for shared access
+(an installation administrator is required). OpenShell stores the credentials
+and owns subscription refresh. `cargo dev help`
 lists the other commands (`login`, `status`, `reset`).
 
 Private state lives in `~/.local/share/supabuild/dev` (override with

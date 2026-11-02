@@ -331,7 +331,7 @@ fn banner(layout: &Layout, secrets: &Secrets, model: bool) -> Result<String> {
          \n  Sign in (founder) {founder}\
          \n  Teammate          run `cargo dev login --teammate`\
          \n  System MCP        {}/mcp  (grants: {})\
-         \n  Claude coding     Studio Settings > Coding subscriptions\
+         \n  Providers         Studio Settings > Providers\
          \n  Logs and state    {}\
          \n\n  Ctrl-C stops everything; data and sandboxes persist.\n",
         login::origin(),

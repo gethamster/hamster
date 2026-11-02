@@ -1,0 +1,136 @@
+use serde::Serialize;
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Field {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub secret: bool,
+    pub multiline: bool,
+    pub required: bool,
+    pub default_value: &'static str,
+}
+#[derive(Clone, Serialize)]
+pub struct Method {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub instruction: &'static str,
+    pub fields: Vec<Field>,
+}
+#[derive(Clone, Serialize)]
+pub struct Entry {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub category: &'static str,
+    pub slot: &'static str,
+    pub methods: Vec<Method>,
+}
+fn field(id: &'static str, label: &'static str, secret: bool) -> Field {
+    Field {
+        id,
+        label,
+        secret,
+        multiline: false,
+        required: true,
+        default_value: "",
+    }
+}
+fn json(id: &'static str, label: &'static str) -> Field {
+    Field {
+        multiline: true,
+        ..field(id, label, true)
+    }
+}
+fn region() -> Field {
+    Field {
+        default_value: "us-east-1",
+        ..field("region", "Region", false)
+    }
+}
+fn method(
+    id: &'static str,
+    name: &'static str,
+    instruction: &'static str,
+    fields: Vec<Field>,
+) -> Method {
+    Method {
+        id,
+        name,
+        instruction,
+        fields,
+    }
+}
+fn api(id: &'static str, name: &'static str, slot: &'static str) -> Entry {
+    Entry {
+        id,
+        name,
+        category: "API",
+        slot,
+        methods: vec![method(
+            "api-key",
+            "API key",
+            "",
+            vec![field("apiKey", "API key", true)],
+        )],
+    }
+}
+pub fn catalog() -> Vec<Entry> {
+    let mut entries = vec![
+        Entry {
+            id: "claude-code",
+            name: "Claude",
+            category: "Subscription",
+            slot: "claude-code",
+            methods: vec![method(
+                "subscription",
+                "Subscription",
+                "Run claude setup-token in your terminal and paste its token.",
+                vec![field("token", "Token", true)],
+            )],
+        },
+        Entry {
+            id: "codex",
+            name: "Codex",
+            category: "Subscription",
+            slot: "codex",
+            methods: vec![method(
+                "subscription",
+                "Subscription",
+                "Sign in with codex login, then paste the auth.json from your Codex home directory.",
+                vec![json("authJson", "Codex auth.json")],
+            )],
+        },
+        Entry {
+            id: "cursor",
+            name: "Cursor",
+            category: "Subscription",
+            slot: "cursor",
+            methods: vec![method(
+                "subscription",
+                "Subscription",
+                "Create an API key in your Cursor dashboard. It uses your Cursor subscription.",
+                vec![field("apiKey", "API key", true)],
+            )],
+        },
+        api("openrouter", "OpenRouter", "openrouter"),
+        api("tuara", "Tuara", "tuara"),
+        api("openai", "OpenAI", "openai"),
+        api("anthropic", "Anthropic", "anthropic"),
+    ];
+    entries.extend([
+        Entry { id: "bedrock", name: "Amazon Bedrock", category: "Cloud", slot: "bedrock", methods: vec![
+            method("api-key", "API key", "", vec![field("apiKey", "API key", true), region()]),
+            method("aws-credentials", "AWS credentials", "", vec![field("accessKeyId", "Access key ID", true), field("secretAccessKey", "Secret access key", true), Field { required: false, ..field("sessionToken", "Session token", true) }, region()]),
+        ] },
+        Entry { id: "gcp", name: "GCP Agent Platform", category: "Cloud", slot: "gcp", methods: vec![
+            method("service-account", "Service account", "", vec![json("credentialsJson", "Service account JSON"), Field { default_value: "global", ..field("location", "Location", false) }]),
+            method("adc", "Application default credentials", "Use the application_default_credentials.json created by gcloud auth application-default login.", vec![json("credentialsJson", "Credentials JSON"), field("project", "Project", false), Field { default_value: "global", ..field("location", "Location", false) }]),
+        ] },
+        Entry { id: "azure", name: "Azure AI Foundry", category: "Cloud", slot: "azure", methods: vec![method("api-key", "API key", "", vec![field("endpoint", "Endpoint", false), field("apiKey", "API key", true)])] },
+        Entry { id: "openai-compatible", name: "OpenAI-compatible", category: "API", slot: "openai", methods: vec![method("api-key", "API key", "", vec![field("endpoint", "Base URL", false), field("apiKey", "API key", true)])] },
+    ]);
+    entries
+}
+pub fn entry(id: &str) -> Option<Entry> {
+    catalog().into_iter().find(|entry| entry.id == id)
+}

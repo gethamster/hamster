@@ -1,0 +1,77 @@
+import { useEffect, useRef, useState } from 'react';
+import { ArrowLeft, Cloud, Plug, RefreshCw, Search, Terminal } from 'lucide-react';
+import { Button } from './components/ui/button';
+import { Input } from './components/ui/input';
+import { PanelContentHeader } from './components/PanelContentHeader';
+import { PageTabs } from './components/PageTabs';
+import { DetailRow } from './components/DetailRow';
+import { DividedList } from './components/DividedList';
+import { Field } from './admin/AdminControls';
+import { changeProvider, connectProvider, loadProviders, type LibraryProvider, type ProviderConnection, type ProviderScope } from './provider-connections';
+
+const icon = (category: string) => category === 'Subscription' ? <Terminal size={18}/> : category === 'Cloud' ? <Cloud size={18}/> : <Plug size={18}/>;
+export function Providers() {
+  const [data,setData] = useState<Awaited<ReturnType<typeof loadProviders>>|null>(null);
+  const [adding,setAdding] = useState(false);
+  const [search,setSearch] = useState('');
+  const [provider,setProvider] = useState<LibraryProvider|null>(null);
+  const [existing,setExisting] = useState<ProviderConnection>();
+  const [method,setMethod] = useState('');
+  const [scope,setScope] = useState<ProviderScope>('personal');
+  const [name,setName] = useState('');
+  const [values,setValues] = useState<Record<string,string>>({});
+  const [busy,setBusy] = useState(false);
+  const [error,setError] = useState('');
+  const [removing,setRemoving] = useState<string>();
+  const operation = useRef(crypto.randomUUID());
+  const mounted = useRef(true);
+  useEffect(()=>{ const controller=new AbortController(); mounted.current=true; void refresh(controller.signal).catch(failure=>{if(!controller.signal.aborted)setError((failure as Error).message);});return()=>{mounted.current=false;controller.abort();};},[]);
+  async function refresh(signal?: AbortSignal) {const next=await loadProviders(signal);if(mounted.current&&!signal?.aborted)setData(next);}
+  async function act(work:()=>Promise<void>) {if(busy)return;setBusy(true);setError('');try{await work();}catch(failure){if(mounted.current)setError((failure as Error).message);}finally{if(mounted.current)setBusy(false);}}
+  function close() {setProvider(null);setAdding(false);setExisting(undefined);setValues({});setRemoving(undefined);setError('');}
+  function choose(item:LibraryProvider, connection?:ProviderConnection) {
+    const selected=item.methods.find(method=>method.id===connection?.method)??item.methods[0];
+    setProvider(item);setExisting(connection);setMethod(selected.id);setName(connection?.name??item.name);
+    setScope(connection?.scope==='instance'?'instance':'personal');
+    setValues(Object.fromEntries(selected.fields.map(field=>[field.id,connection?.configuration[field.id]??field.defaultValue])));
+    operation.current=crypto.randomUUID();setError('');
+  }
+  const selectedMethod=provider?.methods.find(item=>item.id===method);
+  return <section aria-label="Providers" className="grid gap-5" aria-busy={busy}>
+    <PanelContentHeader title={provider ? `${existing?'Reconnect':'Connect'} ${provider.name}` : adding?'Provider library':'Providers'} actions={provider||adding
+      ? <Button variant="ghost" size="icon-sm" aria-label="Back to providers" disabled={busy} onClick={close}><ArrowLeft size={16}/></Button>
+      : <div className="flex items-center gap-2"><Button variant="ghost" size="icon-sm" aria-label="Refresh providers" disabled={busy} onClick={()=>void act(()=>refresh())}><RefreshCw size={16}/></Button><Button size="sm" disabled={busy||!data} onClick={()=>{setAdding(true);setSearch('');}}>Add provider</Button></div>}/>
+    {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
+    {adding&&!provider&&<>
+      <Field label="Search providers"><div className="relative"><Search size={16} className="pointer-events-none absolute left-3 top-2 text-muted-foreground"/><Input value={search} autoFocus className="pl-9" onChange={event=>setSearch(event.target.value)}/></div></Field>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" aria-label="Provider library">
+        {data?.library.filter(item=>`${item.name} ${item.category}`.toLowerCase().includes(search.toLowerCase())).map(item=><Button key={item.id} variant="outline" className="h-auto justify-start gap-3 rounded-xl px-4 py-3 text-left" onClick={()=>choose(item)}>
+          {icon(item.category)}<span className="grid gap-0.5"><span>{item.name}</span><span className="text-xs font-normal text-muted-foreground">{item.category}</span></span>
+        </Button>)}
+      </div>
+    </>}
+    {provider&&selectedMethod&&<form className="grid gap-5" autoComplete="off" onSubmit={event=>{event.preventDefault();void act(async()=>{await connectProvider(provider,method,scope,name,values,operation.current,existing);close();await refresh();});}}>
+      {provider.methods.length>1&&!existing&&<PageTabs ariaLabel="Connection method" value={method} onChange={value=>{const next=provider.methods.find(item=>item.id===value)!;setMethod(value);setValues(Object.fromEntries(next.fields.map(field=>[field.id,field.defaultValue])));operation.current=crypto.randomUUID();}} items={provider.methods.map(item=>({value:item.id,label:item.name}))}/>}
+      <Field label="Name"><Input value={name} maxLength={120} disabled={busy} readOnly={!!existing} required onChange={event=>setName(event.target.value)}/></Field>
+      <div className="grid gap-1.5 text-sm"><span>Access</span><PageTabs ariaLabel="Provider access" value={scope} onChange={setScope} items={[
+        {value:'personal',label:'Just me',disabled:busy||!!existing&&!existing.reconnect},
+        {value:'instance',label:'Entire instance',disabled:busy||!!existing&&!existing.reconnect||!data?.canManageInstance},
+      ]}/></div>
+      {selectedMethod.instruction&&<p className="text-sm text-muted-foreground">{selectedMethod.instruction}</p>}
+      {selectedMethod.fields.map(field=><Field key={field.id} label={field.label}>{field.multiline
+        ? <div className="grid gap-2"><textarea aria-label={field.label} value={values[field.id]??''} rows={5} spellCheck={false} autoComplete="off" required={field.required} disabled={busy} className="w-full resize-y rounded-lg border border-input bg-transparent px-3 py-2 font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring" onChange={event=>setValues({...values,[field.id]:event.target.value})}/><label className="justify-self-start text-sm"><span className="cursor-pointer underline underline-offset-4">Choose JSON file</span><input type="file" accept=".json,application/json" className="sr-only" disabled={busy} onChange={event=>{const file=event.target.files?.[0];if(file){if(file.size>65536){setError('Choose a JSON file smaller than 64 KiB.');return;}void file.text().then(text=>setValues(current=>({...current,[field.id]:text})));}}}/></label></div>
+        : <Input value={values[field.id]??''} type={field.secret?'password':'text'} required={field.required} disabled={busy} readOnly={!!existing&&!existing.reconnect&&!field.secret} maxLength={65536} autoComplete="off" spellCheck={false} onChange={event=>setValues({...values,[field.id]:event.target.value})}/>}</Field>)}
+      <div className="flex gap-2"><Button type="submit" size="sm" disabled={busy}>{busy?'Connecting…':'Connect'}</Button><Button type="button" size="sm" variant="ghost" disabled={busy} onClick={close}>Cancel</Button></div>
+    </form>}
+    {!adding&&!provider&&<DividedList>{data?.connections.map(connection=>{
+      const item=data.library.find(item=>item.id===connection.libraryId);
+      return <DetailRow key={connection.id} icon={icon(item?.category??'API')} title={connection.name} meta={<>{item?.name??connection.libraryId} · {connection.scope==='personal'?'Just me':connection.scope==='instance'?'Entire instance':'Team'} · {connection.state==='active'?(connection.selected?'Connected':'Available'):'Reconnect required'}</>} actions={connection.canManage&&removing!==connection.id&&<>
+        {connection.state==='active'&&!connection.selected&&<Button variant="secondary" size="sm" disabled={busy} onClick={()=>void act(async()=>{await changeProvider(connection,'select');await refresh();})}>Use provider</Button>}
+        {item&&<Button variant="ghost" size="sm" disabled={busy} onClick={()=>choose(item,connection)}>{connection.reconnect||connection.state!=='active'?'Reconnect':'Replace credentials'}</Button>}
+        <Button variant="ghost" size="sm" disabled={busy} onClick={()=>setRemoving(connection.id)}>Disconnect</Button>
+      </>}>
+        {removing===connection.id&&<div className="grid gap-3"><p className="text-sm">Disconnect {connection.name}?</p><div className="flex gap-2"><Button variant="destructive" size="sm" disabled={busy} onClick={()=>void act(async()=>{await changeProvider(connection,'revoke');setRemoving(undefined);await refresh();})}>Disconnect</Button><Button variant="ghost" size="sm" disabled={busy} onClick={()=>setRemoving(undefined)}>Cancel</Button></div></div>}
+      </DetailRow>;
+    })}</DividedList>}
+  </section>;
+}

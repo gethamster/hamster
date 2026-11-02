@@ -88,7 +88,7 @@ async fn authorize_placement(
         || input.external_grant_id.is_some()
         || !matches!(
             input.action.as_str(),
-            "create" | "read" | "execute" | "delete"
+            "create" | "read" | "execute" | "delete" | "attach_provider" | "detach_provider"
         )
     {
         return Err(AppError::Forbidden);
@@ -101,15 +101,28 @@ async fn authorize_placement(
             return Err(AppError::Forbidden);
         };
         // A member's subscription is attached only to threads that member started.
-        let member = format!("claude-sub-{}", compact(input.actor_id));
-        let models =
-            crate::model_access::router_providers::selected(pool, input.organization_id).await?;
+        let models = crate::providers::selected(pool, input.organization_id, Some(input.actor_id))
+            .await?
+            .into_values()
+            .collect::<Vec<_>>();
         if !environment_name(rest, thread)
             || (input.action == "create" && state == "completed")
-            || input
-                .providers
-                .iter()
-                .any(|provider| provider != &member && !models.contains(provider))
+            || (input.action != "detach_provider"
+                && input
+                    .providers
+                    .iter()
+                    .any(|provider| !models.contains(provider)))
+        {
+            return Err(AppError::Forbidden);
+        }
+        if input.action == "detach_provider"
+            && !crate::providers::can_detach(
+                pool,
+                input.organization_id,
+                Some(input.actor_id),
+                &input.providers,
+            )
+            .await?
         {
             return Err(AppError::Forbidden);
         }
@@ -125,15 +138,24 @@ async fn authorize_placement(
         .bind(input.organization_id)
         .fetch_one(pool)
         .await?;
-        let models =
-            crate::model_access::router_providers::selected(pool, input.organization_id).await?;
+        let models = crate::providers::selected(pool, input.organization_id, None)
+            .await?
+            .into_values()
+            .collect::<Vec<_>>();
         if input.actor_id != SYSTEM_PLACEMENT_ACTOR
             || !replacement
             || !exists
-            || input
-                .providers
-                .iter()
-                .any(|provider| !models.contains(provider))
+            || (input.action != "detach_provider"
+                && input
+                    .providers
+                    .iter()
+                    .any(|provider| !models.contains(provider)))
+        {
+            return Err(AppError::Forbidden);
+        }
+        if input.action == "detach_provider"
+            && !crate::providers::can_detach(pool, input.organization_id, None, &input.providers)
+                .await?
         {
             return Err(AppError::Forbidden);
         }
@@ -148,6 +170,20 @@ async fn authorize_credential(
     tenant: &str,
     input: AuthorizationRequest,
 ) -> AppResult<Value> {
+    if system_provider_library::connection_id(&input.sandbox_ref).is_some()
+        || system_provider_library::profile_id(&input.sandbox_ref).is_some()
+    {
+        if input.tenant_id != tenant
+            || input.action != "credential"
+            || input.conversation_id != input.organization_id
+            || input.external_grant_id.is_some()
+            || !input.providers.is_empty()
+        {
+            return Err(AppError::Forbidden);
+        }
+        crate::providers::authorize_credential(pool, input.actor_id, &input.sandbox_ref).await?;
+        return Ok(json!({"authorized":true}));
+    }
     let member: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.org_id=$1 AND m.user_id=$2 AND m.active AND u.active)")
         .bind(input.organization_id).bind(input.actor_id).fetch_one(pool).await?;
     if input.tenant_id != tenant
