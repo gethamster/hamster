@@ -31,6 +31,8 @@ pub fn classify(recorded: Option<&str>, lookup: Result<Option<Sandbox>, String>)
             Presence::Missing("recorded sandbox replaced under its name")
         }
         Ok(Some(sandbox)) => match sandbox.phase {
+            // Deletion is final: the provider can take minutes to drop the record.
+            Phase::Deleting => Presence::Missing("provider is deleting the sandbox"),
             Phase::Ready => Presence::Ready,
             Phase::Stopped => Presence::Stopped,
             Phase::Failed => Presence::Failed(format!("{:?}", Phase::Failed)),
@@ -54,6 +56,10 @@ mod tests {
 
     #[test]
     fn only_a_provider_not_found_answer_is_loss() {
+        assert_eq!(
+            classify(Some("a"), sandbox("a", Phase::Deleting)),
+            Presence::Missing("provider is deleting the sandbox")
+        );
         assert_eq!(
             classify(Some("a"), Ok(None)),
             Presence::Missing("provider confirmed the sandbox is missing")

@@ -56,12 +56,6 @@ pub struct Record {
     pub retained: Map<String, Value>,
 }
 
-impl Record {
-    pub fn is_workspace(&self) -> bool {
-        self.kind.as_deref() == Some("workspace")
-    }
-}
-
 pub fn workspace_key(project: &str) -> String {
     format!("workspace:{project}")
 }
@@ -179,7 +173,7 @@ mod tests {
             "modelProvider":true,"providerGeneration":3}}"#;
         let records: BTreeMap<String, Record> = serde_json::from_str(text).unwrap();
         assert_eq!(records["1f0c"].generation, Some(2));
-        assert!(records["workspace:p"].is_workspace());
+        assert_eq!(records["workspace:p"].kind.as_deref(), Some("workspace"));
         assert_eq!(
             records["workspace:p"].retained["providerGeneration"],
             Value::from(3)

@@ -295,22 +295,19 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
     minion::activation_identity(state, result).await
 }
 
-pub(crate) async fn pending(state: &AppState) -> AppResult<Vec<Value>> {
-    // A lost workspace is replaced explicitly: the operator recorded the loss.
-    // Idle workspaces are stopped; a recorded wake request restarts the same sandbox.
-    let rows = sqlx::query("SELECT project_id,org_id,phase,generation,sandbox_id,sandbox_name FROM team_workspaces WHERE phase IN ('requested','lost','idle','stopping') OR (phase='suspended' AND wake_requested_at IS NOT NULL) ORDER BY updated_at LIMIT 5")
-        .fetch_all(&state.pool).await?;
-    let mut work: Vec<Value> = rows.iter().map(|r| json!({"kind":"workspace","action":match r.get::<String,_>("phase").as_str(){"idle"|"stopping"=>"stop_workspace","suspended"=>"wake_workspace",_=>"provision_workspace"},
+/// The desired state of every team workspace (ADR 0010): `run` serves it (a lost
+/// one boots in place first, then is replaced), `stop` keeps an idle or
+/// suspended one stopped until a recorded wake.
+pub(crate) async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
+    let mut environments: Vec<Value> = sqlx::query("SELECT project_id,org_id,phase,generation,sandbox_id,sandbox_name,CASE WHEN phase IN ('requested','starting','active','lost') OR (phase='suspended' AND wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END AS want FROM team_workspaces ORDER BY updated_at")
+        .fetch_all(&state.pool).await?.iter().map(|r| json!({"kind":"workspace",
+            "want":r.get::<String,_>("want"),"phase":r.get::<String,_>("phase"),
             "sandboxId":r.get::<Option<String>,_>("sandbox_id"),"sandboxName":r.get::<Option<String>,_>("sandbox_name"),
             "replacing":r.get::<Option<String>,_>("sandbox_id"),
             "projectId":r.get::<Uuid,_>("project_id"),"organizationId":r.get::<Uuid,_>("org_id"),
             "generation":r.get::<i64,_>("generation")})).collect();
-    for (item, row) in work.iter_mut().zip(&rows) {
-        let org = row.get("org_id");
-        item["modelProviders"] =
-            json!(crate::model_access::router_providers::selected(&state.pool, org).await?);
-    }
-    Ok(work)
+    minion::with_model_providers(state, &mut environments).await?;
+    Ok(environments)
 }
 
 /// External-native admission for Chief sessions in a workspace: the bearer is
