@@ -11,16 +11,15 @@ pub(super) async fn operation(
     headers: axum::http::HeaderMap,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
-    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
-    validation.set_issuer(&["adam"]);
-    validation.set_audience(&["studio-tools"]);
-    let claims = jsonwebtoken::decode::<Value>(
+    // Tool operations carry the agent's Ed25519 proof, like broker callbacks.
+    let claims: Value = system_identity::proof::verify(
         headers["x-adam-tool-assertion"].to_str().unwrap(),
-        &jsonwebtoken::DecodingKey::from_secret(SECRET.as_bytes()),
-        &validation,
+        &proof_key("agent-to-system").public_key(),
+        &agent_principal(),
+        "studio-tools",
+        now_ms() / 1000,
     )
-    .unwrap()
-    .claims;
+    .unwrap();
     assert_eq!(claims["organization_id"], ORGANIZATION);
     assert_eq!(claims["conversation_id"], CONVERSATION);
     assert_eq!(claims["actor_id"], ACTOR);
