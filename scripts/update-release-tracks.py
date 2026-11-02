@@ -114,8 +114,9 @@ def verify_target(data, manifest, target, contracts, releases, key):
             canonical = target == 'standalone-linux-x86_64'
             if canonical != (value.get('kind') == 'standalone-native-openshell-vertex'):
                 raise ValueError('Native target identity differs from its signed deployment kind')
-            validator = runtime.validate_manifest if canonical else runtime.validate_installed_manifest
-            return validator(value)
+            # These are already-published immutable artifacts, including retained
+            # manifests from before optional runtime extensions were introduced.
+            return runtime.validate_installed_manifest(value)
         value = releases.verify(data, STANDALONE_PUBLIC_KEY, validator=validate)
         contracts.validate_native(selected, target, value)
         return
