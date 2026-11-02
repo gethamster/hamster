@@ -12,15 +12,14 @@ pub(crate) const DIAGNOSIS_MARKER: &str = "execution.signals_diagnosis";
 pub(super) const MARKER: &str = "execution.read_only";
 
 pub(crate) fn validate(action: &str, arguments: &Value) -> AppResult<bool> {
-    if let Some(id) = arguments.get("signalsDiagnosis") {
-        if action != "agent.invoke"
+    if let Some(id) = arguments.get("signalsDiagnosis")
+        && (action != "agent.invoke"
             || arguments["readOnly"] != true
-            || id.as_str().and_then(|v| Uuid::parse_str(v).ok()).is_none()
-        {
-            return Err(AppError::Invalid(
-                "Signals diagnosis requires a fixed investigation and read-only invocation.".into(),
-            ));
-        }
+            || id.as_str().and_then(|v| Uuid::parse_str(v).ok()).is_none())
+    {
+        return Err(AppError::Invalid(
+            "Signals diagnosis requires a fixed investigation and read-only invocation.".into(),
+        ));
     }
     let Some(value) = arguments.get("readOnly") else {
         return Ok(false);
