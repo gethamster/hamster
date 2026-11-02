@@ -15,8 +15,8 @@ knowledge on disk. Studio only delivers the ask there; it never runs the agent i
 
 | Tool | Use |
 | --- | --- |
-| `discovery_ask` | `{message, idempotencyKey, outputSchema?}`: start an ask; returns `invocationId` and `status` immediately. Reusing the key with the same message returns the same ask. |
-| `discovery_status` | `{invocationId}`: `working` (poll after `pollAfterMs`), `input_required` (`inputRequests`), `completed` (`result`) or `failed` (`error`). Reads stored state. |
+| `discovery_ask` | `{message, idempotencyKey, outputSchema?}`: ask and wait for the turn: returns `invocationId` with `completed` (`result`), `failed` (`error`) or `input_required` (`inputRequests`) as soon as the turn settles, or `working` (with `pollAfterMs`) after about 50 seconds. A request with `_meta.progressToken` receives `notifications/progress` while it waits. Reusing the key with the same message returns the same ask and, once finished, its answer. |
+| `discovery_status` | `{invocationId}`: for an ask returned as `working`: `working` (poll after `pollAfterMs`), `input_required` (`inputRequests`), `completed` (`result`) or `failed` (`error`). Reads stored state. |
 | `discovery_reply` | `{invocationId, responses:[{requestId, optionId? , text?}]}`: answer the agent's questions; the same ask continues. |
 
 Knowledge changes (drafting, publishing, proposing decisions) go through the

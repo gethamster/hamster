@@ -38,7 +38,7 @@ fn specs() -> Vec<Spec> {
         Spec {
             name: "discovery_ask",
             operation: "chief.start",
-            description: "Ask the Discovery agent. It runs in your team's persistent workspace with the team knowledge on disk, and can research, draft and publish knowledge and start delivery threads. Returns immediately with an invocationId; follow it with discovery_status. Reuse the same idempotencyKey to recover a lost response without starting twice.",
+            description: "Ask the Discovery agent. It runs in your team's persistent workspace with the team knowledge on disk, and can research, draft and publish knowledge and start delivery threads. Waits for the answer and usually returns it in this call: completed (result), failed, or input_required (answer with discovery_reply). A long turn returns working with an invocationId after about 50 seconds; then follow it with discovery_status. Reuse the same idempotencyKey to recover a lost response without starting twice.",
             input: object(
                 json!({
                     "message":{"type":"string","minLength":1},
@@ -52,7 +52,7 @@ fn specs() -> Vec<Spec> {
         Spec {
             name: "discovery_status",
             operation: "chief.get",
-            description: "Read a Discovery agent ask: working (poll again after pollAfterMs), input_required (answer with discovery_reply), completed (result) or failed. Reads stored state.",
+            description: "Read a Discovery agent ask that discovery_ask returned as working: working (poll again after pollAfterMs), input_required (answer with discovery_reply), completed (result) or failed. Reads stored state.",
             input: object(json!({"invocationId":uuid()}), &["invocationId"]),
             read_only: true,
         },

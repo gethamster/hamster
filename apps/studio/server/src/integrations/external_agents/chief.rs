@@ -5,8 +5,16 @@
 use super::*;
 use sha2::{Digest, Sha256};
 use sqlx::Row;
+use std::time::Duration;
+use tokio::time::Instant;
 
 const POLL_AFTER_MS: u64 = 2000;
+/// How long `discovery_ask` holds the call open for the turn to settle: below the 60 s
+/// tool-call timeout common MCP clients use, so a long turn returns `working` and the
+/// client continues with `discovery_status`.
+pub(super) const ASK_WAIT: Duration = Duration::from_secs(50);
+/// How often a held `discovery_ask` re-reads the stored transcript.
+pub(super) const ASK_RECHECK: Duration = Duration::from_secs(1);
 
 /// Stable operation IDs derived from the client's key; retries reuse the same run.
 fn operations(key: &str) -> AppResult<(String, String)> {
@@ -146,6 +154,40 @@ async fn invocation(state: &AppState, grant: &Grant, id: Uuid) -> AppResult<Valu
     Ok(value)
 }
 
+/// Re-read an invocation until it leaves `working` or `deadline` passes, and return the latest
+/// result. `report` runs before each re-read. A failed re-read ends the wait with the last
+/// result: the ask was accepted, so the client continues with `discovery_status`.
+pub(super) async fn settle<R, RF, P, PF>(
+    mut current: Value,
+    deadline: Instant,
+    interval: Duration,
+    mut reread: R,
+    mut report: P,
+) -> Value
+where
+    R: FnMut() -> RF,
+    RF: Future<Output = AppResult<Value>>,
+    P: FnMut() -> PF,
+    PF: Future<Output = ()>,
+{
+    while current["status"] == "working" {
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        tokio::time::sleep(interval.min(deadline - now)).await;
+        report().await;
+        match reread().await {
+            Ok(next) => current = next,
+            Err(error) => {
+                tracing::warn!(%error, "returning a working Discovery ask for the client to poll");
+                break;
+            }
+        }
+    }
+    current
+}
+
 pub(super) async fn execute(
     state: &AppState,
     grant: &Grant,
@@ -255,6 +297,97 @@ mod tests {
             json!({"type":"session.failed","data":{"error":{"message":"boom"}}}),
         ];
         assert_eq!(status(&failed, &[]).1.unwrap()["message"], "boom");
+    }
+
+    /// Drive `settle` with a scripted sequence of re-read results; count reports.
+    async fn settle_with(
+        first: Value,
+        script: Vec<AppResult<Value>>,
+        wait: Duration,
+    ) -> (Value, usize, usize) {
+        let script = std::sync::Mutex::new(script.into_iter());
+        let reads = std::sync::atomic::AtomicUsize::new(0);
+        let reports = std::sync::atomic::AtomicUsize::new(0);
+        let settled = settle(
+            first,
+            Instant::now() + wait,
+            Duration::from_millis(1),
+            || async {
+                reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                script.lock().unwrap().next().unwrap_or_else(|| {
+                    Ok(json!({"invocationId":"i","status":"working","pollAfterMs":POLL_AFTER_MS}))
+                })
+            },
+            || async {
+                reports.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            },
+        )
+        .await;
+        (settled, reads.into_inner(), reports.into_inner())
+    }
+
+    #[tokio::test]
+    async fn held_ask_returns_as_soon_as_the_turn_settles() {
+        let working = || Ok(json!({"invocationId":"i","status":"working","pollAfterMs":2000}));
+        let done = json!({"invocationId":"i","status":"completed","result":{"text":"Answer"}});
+        let (value, reads, reports) = settle_with(
+            json!({"invocationId":"i","status":"working"}),
+            vec![working(), working(), Ok(done.clone())],
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!((value, reads, reports), (done, 3, 3));
+        for state in ["failed", "input_required"] {
+            let end = json!({"invocationId":"i","status":state});
+            let (value, reads, _) = settle_with(
+                json!({"status":"working"}),
+                vec![Ok(end.clone())],
+                Duration::from_secs(5),
+            )
+            .await;
+            assert_eq!((value, reads), (end, 1));
+        }
+    }
+
+    #[tokio::test]
+    async fn settled_or_retried_asks_return_without_waiting() {
+        let done = json!({"invocationId":"i","status":"completed","result":{"text":"A"}});
+        let (value, reads, reports) =
+            settle_with(done.clone(), vec![], Duration::from_secs(5)).await;
+        assert_eq!((value, reads, reports), (done, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn long_turns_return_working_at_the_deadline() {
+        let started = Instant::now();
+        let (value, reads, _) = settle_with(
+            json!({"invocationId":"i","status":"working","pollAfterMs":2000}),
+            vec![],
+            Duration::from_millis(30),
+        )
+        .await;
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(value["status"], "working");
+        assert_eq!(value["invocationId"], "i");
+        assert_eq!(value["pollAfterMs"], POLL_AFTER_MS);
+        assert!(reads >= 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_reread_returns_the_last_working_result() {
+        let first = json!({"invocationId":"i","status":"working","pollAfterMs":2000});
+        let (value, reads, _) = settle_with(
+            first.clone(),
+            vec![Err(AppError::Unauthorized)],
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!((value, reads), (first, 1));
+    }
+
+    #[test]
+    fn the_held_ask_stays_below_client_tool_timeouts() {
+        assert!(ASK_WAIT < Duration::from_secs(60) && ASK_RECHECK < ASK_WAIT);
     }
 
     #[test]
