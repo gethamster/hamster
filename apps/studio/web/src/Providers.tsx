@@ -38,7 +38,7 @@ export function Providers() {
   }
   const selectedMethod=provider?.methods.find(item=>item.id===method);
   return <section aria-label="Providers" className="grid gap-5" aria-busy={busy}>
-    <PanelContentHeader title={provider ? `${existing?'Reconnect':'Connect'} ${provider.name}` : adding?'Provider library':'Providers'} actions={provider||adding
+    <PanelContentHeader title={provider ? `${existing?(existing.reconnect||existing.state!=='active'?'Reconnect':'Update'):'Connect'} ${provider.name}` : adding?'Provider library':'Providers'} actions={provider||adding
       ? <Button variant="ghost" size="icon-sm" aria-label="Back to providers" disabled={busy} onClick={close}><ArrowLeft size={16}/></Button>
       : <div className="flex items-center gap-2"><Button variant="ghost" size="icon-sm" aria-label="Refresh providers" disabled={busy} onClick={()=>void act(()=>refresh())}><RefreshCw size={16}/></Button><Button size="sm" disabled={busy||!data} onClick={()=>{setAdding(true);setSearch('');}}>Add provider</Button></div>}/>
     {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
@@ -61,7 +61,7 @@ export function Providers() {
       {selectedMethod.fields.map(field=><Field key={field.id} label={field.label}>{field.multiline
         ? <div className="grid gap-2"><textarea aria-label={field.label} value={values[field.id]??''} rows={5} spellCheck={false} autoComplete="off" required={field.required} disabled={busy} className="w-full resize-y rounded-lg border border-input bg-transparent px-3 py-2 font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring" onChange={event=>setValues({...values,[field.id]:event.target.value})}/><label className="justify-self-start text-sm"><span className="cursor-pointer underline underline-offset-4">Choose JSON file</span><input type="file" accept=".json,application/json" className="sr-only" disabled={busy} onChange={event=>{const file=event.target.files?.[0];if(file){if(file.size>65536){setError('Choose a JSON file smaller than 64 KiB.');return;}void file.text().then(text=>setValues(current=>({...current,[field.id]:text})));}}}/></label></div>
         : <Input value={values[field.id]??''} type={field.secret?'password':'text'} required={field.required} disabled={busy} readOnly={!!existing&&!existing.reconnect&&!field.secret} maxLength={65536} autoComplete="off" spellCheck={false} onChange={event=>setValues({...values,[field.id]:event.target.value})}/>}</Field>)}
-      <div className="flex gap-2"><Button type="submit" size="sm" disabled={busy}>{busy?'Connecting…':'Connect'}</Button><Button type="button" size="sm" variant="ghost" disabled={busy} onClick={close}>Cancel</Button></div>
+      <div className="flex gap-2"><Button type="submit" size="sm" disabled={busy}>{busy?'Connecting…':existing&&!existing.reconnect?'Save':'Connect'}</Button><Button type="button" size="sm" variant="ghost" disabled={busy} onClick={close}>Cancel</Button></div>
     </form>}
     {!adding&&!provider&&<DividedList>{data?.connections.map(connection=>{
       const item=data.library.find(item=>item.id===connection.libraryId);

@@ -38,6 +38,7 @@ pub(super) async fn create(
 ) -> AppResult<Response> {
     let _guard = guard().await?;
     authorize_scope(&state, &user, &args.scope).await?;
+    import_legacy(&state.pool, user.user_id).await?;
     if args.name.trim().is_empty() || args.name.len() > 120 {
         return Err(invalid("Enter a provider name."));
     }

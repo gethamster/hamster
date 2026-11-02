@@ -1,6 +1,7 @@
 //! The connection recipes shared by Studio and the OpenShell authorization boundary.
 mod catalog;
 mod profiles;
+mod public_egress;
 pub mod wire;
 pub use catalog::{Entry, Field, Method, catalog, entry};
 pub use profiles::{Resolved, resolve};
@@ -55,6 +56,12 @@ mod tests {
                     _ => Configuration::new(),
                 };
                 let resolved = resolve(entry.id, method.id, ID, &public).unwrap();
+                if entry.id == "codex" {
+                    assert_eq!(
+                        resolved.profile["credentials"][0]["envVars"],
+                        serde_json::json!(["SYSTEM_CODEX_ACCESS_TOKEN"])
+                    );
+                }
                 let encoded = wire::encode("ProviderProfile", &resolved.profile).unwrap();
                 wire::validate_profile(&encoded).unwrap();
                 let mut wider = resolved.profile.clone();
@@ -72,6 +79,9 @@ mod tests {
             "http://example.com/v1",
             "https://key@example.com/v1",
             "https://127.0.0.1/v1",
+            "https://host.docker.internal/v1",
+            "https://HOST.OPENSheLL.INTERNAL./v1",
+            "https://host.containers.internal/v1",
             "https://localhost/v1",
             "https://example.com/v1?key=secret",
             "https://example.com/#secret",

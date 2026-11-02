@@ -15,3 +15,6 @@ prost-reflect = { version = "0.16", features = ["serde"] }
 [build-dependencies]
 prost-build = "0.14"
 protoc-bin-vendored = "3"
+
+[dev-dependencies]
+ipnet = "2"
