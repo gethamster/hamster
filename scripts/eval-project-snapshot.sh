@@ -152,11 +152,10 @@ e7() {
 
 # ---------------------------------------------------------------- live helpers
 studio_login() {
-  local token session
-  token="$(jq -r .smoke_token "$STATE/service.json")"
-  curl -fsS -c "$COOKIES" -o /dev/null -X POST "$ORIGIN/auth/smoke" \
-    -H "X-Studio-Smoke-Token: $token" -H "Origin: $ORIGIN" -H 'Content-Type: application/json' \
-    -d '{"identity":"team-founder","name":"Local founder"}' || die "sign-in to $ORIGIN failed (is the stack up?)"
+  local session
+  # The stack's identity service disables smoke sign-in: use the real login form.
+  node "$ROOT/scripts/eval-studio-signin.mjs" "$ORIGIN" "$STATE/fixture/logins.json" "$COOKIES" \
+    || die "sign-in to $ORIGIN failed (is the stack up?)"
   session="$(curl -fsS -b "$COOKIES" "$ORIGIN/auth/session")"
   CSRF="$(jq -r .csrfToken <<<"$session")"
   ORG="$(jq -r --arg p "$PROJECT" '[.projects[]|select(.id==$p)|.orgId][0] // empty' <<<"$session")"
@@ -166,6 +165,19 @@ api() { # method path [curl args]
   local m="$1" p="$2"; shift 2
   curl -fsS -b "$COOKIES" -X "$m" "$ORIGIN$p" -H "X-Studio-CSRF: $CSRF" -H "Origin: $ORIGIN" \
     -H 'Content-Type: application/json' "$@"
+}
+# Studio answers 503 while an agent session starts; it asks for a retry with the same
+# operation ID, so the same request body is resent.
+api_retry() { # method path body -> response body
+  local out code tries=0
+  out="$(mktemp)"
+  while :; do
+    code="$(curl -sS -o "$out" -w '%{http_code}' -b "$COOKIES" -X "$1" "$ORIGIN$2" \
+      -H "X-Studio-CSRF: $CSRF" -H "Origin: $ORIGIN" -H 'Content-Type: application/json' -d "$3")"
+    if [ "$code" = 503 ] && [ "$tries" -lt 40 ]; then tries=$((tries + 1)); sleep 15; continue; fi
+    [ "${code:0:1}" = 2 ] || { cat "$out" >&2; rm -f "$out"; die "$1 $2 returned $code"; }
+    cat "$out"; rm -f "$out"; return 0
+  done
 }
 journal_created() { # since_epoch -> created events since then
   [ -f "$JOURNAL" ] || return 0
@@ -182,11 +194,12 @@ thread_project() { api GET "/api/v1/threads/$1" | jq -r '.projectId // empty'; }
 request_thread() { # project -> prints thread id
   local project="$1" since conv deadline line tid
   since="$(date +%s)"
-  conv="$(api POST /api/v1/conversations \
-    -d "$(jq -n --arg o "$ORG" --arg p "$project" --arg op "eval-snap-conv-$RANDOM$RANDOM" \
-      '{orgId:$o,projectId:$p,operationId:$op}')" | jq -r .id)"
-  api POST "/api/v1/conversations/$conv/messages" \
-    -d "$(jq -n --arg t "$DELEGATE_PROMPT" --arg op "eval-snap-msg-$RANDOM$RANDOM" '{operationId:$op,text:$t}')" >/dev/null
+  conv="$(api_retry POST /api/v1/conversations \
+    "$(jq -n --arg o "$ORG" --arg p "$project" --arg op "eval-snap-conv-$RANDOM$RANDOM" \
+      '{orgId:$o,projectId:$p,operationId:$op}')" | jq -r '.id // empty')"
+  [ -n "$conv" ] || die "no conversation was created in project $project"
+  api_retry POST "/api/v1/conversations/$conv/messages" \
+    "$(jq -n --arg t "$DELEGATE_PROMPT" --arg op "eval-snap-msg-$RANDOM$RANDOM" '{operationId:$op,text:$t}')" >/dev/null
   waiting "Chief to delegate a thread in project ${project:0:8} (conversation $conv)"
   deadline=$((SECONDS + WAIT_SECONDS))
   while [ "$SECONDS" -lt "$deadline" ]; do
@@ -237,12 +250,12 @@ obtain_thread() { # project preset-thread label -> sets THREAD
 phase_live() {
   [ -n "$PROJECT" ] || die "PROJECT is required"
   [ -n "$OTHER_PROJECT" ] || die "OTHER_PROJECT is required"
-  need jq; need curl
+  need jq; need curl; need node
   [ -x "$OPENSHELL" ] || die "openshell not found at $OPENSHELL"
   [ -f "$JOURNAL" ] || die "no owner journal at $JOURNAL (is the stack up?)"
   studio_login
   local want sb="" created ready ready_secs tpl
-  want="project-$(tr -d '-' <<<"$PROJECT" | tr 'A-F' 'a-f')"
+  want="snap-$(tr -d '-' <<<"$PROJECT" | tr 'A-F' 'a-f' | cut -c1-14)"
 
   header "E2: thread in the snapshot project gets template $want and reaches ready"
   if obtain_thread "$PROJECT" "$PROJECT_THREAD" snapshot-project; then

@@ -40,9 +40,10 @@ pub struct Registry {
     pub snapshots: Vec<Entry>,
 }
 
-/// The sandbox template name for a project: `project-<32 hex>`.
+/// The sandbox template name for a project: `snap-<first 14 hex of its ID>`.
+/// OpenShell limits template names to 19 characters.
 pub fn template_name(project: Uuid) -> String {
-    format!("project-{}", project.simple())
+    format!("snap-{}", &project.simple().to_string()[..14])
 }
 
 impl Registry {
@@ -313,8 +314,10 @@ pub fn build(request: &Request) -> Result<()> {
     let print = fingerprint(&base_id, &recipe, &source);
 
     let registry = Registry::load(&request.registry)?;
+    // An entry recorded under an older template name is rewritten (a cache-hit rebuild).
     if let Some(entry) = registry.entry(request.project)
         && entry.fingerprint == print
+        && entry.template == template_name(request.project)
         && image_exists(&entry.image)
     {
         println!("snapshot up to date: {} ({})", entry.template, entry.image);
@@ -379,12 +382,11 @@ mod tests {
     }
 
     #[test]
-    fn template_name_is_project_and_simple_uuid() {
+    fn template_name_fits_the_gateway_limit() {
         let id = Uuid::parse_str("0b6f2a1e-4c3d-4e5f-8a9b-0c1d2e3f4a5b").unwrap();
-        assert_eq!(
-            template_name(id),
-            "project-0b6f2a1e4c3d4e5f8a9b0c1d2e3f4a5b"
-        );
+        assert_eq!(template_name(id), "snap-0b6f2a1e4c3d4e");
+        // OpenShell rejects template names longer than 19 characters.
+        assert!(template_name(Uuid::max()).len() <= 19);
     }
 
     #[test]

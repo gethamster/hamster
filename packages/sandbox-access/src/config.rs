@@ -55,14 +55,16 @@ pub struct OwnerPlacement {
 #[serde(deny_unknown_fields)]
 pub struct ProjectPlacement {
     pub project: uuid::Uuid,
-    /// Always `project-<project ID as 32 lowercase hex digits>`.
+    /// Always `snap-<first 14 lowercase hex digits of the project ID>`.
     pub template: String,
     pub image: String,
 }
 impl ProjectPlacement {
-    /// The only template name a project placement may use.
+    /// The only template name a project placement may use. OpenShell limits
+    /// template names to 19 characters, so the name carries 56 bits of the ID;
+    /// a clash between two projects fails validation as a duplicate template.
     pub fn template_for(project: uuid::Uuid) -> String {
-        format!("project-{}", project.simple())
+        format!("snap-{}", &project.simple().to_string()[..14])
     }
 }
 
@@ -427,7 +429,7 @@ impl Config {
             ensure!(!placement.project.is_nil(), "invalid project placement ID");
             ensure!(
                 placement.template == ProjectPlacement::template_for(placement.project),
-                "project placement template must be project-<project ID without dashes>"
+                "project placement template must be snap-<first 14 hex digits of the project ID>"
             );
             ensure!(
                 !OWNER_TEMPLATES.contains(&placement.template.as_str()),
@@ -605,6 +607,14 @@ fn instance_name(tenant: &str) -> anyhow::Result<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn project_templates_fit_the_gateway_name_limit() {
+        // OpenShell rejects template names longer than 19 characters.
+        for project in [uuid::Uuid::max(), uuid::Uuid::new_v4()] {
+            assert!(super::ProjectPlacement::template_for(project).len() <= 19);
+        }
+    }
+
     use super::validate_image;
     #[test]
     fn guest_images_require_an_immutable_oci_digest() {
@@ -701,7 +711,7 @@ mod tests {
             })).collect::<Vec<_>>(),
             "project_placements": [{
                 "project": "0123456789ab4def8123456789abcdef",
-                "template": "project-0123456789ab4def8123456789abcdef",
+                "template": "snap-0123456789ab4d",
                 "image": format!("registry.example/project@sha256:{}", "e".repeat(64)),
             }]
         });
@@ -714,10 +724,9 @@ mod tests {
             .find(|(template, _)| template == super::THREAD_TEMPLATE)
             .expect("thread policy");
         assert!(
-            loaded.owner_policies.contains(&(
-                "project-0123456789ab4def8123456789abcdef".into(),
-                thread_policy.1.clone()
-            )),
+            loaded
+                .owner_policies
+                .contains(&("snap-0123456789ab4d".into(), thread_policy.1.clone())),
             "loading binds the project template to the thread-minion policy"
         );
         let digest = loaded
@@ -934,8 +943,9 @@ mod project_placement_tests {
             );
         };
         for template in [
-            format!("project-{}", project.hyphenated()),
-            format!("project-{}", project.simple()).to_uppercase(),
+            format!("project-{}", project.simple()),
+            format!("snap-{}", &project.hyphenated().to_string()[..14]),
+            ProjectPlacement::template_for(project).to_uppercase(),
             ProjectPlacement::template_for(uuid::Uuid::new_v4()),
             THREAD_TEMPLATE.to_owned(),
             "team-workspace".to_owned(),

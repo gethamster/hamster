@@ -264,7 +264,7 @@ image for the threads of one project:
 ```json
 "project_placements": [
   {"project": "0123456789ab4def8123456789abcdef",
-   "template": "project-0123456789ab4def8123456789abcdef",
+   "template": "snap-0123456789ab4d",
    "image": "registry.example/project@sha256:…"}
 ]
 ```
