@@ -171,7 +171,8 @@ jobs:
       - run: cargo fmt --all --check
       - name: Test with disk telemetry
         env:
-          TMPDIR: ${{ runner.temp }}
+          # Workspace fsGroup mounts inherit setgid; security fixtures need ordinary modes.
+          TMPDIR: /tmp
         run: |
           report_disk() {
             printf 'TMPDIR=%s\n' "$TMPDIR"
