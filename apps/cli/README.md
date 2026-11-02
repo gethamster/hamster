@@ -86,7 +86,7 @@ A stack created before sandbox access placed its sandboxes in the old
   provider stores the ADC refresh grant in the local gateway and refreshes
   short-lived tokens automatically. Sandboxes receive only token placeholders.
 Every member, including the founder, connects their own Claude Code or Codex
-sign-in in Studio under Settings, Coding subscriptions. Studio writes the Claude
+sign-in in Studio under Settings, Agents, Your Claude or Codex plan. Studio writes the Claude
 token to the gateway through sandbox access; threads that member starts attach it. `cargo dev help`
 lists the other commands (`login`, `status`, `reset`).
 

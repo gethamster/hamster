@@ -42,9 +42,12 @@ try {
   await page.getByRole('button', { name: /^Account menu for / }).click();
   await page.getByRole('menuitem', { name: 'Settings', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Settings', exact: true });
-  for (const label of ['Appearance', 'Security', 'Agents', 'Coding subscriptions', 'Routines', 'Identity', 'Models']) {
+  for (const label of ['Appearance', 'Security', 'Agents', 'Routines', 'Identity', 'Models']) {
     assert.equal(await dialog.getByRole('button', { name: label, exact: true }).count(), 1, `${label} settings retained`);
   }
+  assert.equal(await dialog.getByRole('button', { name: 'Coding subscriptions', exact: true }).count(), 0, 'Plans live on the Agents page.');
+  await dialog.getByRole('button', { name: 'Agents', exact: true }).click();
+  await dialog.getByRole('region', { name: 'Your Claude or Codex plan' }).getByRole('heading', { name: 'Your Claude or Codex plan', exact: true }).waitFor();
   await dialog.getByRole('button', { name: 'Security', exact: true }).click();
   await dialog.getByRole('form', { name: 'Change password', exact: true }).waitFor();
   assert.ok(await dialog.getByLabel('New password', { exact: true }).getAttribute('aria-describedby'));

@@ -95,6 +95,8 @@ try {
   await page.goto('/#system');
   await page.getByRole('button', { name: 'Connect your agent', exact: true }).click();
   await page.getByRole('heading', { name: 'Agents', exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'Connect your agent', exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'Your Claude or Codex plan', exact: true }).waitFor();
   await page.getByRole('heading', { name: 'PERSONAL', exact: true }).waitFor();
   await page.getByRole('heading', { name: 'ORGANIZATION', exact: true }).waitFor();
   const panel = page.getByRole('region', { name: 'Agent connections' });
@@ -165,6 +167,11 @@ try {
   await panel.getByRole('button', { name: 'Done', exact: true }).click();
   assert.equal((await handshake(secondToken)).status(), 200);
   await panel.getByRole('button', { name: 'Refresh connections' }).click();
+  await panel.getByText(/^Connected · /).first().waitFor();
+  await page.getByRole('button', { name: 'Close settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Connect your agent', exact: true }).click();
+  const another = panel.locator('details', { hasText: 'Connect another agent' });
+  assert.equal(await another.evaluate(details => details.open), false, 'A connected agent folds the setup guide away on load.');
   await panel.getByText(/^Connected · /).first().waitFor();
   if ((process.env.STUDIO_AGENT_SCREENSHOT)) await page.screenshot({ path: (process.env.STUDIO_AGENT_SCREENSHOT), fullPage: true });
   await panel.getByRole('button', { name: 'Revoke', exact: true }).first().click();

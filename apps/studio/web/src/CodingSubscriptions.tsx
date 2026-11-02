@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Bot, RefreshCw, SquareTerminal } from 'lucide-react';
+import { Bot, SquareTerminal } from 'lucide-react';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
-import { PanelContentHeader } from './components/PanelContentHeader';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { Field } from './admin/AdminControls';
@@ -63,13 +62,13 @@ export function CodingSubscriptions() {
   }
   function close() { setEditing(null); setRemoving(null); setValue(''); }
 
-  return <section aria-label="Coding subscriptions" className="grid gap-5" aria-busy={busy}>
-    <PanelContentHeader title="Coding subscriptions" actions={<Button variant="ghost" size="icon-sm" aria-label="Refresh subscriptions" disabled={busy} onClick={() => void act(async () => {}, '')}><RefreshCw size={16} /></Button>} />
+  return <section aria-label="Your Claude or Codex plan" className="grid gap-3" aria-busy={busy}>
+    <h3 className="text-sm font-medium">Your Claude or Codex plan</h3>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
-    {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading subscriptions…</p>}
+    {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading plans…</p>}
     {data && <>
-      <p className="text-sm text-muted-foreground">Coding sessions in threads you start run on your own subscription.</p>
+      <p className="text-sm text-muted-foreground">Threads you start write code using the plan you connect here.</p>
       <DividedList>{providers.map(provider => {
         const stored = data[provider.id];
         const meta = stored.connected

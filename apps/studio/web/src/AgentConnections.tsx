@@ -7,6 +7,7 @@ import { PanelContentHeader } from './components/PanelContentHeader';
 import { PageTabs } from './components/PageTabs';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
+import { EvidenceDisclosure } from './components/EvidenceDisclosure';
 import { Choice, Field } from './admin/AdminControls';
 import {
   createAgentAccess, loadAgentConnections, reconnectAgentAccess, revokeAgentAccess,
@@ -41,6 +42,8 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState<string | null>(null);
+  /** Whether the setup guide folds under "Connect another agent": an agent was connected when the page loaded. */
+  const [collapsible, setCollapsible] = useState<boolean | null>(null);
   const mounted = useRef(false);
   const mutating = useRef(false);
   const loadGeneration = useRef(0);
@@ -76,7 +79,11 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     const generation = ++loadGeneration.current;
     try {
       const next = await loadAgentConnections(signal);
-      if (mounted.current && !signal?.aborted && generation === loadGeneration.current) { setData(next); setError(''); }
+      if (mounted.current && !signal?.aborted && generation === loadGeneration.current) {
+        setData(next); setError('');
+        // Decided once per visit, so a refresh mid-handshake doesn't fold the guide away.
+        setCollapsible(previous => previous ?? next.connections.some(connection => connection.orgId === orgId && connection.status === 'connected'));
+      }
     } catch (failure) {
       if (generation === loadGeneration.current) throw failure;
     }
@@ -97,14 +104,11 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     await refresh();
   }
 
-  return <section aria-label="Agent connections" className="grid gap-5" aria-busy={busy}>
-    <PanelContentHeader title="Agents" actions={<Button variant="ghost" size="icon-sm" aria-label="Refresh connections" disabled={busy} onClick={() => void act(refresh)}><RefreshCw size={16} /></Button>} />
-    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-    {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading connections…</p>}
-    {data && <>
-      {!data.mcpUrl ? <p role="status" className="text-sm">Agent connections are not configured for this instance.</p> : <div className="grid gap-4 text-sm">
+  const connections = data?.connections.filter(connection => connection.orgId === orgId) ?? [];
+  const guide = !data ? null : !data.mcpUrl ? <p role="status" className="text-sm">Agent connections are not configured for this instance.</p> : <div className="grid gap-4 text-sm text-[var(--text-primary)]">
         <Field label="MCP server"><Input readOnly value={data.mcpUrl} /></Field>
         {data.clientRegistration && <div className="grid gap-2">
+          <p>Paste this prompt into your agent:</p>
           <CommandLine label="Agent setup prompt" copyLabel="Copy prompt" text={setupPrompt(data.mcpUrl)} copied={copied === 'prompt'} disabled={busy} onCopy={() => copy(setupPrompt(data.mcpUrl!), 'prompt')} />
           <p className="text-muted-foreground">Or set it up yourself:</p>
         </div>}
@@ -130,8 +134,15 @@ export function AgentConnections({ orgId }: { orgId: string }) {
             <Button variant="ghost" disabled={busy} onClick={() => setAccess(null)}>Done</Button>
           </div>
         </div>}
-      </div>}
-      <DividedList>{data.connections.filter(connection => connection.orgId === orgId).map(connection => <DetailRow key={connection.id} icon={<Plug size={16} />} title={connection.label} meta={`${statuses[connection.status]} · ${connection.projectName}`} actions={connection.status !== 'revoked' && <>
+      </div>;
+  return <section aria-label="Agent connections" className="grid gap-5" aria-busy={busy}>
+    <PanelContentHeader title="Agents" actions={<Button variant="ghost" size="icon-sm" aria-label="Refresh connections" disabled={busy} onClick={() => void act(refresh)}><RefreshCw size={16} /></Button>} />
+    <h3 className="text-sm font-medium">Connect your agent</h3>
+    <p className="text-sm text-muted-foreground">Let your agent use this workspace over MCP.</p>
+    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading connections…</p>}
+    {data && <>
+      {connections.length > 0 && <DividedList>{connections.map(connection => <DetailRow key={connection.id} icon={<Plug size={16} />} title={connection.label} meta={`${statuses[connection.status]} · ${connection.projectName}`} actions={connection.status !== 'revoked' && <>
         {connection.clientId === 'other' && <Button variant="ghost" size="sm" disabled={busy || !data.mcpUrl} onClick={() => { setAccess(null); setConfirm({ connection, action: 'reconnect' }); }}>Reconnect</Button>}
         <Button variant="ghost" size="sm" disabled={busy} onClick={() => { setAccess(null); setConfirm({ connection, action: 'revoke' }); }}>Revoke</Button>
       </>}>
@@ -143,7 +154,8 @@ export function AgentConnections({ orgId }: { orgId: string }) {
             else { await revokeAgentAccess(connection.id); if (mounted.current) setConfirm(null); await refresh(); }
           })}>{confirm.action === 'reconnect' ? 'Replace token' : 'Revoke access'}</Button><Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm(null)}>Cancel</Button></div>
         </div>}
-      </DetailRow>)}</DividedList>
+      </DetailRow>)}</DividedList>}
+      {collapsible ? <EvidenceDisclosure label="Connect another agent" open={access ? true : undefined}>{guide}</EvidenceDisclosure> : guide}
     </>}
   </section>;
 }

@@ -90,8 +90,8 @@ unavailable rather than waking it. The lifecycle contract itself is covered by
 
 ## Coding subscriptions and the team workspace
 
-Members connect their own Claude Code or Codex sign-in in Studio (Settings,
-Coding subscriptions). Studio writes the Claude token as the member's
+Members connect their own Claude Code or Codex sign-in in Studio (Settings, Agents,
+Your Claude or Codex plan). Studio writes the Claude token as the member's
 `claude-sub-…` provider through sandbox access; threads a member starts attach it,
 and the guest sees only a placeholder. Codex refreshes its own tokens, so it remains
 the in-sandbox exception: Studio holds a saved sign-in only until the owner collects

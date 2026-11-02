@@ -39,7 +39,7 @@ fn access() -> Option<&'static SandboxAccess> {
 fn configured() -> AppResult<&'static SandboxAccess> {
     access().ok_or_else(|| {
         AppError::Unavailable(
-            "Coding subscriptions need sandbox access, which this installation doesn't have."
+            "Connecting your Claude or Codex plan needs sandbox access, which this installation doesn't have."
                 .into(),
         )
     })

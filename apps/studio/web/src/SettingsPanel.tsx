@@ -17,7 +17,7 @@ import { AccountSecurity } from "./AccountSecurity";
 
 import { SystemUpdates } from "./SystemUpdates";
 
-export type SettingsPage = "updates" | "appearance" | "security" | "identity" | "agents" | "coding" | "routines" | "models" | OrganizationPage;
+export type SettingsPage = "updates" | "appearance" | "security" | "identity" | "agents" | "routines" | "models" | OrganizationPage;
 const organizationPages: { id: OrganizationPage; label: string }[] = [
   { id: "people", label: "People" },
   { id: "units", label: "Business units" },
@@ -62,9 +62,6 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
               <Button variant={page === "agents" ? "secondary" : "ghost"}
                 aria-current={page === "agents" ? "page" : undefined}
                 onClick={() => setPage("agents")}>Agents</Button>
-              <Button variant={page === "coding" ? "secondary" : "ghost"}
-                aria-current={page === "coding" ? "page" : undefined}
-                onClick={() => setPage("coding")}>Coding subscriptions</Button>
               <Button variant={page === "routines" ? "secondary" : "ghost"} aria-current={page === "routines" ? "page" : undefined} onClick={() => setPage("routines")}>Routines</Button>
             </section>
             {orgId && <section aria-labelledby="organization-settings-label" className="settings-navigation-group">
@@ -84,7 +81,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
           <label className="settings-mobile-pages">
             <span className="sr-only">Settings page</span>
             <select value={page} onChange={event => setPage(event.target.value as SettingsPage)}>
-              <optgroup label="PERSONAL"><option value="appearance">Appearance</option><option value="security">Security</option><option value="agents">Agents</option><option value="coding">Coding subscriptions</option><option value="routines">Routines</option></optgroup>
+              <optgroup label="PERSONAL"><option value="appearance">Appearance</option><option value="security">Security</option><option value="agents">Agents</option><option value="routines">Routines</option></optgroup>
               {orgId && <optgroup label="ORGANIZATION"><option value="identity">Identity</option><option value="models">Models</option>
                 {organizationPages.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
               </optgroup>}
@@ -94,13 +91,12 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
         </aside>
         <div className="settings-content" key={`${orgId}:${page}`}>
           <PageContent spacing="responsive" align="start">
-            {page !== "updates" && page !== "appearance" && page !== "security" && page !== "identity" && page !== "agents" && page !== "coding" && page !== "routines" && page !== "models" && orgId && <OrganizationAdmin orgId={orgId} page={page} />}
+            {page !== "updates" && page !== "appearance" && page !== "security" && page !== "identity" && page !== "agents" && page !== "routines" && page !== "models" && orgId && <OrganizationAdmin orgId={orgId} page={page} />}
             {open && page === "updates" && <SystemUpdates />}
             {open && page === "security" && <AccountSecurity />}
             {open && page === "identity" && orgId && <IdentitySettings orgId={orgId} />}
             {open && page === "models" && orgId && <ModelConnections orgId={orgId} />}
-            {open && page === "agents" && <AgentConnections orgId={orgId} />}
-            {open && page === "coding" && <CodingSubscriptions />}
+            {open && page === "agents" && <div className="grid gap-6"><AgentConnections orgId={orgId} /><CodingSubscriptions /></div>}
             {open && page === "routines" && <IntelligenceRoutines orgId={orgId}/>}
             {page === "appearance" && <>
               <PanelContentHeader title="Appearance" />
