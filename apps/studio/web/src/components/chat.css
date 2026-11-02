@@ -155,7 +155,7 @@
   border: 1px solid var(--stroke-default);
   border-radius: var(--radius-panel);
   background: var(--surface-control);
-  box-shadow: 0 4px 20px rgb(0 0 0 / 10%);
+  box-shadow: var(--shadow-overlay);
 }
 .new-thread-commands > button {
   justify-content: flex-start;
