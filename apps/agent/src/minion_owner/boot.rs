@@ -274,6 +274,21 @@ pub fn prepare(
 }
 
 /// Any HTTP answer from the forwarded agent port means the agent is serving.
+/// Digest of the organization execution grant a generation boots with. The agent
+/// accepts only conversations stamped with this grant's application revision.
+pub fn execution_sha256(root: &std::path::Path) -> anyhow::Result<String> {
+    use sha2::Digest;
+    let bytes = std::fs::read(root.join("execution.json")).context("execution.json")?;
+    Ok(format!("{:x}", sha2::Sha256::digest(bytes)))
+}
+
+/// A serving workspace whose generation booted with another (or an unrecorded)
+/// execution grant refuses every new conversation Studio stamps with the current
+/// grant, so it must boot its next generation.
+pub fn grant_changed(booted: Option<&str>, current: &str) -> bool {
+    booted != Some(current)
+}
+
 pub async fn healthy(http: &reqwest::Client, port: u16, attempts: u32) -> Result<()> {
     for _ in 0..attempts {
         let probe = http
@@ -291,6 +306,27 @@ pub async fn healthy(http: &reqwest::Client, port: u16, attempts: u32) -> Result
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_workspace_boots_again_when_its_execution_grant_changes() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("execution.json"),
+            br#"{"org":{"revision":"a"}}"#,
+        )
+        .unwrap();
+        let booted = super::execution_sha256(root.path()).unwrap();
+        assert!(!super::grant_changed(Some(&booted), &booted));
+        std::fs::write(
+            root.path().join("execution.json"),
+            br#"{"org":{"revision":"b"}}"#,
+        )
+        .unwrap();
+        let current = super::execution_sha256(root.path()).unwrap();
+        assert!(super::grant_changed(Some(&booted), &current));
+        // A generation booted before grants were recorded is refreshed once.
+        assert!(super::grant_changed(None, &current));
+    }
     use super::*;
     use serde_json::json;
 
