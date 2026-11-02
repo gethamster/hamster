@@ -116,13 +116,15 @@ impl SandboxAccess {
         name: &str,
         done: impl Fn(&Sandbox) -> bool + Send,
     ) -> Result<Sandbox> {
-        for _ in 0..960 {
-            if let Some(sandbox) = self.sandbox(authority, name).await?
+        // Every lookup is a rate-limited access operation (120/min per tenant):
+        // poll every 2 s, and treat an unanswered lookup as one more poll.
+        for _ in 0..120 {
+            if let Ok(Some(sandbox)) = self.sandbox(authority, name).await
                 && done(&sandbox)
             {
                 return Ok(sandbox);
             }
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
         }
         bail!("sandbox {name} did not reach the expected phase within four minutes")
     }
@@ -130,7 +132,7 @@ impl SandboxAccess {
     async fn wait_ready(&self, authority: &Authority, name: &str, id: &str) -> Result<()> {
         let sandbox = self
             .wait(authority, name, |s| {
-                s.id != id || matches!(s.phase, Phase::Ready | Phase::Failed)
+                s.id != id || matches!(s.phase, Phase::Ready | Phase::Failed | Phase::Deleting)
             })
             .await?;
         ensure!(sandbox.id == id, "OpenShell sandbox identity changed");
@@ -147,6 +149,7 @@ fn phase(value: i32) -> Phase {
         1 => Phase::Provisioning,
         2 => Phase::Ready,
         3 => Phase::Failed,
+        4 => Phase::Deleting,
         6 => Phase::Stopping,
         7 => Phase::Stopped,
         8 => Phase::Starting,

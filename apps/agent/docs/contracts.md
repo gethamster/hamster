@@ -249,12 +249,15 @@ New assertions use issuer `studio`, audience `adam-studio`, header
 `x-studio-assertion`, and principal `studio:<organization>:<conversation>`.
 The agent uses `studio-service` and `studio_*` attributes, tools audience
 `studio-tools`, broker audience `studio-broker`, `ADAM_STUDIO_*` configuration,
-`STUDIO_TUARA_API_KEY`, and execution profile `studio`.
+`OPENROUTER_API_KEY` or `TUARA_API_KEY` for the corresponding native router, and
+execution profile `studio`. In OpenShell those environment values are provider
+placeholders; the gateway holds the actual keys.
 
 Upgrade the Studio service, agent package, and installation configuration together.
-Legacy network assertions are rejected. Canonical environment names take precedence;
-when absent, their `ADAM_STUDIO_*` and `STUDIO_TUARA_API_KEY` counterparts
-remain readable. Persisted `studio` execution profiles map to the same Studio
+Legacy network assertions are rejected. Installation converts the historical
+`STUDIO_TUARA_API_KEY` and `FOUNDRY_TUARA_API_KEY` input names to
+`TUARA_API_KEY`, rejecting conflicting values. Superseded executables retain
+their original environment until their sessions finish. Persisted `studio` execution profiles map to the same Studio
 execution configuration. New packages default to `studio`. Persisted authentication
 contexts are used as stored; current code does not rewrite Studio identities into Studio identities.
 An active turn's original authority remains unchanged. Settle active turns before

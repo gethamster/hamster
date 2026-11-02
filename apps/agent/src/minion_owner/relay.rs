@@ -69,9 +69,13 @@ pub(super) fn start(
         let base = format!("http://127.0.0.1:{port}");
         let callbacks = async {
             let mut cached: Option<Credential> = None;
+            // Each failed poll opens a new tunnel connection, a rate-limited access
+            // operation (120/min per tenant): back off while the sandbox is down.
+            let mut pause = Duration::from_secs(1);
             loop {
                 let request = match http.get(format!("{base}/_relay/next")).send().await {
                     Ok(response) if response.status() == reqwest::StatusCode::NO_CONTENT => {
+                        pause = Duration::from_secs(1);
                         continue;
                     }
                     Ok(response) if response.status().is_success() => {
@@ -84,7 +88,10 @@ pub(super) fn start(
                         }
                         .await;
                         match decoded {
-                            Ok(request) => request,
+                            Ok(request) => {
+                                pause = Duration::from_secs(1);
+                                request
+                            }
                             Err(_) => {
                                 tokio::time::sleep(Duration::from_secs(1)).await;
                                 continue;
@@ -92,7 +99,8 @@ pub(super) fn start(
                         }
                     }
                     _ => {
-                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        tokio::time::sleep(pause).await;
+                        pause = (pause * 2).min(Duration::from_secs(30));
                         continue;
                     }
                 };

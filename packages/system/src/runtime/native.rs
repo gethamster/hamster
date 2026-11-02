@@ -9,6 +9,7 @@ const RECIPE: &str = "discovery/containers/native-package/Dockerfile";
 enum ModelProvider {
     OpenAi,
     ChatGpt,
+    OpenRouter,
     Tuara,
 }
 impl ModelProvider {
@@ -16,6 +17,7 @@ impl ModelProvider {
         match self {
             Self::OpenAi => "openai",
             Self::ChatGpt => "chatgpt",
+            Self::OpenRouter => "openrouter",
             Self::Tuara => "tuara",
         }
     }
@@ -29,6 +31,7 @@ impl ModelSelection {
         let provider = match provider {
             "openai" => ModelProvider::OpenAi,
             "chatgpt" => ModelProvider::ChatGpt,
+            "openrouter" => ModelProvider::OpenRouter,
             "tuara" => ModelProvider::Tuara,
             _ => anyhow::bail!("unsupported native model provider"),
         };
@@ -36,7 +39,7 @@ impl ModelSelection {
         ensure!(
             id.len() <= 128
                 && segments.len()
-                    <= if matches!(provider, ModelProvider::Tuara) {
+                    <= if matches!(provider, ModelProvider::OpenRouter | ModelProvider::Tuara) {
                         2
                     } else {
                         1
@@ -47,7 +50,7 @@ impl ModelSelection {
                         .bytes()
                         .all(|byte| byte.is_ascii_alphanumeric()
                             || matches!(byte, b'-' | b'_' | b'.'))),
-            "invalid native model identifier; only Tuara accepts provider/model"
+            "invalid native model identifier; only OpenRouter and Tuara accept provider/model"
         );
         Ok(Self {
             provider,
@@ -99,6 +102,11 @@ fn paths(arguments: &[String]) -> Result<Paths> {
         .any(|pair| pair == ["--model-provider", "tuara"])
     {
         "google/gemini-4-argon"
+    } else if arguments
+        .windows(2)
+        .any(|pair| pair == ["--model-provider", "openrouter"])
+    {
+        "openai/gpt-oss-120b"
     } else {
         "gpt-6.1-sol"
     };
@@ -337,4 +345,29 @@ fn verify_output(backend: &impl Backend, paths: &Paths, commit: &str) -> Result<
         false,
     )?;
     Ok(manifest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn routers_accept_namespaced_models_without_relaxing_other_providers() {
+        for provider in ["openrouter", "tuara"] {
+            let selected = ModelSelection::parse(provider, "openai/gpt-oss-120b").unwrap();
+            assert_eq!(selected.provider.name(), provider);
+            for invalid in [
+                "",
+                "../model",
+                "vendor/..",
+                "vendor/model/extra",
+                "https://host/model",
+                "model?key=secret",
+            ] {
+                assert!(ModelSelection::parse(provider, invalid).is_err());
+            }
+        }
+        assert!(ModelSelection::parse("openai", "openai/gpt-oss-120b").is_err());
+        assert!(ModelSelection::parse("unknown", "model").is_err());
+    }
 }

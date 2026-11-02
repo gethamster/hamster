@@ -73,6 +73,35 @@ The authored agent uses Vertex through the gateway's configured `vertex-local`
 provider; the workload never receives the provider credential. `policy.yaml` permits the configured model route and denies direct System
 egress. The guest uses its loopback callback relay.
 
+## Organization model connections
+
+On native installations, Settings → Models offers separate OpenRouter and Tuara
+connections. Saving an API key creates an OpenShell provider named
+`openrouter-<connection UUID>` or `tuara-<connection UUID>`. Studio stores only
+that name and the connection state. Revoking a connection deletes its provider;
+the key is never written to Studio's database or a sandbox environment.
+
+The operator imports `openrouter.profile.yaml` and `tuara.profile.yaml` into the
+tenant workspace (`cargo dev` imports them automatically). Both profiles restrict
+bearer injection to their own HTTPS endpoint and `/usr/local/bin/system-agent`.
+Sandbox access validates the profile, credential name and provider namespace;
+Studio rechecks organization administrator authority before every credential write.
+
+Choosing **Use connection** selects that provider's credential. The owner attaches
+selected organization providers when creating a thread or team workspace, after
+Studio authorizes the exact names. Existing sandboxes retain their creation-time
+attachments. The frozen native package still determines the runtime provider and
+model; selecting a credential does not rebuild a package or change an existing
+conversation's model. Packages support `openrouter` and `tuara` as distinct native
+providers. The default local development package remains Vertex. Hosted model
+federation and broker-only installations retain their separate enrollment path.
+
+Claude Code subscriptions also use OpenShell providers (`claude-sub-<member>`).
+Codex sign-in remains different: Codex reads and rotates its own `auth.json`, so
+the lifecycle owner delivers that file privately to the member's thread sandbox.
+Moving Codex credentials into OpenShell would also require gateway-owned token
+refresh; the current implementation does not claim that custody boundary.
+
 ## Exercise it
 
 Connect a client to Chief's MCP endpoint with a fixture grant, then: create and

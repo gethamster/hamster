@@ -59,7 +59,8 @@ const RENAMES: &[(&str, &str)] = &[
     ),
     ("FOUNDRY_FEDERATION_MODE", "STUDIO_FEDERATION_MODE"),
     ("FOUNDRY_OIDC_PROVIDERS_JSON", "STUDIO_OIDC_PROVIDERS_JSON"),
-    ("FOUNDRY_TUARA_API_KEY", "STUDIO_TUARA_API_KEY"),
+    ("FOUNDRY_TUARA_API_KEY", "TUARA_API_KEY"),
+    ("STUDIO_TUARA_API_KEY", "TUARA_API_KEY"),
     (
         "FOUNDRY_MAINTENANCE_AUTHORITY_TOKEN",
         "STUDIO_MAINTENANCE_AUTHORITY_TOKEN",
@@ -82,7 +83,7 @@ pub(super) fn canonical(environment: &Environment) -> Result<Environment> {
     for &(old, new) in RENAMES {
         if let Some(value) = environment.get(old) {
             ensure!(
-                environment.get(new).is_none_or(|current| current == value),
+                result.get(new).is_none_or(|current| current == value),
                 "conflicting legacy and canonical environment names: {old} and {new}"
             );
             result.remove(old);
@@ -133,5 +134,31 @@ mod tests {
         assert_eq!(output["FOUNDRY_UNRECOGNIZED_SETTING"], "untouched");
         assert_eq!(canonical(&output).unwrap(), output);
         assert!(input.contains_key("FOUNDRY_BIND"));
+    }
+}
+
+#[cfg(test)]
+mod router_tests {
+    use super::*;
+
+    #[test]
+    fn migrates_old_tuara_inputs_and_rejects_ambiguous_credentials() {
+        for old in ["FOUNDRY_TUARA_API_KEY", "STUDIO_TUARA_API_KEY"] {
+            let input = Environment::from([(old.into(), "synthetic-key".into())]);
+            let output = canonical(&input).unwrap();
+            assert_eq!(output["TUARA_API_KEY"], "synthetic-key");
+            assert!(!output.contains_key(old));
+            assert_eq!(canonical(&output).unwrap(), output);
+        }
+        let input = Environment::from([
+            ("FOUNDRY_TUARA_API_KEY".into(), "one".into()),
+            ("STUDIO_TUARA_API_KEY".into(), "two".into()),
+        ]);
+        assert!(canonical(&input).is_err());
+        let input = Environment::from([
+            ("STUDIO_TUARA_API_KEY".into(), "one".into()),
+            ("TUARA_API_KEY".into(), "two".into()),
+        ]);
+        assert!(canonical(&input).is_err());
     }
 }
