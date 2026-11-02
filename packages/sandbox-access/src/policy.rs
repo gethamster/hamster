@@ -22,6 +22,8 @@ pub struct Operation {
     pub update_profile: Option<Profile>,
     /// Member subscription providers an owner placement attaches; Studio authorizes them.
     pub providers: Vec<String>,
+    /// Operator-pinned template an owner placement creates its sandbox from.
+    pub workload_template: Option<String>,
 }
 /// Per-call parser that prevents retargeting a bidirectional stream.
 pub struct Policy {
@@ -255,6 +257,9 @@ impl Policy {
             },
             update_profile,
             providers,
+            workload_template: (self.method == "CreateSandbox" && self.caller == Caller::Owner)
+                .then(|| text(&target, "workload_template"))
+                .transpose()?,
         };
         self.operation = Some(operation.clone());
         Ok(operation)
@@ -376,6 +381,7 @@ impl Policy {
             request_id: None,
             update_profile: None,
             providers: Vec::new(),
+            workload_template: None,
         };
         self.operation = Some(operation.clone());
         Ok(operation)

@@ -12,6 +12,16 @@ use tonic::{
 };
 use tonic_prost::ProstCodec;
 
+/// The status code and its bounded, non-secret explanation for logs and errors.
+fn describe(status: &tonic::Status) -> String {
+    let message: String = status.message().chars().take(300).collect();
+    if message.is_empty() {
+        status.code().to_string()
+    } else {
+        format!("{}: {message}", status.code())
+    }
+}
+
 #[derive(Clone)]
 pub struct Rpc {
     pub config: Arc<Config>,
@@ -97,7 +107,7 @@ impl Rpc {
     {
         self.unary_status(method, body, operation)
             .await?
-            .map_err(|status| anyhow::anyhow!("OpenShell access returned {}", status.code()))
+            .map_err(|status| anyhow::anyhow!("OpenShell access returned {}", describe(&status)))
     }
     pub async fn unary_status<B, T>(
         &self,
@@ -168,7 +178,7 @@ impl Rpc {
             Err(status) if status.code() == tonic::Code::NotFound => Ok(None),
             Err(status) => Err(anyhow::anyhow!(
                 "OpenShell lookup returned {}",
-                status.code()
+                describe(&status)
             )),
         }
     }
