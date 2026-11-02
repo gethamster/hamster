@@ -443,6 +443,19 @@ impl Owner {
         self.start_thread(thread, &sandbox, generation).await
     }
 
+    fn selected_model_providers(&self, work: &Value) -> Vec<String> {
+        if self.model_broker {
+            return Vec::new();
+        }
+        work["modelProviders"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    }
+
     async fn create_thread_sandbox(
         &mut self,
         thread: &str,
@@ -459,6 +472,7 @@ impl Owner {
             .model_provider()
             .into_iter()
             .chain(subscribed.then_some(member.clone()))
+            .chain(self.selected_model_providers(work))
             .collect();
         let template = thread_template(&self.config.snapshots, work).to_owned();
         let sandbox = self
@@ -775,7 +789,11 @@ impl Owner {
             ..record
         };
         self.store.put(&key, record.clone())?;
-        let providers: Vec<String> = self.model_provider().into_iter().collect();
+        let providers: Vec<String> = self
+            .model_provider()
+            .into_iter()
+            .chain(self.selected_model_providers(work))
+            .collect();
         // ADR 0010: reconcile an uncertain launch before retrying. Only this owner's
         // journaled, unrecorded allocation is reconciled; any other name collision
         // still fails explicitly in `create`.

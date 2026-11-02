@@ -224,6 +224,8 @@ pub fn ensure_profiles(layout: &Layout) -> Result<()> {
     for (id, file) in [
         ("google-vertex-ai", "google-vertex-ai.profile.yaml"),
         ("claude-subscription", "claude-subscription.profile.yaml"),
+        ("openrouter", "openrouter.profile.yaml"),
+        ("tuara", "tuara.profile.yaml"),
     ] {
         if !profiles
             .lines()

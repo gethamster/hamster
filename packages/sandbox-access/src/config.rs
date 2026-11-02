@@ -308,7 +308,10 @@ impl Config {
         );
         for provider in &self.owner_installation_providers {
             ensure!(
-                provider_name(provider) && !provider.starts_with("claude-sub-"),
+                provider_name(provider)
+                    && !["claude-sub-", "openrouter-", "tuara-"]
+                        .iter()
+                        .any(|prefix| provider.starts_with(prefix)),
                 "invalid installation provider"
             );
         }

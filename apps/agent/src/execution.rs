@@ -15,12 +15,14 @@ pub enum ModelProvider {
     Anthropic,
     OpenAi,
     ChatGpt,
+    OpenRouter,
     Tuara,
     Vertex,
 }
 
-pub const TUARA_BASE_URL: &str = "https://tuara.com/router/v1";
-pub const TUARA_KEY_ENV: &str = "STUDIO_TUARA_API_KEY";
+pub const OPENROUTER_KEY_ENV: &str = "OPENROUTER_API_KEY";
+pub const OPENROUTER_DEFAULT_MODEL: &str = "openai/gpt-oss-120b";
+pub const TUARA_KEY_ENV: &str = "TUARA_API_KEY";
 pub const TUARA_DEFAULT_MODEL: &str = "google/gemini-4-argon";
 pub const VERTEX_MODEL: &str = "gemini-4-argon";
 
@@ -44,10 +46,11 @@ impl ExecutionConfig {
             "anthropic" => (ModelProvider::Anthropic, "claude-sonnet-5"),
             "openai" => (ModelProvider::OpenAi, "gpt-6.1-sol"),
             "chatgpt" => (ModelProvider::ChatGpt, "gpt-6.1-sol"),
+            "openrouter" => (ModelProvider::OpenRouter, OPENROUTER_DEFAULT_MODEL),
             "tuara" => (ModelProvider::Tuara, TUARA_DEFAULT_MODEL),
             "vertex" => (ModelProvider::Vertex, VERTEX_MODEL),
             _ => anyhow::bail!(
-                "SYSTEM_AGENT_MODEL_PROVIDER must be anthropic, openai, chatgpt, tuara, or vertex"
+                "SYSTEM_AGENT_MODEL_PROVIDER must be anthropic, openai, chatgpt, openrouter, tuara, or vertex"
             ),
         };
         let model_id = model_id.unwrap_or(default_model);
@@ -57,7 +60,7 @@ impl ExecutionConfig {
         );
         anyhow::ensure!(
             valid_model_id(model_id, provider),
-            "SYSTEM_AGENT_MODEL_ID must be an exact model identifier; only Tuara accepts provider/model"
+            "SYSTEM_AGENT_MODEL_ID must be an exact model identifier; only OpenRouter and Tuara accept provider/model"
         );
         Ok(Self {
             profile,
@@ -140,14 +143,23 @@ impl ExecutionConfig {
                 api: Some(adam::ModelApi::Gemini),
                 provider_options: None,
             }),
-            ModelProvider::Tuara => adam::StaticModel::Instance(adam::ModelInstance {
-                provider: "openai".into(),
-                model_id: self.model_id.clone(),
-                base_url: Some(TUARA_BASE_URL.into()),
-                api_key_env: Some(crate::integration_config::tuara_key_name().into()),
-                api: Some(adam::ModelApi::ChatCompletions),
-                provider_options: None,
-            }),
+            ModelProvider::OpenRouter | ModelProvider::Tuara => {
+                let (provider, key) = if self.provider == ModelProvider::OpenRouter {
+                    ("openrouter", OPENROUTER_KEY_ENV)
+                } else {
+                    ("tuara", TUARA_KEY_ENV)
+                };
+                adam::StaticModel::Instance(adam::ModelInstance {
+                    provider: provider.into(),
+                    model_id: self.model_id.clone(),
+                    base_url: None,
+                    // OpenShell supplies a placeholder for this exact credential.
+                    // Explicit selection prevents a saved login or another key fallback.
+                    api_key_env: Some(key.into()),
+                    api: Some(adam::ModelApi::ChatCompletions),
+                    provider_options: None,
+                })
+            }
         };
         AgentDefinition {
             description: Some(description.into()),
@@ -177,7 +189,7 @@ fn valid_model_id(model: &str, provider: ModelProvider) -> bool {
     let segments: Vec<_> = model.split('/').collect();
     model.len() <= 128
         && segments.len()
-            <= if provider == ModelProvider::Tuara {
+            <= if matches!(provider, ModelProvider::OpenRouter | ModelProvider::Tuara) {
                 2
             } else {
                 1
@@ -289,65 +301,64 @@ mod tests {
     }
 
     #[test]
-    fn tuara_routes_the_exact_google_model_over_chat_with_an_owning_key() {
-        let config = ExecutionConfig::parse("studio", "tuara", None).unwrap();
-        assert_eq!(config.model_id, "google/gemini-4-argon");
-        let adam::AgentModel::Static(adam::StaticModel::Instance(instance)) =
-            config.definition("supervisor", false).model
-        else {
-            panic!("Tuara must use an explicit native provider instance");
-        };
-        assert_eq!(instance.provider, "openai");
-        assert_eq!(instance.model_id, "google/gemini-4-argon");
-        assert_eq!(
-            instance.base_url.as_deref(),
-            Some("https://tuara.com/router/v1")
-        );
-        assert_eq!(instance.api, Some(adam::ModelApi::ChatCompletions));
-        assert_eq!(
-            instance.api_key_env.as_deref(),
-            Some(crate::integration_config::tuara_key_name())
-        );
-        let resolver =
-            adam::model::resolve::DefaultModelResolver::new(adam::model::resolve::EnvCredentials {
-                openai_api_key: Some("unrelated-openai-key".into()),
-                ..Default::default()
-            });
-        assert!(
-            resolver.resolve_instance(&instance).is_err(),
-            "Never borrow another provider's key"
-        );
-        let resolver =
-            adam::model::resolve::DefaultModelResolver::new(adam::model::resolve::EnvCredentials {
-                extra: [(
-                    crate::integration_config::tuara_key_name().into(),
-                    "synthetic-tuara-key".into(),
-                )]
-                .into(),
-                ..Default::default()
-            });
-        let model = resolver.resolve_instance(&instance).unwrap();
-        assert_eq!(model.provider(), "openai.chat");
-        assert_eq!(model.model_id(), "google/gemini-4-argon");
-        assert!(
-            !model.supports_strict_token_budget(),
-            "Unknown gateway counting must remain unqualified"
-        );
+    fn routers_preserve_provider_identity_and_use_only_their_attached_key() {
+        for (provider, model_id, key) in [
+            ("tuara", TUARA_DEFAULT_MODEL, TUARA_KEY_ENV),
+            ("openrouter", OPENROUTER_DEFAULT_MODEL, OPENROUTER_KEY_ENV),
+        ] {
+            let config = ExecutionConfig::parse("studio", provider, None).unwrap();
+            assert_eq!(config.model_id, model_id);
+            let adam::AgentModel::Static(adam::StaticModel::Instance(instance)) =
+                config.definition("supervisor", false).model
+            else {
+                panic!("Router must use an explicit native provider instance");
+            };
+            assert_eq!(instance.provider, provider);
+            assert_eq!(instance.model_id, model_id);
+            assert_eq!(instance.base_url, None);
+            assert_eq!(instance.api, Some(adam::ModelApi::ChatCompletions));
+            assert_eq!(instance.api_key_env.as_deref(), Some(key));
+            let resolver = adam::model::resolve::DefaultModelResolver::new(
+                adam::model::resolve::EnvCredentials {
+                    openai_api_key: Some("unrelated-openai-key".into()),
+                    ..Default::default()
+                },
+            );
+            assert!(
+                resolver.resolve_instance(&instance).is_err(),
+                "Never borrow another provider's key"
+            );
+            let resolver = adam::model::resolve::DefaultModelResolver::new(
+                adam::model::resolve::EnvCredentials {
+                    extra: [(key.into(), "synthetic-gateway-placeholder".into())].into(),
+                    ..Default::default()
+                },
+            );
+            let model = resolver.resolve_instance(&instance).unwrap();
+            assert_eq!(model.provider(), format!("{provider}.chat"));
+            assert_eq!(model.model_id(), model_id);
+            assert!(
+                !model.supports_strict_token_budget(),
+                "Unknown gateway counting must remain unqualified"
+            );
+        }
     }
 
     #[test]
-    fn tuara_qualified_models_do_not_relax_other_provider_identifiers() {
+    fn router_qualified_models_do_not_relax_other_provider_identifiers() {
         for id in [
             "google/gemini-4-argon",
             "anthropic/claude-sonnet-5",
             "ticker-1",
         ] {
-            assert_eq!(
-                ExecutionConfig::parse("local", "tuara", Some(id))
-                    .unwrap()
-                    .model_id,
-                id
-            );
+            for provider in ["openrouter", "tuara"] {
+                assert_eq!(
+                    ExecutionConfig::parse("local", provider, Some(id))
+                        .unwrap()
+                        .model_id,
+                    id
+                );
+            }
         }
         for id in [
             "/model",
@@ -359,10 +370,12 @@ mod tests {
             "model?key=secret",
             "model\nsecret",
         ] {
-            assert!(
-                ExecutionConfig::parse("studio", "tuara", Some(id)).is_err(),
-                "{id:?}"
-            );
+            for provider in ["openrouter", "tuara"] {
+                assert!(
+                    ExecutionConfig::parse("studio", provider, Some(id)).is_err(),
+                    "{provider}: {id:?}"
+                );
+            }
         }
         assert!(ExecutionConfig::parse("studio", "openai", Some("google/gemini-4-argon")).is_err());
     }
@@ -420,7 +433,7 @@ mod tests {
     #[test]
     fn all_profiles_remove_ambient_tools_and_only_expose_declared_specialists() {
         for profile in ["studio", "local"] {
-            for provider in ["anthropic", "openai", "chatgpt", "tuara"] {
+            for provider in ["anthropic", "openai", "chatgpt", "openrouter", "tuara"] {
                 let config = ExecutionConfig::parse(profile, provider, None).unwrap();
                 let root = config.definition("root", false);
                 assert_eq!(root.default_tools, Some(false));

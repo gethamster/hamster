@@ -21,8 +21,3 @@ pub(crate) fn service_identity() -> anyhow::Result<&'static system_identity::Ser
     let identity = system_identity::ServiceClient::load(std::path::Path::new(&path))?;
     Ok(IDENTITY.get_or_init(|| identity))
 }
-
-// Model descriptors name an environment key, never a credential value.
-pub(crate) fn tuara_key_name() -> &'static str {
-    "STUDIO_TUARA_API_KEY"
-}

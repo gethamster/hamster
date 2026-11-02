@@ -6,6 +6,26 @@ filesystem_policy:
 landlock:
   compatibility: hard_requirement
 network_policies:
+  tuara:
+    name: tuara
+    binaries:
+      - path: /usr/local/bin/system-agent
+    endpoints:
+      - host: tuara.com
+        port: 443
+        protocol: rest
+        access: read-write
+        enforcement: enforce
+  openrouter:
+    name: openrouter
+    binaries:
+      - path: /usr/local/bin/system-agent
+    endpoints:
+      - host: openrouter.ai
+        port: 443
+        protocol: rest
+        access: read-write
+        enforcement: enforce
   google_vertex:
     name: google_vertex
     binaries:

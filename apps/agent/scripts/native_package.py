@@ -131,7 +131,7 @@ def valid_model_id(value, provider="openai"):
     if not isinstance(value, str) or not 1 <= len(value) <= 128:
         return False
     parts = value.split("/")
-    return (len(parts) <= (2 if provider == "tuara" else 1)
+    return (len(parts) <= (2 if provider in ("openrouter", "tuara") else 1)
             and all(part not in (".", "..") and re.fullmatch(r"[A-Za-z0-9_.-]+", part) for part in parts))
 
 
@@ -142,7 +142,7 @@ def valid_execution(execution):
     if (set(execution) not in (fields, fields | {"sandboxBackend"})
             or execution.get("sandboxBackend", "docker") not in ("docker", "process", "ax", "openshell")
             or execution.get("profile") not in ("studio", "local")
-            or execution.get("modelProvider") not in ("chatgpt", "openai", "anthropic", "tuara", "vertex")
+            or execution.get("modelProvider") not in ("chatgpt", "openai", "anthropic", "openrouter", "tuara", "vertex")
             or not valid_model_id(execution.get("modelId"), execution.get("modelProvider"))
             or type(execution.get("contextWindowTokens")) is not int
             or not 4096 <= execution["contextWindowTokens"] <= 2_000_000):
@@ -530,7 +530,7 @@ def main():
     package.add_argument("--allow-dirty", action="store_true")
     package.add_argument("--sandbox-backend", choices=("docker", "process", "ax", "openshell"), default="docker")
     package.add_argument("--execution-profile", choices=("studio", "local"), default="studio")
-    package.add_argument("--model-provider", choices=("openai", "chatgpt", "anthropic", "tuara", "vertex"), default="chatgpt")
+    package.add_argument("--model-provider", choices=("openai", "chatgpt", "anthropic", "openrouter", "tuara", "vertex"), default="chatgpt")
     package.add_argument("--model-id")
     package.add_argument("--context-window", type=int, default=32768)
     for command in ("verify", "launch"):
@@ -542,7 +542,7 @@ def main():
     args = parser.parse_args()
     if args.command == "build":
         if args.model_id is None:
-            args.model_id = {"tuara": "google/gemini-4-argon", "anthropic": "claude-sonnet-5", "vertex": "gemini-4-argon"}.get(args.model_provider, "gpt-6.1-sol")
+            args.model_id = {"openrouter": "openai/gpt-oss-120b", "tuara": "google/gemini-4-argon", "anthropic": "claude-sonnet-5", "vertex": "gemini-4-argon"}.get(args.model_provider, "gpt-6.1-sol")
         require(4096 <= args.context_window <= 2_000_000, "Invalid model context window")
         require(valid_model_id(args.model_id, args.model_provider), "Invalid configured model identifier")
         build(args)

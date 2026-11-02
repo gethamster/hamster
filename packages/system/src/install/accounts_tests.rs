@@ -48,7 +48,7 @@ fn candidate(root: &Path) -> PreparedInstall {
     fs::write(
         root.join("apps/runtime.json"),
         serde_json::to_vec(&json!({"native_env":{
-        "STUDIO_TUARA_API_KEY":"synthetic-tuara-key","OPENAI_API_KEY":"unrelated-openai-key"}}))
+        "TUARA_API_KEY":"synthetic-tuara-key","OPENAI_API_KEY":"unrelated-openai-key"}}))
         .unwrap(),
     )
     .unwrap();
@@ -159,7 +159,7 @@ fn tuara_enrollment_uses_owning_api_account_and_routes_every_coding_role() {
         let config = value.as_str().unwrap();
         assert!(config.contains("[providers.tuara]\nkind = \"tuara\""));
         assert!(config.contains("model = \"google/gemini-4-argon\""));
-        assert!(config.contains("api_key_env = \"STUDIO_TUARA_API_KEY\""));
+        assert!(config.contains("api_key_env = \"TUARA_API_KEY\""));
         assert!(config.contains("stream = false"));
         assert!(!config.contains("[providers.codex]"));
         assert_eq!(config.matches("provider = \"tuara\"").count(), 5);
@@ -204,4 +204,21 @@ fn tuara_enrollment_holds_operator_profiles_instead_of_retaining_a_codex_fallbac
             .iter()
             .all(|(args, _)| !args.iter().any(|arg| arg == "configure"))
     );
+}
+
+#[test]
+fn generated_tuara_profile_moves_forward_to_the_canonical_key_name() {
+    let recipe = ProviderRecipe::select(
+        &json!({"modelProvider":"tuara","modelId":"google/gemini-4-argon"}),
+        &Default::default(),
+    )
+    .unwrap();
+    let current = provider_configuration("account", &recipe, &recipe.model);
+    let old = current.replace("TUARA_API_KEY", "STUDIO_TUARA_API_KEY");
+    assert_eq!(
+        configuration_update_from(Some(&old), &current, &current),
+        Some(current.as_str())
+    );
+    let customized = format!("{old}# custom operator profile\n");
+    assert!(configuration_update_from(Some(&customized), &current, &current).is_none());
 }

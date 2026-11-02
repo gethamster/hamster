@@ -106,10 +106,15 @@ async fn authorize_placement(
         };
         // A member's subscription is attached only to threads that member started.
         let member = format!("claude-sub-{}", compact(input.actor_id));
-        // A project template boots that project's source, so only its own threads use it.
+        let models =
+            crate::model_access::router_providers::selected(pool, input.organization_id).await?;
         if !environment_name(rest, thread)
             || (input.action == "create" && state == "completed")
-            || input.providers.iter().any(|provider| provider != &member)
+            || input
+                .providers
+                .iter()
+                .any(|provider| provider != &member && !models.contains(provider))
+            // A project template boots that project's source, so only its own threads use it.
             || input
                 .template_project
                 .is_some_and(|source| source != project)
@@ -128,10 +133,15 @@ async fn authorize_placement(
         .bind(input.organization_id)
         .fetch_one(pool)
         .await?;
+        let models =
+            crate::model_access::router_providers::selected(pool, input.organization_id).await?;
         if input.actor_id != SYSTEM_PLACEMENT_ACTOR
             || !replacement
             || !exists
-            || !input.providers.is_empty()
+            || input
+                .providers
+                .iter()
+                .any(|provider| !models.contains(provider))
             // Project templates are for thread environments only.
             || input.template_project.is_some()
         {
@@ -155,10 +165,19 @@ async fn authorize_credential(
         || input.conversation_id != input.organization_id
         || input.external_grant_id.is_some()
         || !input.providers.is_empty()
-        || input.sandbox_ref != crate::coding_subscriptions::claude_provider(input.actor_id)
         || !member
     {
         return Err(AppError::Forbidden);
+    }
+    if input.sandbox_ref != crate::coding_subscriptions::claude_provider(input.actor_id) {
+        crate::model_access::router_providers::authorize_credential(
+            pool,
+            tenant,
+            input.actor_id,
+            input.organization_id,
+            &input.sandbox_ref,
+        )
+        .await?;
     }
     Ok(json!({"authorized":true}))
 }
