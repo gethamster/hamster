@@ -109,11 +109,18 @@ export function initialInstalledProof(features, expected) {
 }
 export async function waitForInstalled(read, verify, timeoutMs, pause) {
   const deadline = Date.now() + timeoutMs;
+  let failure;
   for (;;) {
+    if (failure && Date.now() >= deadline) throw failure;
     const value = await read();
-    try { return verify(value); }
+    try {
+      const proof = verify(value);
+      if (Date.now() > deadline) throw new Error('Public installation readiness timed out.');
+      return proof;
+    }
     catch (error) {
       if (error.code !== 'ERR_ASSERTION' || Date.now() >= deadline) throw error;
+      failure = error;
     }
     await pause(Math.max(1, Math.min(1000, deadline - Date.now())));
   }
