@@ -1,5 +1,4 @@
-import { useEffect, useState } from 'react';
-import { Button } from './components/ui/button';
+import { useEffect, useRef, useState } from 'react';
 import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
 import { PageTabs } from './components/PageTabs';
@@ -30,7 +29,7 @@ export function Models() {
   const [drafts,setDrafts] = useState<Record<string,Choice>>({});
   const [error,setError] = useState('');
   const [busy,setBusy] = useState<ModelRole>();
-  const [saved,setSaved] = useState<ModelRole>();
+  const applying = useRef(false);
   const [loading,setLoading] = useState(true);
   useEffect(()=>{
     const controller = new AbortController();
@@ -42,20 +41,23 @@ export function Models() {
     return()=>controller.abort();
   },[]);
 
-  async function save(role:ModelRole) {
-    if(!settings||busy)return;
-    const selected=drafts[key(scope,role)]??emptyChoice;
-    setBusy(role);setError('');setSaved(undefined);
+  async function apply(role:ModelRole, value:Choice) {
+    const selected={...value,modelId:value.modelId.trim()};
+    if(!settings||applying.current||(selected.connectionId&&!selected.modelId))return;
+    const previous=choice(settings.defaults,scope,role);
+    if(selected.connectionId===previous.connectionId&&selected.modelId===previous.modelId)return;
+    applying.current=true;setBusy(role);setError('');
     try {
-      await saveModelDefault(scope,role,selected.connectionId,selected.modelId.trim());
+      await saveModelDefault(scope,role,selected.connectionId,selected.modelId);
       setSettings(current=>current?{...current,defaults:[
         ...current.defaults.filter(item=>item.scope!==scope||item.role!==role),
-        ...(selected.connectionId?[{...selected,modelId:selected.modelId.trim(),scope,role}]:[]),
+        ...(selected.connectionId?[{...selected,scope,role}]:[]),
       ]}:current);
-      setDrafts(current=>({...current,[key(scope,role)]:{...selected,modelId:selected.modelId.trim()}}));
-      setSaved(role);
-    } catch(failure) {setError((failure as Error).message);}
-    finally {setBusy(undefined);}
+      setDrafts(current=>({...current,[key(scope,role)]:selected}));
+    } catch(failure) {
+      setError((failure as Error).message);
+      setDrafts(current=>({...current,[key(scope,role)]:previous}));
+    } finally {applying.current=false;setBusy(undefined);}
   }
 
   return <section aria-label="Models" className="grid gap-5" aria-busy={loading||!!busy}>
@@ -63,29 +65,27 @@ export function Models() {
     {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
     {loading&&<p role="status" className="text-sm text-muted-foreground">Loading models…</p>}
     {settings&&<>
-      <SettingsSection><DividedList as="div" card><SettingsRow label="Access" description={scope==='personal'?'Personal choices apply to private work. Shared work uses instance defaults.':undefined} control={<PageTabs ariaLabel="Model defaults access" value={scope} onChange={value=>{setScope(value);setSaved(undefined);setError('');}} items={[
+      <SettingsSection><DividedList as="div" card><SettingsRow label="Access" description={scope==='personal'?'Personal choices apply to private work. Shared work uses instance defaults.':undefined} control={<PageTabs ariaLabel="Model defaults access" value={scope} onChange={value=>{setScope(value);setError('');}} items={[
         {value:'personal',label:'Just me',disabled:!!busy},
         {value:'instance',label:'Entire instance',disabled:!!busy||!settings.canManageInstance},
       ]}/>}/></DividedList></SettingsSection>
       <div className="grid gap-6">
         {roles.map(role=>{
           const selected=drafts[key(scope,role.id)]??emptyChoice;
-          const original=choice(settings.defaults,scope,role.id);
           const connections=settings.connections.filter(item=>item.state==='active'&&item.selected&&modelProviders.has(item.libraryId)&&(scope==='personal'?item.scope==='personal'||item.scope==='instance':item.scope==='instance'));
           return <ModelChoice key={`${scope}:${role.id}`} role={role.id} name={role.name} scope={scope} selected={selected}
-            connections={connections} inherited={inherited(settings,scope,role.id)} busy={!!busy} saving={busy===role.id} saved={saved===role.id}
-            changed={selected.connectionId!==original.connectionId||selected.modelId.trim()!==original.modelId}
-            onChange={value=>{setDrafts(current=>({...current,[key(scope,role.id)]:value}));setSaved(undefined);}}
-            onSave={()=>void save(role.id)}/>;
+            connections={connections} inherited={inherited(settings,scope,role.id)} busy={!!busy} saving={busy===role.id}
+            onChange={value=>setDrafts(current=>({...current,[key(scope,role.id)]:value}))}
+            onApply={value=>void apply(role.id,value)}/>;
         })}
       </div>
     </>}
   </section>;
 }
 
-function ModelChoice({role,name,scope,selected,connections,inherited,busy,saving,saved,changed,onChange,onSave}: {
+function ModelChoice({role,name,scope,selected,connections,inherited,busy,saving,onChange,onApply}: {
   role:ModelRole;name:string;scope:ProviderScope;selected:Choice;connections:ProviderConnection[];inherited:string;
-  busy:boolean;saving:boolean;saved:boolean;changed:boolean;onChange:(choice:Choice)=>void;onSave:()=>void;
+  busy:boolean;saving:boolean;onChange:(choice:Choice)=>void;onApply:(choice:Choice)=>void;
 }) {
   const [models,setModels] = useState<AvailableModel[]>([]);
   const [loading,setLoading] = useState(false);
@@ -94,7 +94,7 @@ function ModelChoice({role,name,scope,selected,connections,inherited,busy,saving
   const provider=connections.find(item=>item.id===selected.connectionId);
   useEffect(()=>{
     setModels([]);setError('');
-    if(!selected.connectionId)return;
+    if(!selected.connectionId){setLoading(false);return;}
     const controller = new AbortController();
     setLoading(true);
     void loadModelCatalog(selected.connectionId,controller.signal)
@@ -109,20 +109,21 @@ function ModelChoice({role,name,scope,selected,connections,inherited,busy,saving
   const providerOptions=[{value:'',label:defaultLabel},...connections.map(item=>({value:item.id,label:item.name}))];
   if(selected.connectionId&&!provider)providerOptions.push({value:selected.connectionId,label:'Unavailable provider'});
   const sharedSystem=scope==='personal'&&role==='system';
-  return <form className="grid gap-2" onSubmit={event=>{event.preventDefault();onSave();}} aria-label={`${name} model`}>
-    <SettingsSection label={name} actions={!sharedSystem&&<>{saved&&<span role="status" className="text-sm text-muted-foreground">Saved</span>}<Button type="submit" size="sm" disabled={disabled||!changed||!!selected.connectionId&&(!provider||!selected.modelId.trim()||loading)}>{saving?'Saving…':'Save'}</Button></>}>
+  return <section className="grid gap-2" aria-label={`${name} model`}>
+    <SettingsSection label={name} actions={saving&&<span role="status" className="text-sm text-muted-foreground">Applying…</span>}>
       <DividedList as="div" card>
         {sharedSystem?<SettingsRow label={inherited} description="System uses instance defaults."/>:<>
           <SettingsRow label="Provider" control={<div className="w-72 max-w-full"><PillPicker variant="field" value={selected.connectionId} options={providerOptions} ariaLabel={`${name} provider`} disabled={disabled}
-            onChange={connectionId=>onChange({connectionId,modelId:''})}/></div>}/>
+            onChange={connectionId=>{const next={connectionId,modelId:''};onChange(next);if(!connectionId)onApply(next);}}/></div>}/>
           {!selected.connectionId?<SettingsRow label="Model" description={inherited}/>:<SettingsRow label="Model" control={<div className="w-72 max-w-full">{loading?<p role="status" className="text-sm text-muted-foreground">Loading models…</p>:models.length>0?
             <PillPicker variant="field" searchable value={selected.modelId} options={options} ariaLabel={`${name} model`} placeholder="Choose model" disabled={disabled}
-              onChange={modelId=>onChange({...selected,modelId})}/>
+              onChange={modelId=>{const next={...selected,modelId};onChange(next);onApply(next);}}/>
             :<Input value={selected.modelId} aria-label={`${name} model ID`} placeholder="Model ID" required maxLength={256} disabled={disabled}
-              onChange={event=>onChange({...selected,modelId:event.target.value})}/>}</div>}/>}
+              onChange={event=>onChange({...selected,modelId:event.target.value})} onBlur={()=>onApply(selected)}
+              onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();onApply(selected);}}}/>}</div>}/>}
         </>}
       </DividedList>
     </SettingsSection>
     {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
-  </form>;
+  </section>;
 }
