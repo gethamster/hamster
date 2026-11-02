@@ -104,8 +104,8 @@
 .workspace-nav .nav-title-row > button:first-child:hover { background: transparent; }
 .workspace-nav .nav-title-row > .nav-new-thread {
   flex: 0 0 auto;
-  width: var(--height-control-xs);
-  height: var(--height-control-xs);
+  width: var(--height-control-sm);
+  height: var(--height-control-sm);
   min-width: var(--target-min);
   min-height: var(--target-min);
   margin-inline: var(--space-0_5);
