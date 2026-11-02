@@ -30,6 +30,10 @@ pub fn router() -> Router<AppState> {
             "/api/v1/organizations/{org}/projects/{project}/telemetry/{credential}/revoke",
             post(revoke),
         )
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}/telemetry/issues/{issue}",
+            get(issue_detail),
+        )
         .route("/otlp/v1/{signal}", post(ingest))
 }
 async fn scope(
@@ -227,4 +231,19 @@ async fn ingest(
         .headers_mut()
         .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     Ok(response)
+}
+
+async fn issue_detail(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project, issue)): Path<(Uuid, Uuid, Uuid)>,
+) -> AppResult<Response> {
+    let (tenant, backend) = scope(&state, user.user_id, org, project, false).await?;
+    let data = Clients::configured(org)?
+        .signals_read(&backend, &tenant, &["v1", "issues", &issue.to_string()])
+        .await?;
+    if data["issue"]["tenant_id"] != tenant || data["issue"]["project_id"] != backend {
+        return Err(AppError::Forbidden);
+    }
+    Ok(private(data))
 }
