@@ -194,5 +194,50 @@ class SetupTests(unittest.TestCase):
             self.assertFalse(any('patch' in c for c in self.calls))
 
 
+class StageOrderingTests(unittest.TestCase):
+    def test_setup_and_normal_model_selection_finish_before_fixture_or_observation(self):
+        import release_production_tests as production
+        events=[]
+        entry={'targets':dict.fromkeys(production.TARGETS)}
+        record=dict(digest='a'*64,source_digest='b'*64,entry=entry,source_entry=entry,
+                    production_test={'workflow_run_id':123})
+        rollout=SimpleNamespace(PREFIX='gs://tests',LIVE='live',__file__='/pinned/rollout/rollout.py',
+            verify=lambda *args:{'tracks':{'general-release':{}}},tracks=SimpleNamespace(digest=lambda value:'c'*64))
+        storage=mock.Mock()
+        storage.get.side_effect=lambda uri:(b'live',1) if uri=='live' else None
+        config=dict(protected_tenant_ids=['stable'],identities={r:{'owner':{},'user':{}} for r in ('early-1','early-2')},
+                    tenant_setup={'vertex':{'binding':{}}})
+        manager=mock.Mock()
+        def call(method,path,*args,**kwargs):
+            tenant=path.split('/')[3]
+            return dict(operation_id=production.operation_id(record['digest'],123,tenant),public_url='https://'+tenant+'.example.com')
+        manager.call.side_effect=call
+        def ready(*args):
+            events.append('ready')
+            return dict(installation_id='same',instance_id='same',target=setup.kube.TARGET)
+        def prepare(*args,**kwargs):
+            events.append('setup')
+            return {'configured':True}
+        def browser(directory,context,mode,state,*args):
+            events.append(mode)
+            if mode=='seed':state.write_text('{}')
+            return dict(connection_id=context['identity']['operation_id'],revision=1)
+        def fixture(*args,**kwargs):
+            events.append('fixture')
+            raise RuntimeError('stop after preparation')
+        with tempfile.TemporaryDirectory() as root, \
+             mock.patch.object(production,'stable_selection',return_value={}), \
+             mock.patch.object(production,'cohort_enrollment_descriptor'), \
+             mock.patch.object(production,'enroll_stage',return_value=(record,int(time.time())+600)), \
+             mock.patch.object(production,'provision',return_value={'project_id':'systems-project'}), \
+             mock.patch.object(production,'wait_ready',side_effect=ready), \
+             mock.patch.object(setup,'prepare',side_effect=prepare), \
+             mock.patch.object(production,'browser',side_effect=browser), \
+             mock.patch.object(production,'prepare_fixture',side_effect=fixture):
+            with self.assertRaisesRegex(RuntimeError,'stop after preparation'):
+                production.run_stage(record,'early-release',rollout,storage,None,Path(root),config,manager)
+        self.assertEqual(events,['ready','setup','ready','seed','prepare-model','fixture'])
+
+
 if __name__ == '__main__':
     unittest.main()
