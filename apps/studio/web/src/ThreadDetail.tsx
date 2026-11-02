@@ -118,7 +118,7 @@ export function Detail({
 }) {
   const agentId=(conversation.id===thread.id || (conversation.object && conversation.object.kind!=="artifact"))?(thread as any).conversationId:(thread as any).records.artifacts.find((record:any)=>record.id===conversation.object?.recordId)?.conversationId||(thread as any).discussions?.find((discussion:any)=>discussion.id===conversation.id)?.conversationId;
   const {messages:agentMessages,error:agentError}=useAgentConversation(agentId);
-  const displayedConversation:{messages:typeof conversation.messages}={messages:[...conversation.messages,...agentMessages.filter(message=>message.role==="assistant").map(message=>({author:"Chief",text:message.text}))]};
+  const displayedConversation:{messages:(typeof conversation.messages[number]&{assistant?:boolean})[]}={messages:[...conversation.messages,...agentMessages.filter(message=>message.role==="assistant").map(message=>({author:"Chief",text:message.text,assistant:true}))]};
   const currentPrototype = thread.records.prototypes.find(
     (p: { revision: number }) => p.revision === thread.revision,
   );
@@ -349,10 +349,12 @@ export function Detail({
                     text: string;
                     sourceId?: string;
                     destinationId?: string;
+                    assistant?: boolean;
                   },
                   index: number,
                 ) => (
                   <MessageBubble
+                    assistant={m.assistant}
                     author={
                       m.sourceId && m.sourceId !== conversation.id
                         ? conversations.find((n) => n.id === m.sourceId)

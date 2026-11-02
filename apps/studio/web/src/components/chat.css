@@ -1,7 +1,14 @@
+/* Messages, after Studio v1 thread chat: 20px between messages, a small
+   uppercase muted author label, then a soft-filled bubble with 20px corners
+   (people) or plain left-aligned prose (the assistant). */
 .chat-message {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
   width: fit-content;
-  max-width: 82%;
-  margin-bottom: var(--space-4);
+  max-width: 85%;
+  margin-bottom: var(--space-5);
 }
 .chat-message-author {
   font-size: var(--text-label);
@@ -10,13 +17,14 @@
   text-transform: uppercase;
   font-weight: var(--weight-medium);
   color: var(--text-muted);
-  margin: 0 var(--space-3) var(--space-1);
+  margin: 0 var(--space-3);
 }
 .chat-message p {
   margin: 0;
-  padding: var(--space-3) var(--space-4);
-  border-radius: var(--radius-bubble) var(--radius-bubble) var(--radius-bubble) var(--radius-xs);
-  background: var(--surface-hover);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-bubble);
+  background: var(--secondary);
+  box-shadow: 0 1px 2px 0 rgb(0 0 0 / 5%);
   font-size: var(--text-body);
   line-height: var(--text-body--line-height);
   color: var(--text-primary);
@@ -24,19 +32,25 @@
   overflow-wrap: anywhere;
 }
 .chat-message-outgoing {
+  align-items: flex-end;
   margin-left: auto;
 }
 .chat-message-outgoing .chat-message-author {
-  text-align: right;
+  justify-content: flex-end;
 }
-.chat-message-outgoing p {
-  border-radius: var(--radius-bubble) var(--radius-bubble) var(--radius-xs) var(--radius-bubble);
-  background: var(--action-primary);
-  color: var(--action-foreground);
+/* The assistant writes prose, not bubbles: label and text share the column's edge. */
+.chat-message-assistant {
+  width: 100%;
+  max-width: 95%;
 }
-.chat-message-outgoing .member-mention {
-  color: var(--action-foreground);
-  background: var(--action-hover);
+.chat-message-assistant .chat-message-author {
+  margin-inline: 0;
+}
+.chat-message-assistant p {
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
 }
 
 /* Composer pill, after Studio v1 thread-chat-input: 8px inset and 8px gaps,

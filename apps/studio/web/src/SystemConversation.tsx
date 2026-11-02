@@ -122,7 +122,7 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
     <ConnectionRequests key={conversationId||"new"} conversationId={conversationId||undefined} active={active&&!historyOpen}/>
     <div className="system-messages" ref={container} role="log" aria-label="Conversation" aria-live="polite">
       {messages.length===0&&<p className="system-empty">What’s on your mind?</p>}
-      {messages.map((message,index)=><MessageBubble key={message.id||index} author={message.role==="user"?"You":message.author||"Chief"} outgoing={message.role==="user"}>{message.text||message.content}</MessageBubble>)}
+      {messages.map((message,index)=><MessageBubble key={message.id||index} author={message.role==="user"?"You":message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.text||message.content}</MessageBubble>)}
       <IntelligenceInbox orgId={orgId} conversationId={conversationId||undefined} decisions={intelligence.decisions} inputs={intelligence.inputs} automation={intelligence.automation} onReplied={intelligence.refresh}/>
       {intelligence.error&&<p role="alert">{intelligence.error}</p>}
     </div>
