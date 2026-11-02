@@ -16,6 +16,7 @@ pub mod telemetry;
 mod telemetry_grpc;
 mod telemetry_http;
 pub mod telemetry_investigation;
+pub mod telemetry_scheduler;
 pub mod webhooks;
 pub mod workspace;
 
