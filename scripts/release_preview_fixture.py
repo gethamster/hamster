@@ -106,9 +106,12 @@ def configuration(value, now):
 def intent(config):
     scope = {key: config[key] for key in config if key not in ('bearer_file', 'ca_file', 'connect_address')}
     digest = hashlib.sha256(json.dumps(scope, sort_keys=True).encode()).hexdigest()
+    sandbox_name = 's' + digest[:18]
+    request_digest = hashlib.sha256(json.dumps(
+        {'scope': scope, 'sandbox_name': sandbox_name}, sort_keys=True).encode()).hexdigest()
     return dict(schema_version=1, phase='creating', scope=scope,
-                create_request_id=str(uuid.UUID(digest[:32])),
-                conversation_id=config['conversation_id'], sandbox_name='s' + digest[:18],
+                create_request_id=str(uuid.UUID(request_digest[:32])),
+                conversation_id=config['conversation_id'], sandbox_name=sandbox_name,
                 port=8080, body_marker='release-preview-' + digest[:32])
 
 
