@@ -350,8 +350,10 @@
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
-:where(input, textarea, select):focus-visible {
-  outline-offset: 0;
+/* Text fields show focus on their border (they take focus on click too). */
+:where(input:not([type="checkbox"], [type="radio"]), textarea, select):focus-visible {
+  outline: none;
+  border-color: var(--stroke-strong);
 }
 
 .app-shell {

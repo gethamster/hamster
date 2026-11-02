@@ -25,7 +25,10 @@
   color: var(--muted-foreground);
 }
 @media (max-width: 800px) {
-  .list-panel-toolbar-right { flex-wrap: wrap; }
+  /* Wrapped rows start on the page edge; the tools keep their own auto margin. */
+  .list-panel-toolbar-right { flex-wrap: wrap; justify-content: flex-start; }
+  /* The mobile top bar already carries New thread. */
+  .thread-inbox .page-actions { display: none; }
   .list-panel-toolbar-right .list-panel-tools { flex: 1 1 260px; }
 }
 @media (max-width: 600px) {

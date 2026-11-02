@@ -8,6 +8,5 @@
   border-radius: var(--radius-control);
   padding-block: 0;
 }
-.compact-controls input:not(.field-shell *, .page-tabs *),
-.compact-controls input:not(.field-shell *, .page-tabs *):focus,
-.compact-controls input:not(.field-shell *, .page-tabs *):focus-visible { border-color: var(--stroke-default); }
+.compact-controls input:not(.field-shell *, .page-tabs *) { border-color: var(--stroke-default); }
+.compact-controls input:not(.field-shell *, .page-tabs *):focus-visible { border-color: var(--stroke-strong); }
