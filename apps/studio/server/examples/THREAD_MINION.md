@@ -85,7 +85,7 @@ refreshes its own tokens.
 
 The owner also places one Chief workspace per project after the lifecycle action
 `workspace_ensure {projectId}`. Members talk to Chief with `conversations.create`
-and `conversations.message`; Chief delegates delivery with `system_team_delegate`.
+and `conversations.message`; Chief delegates delivery with `team_delegate`.
 A workspace whose agent stops serving is recorded `workspace_lost` and booted in
 place as its next generation; drafts restore from checkpoints after replacement.
 

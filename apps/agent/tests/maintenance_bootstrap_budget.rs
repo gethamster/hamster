@@ -412,40 +412,34 @@ fn validate_input(call: &Call) -> anyhow::Result<()> {
         ContextQuery, CreateThread, DocumentEdit, DocumentRead, InvocationFinish, WorkspaceCommand,
     };
     match call.name.as_str() {
-        "system_create_thread" => {
+        "create_thread" => {
             serde_json::from_value::<CreateThread>(call.input.clone())?;
         }
-        "system_context" => {
+        "context" => {
             serde_json::from_value::<ContextQuery>(call.input.clone())?;
         }
-        "system_workspace_command" => {
+        "workspace_command" => {
             serde_json::from_value::<WorkspaceCommand>(call.input.clone())?;
         }
-        "system_read_document" => {
+        "read_document" => {
             serde_json::from_value::<DocumentRead>(call.input.clone())?;
         }
         "system_edit_document" => {
             serde_json::from_value::<DocumentEdit>(call.input.clone())?;
         }
-        "system_invocation_finish" => {
+        "invocation_finish" => {
             serde_json::from_value::<InvocationFinish>(call.input.clone())?;
         }
         _ => {}
     }
     delivery_tools::arguments(&call.name, call.input.clone())?;
     anyhow::ensure!(
-        (call.result.is_object() || (call.name == "system_context" && call.result.is_array()))
+        (call.result.is_object() || (call.name == "context" && call.result.is_array()))
             && call.result.get("error").is_none()
             && call.result["success"] != false,
         "owning response failed or was shortened to a scalar"
     );
-    if [
-        "system_create_thread",
-        "system_work_start",
-        "system_work_inspect",
-    ]
-    .contains(&call.name.as_str())
-    {
+    if ["create_thread", "work_start", "work_inspect"].contains(&call.name.as_str()) {
         anyhow::ensure!(
             call.result["id"].is_string() && call.result["version"].is_number(),
             "owning work response must retain its identity and version"
@@ -636,10 +630,12 @@ async fn pg_bootstrap_full_native_catalog_fits_original_aggregate_input_budget()
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let projected_tools = catalog(&auth).await?;
     assert!(
-        projected_tools.contains_key("system_workspace_command"),
+        projected_tools.contains_key("workspace_command"),
         "full generic command must remain"
     );
-    for name in "system_orient knowledge_search system_organization_work system_people_list goals_list system_research_sources".split_whitespace() {
+    for name in "orient knowledge_search organization_work people_list goals_list research_sources"
+        .split_whitespace()
+    {
         assert!(
             !projected_tools.contains_key(name),
             "broad discovery survived: {name}"
@@ -647,11 +643,7 @@ async fn pg_bootstrap_full_native_catalog_fits_original_aggregate_input_budget()
     }
     peer.lock().unwrap().context = fixture.ordinary_context.clone();
     let broad_tools = catalog(&auth).await?;
-    for name in [
-        "system_work_start",
-        "system_work_inspect",
-        "system_work_answer_question",
-    ] {
+    for name in ["work_start", "work_inspect", "work_answer_question"] {
         assert!(
             !broad_tools.contains_key(name),
             "retired native tool is still advertised: {name}"
@@ -661,7 +653,7 @@ async fn pg_bootstrap_full_native_catalog_fits_original_aggregate_input_budget()
             "retired tool leaked into maintenance: {name}"
         );
     }
-    assert!(broad_tools.contains_key("system_orient"));
+    assert!(broad_tools.contains_key("orient"));
     assert!(broad_tools.contains_key("knowledge_search"));
     assert!(broad_tools.len() > projected_tools.len());
     peer.lock().unwrap().context = fixture.projected_context.clone();
@@ -697,15 +689,15 @@ async fn pg_bootstrap_full_native_catalog_fits_original_aggregate_input_budget()
         kinds.push(journey.kind.as_str());
         let calls: Vec<_> = journey.rounds.iter().flat_map(|r| &r.tool_calls).collect();
         assert!(
-            calls.iter().any(|c| c.name == "system_context"),
+            calls.iter().any(|c| c.name == "context"),
             "retained work is read through current context"
         );
         assert!(
             !calls.iter().any(|c| [
-                "system_create_thread",
-                "system_work_start",
-                "system_work_inspect",
-                "system_work_answer_question"
+                "create_thread",
+                "work_start",
+                "work_inspect",
+                "work_answer_question"
             ]
             .contains(&c.name.as_str())),
             "held/reconcile journeys cannot create work or use retired tools"
@@ -714,9 +706,9 @@ async fn pg_bootstrap_full_native_catalog_fits_original_aggregate_input_budget()
             assert!(
                 calls
                     .iter()
-                    .any(|c| ["system_edit_document", "system_invocation_finish"]
+                    .any(|c| ["system_edit_document", "invocation_finish"]
                         .contains(&c.name.as_str())
-                        || (c.name == "system_workspace_command"
+                        || (c.name == "workspace_command"
                             && c.input["command"]["action"] == "create_artifact")),
                 "journey must include its actual owning report operation"
             );
@@ -739,12 +731,8 @@ async fn pg_bootstrap_full_native_catalog_fits_original_aggregate_input_budget()
                 );
                 if journey.kind == "unknown" {
                     assert!(
-                        ![
-                            "system_create_thread",
-                            "system_work_start",
-                            "system_workspace_command"
-                        ]
-                        .contains(&call.name.as_str()),
+                        !["create_thread", "work_start", "workspace_command"]
+                            .contains(&call.name.as_str()),
                         "uncertain state cannot create or build"
                     );
                 }

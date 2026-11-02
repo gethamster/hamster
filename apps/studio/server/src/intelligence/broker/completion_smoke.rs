@@ -99,8 +99,8 @@ pub(super) async fn exercise(
     );
     let mut closed = vec![
         json!({"type":"turn.started","data":{"turnId":"turn_0","sequence":0}}),
-        json!({"type":"actions.requested","data":{"turnId":"turn_0","sequence":0,"actions":[{"kind":"tool-call","callId":"finish-call","toolName":"system_invocation_finish","input":{"invocationId":id,"operationId":"explicit-finish-smoke"}}]}}),
-        json!({"type":"action.result","data":{"turnId":"turn_0","sequence":0,"status":"completed","result":{"kind":"tool-result","callId":"finish-call","toolName":"system_invocation_finish","output":{"invocationId":id,"operationId":"explicit-finish-smoke","state":"completion_pending"}}}}),
+        json!({"type":"actions.requested","data":{"turnId":"turn_0","sequence":0,"actions":[{"kind":"tool-call","callId":"finish-call","toolName":"invocation_finish","input":{"invocationId":id,"operationId":"explicit-finish-smoke"}}]}}),
+        json!({"type":"action.result","data":{"turnId":"turn_0","sequence":0,"status":"completed","result":{"kind":"tool-result","callId":"finish-call","toolName":"invocation_finish","output":{"invocationId":id,"operationId":"explicit-finish-smoke","state":"completion_pending"}}}}),
         json!({"type":"turn.completed","data":{"turnId":"turn_0","sequence":0}}),
         json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
     ];

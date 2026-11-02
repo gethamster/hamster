@@ -91,7 +91,7 @@ OpenShell service forward, attaches the token for the recorded live agent and
 forwards only an allowlisted System callback. Guest input cannot select the
 System origin, acquire host credentials or call the token-issuance endpoint.
 System returns results through the same bounded path. A successful Delivery calls
-`system_team_complete` with its result and validation evidence. System publishes
+`team_complete` with its result and validation evidence. System publishes
 an attributed OKF result and records completion in one transaction, preserving
 the thread's visibility, accepted scope revision, principal and generation.
 Identical retries return the same publication. No separate Discovery prompt is

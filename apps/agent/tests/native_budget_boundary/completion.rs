@@ -51,10 +51,10 @@ fn input() -> Value {
 fn request() -> ModelRequest {
     ModelRequest::new(vec![
         serde_json::from_value(json!({"role":"assistant","content":[{
-            "type":"tool-call","toolCallId":"finish-call","toolName":"system_invocation_finish","input":input()
+            "type":"tool-call","toolCallId":"finish-call","toolName":"invocation_finish","input":input()
         }]})).unwrap(),
         serde_json::from_value(json!({"role":"tool","content":[{
-            "type":"tool-result","toolCallId":"finish-call","toolName":"system_invocation_finish",
+            "type":"tool-result","toolCallId":"finish-call","toolName":"invocation_finish",
             "output":{"type":"json","value":{"invocationId":INVOCATION,"operationId":"finish-owning-report","state":"completion_pending"}}
         }]})).unwrap(),
     ])

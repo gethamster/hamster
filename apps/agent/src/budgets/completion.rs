@@ -23,7 +23,7 @@ fn candidate(request: &ModelRequest) -> Option<InvocationFinish> {
     else {
         return None;
     };
-    if tool_name != "system_invocation_finish"
+    if tool_name != "invocation_finish"
         || tool_call_id.is_empty()
         || value["state"] != "completion_pending"
         || !value["error"].is_null()
