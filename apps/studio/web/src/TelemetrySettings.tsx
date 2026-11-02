@@ -7,7 +7,7 @@ import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
 import { Choice, Field } from './admin/AdminControls';
 
-type RecordRow = { id?: string; name?: string; scope?: string; environment?: string; revoked_at?: string; last_received_at?: string; status?: string; service?: string; kind?: string; issue_id?: string; trace_id?: string; model?: string; provider?: string; outcome?: string; first_token_ms?: number | null; first_byte_ms?: number | null; admission_ms?: number | null; credentials_ms?: number | null; upstream_headers_ms?: number | null; downstream_wait_ms?: number | null; duration_ms?: number | null; max_chunk_gap_ms?: number | null; opened_at?: string; recovered_at?: string; summary?: string };
+type RecordRow = { id?: string; name?: string; scope?: string; environment?: string; revoked_at?: string; last_received_at?: string; status?: string; service?: string; kind?: string; issue_id?: string; trace_id?: string; model?: string; provider?: string; outcome?: string; first_token_ms?: number | null; first_byte_ms?: number | null; admission_ms?: number | null; credentials_ms?: number | null; upstream_headers_ms?: number | null; downstream_wait_ms?: number | null; duration_ms?: number | null; max_chunk_gap_ms?: number | null; opened_at?: string; recovered_at?: string; summary?: string; closed_at?: string; closure_reason?: string };
 type IssueDetail = { finding: { source_ref: string; summary: string }; occurrences: { observed_at: string; failed: boolean; source_ref: string }[]; incidents: RecordRow[]; investigations: (RecordRow & { hypotheses?: string[]; limitations?: string[]; evidence?: string[] })[] };
 type Data = { items: RecordRow[]; endpoint: string; grpc_endpoint: string };
 export function TelemetrySettings({ orgId, signals = false }: { orgId: string; signals?: boolean }) {
@@ -26,6 +26,8 @@ export function TelemetrySettings({ orgId, signals = false }: { orgId: string; s
   const [filterScope, setFilterScope] = useState('');
   const [detail, setDetail] = useState<IssueDetail | null>(null);
   const [selectedIssue, setSelectedIssue] = useState('');
+  const [closing, setClosing] = useState('');
+  const [reason, setReason] = useState('');
   const [copied, setCopied] = useState(false);
   const [adding, setAdding] = useState(false);
   const operation = useRef(crypto.randomUUID());
@@ -90,6 +92,9 @@ export function TelemetrySettings({ orgId, signals = false }: { orgId: string; s
       {signals && (view === 'issues' || view === 'incidents') && <Button className="justify-self-start" size="sm" variant="ghost" disabled={busy} onClick={() => void openIssue(item.issue_id ?? item.id!)}>View issue history</Button>}
       {item.opened_at && <p>Opened {new Date(item.opened_at).toLocaleString()}{item.recovered_at ? ` · Recovered ${new Date(item.recovered_at).toLocaleString()}` : ''}</p>}
       {item.summary && <p>{item.summary}</p>}
+      {item.closed_at && <p>Operator closed {new Date(item.closed_at).toLocaleString()}: {item.closure_reason}</p>}
+      {view==='incidents' && item.status==='open' && closing!==item.id && <Button className="justify-self-start" size="sm" variant="ghost" onClick={() => {setClosing(item.id!);setReason('');}}>Close incident</Button>}
+      {closing===item.id && <form className="grid gap-2" onSubmit={event=>{event.preventDefault();void act(async()=>{await post(`${base}/incidents/${item.id}/close`,{operationId:crypto.randomUUID(),reason});setClosing('');await refresh();});}}><Field label="Closure reason"><Input required maxLength={2048} value={reason} onChange={event=>setReason(event.target.value)} /></Field><p className="text-xs text-muted-foreground">Closing records your decision. It does not claim the service recovered.</p><div className="flex gap-2"><Button size="sm" disabled={busy} type="submit">Record closure</Button><Button size="sm" variant="ghost" type="button" onClick={()=>setClosing('')}>Cancel</Button></div></form>}
     </article>)}</div>
     {selectedIssue && <section aria-label="Issue history" className="grid gap-4 rounded-lg border p-4">
       <div className="flex justify-between"><h2 className="font-medium">Issue history</h2><Button variant="ghost" size="sm" onClick={() => { setSelectedIssue(''); setDetail(null); }}>Close history</Button></div>

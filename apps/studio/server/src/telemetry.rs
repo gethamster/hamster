@@ -34,6 +34,10 @@ pub fn router() -> Router<AppState> {
             "/api/v1/organizations/{org}/projects/{project}/telemetry/issues/{issue}",
             get(issue_detail),
         )
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}/telemetry/incidents/{incident}/close",
+            post(close_incident),
+        )
         .route("/otlp/v1/{signal}", post(ingest))
 }
 async fn scope(
@@ -263,4 +267,38 @@ async fn issue_detail(
         return Err(AppError::Forbidden);
     }
     Ok(private(data))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CloseIncident {
+    operation_id: Uuid,
+    reason: String,
+}
+async fn close_incident(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project, incident)): Path<(Uuid, Uuid, Uuid)>,
+    Json(input): Json<CloseIncident>,
+) -> AppResult<Response> {
+    let (tenant, backend) = scope(&state, user.user_id, org, project, true).await?;
+    let client = Clients::configured(org)?;
+    let id = incident.to_string();
+    let record = client
+        .signals_read(&backend, &tenant, &["v1", "incidents", &id])
+        .await?;
+    if record["tenant_id"] != tenant || record["project_id"] != backend {
+        return Err(AppError::Forbidden);
+    }
+    Ok(private(
+        client
+            .signals(
+                &backend,
+                &tenant,
+                &["v1", "incidents", &id, "close"],
+                &input.operation_id.to_string(),
+                &json!({"reason":input.reason}),
+            )
+            .await?,
+    ))
 }
