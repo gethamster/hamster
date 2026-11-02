@@ -410,18 +410,20 @@
 }
 
 /* No focus outline or ring anywhere (Hamster Studio base.css). Keyboard focus
-   shows as the same quiet surface change as interaction: buttons take their
-   hover fill (ui/button.tsx), other focusable rows and links take --hover, and
-   bordered fields take a stroke-strong border. */
+   on controls you tab to shows as the same quiet surface change as
+   interaction: buttons take their hover fill (ui/button.tsx), other focusable
+   rows, links and native selects take --hover. Text fields already show a
+   caret, so focus only steps their border one notch (--stroke-hover), like
+   v1's inputs; never --stroke-strong. */
 :focus,
 :focus-visible {
   outline: none;
 }
-:where(a, summary, [role="tab"], [role="option"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]):focus-visible {
+:where(a, summary, select, [role="tab"], [role="option"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]):focus-visible {
   background-color: var(--hover);
 }
-:where(input:not([type="checkbox"], [type="radio"]), textarea, select):focus-visible {
-  border-color: var(--stroke-strong);
+:where(input:not([type="checkbox"], [type="radio"]), textarea):focus {
+  border-color: var(--stroke-hover);
 }
 
 .app-shell {

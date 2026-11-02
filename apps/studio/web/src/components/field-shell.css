@@ -43,8 +43,9 @@
 }
 .field-shell > input:focus,
 .field-shell > textarea:focus { outline: none; box-shadow: none; border: 0; }
-/* The shell shows focus for its embedded control (border, like other text fields). */
-.field-shell:focus-within { border-color: var(--stroke-strong); }
+/* The shell shows focus for its embedded control like other text fields: the
+   caret marks it, and the border steps only one notch (v1 composer and input). */
+.field-shell:focus-within { border-color: var(--stroke-hover); }
 .field-shell > input:first-child,
 .field-shell > textarea:first-child { padding-left: var(--space-3); }
 .field-shell > textarea { resize: none; max-height: 168px; padding-block: var(--space-1); }

@@ -9,4 +9,4 @@
   padding-block: 0;
 }
 .compact-controls input:not(.field-shell *, .page-tabs *) { border-color: var(--stroke-default); }
-.compact-controls input:not(.field-shell *, .page-tabs *):focus-visible { border-color: var(--stroke-strong); }
+.compact-controls input:not(.field-shell *, .page-tabs *):focus { border-color: var(--stroke-hover); }
