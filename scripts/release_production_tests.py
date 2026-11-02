@@ -98,21 +98,28 @@ class Manager:
                 if missing and error.code == 404:
                     error.close()
                     return None
-                locked = False
-                if error.code == 423:
+                locked, code, condition = False, None, None
+                if error.code in (409, 423):
                     try:
                         raw_error = error.read(65537)
                         payload = json.loads(raw_error) if len(raw_error) <= 65536 else None
                         detail = payload.get('error') if isinstance(payload, dict) else None
-                        locked = (isinstance(payload, dict) and payload.get('success') is False and isinstance(detail, dict)
-                                  and detail.get('code') == 'mutation_locked' and detail.get('retryable') is True)
+                        if isinstance(payload, dict) and payload.get('success') is False and isinstance(detail, dict):
+                            if isinstance(detail.get('code'), str) and re.fullmatch(r'[a-z][a-z0-9_]{0,63}', detail['code']):
+                                code = detail['code']
+                            locked = (error.code == 423 and code == 'mutation_locked' and detail.get('retryable') is True)
+                            if (error.code == 409 and method == 'GET' and path.endswith('/runtime')
+                                    and 'data' in payload and payload['data'] is None
+                                    and code == 'conflict' and detail.get('retryable') is False
+                                    and detail.get('message') == 'selected workload image or readiness does not match'):
+                                condition = 'runtime_readiness_pending'
                     except (ValueError, UnicodeError):
                         pass
                 error.close()
                 # Do not echo service bodies or credentials into job logs.
                 if locked:
                     raise ManagerMutationLocked(error.code, method) from None
-                raise ManagerError(error.code, method) from None
+                raise ManagerError(error.code, method, code=code, condition=condition) from None
             except urllib.error.URLError as error:
                 if not isinstance(error.reason, (TimeoutError, ConnectionError)):
                     raise
@@ -127,8 +134,10 @@ class Manager:
 
 
 class ManagerError(RuntimeError):
-    def __init__(self, status, method):
+    def __init__(self, status, method, *, code=None, condition=None):
         self.status = status
+        self.code = code
+        self.condition = condition
         super().__init__(f'Tenant manager {method} failed with HTTP {status}')
 
 
@@ -215,10 +224,20 @@ def expected_report(view, track, digest, entry):
 
 def wait_ready(manager, tenant, track, digest, entry, deadline):
     while time.time() < deadline:
-        view = manager.call('GET', '/v1/tenants/' + tenant + '/runtime')
-        if expected_report(view, track, digest, entry):
-            return view['observed']
-        time.sleep(10)
+        try:
+            view = manager.call('GET', '/v1/tenants/' + tenant + '/runtime', deadline=deadline)
+        except ManagerDeadlineExpired:
+            break
+        except ManagerError as error:
+            # A pending apply can temporarily expose mixed old/new workloads.
+            # Retry only this observed read condition; do not retry mutations or other conflicts.
+            if not (error.status == 409 and error.code == 'conflict'
+                    and error.condition == 'runtime_readiness_pending'):
+                raise
+        else:
+            if expected_report(view, track, digest, entry):
+                return view['observed']
+        time.sleep(min(10, max(0, deadline - time.time())))
     raise RuntimeError('Enrolled tenant did not install the exact candidate before its deadline')
 
 

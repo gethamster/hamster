@@ -170,7 +170,7 @@ class Cluster:
         pods = self.get('pods').get('items', [])
         require(0 < len(pods) <= 32, 'Unexpected release tenant pod population')
         live, seen = [], set()
-        components = {'native-agent': 'agent', 'studio': 'studio', 'studio-proxy': 'nginx',
+        components = {'native-agent': 'agent', 'delivery-thread-owner': 'agent', 'studio': 'studio', 'studio-proxy': 'nginx',
                       'postgres': 'postgres', 'identity': 'zitadel'}
         for pod in pods:
             meta = pod.get('metadata', {})
@@ -183,6 +183,14 @@ class Cluster:
             require(statuses and all(row.get('ready') and isinstance(row.get('state', {}).get('running'), dict)
                                      for row in statuses), 'Tenant container is not ready')
             for row in statuses:
+                if row['name'] == 'delivery-thread-owner':
+                    require(meta.get('name') == 'delivery-thread-owner-0'
+                            and meta.get('labels', {}).get('app.kubernetes.io/name') == 'delivery-thread-owner'
+                            and any(owner.get('apiVersion') == 'apps/v1' and owner.get('kind') == 'StatefulSet'
+                                    and owner.get('name') == 'delivery-thread-owner' and owner.get('controller') is True
+                                    and re.fullmatch(r'[a-f0-9-]{36}', str(owner.get('uid', '')))
+                                    for owner in meta.get('ownerReferences', [])),
+                            'Delivery owner is not the exact enrolled StatefulSet workload')
                 component = components.get(row['name'])
                 expected = snapshot['artifact_digests'].get(component)
                 pin = expected_pins.get(component)

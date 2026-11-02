@@ -159,6 +159,26 @@ class KubernetesTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'artifact'):
                 cluster.verify_release()
 
+    def test_delivery_owner_uses_same_signed_agent_pin_only_for_exact_stateful_workload(self):
+        owner = self.pod('delivery-thread-owner-0', [('delivery-thread-owner', 'agent')])
+        owner['metadata']['labels'] = {'app.kubernetes.io/name': 'delivery-thread-owner'}
+        owner['metadata']['ownerReferences'] = [dict(apiVersion='apps/v1', kind='StatefulSet',
+            name='delivery-thread-owner', uid=str(uuid.uuid4()), controller=True)]
+        self.pods.append(owner)
+        cluster = self.cluster()
+        with mock.patch.object(base, 'run', side_effect=self.command):
+            cluster.verify_release()
+            owner['spec']['containers'][0]['image'] = 'docker.io/unrelated/owner@sha256:' + 'f' * 64
+            with self.assertRaisesRegex(ValueError, 'artifact'):
+                cluster.verify_release()
+            owner['spec']['containers'][0]['image'] = self.context['entry']['components']['agent']['artifacts'][kube.TARGET]['uri'][6:]
+            for field in ('name', 'labels', 'ownerReferences'):
+                saved = copy.deepcopy(owner['metadata'][field])
+                owner['metadata'][field] = {'labels': {}, 'ownerReferences': [], 'name': 'other'}[field]
+                with self.assertRaisesRegex(ValueError, 'exact enrolled StatefulSet'):
+                    cluster.verify_release()
+                owner['metadata'][field] = saved
+
     def test_existing_oci_resolver_verifies_index_and_child_bytes_without_pulling(self):
         child = json.dumps(dict(schemaVersion=2, config=dict(digest='sha256:' + 'c' * 64), layers=[])).encode()
         digest = hashlib.sha256(child).hexdigest()
