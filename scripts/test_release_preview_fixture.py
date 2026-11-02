@@ -25,7 +25,7 @@ class Stream:
 
 
 class MetadataTests(unittest.TestCase):
-    def test_sandbox_name_uses_the_existing_routable_format_without_changing_request_id(self):
+    def test_request_id_binds_the_routable_name_and_remains_stable_for_retries(self):
         config = {'release_id': 'candidate', 'conversation_id': str(uuid.uuid4()),
                   'bearer_file': '/private/token', 'ca_file': '/private/ca'}
         scope = {key: value for key, value in config.items() if key not in ('bearer_file', 'ca_file')}
@@ -33,7 +33,13 @@ class MetadataTests(unittest.TestCase):
         record = fixture.intent(config)
         self.assertEqual(record['sandbox_name'], 's' + digest[:18])
         self.assertEqual(len(record['sandbox_name']), 19)
-        self.assertEqual(record['create_request_id'], str(uuid.UUID(digest[:32])))
+        request_digest = hashlib.sha256(json.dumps(
+            {'scope': scope, 'sandbox_name': record['sandbox_name']}, sort_keys=True).encode()).hexdigest()
+        old_name_digest = hashlib.sha256(json.dumps(
+            {'scope': scope, 'sandbox_name': 'release-' + digest[:24]}, sort_keys=True).encode()).hexdigest()
+        self.assertEqual(record['create_request_id'], str(uuid.UUID(request_digest[:32])))
+        self.assertNotEqual(record['create_request_id'], str(uuid.UUID(digest[:32])))
+        self.assertNotEqual(record['create_request_id'], str(uuid.UUID(old_name_digest[:32])))
         self.assertEqual(fixture.intent(config), record)
         self.assertEqual(fixture.intent(dict(config, bearer_file='/other/token', ca_file='/other/ca')), record)
 
