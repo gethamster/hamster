@@ -57,7 +57,12 @@ struct Owner {
     /// Serving records whose provider presence is not yet established.
     unverified: BTreeSet<String>,
     checked_at: Option<Instant>,
+    /// When each record was first seen starting; startup is bounded.
+    starting_since: HashMap<String, Instant>,
 }
+
+/// A sandbox that has not become Ready within this window is not serving.
+const STARTUP_WINDOW: Duration = Duration::from_secs(180);
 
 struct Forward {
     agent: Child,
@@ -98,6 +103,7 @@ impl Owner {
             relays: HashMap::new(),
             unverified: BTreeSet::new(),
             checked_at: None,
+            starting_since: HashMap::new(),
             config,
         })
     }
@@ -544,8 +550,11 @@ impl Owner {
             .workspace_policy
             .clone()
             .context("--workspace-policy is required for team workspaces")?;
-        // A provider rejection leaves the intended name and port in the journal.
-        // Retry that allocation; a name collision remains an explicit failure.
+        // A failed or uncertain launch leaves the intended name and port in the
+        // journal. Retry that allocation, reconciling a sandbox the launch created.
+        let uncertain = prior
+            .as_ref()
+            .is_some_and(|record| record.sandbox_id.is_none());
         let record =
             if let Some(record) = prior.as_ref().filter(|record| record.sandbox_id.is_none()) {
                 record.clone()
@@ -582,20 +591,48 @@ impl Owner {
             .then(|| "vertex-local".to_owned())
             .into_iter()
             .collect();
-        let sandbox = self
-            .openshell
-            .create(&Create {
-                name: &record.name,
-                image: &image,
-                policy: &policy,
-                providers: &providers,
-                command: if self.config.runtime_bundle.is_some() {
-                    &["/bin/sleep", "infinity"]
-                } else {
-                    &[ENTRY, "/usr/local/bin/system-agent"]
-                },
-            })
-            .await?;
+        // ADR 0010: reconcile an uncertain launch before retrying. Only this owner's
+        // journaled, unrecorded allocation is reconciled; any other name collision
+        // still fails explicitly in `create`.
+        let launched = if uncertain {
+            let lookup = self
+                .openshell
+                .sandbox(&record.name)
+                .await
+                .map_err(|error| format!("{error:#}"));
+            match presence::classify(None, lookup.clone()) {
+                Presence::Missing(_) => None,
+                Presence::Unknown(error) => bail!("cannot reconcile the earlier launch: {error}"),
+                _ => {
+                    let found = lookup.map_err(anyhow::Error::msg)?;
+                    self.openshell.wake(&record.name, &found.id).await?;
+                    self.store
+                        .record(json!({"event": "workspace_launch_reconciled",
+                        "projectId": project, "sandboxName": record.name, "sandboxId": found.id}));
+                    Some(found)
+                }
+            }
+        } else {
+            None
+        };
+        let sandbox = match launched {
+            Some(sandbox) => sandbox,
+            None => {
+                self.openshell
+                    .create(&Create {
+                        name: &record.name,
+                        image: &image,
+                        policy: &policy,
+                        providers: &providers,
+                        command: if self.config.runtime_bundle.is_some() {
+                            &["/bin/sleep", "infinity"]
+                        } else {
+                            &[ENTRY, "/usr/local/bin/system-agent"]
+                        },
+                    })
+                    .await?
+            }
+        };
         self.store.update(&key, |r| Record {
             sandbox_id: Some(sandbox.id.clone()),
             ..r
@@ -696,6 +733,9 @@ impl Owner {
             return true;
         };
         let observed = self.presence(&record).await;
+        if !matches!(observed, Presence::Starting(_)) {
+            self.starting_since.remove(key);
+        }
         match observed {
             Presence::Missing(reason) => self.report_lost(key, &record, generation, reason).await,
             Presence::Unknown(error) => {
@@ -705,10 +745,25 @@ impl Owner {
                 false
             }
             Presence::Starting(phase) => {
-                self.store
-                    .record(json!({"event": "presence_starting", "subject": key,
-                    "generation": generation, "cause": cause, "phase": phase}));
-                false
+                let since = *self
+                    .starting_since
+                    .entry(key.to_owned())
+                    .or_insert_with(Instant::now);
+                if since.elapsed() < STARTUP_WINDOW {
+                    self.store
+                        .record(json!({"event": "presence_starting", "subject": key,
+                        "generation": generation, "cause": cause, "phase": phase}));
+                    return false;
+                }
+                // Present but never serving: a workspace is replaced; a thread is held
+                // for explicit recovery because its sandbox is not confirmed missing.
+                self.starting_since.remove(key);
+                let reason = format!("sandbox stayed {phase} beyond the startup window");
+                if record.is_workspace() {
+                    self.report_lost(key, &record, generation, &reason).await
+                } else {
+                    self.report_unserving_thread(key, generation, &reason).await
+                }
             }
             // System's suspension and wake records own a stopped environment.
             Presence::Stopped => true,
@@ -729,6 +784,32 @@ impl Owner {
                         .await;
                 }
                 true
+            }
+        }
+    }
+
+    /// Holds a thread whose sandbox exists but never served: System revokes the
+    /// generation and blocks the work for explicit recovery (no automatic replacement).
+    async fn report_unserving_thread(&mut self, key: &str, generation: i64, reason: &str) -> bool {
+        self.unforward(key).await;
+        match self
+            .api(
+                json!({"action": "lost", "threadId": key, "generation": generation,
+                "reason": reason}),
+            )
+            .await
+        {
+            Ok(_) => {
+                self.store
+                    .record(json!({"event": "thread_unserving", "subject": key,
+                    "generation": generation, "reason": reason}));
+                true
+            }
+            Err(error) if format!("{error:#}").contains("409") => true,
+            Err(error) => {
+                self.store.record(json!({"event": "recovery_pending", "subject": key,
+                    "generation": generation, "error": format!("{error:#}").chars().take(200).collect::<String>()}));
+                false
             }
         }
     }
