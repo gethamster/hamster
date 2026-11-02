@@ -10,6 +10,6 @@ ALTER TABLE model_connections ADD CONSTRAINT model_connection_active_state CHECK
  COALESCE((provider IN ('openrouter.chat','tuara.chat') AND ownership='customer'
   AND provider_binding IS NOT NULL AND provider_binding->>'kind'='openshell'
   AND provider_binding->>'providerName'=(CASE provider WHEN 'openrouter.chat' THEN 'openrouter-' ELSE 'tuara-' END || replace(id::text,'-',''))), false) OR
- (provider IN ('openai.responses','anthropic.messages') AND enrollment_id IS NOT NULL
+ (provider IN ('openai.responses','anthropic.messages','google.vertex.chat') AND enrollment_id IS NOT NULL
   AND google_subject IS NOT NULL AND exchange_verified_at IS NOT NULL AND inference_verified_at IS NOT NULL)
 ) NOT VALID;
