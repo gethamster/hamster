@@ -5,8 +5,9 @@ use crate::{AppState, integrations::external_agents};
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
     model::{
-        CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, ListToolsResult,
-        PaginatedRequestParams, ProgressNotificationParam, ServerCapabilities, ServerConfig, Tool,
+        CallToolRequestParams, CallToolResponse, CallToolResult, CustomRequest, CustomResult,
+        Implementation, ListToolsResult, PaginatedRequestParams, ProgressNotificationParam,
+        ServerCapabilities, ServerConfig, Tool,
     },
     service::RequestContext,
 };
@@ -117,6 +118,15 @@ impl ServerHandler for SystemMcp {
                 ErrorData::internal_error("The server could not complete this tool call.", None)
             })?;
         Ok(result.into())
+    }
+
+    /// MCP Events: `events/list`, `events/subscribe` and `events/unsubscribe`.
+    async fn on_custom_request(
+        &self,
+        request: CustomRequest,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CustomResult, ErrorData> {
+        super::events::handle(&self.state, request, context).await
     }
 }
 
