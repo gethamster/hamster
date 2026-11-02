@@ -93,6 +93,25 @@ pub fn member_provider(name: &str) -> bool {
     })
 }
 
+/// Connection-scoped providers use the full operation UUID, without hyphens.
+pub fn model_provider(name: &str) -> bool {
+    ["openrouter-", "tuara-"].iter().any(|prefix| {
+        name.strip_prefix(prefix).is_some_and(|id| {
+            id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+    })
+}
+
+fn credential_shape(name: &str) -> Option<(&'static str, &'static str)> {
+    if member_provider(name) { return Some((MEMBER_PROVIDER_TYPE, MEMBER_PROVIDER_CREDENTIAL)); }
+    if model_provider(name) {
+        return if name.starts_with("openrouter-") {
+            Some(("openrouter", "OPENROUTER_API_KEY"))
+        } else { Some(("tuara", "TUARA_API_KEY")) };
+    }
+    None
+}
+
 impl Policy {
     /// Select an explicitly supported method. Unknown and administrative methods are rejected.
     pub fn new(method: &str, workspace: &str) -> anyhow::Result<Self> {
@@ -309,7 +328,7 @@ impl Policy {
         );
         let mut members = Vec::new();
         for provider in strings(spec, "providers")? {
-            if member_provider(&provider) {
+            if member_provider(&provider) || model_provider(&provider) {
                 members.push(provider);
             } else {
                 ensure!(
@@ -347,12 +366,15 @@ impl Policy {
             }
             let metadata = nested(&provider, "metadata")?;
             closed(&metadata, &["name"])?;
+            let name = text(&metadata, "name")?;
+            let (expected_type, expected_credential) = credential_shape(&name)
+                .ok_or_else(|| anyhow::anyhow!("unsupported scoped provider"))?;
             let kind = match provider.get_field_by_name("type").as_deref() {
                 Some(Value::String(kind)) => kind.clone(),
                 _ => String::new(),
             };
             ensure!(
-                kind == MEMBER_PROVIDER_TYPE
+                kind == expected_type
                     || (self.method == "UpdateProvider" && kind.is_empty()),
                 "unsupported provider type"
             );
@@ -366,14 +388,14 @@ impl Policy {
             ensure!(
                 credentials.len() == 1
                     && credentials.iter().all(|(key, value)| {
-                        matches!(key, prost_reflect::MapKey::String(key) if key == MEMBER_PROVIDER_CREDENTIAL)
+                        matches!(key, prost_reflect::MapKey::String(key) if key == expected_credential)
                             && matches!(value, Value::String(value) if !value.is_empty() && value.len() <= 4096)
                     }),
                 "unsupported provider credential"
             );
-            text(&metadata, "name")?
+            name
         };
-        ensure!(member_provider(&name), "only member subscription providers");
+        ensure!(credential_shape(&name).is_some(), "only scoped providers");
         let operation = Operation {
             action: "credential",
             sandbox_ref: name,
@@ -617,6 +639,18 @@ mod tests {
             (operation.action, operation.sandbox_ref.as_str()),
             ("credential", "claude-sub-0123456789ab")
         );
+        for (prefix, kind, key) in [
+            ("openrouter", "openrouter", "OPENROUTER_API_KEY"),
+            ("tuara", "tuara", "TUARA_API_KEY"),
+        ] {
+            let name = format!("{prefix}-0123456789abcdef0123456789abcdef");
+            assert!(studio("CreateProvider").unwrap().accept(&create(&name, kind, key)).is_ok());
+            assert!(studio("CreateProvider").unwrap().accept(&create(&name, "claude-subscription", key)).is_err());
+            assert!(studio("CreateProvider").unwrap().accept(&create(&name, kind, "OTHER")).is_err());
+            let operation = owner("CreateSandbox").unwrap()
+                .accept(&placement("thread-minion", PINNED, &[&name])).unwrap();
+            assert_eq!(operation.providers, [name]);
+        }
         for request in [
             create("vertex", "claude-subscription", "CLAUDE_CODE_OAUTH_TOKEN"),
             create(
@@ -625,6 +659,8 @@ mod tests {
                 "CLAUDE_CODE_OAUTH_TOKEN",
             ),
             create("claude-sub-0123456789ab", "claude-subscription", "OTHER"),
+            create("openrouter-short", "openrouter", "OPENROUTER_API_KEY"),
+            create("tuara-0123456789ABCDEF0123456789ABCDEF", "tuara", "TUARA_API_KEY"),
         ] {
             assert!(
                 studio("CreateProvider")

@@ -239,11 +239,16 @@ configuration to select another model offered by your Codex account. Studio's
 conversation model remains the one declared by its agent package.
 
 A qualified Tuara agent package uses provider `tuara`, default model
-`google/gemini-4-argon`, and an explicit private `STUDIO_TUARA_API_KEY`.
+`google/gemini-4-argon`, and an explicit private `TUARA_API_KEY`.
+The installer migrates historical `STUDIO_TUARA_API_KEY` and
+`FOUNDRY_TUARA_API_KEY` configuration names to `TUARA_API_KEY`; conflicting
+values are rejected. Superseded native executables keep their original
+environment. Exact installer-generated Delivery profiles migrate the key name;
+operator-owned profiles still require explicit adoption.
 The installer supplies that key only to the native agent and its matching
 managed Tuara Delivery account at `https://tuara.com/router/v1`; it does not
 replace a Codex account's credentials. Fresh projects route their coding roles
-through that account. Its provider recipe declares `STUDIO_TUARA_API_KEY` and
+through that account. Its provider recipe declares `TUARA_API_KEY` and
 `stream = false`, while
 credential bytes are transferred privately to Horde's managed credential store.
 `SYSTEM_DELIVERY_MODEL` selects an exact coding model independently of the
@@ -267,7 +272,7 @@ Before installation, use Delivery's owning `account grant` and
 `project configure <project> --file <reviewed-profile.toml>` commands if needed.
 Every installed coding role (`planner`, `worker`, `reviewer`, `native`, and
 `codex`) and its configured fallback chain must already select that account,
-the exact model, `STUDIO_TUARA_API_KEY`, and `stream = false`, without program or
+the exact model, `TUARA_API_KEY`, and `stream = false`, without program or
 request-body overrides. A named provider such as `studio-tuara-argon` is accepted;
 unrelated settings and roles stay unchanged. An explicit legacy Codex role still
 holds adoption, even when the generic roles use Tuara; change it only through a

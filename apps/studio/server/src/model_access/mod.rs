@@ -4,6 +4,7 @@ mod automation_smoke;
 pub use studio_core::model_access_config as config;
 mod connections;
 mod permits;
+pub(crate) mod router_providers;
 mod routes;
 #[cfg(test)]
 mod smoke;

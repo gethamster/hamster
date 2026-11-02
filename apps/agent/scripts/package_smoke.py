@@ -49,8 +49,8 @@ def launch_environment(state, manifest):
                     "SYSTEM_AGENT_VERTEX_LOCATION": "global",
                     "SYSTEM_AGENT_VERTEX_SERVICE_ACCOUNT":
                         "native-smoke@native-smoke.iam.gserviceaccount.com"})
-    elif provider == "tuara":
-        env["STUDIO_TUARA_API_KEY"] = "synthetic-package-smoke-only"
+    elif provider in ("openrouter", "tuara"):
+        env[{"openrouter": "OPENROUTER_API_KEY", "tuara": "TUARA_API_KEY"}[provider]] = "synthetic-package-smoke-only"
     elif provider == "chatgpt":
         # Synthetic parser fixture, never an owner credential or provider request.
         account = "package-smoke-only"

@@ -682,7 +682,7 @@ async fn pending(state: &AppState) -> AppResult<Value> {
     // A completed thread whose environment has stopped (or was lost) is retired.
     let rows = sqlx::query("SELECT e.thread_id,e.phase,e.generation,e.sandbox_id,e.sandbox_name,e.wake_requested_at,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.state='completed' AND e.phase IN ('suspended','lost') AS retire,s.claude_saved_at IS NOT NULL AS claude FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id WHERE e.phase IN ('requested','quiesced') OR (e.phase IN ('suspended','lost') AND e.wake_requested_at IS NOT NULL) OR (w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL) ORDER BY e.updated_at LIMIT 20")
         .fetch_all(&state.pool).await?;
-    let work: Vec<Value> = rows
+    let mut work: Vec<Value> = rows
         .iter()
         .map(|r| {
             let phase: String = r.get("phase");
@@ -703,6 +703,11 @@ async fn pending(state: &AppState) -> AppResult<Value> {
                 "conversationId":r.get::<Uuid,_>("conversation_id"),"organizationId":r.get::<Uuid,_>("org_id"),"actorId":r.get::<Uuid,_>("actor_id")})
         })
         .collect();
+    for (item, row) in work.iter_mut().zip(&rows) {
+        let org = row.get("org_id");
+        item["modelProviders"] =
+            json!(crate::model_access::router_providers::selected(&state.pool, org).await?);
+    }
     Ok(json!({"work":work}))
 }
 

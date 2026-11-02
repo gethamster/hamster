@@ -174,7 +174,7 @@ impl ProviderRecipe {
                     "tuara",
                     "api",
                     "https://tuara.com/router/v1",
-                    "STUDIO_TUARA_API_KEY",
+                    "TUARA_API_KEY",
                     execution["modelId"]
                         .as_str()
                         .ok_or_else(|| anyhow::anyhow!("missing Tuara execution model"))?,
@@ -290,12 +290,19 @@ pub(super) fn configuration_update_from<'a>(
     if let Some(updated) = configuration_update(existing, configured) {
         return Some(updated);
     }
+    let legacy_tuara = previous.replace(
+        "api_key_env = \"TUARA_API_KEY\"",
+        "api_key_env = \"STUDIO_TUARA_API_KEY\"",
+    );
     match existing {
         Some(prior)
             if prior.trim_end() != configured.trim_end()
                 && (prior.trim_end() == previous.trim_end()
+                    || prior.trim_end() == legacy_tuara.trim_end()
                     || prior.trim_end()
-                        == previous.replacen("network = true\n", "", 1).trim_end()) =>
+                        == previous.replacen("network = true\n", "", 1).trim_end()
+                    || prior.trim_end()
+                        == legacy_tuara.replacen("network = true\n", "", 1).trim_end()) =>
         {
             Some(configured)
         }

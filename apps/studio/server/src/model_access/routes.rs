@@ -84,6 +84,7 @@ async fn list(
     let providers = available_providers(
         config.is_some() && !native.as_ref().is_some_and(|cfg| cfg.brokered),
         native.is_some(),
+        config.is_none() && !native.as_ref().is_some_and(|cfg| cfg.brokered),
     );
     Ok(private(
         json!({"connections":rows.iter().map(connections::projection).collect::<Vec<_>>(),"configured":!providers.is_empty(),"providers":providers}),
@@ -97,8 +98,19 @@ async fn create(
     Path(org): Path<Uuid>,
     Json(args): Json<Value>,
 ) -> AppResult<Response> {
-    fields(&args, &["provider", "label", "operationId"])?;
+    fields(&args, &["provider", "label", "operationId", "apiKey"])?;
     let provider = text(&args, "provider", 128)?;
+    if router_providers::PROVIDERS.contains(&provider) {
+        if config.is_some() || native.as_ref().is_some_and(|cfg| cfg.brokered) {
+            return Err(AppError::Forbidden);
+        }
+        return Ok(private(
+            router_providers::create(&state, user.user_id, org, &args).await?,
+        ));
+    }
+    if args.get("apiKey").is_some() {
+        return Err(AppError::Forbidden);
+    }
     route(provider)?;
     if native.as_ref().is_some_and(|cfg| cfg.brokered) && provider != vertex::PROVIDER {
         return Err(AppError::Forbidden);
@@ -136,13 +148,16 @@ async fn create(
     Ok(private(connections::projection(&row)))
 }
 
-fn available_providers(hosted: bool, native: bool) -> Vec<&'static str> {
+fn available_providers(hosted: bool, native: bool, direct: bool) -> Vec<&'static str> {
     let mut providers = Vec::new();
     if hosted {
         providers.extend(["openai.responses", "anthropic.messages"]);
     }
     if native {
         providers.push(vertex::PROVIDER);
+    }
+    if direct && studio_identity::sandbox_access::SandboxAccess::from_env().is_some() {
+        providers.extend(router_providers::PROVIDERS);
     }
     providers
 }
@@ -153,6 +168,7 @@ async fn change(
     Json(args): Json<Value>,
 ) -> AppResult<Response> {
     fields(&args, &["action", "revision"])?;
+    let _mutation = router_providers::mutation_guard().await?;
     let mut tx = state.pool.begin().await?;
     connections::admin(&state, &mut tx, user.user_id, org).await?;
     let row = sqlx::query("SELECT * FROM model_connections WHERE id=$1 AND org_id=$2 FOR UPDATE")
@@ -170,6 +186,10 @@ async fn change(
             sqlx::query("UPDATE model_connections SET is_default=true,authorized_by=$2,updated_at=now() WHERE id=$1").bind(id).bind(user.user_id).execute(&mut *tx).await?;
         }
         "revoke" => {
+            let provider = row.get::<String, _>("provider");
+            if router_providers::PROVIDERS.contains(&provider.as_str()) {
+                router_providers::delete(&provider, id, user.user_id, org).await?;
+            }
             sqlx::query("UPDATE model_connections SET state='revoked',is_default=false,revision=revision+1,updated_at=now() WHERE id=$1 AND state<>'revoked'").bind(id).execute(&mut *tx).await?;
         }
         _ => return Err(AppError::Forbidden),

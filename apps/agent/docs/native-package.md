@@ -18,17 +18,22 @@ The default package uses the release profile, Studio execution profile, ChatGPT
 provider, exact `gpt-6.1-sol` model and 32,768-token context window. Select the
 reviewed `--execution-profile`, `--model-provider`, `--model-id` and `--context-window` when
 producing a different installation profile. The model identifier has no fallback.
-`--model-provider tuara` selects the native Chat Completions client at
-`https://tuara.com/router/v1`, using the exact default `google/gemini-4-argon`.
-Tuara also accepts an explicit model ticker or `provider/model` identifier via
-`--model-id`. Supply only `STUDIO_TUARA_API_KEY` through private runtime
-configuration; an OpenAI key or ChatGPT login cannot substitute for it. The key
-is excluded from the authored and compiled package. Tuara's configured Google
-Cloud connection owns upstream token exchange and renewal, as documented by
-[Tuara](https://tuara.com/docs/buy/chat-completions/).
+`--model-provider openrouter` selects `https://openrouter.ai/api/v1` and defaults
+to `openai/gpt-oss-120b`. `--model-provider tuara` selects
+`https://tuara.com/router/v1` and retains the default `google/gemini-4-argon`.
+Both accept an explicit model ticker or `provider/model` identifier through
+`--model-id`. Each native provider uses its own credential name:
+`OPENROUTER_API_KEY` or `TUARA_API_KEY`. OpenShell supplies placeholders for the
+selected gateway-owned provider. A direct host installation supplies credentials
+through private runtime configuration; credentials are excluded from authored
+and compiled packages. Installation migrates `STUDIO_TUARA_API_KEY` and
+`FOUNDRY_TUARA_API_KEY` input to `TUARA_API_KEY`, rejecting conflicting values.
+Retained older executables keep their original environment.
+Settings connection selection does not rewrite a compiled model: build the
+package with the desired provider and model before activation.
 The existing native call-budget wrapper still governs these requests. Strict
 token accounting is unsupported by this gateway adapter and fails closed.
-A supervisory invocation granted `strict_tokens` cannot run on Tuara: the
+A supervisory invocation granted `strict_tokens` cannot run on these routers: the
 wrapper refuses it before reserving or sending a model call. Installation never
 downgrades that authority to `bounded_calls`; those separately approved byte/call
 budgets retain their existing durable reservation, deadline and revocation checks.

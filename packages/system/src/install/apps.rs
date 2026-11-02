@@ -156,6 +156,8 @@ pub(crate) fn input(p: &PreparedInstall) -> Result<Environment> {
         "SYSTEM_AGENT_CHATGPT_ACCESS_FILE",
         "OPENAI_API_KEY",
         "STUDIO_TUARA_API_KEY",
+        "TUARA_API_KEY",
+        "OPENROUTER_API_KEY",
     ] {
         if !values.contains_key(key)
             && let Ok(value) = std::env::var(key)
@@ -170,7 +172,7 @@ pub(crate) fn input(p: &PreparedInstall) -> Result<Environment> {
             values.insert((*key).into(), value);
         }
     }
-    Ok(values)
+    environment_migration::canonical(&values)
 }
 fn required(values: &mut Environment, key: &str, label: &str, secret: bool) -> Result<String> {
     if values.get(key).is_none_or(|v| v.trim().is_empty()) {
@@ -682,6 +684,8 @@ fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
         "OPENAI_API_KEY",
         "SYSTEM_AGENT_CHATGPT_ACCESS_FILE",
         "STUDIO_TUARA_API_KEY",
+        "TUARA_API_KEY",
+        "OPENROUTER_API_KEY",
     ] {
         r.native_env.remove(key);
     }
@@ -712,7 +716,8 @@ fn model_credential_kind(execution: &Value) -> Result<(&'static str, &'static st
             "ChatGPT access-only credential file (absolute path)",
         )),
         Some("openai") => Ok(("OPENAI_API_KEY", "OpenAI API key")),
-        Some("tuara") => Ok(("STUDIO_TUARA_API_KEY", "Studio Tuara API key")),
+        Some("tuara") => Ok(("TUARA_API_KEY", "Tuara API key")),
+        Some("openrouter") => Ok(("OPENROUTER_API_KEY", "OpenRouter API key")),
         _ => anyhow::bail!("unsupported packaged model provider"),
     }
 }
@@ -721,7 +726,7 @@ fn validate_model_credential(key: &str, credential: &str) -> Result<()> {
         !credential.trim().is_empty(),
         "configure {key} explicitly before selecting this provider"
     );
-    if key == "STUDIO_TUARA_API_KEY" {
+    if matches!(key, "TUARA_API_KEY" | "OPENROUTER_API_KEY") {
         ensure!(
             credential.len() <= 48 * 1024 && credential.bytes().all(|byte| byte.is_ascii_graphic()),
             "{key} must be a private valid API key"

@@ -16,15 +16,15 @@ use serde::Deserialize;
 use std::{fs::File, io::Read, path::PathBuf, sync::Arc};
 const MAX_AUTH_BYTES: u64 = 64 * 1024;
 
-fn validate_tuara_key(key: Option<&str>) -> ModelAuthResult<()> {
+fn validate_router_key(key: Option<&str>, name: &str) -> ModelAuthResult<()> {
     if key.is_some_and(|key| {
         !key.is_empty() && key.len() <= 48 * 1024 && key.bytes().all(|byte| byte.is_ascii_graphic())
     }) {
         return Ok(());
     }
-    Err(ModelAuthError::message(
-        "Set STUDIO_TUARA_API_KEY to the explicitly supplied private Tuara key.",
-    ))
+    Err(ModelAuthError::message(format!(
+        "The attached provider must supply {name}."
+    )))
 }
 
 /// Install before Adam's normal entry point. The deployment retains an installed broker.
@@ -40,12 +40,21 @@ pub fn install_from_env() -> ModelAuthResult<()> {
         ));
     }
     crate::model_access_federation::install().map_err(ModelAuthError::message)?;
-    if provider == crate::execution::ModelProvider::Tuara {
-        // The explicit ModelInstance names only this key; no OpenAI/dev-login fallback.
-        return validate_tuara_key(
-            crate::integration_config::var(crate::execution::TUARA_KEY_ENV)
-                .ok()
-                .as_deref(),
+    let key_name = match provider {
+        crate::execution::ModelProvider::OpenRouter => Some(crate::execution::OPENROUTER_KEY_ENV),
+        crate::execution::ModelProvider::Tuara => Some(crate::execution::TUARA_KEY_ENV),
+        _ => None,
+    };
+    if let Some(key_name) = key_name {
+        if crate::model_broker::enabled() {
+            return Err(ModelAuthError::message(
+                "OpenRouter and Tuara require an attached OpenShell provider, outside hosted broker mode.",
+            ));
+        }
+        // The explicit ModelInstance names only the attached provider placeholder.
+        return validate_router_key(
+            crate::integration_config::var(key_name).ok().as_deref(),
+            key_name,
         );
     }
     if provider != crate::execution::ModelProvider::ChatGpt {
@@ -198,8 +207,8 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn tuara_access_is_explicit_and_never_echoes_invalid_secrets() {
-        validate_tuara_key(Some("synthetic-owner-tuara-key")).unwrap();
+    fn router_access_is_explicit_and_never_echoes_invalid_secrets() {
+        validate_router_key(Some("synthetic-gateway-placeholder"), "TUARA_API_KEY").unwrap();
         for key in [
             None,
             Some(""),
@@ -208,11 +217,19 @@ mod tests {
             Some("secret\nvalue"),
             Some("bad\u{7f}key"),
         ] {
-            let error = validate_tuara_key(key).unwrap_err().to_string();
-            assert!(error.contains("STUDIO_TUARA_API_KEY"));
+            let error = validate_router_key(key, "OPENROUTER_API_KEY")
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("OPENROUTER_API_KEY"));
             assert!(!error.contains("secret\nvalue"));
         }
-        assert!(validate_tuara_key(Some(&"x".repeat(MAX_AUTH_BYTES as usize + 1))).is_err());
+        assert!(
+            validate_router_key(
+                Some(&"x".repeat(MAX_AUTH_BYTES as usize + 1)),
+                "TUARA_API_KEY"
+            )
+            .is_err()
+        );
     }
 
     fn fixture(exp: u64, account: &str) -> Vec<u8> {
