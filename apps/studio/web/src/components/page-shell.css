@@ -31,7 +31,7 @@ html {
 }
 
 @media (min-width: 801px) {
-  .workspace-panes > .reorderable-panel[data-panel-id="chat"]:not(.is-dragging):not(:has(> .panel-drag-handle:focus-visible)) {
+  .workspace-panes > .reorderable-panel[data-surface="page"]:not(.is-dragging):not(:has(> .panel-drag-handle:focus-visible)) {
     background: transparent;
     border-color: transparent;
   }

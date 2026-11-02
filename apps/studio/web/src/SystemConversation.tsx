@@ -118,7 +118,7 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
   </ListPanel>;
   // Chief is a thread-shaped conversation: the same single chat pane, header and composer as a thread.
   return <ReorderablePanels scope="chief-panes" className="workspace-panes" hidden={!active}>
-    <Panel id="chat" label="Chief" contentWidth="conversation">
+    <Panel id="chat" label="Chief" contentWidth="conversation" surface="page">
       <PageHeader title="Chief" subtitle={scopeLabel(selected?.scope)} actions={actions}/>
       <ConnectionRequests key={conversationId||"new"} conversationId={conversationId||undefined} active={active&&!historyOpen}/>
       <section className="conversation" aria-label="Chief conversation" data-empty={messages.length===0||undefined}>

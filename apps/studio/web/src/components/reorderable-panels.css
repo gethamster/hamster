@@ -52,31 +52,32 @@
 .reorderable-panel:has(> .panel-drag-handle:focus-visible) {
   border-color: var(--stroke-strong);
 }
-.workspace-panes > .reorderable-panel[data-panel-id="chat"] {
+/* A workspace's main pane (Panel surface="page") reads as the page until it is moved. */
+.workspace-panes > .reorderable-panel[data-surface="page"] {
   background: var(--surface-page);
   border-color: var(--surface-page);
   transition:
     background-color 160ms ease,
     border-color 160ms ease;
 }
-.workspace-panes > .reorderable-panel[data-panel-id="chat"].is-dragging {
+.workspace-panes > .reorderable-panel[data-surface="page"].is-dragging {
   background: var(--surface-panel);
   border-color: var(--dock-active);
 }
-.workspace-panes > .reorderable-panel[data-panel-id="chat"]:has(> .panel-drag-handle:focus-visible) {
+.workspace-panes > .reorderable-panel[data-surface="page"]:has(> .panel-drag-handle:focus-visible) {
   background: var(--surface-panel);
   border-color: var(--stroke-strong);
 }
 @media (hover: hover) {
   .workspace-panes
-    > [data-panel-id="chat"]:not(:hover):not(.is-dragging)
+    > [data-surface="page"]:not(:hover):not(.is-dragging)
     > .panel-drag-handle:not(:focus-visible)
     span {
     background: var(--surface-page);
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .workspace-panes > .reorderable-panel[data-panel-id="chat"] {
+  .workspace-panes > .reorderable-panel[data-surface="page"] {
     transition: none;
   }
 }

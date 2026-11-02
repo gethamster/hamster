@@ -41,6 +41,8 @@ type PanelProps = {
   children: ReactNode;
   hidden?: boolean;
   contentWidth?: "standard" | "wide" | "full" | "conversation";
+  /** "page" blends the pane into the page (no fill or border at rest), for a workspace's main pane. */
+  surface?: "panel" | "page";
   /** Pixel constraints; defaults are 240px wide, 180px tall, and no maximum. */
   minWidth?: number;
   maxWidth?: number;
@@ -318,6 +320,7 @@ export function ReorderablePanels({
           <Fragment key={id}>
             <section
               data-panel-id={id}
+              data-surface={panel.props.surface ?? "panel"}
               data-position={visible.indexOf(id)}
               hidden={panel.props.hidden}
               aria-label={`${panel.props.label} pane`}
