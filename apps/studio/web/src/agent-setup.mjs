@@ -1,6 +1,4 @@
-// Mirrors Hamster's install docs (tryhamster.com lib/install-commands.ts and app/plugin/install): one
-// prompt for any agent, then each agent's own steps in docs order. The same steps render the Settings
-// tabs and the agent-readable guide at /skill.md. Steps mark inline code with backticks.
+// The same steps render the Settings tabs and /skill.md.
 
 // Matches the name System MCP reports to clients in its server info.
 export const agentServerName = "system";
@@ -8,10 +6,16 @@ export const agentServerName = "system";
 /** Served at the origin root as text/markdown, per the skill.md convention for agent instructions. */
 export const connectSkillPath = "/skill.md";
 export const agentMessage = url => `Add this MCP server: ${url}`;
-export const setupPrompt = url => `Read ${new URL(url).origin}${connectSkillPath} and follow the instructions to connect to my workspace.`;
+/** The prompt names the origin serving this page, which also serves the guide. */
+export const setupPrompt = origin => `Read ${origin}${connectSkillPath} and follow the instructions to connect to my workspace.`;
 
-export const signInStep = "Sign in to the MCP Server:";
-const addStep = "Add the MCP Server:";
+/** Whether MCP clients may register themselves. Discovery failing leaves it unknown (null), so the page still loads. */
+export async function discoverClientRegistration(loadMetadata) {
+  try { return Boolean((await loadMetadata())?.registration_endpoint); } catch { return null; }
+}
+
+export const signInStep = "Sign in to the MCP server:";
+const addStep = "Add the MCP server:";
 const copyCommand = "Copy command";
 
 export const agentClients = [
@@ -39,12 +43,14 @@ export const agentClients = [
     // Grok Bot calls MCP servers from xAI's cloud, so it needs a public HTTPS URL.
     cloud: true,
     add: "Send your Grok Bot this message:", command: agentMessage, copyLabel: "Copy message",
+    // In the guide the reader is Grok Bot itself, so it adds the server rather than messaging itself.
+    guideAdd: url => `Add \`${url}\` as a custom remote MCP server named \`${agentServerName}\`.`,
     signIn: "select Authorize on the consent page.",
   },
   {
     value: "opencode", label: "OpenCode", provider: null,
     add: addStep, command: url => `opencode mcp add ${agentServerName} --url ${url}`, copyLabel: copyCommand,
-    signIn: `run \`opencode mcp auth ${agentServerName}\` in your terminal.`,
+    signIn: `run \`opencode mcp auth ${agentServerName}\`.`,
   },
 ];
 
@@ -74,9 +80,11 @@ export function connectGuide() {
     `### ${client.label}`,
     "",
     ...(client.cloud ? [`${client.label} connects from the cloud, so it needs a public HTTPS MCP URL. If \`${mcpUrlPlaceholder}\` is on \`localhost\`, \`127.0.0.1\`, \`::1\`, a \`.local\` host or a private IP address, tell the user ${client.label} can't reach this instance and stop.`, ""] : []),
-    `1. ${client.openFallback ? client.openFallback.replace(/^Or add/, "Add") : client.add}`,
-    "",
-    fence(client.command(mcpUrlPlaceholder)),
+    ...(client.guideAdd ? [`1. ${client.guideAdd(mcpUrlPlaceholder)}`] : [
+      `1. ${client.openFallback ? client.openFallback.replace(/^Or add/, "Add") : client.add}`,
+      "",
+      fence(client.command(mcpUrlPlaceholder)),
+    ]),
     `2. ${signInStep} ask the user to ${client.signIn}`,
   ].join("\n"));
   return [
@@ -94,13 +102,15 @@ export function connectGuide() {
     "",
     `Fetch \`/.well-known/oauth-protected-resource/mcp\` on the origin you fetched this guide from. Its \`resource\` value is the MCP URL. Use it wherever this guide says \`${mcpUrlPlaceholder}\`.`,
     "",
-    `## Add the \`${agentServerName}\` MCP Server`,
+    `## Add the \`${agentServerName}\` MCP server`,
     "",
     sections.join("\n\n"),
     "",
     "## Check the connection",
     "",
     `Once the user has signed in, call \`threads_list\` on the \`${agentServerName}\` server. Then tell the user what you can do with this workspace.`,
+    "",
+    `If the \`${agentServerName}\` tools aren't available yet, ask the user to restart the agent, then call \`threads_list\`.`,
     "",
   ].join("\n");
 }

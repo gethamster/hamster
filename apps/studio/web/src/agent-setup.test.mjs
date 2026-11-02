@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { agentClients, cloudUnreachable, connectGuide, reachableFromCloud, rememberAgent, rememberedAgent, setupPrompt } from "./agent-setup.mjs";
+import { agentClients, cloudUnreachable, connectGuide, discoverClientRegistration, reachableFromCloud, rememberAgent, rememberedAgent, setupPrompt } from "./agent-setup.mjs";
 import { connectSkillPlugin } from "./connect-skill-plugin.mjs";
 
 const url = "https://studio.example.com/mcp";
@@ -25,8 +25,14 @@ test("Cursor's install link carries the server URL", () => {
   assert.deepEqual(JSON.parse(atob(link.searchParams.get("config"))), { url });
 });
 
-test("the setup prompt points the agent at this workspace's skill.md", () => {
-  assert.equal(setupPrompt(url), "Read https://studio.example.com/skill.md and follow the instructions to connect to my workspace.");
+test("the setup prompt points the agent at the skill.md on the page's own origin", () => {
+  assert.equal(setupPrompt("http://localhost:28766"), "Read http://localhost:28766/skill.md and follow the instructions to connect to my workspace.");
+});
+
+test("client registration is unknown, not an error, when discovery fails", async () => {
+  assert.equal(await discoverClientRegistration(async () => ({ registration_endpoint: "https://studio.example.com/oauth/register" })), true);
+  assert.equal(await discoverClientRegistration(async () => ({})), false);
+  assert.equal(await discoverClientRegistration(async () => { throw new Error("Request failed (502)"); }), null);
 });
 
 test("the connect guide is a skill built from the same steps as the tabs", () => {
@@ -34,10 +40,14 @@ test("the connect guide is a skill built from the same steps as the tabs", () =>
   assert.ok(guide.startsWith('---\nname: connect-workspace\ndescription: "Connect your coding agent to a workspace over MCP: add the MCP server, then sign in."\n---\n'));
   for (const client of agentClients) {
     assert.ok(guide.includes(`### ${client.label}`), client.label);
-    assert.ok(guide.includes(client.command("<MCP_URL>").split("\n")[0]), client.label);
+    const step = client.guideAdd ? client.guideAdd("<MCP_URL>") : client.command("<MCP_URL>").split("\n").map(line => `   ${line}`).join("\n");
+    assert.ok(guide.includes(step), client.label);
   }
+  assert.ok(guide.includes("1. Add `<MCP_URL>` as a custom remote MCP server named `system`."), "Grok Bot adds the server itself.");
+  assert.doesNotMatch(guide, /Send your Grok Bot/);
+  assert.doesNotMatch(guide, /MCP Server/);
   assert.match(guide, /oauth-protected-resource\/mcp/);
-  assert.match(guide, /`threads_list`/);
+  assert.match(guide, /If the `system` tools aren't available yet, ask the user to restart the agent, then call `threads_list`\./);
   assert.match(guide, /^[\x09\x0a\x20-\x7e]*$/, "Served without a charset in production, so ASCII only.");
 });
 
