@@ -66,12 +66,16 @@ async fn resolve(
     let (client, _) = crate::guidance::admitted_client(auth, &ctx.session.id)
         .await?
         .ok_or_else(|| anyhow::anyhow!("Model selection requires admitted runtime scope"))?;
-    // The prepared binding fixes Delivery; Studio distinguishes interactive System
-    // from accepted Discovery invocations and applies the matching scope.
-    let role = if crate::minion::thread_minion() {
-        "delivery"
-    } else {
-        "system"
+    // Only the admitted callback's canonical specialist identity can select a role;
+    // Studio derives it again from its verified native claims.
+    let scope = client.broker_scope();
+    let role = match scope["specialist"].as_str() {
+        Some("researcher" | "product-author" | "architect" | "planner" | "knowledge-curator") => {
+            "discovery"
+        }
+        Some("delivery-steward") => "delivery",
+        _ if crate::minion::thread_minion() => "delivery",
+        _ => "system",
     };
     let response: Response = serde_json::from_value(
         client
