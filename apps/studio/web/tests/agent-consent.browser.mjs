@@ -1,0 +1,93 @@
+// Client interaction regression only. Server validation/PKCE and real grant
+// issuance are covered by postgres_agent_access_smoke, not these UI fixtures.
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+import { createServer } from 'vite';
+
+const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
+await server.listen();
+const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
+const page = await browser.newPage({ viewport: { width: 1024, height: 900 } });
+const origin = server.resolvedUrls.local[0].replace(/\/$/, '');
+const request = {
+  response_type: 'code', client_id: 'consent-ui-fixture', redirect_uri: `${origin}/callback`,
+  code_challenge: 'c'.repeat(43), code_challenge_method: 'S256', state: 'fixture-state', scope: 'system:access',
+};
+const query = new URLSearchParams(request).toString();
+const url = `${origin}/agent-consent#${new URLSearchParams({ request: query })}`;
+const errors = [];
+const decisions = [];
+let mode = 'active';
+let rejectApproval = true;
+let workspaceSessionReads = 0;
+page.on('pageerror', error => errors.push(error.message));
+page.on('request', value => { if (new URL(value.url()).pathname === '/auth/session') workspaceSessionReads++; });
+await page.route('**/callback?**', route => route.fulfill({ contentType: 'text/html', body: '<h1>Fixture callback</h1>' }));
+await page.route('**/oauth/authorize?**', async route => {
+  assert.equal(route.request().headers().accept, 'application/json');
+  const body = mode === 'signed-out' ? { error: 'Sign in to continue.' }
+    : mode === 'forbidden' ? { error: 'Ask your administrator for project access before connecting an agent.' }
+      : { client: { name: 'Example <b>agent</b>', verified: false, redirectHost: 'client.example' },
+          userName: 'Fixture member', projects: [{ id: 'project-a', name: 'Project A' }, { id: 'project-b', name: 'Project B' }],
+          request, csrfToken: 'fixture-csrf' };
+  await route.fulfill({ status: mode === 'active' ? 200 : mode === 'signed-out' ? 401 : 403, contentType: 'application/json', body: JSON.stringify(body) });
+});
+await page.route('**/oauth/authorize', async route => {
+  assert.equal(route.request().headers()['x-studio-csrf'], 'fixture-csrf');
+  const decision = route.request().postDataJSON();
+  decisions.push(decision);
+  assert.deepEqual(decision.request, request);
+  if (decision.approve && rejectApproval) {
+    rejectApproval = false;
+    return route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: 'Your access changed. Reload this request.' }) });
+  }
+  await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ redirectUrl: `${origin}/callback?result=${decision.approve ? 'approved' : 'denied'}` }) });
+});
+
+try {
+  const initial = await page.goto(url);
+  assert.equal(initial.headers()['x-frame-options'], 'DENY');
+  assert.equal(initial.headers()['referrer-policy'], 'no-referrer');
+  await page.getByRole('heading', { name: 'Connect Example <b>agent</b>', exact: true }).waitFor();
+  assert.equal(await page.locator('b').count(), 0, 'Client-provided names are rendered as text.');
+  await page.getByText('Unverified agent.', { exact: true }).waitFor();
+  await page.getByText('client.example', { exact: true }).waitFor();
+  assert.equal(await page.locator('select').count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Connect agent', exact: true }).isEnabled(), false);
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.waitForURL('**/callback?result=denied');
+  assert.equal(decisions[0].approve, false);
+  assert.equal(decisions[0].projectId, null);
+
+  await page.goto(url);
+  const picker = page.getByRole('combobox', { name: 'Project', exact: true });
+  await picker.click();
+  await page.getByRole('option', { name: 'Project B', exact: true }).click();
+  assert.equal(await picker.innerText(), 'Project B');
+  if (process.env.AGENT_CONSENT_SCREENSHOT) await page.screenshot({ path: process.env.AGENT_CONSENT_SCREENSHOT });
+  await page.getByRole('button', { name: 'Connect agent', exact: true }).click();
+  await page.getByRole('alert').filter({ hasText: 'Your access changed. Reload this request.' }).waitFor();
+  assert.equal(await picker.isEnabled(), true);
+  await page.getByRole('button', { name: 'Connect agent', exact: true }).click();
+  await page.waitForURL('**/callback?result=approved');
+  assert.equal(decisions.at(-1).approve, true);
+  assert.equal(decisions.at(-1).projectId, 'project-b');
+
+  mode = 'signed-out';
+  await page.goto(url);
+  const signIn = page.locator('a').filter({ hasText: /^Sign in$/ });
+  await signIn.waitFor();
+  assert.equal(await signIn.getAttribute('href'), `/oauth/authorize?${query}`);
+  assert.equal(await page.getByRole('combobox').count(), 0);
+  mode = 'forbidden';
+  await page.reload();
+  await page.getByRole('alert').filter({ hasText: 'Ask your administrator for project access before connecting an agent.' }).waitFor();
+  assert.equal(await page.getByRole('combobox').count(), 0);
+  assert.equal(workspaceSessionReads, 0, 'Consent does not mount workspace session or storage flows.');
+  assert.deepEqual(errors, []);
+  console.log('PASS shared consent picker, explicit approve/cancel, current-access error, safe client text and sign-in continuation (UI fixtures only)');
+} finally {
+  await browser.close();
+  await server.close();
+}

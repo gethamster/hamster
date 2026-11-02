@@ -21,5 +21,9 @@ test('product dropdowns use the shared picker instead of native select popups', 
       native.push(path.relative(root, filename));
     }
   }
+  const consent = new URL('../../server/crates/studio-identity/src/agent_access/consent.rs', import.meta.url);
+  if (/<select(?:\s|>)/i.test(await readFile(consent, 'utf8'))) {
+    native.push('server/agent_access/consent.rs');
+  }
   assert.deepEqual(native, [], 'Use PillPicker so the complete dropdown follows the design system.');
 });

@@ -18,6 +18,7 @@ struct Window {
 static WINDOWS: OnceLock<Mutex<HashMap<std::net::IpAddr, Window>>> = OnceLock::new();
 
 pub async fn boundary(request: Request, next: Next) -> Response {
+    let consent = request.uri().path() == "/agent-consent";
     let api =
         request.uri().path().starts_with("/api/") || request.uri().path().starts_with("/internal/");
     if let Some(ConnectInfo(peer)) = request.extensions().get::<ConnectInfo<SocketAddr>>() {
@@ -53,6 +54,21 @@ pub async fn boundary(request: Request, next: Next) -> Response {
         }
     }
     let mut response = next.run(request).await;
+    if consent {
+        for (name, value) in [
+            (header::X_FRAME_OPTIONS, "DENY"),
+            (header::REFERRER_POLICY, "no-referrer"),
+            (header::CACHE_CONTROL, "no-store"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
+            ),
+        ] {
+            response
+                .headers_mut()
+                .insert(name, header::HeaderValue::from_static(value));
+        }
+    }
     if api {
         response.headers_mut().insert(
             header::CACHE_CONTROL,

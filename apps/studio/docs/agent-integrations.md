@@ -42,6 +42,18 @@ The authorization server publishes `/.well-known/oauth-authorization-server`, `/
 
 A member who is not signed in sees a sign-in link on the consent page. With the dedicated identity service, sign-in returns straight to that consent page; Studio accepts only its own `/oauth/authorize?…` path as the return destination, checked when the sign-in starts and again when it completes. Other sign-in modes open sign-in beside the page and the member continues there.
 
+For a signed-in member, `GET /oauth/authorize` validates the request and opens
+`/agent-consent`, which uses the shared product picker and buttons. The original
+public OAuth parameters travel in the URL fragment, not in asset requests. The
+page reads server-validated client, project and CSRF data from the same GET
+endpoint with `Accept: application/json`; reading that view grants no access.
+Approval still uses `POST /oauth/authorize`, with current session, CSRF, project,
+redirect and PKCE checks unchanged. Cancellation uses the same endpoint and
+validated redirect without granting access. The consent surface denies framing
+and referrers, and an expired session returns through the original validated
+sign-in route.
+
+
 Public installation routing must preserve the authenticated Adam ingress and keep downstream services private. Publishing Studio OAuth authorization endpoints through the approved ingress requires explicit installation composition; adding these routes does not by itself expose another public service. Production composition and the System readiness gates remain required.
 
 ## Shared workflow
