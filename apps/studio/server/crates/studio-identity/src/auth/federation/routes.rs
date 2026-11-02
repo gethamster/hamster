@@ -27,6 +27,8 @@ use uuid::Uuid;
 pub struct LoginQuery {
     pub provider: Option<String>,
     pub request: Option<Uuid>,
+    /// A Studio path to return to after signing in through the dedicated identity service.
+    pub next: Option<String>,
 }
 
 pub fn router() -> Router<AppState> {

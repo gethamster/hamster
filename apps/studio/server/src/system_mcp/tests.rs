@@ -130,15 +130,17 @@ async fn foreign_browser_origins_and_streams_are_refused() -> anyhow::Result<()>
 
 #[tokio::test]
 async fn metadata_names_the_resource_and_issuer() -> anyhow::Result<()> {
-    let response = app()
-        .await?
-        .oneshot(Request::builder().uri(METADATA_PATH).body(Body::empty())?)
-        .await?;
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(response.into_body(), 4096).await?;
-    let metadata: Value = serde_json::from_slice(&body)?;
-    assert_eq!(metadata["resource"], format!("{ORIGIN}/mcp"));
-    assert_eq!(metadata["authorization_servers"], json!([ORIGIN]));
+    for path in [METADATA_PATH, ROOT_METADATA_PATH] {
+        let response = app()
+            .await?
+            .oneshot(Request::builder().uri(path).body(Body::empty())?)
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        let body = axum::body::to_bytes(response.into_body(), 4096).await?;
+        let metadata: Value = serde_json::from_slice(&body)?;
+        assert_eq!(metadata["resource"], format!("{ORIGIN}/mcp"));
+        assert_eq!(metadata["authorization_servers"], json!([ORIGIN]));
+    }
     Ok(())
 }
 

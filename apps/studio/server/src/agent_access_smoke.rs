@@ -55,15 +55,24 @@ async fn auth(app: &Router, secret: &str, token: &str) -> Response {
         .unwrap()
 }
 async fn token(app: &Router, code: &str, verifier: &str) -> Response {
-    let form = url::form_urlencoded::Serializer::new(String::new())
-        .extend_pairs([
-            ("grant_type", "authorization_code"),
+    exchange(
+        app,
+        &[
             ("client_id", "smoke-client"),
             ("redirect_uri", "http://localhost:18769/callback"),
             ("code", code),
             ("code_verifier", verifier),
+        ],
+    )
+    .await
+}
+async fn exchange(app: &Router, pairs: &[(&str, &str)]) -> Response {
+    let form = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs([
+            ("grant_type", "authorization_code"),
             ("resource", "http://localhost:18760/mcp"),
         ])
+        .extend_pairs(pairs.iter().copied())
         .finish();
     app.clone()
         .oneshot(
@@ -363,7 +372,153 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         auth(&app, &secret, new_raw).await.status(),
         StatusCode::UNAUTHORIZED
     );
-    exercise_oauth(&app, &pool, &cookie, csrf, project, &secret).await
+    exercise_oauth(&app, &pool, &cookie, csrf, project, &secret).await?;
+    exercise_registration(&app, &pool, &cookie, csrf, project, &secret).await
+}
+fn post_json(path: &str, data: Value) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri(path)
+        .header("content-type", "application/json")
+        .body(Body::from(data.to_string()))
+        .unwrap()
+}
+/// An MCP client with no configured registration registers itself, then connects through the
+/// same consent and PKCE exchange, marked unverified.
+async fn exercise_registration(
+    app: &Router,
+    pool: &PgPool,
+    cookie: &str,
+    csrf: &str,
+    project: Uuid,
+    secret: &str,
+) -> anyhow::Result<()> {
+    let metadata = body(
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/.well-known/oauth-authorization-server")
+                    .body(Body::empty())?,
+            )
+            .await?,
+    )
+    .await;
+    assert_eq!(
+        metadata["registration_endpoint"],
+        "http://localhost:18760/oauth/register"
+    );
+    let refused = app
+        .clone()
+        .oneshot(post_json(
+            "/oauth/register",
+            json!({"redirect_uris":["http://grok.example/callback"]}),
+        ))
+        .await?;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body(refused).await["error"], "invalid_redirect_uri");
+    let redirect = "https://grok.example/callback";
+    // Clients often ask for a secret and refresh tokens; Studio answers with what it offers.
+    let registered = app
+        .clone()
+        .oneshot(post_json(
+            "/oauth/register",
+            json!({"client_name":"Grok","redirect_uris":[redirect],"token_endpoint_auth_method":"client_secret_post","grant_types":["authorization_code","refresh_token"],"logo_uri":"https://grok.example/logo.png"}),
+        ))
+        .await?;
+    assert_eq!(registered.status(), StatusCode::CREATED);
+    assert_eq!(registered.headers()["access-control-allow-origin"], "*");
+    let registered = body(registered).await;
+    assert_eq!(registered["token_endpoint_auth_method"], "none");
+    assert_eq!(registered["grant_types"], json!(["authorization_code"]));
+    assert!(registered.get("client_secret").is_none());
+    let client_id = registered["client_id"].as_str().unwrap().to_owned();
+    assert!(client_id.starts_with("dcr_"));
+
+    let verifier = random()?;
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    let query = json!({"response_type":"code","client_id":client_id,"redirect_uri":redirect,"code_challenge":challenge,"code_challenge_method":"S256","state":"grok-state","scope":"system:access","resource":"http://localhost:18760/mcp"});
+    let encoded = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(
+            query
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str().unwrap())),
+        )
+        // Unrecognized authorization parameters are ignored.
+        .append_pair("prompt", "consent")
+        .finish();
+    let page = app
+        .clone()
+        .oneshot(request(
+            "GET",
+            &format!("/oauth/authorize?{encoded}"),
+            json!(null),
+            cookie,
+            csrf,
+        ))
+        .await?;
+    assert_eq!(page.status(), StatusCode::OK);
+    let html = String::from_utf8(to_bytes(page.into_body(), 1024 * 1024).await?.to_vec())?;
+    assert!(html.contains("Connect Grok"));
+    assert!(html.contains("Unverified agent"));
+    assert!(html.contains("<strong>grok.example</strong>"));
+    let approved = body(
+        app.clone()
+            .oneshot(request(
+                "POST",
+                "/oauth/authorize",
+                json!({"request":query,"projectId":project,"approve":true}),
+                cookie,
+                csrf,
+            ))
+            .await?,
+    )
+    .await;
+    let code = url::Url::parse(approved["redirectUrl"].as_str().unwrap())?
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .unwrap()
+        .1
+        .into_owned();
+    let pairs = [
+        ("client_id", client_id.as_str()),
+        ("redirect_uri", redirect),
+        ("code", code.as_str()),
+        ("code_verifier", verifier.as_str()),
+        ("client_secret", ""),
+    ];
+    let exchanged = exchange(app, &pairs).await;
+    assert_eq!(exchanged.status(), StatusCode::OK);
+    let raw = body(exchanged).await["access_token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let authenticated = body(auth(app, secret, &raw).await).await;
+    assert_eq!(authenticated["client_id"], client_id);
+    assert_eq!(authenticated["project_id"], project.to_string());
+    let kept: bool = sqlx::query_scalar("SELECT last_used_at IS NOT NULL AND expires_at>now()+interval '80 days' FROM agent_oauth_registrations WHERE client_id=$1")
+        .bind(&client_id)
+        .fetch_one(pool)
+        .await?;
+    assert!(kept);
+    // A lapsed registration can no longer start a connection.
+    sqlx::query("UPDATE agent_oauth_registrations SET expires_at=now()-interval '1 second' WHERE client_id=$1")
+        .bind(&client_id)
+        .execute(pool)
+        .await?;
+    let lapsed = app
+        .clone()
+        .oneshot(request(
+            "GET",
+            &format!("/oauth/authorize?{encoded}"),
+            json!(null),
+            cookie,
+            csrf,
+        ))
+        .await?;
+    assert_eq!(lapsed.status(), StatusCode::BAD_REQUEST);
+    Ok(())
 }
 async fn exercise_oauth(
     app: &Router,
