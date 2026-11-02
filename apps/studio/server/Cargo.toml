@@ -78,6 +78,7 @@ sqlx.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tonic.workspace = true
 tower.workspace = true
 tower-http = { version = "0.6", features = ["fs", "trace", "limit", "request-id"] }
 tracing.workspace = true

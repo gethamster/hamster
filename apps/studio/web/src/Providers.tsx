@@ -26,8 +26,9 @@ export function Providers() {
   const operation = useRef(crypto.randomUUID());
   const mounted = useRef(true);
   useEffect(()=>{ const controller=new AbortController(); mounted.current=true; void refresh(controller.signal).catch(failure=>{if(!controller.signal.aborted)setError((failure as Error).message);});return()=>{mounted.current=false;controller.abort();};},[]);
-  async function refresh(signal?: AbortSignal) {const next=await loadProviders(signal);if(mounted.current&&!signal?.aborted)setData(next);}
-  async function act(work:()=>Promise<void>) {if(busy)return;setBusy(true);setError('');try{await work();}catch(failure){if(mounted.current)setError((failure as Error).message);}finally{if(mounted.current)setBusy(false);}}
+  async function refresh(signal?: AbortSignal) {const next=await loadProviders(signal);if(mounted.current&&!signal?.aborted){setData(next);setExisting(current=>current?next.connections.find(connection=>connection.id===current.id)??current:undefined);}}
+  async function act(work:()=>Promise<void>) {if(busy)return;setBusy(true);setError('');try{await work();}catch(failure){if(mounted.current)setError((failure as Error).message);try{await refresh();}catch{if(mounted.current)setError(`${(failure as Error).message} Could not refresh provider status.`);}}finally{if(mounted.current)setBusy(false);}}
+  async function disconnect(connection:ProviderConnection) { await act(async()=>{try{await changeProvider(connection,'revoke');await refresh();}finally{setRemoving(undefined);}}); }
   function close() {setProvider(null);setAdding(false);setExisting(undefined);setValues({});setRemoving(undefined);setError('');}
   function choose(item:LibraryProvider, connection?:ProviderConnection) {
     const selected=item.methods.find(method=>method.id===connection?.method)??item.methods[0];
@@ -65,12 +66,12 @@ export function Providers() {
     </form>}
     {!adding&&!provider&&<DividedList>{data?.connections.map(connection=>{
       const item=data.library.find(item=>item.id===connection.libraryId);
-      return <DetailRow key={connection.id} icon={icon(item?.category??'API')} title={connection.name} meta={<>{item?.name??connection.libraryId} · {connection.scope==='personal'?'Just me':connection.scope==='instance'?'Entire instance':'Team'} · {connection.state==='active'?(connection.selected?'Connected':'Available'):'Reconnect required'}</>} actions={connection.canManage&&removing!==connection.id&&<>
+      return <DetailRow key={connection.id} icon={icon(item?.category??'API')} title={connection.name} meta={<>{item?.name??connection.libraryId} · {connection.scope==='personal'?'Just me':connection.scope==='instance'?'Entire instance':'Team'} · {connection.state==='active'?(connection.selected?'Connected':'Available'):connection.state==='revoking'?'Disconnect pending':'Reconnect required'}</>} actions={connection.canManage&&removing!==connection.id&&<>
         {connection.state==='active'&&!connection.selected&&<Button variant="secondary" size="sm" disabled={busy} onClick={()=>void act(async()=>{await changeProvider(connection,'select');await refresh();})}>Use provider</Button>}
-        {item&&<Button variant="ghost" size="sm" disabled={busy} onClick={()=>choose(item,connection)}>{connection.reconnect||connection.state!=='active'?'Reconnect':'Replace credentials'}</Button>}
-        <Button variant="ghost" size="sm" disabled={busy} onClick={()=>setRemoving(connection.id)}>Disconnect</Button>
+        {connection.state!=='revoking'&&item&&<Button variant="ghost" size="sm" disabled={busy} onClick={()=>choose(item,connection)}>{connection.reconnect||connection.state!=='active'?'Reconnect':'Replace credentials'}</Button>}
+        <Button variant="ghost" size="sm" disabled={busy} onClick={()=>connection.state==='revoking'?void disconnect(connection):setRemoving(connection.id)}>{connection.state==='revoking'?'Retry disconnect':'Disconnect'}</Button>
       </>}>
-        {removing===connection.id&&<div className="grid gap-3"><p className="text-sm">Disconnect {connection.name}?</p><div className="flex gap-2"><Button variant="destructive" size="sm" disabled={busy} onClick={()=>void act(async()=>{await changeProvider(connection,'revoke');setRemoving(undefined);await refresh();})}>Disconnect</Button><Button variant="ghost" size="sm" disabled={busy} onClick={()=>setRemoving(undefined)}>Cancel</Button></div></div>}
+        {removing===connection.id&&<div className="grid gap-3"><p className="text-sm">Disconnect {connection.name}?</p><div className="flex gap-2"><Button variant="destructive" size="sm" disabled={busy} onClick={()=>void disconnect(connection)}>{busy?'Disconnecting…':'Disconnect'}</Button><Button variant="ghost" size="sm" disabled={busy} onClick={()=>setRemoving(undefined)}>Cancel</Button></div></div>}
       </DetailRow>;
     })}</DividedList>}
   </section>;

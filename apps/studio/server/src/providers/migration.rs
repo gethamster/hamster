@@ -40,10 +40,12 @@ async fn migrate(
     owner(&state, &headers).await?;
     let _guard = mutations::guard().await?;
     import_legacy(&state.pool, input.user_id).await?;
-    let legacy=sqlx::query("SELECT * FROM provider_connections WHERE tenant_id=$1 AND owner_user_id=$2 AND legacy_kind='codex' AND state<>'revoked'")
+    let legacy=sqlx::query("SELECT * FROM provider_connections WHERE tenant_id=$1 AND owner_user_id=$2 AND legacy_kind='codex' AND state='pending' AND revision=1")
         .bind(tenant()?).bind(input.user_id).fetch_optional(&state.pool).await?;
     let Some(legacy) = legacy else {
-        return Ok(Json(json!({"migrated":true})));
+        let retained: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM provider_connections WHERE tenant_id=$1 AND owner_user_id=$2 AND legacy_kind='codex' AND state<>'revoked')")
+            .bind(tenant()?).bind(input.user_id).fetch_one(&state.pool).await?;
+        return Ok(Json(json!({"migrated":!retained})));
     };
     let stored: Option<String> = sqlx::query_scalar(
         "SELECT codex_handoff FROM member_coding_subscriptions WHERE user_id=$1",
@@ -67,6 +69,9 @@ async fn migrate(
         .bind(id)
         .fetch_one(&mut *tx)
         .await?;
+    if row.get::<String, _>("state") != "pending" || row.get::<i64, _>("revision") != 1 {
+        return Ok(Json(json!({"migrated":false})));
+    }
     mutations::connect(&state, input.user_id, &row, prepared).await?;
     sqlx::query("UPDATE provider_connections SET provider_name=$2,profile_name=$3,public_config=$4,legacy_kind=NULL,state='active',selected=false,revision=revision+1 WHERE id=$1")
         .bind(id).bind(system_provider_library::connection_name(&id.simple().to_string())).bind(system_provider_library::profile_name(&id.simple().to_string())).bind(config).execute(&mut *tx).await?;

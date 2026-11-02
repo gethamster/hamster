@@ -188,6 +188,150 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         )
         .await?
     );
+    let project = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Provider drain','provider-drain')",
+    )
+    .bind(project)
+    .bind(org)
+    .execute(&pool)
+    .await?;
+    sqlx::query("INSERT INTO team_workspaces(project_id,org_id,phase) VALUES($1,$2,'active')")
+        .bind(project)
+        .bind(org)
+        .execute(&pool)
+        .await?;
+    let route = format!("/api/v1/providers/{personal}");
+    let revoke = |revision| json!({"action":"revoke","revision":revision});
+    assert_eq!(
+        http(&app, &route, revoke(1), None, &cookie, csrf)
+            .await
+            .status(),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "the unavailable gateway must not undo committed revocation intent"
+    );
+    let row = sqlx::query("SELECT * FROM provider_connections WHERE id=$1")
+        .bind(personal)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(row.get::<String, _>("state"), "revoking");
+    assert!(!row.get::<bool, _>("selected"));
+    assert_eq!(row.get::<i64, _>("revision"), 2);
+    let dirty: i64 =
+        sqlx::query_scalar("SELECT provider_revision FROM team_workspaces WHERE project_id=$1")
+            .bind(project)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        dirty, 2,
+        "owner sees the drain in the same committed transaction"
+    );
+    let name = system_provider_library::connection_name(&personal.simple().to_string());
+    assert!(
+        !selected(&pool, org, Some(actor))
+            .await?
+            .values()
+            .any(|value| value == &name)
+    );
+    assert!(
+        can_detach(&pool, org, Some(actor), &[name]).await?,
+        "owner may detach after deselection"
+    );
+    assert_eq!(
+        http(&app, &route, revoke(2), None, &cookie, csrf)
+            .await
+            .status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let revision: i64 = sqlx::query_scalar("SELECT revision FROM provider_connections WHERE id=$1")
+        .bind(personal)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(revision, 2, "a retry resumes the same revocation");
+    let dirty: i64 =
+        sqlx::query_scalar("SELECT provider_revision FROM team_workspaces WHERE project_id=$1")
+            .bind(project)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(dirty, 2);
+    assert_eq!(
+        http(
+            &app,
+            &route,
+            json!({"action":"select","revision":2}),
+            None,
+            &cookie,
+            csrf
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        http(
+            &app,
+            &format!("{route}/credentials"),
+            json!({"revision":2,"values":{"apiKey":"replacement"}}),
+            None,
+            &cookie,
+            csrf
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        http(&app, "/api/v1/providers", json!({"operationId":personal,"libraryId":"tuara","method":"api-key","scope":"personal","name":"mine","values":{"apiKey":"replacement"}}), None, &cookie, csrf).await.status(),
+        StatusCode::CONFLICT
+    );
+    let legacy = insert(&pool, Some(actor), "personal", "Legacy Claude").await?;
+    sqlx::query("UPDATE provider_connections SET library_id='claude-code',method='subscription',slot='claude-code',legacy_kind='claude',provider_name=$2,profile_name='claude-subscription' WHERE id=$1")
+        .bind(legacy).bind(crate::coding_subscriptions::claude_provider(actor)).execute(&pool).await?;
+    assert_eq!(
+        http(
+            &app,
+            &format!("/api/v1/providers/{legacy}/credentials"),
+            json!({"revision":1,"values":{"token":"sk-ant-oat01-synthetic-reconnect"}}),
+            None,
+            &cookie,
+            csrf
+        )
+        .await
+        .status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let row = sqlx::query("SELECT * FROM provider_connections WHERE id=$1")
+        .bind(legacy)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(row.get::<String, _>("state"), "pending");
+    assert_eq!(row.get::<i64, _>("revision"), 2);
+    assert!(!row.get::<bool, _>("selected"));
+    assert_eq!(
+        row.get::<Option<String>, _>("legacy_kind").as_deref(),
+        Some("claude")
+    );
+    assert_eq!(
+        http(
+            &app,
+            &format!("/api/v1/providers/{legacy}/credentials"),
+            json!({"revision":2,"values":{"token":"sk-ant-oat01-synthetic-reconnect"}}),
+            None,
+            &cookie,
+            csrf
+        )
+        .await
+        .status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let revision: i64 = sqlx::query_scalar("SELECT revision FROM provider_connections WHERE id=$1")
+        .bind(legacy)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(
+        revision, 2,
+        "reconnect retry preserves the gateway replay identity"
+    );
     Ok(())
 }
 async fn insert(

@@ -58,7 +58,7 @@ async fn change(
     Path(id): Path<Uuid>,
     Json(args): Json<Change>,
 ) -> AppResult<Response> {
-    let _guard = mutations::guard().await?;
+    let guard = mutations::guard().await?;
     let row = sqlx::query("SELECT * FROM provider_connections WHERE id=$1 AND tenant_id=$2")
         .bind(id)
         .bind(tenant()?)
@@ -75,7 +75,10 @@ async fn change(
         "select" if row.get::<String, _>("state") == "active" => {
             mutations::select(&state, id).await?
         }
-        "revoke" => mutations::revoke(&state, &user, row).await?,
+        "revoke" => {
+            drop(guard);
+            mutations::revoke(&state, &user, row).await?;
+        }
         _ => return Err(AppError::Forbidden),
     }
     let row = sqlx::query("SELECT * FROM provider_connections WHERE id=$1")
