@@ -8,7 +8,7 @@ import { PanelContentHeader } from './components/PanelContentHeader';
 import { Choice, Field } from './admin/AdminControls';
 
 type RecordRow = { id?: string; name?: string; scope?: string; environment?: string; revoked_at?: string; last_received_at?: string; status?: string; service?: string; kind?: string; issue_id?: string; trace_id?: string; model?: string; provider?: string; outcome?: string; first_token_ms?: number | null; duration_ms?: number | null; max_chunk_gap_ms?: number | null; opened_at?: string; recovered_at?: string; summary?: string };
-type Data = { items: RecordRow[]; endpoint: string };
+type Data = { items: RecordRow[]; endpoint: string; grpc_endpoint: string };
 export function TelemetrySettings({ orgId, signals = false }: { orgId: string; signals?: boolean }) {
   const { session } = useAuth();
   const projects = session.projects.filter(project => project.orgId === orgId && project.backendProjectId);
@@ -20,6 +20,7 @@ export function TelemetrySettings({ orgId, signals = false }: { orgId: string; s
   const [name, setName] = useState('');
   const [environment, setEnvironment] = useState('development');
   const [token, setToken] = useState('');
+  const [protocol, setProtocol] = useState('http/protobuf');
   const [copied, setCopied] = useState(false);
   const [adding, setAdding] = useState(false);
   const operation = useRef(crypto.randomUUID());
@@ -43,7 +44,7 @@ export function TelemetrySettings({ orgId, signals = false }: { orgId: string; s
     try { await work(); } catch (failure) { if (current === generation.current) setError((failure as Error).message); }
     finally { if (current === generation.current) setBusy(false); }
   }
-  const snippet = data && token ? `OTEL_EXPORTER_OTLP_ENDPOINT=${data.endpoint}\nOTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20${token}\nOTEL_SERVICE_NAME=${name || 'my-application'}` : '';
+  const snippet = data && token ? `OTEL_EXPORTER_OTLP_ENDPOINT=${protocol === 'grpc' ? data.grpc_endpoint : data.endpoint}\nOTEL_EXPORTER_OTLP_PROTOCOL=${protocol}\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20${token}\nOTEL_SERVICE_NAME=${name || 'my-application'}` : '';
   const milliseconds = (value: number | null | undefined) => value == null ? 'Not observed' : `${(value / 1000).toFixed(2)} s`;
   return <section className="grid gap-5" aria-label={signals ? 'Signals' : 'Telemetry'} aria-busy={busy}>
     <PanelContentHeader title={signals ? 'Signals' : 'Telemetry'} actions={<Button variant="ghost" size="icon-sm" aria-label="Refresh telemetry" disabled={!project || busy} onClick={() => void act(refresh)}><RefreshCw size={16} /></Button>} />
@@ -52,7 +53,7 @@ export function TelemetrySettings({ orgId, signals = false }: { orgId: string; s
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {project && !data && !error && <p role="status" className="text-sm">Loading telemetry…</p>}
     {!signals && data && <>
-      <Field label="OTLP HTTP endpoint"><Input value={data.endpoint} readOnly /></Field>
+      <Choice label="Protocol" items={[{id:"http/protobuf",name:"OTLP HTTP"},{id:"grpc",name:"OTLP gRPC"}]} value={protocol} onChange={event => setProtocol(event.target.value)} /><Field label="OTLP endpoint"><Input value={protocol === "grpc" ? data.grpc_endpoint : data.endpoint} readOnly /></Field>
       {!adding && <Button className="justify-self-start" disabled={busy} onClick={() => { setAdding(true); operation.current = crypto.randomUUID(); setToken(''); }}>Add application</Button>}
       {adding && <form className="grid gap-3" onSubmit={event => { event.preventDefault(); const current = generation.current; void act(async () => {
         const result = await post<{ token?: string }>(base, { operationId: operation.current, environment, name });
