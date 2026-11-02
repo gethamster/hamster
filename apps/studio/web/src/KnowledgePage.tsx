@@ -1,8 +1,7 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft } from "lucide-react";
 import { request, post, operationId } from "./api";
 import { MarkdownView } from "./MarkdownView";
-import { PageShell } from "./components/PageShell";
+import { PageHeader } from "./components/PageHeader";
 import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { PillPicker } from "./components/PillPicker";
@@ -94,11 +93,9 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
   const atHead = view !== null && view.revision === view.head;
   const decidable = view !== null && atHead && view.canDecide && view.document.standing !== "accepted" && view.document.standing !== "historical";
   const retirable = view !== null && atHead && view.canDecide && view.document.standing === "accepted";
-  return <div className="app-shell">
-    <PageShell screenKey="knowledge">
-      <PageContent className="knowledge-page" spacing="responsive">
+  return <PageContent className="knowledge-page" spacing="responsive">
+        <PageHeader title="Knowledge" />
         <div className="knowledge-toolbar">
-          <Button variant="ghost" size="sm" onClick={() => { window.location.hash = ""; }}><ArrowLeft size={15} aria-hidden="true" /> Workspace</Button>
           {projects.length > 0 && <PillPicker ariaLabel="Project" value={route.project || ""} onChange={project => { window.location.hash = knowledgeHash({ project }); }} options={projects.map(p => ({ value: p.id, label: p.name }))} />}
           <PillPicker ariaLabel="Standing" value={standing} onChange={setStanding} options={standings.map(([value, label]) => ({ value, label }))} />
         </div>
@@ -157,7 +154,5 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
             </> : <p className="knowledge-meta">Select a document to read it.</p>}
           </section>
         </div>
-      </PageContent>
-    </PageShell>
-  </div>;
+      </PageContent>;
 }

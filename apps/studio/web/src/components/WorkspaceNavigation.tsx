@@ -32,6 +32,7 @@ export function WorkspaceNavigation({
   creating,
   systemActive,
   threadsActive,
+  knowledgeActive = false,
   pins,
   onNewThread,
   onSystem,
@@ -46,6 +47,7 @@ export function WorkspaceNavigation({
   creating: boolean;
   systemActive: boolean;
   threadsActive: boolean;
+  knowledgeActive?: boolean;
   pins: {
     target: PinTarget;
     title: string;
@@ -167,11 +169,12 @@ export function WorkspaceNavigation({
         </Button>
         )}
       </nav>
-      {onKnowledge && <nav aria-label="Knowledge" className="nav-title-row">
+      {onKnowledge && <nav aria-label="Knowledge" className="nav-title-row" data-active={knowledgeActive || undefined}>
         <Button className="nav-row"
           aria-label="Knowledge"
           title={compact ? "Knowledge" : undefined}
-          variant="ghost"
+          variant={knowledgeActive ? "secondary" : "ghost"}
+          aria-current={knowledgeActive ? "page" : undefined}
           onClick={() => navigate(onKnowledge)}
         >
           <Library size={16} aria-hidden="true" />
