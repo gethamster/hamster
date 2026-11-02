@@ -224,10 +224,8 @@
   --surface-page: var(--background);
   --surface-panel: var(--card);
   --surface-control: var(--popover);
-  --surface-hover: var(--hover-solid);
-  --surface-subtle: color-mix(in oklch, var(--surface-panel) 65%, var(--surface-hover));
+  --surface-subtle: color-mix(in oklch, var(--surface-panel) 65%, var(--hover-solid));
   --surface-selected: var(--secondary);
-  --control-hover: var(--hover-solid);
   --text-primary: var(--foreground);
   --text-secondary: var(--secondary-foreground);
   --text-muted: var(--muted-foreground);
@@ -237,7 +235,6 @@
   --action-primary: var(--primary);
   --action-foreground: var(--primary-foreground);
   --destructive-surface: var(--secondary);
-  --destructive-hover: var(--hover-solid);
   --action-hover: var(--stone-900);
 }
 
@@ -289,10 +286,8 @@
   --surface-page: var(--background);
   --surface-panel: var(--card);
   --surface-control: var(--popover);
-  --surface-hover: var(--hover-solid);
-  --surface-subtle: color-mix(in oklch, var(--surface-panel) 65%, var(--surface-hover));
+  --surface-subtle: color-mix(in oklch, var(--surface-panel) 65%, var(--hover-solid));
   --surface-selected: var(--secondary);
-  --control-hover: var(--hover-solid);
   --text-primary: var(--foreground);
   --text-secondary: var(--secondary-foreground);
   --text-muted: var(--muted-foreground);
@@ -302,7 +297,6 @@
   --action-primary: var(--primary);
   --action-foreground: var(--primary-foreground);
   --destructive-surface: var(--secondary);
-  --destructive-hover: var(--hover-solid);
   --action-hover: var(--foreground);
 }
 

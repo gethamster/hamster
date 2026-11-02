@@ -59,7 +59,7 @@
 .field-shell .field-submit:disabled {
   opacity: 1;
   color: var(--text-muted);
-  background: var(--surface-hover);
+  background: var(--hover-solid);
 }
 .field-shell > svg { flex-shrink: 0; margin-left: var(--space-2); color: var(--text-muted); }
 .field-form { margin: 0 0 var(--space-6); }

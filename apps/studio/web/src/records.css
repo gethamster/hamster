@@ -11,7 +11,7 @@
   background: var(--surface-page);
 }
 .resource-row:hover {
-  background: var(--surface-hover);
+  background: var(--hover-solid);
 }
 .resource-main {
   display: grid;
@@ -144,7 +144,7 @@
   top: 26px;
   bottom: -2px;
   width: 1px;
-  background: var(--surface-hover);
+  background: var(--hover-solid);
 }
 .journey-marker { display: flex; align-items: center; justify-content: center; height: var(--height-control-sm); color: var(--text-muted); }
 .journey-date { font-size: var(--text-meta); line-height: var(--height-control-sm); color: var(--text-muted); text-align: left; font-variant-numeric: tabular-nums; }
@@ -245,6 +245,6 @@
 .journey-event-heading { display: flex; align-items: center; justify-content: flex-start; flex-wrap: wrap; gap: var(--space-1_5) var(--space-3); }
 .journey-event-heading time { font-size: var(--text-meta); line-height: var(--text-meta--line-height); color: var(--text-muted); white-space: nowrap; }
 .journey-artifact-title { max-width: 100%; overflow-wrap: anywhere; border-radius: var(--radius-pill); padding: var(--space-1) var(--space-2); margin-left: calc(-1 * var(--space-2)); height: auto; min-height: var(--height-control-sm); gap: var(--space-1_5); font-size: var(--text-body); line-height: var(--text-body--line-height); font-weight: var(--weight-medium); text-align: left; white-space: normal; }
-.journey-artifact-title:is(:hover, :focus-visible) { background: var(--surface-hover); text-decoration: none; }
+.journey-artifact-title:is(:hover, :focus-visible) { background: var(--hover-solid); text-decoration: none; }
 
 .sample-notes > div + div { border-top: 1px solid var(--stroke-default); }

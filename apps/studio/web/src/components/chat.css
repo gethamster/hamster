@@ -86,7 +86,7 @@
 .chat-composer .chat-composer-add {
   border: 0;
   border-radius: 50%;
-  background: var(--surface-hover);
+  background: var(--hover-solid);
   color: var(--text-primary);
 }
 .chat-composer .chat-composer-add:hover,

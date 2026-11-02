@@ -15,9 +15,8 @@
   --preview-action: oklch(0.4 0.065 220);
   --surface-control: var(--preview-control);
   --surface-panel: var(--preview-control);
-  --surface-hover: var(--preview-soft);
+  --hover-solid: var(--preview-soft);
   --surface-selected: var(--preview-soft);
-  --control-hover: var(--preview-soft);
   --text-primary: var(--preview-ink);
   --text-secondary: var(--preview-muted);
   --text-muted: var(--preview-muted);

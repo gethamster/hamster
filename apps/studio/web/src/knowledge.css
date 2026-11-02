@@ -14,7 +14,7 @@
 /* With nothing open, the reader's hint lines up with the first result's title. */
 .knowledge-document > .knowledge-meta:only-child { margin: 0; padding-top: calc(var(--height-control) + var(--text-meta--line-height) + var(--space-2) * 3); }
 /* One badge for every standing (the status-pill treatment); the label carries the meaning. */
-.knowledge-standing { justify-self: start; font-size: var(--text-meta); line-height: var(--text-meta--line-height); font-weight: var(--weight-medium); border-radius: var(--radius-pill); padding: 0 var(--space-2); background: var(--surface-hover); color: var(--text-secondary); }
+.knowledge-standing { justify-self: start; font-size: var(--text-meta); line-height: var(--text-meta--line-height); font-weight: var(--weight-medium); border-radius: var(--radius-pill); padding: 0 var(--space-2); background: var(--hover-solid); color: var(--text-secondary); }
 .standing-historical { opacity: 0.7; text-decoration: line-through; }
 .knowledge-document h3 { margin: var(--space-5) 0 var(--space-1); font-size: var(--text-body); line-height: var(--text-body--line-height); font-weight: var(--weight-semibold); }
 .knowledge-document button:not([class]) { text-decoration: underline; background: none; border: 0; padding: 0; color: inherit; }

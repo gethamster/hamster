@@ -157,7 +157,7 @@ textarea {
   color: var(--text-muted);
 }
 .revision-note {
-  background: var(--surface-hover);
+  background: var(--hover-solid);
   margin-top: var(--space-3);
   padding: var(--space-3);
   font-size: var(--text-meta);
@@ -212,7 +212,7 @@ textarea {
   padding: var(--space-2) var(--space-6);
   font-size: var(--text-meta);
   line-height: var(--text-meta--line-height);
-  background: var(--surface-hover);
+  background: var(--hover-solid);
 }
 .form-error {
   font-size: var(--text-meta);
@@ -273,13 +273,13 @@ textarea {
 }
 .member-mention {
   border-radius: var(--radius-xs);
-  background: var(--surface-hover);
+  background: var(--hover-solid);
   color: var(--text-primary);
   padding: 1px var(--space-1);
   font-weight: var(--weight-medium);
 }
 .mention-picker button[aria-selected="true"] {
-  background: var(--surface-hover);
+  background: var(--hover-solid);
 }
 .mention-picker small,
 .mention-picker p {
@@ -398,7 +398,7 @@ textarea {
 }
 .technical-changes pre {
   overflow: auto;
-  background: var(--surface-hover);
+  background: var(--hover-solid);
   padding: var(--space-4);
   font-size: var(--text-meta);
   line-height: var(--text-meta--line-height);
