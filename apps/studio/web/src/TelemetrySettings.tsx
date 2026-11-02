@@ -1,0 +1,80 @@
+import { useEffect, useRef, useState } from 'react';
+import { Copy, RefreshCw } from 'lucide-react';
+import { post, request } from './api';
+import { useAuth } from './auth/AuthBoundary';
+import { Button } from './components/ui/button';
+import { Input } from './components/ui/input';
+import { PanelContentHeader } from './components/PanelContentHeader';
+import { Choice, Field } from './admin/AdminControls';
+
+type RecordRow = { id?: string; name?: string; scope?: string; environment?: string; revoked_at?: string; last_received_at?: string; status?: string; service?: string; kind?: string; issue_id?: string; trace_id?: string; model?: string; provider?: string; outcome?: string; first_token_ms?: number | null; duration_ms?: number | null; max_chunk_gap_ms?: number | null; opened_at?: string; recovered_at?: string; summary?: string };
+type Data = { items: RecordRow[]; endpoint: string };
+export function TelemetrySettings({ orgId, signals = false }: { orgId: string; signals?: boolean }) {
+  const { session } = useAuth();
+  const projects = session.projects.filter(project => project.orgId === orgId && project.backendProjectId);
+  const [project, setProject] = useState('');
+  const [view, setView] = useState(signals ? 'issues' : 'credentials');
+  const [data, setData] = useState<Data | null>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [name, setName] = useState('');
+  const [environment, setEnvironment] = useState('development');
+  const [token, setToken] = useState('');
+  const [copied, setCopied] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const operation = useRef(crypto.randomUUID());
+  const generation = useRef(0);
+  const base = `/api/v1/organizations/${encodeURIComponent(orgId)}/projects/${encodeURIComponent(project)}/telemetry`;
+  useEffect(() => { setProject(projects[0]?.id ?? ''); }, [orgId]);
+  useEffect(() => {
+    const abort = new AbortController();
+    ++generation.current; setData(null); setToken(''); setError(''); setAdding(false); setBusy(false);
+    if (project) void refresh(abort.signal).catch(failure => { if (!abort.signal.aborted) setError(failure.message); });
+    return () => { ++generation.current; abort.abort(); };
+  }, [base, view]);
+  async function refresh(signal?: AbortSignal) {
+    const current = generation.current;
+    const result = await request<Data>(`${base}?view=${view}`, { signal });
+    if (current === generation.current && !signal?.aborted) setData(result);
+  }
+  async function act(work: () => Promise<void>) {
+    if (busy) return;
+    const current = generation.current; setBusy(true); setError('');
+    try { await work(); } catch (failure) { if (current === generation.current) setError((failure as Error).message); }
+    finally { if (current === generation.current) setBusy(false); }
+  }
+  const snippet = data && token ? `OTEL_EXPORTER_OTLP_ENDPOINT=${data.endpoint}\nOTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20${token}\nOTEL_SERVICE_NAME=${name || 'my-application'}` : '';
+  const milliseconds = (value: number | null | undefined) => value == null ? 'Not observed' : `${(value / 1000).toFixed(2)} s`;
+  return <section className="grid gap-5" aria-label={signals ? 'Signals' : 'Telemetry'} aria-busy={busy}>
+    <PanelContentHeader title={signals ? 'Signals' : 'Telemetry'} actions={<Button variant="ghost" size="icon-sm" aria-label="Refresh telemetry" disabled={!project || busy} onClick={() => void act(refresh)}><RefreshCw size={16} /></Button>} />
+    {projects.length === 0 ? <p className="text-sm text-muted-foreground">Connect a project to enable telemetry.</p> : <Choice label="Project" items={projects} value={project} onChange={event => setProject(event.target.value)} />}
+    {signals && <div className="flex flex-wrap gap-2" role="group" aria-label="Signals view">{['issues', 'incidents', 'inference'].map(item => <Button key={item} size="sm" variant={view === item ? 'secondary' : 'ghost'} aria-pressed={view === item} onClick={() => setView(item)}>{item[0].toUpperCase() + item.slice(1)}</Button>)}</div>}
+    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    {project && !data && !error && <p role="status" className="text-sm">Loading telemetry…</p>}
+    {!signals && data && <>
+      <Field label="OTLP HTTP endpoint"><Input value={data.endpoint} readOnly /></Field>
+      {!adding && <Button className="justify-self-start" disabled={busy} onClick={() => { setAdding(true); operation.current = crypto.randomUUID(); setToken(''); }}>Add application</Button>}
+      {adding && <form className="grid gap-3" onSubmit={event => { event.preventDefault(); const current = generation.current; void act(async () => {
+        const result = await post<{ token?: string }>(base, { operationId: operation.current, environment, name });
+        if (current !== generation.current) return;
+        setToken(result.token ?? ''); setCopied(false); setAdding(false); await refresh();
+        if (!result.token) setError('This credential was already created. Create a new credential if you did not save its token.');
+      }); }}>
+        <Field label="Application name"><Input required maxLength={128} value={name} onChange={event => { setName(event.target.value); operation.current = crypto.randomUUID(); }} /></Field>
+        <Field label="Environment"><Input required maxLength={128} pattern="[A-Za-z0-9][A-Za-z0-9._:-]*" value={environment} onChange={event => { setEnvironment(event.target.value); operation.current = crypto.randomUUID(); }} /></Field>
+        <div className="flex gap-2"><Button type="submit" disabled={busy}>Create credential</Button><Button variant="ghost" type="button" disabled={busy} onClick={() => setAdding(false)}>Cancel</Button></div>
+      </form>}
+      {token && <div className="grid gap-2"><p className="text-sm">Save this configuration now. The token is shown once.</p><pre className="overflow-x-auto rounded-lg border p-3 text-xs">{snippet}</pre><div className="flex gap-2"><Button size="sm" variant="secondary" onClick={() => void act(async () => { await navigator.clipboard.writeText(snippet); setCopied(true); })}><Copy size={14} />{copied ? 'Copied' : 'Copy configuration'}</Button><Button size="sm" variant="ghost" onClick={() => setToken('')}>Dismiss token</Button></div></div>}
+    </>}
+    {data?.items.length === 0 && <p className="text-sm text-muted-foreground">{signals ? `No ${view} in this project.` : 'No application credentials yet.'}</p>}
+    <div className="divide-y divide-border">{data?.items.map((item, index) => <article key={item.id ?? item.trace_id ?? index} className="grid gap-2 py-3 text-sm">
+      <div className="flex items-start justify-between gap-3"><div><p className="font-medium">{item.name ?? item.service ?? item.model ?? item.kind}</p><p className="text-muted-foreground">{[item.environment, item.kind, item.status ?? item.outcome].filter(Boolean).join(' · ')}</p></div>
+        {!signals && !item.revoked_at && <Button size="sm" variant="ghost" disabled={busy || item.scope !== 'product'} onClick={() => void act(async () => { await post(`${base}/${item.id}/revoke`, { operationId: crypto.randomUUID() }); await refresh(); })}>Revoke</Button>}
+      </div>
+      {!signals && <p>{item.revoked_at ? 'Revoked' : item.last_received_at ? `Last received ${new Date(item.last_received_at).toLocaleString()}` : 'Waiting for the first telemetry batch'}</p>}
+      {view === 'inference' && <dl className="grid grid-cols-2 gap-1"><dt>First token</dt><dd>{milliseconds(item.first_token_ms)}</dd><dt>Total duration</dt><dd>{milliseconds(item.duration_ms)}</dd><dt>Longest stream gap</dt><dd>{milliseconds(item.max_chunk_gap_ms)}</dd><dt>Trace</dt><dd className="break-all font-mono text-xs">{item.trace_id}</dd></dl>}
+      {item.opened_at && <p>Opened {new Date(item.opened_at).toLocaleString()}{item.recovered_at ? ` · Recovered ${new Date(item.recovered_at).toLocaleString()}` : ''}</p>}
+      {item.summary && <p>{item.summary}</p>}
+    </article>)}</div>
+  </section>;
+}

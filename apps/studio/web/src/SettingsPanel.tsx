@@ -2,7 +2,7 @@ import { OrganizationAdmin, type OrganizationPage } from "./admin/OrganizationAd
 import { isOrganizationPage, pageTitles } from "./admin/admin-types";
 import { useEffect, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
-import { BadgeCheck, Building2, Clock, CloudDownload, Cpu, Fingerprint, Folder, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, Terminal, UserRound, Users, X, type LucideIcon } from "lucide-react";
+import { Activity, Radio, BadgeCheck, Building2, Clock, CloudDownload, Cpu, Fingerprint, Folder, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, Terminal, UserRound, Users, X, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -19,9 +19,10 @@ import { IntelligenceRoutines } from "./IntelligenceRecords";
 import { IdentitySettings } from "./admin/IdentitySettings";
 import { AccountSecurity } from "./AccountSecurity";
 
+import { TelemetrySettings } from "./TelemetrySettings";
 import { SystemUpdates } from "./SystemUpdates";
 
-export type SettingsPage = "updates" | "appearance" | "security" | "identity" | "agents" | "coding" | "github" | "routines" | "models" | "github-organization" | OrganizationPage;
+export type SettingsPage = "telemetry" | "signals" | "updates" | "appearance" | "security" | "identity" | "agents" | "coding" | "github" | "routines" | "models" | "github-organization" | OrganizationPage;
 type SettingsNavItem = { id: SettingsPage; label: string; icon: LucideIcon };
 const personalPages: SettingsNavItem[] = [
   { id: "appearance", label: "Appearance", icon: SunMoon },
@@ -36,6 +37,8 @@ const adminIcons: Record<OrganizationPage, LucideIcon> = {
 const organizationPages: SettingsNavItem[] = [
   { id: "identity", label: "Identity", icon: Fingerprint },
   { id: "models", label: "Models", icon: Cpu },
+  { id: "telemetry", label: "Telemetry", icon: Radio },
+  { id: "signals", label: "Signals", icon: Activity },
   // Admin pages and their labels come from admin-types.ts, which OrganizationAdmin also titles from.
   ...(Object.entries(pageTitles) as [OrganizationPage, string][]).map(([id, label]) => ({ id, label, icon: adminIcons[id] })),
 ];
@@ -94,6 +97,8 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
         <div className="settings-content" key={`${orgId}:${page}`}>
           <PageContent spacing="responsive" align="start">
             {isOrganizationPage(page) && orgId && <OrganizationAdmin orgId={orgId} page={page} />}
+            {open && page === "telemetry" && orgId && <TelemetrySettings orgId={orgId} />}
+            {open && page === "signals" && orgId && <TelemetrySettings orgId={orgId} signals />}
             {open && page === "updates" && <SystemUpdates />}
             {open && page === "security" && <AccountSecurity />}
             {open && page === "identity" && orgId && <IdentitySettings orgId={orgId} />}
