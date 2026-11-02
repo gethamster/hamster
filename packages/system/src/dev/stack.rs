@@ -503,7 +503,9 @@ pub fn reset(layout: &Layout) -> Result<()> {
         bail!("stop `cargo dev` before resetting");
     }
     let label = format!("label={GATEWAY}");
-    for filter in ["label=supabuild.dev=1", label.as_str()] {
+    // OpenShell labels its sandbox containers with the workspace, not a bare key.
+    let sandboxes = format!("label=openshell.ai/sandbox-workspace={GATEWAY}");
+    for filter in ["label=supabuild.dev=1", label.as_str(), sandboxes.as_str()] {
         let ids = services::docker(&["ps", "-aq", "--filter", filter])?;
         for id in ids.lines().filter(|id| !id.is_empty()) {
             services::docker(&["rm", "-f", id])?;

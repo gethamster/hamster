@@ -4,6 +4,25 @@
 
 ## Local development
 
+Before the first run, make sure your Google account is a member of the
+`developers@tryhamster.com` group. The group grants the development access
+`cargo dev` needs: pulling the pinned Zitadel image from the `oss-foundry`
+`dashboard` repository, and Vertex AI in `oss-tenant-team-systems` for Chief and
+thread minions. Then sign in as that account:
+
+```sh
+gcloud auth login
+gcloud auth configure-docker us-central1-docker.pkg.dev
+gcloud auth application-default login
+```
+
+The first two commands let Docker pull the Zitadel image. The third writes the
+Application Default Credentials that the model gateway uses. Without group
+membership, `cargo dev` stops with `the identity service did not start: docker
+run failed (exit 125)`. A new membership can take a few minutes to apply. If you
+set `GOOGLE_CLOUD_PROJECT` to another project, your account also needs Vertex AI
+access there.
+
 From this repository, run:
 
 ```sh
@@ -48,8 +67,8 @@ them into the local gateway, so editing `.env` and restarting rotates them;
 sandboxes only ever see placeholders.
 
 - `GOOGLE_CLOUD_PROJECT`: Google Agent Platform project for Chief and thread minions
-  (default `oss-tenant-team-systems`, global location, `gemini-4-argon`). Run
-  `gcloud auth application-default login` once. OpenShell's `google-vertex-ai`
+  (default `oss-tenant-team-systems`, global location, `gemini-4-argon`). It uses
+  the Application Default Credentials from the setup above. OpenShell's `google-vertex-ai`
   provider stores the ADC refresh grant in the local gateway and refreshes
   short-lived tokens automatically. Sandboxes receive only token placeholders.
 - `CLAUDE_CODE_OAUTH_TOKEN`: your own Claude subscription (`claude setup-token`)
