@@ -399,6 +399,8 @@
 }
 
 .app-shell {
+  /* Holds the page card's inset margin inside, so it can't collapse through and scroll the window. */
+  display: flow-root;
   min-height: 100svh;
   background: var(--surface-canvas);
   color: var(--text-primary);

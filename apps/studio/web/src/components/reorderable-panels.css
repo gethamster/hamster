@@ -190,7 +190,7 @@
 }
 .page-shell:has(.workspace-panes) {
   max-width: none;
-  height: calc(100dvh - var(--navigation-top));
+  height: var(--page-shell-height);
   min-height: 0;
   padding: var(--space-3) var(--space-4) var(--space-4);
 }
