@@ -267,7 +267,7 @@ function WorkspaceApp() {
       <PageShell
         screenKey={`${section}:${creating ? "new" : nativeRecordId || selected || "list"}:${recordTarget?.id || ""}`}
       >
-        {section === "Knowledge" && <KnowledgePage orgId={orgId} />}
+        {section === "Knowledge" && <KnowledgePage orgId={orgId} storage={userStorage} />}
         <SystemConversation key={orgId} active={section === "System"} orgId={orgId} threads={items} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} />
         {section === "Threads" && !creating && !thread && !nativeRecordId && (
           <ListPanel

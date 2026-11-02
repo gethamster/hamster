@@ -1,24 +1,37 @@
-.knowledge-toolbar { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; margin-bottom: var(--space-4); }
-.knowledge-layout { display: grid; grid-template-columns: minmax(16rem, 22rem) minmax(0, 1fr); gap: var(--space-6); }
-@media (max-width: 800px) { .knowledge-layout { grid-template-columns: 1fr; } .knowledge-document > .knowledge-meta:only-child { padding-top: 0; } }
-.knowledge-results ul, .knowledge-links, .knowledge-history { list-style: none; padding: 0; margin: var(--space-2) 0 var(--space-4); display: grid; gap: var(--space-1); }
-/* Result labels sit on the page edge; their hover and current fills bleed into the gutter, like list rows. */
-.knowledge-results ul { margin-inline: calc(var(--space-3) * -1); }
-.knowledge-results > .knowledge-meta { margin: var(--space-2) 0 0; }
-.knowledge-result { display: grid; width: 100%; text-align: left; gap: var(--space-0_5); padding: var(--space-2) var(--space-3); border-radius: var(--radius-control); border: 1px solid transparent; background: transparent; }
+.knowledge-page .list-panel-toolbar { margin-top: 0; }
+.knowledge-collection, .knowledge-links, .knowledge-history { list-style: none; padding: 0; margin: var(--space-2) 0 var(--space-4); display: grid; gap: var(--space-1); }
+/* List rows sit on the page edge; their hover and current fills bleed into the gutter, like list rows. */
+.knowledge-collection[data-view="list"] { margin-inline: calc(var(--space-3) * -1); }
+.knowledge-collection[data-view="cards"] { grid-template-columns: repeat(auto-fill, minmax(min(15rem, 100%), 1fr)); gap: var(--space-3); }
+.knowledge-collection > li { min-width: 0; }
+.knowledge-page .pane-content > .knowledge-meta { margin: 0; }
+.knowledge-result { display: grid; width: 100%; text-align: left; gap: var(--space-0_5); padding: var(--space-2) var(--space-3); border-radius: var(--radius-control); border: 1px solid transparent; background: transparent; color: inherit; cursor: pointer; transition: background-color var(--duration-fast) var(--ease-standard), border-color var(--duration-fast) var(--ease-standard); }
+/* Hover and keyboard focus are the same quiet fill (no ring); the open document keeps it. */
 .knowledge-result:is(:hover, :focus-visible), .knowledge-result[aria-current] { border-color: var(--border); background: var(--muted); }
-.knowledge-result[aria-current]:is(:hover, :focus-visible) { background: var(--hover-secondary); }
-.knowledge-title { font-size: var(--text-body); line-height: var(--text-body--line-height); font-weight: var(--weight-semibold); }
+/* Cards: the house card surface, badge first so a grid scans by standing. */
+.knowledge-collection[data-view="cards"] .knowledge-result { height: 100%; align-content: start; gap: var(--space-1_5); padding: var(--space-3) var(--space-4); border-color: var(--stroke-default); border-radius: var(--radius-panel); background: var(--surface-subtle); }
+.knowledge-collection[data-view="cards"] .knowledge-result:is(:hover, :focus-visible) { border-color: var(--stroke-hover); background: var(--hover-solid); }
+.knowledge-collection[data-view="cards"] .knowledge-result[aria-current] { border-color: var(--stroke-hover); background: var(--muted); }
+/* Hover and focus on the open item step one notch above its resting fill. */
+.knowledge-result[aria-current]:is(:hover, :focus-visible),
+.knowledge-collection[data-view="cards"] .knowledge-result[aria-current]:is(:hover, :focus-visible) { background: var(--hover-secondary); }
+.knowledge-collection[data-view="cards"] .knowledge-standing { order: -1; }
+.knowledge-collection[data-view="cards"] .knowledge-title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.knowledge-collection[data-view="cards"] .knowledge-snippet { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; overflow-wrap: normal; }
+.knowledge-title { font-size: var(--text-body); line-height: var(--text-body--line-height); font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
 .knowledge-path, .knowledge-meta, .knowledge-snippet { color: var(--muted-foreground); font-size: var(--text-meta); line-height: var(--text-meta--line-height); overflow-wrap: anywhere; }
 /* Paths are IDs: one line with an ellipsis; the full path is in the title and the reader. */
 .knowledge-path { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; overflow-wrap: normal; }
-/* With nothing open, the reader's hint lines up with the first result's title. */
-.knowledge-document > .knowledge-meta:only-child { margin: 0; padding-top: calc(var(--height-control) + var(--text-meta--line-height) + var(--space-2) * 3); }
 /* One badge for every standing (the status-pill treatment); the label carries the meaning. */
-.knowledge-standing { justify-self: start; font-size: var(--text-meta); line-height: var(--text-meta--line-height); font-weight: var(--weight-medium); border-radius: var(--radius-pill); padding: 0 var(--space-2); background: var(--hover-solid); color: var(--text-secondary); }
+.knowledge-standing { justify-self: start; font-size: var(--text-meta); line-height: var(--text-meta--line-height); font-weight: var(--weight-medium); border-radius: var(--radius-pill); padding: 0 var(--space-2); background: var(--hover-solid); color: var(--text-secondary); white-space: nowrap; }
 .standing-historical { opacity: 0.7; text-decoration: line-through; }
+/* Reader pane header: standing and revision on the left, the pane actions on the right. */
+.knowledge-reader-meta { display: flex; align-items: center; gap: var(--space-2); min-width: 0; margin: 0; padding-inline-start: var(--space-3); color: var(--muted-foreground); font-size: var(--text-meta); line-height: var(--text-meta--line-height); white-space: nowrap; overflow: hidden; }
+.knowledge-document > .knowledge-path { margin: 0 0 var(--space-4); }
 .knowledge-document h3 { margin: var(--space-5) 0 var(--space-1); font-size: var(--text-body); line-height: var(--text-body--line-height); font-weight: var(--weight-semibold); }
 .knowledge-document button:not([class]) { text-decoration: underline; background: none; border: 0; padding: 0; color: inherit; }
 .knowledge-decision { display: grid; gap: var(--space-2); margin: var(--space-4) 0; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-panel); }
 .knowledge-decision textarea { width: 100%; min-height: var(--space-16); margin-top: var(--space-1); border: 1px solid var(--border); border-radius: var(--radius-control); padding: var(--space-1_5); background: transparent; }
 .knowledge-rationale { font-size: var(--text-body); line-height: var(--text-body--line-height); }
+/* On a filled row or card the badge steps back to the panel surface so it stays legible. */
+.knowledge-result:is(:hover, :focus-visible, [aria-current]) .knowledge-standing { background: var(--surface-panel); }
