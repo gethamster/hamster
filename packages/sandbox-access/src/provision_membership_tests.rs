@@ -168,17 +168,23 @@ async fn real_operator_enrollment_adds_exact_scoped_roles_and_rejects_role_drift
         })
         .await
         .expect("owned workspace");
-    ensure_members(&mut client, &binding, false, DeploymentProfile::Hosted)
-        .await
-        .expect("default user only");
+    ensure_members(
+        &mut client,
+        &binding,
+        false,
+        DeploymentProfile::Hosted,
+        None,
+    )
+    .await
+    .expect("default user only");
     assert_eq!(
         fixture.state.members.lock().await[&binding.workspace_id],
         expected_members(&binding, false, DeploymentProfile::Hosted).expect("default memberships")
     );
-    ensure_members(&mut client, &binding, true, DeploymentProfile::Hosted)
+    ensure_members(&mut client, &binding, true, DeploymentProfile::Hosted, None)
         .await
         .expect("scoped policy broker membership");
-    ensure_members(&mut client, &binding, true, DeploymentProfile::Hosted)
+    ensure_members(&mut client, &binding, true, DeploymentProfile::Hosted, None)
         .await
         .expect("idempotent exact readback");
     let expected = expected_members(&binding, true, DeploymentProfile::Hosted)
@@ -196,7 +202,7 @@ async fn real_operator_enrollment_adds_exact_scoped_roles_and_rejects_role_drift
         actual.clone()
     };
     assert!(
-        ensure_members(&mut client, &binding, true, DeploymentProfile::Hosted)
+        ensure_members(&mut client, &binding, true, DeploymentProfile::Hosted, None)
             .await
             .is_err()
     );
@@ -224,7 +230,7 @@ async fn real_operator_enrollment_adds_exact_scoped_roles_and_rejects_role_drift
         .await
         .insert(binding.workspace_id.clone(), foreign.clone());
     assert!(
-        ensure_members(&mut client, &binding, true, DeploymentProfile::Hosted)
+        ensure_members(&mut client, &binding, true, DeploymentProfile::Hosted, None)
             .await
             .is_err()
     );

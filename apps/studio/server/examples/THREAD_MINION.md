@@ -97,8 +97,9 @@ and the guest sees only a placeholder. Codex refreshes its own tokens, so it rem
 the in-sandbox exception: Studio holds a saved sign-in only until the owner collects
 it at the member's next thread activation, and the owner uploads it once per sandbox.
 
-The owner also places one Chief workspace per project after the lifecycle action
-`workspace_ensure {projectId}`. Members talk to Chief with `conversations.create`
+Studio requests one Chief workspace for every project (at startup and every ten
+seconds for projects created since), and the owner places it. The privileged
+lifecycle action `workspace_ensure {projectId}` requests one immediately. Members talk to Chief with `conversations.create`
 and `conversations.message`; Chief delegates delivery with `system_team_delegate`.
 A workspace whose agent stops serving is recorded `workspace_lost` and booted in
 place as its next generation; drafts restore from checkpoints after replacement.

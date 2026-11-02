@@ -627,11 +627,14 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .is_ok(),
         "unplaced Chief keeps the host path"
     );
+    // Studio's sweep requests every project's workspace once; nothing else calls it.
+    assert_eq!(crate::team_work::workspace::ensure_all(&state).await?, 1);
+    assert_eq!(crate::team_work::workspace::ensure_all(&state).await?, 0);
     lifecycle_action(
         &state,
         &json!({"action":"workspace_ensure","projectId":project}),
     )
-    .await?;
+    .await?; // The owner action stays idempotent.
     let chief_subject: String = sqlx::query_scalar("SELECT p.subject FROM agent_principals p JOIN team_workspaces w ON w.agent_principal_id=p.id WHERE w.project_id=$1").bind(project).fetch_one(pool).await?;
     let chief_bearer = identity.token(&chief_subject);
     let pending = lifecycle_action(&state, &json!({"action":"pending"})).await?;

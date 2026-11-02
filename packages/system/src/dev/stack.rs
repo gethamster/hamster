@@ -11,7 +11,7 @@ use super::{
     supervise::{self, Supervisor, stopping},
 };
 use anyhow::{Context, Result, bail};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     env,
     ffi::OsString,
@@ -307,33 +307,6 @@ fn web(layout: &Layout) -> Result<Command> {
     Ok(vite)
 }
 
-fn lifecycle(_secrets: &Secrets, body: &Value) -> Result<Value> {
-    let response = reqwest::blocking::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(30))
-        .build()?
-        .post(format!(
-            "http://127.0.0.1:{}/internal/team/minions/lifecycle",
-            ports::STUDIO
-        ))
-        .bearer_auth(tokio::runtime::Runtime::new()?.block_on(async {
-            let path = env::var("SYSTEM_OWNER_IDENTITY_FILE")
-                .context("source the installation identity backend.env")?;
-            let identity = system_identity::ServiceClient::load(Path::new(&path))?;
-            identity.bearer().await.map_err(anyhow::Error::from)
-        })?)
-        .json(body)
-        .send()?;
-    if !response.status().is_success() {
-        bail!(
-            "lifecycle {} returned {}",
-            body["action"],
-            response.status()
-        );
-    }
-    Ok(response.json()?)
-}
-
 pub fn fixture(layout: &Layout) -> Result<Value> {
     let path = layout.path("fixture/clients.json");
     serde_json::from_slice(
@@ -428,14 +401,7 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     supervisor.spawn("owner", &mut owner(layout, &secrets, &artifacts))?;
     supervisor.spawn("web", &mut vite)?;
     wait_for(&mut supervisor, "web", || listening(ports::WEB))?;
-    let project = fixture(layout)?["project"]
-        .as_str()
-        .context("fixture project")?
-        .to_owned();
-    lifecycle(
-        &secrets,
-        &json!({"action":"workspace_ensure","projectId":project}),
-    )?;
+    // Studio requests the fixture project's team workspace itself; the owner places it.
     let link = banner(layout, &secrets, model)?;
     if open_browser && cfg!(target_os = "macos") {
         let _ = Command::new("open").arg(&link).status();

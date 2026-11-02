@@ -103,6 +103,19 @@ async fn serve() -> anyhow::Result<()> {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
     });
+    let workspace_state = state.clone();
+    let workspace_sweep = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(
+            studio::team_work::workspace::ENSURE_INTERVAL_SECONDS,
+        ));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            if let Err(error) = studio::team_work::workspace::ensure_all(&workspace_state).await {
+                tracing::warn!(%error, "Team workspace sweep pending");
+            }
+        }
+    });
     let update_poller = studio::system_updates::start_poller();
     let shutdown = shutdown()?;
     let listener = tokio::net::TcpListener::bind(config.bind).await?;
@@ -114,6 +127,7 @@ async fn serve() -> anyhow::Result<()> {
     .with_graceful_shutdown(shutdown)
     .await?;
     team_dispatch.abort();
+    workspace_sweep.abort();
     if let Some(poller) = update_poller {
         poller.abort();
     }

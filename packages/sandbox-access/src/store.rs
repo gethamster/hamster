@@ -143,7 +143,9 @@ impl Store {
         Ok(())
     }
     /// Register the exact issuer/subject authorized to operate this tenant workspace.
-    /// Existing principals cannot be reassigned by retrying enrollment.
+    /// The runtime principal, audience and issuer trust cannot be reassigned by
+    /// retrying enrollment; the same authenticated enrollment may add or replace
+    /// the tenant's owner and Studio subjects under that unchanged issuer.
     pub fn register_identity(
         &self,
         tenant: &str,
@@ -152,9 +154,16 @@ impl Store {
         self.validate_tenant(tenant)?;
         registration.validate()?;
         let mut principals = self.principals()?;
-        if let Some(existing) = principals.get(tenant) {
-            ensure!(existing == registration, "tenant identity changed");
-            return Ok(());
+        if let Some(existing) = principals.remove(tenant) {
+            if &existing == registration {
+                return Ok(());
+            }
+            ensure!(
+                existing.principal == registration.principal
+                    && existing.audience == registration.audience
+                    && existing.issuer_ca_pem == registration.issuer_ca_pem,
+                "tenant identity changed"
+            );
         }
         ensure!(
             principals
@@ -382,13 +391,19 @@ impl Store {
             if existing == &binding {
                 return Ok(());
             }
+            // Re-enrollment may add or replace only the lifecycle owner.
+            let reowned = Binding {
+                owner_principal: binding.owner_principal.clone(),
+                ..existing.clone()
+            };
             ensure!(
-                existing.tenant_principal == format!("tenant:{}", existing.tenant_id)
-                    && existing.policy_principal.is_empty()
-                    && existing.workspace_id == binding.workspace_id
-                    && existing.team_namespace == binding.team_namespace
-                    && existing.sandbox_namespace == binding.sandbox_namespace
-                    && existing.studio_ca_pem == binding.studio_ca_pem,
+                reowned == binding
+                    || (existing.tenant_principal == format!("tenant:{}", existing.tenant_id)
+                        && existing.policy_principal.is_empty()
+                        && existing.workspace_id == binding.workspace_id
+                        && existing.team_namespace == binding.team_namespace
+                        && existing.sandbox_namespace == binding.sandbox_namespace
+                        && existing.studio_ca_pem == binding.studio_ca_pem),
                 "conflicting binding"
             );
         }
@@ -441,4 +456,105 @@ fn atomic_write(path: &Path, data: &[u8]) -> anyhow::Result<()> {
         let _ = fs::remove_file(&temporary);
     }
     result.map_err(Into::into)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ISSUER: &str = "https://issuer.example";
+
+    fn registration(runtime: &str, owner: Option<&str>, studio: Option<&str>) -> Registration {
+        Registration {
+            principal: system_identity::Principal::new(ISSUER, runtime).expect("test principal"),
+            audience: "openshell".into(),
+            owner_subject: owner.map(Into::into),
+            studio_subject: studio.map(Into::into),
+            issuer_ca_pem: None,
+        }
+    }
+
+    #[test]
+    fn reenrollment_updates_role_subjects_but_never_the_runtime_identity() {
+        let root = tempfile::tempdir().expect("private state");
+        let store = Store::open(root.path()).expect("store");
+        // A tenant enrolled before lifecycle owners and Studio had roles.
+        store
+            .register_identity("tenant-a", &registration("runtime-a", None, None))
+            .expect("initial enrollment");
+        store
+            .register_identity(
+                "tenant-b",
+                &registration("runtime-b", Some("owner-b"), None),
+            )
+            .expect("other tenant");
+
+        let added = registration("runtime-a", Some("owner-a"), Some("studio-a"));
+        store
+            .register_identity("tenant-a", &added)
+            .expect("roles are added");
+        let replaced = registration("runtime-a", Some("owner-a2"), Some("studio-a2"));
+        store
+            .register_identity("tenant-a", &replaced)
+            .expect("roles are replaced");
+        store
+            .register_identity("tenant-a", &replaced)
+            .expect("idempotent retry");
+        let reopened = Store::open(root.path()).expect("reopened store");
+        assert_eq!(
+            reopened.registration("tenant-a").expect("read"),
+            Some(replaced.clone()),
+            "persisted durably"
+        );
+
+        let mut changed = vec![
+            registration("runtime-other", Some("owner-a2"), Some("studio-a2")),
+            Registration {
+                audience: "other-audience".into(),
+                ..replaced.clone()
+            },
+            // Another tenant's role subject under the same issuer.
+            registration("runtime-a", Some("owner-b"), Some("studio-a2")),
+        ];
+        let mut other_issuer = replaced.clone();
+        other_issuer.principal =
+            system_identity::Principal::new("https://other.example", "runtime-a").expect("test");
+        changed.push(other_issuer);
+        for registration in changed {
+            assert!(store.register_identity("tenant-a", &registration).is_err());
+        }
+        assert_eq!(
+            store.registration("tenant-a").expect("read"),
+            Some(replaced)
+        );
+    }
+
+    #[test]
+    fn republishing_a_binding_may_change_only_its_lifecycle_owner() {
+        let root = tempfile::tempdir().expect("private state");
+        let store = Store::open(root.path()).expect("store");
+        let mut binding = store.prepare("tenant-a").expect("placement");
+        binding.tenant_principal = "issuer|runtime-a".into();
+        binding.policy_principal = "issuer|policy".into();
+        store.publish(binding.clone()).expect("initial binding");
+        let owned = Binding {
+            owner_principal: Some("issuer|owner-a".into()),
+            ..binding.clone()
+        };
+        store.publish(owned.clone()).expect("owner added");
+        let reowned = Binding {
+            owner_principal: Some("issuer|owner-b".into()),
+            ..binding.clone()
+        };
+        store.publish(reowned.clone()).expect("owner replaced");
+        assert!(
+            store
+                .publish(Binding {
+                    tenant_principal: "issuer|runtime-b".into(),
+                    ..reowned.clone()
+                })
+                .is_err()
+        );
+        assert_eq!(store.binding("tenant-a").expect("read"), Some(reowned));
+    }
 }

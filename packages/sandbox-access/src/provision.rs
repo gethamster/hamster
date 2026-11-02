@@ -165,6 +165,7 @@ pub async fn enroll(
         return Err(ApiError(StatusCode::CONFLICT, "issuer_audience_mismatch"));
     }
     let principal = &registration.principal;
+    let prior_owner = binding.owner_principal.clone();
     binding.tenant_principal = principal.gateway_subject();
     binding.owner_principal = registration
         .owner()
@@ -269,11 +270,14 @@ pub async fn enroll(
     {
         return Err(ApiError(StatusCode::CONFLICT, "workspace_not_owned"));
     }
+    let replaced_owner =
+        prior_owner.filter(|prior| binding.owner_principal.as_ref() != Some(prior));
     ensure_members(
         &mut client,
         &binding,
         app.config.policy_broker(),
         app.config.deployment_profile,
+        replaced_owner.as_deref(),
     )
     .await?;
     let template_version = crate::templates::ensure(
@@ -774,6 +778,51 @@ mod tests {
             first["workload_template_version"],
             retry["workload_template_version"]
         );
+        // The same authenticated enrollment replaces role subjects in place and
+        // retires the replaced owner's workspace membership.
+        let mut reowned = body.clone();
+        reowned["identity"]["owner_subject"] = json!("tenant:tenant-c:owner-2");
+        reowned["identity"]["studio_subject"] = json!("tenant:tenant-c:studio-2");
+        let updated = app
+            .clone()
+            .oneshot(call("PUT", &token, &reowned))
+            .await
+            .expect("response");
+        assert_eq!(updated.status(), StatusCode::OK);
+        let owner_gateway = |subject: &str| {
+            system_identity::Principal::new(&fixture.app.config.issuer, subject)
+                .expect("owner principal")
+                .gateway_subject()
+        };
+        let members: Vec<_> = fixture.state.members.lock().await["tenant-c"]
+            .iter()
+            .map(|member| member.principal_subject.clone())
+            .collect();
+        assert!(members.contains(&owner_gateway("tenant:tenant-c:owner-2")));
+        assert!(!members.contains(&owner_gateway("tenant:tenant-c:owner")));
+        assert_eq!(
+            fixture
+                .app
+                .store
+                .registration("tenant-c")
+                .expect("registration")
+                .and_then(|registration| registration.studio_subject),
+            Some("tenant:tenant-c:studio-2".into())
+        );
+        let mut runtime = body.clone();
+        runtime["identity"]["principal"]["subject"] = json!("tenant:tenant-c:other");
+        let changed = app
+            .clone()
+            .oneshot(call("PUT", &token, &runtime))
+            .await
+            .expect("response");
+        assert_eq!(changed.status(), StatusCode::CONFLICT);
+        let restored = app
+            .clone()
+            .oneshot(call("PUT", &token, &body))
+            .await
+            .expect("response");
+        assert_eq!(restored.status(), StatusCode::OK);
         let template_key = "tenant-c/system-agent";
         let original = fixture
             .state
