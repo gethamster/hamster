@@ -10,8 +10,9 @@ test('child descriptions skip duplicate headings and use document content', () =
   const child = { ...row, title: 'Brief', parentId: 'root', object: {kind:'artifact'} };
   assert.equal(threadListPresentation(child, {handoff:'# Brief\n\nSupport keyboard input.'}, owner).description, 'Support keyboard input.');
 });
-test('contextual fallback avoids repeating child title', () => {
-  assert.equal(threadListPresentation({...row,title:'Prototype',parentId:'root',object:{kind:'prototype'}}, {}, owner).description, 'Try the app for Calculator.');
+test('rows without real context get no filler description', () => {
+  assert.equal(threadListPresentation({...row,title:'Prototype',parentId:'root',object:{kind:'prototype'}}, {}, owner).description, '');
+  assert.equal(threadListPresentation(row, {}, {title:'Calculator'}).description, '');
 });
 test('statuses distinguish approval, incoming message, progress and no action', () => {
   assert.equal(threadListPresentation({...row,object:{kind:'artifact'}}, {}, owner).status,'Review needed');
