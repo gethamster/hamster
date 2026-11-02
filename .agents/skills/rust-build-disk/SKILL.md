@@ -26,12 +26,13 @@ this skill adds the Rust-specific setup that makes cleanup rare instead of urgen
 
 ## Set up the machine once
 
-Apply [Machine setup](references/machine-setup.md): a user-level Cargo config
-that trims debug info, disables incremental compilation, and routes `rustc`
-through sccache, plus an sccache config with a hard size cap and the slot pool as
-base directories. Confirm with `sccache --show-stats` that the cap and base
-directories loaded before relying on them. Do not commit machine paths or this
-user-level configuration to the repository.
+The repository's `.cargo/config.toml` already trims debug info and disables
+incremental compilation for every checkout. Apply
+[Machine setup](references/machine-setup.md) for the per-machine part: route
+`rustc` through sccache, with a hard size cap and the slot pool as base
+directories. Confirm with `sccache --show-stats` that the cap and base
+directories loaded before relying on them. Do not commit machine paths or the
+sccache wrapper to the repository: Cargo fails on machines without sccache.
 
 ## Place agent checkouts in the slot pool
 
@@ -65,7 +66,7 @@ runtime state, databases, or evidence stored next to a build as disposable.
 
 Incremental compilation is off so sccache can cache and target directories stay
 small. A contributor hand-iterating on one checkout can opt back in with
-`CARGO_INCREMENTAL=1`. User-level profile settings override manifest profiles, so
+`CARGO_INCREMENTAL=1`. Config-file profile settings override manifest profiles, so
 `debug = "line-tables-only"` also applies where a manifest set `debug = 0`; that
 keeps file and line backtraces at a small size cost. Workspace crates that change
 between checkouts still compile per checkout; the cache saves the dependencies.

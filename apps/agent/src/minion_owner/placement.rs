@@ -29,6 +29,8 @@ pub enum Phase {
     Stopped,
     Starting,
     Failed,
+    /// The provider accepted deletion; the environment never serves again.
+    Deleting,
     Other,
 }
 

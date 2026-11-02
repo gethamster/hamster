@@ -422,6 +422,31 @@ impl Authorization {
         sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) VALUES($1,$2,$3,$4,$5)").bind(org).bind(actor).bind(resource).bind(action).bind(data).execute(&mut *conn).await?;
         Ok(())
     }
+    /// Working access for a member who accepted an invitation: without it an invited
+    /// person signs in to an organization in which they can do nothing until an
+    /// administrator grants a role by hand. A suspended membership gains nothing.
+    pub async fn grant_invited_member_in_tx(
+        &self,
+        conn: &mut PgConnection,
+        org: Uuid,
+        user: Uuid,
+    ) -> AppResult<()> {
+        let active: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM memberships WHERE org_id=$1 AND user_id=$2 AND active)",
+        )
+        .bind(org)
+        .bind(user)
+        .fetch_one(&mut *conn)
+        .await?;
+        if !active {
+            return Ok(());
+        }
+        for role in INVITED_MEMBER_ROLES {
+            self.internal_grant(conn, org, org, user, role, "invitation", false)
+                .await?;
+        }
+        Ok(())
+    }
     pub async fn grant_owner_in_tx(
         &self,
         conn: &mut PgConnection,
@@ -772,6 +797,10 @@ fn bootstrap_organization_id(existing: Option<Uuid>, configured: Option<&str>) -
         None => Ok(Uuid::new_v4()),
     }
 }
+
+/// Built-in roles an accepted invitation grants at the organization: read, comment,
+/// create and edit work, and run agents and builds.
+const INVITED_MEMBER_ROLES: [&str; 2] = ["Editor", "Executor"];
 
 async fn seed_roles(conn: &mut PgConnection, org: Uuid) -> AppResult<()> {
     let templates: Vec<(&str, Vec<&str>)> = vec![

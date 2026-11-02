@@ -69,6 +69,11 @@ contributor pack. The former BeautifulRust-only copy is superseded by the pinned
 oss-delivery pack, including its adapted Rust skills and preserved MIT licenses.
 [rust-build-disk](.agents/skills/rust-build-disk/SKILL.md) is repository-local,
 outside the pinned pack: apply it when creating Rust worktrees or agent runs.
+Build size settings live in `.cargo/config.toml`. Before the first Rust build on
+a machine, run `sccache --show-stats`; if sccache is missing or shows no cache
+size cap, apply its
+[machine setup](.agents/skills/rust-build-disk/references/machine-setup.md)
+for the user and report what changed.
 [pre-pr](.agents/skills/pre-pr/SKILL.md) is also repository-local: apply it before
 opening or updating a pull request. A pull request adds at most one Studio migration.
 [provider-profiles](.agents/skills/provider-profiles/SKILL.md) is repository-local:

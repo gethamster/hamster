@@ -1120,10 +1120,14 @@ pub(super) async fn complete(
     }
     super::tenant_roles::synchronize(s, &mut tx, user, tenant_role).await?;
     for inv in invitations {
+        let org = inv.get::<Uuid, _>("org_id");
         sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING")
-            .bind(inv.get::<Uuid, _>("org_id"))
+            .bind(org)
             .bind(user)
             .execute(&mut *tx)
+            .await?;
+        s.authz
+            .grant_invited_member_in_tx(&mut tx, org, user)
             .await?;
     }
     sqlx::query("DELETE FROM identity_invitations WHERE issuer=$1 AND subject=$2 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())").bind(&z.config.issuer).bind(sub).execute(&mut *tx).await?;

@@ -46,17 +46,14 @@ pub struct Record {
     pub claude_subscription: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_sign_in: Option<bool>,
+    /// SHA-256 of the organization execution grant this generation booted with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replaced: Vec<Value>,
     /// Fields written by earlier owners are kept, not discarded.
     #[serde(flatten)]
     pub retained: Map<String, Value>,
-}
-
-impl Record {
-    pub fn is_workspace(&self) -> bool {
-        self.kind.as_deref() == Some("workspace")
-    }
 }
 
 pub fn workspace_key(project: &str) -> String {
@@ -176,7 +173,7 @@ mod tests {
             "modelProvider":true,"providerGeneration":3}}"#;
         let records: BTreeMap<String, Record> = serde_json::from_str(text).unwrap();
         assert_eq!(records["1f0c"].generation, Some(2));
-        assert!(records["workspace:p"].is_workspace());
+        assert_eq!(records["workspace:p"].kind.as_deref(), Some("workspace"));
         assert_eq!(
             records["workspace:p"].retained["providerGeneration"],
             Value::from(3)
