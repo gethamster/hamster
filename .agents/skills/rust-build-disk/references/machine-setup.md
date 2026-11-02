@@ -12,14 +12,11 @@ merge into `~/.cargo/config.toml`, preserving existing entries:
 ```toml
 [build]
 rustc-wrapper = "sccache"
-incremental = false
-
-[profile.dev]
-debug = "line-tables-only"
-
-[profile.dev.package."*"]
-debug = false
 ```
+
+The repository's `.cargo/config.toml` supplies the debug-info and incremental
+settings. To apply them to other projects too, copy its `[build]` and
+`[profile.dev]` entries into this file.
 
 ## sccache
 

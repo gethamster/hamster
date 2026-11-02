@@ -348,7 +348,7 @@ impl Owner {
                 Presence::Unknown(error) => bail!("provider presence unknown: {error}"),
                 // Stuck in another phase: a provider restart keeps its files; one that
                 // does not come back is deleted (its key is already revoked).
-                Presence::Starting(_) => {
+                Presence::Starting(_) | Presence::Failed(_) => {
                     self.unforward(thread).await;
                     let authority = self.authority(thread)?;
                     let restarted = async {
@@ -373,7 +373,7 @@ impl Owner {
                             // Delete only what the provider confirms is still stuck: an
                             // unanswered restart (for example a 429) is retried instead.
                             match self.presence(&prior).await {
-                                Presence::Starting(_) => {
+                                Presence::Starting(_) | Presence::Failed(_) => {
                                     self.placement
                                         .delete(&authority, &prior.name, &sandbox)
                                         .await?
@@ -490,9 +490,13 @@ impl Owner {
             .await?;
         let binding = boot::Binding::thread(&activation, sandbox, &record.name, generation)?;
         let (verify_key, principal) = boot::verifier(&activation)?;
+        // Recorded before booting for the same reason as a workspace generation.
         self.store.update(thread, |r| Record {
             verify_key: Some(verify_key),
             system_principal: Some(principal),
+            sandbox_id: Some(sandbox.to_owned()),
+            generation: Some(generation),
+            binding_id: Some(binding.binding_id.clone()),
             ..r
         })?;
         self.boot(thread, &binding, &activation).await?;
@@ -501,12 +505,6 @@ impl Owner {
         self.publish_route(thread)?;
         self.api(json!({"action": "ready", "threadId": thread, "generation": generation}))
             .await?;
-        self.store.update(thread, |r| Record {
-            sandbox_id: Some(sandbox.to_owned()),
-            generation: Some(generation),
-            binding_id: Some(binding.binding_id.clone()),
-            ..r
-        })?;
         self.store.record(
             json!({"event": "ready", "threadId": thread, "sandboxName": record.name,
             "sandboxId": sandbox, "generation": generation, "bindingId": binding.binding_id,
@@ -781,6 +779,20 @@ impl Owner {
             match presence::classify(None, lookup.clone()) {
                 Presence::Missing(_) => None,
                 Presence::Unknown(error) => bail!("cannot reconcile the earlier launch: {error}"),
+                // A launch that reached the terminal Error phase never serves: discard
+                // it; the paced retry then places this allocation afresh.
+                Presence::Failed(_) => {
+                    let found = lookup
+                        .map_err(anyhow::Error::msg)?
+                        .context("failed sandbox vanished")?;
+                    self.placement
+                        .delete(&authority, &record.name, &found.id)
+                        .await?;
+                    self.store
+                        .record(json!({"event": "failed_sandbox_deleted", "subject": key,
+                        "sandboxName": record.name, "sandboxId": found.id}));
+                    bail!("discarded the earlier launch in its terminal Error phase");
+                }
                 _ => {
                     let found = lookup
                         .map_err(anyhow::Error::msg)?
@@ -881,9 +893,17 @@ impl Owner {
         let binding =
             boot::Binding::workspace(&activation, project, sandbox, &record.name, generation)?;
         let (verify_key, principal) = boot::verifier(&activation)?;
+        // System now holds this generation as starting. Record it before booting so a
+        // failed boot is reconciled, and reported lost, as this generation rather than
+        // the superseded one System would reject as stale.
+        let execution = boot::execution_sha256(&self.config.root)?;
         self.store.update(&key, |r| Record {
             verify_key: Some(verify_key),
             system_principal: Some(principal),
+            sandbox_id: Some(sandbox.to_owned()),
+            generation: Some(generation),
+            binding_id: Some(binding.binding_id.clone()),
+            execution_sha256: Some(execution),
             ..r
         })?;
         self.boot(&key, &binding, &activation).await?;
@@ -894,12 +914,6 @@ impl Owner {
             json!({"action": "workspace_ready", "projectId": project, "generation": generation}),
         )
         .await?;
-        self.store.update(&key, |r| Record {
-            sandbox_id: Some(sandbox.to_owned()),
-            generation: Some(generation),
-            binding_id: Some(binding.binding_id.clone()),
-            ..r
-        })?;
         self.store
             .record(json!({"event": "workspace_ready", "projectId": project,
             "sandboxName": record.name, "sandboxId": sandbox, "generation": generation,
@@ -931,8 +945,11 @@ impl Owner {
     }
 
     async fn presence(&self, record: &Record) -> Presence {
+        // A record from before placement authority names a sandbox this owner cannot
+        // reach or serve (it was placed outside sandbox access). It is lost; System's
+        // replacement carries the authority for the new environment.
         let Some(authority) = &record.authority else {
-            return Presence::Unknown("record lacks its placement authority".into());
+            return Presence::Missing("record predates placement authority");
         };
         let lookup = self
             .placement
@@ -957,7 +974,7 @@ impl Owner {
         // An unanswered lookup says nothing about the sandbox: keep the window.
         if !matches!(
             observed,
-            Presence::Starting(_) | Presence::Ready | Presence::Unknown(_)
+            Presence::Starting(_) | Presence::Failed(_) | Presence::Ready | Presence::Unknown(_)
         ) {
             self.starting_since.remove(key);
         }
@@ -972,7 +989,7 @@ impl Owner {
                     "generation": generation, "error": error}));
                 false
             }
-            Presence::Starting(phase) => {
+            Presence::Starting(phase) | Presence::Failed(phase) => {
                 self.not_serving(key, &record, generation, &format!("sandbox stayed {phase}"))
                     .await;
                 false
@@ -998,6 +1015,21 @@ impl Owner {
                 {
                     let _ = self.start_relay(key, binding, generation);
                     let _ = self.publish_route(key);
+                }
+                // A changed execution grant needs a new workspace generation.
+                if record.kind.as_deref() == Some("workspace")
+                    && boot::execution_sha256(&self.config.root).is_ok_and(|current| {
+                        boot::grant_changed(record.execution_sha256.as_deref(), &current)
+                    })
+                {
+                    self.report_lost(
+                        key,
+                        &record,
+                        generation,
+                        "organization execution grant changed",
+                    )
+                    .await;
+                    return false;
                 }
                 // One probe: each opens a placement connection, which access rate-limits.
                 if boot::healthy(&self.http, record.port, 1).await.is_ok() {

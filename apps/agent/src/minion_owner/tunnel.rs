@@ -1,5 +1,7 @@
 //! Owner-local loopback ports bridged to one port inside an environment.
-//! Each accepted connection opens its own authorized ForwardTcp stream.
+//! Each accepted connection opens its own authorized ForwardTcp stream, which
+//! ends when either side ends: the gateway holds a bounded number of relays per
+//! sandbox, so a closed local connection must release its stream at once.
 use super::placement::{Authority, Placement};
 use anyhow::Result;
 use futures::StreamExt;
@@ -47,7 +49,7 @@ async fn bridge(
     let mut inbound = placement
         .forward(authority, name, id, target, Box::pin(outbound))
         .await?;
-    let upload = tokio::spawn(async move {
+    let upload = async move {
         let mut buffer = vec![0u8; 64 * 1024];
         while let Ok(read) = reader.read(&mut buffer).await {
             if read == 0
@@ -59,13 +61,124 @@ async fn bridge(
                 break;
             }
         }
-    });
-    while let Some(Ok(chunk)) = inbound.next().await {
-        if writer.write_all(&chunk).await.is_err() {
-            break;
+    };
+    let download = async {
+        while let Some(Ok(chunk)) = inbound.next().await {
+            if writer.write_all(&chunk).await.is_err() {
+                break;
+            }
         }
+    };
+    // Whichever side finishes first ends the connection; dropping the inbound
+    // stream cancels the ForwardTcp call and frees its gateway relay.
+    tokio::select! {
+        () = upload => {}
+        () = download => {}
     }
-    upload.abort();
+    drop(inbound);
     let _ = writer.shutdown().await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::minion_owner::placement::{Create, Inbound, Sandbox};
+    use async_trait::async_trait;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    /// A sandbox port that never closes its side, like a keep-alive HTTP server.
+    #[derive(Default)]
+    struct Silent {
+        open: Arc<AtomicUsize>,
+    }
+
+    struct Guard(Arc<AtomicUsize>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    #[async_trait]
+    impl Placement for Silent {
+        async fn sandbox(&self, _: &Authority, _: &str) -> Result<Option<Sandbox>> {
+            unimplemented!()
+        }
+        async fn create(&self, _: &Authority, _: &Create<'_>) -> Result<Sandbox> {
+            unimplemented!()
+        }
+        async fn start(&self, _: &Authority, _: &str, _: &str) -> Result<()> {
+            unimplemented!()
+        }
+        async fn stop(&self, _: &Authority, _: &str, _: &str) -> Result<Sandbox> {
+            unimplemented!()
+        }
+        async fn delete(&self, _: &Authority, _: &str, _: &str) -> Result<()> {
+            unimplemented!()
+        }
+        async fn exec(
+            &self,
+            _: &Authority,
+            _: &str,
+            _: &str,
+            _: Vec<String>,
+            _: Vec<u8>,
+        ) -> Result<()> {
+            unimplemented!()
+        }
+        async fn forward(
+            &self,
+            _: &Authority,
+            _: &str,
+            _: &str,
+            _: u16,
+            _: adam::BoxStream<'static, bytes::Bytes>,
+        ) -> Result<Inbound> {
+            self.open.fetch_add(1, Ordering::SeqCst);
+            let guard = Guard(self.open.clone());
+            Ok(Box::pin(futures::stream::unfold(
+                guard,
+                |guard| async move {
+                    futures::future::pending::<()>().await;
+                    Some((Ok(bytes::Bytes::new()), guard))
+                },
+            )))
+        }
+    }
+
+    #[tokio::test]
+    async fn closed_local_connection_releases_its_forward() {
+        let placement = Arc::new(Silent::default());
+        let open = placement.open.clone();
+        let probe = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let local = probe.local_addr().unwrap().port();
+        drop(probe);
+        let task = super::open(
+            placement,
+            Authority::default(),
+            "tw-test".into(),
+            "id".into(),
+            1,
+            local,
+        )
+        .await
+        .unwrap();
+        for _ in 0..3 {
+            let mut client = tokio::net::TcpStream::connect(("127.0.0.1", local))
+                .await
+                .unwrap();
+            client.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
+            drop(client);
+        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while open.load(Ordering::SeqCst) != 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("every closed connection released its forward stream");
+        task.abort();
+    }
 }
