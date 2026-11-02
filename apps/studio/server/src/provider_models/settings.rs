@@ -52,11 +52,6 @@ async fn save(
     if input.scope == "instance" && !instance_admin(&state, &user).await? {
         return Err(AppError::Forbidden);
     }
-    if input.scope == "personal" && input.role == "system" {
-        return Err(invalid(
-            "System uses an instance model. Personal models apply to private Discovery and Delivery work.",
-        ));
-    }
     let owner = (input.scope == "personal").then_some(user.user_id);
     match (input.connection_id, input.model_id) {
         (None, None) => {

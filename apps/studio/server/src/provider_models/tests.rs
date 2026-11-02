@@ -45,7 +45,45 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         )
         .await
         .status(),
-        StatusCode::BAD_REQUEST
+        StatusCode::OK
+    );
+    let default_context = ExecutionContext {
+        organization_id: org,
+        actor_id: actor,
+        initiating_actor_id: actor,
+        conversation_id: None,
+        audience: vec![actor],
+        project_id: None,
+        resource_id: None,
+        policy_revision: 0,
+        automation_grant_id: None,
+        external_grant_id: None,
+        capabilities: vec![],
+    };
+    assert!(
+        selection::for_scope(&state, &default_context, false, "system")
+            .await?
+            .is_none()
+    );
+    assert_eq!(
+        selection::for_scope(&state, &default_context, true, "discovery")
+            .await?
+            .unwrap()
+            .connection_id,
+        personal
+    );
+    assert_eq!(
+        http(
+            &app,
+            "/api/v1/models/settings",
+            json!({"scope":"personal","role":"system","connectionId":null,"modelId":null}),
+            None,
+            &cookie,
+            csrf
+        )
+        .await
+        .status(),
+        StatusCode::OK
     );
     assert_eq!(
         http(

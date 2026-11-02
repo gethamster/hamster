@@ -2173,7 +2173,7 @@ CREATE TABLE public.provider_model_defaults (
     model_id text NOT NULL,
     updated_by uuid NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT provider_model_defaults_check CHECK ((((scope = 'personal'::text) AND (owner_user_id IS NOT NULL) AND (role <> 'system'::text)) OR ((scope = 'instance'::text) AND (owner_user_id IS NULL)))),
+    CONSTRAINT provider_model_defaults_check CHECK ((((scope = 'personal'::text) AND (owner_user_id IS NOT NULL)) OR ((scope = 'instance'::text) AND (owner_user_id IS NULL)))),
     CONSTRAINT provider_model_defaults_model_id_check CHECK (((length(model_id) >= 1) AND (length(model_id) <= 256))),
     CONSTRAINT provider_model_defaults_role_check CHECK ((role = ANY (ARRAY['system'::text, 'discovery'::text, 'delivery'::text]))),
     CONSTRAINT provider_model_defaults_scope_check CHECK ((scope = ANY (ARRAY['personal'::text, 'instance'::text]))),
