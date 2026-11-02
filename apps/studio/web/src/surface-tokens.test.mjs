@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const css = readFileSync(new URL("./index.css", import.meta.url), "utf8");
+// Merges every top-level `selector {` block; nested @media overrides are skipped.
 function variables(selector) {
-  const source = css.slice(css.indexOf(`${selector} {`)).split("}")[0];
+  const blocks = css.split(`\n${selector} {`).slice(1).map((block) => block.split("}")[0]);
   return Object.fromEntries(
-    [...source.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map(([, key, value]) => [
+    blocks.flatMap((source) => [...source.matchAll(/(--[\w-]+):\s*([^;]+);/g)]).map(([, key, value]) => [
       key,
       value.trim(),
     ]),
