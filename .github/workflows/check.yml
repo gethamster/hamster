@@ -33,7 +33,8 @@ jobs:
           base, head = os.environ['BASE_SHA'], os.environ['HEAD_SHA']
           release_paths = {'distribution/tracks.json', '.github/workflows/release-tracks.yml',
                            'scripts/release_production_tests.py', 'scripts/release_production_tests_test.py',
-                           'scripts/release_tenant_setup.py',
+                           'scripts/release_tenant_setup.py', 'scripts/release_fixture_kubernetes.py',
+                           'scripts/test_release_fixture_kubernetes.py',
                            'scripts/test_release_tenant_setup.py'}
           release_tools = False
           if not base or set(base) == {'0'}:
@@ -96,6 +97,7 @@ jobs:
           python3 -B scripts/update-release-tracks-test.py release-tools/scripts
           python3 -B scripts/release_production_tests_test.py
           python3 -B scripts/test_release_tenant_setup.py
+          python3 -B scripts/test_release_fixture_kubernetes.py
           node --test scripts/release-public-smoke.test.mjs
   system:
     needs: [changes, release-tools, system-runtime]
