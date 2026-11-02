@@ -478,10 +478,12 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
         .filter(|g| *g > 0)
         .ok_or_else(|| AppError::Invalid("Provide the provider generation.".into()))?;
     let mut tx = state.pool.begin().await?;
-    let env = sqlx::query("SELECT e.phase,e.generation,e.sandbox_id,w.conversation_id,w.org_id,w.actor_id,w.workspace_id FROM team_minion_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.thread_id=$1 FOR UPDATE OF e")
+    let env = sqlx::query("SELECT e.phase,e.generation,e.sandbox_id,e.wake_requested_at IS NOT NULL AS replacement_requested,e.lost_reason,w.conversation_id,w.org_id,w.actor_id,w.workspace_id,w.progress FROM team_minion_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.thread_id=$1 FOR UPDATE OF e")
         .bind(thread).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
     let phase: String = env.get("phase");
     let current: i64 = env.get("generation");
+    // A provider-confirmed loss requests one replacement environment (ADR 0010).
+    let replacing = phase == "lost" && env.get::<bool, _>("replacement_requested");
     let result = match action {
         "activate" => {
             let sandbox = text(input, "sandboxId", 256)?;
@@ -507,13 +509,16 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
             } else {
                 // One owner wins a wake: the provider generation must advance from the
                 // recorded one, and a sleeping thread keeps its provider identity.
-                if generation <= current || !matches!(phase.as_str(), "requested" | "suspended") {
+                if generation <= current
+                    || !(matches!(phase.as_str(), "requested" | "suspended") || replacing)
+                {
                     return Err(AppError::Conflict(
                         "Stale or concurrent thread environment owner.".into(),
                     ));
                 }
                 if let Some(prior) = env.get::<Option<String>, _>("sandbox_id")
                     && prior != sandbox
+                    && !replacing
                 {
                     return Err(AppError::Conflict(
                         "Thread sandbox identity changed; explicit recovery is required.".into(),
@@ -527,6 +532,9 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                 // Deliveries wait until the owner confirms this generation's process is serving.
                 sqlx::query("UPDATE team_minion_environments SET phase='starting',generation=$2,sandbox_id=$3,sandbox_name=$4,route_url=$5,wake_requested_at=NULL,updated_at=now() WHERE thread_id=$1")
                     .bind(thread).bind(generation).bind(sandbox).bind(name).bind(route).execute(&mut *tx).await?;
+                if replacing {
+                    replacement_continuation(&mut tx, thread, &env, current, sandbox).await?;
+                }
                 binding
             };
             json!({"bindingId":binding,"key":binding_key(&service_secret()?, binding)?,
@@ -577,9 +585,11 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
             json!({"suspended":true,"threadId":thread,"generation":generation,"draftCheckpoint":checkpoint})
         }
         "lost" => {
-            // The owner observed the provider sandbox missing. Revoke its key and
-            // hold the work; files and sessions are not silently replaced.
+            // The owner observed the provider sandbox missing. Revoke its key. A
+            // provider-confirmed loss requests one replacement generation; any
+            // other report holds the work for explicit recovery.
             let reason = text(input, "reason", 200)?;
+            let confirmed = input["confirmed"].as_bool() == Some(true);
             if current != generation || phase == "lost" {
                 return Err(AppError::Conflict(
                     "Only the current generation can be recorded lost.".into(),
@@ -587,11 +597,13 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
             }
             sqlx::query("UPDATE team_minion_bindings SET state='revoked',revoked_at=now(),revoke_reason='provider_lost' WHERE thread_id=$1 AND state='active'")
                 .bind(thread).execute(&mut *tx).await?;
-            sqlx::query("UPDATE team_minion_environments SET phase='lost',lost_reason=$2,wake_requested_at=NULL,updated_at=now() WHERE thread_id=$1")
-                .bind(thread).bind(reason).execute(&mut *tx).await?;
-            sqlx::query("UPDATE team_work SET state='blocked',progress='Thread environment was lost; explicit recovery is required.',updated_at=now() WHERE thread_id=$1")
-                .bind(thread).execute(&mut *tx).await?;
-            json!({"lost":true,"threadId":thread,"generation":generation})
+            sqlx::query("UPDATE team_minion_environments SET phase='lost',lost_reason=$2,wake_requested_at=CASE WHEN $3 THEN now() END,updated_at=now() WHERE thread_id=$1")
+                .bind(thread).bind(reason).bind(confirmed).execute(&mut *tx).await?;
+            if !confirmed {
+                sqlx::query("UPDATE team_work SET state='blocked',progress='Thread environment was lost; explicit recovery is required.',updated_at=now() WHERE thread_id=$1")
+                    .bind(thread).execute(&mut *tx).await?;
+            }
+            json!({"lost":true,"threadId":thread,"generation":generation,"replacing":confirmed})
         }
         _ => return Err(AppError::Invalid("Unknown lifecycle action.".into())),
     };
@@ -599,16 +611,55 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
     activation_identity(state, result).await
 }
 
-/// Work for the owner: provision, wake on a recorded request, or stop after quiescence.
+/// Replacement generations start with a bounded continuation: the durable thread
+/// history and bound baseline remain in System, but files never checkpointed out
+/// of the lost sandbox are gone, and the new generation is told so explicitly.
+async fn replacement_continuation(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    thread: Uuid,
+    env: &sqlx::postgres::PgRow,
+    lost_generation: i64,
+    sandbox: &str,
+) -> AppResult<()> {
+    let progress: String = env.get("progress");
+    let text = format!(
+        "System replaced this thread's environment after the provider confirmed generation {lost_generation} ({}) was lost: {}. Continue the same accepted scope from the bound knowledge baseline on disk and this conversation's history. Files that were not committed, pushed or published from the lost sandbox are not recovered: re-establish them, rerun validation, and record any loss with system_team_progress before completing. Last recorded progress: {}",
+        env.get::<Option<String>, _>("sandbox_id")
+            .unwrap_or_default(),
+        env.get::<Option<String>, _>("lost_reason")
+            .unwrap_or_default(),
+        if progress.is_empty() {
+            "none"
+        } else {
+            progress.as_str()
+        },
+    );
+    sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,operation_id) VALUES($1,$2,$3,$4)")
+        .bind(Uuid::new_v4())
+        .bind(thread)
+        .bind(text)
+        .bind(format!("replacement:{lost_generation}:{sandbox}"))
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("UPDATE team_work SET progress=$2,updated_at=now() WHERE thread_id=$1")
+        .bind(thread)
+        .bind(format!("Environment replaced after provider-confirmed loss of generation {lost_generation}; uncheckpointed sandbox files were not recovered."))
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// Work for the owner: provision, wake on a recorded request, replace a confirmed
+/// lost environment, or stop after quiescence.
 async fn pending(state: &AppState) -> AppResult<Value> {
-    let rows = sqlx::query("SELECT e.thread_id,e.phase,e.generation,e.sandbox_id,e.sandbox_name,e.wake_requested_at,w.workspace_id,w.conversation_id,w.org_id,w.actor_id FROM team_minion_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.phase IN ('requested','quiesced') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) ORDER BY e.updated_at LIMIT 20")
+    let rows = sqlx::query("SELECT e.thread_id,e.phase,e.generation,e.sandbox_id,e.sandbox_name,e.wake_requested_at,w.workspace_id,w.conversation_id,w.org_id,w.actor_id FROM team_minion_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.phase IN ('requested','quiesced') OR (e.phase IN ('suspended','lost') AND e.wake_requested_at IS NOT NULL) ORDER BY e.updated_at LIMIT 20")
         .fetch_all(&state.pool).await?;
     let work: Vec<Value> = rows
         .iter()
         .map(|r| {
             let phase: String = r.get("phase");
             json!({"threadId":r.get::<Uuid,_>("thread_id"),
-                "action":match phase.as_str(){"requested"=>"provision","quiesced"=>"stop",_=>"wake"},
+                "action":match phase.as_str(){"requested"=>"provision","quiesced"=>"stop","lost"=>"replace",_=>"wake"},
                 "generation":r.get::<i64,_>("generation"),"sandboxId":r.get::<Option<String>,_>("sandbox_id"),
                 "sandboxName":r.get::<Option<String>,_>("sandbox_name"),"workspaceId":r.get::<Uuid,_>("workspace_id"),
                 "conversationId":r.get::<Uuid,_>("conversation_id"),"organizationId":r.get::<Uuid,_>("org_id"),"actorId":r.get::<Uuid,_>("actor_id")})

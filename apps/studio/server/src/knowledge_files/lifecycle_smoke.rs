@@ -504,6 +504,8 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .await;
     assert!(matches!(lost, Err(AppError::Conflict(_))), "{lost:?}");
 
+    let finance_scope = graph_aware_context(&w, control).await?;
+    learning_loop(&w, finance_scope).await?;
     linked_document_permissions(&w, &conversations[0], &conversations[2]).await?;
 
     // Revocation: B loses project access; drafts and publication stop at once.
@@ -734,5 +736,376 @@ async fn linked_document_permissions(
     assert!(!accepted.to_string().contains("Confidential proposal"));
     let accepted = acceptance::current(&w.state, w.owner, w.org, w.project, None).await?;
     assert!(accepted.to_string().contains("Confidential proposal"));
+    Ok(())
+}
+
+fn required(package: &Value, id: Uuid) -> Option<Value> {
+    package["applicableDecisions"]
+        .as_array()?
+        .iter()
+        .chain(package["method"].as_array()?)
+        .find(|d| d["id"] == json!(id))
+        .cloned()
+}
+
+/// CONTEXT-02: graph-aware required guidance at the service boundary. A billing
+/// feature binds an accepted constraint that shares no words with the request;
+/// eleven keyed decisions, scoped methods, a pending replacement, an unreadable
+/// linked decision and the unrelated control are all reported explicitly.
+async fn graph_aware_context(w: &World, control: Uuid) -> anyhow::Result<Uuid> {
+    let id = Uuid::new_v4;
+    let (feature, ledger, hold, cadence, scope, proposal) = (id(), id(), id(), id(), id(), id());
+    let (billing_method, mobile_method) = (id(), id());
+    let keyed: Vec<Uuid> = (0..10).map(|_| id()).collect();
+    let mut files = vec![
+        json!({"id":feature,"path":"features/invoice-export.md","content":okf("Feature","Invoice CSV export","  applies_to: [invoice-export]\n  links:\n    - rel: constrained_by\n      target: ../decisions/minor-units.md\n    - rel: constrained_by\n      target: ../decisions/legal-hold.md\n    - rel: references\n      target: ../decisions/report-cadence.md\n","Exports invoices for finance.")}),
+        json!({"id":ledger,"path":"decisions/minor-units.md","content":okf("Decision","Monetary amounts are integers of minor units","  status: proposed\n","Never use floating point for money.")}),
+        json!({"id":hold,"path":"decisions/legal-hold.md","content":okf("Decision","Records under legal hold are withheld","  status: proposed\n","uniquelegalholdneedle")}),
+        json!({"id":cadence,"path":"decisions/report-cadence.md","content":okf("Decision","Monthly report cadence","  status: proposed\n","Reports are monthly.")}),
+        json!({"id":billing_method,"path":"methods/billing.md","content":okf("Method","Reconcile exported totals","  status: proposed\n  applies_to: [invoice-export]\n","Compare exported totals with the ledger.")}),
+        json!({"id":mobile_method,"path":"methods/mobile.md","content":okf("Method","Test on two device sizes","  status: proposed\n  applies_to: [mobile-app]\n","Use a phone and a tablet.")}),
+        json!({"id":scope,"path":"scope/finance-download.md","content":okf("Scope","Finance spreadsheet download","  status: proposed\n  applies_to: [invoice-export]\n  links:\n    - rel: depends_on\n      target: ../features/invoice-export.md\n","Finance downloads a spreadsheet.")}),
+    ];
+    for (i, k) in keyed.iter().enumerate() {
+        files.push(json!({"id":k,"path":format!("decisions/export-{i}.md"),"content":okf("Decision",&format!("Export rule {i}"),"  status: proposed\n  applies_to: [invoice-export]\n",&format!("Rule {i}."))}));
+    }
+    w.publish(&w.a, "context-02-seed", files).await?;
+    let accepted: Vec<Uuid> = [ledger, hold, cadence, billing_method, mobile_method, scope]
+        .into_iter()
+        .chain(keyed.iter().copied())
+        .collect();
+    for (i, file) in accepted.iter().enumerate() {
+        w.decide(
+            &format!("context-02-accept-{i}"),
+            *file,
+            w.head().await?,
+            "accept",
+        )
+        .await?;
+    }
+    w.publish(&w.b, "context-02-pending", vec![json!({"id":proposal,"path":"decisions/minor-units-v2.md","content":okf("Decision","Amounts use decimal strings",&format!("  status: proposed\n  supersedes: {ledger}\n"),"Proposed replacement.")})]).await?;
+
+    let request = "Let finance download each invoice as a spreadsheet";
+    let owner = w
+        .agent(&w.a, "knowledge.context", json!({"request":request}))
+        .await?;
+    assert_eq!(owner["selection"]["complete"], json!(true), "{owner}");
+    let linked = required(&owner, ledger).expect("linked constraint with different wording");
+    assert_eq!(linked["why"][0]["kind"], "link", "{linked}");
+    let hop = linked["why"][0]["path"]
+        .as_array()
+        .and_then(|p| p.last())
+        .cloned()
+        .unwrap();
+    assert_eq!(hop["rel"], "constrained_by", "{linked}");
+    assert_eq!(hop["from"], json!(feature));
+    assert_eq!(hop["to"], json!(ledger));
+    assert_eq!(linked["standing"], "accepted");
+    assert_eq!(linked["contentSha256"].as_str().map(str::len), Some(64));
+    assert_eq!(linked["pendingReplacements"][0]["id"], json!(proposal));
+    assert_eq!(linked["pendingReplacements"][0]["standing"], "proposed");
+    assert!(required(&owner, hold).is_some());
+    for k in &keyed {
+        assert!(
+            required(&owner, *k).is_some(),
+            "keyed decision {k} dropped: {owner}"
+        );
+    }
+    assert!(owner["applicableDecisions"].as_array().unwrap().len() > 8);
+    assert!(required(&owner, billing_method).is_some());
+    assert!(required(&owner, mobile_method).is_none());
+    assert!(ids(&owner["selection"]["excludedMethods"]).contains(&mobile_method.to_string()));
+    assert!(
+        required(&owner, cadence).is_none(),
+        "a reference became policy"
+    );
+    assert!(
+        required(&owner, control).is_none(),
+        "unrelated control leaked"
+    );
+    assert!(
+        required(&owner, proposal).is_none(),
+        "a proposal became guidance"
+    );
+
+    // B cannot read the hold decision: the gap is explicit and nothing leaks.
+    let hidden_thread = id();
+    let mut tx = w.state.pool.begin().await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$3,'thread',true,$4)")
+        .bind(hidden_thread).bind(w.org).bind(w.project).bind(w.owner).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,data) VALUES($1,$2,$3,$4,'document',$5,$6)")
+        .bind(hold).bind(w.org).bind(w.project).bind(hidden_thread).bind(w.owner)
+        .bind(json!({"format":"okf","fileId":hold,"projectId":w.project})).execute(&mut *tx).await?;
+    w.state
+        .authz
+        .grant_owner_in_tx(&mut tx, w.org, hidden_thread, w.owner)
+        .await?;
+    tx.commit().await?;
+    let member = w
+        .agent(
+            &w.b,
+            "knowledge.context",
+            json!({"request":request,"seeds":[feature]}),
+        )
+        .await?;
+    assert_eq!(member["selection"]["complete"], json!(false), "{member}");
+    let gap = &member["selection"]["unresolved"][0];
+    assert_eq!(gap["gap"], "missing_or_unreadable");
+    assert_eq!(gap["target"], "../decisions/legal-hold.md");
+    assert!(!member.to_string().contains(&hold.to_string()));
+    assert!(!member.to_string().contains("uniquelegalholdneedle"));
+    assert!(
+        required(&member, ledger).is_some(),
+        "resolvable guidance stays listed"
+    );
+    let refused = context::bind(&w.state, &w.b, scope, "Build the finance download").await;
+    assert!(
+        matches!(&refused, Err(AppError::Conflict(m)) if m.contains("missing_or_unreadable")),
+        "{refused:?}"
+    );
+    // The owner's live permissions still bind everything, pinned by exact revision.
+    let binding = context::bind(&w.state, &w.a, scope, "Build the finance download").await?;
+    let head = w.head().await?;
+    assert_eq!(binding["revision"], json!(head));
+    let pinned: Vec<&Value> = binding["decisions"].as_array().unwrap().iter().collect();
+    for must in keyed.iter().chain([&ledger, &hold]) {
+        let pin = pinned
+            .iter()
+            .find(|d| d["fileId"] == json!(must))
+            .unwrap_or_else(|| panic!("{must} missing from {binding}"));
+        assert_eq!(pin["revision"], json!(head));
+        assert_eq!(pin["contentSha256"].as_str().map(str::len), Some(64));
+        assert!(pin["why"].as_array().is_some_and(|w| !w.is_empty()));
+    }
+    assert!(!pinned.iter().any(|d| d["fileId"] == json!(control)
+        || d["fileId"] == json!(cadence)
+        || d["fileId"] == json!(proposal)));
+    let methods: Vec<String> = binding["method"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["fileId"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(
+        methods.contains(&billing_method.to_string())
+            && !methods.contains(&mobile_method.to_string()),
+        "{binding}"
+    );
+    assert_eq!(binding["selection"]["complete"], json!(true));
+
+    // A bounded walk says when it was cut short.
+    let walk = w
+        .agent(
+            &w.a,
+            "knowledge.neighbors",
+            json!({"id":feature,"direction":"out","limit":1}),
+        )
+        .await?;
+    assert_eq!(walk["complete"], json!(false));
+    assert_eq!(walk["limitReached"], json!(true));
+    let full = w
+        .agent(
+            &w.a,
+            "knowledge.neighbors",
+            json!({"id":feature,"direction":"out","depth":1,"limit":100}),
+        )
+        .await?;
+    assert_eq!(full["neighbors"].as_array().unwrap().len(), 3);
+    Ok(scope)
+}
+
+fn bound_methods(binding: &Value) -> Vec<String> {
+    binding["method"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| m["fileId"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+fn lesson(title: &str, capture: &str, extra: &str, body: &str) -> String {
+    okf(
+        "Lesson",
+        title,
+        &format!(
+            "  status: proposed\n  applies_to: [invoice-export]\n  capture_id: {capture}\n  source: [\"conversation:delivery-review/event:42\", \"result:results/finance-download.md\"]\n  rationale: A person corrected the first export.\n{extra}"
+        ),
+        body,
+    )
+}
+
+/// LEARN-02 at the service boundary: a correction becomes a proposed lesson with
+/// provenance; only the exact accepted revision changes the next relevant binding;
+/// an unrelated scope is unaffected; correction, rejection and retirement are
+/// inspectable and never self-authorized.
+async fn learning_loop(w: &World, relevant_scope: Uuid) -> anyhow::Result<()> {
+    let id = Uuid::new_v4;
+    let (first, unrelated) = (id(), id());
+    let capture = format!("correction-{}", id());
+    // An unrelated control scope with its own accepted scoped method.
+    w.publish(&w.a, "learn-02-control", vec![json!({"id":unrelated,"path":"scope/mobile-onboarding.md","content":okf("Scope","Mobile onboarding tips","  status: proposed\n  applies_to: [mobile-app]\n","Show three tips on first launch.")})]).await?;
+    w.decide(
+        "learn-02-accept-control",
+        unrelated,
+        w.head().await?,
+        "accept",
+    )
+    .await?;
+    let baseline =
+        context::bind(&w.state, &w.a, relevant_scope, "Build the finance download").await?;
+    let control_before = context::bind(&w.state, &w.a, unrelated, "Build onboarding tips").await?;
+
+    // Discovery captures the correction as a proposal; retries cannot duplicate it.
+    let body = "Spreadsheet exports start with a UTF-8 byte order mark so accented customer names open correctly; verify by opening the file, not only by parsing it.";
+    w.publish(&w.b, "learn-02-propose", vec![json!({"id":first,"path":"lessons/export-bom.md","content":lesson("Exports carry a UTF-8 byte order mark",&capture,"",body)})]).await?;
+    let duplicate = w.publish(&w.b, "learn-02-duplicate", vec![json!({"id":id(),"path":"lessons/export-bom-again.md","content":lesson("Exports carry a BOM",&capture,"",body)})]).await;
+    assert!(
+        matches!(duplicate, Err(AppError::Conflict(_))),
+        "{duplicate:?}"
+    );
+    let unscoped = w.publish(&w.b, "learn-02-unscoped", vec![json!({"id":id(),"path":"lessons/vague.md","content":okf("Lesson","Be careful",&format!("  status: proposed\n  capture_id: other-{}\n  source: [x]\n", id()),"Be careful.")})]).await;
+    assert!(
+        matches!(unscoped, Err(AppError::Invalid(_))),
+        "{unscoped:?}"
+    );
+    let proposed =
+        context::bind(&w.state, &w.a, relevant_scope, "Build the finance download").await?;
+    assert!(
+        !bound_methods(&proposed).contains(&first.to_string()),
+        "a proposal changed guidance"
+    );
+    assert_eq!(bound_methods(&proposed), bound_methods(&baseline));
+
+    // A person accepts the exact reviewed revision; a stale review is refused.
+    let reviewed = w.head().await?;
+    w.publish(
+        &w.a,
+        "learn-02-unrelated-edit",
+        vec![json!({"id":id(),"path":"notes/aside.md","content":"---\ntype: Note\n---\nAside.\n"})],
+    )
+    .await?;
+    let stale = w.decide("learn-02-stale", first, reviewed, "accept").await;
+    assert!(matches!(stale, Err(AppError::Conflict(_))), "{stale:?}");
+    let accepted = w
+        .decide("learn-02-accept", first, w.head().await?, "accept")
+        .await?;
+    let head = w.head().await?;
+    assert_eq!(accepted["revision"], json!(head));
+
+    // A fresh relevant binding now carries the lesson, pinned exactly; the
+    // unrelated control's binding is unchanged.
+    let after = context::bind(&w.state, &w.a, relevant_scope, "Build the finance download").await?;
+    let pinned = after["method"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["fileId"] == json!(first))
+        .cloned()
+        .expect("accepted lesson bound");
+    assert_eq!(pinned["revision"], json!(head));
+    assert_eq!(pinned["type"], "Lesson");
+    assert_eq!(pinned["contentSha256"].as_str().map(str::len), Some(64));
+    assert_eq!(pinned["why"][0]["kind"], "appliesTo", "{pinned}");
+    let control_after = context::bind(&w.state, &w.a, unrelated, "Build onboarding tips").await?;
+    assert_eq!(
+        bound_methods(&control_after),
+        bound_methods(&control_before),
+        "unrelated work changed"
+    );
+    assert!(!bound_methods(&control_after).contains(&first.to_string()));
+
+    // Correction: a replacement supersedes the lesson only when accepted.
+    let revised = id();
+    w.publish(&w.b, "learn-02-correct", vec![json!({"id":revised,"path":"lessons/export-bom-v2.md","content":lesson("Exports carry a BOM and CRLF line endings",&format!("{capture}-revision"),&format!("  supersedes: {first}\n"),body)})]).await?;
+    assert!(
+        bound_methods(
+            &context::bind(&w.state, &w.a, relevant_scope, "Build the finance download").await?
+        )
+        .contains(&first.to_string())
+    );
+    w.decide(
+        "learn-02-accept-correction",
+        revised,
+        w.head().await?,
+        "accept",
+    )
+    .await?;
+    let corrected = bound_methods(
+        &context::bind(&w.state, &w.a, relevant_scope, "Build the finance download").await?,
+    );
+    assert!(corrected.contains(&revised.to_string()) && !corrected.contains(&first.to_string()));
+    let old = w.agent(&w.b, "knowledge.get", json!({"id":first})).await?;
+    assert_eq!(old["document"]["status"], "superseded");
+
+    // Rejection: a rejected lesson never binds.
+    let rejected = id();
+    w.publish(&w.b, "learn-02-propose-rejected", vec![json!({"id":rejected,"path":"lessons/skip-bom.md","content":lesson("Skip the byte order mark",&format!("other-{}", id()),"",body)})]).await?;
+    w.decide("learn-02-reject", rejected, w.head().await?, "reject")
+        .await?;
+    assert!(
+        !bound_methods(
+            &context::bind(&w.state, &w.a, relevant_scope, "Build the finance download").await?
+        )
+        .contains(&rejected.to_string())
+    );
+
+    // Retirement: only an authorized person; future guidance excludes it, the
+    // bytes and receipts remain.
+    let mut tx = w.state.pool.begin().await?;
+    let denied = acceptance::decide_tx(
+        &w.state,
+        &mut tx,
+        w.b.actor_id,
+        w.org,
+        w.project,
+        None,
+        "learn-02-b-retires",
+        acceptance::Decide {
+            file_id: revised,
+            revision: w.head().await?,
+            action: "retire".into(),
+            rationale: String::new(),
+        },
+    )
+    .await;
+    tx.rollback().await?;
+    assert!(matches!(denied, Err(AppError::Forbidden)), "{denied:?}");
+    w.decide("learn-02-retire", revised, w.head().await?, "retire")
+        .await?;
+    let retired = bound_methods(
+        &context::bind(&w.state, &w.a, relevant_scope, "Build the finance download").await?,
+    );
+    assert!(!retired.contains(&revised.to_string()));
+    assert_eq!(
+        retired,
+        bound_methods(&baseline),
+        "retirement restores the prior guidance"
+    );
+    let audit = w
+        .agent(&w.a, "knowledge.get", json!({"id":revised}))
+        .await?;
+    assert_eq!(audit["document"]["status"], "retired");
+    assert_eq!(audit["document"]["standing"], "historical");
+    assert!(
+        audit["document"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("retired_by")
+    );
+    let receipts = acceptance::receipts(&w.state, w.project, revised).await?;
+    let actions: Vec<&str> = receipts
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["action"].as_str())
+        .collect();
+    assert!(
+        actions.contains(&"retire") && actions.contains(&"accept"),
+        "{receipts}"
+    );
+    let again = w
+        .decide("learn-02-retire-again", revised, w.head().await?, "retire")
+        .await;
+    assert!(matches!(again, Err(AppError::Conflict(_))), "{again:?}");
     Ok(())
 }

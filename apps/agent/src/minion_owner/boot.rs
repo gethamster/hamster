@@ -200,7 +200,7 @@ pub fn prepare(
     private_file(&files.path("minion.env"), environment.as_bytes())?;
     let mut names = vec!["binding.json", "minion.env"];
     if let Some(codex) = codex {
-        // Only the first generation: Codex refreshes its sign-in in the sandbox afterwards.
+        // Uploaded once per sandbox; Codex refreshes its sign-in there afterwards.
         private_file(&files.path("codex-auth.json"), &std::fs::read(codex)?)?;
         names.push("codex-auth.json");
     }

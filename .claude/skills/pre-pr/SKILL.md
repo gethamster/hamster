@@ -1,0 +1,13 @@
+---
+name: pre-pr
+description: >-
+  Use before opening or updating a pull request in this repository, and before
+  pushing a branch meant for one. Check the branch against the latest main,
+  keep Studio schema changes to exactly one migration per pull request, and run
+  the migration guard, schema snapshot and affected checks.
+metadata:
+  audience: "contributors"
+---
+
+Read [the canonical skill](../../../.agents/skills/pre-pr/SKILL.md).
+Follow its instructions and resolve resources from that directory.

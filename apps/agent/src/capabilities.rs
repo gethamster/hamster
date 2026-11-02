@@ -349,14 +349,14 @@ pub async fn native_tools(
             "system_team_delegate",
             "team.delegate",
             Collaboration,
-            "Start a new thread of delivery work for the requesting member. Pass scopeId, the stable ID of an accepted scope document; System binds it, every applicable accepted decision and the accepted method at one exact revision, and a thread minion delivers against that baseline. Use a stable operationId; a retry returns the same thread. Fails unless the scope is accepted: acceptance is a human Studio action."
+            "Start a new thread of delivery work for the requesting member. Pass scopeId, the stable ID of an accepted scope document; System binds it, every required accepted decision (including those linked through constrained_by/depends_on) and every applicable method at one exact revision, and refuses when required guidance is unreadable or unresolved, and a thread minion delivers against that baseline. Use a stable operationId; a retry returns the same thread. Fails unless the scope is accepted: acceptance is a human Studio action."
         );
         tool!(
             crate::knowledge_files::ContextRequest,
             "system_knowledge_context",
             "knowledge.context",
             Research,
-            "Prepare context for a feature request before acting or delegating: applicable accepted decisions (with any pending replacements), accepted method, open proposals, relevant documents, historical records, open questions and related work already underway, each at one exact revision, bounded in size. No lookup key is needed. If the request conflicts with an accepted decision, explain the decision with its path and revision and ask how to proceed; reuse related work rather than duplicating it."
+            "Prepare context for a feature request before acting or delegating. applicableDecisions and method are the complete required guidance: accepted records reached through constrained_by/depends_on links from the matched or seeded feature/scope documents, records whose applies_to matches, and methods scoped to the work; each has a why. Pass seeds with the feature or scope IDs when known. If selection.complete is false, resolve selection.unresolved (unreadable links, missing replacements, overflow) before delegating. Also returns open proposals, relevant documents, historical records, open questions and related work already underway, each at one exact revision, bounded in size. No lookup key is needed. If the request conflicts with an accepted decision, explain the decision with its path and revision and ask how to proceed; reuse related work rather than duplicating it."
         );
     }
     // Coding sessions exist only inside a thread environment (ADR 0006).

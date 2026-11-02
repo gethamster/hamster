@@ -939,6 +939,10 @@ pub struct Delegate {
 #[serde(deny_unknown_fields)]
 pub struct ContextRequest {
     pub request: String,
+    /// Optional stable IDs of the feature or scope documents the work starts from.
+    /// Their constrained_by/depends_on links become required guidance.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seeds: Vec<String>,
 }
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

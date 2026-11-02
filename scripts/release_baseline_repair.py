@@ -59,6 +59,8 @@ def restore_protected(record, config, directory, tools):
 def execute(record, envelope, rollout, storage, key, directory, tools):
     if record['status'] == 'failed_cleaned':
         return record
+    production.require(record.get('baseline_repair', {}).get('tenant_only') is not True,
+                       'Tenant initialization baseline cannot qualify or publish General release')
     config = production.configuration()
     manager = production.Manager(config)
     record = production.retry_mutation(rollout, rollout.observe, record['digest'], storage)

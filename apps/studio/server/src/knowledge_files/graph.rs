@@ -21,6 +21,21 @@ pub struct Edge {
     pub rel: String,
 }
 
+#[derive(Default)]
+pub struct Walk {
+    pub neighbors: Vec<Value>,
+    /// More matching documents existed than the result limit allowed.
+    pub limit_reached: bool,
+    /// Matching links continue beyond the depth bound.
+    pub depth_reached: bool,
+}
+
+impl Walk {
+    pub fn complete(&self) -> bool {
+        !self.limit_reached && !self.depth_reached
+    }
+}
+
 pub struct Graph {
     pub revision: Uuid,
     pub nodes: BTreeMap<Uuid, Node>,
@@ -183,7 +198,10 @@ impl Graph {
         self.edges.iter().filter(move |e| e.to == id)
     }
 
-    /// Bounded breadth-first traversal; returns (node, depth, via edge) in visit order.
+    /// Bounded breadth-first traversal; returns (node, depth, via edge) in visit
+    /// order and whether the walk reached every matching document. A walk cut short
+    /// by the result limit or the depth bound says so; it is never an exhaustive
+    /// closure unless `complete` is true.
     pub fn traverse(
         &self,
         start: Uuid,
@@ -191,14 +209,11 @@ impl Graph {
         rels: &[String],
         direction: &str,
         limit: usize,
-    ) -> Vec<Value> {
+    ) -> Walk {
         let mut seen = BTreeSet::from([start]);
         let mut queue = VecDeque::from([(start, 0)]);
-        let mut out = Vec::new();
-        while let Some((at, d)) = queue.pop_front() {
-            if d >= depth {
-                continue;
-            }
+        let mut walk = Walk::default();
+        let next = |at: Uuid| {
             let forward = matches!(direction, "out" | "both")
                 .then(|| self.outgoing(at).map(|e| (e, e.to, "out")))
                 .into_iter()
@@ -207,18 +222,30 @@ impl Graph {
                 .then(|| self.incoming(at).map(|e| (e, e.from, "in")))
                 .into_iter()
                 .flatten();
-            for (edge, next, way) in forward.chain(backward) {
-                if (!rels.is_empty() && !rels.contains(&edge.rel)) || !seen.insert(next) {
+            forward
+                .chain(backward)
+                .filter(|(edge, _, _)| rels.is_empty() || rels.contains(&edge.rel))
+        };
+        while let Some((at, d)) = queue.pop_front() {
+            if d >= depth {
+                if next(at).any(|(_, n, _)| !seen.contains(&n)) {
+                    walk.depth_reached = true;
+                }
+                continue;
+            }
+            for (edge, to, way) in next(at) {
+                if !seen.insert(to) {
                     continue;
                 }
-                if out.len() >= limit {
-                    return out;
+                if walk.neighbors.len() >= limit {
+                    walk.limit_reached = true;
+                    return walk;
                 }
-                out.push(json!({"depth":d + 1,"from":at,"rel":edge.rel,"direction":way,"document":self.summary(next)}));
-                queue.push_back((next, d + 1));
+                walk.neighbors.push(json!({"depth":d + 1,"from":at,"rel":edge.rel,"direction":way,"document":self.summary(to)}));
+                queue.push_back((to, d + 1));
             }
         }
-        out
+        walk
     }
 
     pub fn summary(&self, id: Uuid) -> Value {
