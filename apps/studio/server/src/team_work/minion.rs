@@ -743,13 +743,17 @@ pub(super) async fn with_model_providers(
         let org: Uuid = serde_json::from_value(environment["organizationId"].clone())
             .map_err(|_| AppError::Invalid("Environment organization is missing.".into()))?;
         let actor: Option<Uuid> = if environment["kind"] == "thread" {
-            Some(serde_json::from_value(environment["actorId"].clone())
-                .map_err(|_| AppError::Invalid("Environment actor is missing.".into()))?)
-        } else { None };
+            Some(
+                serde_json::from_value(environment["actorId"].clone())
+                    .map_err(|_| AppError::Invalid("Environment actor is missing.".into()))?,
+            )
+        } else {
+            None
+        };
         if let std::collections::hash_map::Entry::Vacant(entry) = selected.entry((org, actor)) {
             entry.insert(crate::providers::selected(&state.pool, org, actor).await?);
         }
-        let providers = &selected[&(org,actor)];
+        let providers = &selected[&(org, actor)];
         environment["modelProviders"] = json!(providers.values().collect::<Vec<_>>());
         environment["providerSlots"] = json!(providers);
     }

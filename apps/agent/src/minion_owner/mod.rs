@@ -310,10 +310,6 @@ impl Owner {
             (Want::Run, _, _) => {
                 let generation = env["generation"].as_i64().context("generation")?;
                 let providers_changed = providers::bindings_changed(env);
-                if providers_changed {
-                    // Verify this live generation before changing its attachments.
-                    self.next_check.remove(&key);
-                }
                 if self.check(&key, generation).await && providers_changed {
                     self.refresh_provider_bindings(env).await?;
                 }

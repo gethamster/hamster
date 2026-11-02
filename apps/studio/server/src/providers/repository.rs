@@ -73,7 +73,9 @@ pub(crate) async fn selected(
     org: Uuid,
     actor: Option<Uuid>,
 ) -> AppResult<std::collections::BTreeMap<String, String>> {
-    let Ok(tenant) = tenant() else { return Ok(Default::default()); };
+    let Ok(tenant) = tenant() else {
+        return Ok(Default::default());
+    };
     if let Some(actor) = actor {
         import_legacy(pool, actor).await?;
     }
