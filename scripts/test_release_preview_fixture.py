@@ -65,6 +65,8 @@ class MetadataTests(unittest.TestCase):
 class FixtureTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        import grpc
+        cls.grpc = grpc
         cls.protocol = fixture.protocol()
         cls.messages, _ = cls.protocol.__enter__()
 
@@ -87,9 +89,13 @@ class FixtureTests(unittest.TestCase):
         fixture.save(self.config['bearer_file'], {'access_token': 'private-test-token', 'expires_at': 1200})
         self.state = self.root / 'state.json'
 
-    def stub(self, fault=None):
+    def stub(self, fault=None, existing=False):
         test = self
         messages = self.messages
+
+        class Missing(test.grpc.RpcError):
+            def code(self):
+                return test.grpc.StatusCode.NOT_FOUND
 
         class Stub:
             creates = 0
@@ -105,6 +111,7 @@ class FixtureTests(unittest.TestCase):
                     created_from_workload_template=dict(name='system-agent', resource_version='1'),
                     status=dict(phase=messages.SANDBOX_PHASE_READY))
                 self.fail_once = fault == 'unknown-create'
+                self.exists = existing
 
             def CreateSandbox(self, request, metadata, timeout):
                 self.creates += 1
@@ -112,13 +119,20 @@ class FixtureTests(unittest.TestCase):
                 test.assertEqual(request.request_id, self.record['create_request_id'])
                 test.assertEqual(request.workspace_scope.workspace, test.config['tenant_id'])
                 test.assertEqual(dict(metadata)['x-studio-conversation-id'], test.config['conversation_id'])
+                if fault == 'create-error':
+                    raise Missing()
                 if self.fail_once:
                     self.fail_once = False
                     raise TimeoutError('unknown committed result')
+                self.exists = True
                 return messages.SandboxResponse(sandbox=self.sandbox)
 
             def GetSandbox(self, request, metadata, timeout):
                 self.gets += 1
+                test.assertEqual(request.name, self.record['sandbox_name'])
+                test.assertEqual(request.workspace_scope.workspace, test.config['workspace'])
+                if not self.exists:
+                    raise Missing()
                 return messages.SandboxResponse(sandbox=self.sandbox)
 
             def ForwardTcp(self, frames, metadata, timeout):
@@ -141,8 +155,51 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(result['phase'], 'ready')
         self.assertEqual(self.seed(stub), result)
         self.assertEqual(stub.creates, 1)
+        self.assertTrue(result['create_request_succeeded'])
+        self.assertFalse(result['creation_recovered_by_lookup'])
         self.assertTrue(stub.stream.cancelled)
         self.assertNotIn('private-test-token', self.state.read_text())
+
+    def test_failed_create_adopts_fully_verified_existing_sandbox(self):
+        stub = self.stub('create-error', existing=True)
+        result = self.seed(stub)
+        self.assertEqual(stub.creates, 1)
+        self.assertEqual(result['sandbox_id'], stub.sandbox.metadata.id)
+        self.assertEqual(result['phase'], 'ready')
+        self.assertFalse(result['create_request_succeeded'])
+        self.assertTrue(result['creation_recovered_by_lookup'])
+        self.assertEqual(self.seed(stub), result)
+        self.assertEqual(stub.creates, 1)
+        self.assertTrue(stub.stream.cancelled)
+
+    def test_failed_create_rejects_foreign_existing_sandbox(self):
+        stub = self.stub('create-error', existing=True)
+        stub.sandbox.metadata.workspace = 'another-tenant'
+        with self.assertRaisesRegex(ValueError, 'ownership'):
+            self.seed(stub)
+        self.assertEqual(stub.creates, 1)
+        self.assertEqual(fixture.private_json(self.state)['phase'], 'creating')
+
+    def test_failed_lookup_preserves_original_create_error(self):
+        for status in (self.grpc.StatusCode.NOT_FOUND, self.grpc.StatusCode.PERMISSION_DENIED,
+                       self.grpc.StatusCode.UNKNOWN, self.grpc.StatusCode.UNAVAILABLE):
+            with self.subTest(status=status):
+                class LookupError(self.grpc.RpcError):
+                    def code(self):
+                        return status
+                create_error = self.grpc.RpcError('original create failure')
+                stub = self.stub()
+                def create(*args, **kwargs):
+                    stub.creates += 1
+                    raise create_error
+                def lookup(*args, **kwargs):
+                    raise LookupError()
+                stub.CreateSandbox, stub.GetSandbox = create, lookup
+                with self.assertRaises(self.grpc.RpcError) as raised:
+                    self.seed(stub)
+                self.assertIs(raised.exception, create_error)
+                self.assertEqual(stub.creates, 1)
+                self.assertEqual(fixture.private_json(self.state)['phase'], 'creating')
 
     def test_unknown_creation_resumes_exact_request(self):
         stub = self.stub('unknown-create')
