@@ -63,6 +63,9 @@ OpenShell 0.1.6-system.1 on first run, verifying the published archive digests.
 The tools live in a versioned state directory. `SUPABUILD_OPENSHELL_BIN` can select
 an explicit directory containing both tools at that qualified version; an older
 binary on `PATH` is not selected.
+For local gateway development, `SUPABUILD_OPENSHELL_GATEWAY` can select a gateway
+binary independently while keeping the pinned CLI. The launcher reports its
+actual development version; this does not change the release pin.
 
 Settings come from a gitignored `.env` in the System checkout, the usual
 Rust convention (read with `dotenvy`); copy `.env.example` to start. Variables

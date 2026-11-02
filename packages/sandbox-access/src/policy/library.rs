@@ -116,10 +116,18 @@ impl Policy {
                 );
                 name
             }
-            "RotateProviderCredential" | "GetProviderRefreshStatus" => {
+            "RotateProviderCredential" | "GetProviderRefreshStatus" | "DeleteProviderRefresh" => {
                 closed(
                     target,
-                    if self.method == "RotateProviderCredential" {
+                    if self.method == "DeleteProviderRefresh" {
+                        &[
+                            "provider",
+                            "credential_key",
+                            "workspace_scope",
+                            "request_id",
+                            "allow_missing",
+                        ]
+                    } else if self.method == "RotateProviderCredential" {
                         &[
                             "provider",
                             "credential_key",
@@ -161,7 +169,19 @@ impl Policy {
                 let Some(id) = connection_id(&name) else {
                     return Ok(None);
                 };
-                closed(target, &["provider", "workspace_scope", "request_id"])?;
+                closed(
+                    target,
+                    if self.method == "UpdateProvider" {
+                        &[
+                            "provider",
+                            "workspace_scope",
+                            "request_id",
+                            "credential_expiration_times",
+                        ]
+                    } else {
+                        &["provider", "workspace_scope", "request_id"]
+                    },
+                )?;
                 closed(&metadata, &["name"])?;
                 closed(
                     &provider,
@@ -216,6 +236,42 @@ impl Policy {
                             && value.len() <= 65_536),
                     "unsupported provider credentials"
                 );
+                if let Some(Value::Map(expirations)) = target
+                    .get_field_by_name("credential_expiration_times")
+                    .as_deref()
+                {
+                    let now = i64::try_from(
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)?
+                            .as_secs(),
+                    )?;
+                    for (key, value) in expirations {
+                        let prost_reflect::MapKey::String(key) = key else {
+                            bail!("invalid credential expiration key")
+                        };
+                        ensure!(
+                            credentials.contains_key(key),
+                            "expiration requires a replaced credential"
+                        );
+                        let Value::Message(timestamp) = value else {
+                            bail!("invalid credential expiration")
+                        };
+                        let seconds = match timestamp.get_field_by_name("seconds").as_deref() {
+                            Some(Value::I64(value)) => *value,
+                            _ => 0,
+                        };
+                        let nanos = match timestamp.get_field_by_name("nanos").as_deref() {
+                            Some(Value::I32(value)) => *value,
+                            _ => 0,
+                        };
+                        ensure!(
+                            seconds > now
+                                && seconds <= now + 366 * 24 * 3600
+                                && (0..1_000_000_000).contains(&nanos),
+                            "invalid credential expiration"
+                        );
+                    }
+                }
                 name
             }
             _ => return Ok(None),

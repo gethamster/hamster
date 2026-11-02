@@ -110,6 +110,7 @@ const STUDIO_METHODS: &[&str] = &[
     "ImportProviderProfiles",
     "DeleteProviderProfile",
     "ConfigureProviderRefresh",
+    "DeleteProviderRefresh",
     "RotateProviderCredential",
     "GetProviderRefreshStatus",
 ];

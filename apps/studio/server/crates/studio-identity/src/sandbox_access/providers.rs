@@ -163,7 +163,39 @@ impl SandboxAccess {
             }
             Err(error) => return Err(error),
         }
+        let unmanaged_expiry = material.is_empty().then_some(expires_at).flatten();
+        if unmanaged_expiry.is_some() {
+            if let Some(refresh) = &resolved.refresh {
+                match self.provider_rpc("DeleteProviderRefresh", "DeleteProviderRefreshRequest",
+                    "DeleteProviderRefreshResponse", json!({"provider":name,"credentialKey":refresh.credential,"allowMissing":true}),
+                    &nonce, member, organization).await {
+                    Ok(_) | Err(Error::Status(tonic::Code::NotFound)) => {},
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        let expirations = unmanaged_expiry
+            .map(|expiry| {
+                let timestamp = chrono::DateTime::from_timestamp(expiry, 0)
+                    .ok_or(Error::NotConfigured)?
+                    .to_rfc3339();
+                Ok::<_, Error>(
+                    credentials
+                        .keys()
+                        .map(|key| (key.clone(), json!(timestamp)))
+                        .collect::<serde_json::Map<_, _>>(),
+                )
+            })
+            .transpose()?;
         let provider = json!({"metadata":{"name":name},"type":profile,"profileWorkspace":self.workspace,"credentials":credentials,"config":resolved.config});
+        let update = |mut provider: Value| {
+            provider["type"] = json!("");
+            let mut body = json!({"provider":provider});
+            if let Some(expirations) = &expirations {
+                body["credentialExpirationTimes"] = json!(expirations);
+            }
+            body
+        };
         match self
             .provider_rpc(
                 "CreateProvider",
@@ -176,15 +208,26 @@ impl SandboxAccess {
             )
             .await
         {
-            Ok(_) => {}
+            Ok(_) => {
+                if expirations.is_some() {
+                    self.provider_rpc(
+                        "UpdateProvider",
+                        "UpdateProviderRequest",
+                        "ProviderResponse",
+                        update(provider.clone()),
+                        &nonce,
+                        member,
+                        organization,
+                    )
+                    .await?;
+                }
+            }
             Err(Error::Status(tonic::Code::AlreadyExists)) => {
-                let mut provider = provider;
-                provider["type"] = json!("");
                 self.provider_rpc(
                     "UpdateProvider",
                     "UpdateProviderRequest",
                     "ProviderResponse",
-                    json!({"provider":provider}),
+                    update(provider),
                     &nonce,
                     member,
                     organization,
@@ -193,7 +236,7 @@ impl SandboxAccess {
             }
             Err(error) => return Err(error),
         }
-        if let Some(refresh) = &resolved.refresh {
+        if let Some(refresh) = resolved.refresh.as_ref().filter(|_| !material.is_empty()) {
             let mut input = json!({"provider":name,"credentialKey":refresh.credential,"strategy":refresh.strategy,"material":material,"secretMaterialKeys":refresh.material});
             if let Some(expiry) = expires_at {
                 input["expirationTime"] = json!(

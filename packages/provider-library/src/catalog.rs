@@ -16,6 +16,7 @@ pub struct Method {
     pub name: &'static str,
     pub instruction: &'static str,
     pub fields: Vec<Field>,
+    pub flow: &'static str,
 }
 #[derive(Clone, Serialize)]
 pub struct Entry {
@@ -58,6 +59,13 @@ fn method(
         name,
         instruction,
         fields,
+        flow: "credentials",
+    }
+}
+fn sign_in(id: &'static str, fields: Vec<Field>) -> Method {
+    Method {
+        flow: "oauth",
+        ..method(id, "Sign in", "", fields)
     }
 }
 fn api(id: &'static str, name: &'static str, slot: &'static str) -> Entry {
@@ -81,22 +89,15 @@ pub fn catalog() -> Vec<Entry> {
             name: "Claude",
             category: "Subscription",
             slot: "claude-code",
-            methods: vec![method(
-                "subscription",
-                "Subscription",
-                "Run claude setup-token in your terminal and paste its token.",
-                vec![field("token", "Token", true)],
-            )],
+            methods: vec![sign_in("subscription", vec![field("token", "Token", true)])],
         },
         Entry {
             id: "codex",
             name: "Codex",
             category: "Subscription",
             slot: "codex",
-            methods: vec![method(
+            methods: vec![sign_in(
                 "subscription",
-                "Subscription",
-                "Sign in with codex login, then paste the auth.json from your Codex home directory.",
                 vec![json("authJson", "Codex auth.json")],
             )],
         },
@@ -105,18 +106,21 @@ pub fn catalog() -> Vec<Entry> {
             name: "Cursor",
             category: "Subscription",
             slot: "cursor",
-            methods: vec![method(
+            methods: vec![sign_in(
                 "subscription",
-                "Subscription",
-                "Create an API key in your Cursor dashboard. It uses your Cursor subscription.",
                 vec![field("apiKey", "API key", true)],
             )],
         },
         api("openrouter", "OpenRouter", "openrouter"),
         api("tuara", "Tuara", "tuara"),
-        api("openai", "OpenAI", "openai"),
-        api("anthropic", "Anthropic", "anthropic"),
+        api("openai", "OpenAI API Platform", "openai"),
+        api("anthropic", "Claude API Platform", "anthropic"),
     ];
+    if let Some(openrouter) = entries.iter_mut().find(|entry| entry.id == "openrouter") {
+        openrouter
+            .methods
+            .insert(0, sign_in("oauth", vec![field("apiKey", "API key", true)]));
+    }
     entries.extend([
         Entry { id: "bedrock", name: "Amazon Bedrock", category: "Cloud", slot: "bedrock", methods: vec![
             method("api-key", "API key", "", vec![field("apiKey", "API key", true), region()]),
