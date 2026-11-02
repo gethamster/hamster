@@ -20,8 +20,9 @@ use std::{
 const CALLBACK_PORT: u16 = 28797;
 
 pub struct Options {
-    /// Studio's public origin; the App's callback lives under it.
-    pub origin: String,
+    /// Studio public origins the App serves; the first is its homepage. One App
+    /// may serve a hosted Studio and local stacks alike.
+    pub origins: Vec<String>,
     /// Create the App under this GitHub organization instead of the signed-in user.
     pub organization: Option<String>,
     pub name: String,
@@ -35,53 +36,71 @@ impl Options {
                 .and_then(|i| args.get(i + 1))
                 .map(|value| value.to_string())
         };
-        let origin = value("--origin")
-            .unwrap_or(local_origin)
-            .trim_end_matches('/')
+        let mut origins: Vec<String> = args
+            .windows(2)
+            .filter(|pair| pair[0] == "--origin")
+            .map(|pair| pair[1].trim_end_matches('/').to_owned())
+            .collect();
+        if origins.is_empty() || args.contains(&"--local") {
+            origins.push(local_origin.trim_end_matches('/').to_owned());
+        }
+        origins.dedup();
+        for origin in &origins {
+            let parsed = url::Url::parse(origin).context("--origin must be a URL")?;
+            ensure!(
+                parsed.scheme() == "https"
+                    || matches!(parsed.host_str(), Some("localhost" | "127.0.0.1")),
+                "--origin must use https outside loopback"
+            );
+        }
+        let host = url::Url::parse(&origins[0])?
+            .host_str()
+            .unwrap_or("local")
+            .split('.')
+            .next()
+            .unwrap_or("local")
             .to_owned();
-        let parsed = url::Url::parse(&origin).context("--origin must be a URL")?;
-        ensure!(
-            parsed.scheme() == "https"
-                || matches!(parsed.host_str(), Some("localhost" | "127.0.0.1")),
-            "--origin must use https outside loopback"
-        );
         let suffix = &uuid::Uuid::new_v4().simple().to_string()[..6];
-        let name = value("--name").unwrap_or_else(|| {
-            format!(
-                "System {} {suffix}",
-                parsed
-                    .host_str()
-                    .unwrap_or("local")
-                    .split('.')
-                    .next()
-                    .unwrap_or("local")
-            )
-        });
         Ok(Self {
-            origin,
+            name: value("--name").unwrap_or_else(|| format!("System {host} {suffix}")),
+            origins,
             organization: value("--org"),
-            name,
         })
     }
 
-    fn local(&self, local_origin: &str) -> bool {
-        self.origin == local_origin.trim_end_matches('/')
+    fn includes(&self, local_origin: &str) -> bool {
+        self.origins
+            .iter()
+            .any(|origin| origin == local_origin.trim_end_matches('/'))
+    }
+
+    fn hosted(&self, local_origin: &str) -> Vec<&str> {
+        let local = local_origin.trim_end_matches('/');
+        self.origins
+            .iter()
+            .map(String::as_str)
+            .filter(|origin| *origin != local)
+            .collect()
     }
 }
 
 /// The App System needs: read and write code and pull requests, no webhooks.
 pub fn manifest(options: &Options) -> Value {
-    let callback = format!("{}/api/v1/github/callback", options.origin);
+    let callbacks: Vec<String> = options
+        .origins
+        .iter()
+        .map(|origin| format!("{origin}/api/v1/github/callback"))
+        .collect();
     json!({
         "name": options.name,
-        "url": options.origin,
+        "url": options.origins[0],
         "redirect_url": format!("http://127.0.0.1:{CALLBACK_PORT}/created"),
-        "callback_urls": [callback],
-        "setup_url": callback,
+        "callback_urls": callbacks,
+        "setup_url": callbacks[0],
         "setup_on_update": true,
         "request_oauth_on_install": true,
         "public": false,
-        "hook_attributes": {"url": format!("{}/api/v1/github/webhook", options.origin), "active": false},
+        "hook_attributes": {"url": format!("{}/api/v1/github/webhook", options.origins[0]), "active": false},
         "default_permissions": {"contents": "write", "pull_requests": "write", "metadata": "read"},
         "default_events": [],
     })
@@ -198,7 +217,7 @@ pub fn run(layout: &Layout, local_origin: String, args: &[&str]) -> Result<()> {
     );
     write_private(&dir.join("studio.env"), &settings)?;
     let install = format!("https://github.com/apps/{slug}/installations/new");
-    if options.local(&local_origin) {
+    if options.includes(&local_origin) {
         let dotenv = layout.dotenv();
         let existing = fs::read_to_string(&dotenv).unwrap_or_default();
         let kept: String = existing
@@ -211,16 +230,19 @@ pub fn run(layout: &Layout, local_origin: String, args: &[&str]) -> Result<()> {
             format!("{kept}\n# GitHub App {slug} (cargo dev github-app)\n{settings}"),
         )?;
         println!(
-            "Created GitHub App {slug}; its settings are in {}. Restart `cargo dev`, then in Studio open Settings → GitHub to install it on the repositories you want.",
+            "Created GitHub App {slug}; the local stack's settings are in {}. Restart `cargo dev`, then in Studio open Settings → GitHub to install it.",
             dotenv.display()
         );
-    } else {
+    }
+    let hosted = options.hosted(&local_origin);
+    if !hosted.is_empty() {
         println!(
-            "Created GitHub App {slug} for {}.\nInstall these Studio settings in that installation's private configuration (for a hosted one, the studio-environment secret; put the two files' contents in the secret store and point the *_FILE settings at the mounted paths):\n  {}\nThen install the App from Studio Settings → GitHub, or at {install}.",
-            options.origin,
+            "GitHub App {slug} also serves {}.\nPut these Studio settings in that installation's private configuration (for a hosted one, the studio-environment secret, with the two files' contents in the secret store and the *_FILE settings pointing at the mounted paths):\n  {}\nShare the App with other developers through your secret store, never the repository.",
+            hosted.join(", "),
             dir.join("studio.env").display()
         );
     }
+    println!("Install it from Studio Settings → GitHub, or at {install}.");
     Ok(())
 }
 
@@ -230,16 +252,24 @@ mod tests {
 
     #[test]
     fn manifest_requests_least_privilege_and_user_authorization() {
+        let local = "http://localhost:28765".to_owned();
         let options = Options::parse(
-            &["--origin", "https://studio.example.test/"],
-            "http://localhost:28765".into(),
+            &["--origin", "https://studio.example.test/", "--local"],
+            local.clone(),
         )
         .unwrap();
-        assert_eq!(options.origin, "https://studio.example.test");
+        assert_eq!(
+            options.origins,
+            ["https://studio.example.test", "http://localhost:28765"]
+        );
+        assert_eq!(options.hosted(&local), ["https://studio.example.test"]);
         let manifest = manifest(&options);
         assert_eq!(
-            manifest["callback_urls"][0],
-            "https://studio.example.test/api/v1/github/callback"
+            manifest["callback_urls"],
+            json!([
+                "https://studio.example.test/api/v1/github/callback",
+                "http://localhost:28765/api/v1/github/callback"
+            ])
         );
         assert_eq!(manifest["request_oauth_on_install"], true);
         assert_eq!(manifest["hook_attributes"]["active"], false);
@@ -247,8 +277,7 @@ mod tests {
             manifest["default_permissions"],
             json!({"contents": "write", "pull_requests": "write", "metadata": "read"})
         );
-        assert!(
-            Options::parse(&["--origin", "http://studio.example.test"], String::new()).is_err()
-        );
+        assert!(Options::parse(&[], local.clone()).unwrap().includes(&local));
+        assert!(Options::parse(&["--origin", "http://studio.example.test"], local).is_err());
     }
 }
