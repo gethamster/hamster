@@ -107,12 +107,6 @@ pub async fn forward(
             "invalid_sandbox_identity",
         ));
     }
-    if provider_write && !app.config.provider_broker {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "provider_broker_not_enabled",
-        ));
-    }
     if !provider_write
         && !["CreateSandbox", "GetSandbox"].contains(&method.as_str())
         && expected_id.is_none()

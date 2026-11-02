@@ -152,6 +152,13 @@ pub async fn enroll(
     registration
         .validate()
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_tenant_identity"))?;
+    // Every tenant has a lifecycle owner and a Studio; both are enrolled principals.
+    if registration.owner_subject.is_none() || registration.studio_subject.is_none() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "owner_and_studio_subjects_required",
+        ));
+    }
     if registration.principal.issuer() == app.identity.policy_principal().issuer()
         && registration.audience != app.config.audience
     {
@@ -276,6 +283,17 @@ pub async fn enroll(
         app.config.sandbox_resource_profile,
     )
     .await?;
+    // The owner places thread and team environments only from these templates.
+    for placement in &app.config.owner_placements {
+        crate::templates::ensure_named(
+            &mut client,
+            &binding,
+            &placement.template,
+            &placement.image,
+            placement.resources,
+        )
+        .await?;
+    }
     app.store
         .publish(binding.clone())
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
@@ -365,6 +383,16 @@ pub async fn remove(
         app.config.sandbox_resource_profile,
     )
     .await?;
+    for placement in &app.config.owner_placements {
+        crate::templates::remove_named(
+            &mut client,
+            &binding,
+            &placement.template,
+            &placement.image,
+            placement.resources,
+        )
+        .await?;
+    }
     membership::remove_members(&mut client, &binding, app.config.deployment_profile).await?;
     client
         .delete_workspace(request(
@@ -653,7 +681,7 @@ mod tests {
         let app = crate::router(fixture.app.clone());
         let cert = std::fs::read_to_string(&fixture.app.config.private_ca_file)
             .expect("public certificate");
-        let body = json!({"studio_ca_pem":cert,"identity":{"principal":{"issuer":fixture.app.config.issuer,"subject":"tenant:tenant-c"},"audience":fixture.app.config.audience,"issuer_ca_pem":cert}});
+        let body = json!({"studio_ca_pem":cert,"identity":{"principal":{"issuer":fixture.app.config.issuer,"subject":"tenant:tenant-c"},"audience":fixture.app.config.audience,"owner_subject":"tenant:tenant-c:owner","studio_subject":"tenant:tenant-c:studio","issuer_ca_pem":cert}});
         let call = |method: &str, credential: &str, body: &serde_json::Value| {
             Request::builder()
                 .method(method)

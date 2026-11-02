@@ -6,7 +6,6 @@
 //! It holds the lifecycle bearer and gateway configuration; neither enters a
 //! workload. System's generation checks refuse stale or concurrent owners.
 mod boot;
-mod bundle;
 mod config;
 mod ingress;
 mod model_relay;
@@ -180,16 +179,14 @@ impl Owner {
     }
 
     async fn run(mut self) -> Result<()> {
-        if self.config.restore {
-            // Restoration must not be skipped while the issuer is starting.
-            while let Err(error) = self.config.identity.access_token().await {
-                self.store
-                    .record(json!({"event": "restore_identity_pending",
-                    "error": error.to_string()}));
-                tokio::time::sleep(Duration::from_secs(2)).await;
-            }
-            self.restore().await;
+        // Restoration must not be skipped while the issuer is starting.
+        while let Err(error) = self.config.identity.access_token().await {
+            self.store
+                .record(json!({"event": "restore_identity_pending",
+                "error": error.to_string()}));
+            tokio::time::sleep(Duration::from_secs(2)).await;
         }
+        self.restore().await;
         loop {
             self.reverify().await;
             match self.api(json!({"action": "pending"})).await {
@@ -324,14 +321,10 @@ impl Owner {
                 &authority,
                 &Create {
                     name: &record.name,
-                    image: &self.config.image,
+                    template: placement::THREAD_TEMPLATE,
                     policy: &self.config.policy,
                     providers: &providers,
-                    command: if self.config.runtime_bundle.is_some() {
-                        &["/bin/sleep", "infinity"]
-                    } else {
-                        &[ENTRY]
-                    },
+                    command: &[ENTRY],
                 },
             )
             .await?;
@@ -342,7 +335,7 @@ impl Owner {
         })?;
         self.store
             .record(json!({"event": "created", "threadId": thread,
-            "sandboxName": record.name, "sandboxId": sandbox.id, "image": self.config.image,
+            "sandboxName": record.name, "sandboxId": sandbox.id, "template": placement::THREAD_TEMPLATE,
             "claudeSubscription": subscribed.then_some(member)}));
         Ok(sandbox.id)
     }
@@ -464,18 +457,6 @@ impl Owner {
             _ => None,
         };
         let files = boot::prepare(&self.config, binding, activation, codex.as_deref())?;
-        if let Some(path) = &self.config.runtime_bundle {
-            let bundle = bundle::prepare(path, &self.config.root)?;
-            self.placement
-                .upload_tree(
-                    &authority,
-                    name,
-                    id,
-                    bundle.payload(),
-                    "/sandbox/.system-runtime",
-                )
-                .await?;
-        }
         // The ready marker is uploaded last; the entry consumes this boot once.
         let (ready, rest) = files.names().split_last().context("boot files")?;
         for file in rest {
@@ -516,16 +497,6 @@ impl Owner {
                 codex_sign_in: Some(true),
                 ..r
             })?;
-        }
-        if self.config.runtime_bundle.is_some() {
-            let role = if binding.thread_id().is_some() {
-                "minion"
-            } else {
-                "chief"
-            };
-            self.placement.exec(&authority, name, id, vec!["/bin/sh".into(), "-c".into(), format!(
-                "chmod -R u+rx /sandbox/.system-runtime/bin; chmod u+x /sandbox/.system-runtime/entry.sh; nohup /sandbox/.system-runtime/entry.sh {role} >/sandbox/.system-runtime/runtime.log 2>&1 </dev/null &"
-            )], Vec::new()).await?;
         }
         Ok(())
     }
@@ -640,16 +611,7 @@ impl Owner {
         let project = text(work, "projectId")?;
         let key = workspace_key(project);
         let authority = workspace_authority(work)?;
-        let image = self
-            .config
-            .workspace_image
-            .clone()
-            .context("--workspace-image is required for team workspaces")?;
-        let policy = self
-            .config
-            .workspace_policy
-            .clone()
-            .context("--workspace-policy is required for team workspaces")?;
+        let policy = self.config.workspace_policy.clone();
         // A failed or uncertain launch leaves the intended name and port in the
         // journal. Retry that allocation, reconciling a sandbox the launch created.
         let uncertain = prior
@@ -725,14 +687,10 @@ impl Owner {
                         &authority,
                         &Create {
                             name: &record.name,
-                            image: &image,
+                            template: placement::WORKSPACE_TEMPLATE,
                             policy: &policy,
                             providers: &providers,
-                            command: if self.config.runtime_bundle.is_some() {
-                                &["/bin/sleep", "infinity"]
-                            } else {
-                                &[ENTRY, "/usr/local/bin/system-agent"]
-                            },
+                            command: &[ENTRY, "/usr/local/bin/system-agent"],
                         },
                     )
                     .await?
@@ -744,7 +702,8 @@ impl Owner {
         })?;
         self.store
             .record(json!({"event": "workspace_created", "projectId": project,
-            "sandboxName": record.name, "sandboxId": sandbox.id, "image": image}));
+            "sandboxName": record.name, "sandboxId": sandbox.id,
+            "template": placement::WORKSPACE_TEMPLATE}));
         self.boot_workspace(project, &sandbox.id, generation)
             .await?;
         self.delete_replaced(&key).await;

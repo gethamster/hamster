@@ -27,11 +27,10 @@ studio:
   replicas: 1
 # The System lifecycle owner: the only component that places thread (tm-) and
 # team workspace (tw-) sandboxes, through sandbox access with the tenant's
-# sandbox-owner principal. Images and policies must equal the pairs pinned in
-# sandbox access's owner_placements.
+# sandbox-owner principal. Their images and resources are the thread-minion and
+# team-workspace templates pinned in sandbox access's owner_placements; the
+# policies mounted here must be the same files.
 owner:
-  threadImage: ""
-  workspaceImage: ""
   # Installation model provider to attach; empty when the model broker serves models.
   modelProvider: ""
   # ConfigMap with thread-minion.yaml and team-workspace.yaml (OpenShell policies).

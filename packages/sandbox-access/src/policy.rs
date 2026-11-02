@@ -260,18 +260,26 @@ impl Policy {
         Ok(operation)
     }
 
-    /// An owner placement must be an exact operator-pinned image and native policy.
+    /// An owner placement must name an operator-pinned workload template (its image
+    /// and resources) and carry exactly that template's native policy.
     /// Returns the member providers Studio must authorize for the thread's actor.
     fn validate_placement(
         &self,
         target: &DynamicMessage,
         spec: &DynamicMessage,
     ) -> anyhow::Result<Vec<String>> {
-        closed(target, &["workspace_scope", "spec", "name", "request_id"])?;
-        closed(spec, &["template", "policy", "providers", "command"])?;
-        let template = nested(spec, "template")?;
-        closed(&template, &["image"])?;
-        let image = text(&template, "image")?;
+        closed(
+            target,
+            &[
+                "workspace_scope",
+                "spec",
+                "name",
+                "request_id",
+                "workload_template",
+            ],
+        )?;
+        closed(spec, &["policy", "providers", "command"])?;
+        let template = text(target, "workload_template")?;
         let policy = nested(spec, "policy")?;
         ensure!(
             policy.unknown_fields().next().is_none(),
@@ -281,14 +289,14 @@ impl Policy {
             .pool
             .get_message_by_name("openshell.sandbox.v1.SandboxPolicy")
             .context("missing native policy descriptor")?;
-        let pinned = self.owner.policies.iter().any(|(pinned_image, bytes)| {
-            pinned_image == &image
+        let pinned = self.owner.policies.iter().any(|(pinned_template, bytes)| {
+            pinned_template == &template
                 && DynamicMessage::decode(descriptor.clone(), bytes.as_slice())
                     .is_ok_and(|pinned| pinned == policy)
         });
         ensure!(
             pinned,
-            "placement differs from operator-pinned image and policy"
+            "placement differs from the operator-pinned template and policy"
         );
         ensure!(
             !strings(spec, "command")?.is_empty(),
@@ -509,22 +517,19 @@ mod tests {
         let policy = system_sandbox_placement_policy::SandboxPolicy::parse(PINNED)
             .expect("test fixture succeeds");
         OwnerRules {
-            policies: vec![("registry/thread@sha256:aa".into(), policy.canonical())],
+            policies: vec![("thread-minion".into(), policy.canonical())],
             installation_providers: ["vertex".to_owned()].into(),
         }
     }
-    fn placement(image: &str, policy: &str, providers: &[&str]) -> Vec<u8> {
+    fn placement(template: &str, policy: &str, providers: &[&str]) -> Vec<u8> {
         let policy = system_sandbox_placement_policy::SandboxPolicy::parse(policy)
             .expect("test fixture succeeds")
             .canonical();
         CreateSandboxRequest {
             workspace_scope: scope("mine"),
             name: "tm-0123456789ab".into(),
+            workload_template: template.into(),
             spec: Some(SandboxSpec {
-                template: Some(SandboxTemplate {
-                    image: image.into(),
-                    ..Default::default()
-                }),
                 policy: Some(
                     prost::Message::decode(policy.as_slice()).expect("test fixture succeeds"),
                 ),
@@ -544,7 +549,7 @@ mod tests {
         let operation = owner("CreateSandbox")
             .expect("test fixture succeeds")
             .accept(&placement(
-                "registry/thread@sha256:aa",
+                "thread-minion",
                 PINNED,
                 &["vertex", "claude-sub-0123456789ab"],
             ))
@@ -552,10 +557,10 @@ mod tests {
         assert_eq!(operation.providers, ["claude-sub-0123456789ab"]);
         let wider = PINNED.replace("api.anthropic.com", "example.com");
         for request in [
-            placement("registry/other@sha256:aa", PINNED, &[]),
-            placement("registry/thread@sha256:aa", &wider, &[]),
-            placement("registry/thread@sha256:aa", PINNED, &["github"]),
-            placement("registry/thread@sha256:aa", PINNED, &["claude-sub-XYZ"]),
+            placement("team-workspace", PINNED, &[]),
+            placement("thread-minion", &wider, &[]),
+            placement("thread-minion", PINNED, &["github"]),
+            placement("thread-minion", PINNED, &["claude-sub-XYZ"]),
         ] {
             assert!(
                 owner("CreateSandbox")

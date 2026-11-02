@@ -8,7 +8,7 @@
 //! so it is the documented in-sandbox exception: Studio keeps it only until the
 //! lifecycle owner collects it into its private store (`codex_handoff`), then
 //! clears it. Stored values are never returned, logged or placed on a command
-//! line. The routes are configured exactly when the installation has sandbox access.
+//! line.
 use crate::{
     AppState,
     auth::CurrentUser,
@@ -87,9 +87,6 @@ fn no_store(value: Value) -> Response {
 }
 
 async fn status(State(state): State<AppState>, user: CurrentUser) -> AppResult<Response> {
-    if access().is_none() {
-        return Ok(no_store(json!({"configured":false})));
-    }
     let row = sqlx::query(
         "SELECT claude_saved_at,codex_saved_at FROM member_coding_subscriptions WHERE user_id=$1",
     )
@@ -103,7 +100,6 @@ async fn status(State(state): State<AppState>, user: CurrentUser) -> AppResult<R
     };
     let (claude, codex) = (saved("claude_saved_at"), saved("codex_saved_at"));
     Ok(no_store(json!({
-        "configured": true,
         "claude": {"connected": claude.is_some(), "savedAt": claude},
         "codex": {"connected": codex.is_some(), "savedAt": codex},
     })))

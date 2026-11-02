@@ -68,8 +68,7 @@ export function CodingSubscriptions() {
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading subscriptions…</p>}
-    {data && !data.configured && <p role="status" className="text-sm">Coding subscriptions are not configured for this instance.</p>}
-    {data?.configured && <>
+    {data && <>
       <p className="text-sm text-muted-foreground">Coding sessions in threads you start run on your own subscription.</p>
       <DividedList>{providers.map(provider => {
         const stored = data[provider.id];

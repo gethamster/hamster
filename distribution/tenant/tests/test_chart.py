@@ -14,9 +14,7 @@ def values():
         'tenantId': '1h31c', 'publicOrigin': 'https://1h31c.tryhamster.dev',
         'images': {key: f'registry.invalid/{key}@sha256:{digest}' for key in ('studio', 'agent', 'nginx')},
         'native': {'applicationRevision': f'source:{digest}', 'deploymentId': f'build:{"b" * 32}',
-                   'workloadTemplateVersion': '1', 'guestImage': f'registry.invalid/guest@sha256:{digest}'},
-        'owner': {'threadImage': f'registry.invalid/thread-minion@sha256:{digest}',
-                  'workspaceImage': f'registry.invalid/team-workspace@sha256:{digest}'}
+                   'workloadTemplateVersion': '1', 'guestImage': f'registry.invalid/guest@sha256:{digest}'}
     }
 
 
@@ -60,7 +58,7 @@ class TenantChart(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         owner = result.stdout.split('kind: StatefulSet\nmetadata:\n  name: minion-owner', 1)[1]
         for required in ('key: sandbox-owner.json', 'value: /run/system-identity/sandbox-owner.json',
-                         '- --sandbox-access', 'thread-minion@sha256', 'medium: Memory',
+                         '- --sandbox-access', '/etc/owner-policies/thread-minion.yaml', 'medium: Memory',
                          'minion-owner.team-1h31c.svc.cluster.local:8082/'):
             self.assertIn(required, owner)
         for forbidden in ('studio.json', 'runtime.json', 'service-key.json', 'tls.key', 'STUDIO_CODING'):
@@ -71,9 +69,6 @@ class TenantChart(unittest.TestCase):
     def test_mutable_images_and_missing_template_revision_are_rejected(self):
         config = values()
         config['images']['agent'] = 'registry.invalid/agent:latest'
-        self.assertNotEqual(render(config).returncode, 0)
-        config = values()
-        config['owner']['threadImage'] = 'registry.invalid/thread-minion:latest'
         self.assertNotEqual(render(config).returncode, 0)
         config = values()
         config['native']['workloadTemplateVersion'] = ''

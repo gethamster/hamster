@@ -216,12 +216,8 @@ spec:
             - /etc/platform/ca.crt
             - --workspace
             - {{ .Values.native.workspace | default .Values.tenantId | quote }}
-            - --image
-            - {{ .Values.owner.threadImage | quote }}
             - --policy
             - /etc/owner-policies/thread-minion.yaml
-            - --workspace-image
-            - {{ .Values.owner.workspaceImage | quote }}
             - --workspace-policy
             - /etc/owner-policies/team-workspace.yaml
             {{- with .Values.owner.modelProvider }}

@@ -111,10 +111,9 @@ impl FixtureConfig {
                 .as_deref()
                 .map(crate::network_profile::Profile::load)
                 .transpose()?,
-            owner_placements: Vec::new(),
-            owner_policies: Vec::new(),
+            owner_placements: crate::config::test_owner_placements().0,
+            owner_policies: crate::config::test_owner_placements().1,
             owner_installation_providers: Default::default(),
-            provider_broker: false,
             studio_endpoint_template: format!(
                 "{access_origin}/dogfood/tenant/{{tenant}}/internal/sandbox/authorize"
             ),

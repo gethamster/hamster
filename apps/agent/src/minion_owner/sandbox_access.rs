@@ -2,7 +2,7 @@
 //!
 //! Every call uses the owner's own renewable Zitadel token and the Studio
 //! authorization context of the thread or team workspace it serves. Access
-//! admits only operator-pinned images and policies and asks Studio to approve
+//! admits only operator-pinned templates with their exact policies and asks Studio to approve
 //! each operation; the owner holds no gateway credential.
 use super::placement::{Authority, Create, Inbound, Phase, Placement, Sandbox};
 use crate::openshell::{config, rpc::Rpc, wire};
@@ -12,14 +12,7 @@ use prost::Message;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 #[derive(Clone, PartialEq, Message)]
-struct PlacementTemplate {
-    #[prost(string, tag = "1")]
-    image: String,
-}
-#[derive(Clone, PartialEq, Message)]
 struct PlacementSpec {
-    #[prost(message, optional, tag = "6")]
-    template: Option<PlacementTemplate>,
     #[prost(message, optional, tag = "7")]
     policy: Option<system_sandbox_placement_policy::SandboxPolicy>,
     #[prost(string, repeated, tag = "8")]
@@ -33,6 +26,9 @@ struct PlacementCreate {
     spec: Option<PlacementSpec>,
     #[prost(string, tag = "2")]
     name: String,
+    /// Operator-pinned template: the image and resources access enrolled.
+    #[prost(string, tag = "6")]
+    workload_template: String,
     #[prost(message, optional, tag = "7")]
     workspace_scope: Option<wire::Workspace>,
     #[prost(string, tag = "8")]
@@ -208,14 +204,12 @@ impl Placement for SandboxAccess {
                 "/openshell.v1.OpenShell/CreateSandbox",
                 PlacementCreate {
                     spec: Some(PlacementSpec {
-                        template: Some(PlacementTemplate {
-                            image: spec.image.into(),
-                        }),
                         policy: Some(spec.policy.clone()),
                         providers: spec.providers.to_vec(),
                         command: spec.command.iter().map(|part| (*part).to_owned()).collect(),
                     }),
                     name: spec.name.into(),
+                    workload_template: spec.template.into(),
                     workspace_scope: self.rpc.scope(),
                     request_id: operation.clone(),
                 },

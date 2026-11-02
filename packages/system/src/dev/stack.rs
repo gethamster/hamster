@@ -22,7 +22,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MODEL: &str = "gemini-4-argon";
+/// The local model profile for Chief and the environment images it compiles.
+pub(super) const MODEL: &str = "gemini-4-argon";
 
 /// A child environment holding only what the process needs, never the
 /// developer's credentials (such as ANTHROPIC_API_KEY or cloud tokens).
@@ -261,8 +262,6 @@ fn owner(layout: &Layout, _secrets: &Secrets, artifacts: &Artifacts) -> Command 
         .arg("--runtime")
         .arg(&layout.state)
         .args(["--sandbox-access", &access::origin(), "--workspace", TENANT])
-        .args(["--image", &artifacts.minion_image])
-        .args(["--workspace-image", &artifacts.workspace_image])
         .arg("--policy")
         .arg(layout.path("policies/thread-minion.yaml"))
         .arg("--workspace-policy")

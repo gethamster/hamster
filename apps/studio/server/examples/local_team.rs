@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    studio::sandbox_access::require()?;
     let url = std::env::var("TEST_DATABASE_URL")?;
     let root = std::path::PathBuf::from(std::env::var("SYSTEM_TEAM_FIXTURE_DIR")?);
     anyhow::ensure!(root.is_absolute(), "fixture directory must be absolute");

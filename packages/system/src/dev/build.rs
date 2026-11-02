@@ -17,6 +17,8 @@ use std::{
 };
 
 const ADAM_GIT: &str = "git+https://github.com/gethamster/adam.git";
+/// The one recipe for thread and team environment images, shared with release builds.
+const RECIPE: &str = "sandboxes/environments";
 
 pub struct Artifacts {
     pub studio: PathBuf,
@@ -261,14 +263,21 @@ fn hash_tree(hasher: &mut Sha256, root: &Path, path: &Path) -> Result<()> {
 /// A digest of everything the image build can read: the Dockerfile, its allowlist of
 /// System paths (`!path` lines in Dockerfile.dockerignore), the Adam override and the
 /// Adam source.
-fn fingerprint(layout: &Layout, adam: &Path, folder: &str) -> Result<String> {
-    let recipe = layout.examples().join(folder);
+fn fingerprint(layout: &Layout, adam: &Path, target: &str) -> Result<String> {
+    let recipe = layout.system.join(RECIPE);
     let ignore = fs::read_to_string(recipe.join("Dockerfile.dockerignore"))?;
     let mut hasher = Sha256::new();
+    hasher.update(target.as_bytes());
+    hasher.update(super::stack::MODEL.as_bytes());
     hasher.update(fs::read(recipe.join("Dockerfile"))?);
     hasher.update(ignore.as_bytes());
     hasher.update(fs::read(layout.path("build/image/adam-override.toml"))?);
-    for allowed in ignore.lines().filter_map(|line| line.strip_prefix('!')) {
+    // Release-only inputs (the Git bundles) are absent from a checkout build.
+    for allowed in ignore
+        .lines()
+        .filter_map(|line| line.strip_prefix('!'))
+        .filter(|allowed| layout.system.join(allowed.trim()).exists())
+    {
         hash_tree(
             &mut hasher,
             &layout.system,
@@ -288,6 +297,7 @@ fn fingerprint(layout: &Layout, adam: &Path, folder: &str) -> Result<String> {
 /// `adam` context (filtered by Adam's own .dockerignore).
 fn image(layout: &Layout, adam: &Path, what: &str, folder: &str, tag: &str) -> Result<String> {
     let digest = fingerprint(layout, adam, folder)?;
+    let recipe = layout.system.join(RECIPE);
     let record = layout.path(&format!("build/{folder}.image"));
     if let Some((recorded, id)) = fs::read_to_string(&record)
         .ok()
@@ -307,7 +317,11 @@ fn image(layout: &Layout, adam: &Path, what: &str, folder: &str, tag: &str) -> R
     command
         .env("DOCKER_BUILDKIT", "1")
         .args(["build", "--quiet", "-f"])
-        .arg(layout.examples().join(folder).join("Dockerfile"))
+        .arg(recipe.join("Dockerfile"))
+        .args(["--target", folder])
+        .args(["--build-arg", "SOURCE=checkout"])
+        .args(["--build-arg", "MODEL_PROVIDER=vertex"])
+        .args(["--build-arg", &format!("MODEL_ID={}", super::stack::MODEL)])
         .arg("--build-context")
         .arg(format!("override={}", layout.path("build/image").display()))
         .arg("--build-context")

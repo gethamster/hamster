@@ -54,11 +54,12 @@ pub fn write_config(layout: &Layout, minion_image: &str, workspace_image: &str) 
         // gateway's default guest so a rebuilt minion image never conflicts with it.
         "sandbox_image": super::gateway::DEFAULT_IMAGE,
         "owner_placements": [
-            {"image": minion_image, "policy_file": layout.path("policies/thread-minion.yaml")},
-            {"image": workspace_image, "policy_file": layout.path("policies/team-workspace.yaml")},
+            {"template": "thread-minion", "image": minion_image, "resources": "owner-4cpu-8gib",
+             "policy_file": layout.path("policies/thread-minion.yaml")},
+            {"template": "team-workspace", "image": workspace_image, "resources": "owner-4cpu-8gib",
+             "policy_file": layout.path("policies/team-workspace.yaml")},
         ],
         "owner_installation_providers": ["vertex-local"],
-        "provider_broker": true,
         "studio_endpoint_template": format!("http://127.0.0.1:{}/internal/sandbox/authorize", ports::STUDIO),
         "google_audience": origin(),
         "provisioner_emails": [provisioner()],

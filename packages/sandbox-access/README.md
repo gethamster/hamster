@@ -234,32 +234,39 @@ Create/Update/DeleteProvider. Each call still carries its own tenant Zitadel
 token, the `x-studio-*` context headers, and fresh Studio authorization; the
 Studio subject is not published to the gateway federation registry.
 
-An owner CreateSandbox must name an explicit template image and a native policy
-that exactly equal one operator `owner_placements` entry:
+Every deployment configures exactly two owner placements, enrolled as immutable
+workload templates beside `system-agent`: `thread-minion` (one per thread) and
+`team-workspace` (one per project). Each pins the image, the resource profile
+(`owner-4cpu-8gib`: 4 vCPU, 8 GiB) and the policy file:
 
 ```json
 "owner_placements": [
-  {"image": "registry.example/thread-minion@sha256:…", "policy_file": "/etc/access/thread-minion.yaml"},
-  {"image": "registry.example/team-workspace@sha256:…", "policy_file": "/etc/access/team-workspace.yaml"}
+  {"template": "thread-minion", "image": "registry.example/thread-minion@sha256:…",
+   "resources": "owner-4cpu-8gib", "policy_file": "/etc/access/thread-minion.yaml"},
+  {"template": "team-workspace", "image": "registry.example/team-workspace@sha256:…",
+   "resources": "owner-4cpu-8gib", "policy_file": "/etc/access/team-workspace.yaml"}
 ],
 "owner_installation_providers": ["vertex"]
 ```
 
-Policy files use the OpenShell policy format and are encoded with
-`system-sandbox-placement-policy`, which the owner shares; unsupported keys fail
-closed. Only `template.image`, `policy`, `providers` and `command` may be set.
-Providers must be operator-listed installation providers or member
+An owner CreateSandbox must name one of these templates and carry exactly its
+native policy; the owner never chooses an image or resources. Policy files use the
+OpenShell policy format and are encoded with `system-sandbox-placement-policy`,
+which the owner shares; unsupported keys fail closed. Only `workload_template`,
+`policy`, `providers` and `command` may be set. Providers must be operator-listed
+installation providers (empty when a model broker serves models) or member
 subscriptions named `claude-sub-<12 hex>`; member providers are forwarded to
 Studio as `providers` for authorization against the requesting actor.
 
-With `"provider_broker": true`, Studio may write member subscriptions:
-type `claude-subscription`, name `claude-sub-<12 hex>`, exactly one
-`CLAUDE_CODE_OAUTH_TOKEN` credential. The authorization action is `credential`
-with the provider name as `sandbox_ref`. Provider mutations need Workspace Admin,
-so Access forwards them with its separate policy principal token after Studio
-approves, exactly as for scoped UpdateConfig; enabling the broker therefore
-enrolls the policy principal as Workspace Admin like the network profile does.
-The gateway keeps placeholder injection, so guests see only placeholders.
+Studio may write member subscriptions: type `claude-subscription`, name
+`claude-sub-<12 hex>`, exactly one `CLAUDE_CODE_OAUTH_TOKEN` credential, and
+`profile_workspace` empty or the tenant workspace. The authorization action is
+`credential` with the provider name as `sandbox_ref`. Provider mutations need
+Workspace Admin, so Access forwards them with its separate policy principal token
+after Studio approves, exactly as for scoped UpdateConfig. The policy principal is
+therefore always enrolled as Workspace Admin. Enrollment requires both
+`identity.owner_subject` and `identity.studio_subject`. The gateway keeps
+placeholder injection, so guests see only placeholders.
 
 The `local` deployment profile (one `instance_id`, loopback listener) is for
 `cargo dev`. It changes transport only: the issuer, gateway and Studio

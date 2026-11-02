@@ -91,8 +91,45 @@ pub struct SandboxAccess {
     identity_file: PathBuf,
 }
 
+/// Studio's required sandbox configuration: every installation places thread and team
+/// environments through its sandbox access and lifecycle owner. Checked at startup.
+pub fn require() -> anyhow::Result<()> {
+    let var = |name: &str| {
+        studio_core::env::var(name)
+            .ok()
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("{name} is required"))
+    };
+    let endpoint = url::Url::parse(&var("STUDIO_SANDBOX_ACCESS_URL")?)
+        .map_err(|_| anyhow::anyhow!("STUDIO_SANDBOX_ACCESS_URL must be a URL"))?;
+    let loopback = matches!(
+        endpoint.host_str(),
+        Some("127.0.0.1" | "localhost" | "[::1]")
+    );
+    anyhow::ensure!(
+        endpoint.scheme() == "https" || (endpoint.scheme() == "http" && loopback),
+        "STUDIO_SANDBOX_ACCESS_URL must use TLS outside loopback"
+    );
+    if endpoint.scheme() == "https" {
+        var("STUDIO_SANDBOX_ACCESS_CA_FILE")?;
+    }
+    for name in [
+        "STUDIO_SANDBOX_ACCESS_TENANT",
+        "SYSTEM_SERVICE_IDENTITY_FILE",
+        "SYSTEM_OWNER_SUBJECT",
+        "SYSTEM_AGENT_SERVICE_SUBJECT",
+    ] {
+        var(name)?;
+    }
+    anyhow::ensure!(
+        var("STUDIO_HARNESS_SERVICE_SECRET")?.len() >= 32,
+        "STUDIO_HARNESS_SERVICE_SECRET must be at least 32 characters"
+    );
+    Ok(())
+}
+
 impl SandboxAccess {
-    /// Present only when this installation is enrolled with sandbox access.
+    /// The installation's sandbox access; `require` guarantees it at startup.
     pub fn from_env() -> Option<Self> {
         let var = |name| studio_core::env::var(name).ok().filter(|v| !v.is_empty());
         Some(Self {

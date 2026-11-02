@@ -109,15 +109,12 @@ pub async fn route(state: &AppState, conversation: Uuid) -> AppResult<Option<Rou
     }))
 }
 
-/// Give new managed work its own thread environment when the installation has
-/// sandbox access. How it is placed is the lifecycle owner's concern, not Studio's.
+/// New managed work always gets its own thread environment. How it is placed is the
+/// lifecycle owner's concern, not Studio's.
 pub(crate) async fn place_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
 ) -> AppResult<()> {
-    if studio_core::env::var("STUDIO_SANDBOX_ACCESS_URL").is_err() {
-        return Ok(());
-    }
     sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider) VALUES($1,'openshell') ON CONFLICT DO NOTHING")
         .bind(thread)
         .execute(&mut **tx)

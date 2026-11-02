@@ -31,11 +31,17 @@ impl DeploymentProfile {
     }
 }
 
-/// One operator-pinned image and native policy the lifecycle owner may place.
+/// The environments the lifecycle owner places: one per thread, one per project.
+pub const OWNER_TEMPLATES: [&str; 2] = ["thread-minion", "team-workspace"];
+
+/// One operator-pinned workload template (image and resources) and the exact
+/// native policy the lifecycle owner must place it with.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OwnerPlacement {
+    pub template: String,
     pub image: String,
+    pub resources: SandboxResourceProfile,
     pub policy_file: PathBuf,
 }
 
@@ -53,6 +59,9 @@ pub enum SandboxResourceProfile {
     /// Native build capacity; requires the standalone deployment boundary.
     #[serde(rename = "standalone-32cpu-128gib")]
     Standalone32Cpu128Gib,
+    /// One owner-placed thread or team environment.
+    #[serde(rename = "owner-4cpu-8gib")]
+    Owner4Cpu8Gib,
 }
 impl SandboxResourceProfile {
     pub(crate) fn resources(self) -> crate::proto::openshell::v1::SandboxResources {
@@ -60,6 +69,7 @@ impl SandboxResourceProfile {
             Self::Hosted2Cpu4Gib => ("2", "4Gi"),
             Self::Local1Cpu2Gib => ("1", "2Gi"),
             Self::Standalone32Cpu128Gib => ("32", "128Gi"),
+            Self::Owner4Cpu8Gib => ("4", "8Gi"),
         };
         crate::proto::openshell::v1::SandboxResources {
             cpu: cpu.into(),
@@ -94,18 +104,15 @@ pub struct Config {
     /// Validated profile captured once at startup, never read from request data.
     #[serde(skip)]
     pub network_profile: Option<crate::network_profile::Profile>,
-    /// Thread and team images with their exact policies; absent means no owner placement.
-    #[serde(default)]
+    /// The thread-minion and team-workspace templates with their exact policies.
     pub owner_placements: Vec<OwnerPlacement>,
-    /// Canonical policy bytes per placement, loaded once at startup.
+    /// Canonical policy bytes per template name, loaded once at startup.
     #[serde(skip)]
     pub owner_policies: Vec<(String, Vec<u8>)>,
-    /// Installation provider names the owner may attach to any placement (e.g. Vertex).
+    /// Installation providers the owner may attach to any placement (e.g. Vertex);
+    /// empty when a model broker serves models.
     #[serde(default)]
     pub owner_installation_providers: BTreeSet<String>,
-    /// Broker Studio's member provider writes through the policy principal.
-    #[serde(default)]
-    pub provider_broker: bool,
     pub studio_endpoint_template: String,
     pub google_audience: String,
     pub provisioner_emails: BTreeSet<String>,
@@ -146,7 +153,7 @@ impl Config {
             .iter()
             .map(|placement| {
                 system_sandbox_placement_policy::SandboxPolicy::load(&placement.policy_file)
-                    .map(|policy| (placement.image.clone(), policy.canonical()))
+                    .map(|policy| (placement.template.clone(), policy.canonical()))
             })
             .collect::<anyhow::Result<_>>()?;
         let config = Self {
@@ -172,9 +179,33 @@ impl Config {
             self.owner_placements.len() == self.owner_policies.len(),
             "owner placement policies must be loaded before startup"
         );
+        let mut templates: Vec<&str> = self
+            .owner_placements
+            .iter()
+            .map(|placement| placement.template.as_str())
+            .collect();
+        templates.sort_unstable();
+        let mut required = OWNER_TEMPLATES.to_vec();
+        required.sort_unstable();
+        ensure!(
+            templates == required,
+            "owner_placements must define exactly the thread-minion and team-workspace templates"
+        );
         for placement in &self.owner_placements {
             validate_image(&placement.image, local)?;
+            ensure!(
+                placement.resources == SandboxResourceProfile::Owner4Cpu8Gib,
+                "owner placements use the owner-4cpu-8gib resource profile"
+            );
+            ensure!(
+                placement.policy_file.is_absolute(),
+                "owner policy paths must be absolute"
+            );
         }
+        ensure!(
+            self.sandbox_resource_profile != SandboxResourceProfile::Owner4Cpu8Gib,
+            "the owner profile is only for owner placements"
+        );
         for provider in &self.owner_installation_providers {
             ensure!(
                 provider_name(provider) && !provider.starts_with("claude-sub-"),
@@ -285,9 +316,10 @@ impl Config {
     }
 }
 impl Config {
-    /// Whether the separate policy principal holds Workspace Admin membership.
+    /// The separate policy principal always holds Workspace Admin membership: it
+    /// brokers member credential writes and, when profiled, network updates.
     pub fn policy_broker(&self) -> bool {
-        self.network_profile.is_some() || self.provider_broker
+        true
     }
 }
 
@@ -331,6 +363,35 @@ fn validate_image(value: &str, local: bool) -> anyhow::Result<()> {
     );
     Ok(())
 }
+/// Valid thread and team placements with real policy files, for configuration fixtures.
+#[doc(hidden)]
+pub fn test_owner_placements() -> (Vec<OwnerPlacement>, Vec<(String, Vec<u8>)>) {
+    let directory = std::env::temp_dir().join(format!(
+        "sandbox-access-test-owner-policies-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&directory).expect("policy fixture directory");
+    let mut placements = Vec::new();
+    let mut policies = Vec::new();
+    for (template, digest) in OWNER_TEMPLATES.iter().zip(['c', 'd']) {
+        let policy_file = directory.join(format!("{template}.yaml"));
+        std::fs::write(&policy_file, "version: 1\n").expect("policy fixture");
+        let policy = system_sandbox_placement_policy::SandboxPolicy::load(&policy_file)
+            .expect("policy fixture");
+        policies.push(((*template).to_owned(), policy.canonical()));
+        placements.push(OwnerPlacement {
+            template: (*template).to_owned(),
+            image: format!(
+                "registry.example/{template}@sha256:{}",
+                digest.to_string().repeat(64)
+            ),
+            resources: SandboxResourceProfile::Owner4Cpu8Gib,
+            policy_file,
+        });
+    }
+    (placements, policies)
+}
+
 fn loopback_url(value: &str) -> anyhow::Result<()> {
     let url = Url::parse(value)?;
     ensure!(
@@ -454,7 +515,8 @@ mod tests {
             "google_audience":"https://localhost", "provisioner_emails":["manager@example.iam.gserviceaccount.com"],
             "state_dir":"/tmp/state", "service_identity_file":"/tmp/service-identity",
             "policy_identity_file":"/tmp/policy-identity", "private_ca_file":"/tmp/ca",
-            "admin_client_cert_file":"/tmp/cert", "admin_client_key_file":"/tmp/key"
+            "admin_client_cert_file":"/tmp/cert", "admin_client_key_file":"/tmp/key",
+            "owner_placements": []
         });
         let default: super::Config =
             serde_json::from_value(value.clone()).expect("valid operator configuration");
@@ -488,7 +550,11 @@ mod tests {
             "studio_endpoint_template":"https://localhost/tenant/{tenant}/internal/sandbox/authorize",
             "google_audience":"https://localhost", "provisioner_emails":["manager@example.iam.gserviceaccount.com"],
             "state_dir":"/tmp/state", "service_identity_file":"/tmp/service-identity", "policy_identity_file":"/tmp/policy-identity", "private_ca_file":"/tmp/ca", "admin_client_cert_file":"/tmp/cert",
-            "admin_client_key_file":"/tmp/key", "network_profile_file":profile
+            "admin_client_key_file":"/tmp/key", "network_profile_file":profile,
+            "owner_placements": super::test_owner_placements().0.iter().map(|placement| serde_json::json!({
+                "template": placement.template, "image": placement.image,
+                "resources": "owner-4cpu-8gib", "policy_file": placement.policy_file,
+            })).collect::<Vec<_>>()
         });
         std::fs::write(&config, serde_json::to_vec(&value).expect("configuration"))
             .expect("config");

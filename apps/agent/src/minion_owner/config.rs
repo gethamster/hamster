@@ -11,11 +11,8 @@ pub struct Config {
     pub sandbox_access: String,
     pub sandbox_workspace: String,
     pub sandbox_access_ca: Option<PathBuf>,
-    /// Operator-pinned images; access admits each only with its exact policy.
-    pub image: String,
-    pub workspace_image: Option<String>,
     pub policy: SandboxPolicy,
-    pub workspace_policy: Option<SandboxPolicy>,
+    pub workspace_policy: SandboxPolicy,
     /// Installation model credential attached to placements without a model broker.
     pub model_provider: Option<String>,
     pub system_url: String,
@@ -25,29 +22,15 @@ pub struct Config {
     pub vault_dir: PathBuf,
     pub first_port: u16,
     pub interval_ms: u64,
-    pub restore: bool,
-    pub runtime_bundle: Option<PathBuf>,
     pub identity_file: PathBuf,
     pub identity: system_identity::ServiceClient,
 }
 
 const USAGE: &str = "system-agent minion-owner --runtime DIR --sandbox-access URL --workspace NAME \
---image IMAGE --policy PATH --system-url URL --ingress-listen ADDR --ingress-url URL \
-[--workspace-image IMAGE --workspace-policy PATH] [--sandbox-access-ca PATH] [--model-provider NAME] \
-[--first-port N] [--interval-ms N] [--runtime-bundle DIR] [--no-restore]  \
+--policy PATH --workspace-policy PATH \
+--system-url URL --ingress-listen ADDR --ingress-url URL [--sandbox-access-ca PATH] [--model-provider NAME] \
+[--first-port N] [--interval-ms N]  \
 (SYSTEM_SERVICE_IDENTITY_FILE names the sandbox-owner principal's private OIDC configuration)";
-
-fn immutable(image: &str) -> Result<()> {
-    let digest = image
-        .strip_prefix("sha256:")
-        .or_else(|| image.rsplit_once("@sha256:").map(|(_, digest)| digest))
-        .unwrap_or_default();
-    ensure!(
-        digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()),
-        "use an immutable image (name@sha256:... or a local sha256: image ID), not a tag"
-    );
-    Ok(())
-}
 
 fn absolute(value: String, what: &str) -> Result<PathBuf> {
     let path = PathBuf::from(value);
@@ -58,11 +41,9 @@ fn absolute(value: String, what: &str) -> Result<PathBuf> {
 impl Config {
     pub fn parse(arguments: &[String]) -> Result<Self> {
         let mut values = BTreeMap::new();
-        let mut restore = true;
         let mut items = arguments.iter();
         while let Some(flag) = items.next() {
             match flag.as_str() {
-                "--no-restore" => restore = false,
                 "-h" | "--help" => bail!("{USAGE}"),
                 name if name.starts_with("--") => {
                     let value = items
@@ -88,18 +69,16 @@ impl Config {
             root,
             sandbox_access: take("sandbox-access")?,
             sandbox_workspace: take("workspace")?,
-            image: take("image")?,
             policy: SandboxPolicy::load(&absolute(take("policy")?, "--policy")?)?,
             system_url: take("system-url")?,
             ingress_listen: take("ingress-listen")?
                 .parse()
                 .context("--ingress-listen")?,
             ingress_url: take("ingress-url")?,
-            workspace_image: values.remove("workspace-image"),
-            workspace_policy: values
-                .remove("workspace-policy")
-                .map(|p| absolute(p, "--workspace-policy").and_then(|p| SandboxPolicy::load(&p)))
-                .transpose()?,
+            workspace_policy: SandboxPolicy::load(&absolute(
+                take("workspace-policy")?,
+                "--workspace-policy",
+            )?)?,
             sandbox_access_ca: values
                 .remove("sandbox-access-ca")
                 .map(|p| absolute(p, "--sandbox-access-ca"))
@@ -111,11 +90,6 @@ impl Config {
             interval_ms: values
                 .remove("interval-ms")
                 .map_or(Ok(1000), |v| v.parse())?,
-            restore,
-            runtime_bundle: values
-                .remove("runtime-bundle")
-                .map(|p| absolute(p, "--runtime-bundle"))
-                .transpose()?,
             identity: system_identity::ServiceClient::load(&identity_file)?,
             identity_file,
         };
@@ -127,11 +101,11 @@ impl Config {
             "unknown options {:?}\n{USAGE}",
             values.keys()
         );
-        immutable(&config.image)?;
-        if let Some(image) = &config.workspace_image {
-            immutable(image)?;
-        }
         url::Url::parse(&config.system_url).context("--system-url")?;
+        ensure!(
+            !config.sandbox_access.starts_with("https://") || config.sandbox_access_ca.is_some(),
+            "--sandbox-access-ca is required for a TLS sandbox access origin"
+        );
         let ingress = url::Url::parse(&config.ingress_url).context("--ingress-url")?;
         ensure!(
             matches!(ingress.scheme(), "http" | "https")
@@ -144,15 +118,3 @@ impl Config {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn images_must_be_immutable() {
-        assert!(immutable(&format!("sha256:{}", "a".repeat(64))).is_ok());
-        assert!(immutable("supabuild-dev/thread-minion:latest").is_err());
-        assert!(immutable(&format!("registry/x@sha256:{}", "b".repeat(64))).is_ok());
-        assert!(immutable("sha256:abc").is_err());
-    }
-}

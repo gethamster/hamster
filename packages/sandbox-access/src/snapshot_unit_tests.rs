@@ -89,52 +89,36 @@ async fn authenticated_snapshot_hashes_real_reads_without_mutation() {
 }
 
 #[tokio::test]
-async fn network_snapshot_requires_exact_policy_admin_and_hashes_all_actual_roles() {
-    let mut gateway = Gateway::new().await;
-    let default = snapshot(&gateway.app, "tenant-a")
-        .await
-        .expect("default user-only snapshot");
+async fn snapshot_requires_exact_policy_admin_and_hashes_all_actual_roles() {
+    let gateway = Gateway::new().await;
     let binding = gateway
         .app
         .store
         .binding("tenant-a")
         .expect("binding store")
         .expect("binding");
-    let network_members =
+    let members =
         provision::expected_members(&binding, true, crate::config::DeploymentProfile::Hosted)
             .expect("scoped memberships");
-    gateway.data.lock().expect("fixture data").members.members = network_members.clone();
-    error(
-        snapshot(&gateway.app, "tenant-a").await,
-        "membership_mismatch",
-    );
-    gateway.app.config = std::sync::Arc::new(crate::config::Config {
-        network_profile_file: Some(gateway.fixture._dir.path().join("network.json")),
-        network_profile: Some(crate::network_profile::Profile::empty()),
-        ..gateway.app.config.as_ref().clone()
-    });
-    let network = snapshot(&gateway.app, "tenant-a")
+    let snapshot_value = snapshot(&gateway.app, "tenant-a")
         .await
-        .expect("managed network memberships");
+        .expect("runtime user and policy broker admin");
     assert_eq!(
-        network["workspace"]["members"],
+        snapshot_value["workspace"]["members"],
         json!([
-            {"principal_subject":gateway.app.store.binding("tenant-a").expect("valid test fixture").expect("valid test fixture").tenant_principal,"role":"user"},
-            {"principal_subject":gateway.app.store.binding("tenant-a").expect("valid test fixture").expect("valid test fixture").policy_principal,"role":"admin"}
+            {"principal_subject":binding.tenant_principal,"role":"user"},
+            {"principal_subject":binding.policy_principal,"role":"admin"}
         ])
     );
-    assert_ne!(
-        network["snapshot_sha256"], default["snapshot_sha256"],
-        "membership authority is part of adoption evidence"
-    );
-    gateway.data.lock().expect("fixture data").members.members[1].role = WorkspaceRole::User as i32;
-    error(
-        snapshot(&gateway.app, "tenant-a").await,
-        "membership_mismatch",
-    );
-    gateway.data.lock().expect("fixture data").members.members = network_members;
-    gateway.data.lock().expect("fixture data").members.members[0].role =
-        WorkspaceRole::Admin as i32;
+    for (index, role) in [(1, WorkspaceRole::User), (0, WorkspaceRole::Admin)] {
+        gateway.data.lock().expect("fixture data").members.members = members.clone();
+        gateway.data.lock().expect("fixture data").members.members[index].role = role as i32;
+        error(
+            snapshot(&gateway.app, "tenant-a").await,
+            "membership_mismatch",
+        );
+    }
+    gateway.data.lock().expect("fixture data").members.members = members[..1].to_vec();
     error(
         snapshot(&gateway.app, "tenant-a").await,
         "membership_mismatch",

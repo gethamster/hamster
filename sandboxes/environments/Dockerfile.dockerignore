@@ -1,7 +1,12 @@
 *
+# Release builds: the verified Git bundles are the whole source.
+!system.bundle
+!sdk.bundle
+# cargo dev builds: the working tree.
 !packages/identity
 !apps/agent
 !apps/studio/server/examples/thread-minion/entry.sh
+!apps/studio/server/examples/thread-minion/app
 **/.git
 **/target
 **/.adam

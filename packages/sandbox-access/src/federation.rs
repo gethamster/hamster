@@ -116,7 +116,12 @@ mod tests {
         let value: serde_json::Value = serde_json::from_slice(&bytes).expect("valid test fixture");
         assert_eq!(
             value["issuers"][0]["subjects"],
-            json!(["other-owner", "other-runtime", "tenant:tenant-a"])
+            json!([
+                "other-owner",
+                "other-runtime",
+                "tenant:tenant-a",
+                "tenant:tenant-a:network-policy"
+            ])
         );
         assert!(
             !String::from_utf8(bytes.to_vec())

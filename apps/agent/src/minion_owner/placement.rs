@@ -39,10 +39,14 @@ pub struct Sandbox {
     pub phase: Phase,
 }
 
+/// The operator-pinned workload template (image and resources) for each environment.
+pub const THREAD_TEMPLATE: &str = "thread-minion";
+pub const WORKSPACE_TEMPLATE: &str = "team-workspace";
+
 /// What to run in a new environment.
 pub struct Create<'a> {
     pub name: &'a str,
-    pub image: &'a str,
+    pub template: &'a str,
     pub policy: &'a system_sandbox_placement_policy::SandboxPolicy,
     pub providers: &'a [String],
     pub command: &'a [&'a str],
