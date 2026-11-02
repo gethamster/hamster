@@ -794,10 +794,11 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
                     lambda evidence: immutable_json(storage, rollout, directory, prefix + '/seed-diagnostics', evidence))
             storage.immutable(state, state_uri)
         if setup is not None and setup.get('vertex'):
-            context['model_connection'] = {'operation_id': identity['operation_id'],
+            connection_id = release_tenant_setup.model_connection_id(context)
+            context['model_connection'] = {'operation_id': connection_id,
                 'label': 'Google Agent Platform', 'binding': setup['vertex']['binding']}
             connection = browser(directory, context, 'prepare-model', state)
-            require(connection['connection_id'] == identity['operation_id'] and connection['revision'] == 1,
+            require(connection['connection_id'] == connection_id and connection['revision'] == 1,
                     'Prepared model connection differs from the enrolled operation')
         context['fixture'] = prepare_fixture(directory, context, state, expires, native_release_id=None)
         contexts.append((context, state))

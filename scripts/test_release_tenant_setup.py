@@ -135,6 +135,14 @@ class SetupTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'model selection'):self.prepare()
         self.assertFalse(any('patch' in c for c in self.calls))
 
+    def test_model_uuid_normalizes_only_connection_not_lifecycle_identity(self):
+        context=copy.deepcopy(self.context)
+        context['identity']['operation_id']='00f3294c-fd92-f973-dab0-000000000001'
+        value=setup.model_connection_id(context)
+        self.assertEqual(value,'00f3294c-fd92-4973-9ab0-000000000001')
+        self.assertEqual(context['identity']['operation_id'],'00f3294c-fd92-f973-dab0-000000000001')
+        self.assertEqual(uuid.UUID(value).version,4)
+
     def test_early_uses_same_setup_and_optional_configuration_is_noop(self):
         self.assertIsNone(setup.prepare({},None,{},[],0,self.directory))
         self.context['identity']['tenant_id']='rt-'+self.release[:12]+'-e1'
@@ -182,7 +190,7 @@ class SetupTests(unittest.TestCase):
             result=REAL_ENROLL_BROKER(self.context,self.config,cluster,self.directory,self.expires,Path('pinned-sre'))
             parsed=json.loads(base64.b64decode(self.objects['secret','model-broker-runtime']['data']['config.json']))
             self.assertEqual(parsed['tenants'][0],prior['tenants'][0])
-            self.assertEqual(parsed['tenants'][1]['connections'][0]['id'],self.context['identity']['operation_id'])
+            self.assertEqual(parsed['tenants'][1]['connections'][0]['id'],setup.model_connection_id(self.context))
             self.assertEqual(result['revision'],1)
             self.calls=[]
             REAL_ENROLL_BROKER(self.context,self.config,cluster,self.directory,self.expires,Path('pinned-sre'))
@@ -221,7 +229,7 @@ class StageOrderingTests(unittest.TestCase):
         def browser(directory,context,mode,state,*args):
             events.append(mode)
             if mode=='seed':state.write_text('{}')
-            return dict(connection_id=context['identity']['operation_id'],revision=1)
+            return dict(connection_id=setup.model_connection_id(context),revision=1)
         def fixture(*args,**kwargs):
             events.append('fixture')
             raise RuntimeError('stop after preparation')

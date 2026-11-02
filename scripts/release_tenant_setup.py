@@ -74,6 +74,10 @@ def validate(config, context, protected, expires):
     require(knowledge or vertex is not None, 'Empty tenant setup configuration')
 
 
+def model_connection_id(context):
+    return str(uuid.UUID(context['identity']['operation_id'], version=4))
+
+
 def object_get(cluster, kind, name):
     value = json.loads(transport.run(cluster.prefix + ['--namespace=' + cluster.namespace, 'get', kind, name, '-o=json'], env=cluster.env))
     metadata = value.get('metadata', {})
@@ -234,7 +238,7 @@ def enroll_broker(context, config, cluster, directory, deadline, sre_root):
     parsed = json.loads(values['config.json'])
     binding = config['vertex']['binding']
     require(parsed['google_email'] == binding['service_account'], 'Broker Google identity differs from the existing Vertex binding')
-    connection = dict(id=context['identity']['operation_id'], revision=1, verified=True, federation=None,
+    connection = dict(id=model_connection_id(context), revision=1, verified=True, federation=None,
                       google={k: binding[k] for k in ('project_id', 'location')}, models=[binding['model_id']])
     entry = next(item for item in parsed['tenants'] if item['tenant_id'] == tenant)
     require(entry['connections'] in ([], [connection]), 'Existing broker connection differs from enrolled operation')
