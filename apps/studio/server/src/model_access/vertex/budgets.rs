@@ -52,8 +52,9 @@ pub(super) async fn policy(state: &AppState, cfg: &Config, scope: &Value) -> App
             row.get("deadline"),
         )
     };
-    let aggregate = permits::aggregate(&mut tx, &cfg.admission, context.organization_id).await?;
-    let deadline = deadline.min(aggregate.get("deadline"));
+    // Admission is charged to the current aggregate window; its end does not bound the
+    // invocation (see `permits::call_deadline`).
+    permits::aggregate(&mut tx, &cfg.admission, context.organization_id).await?;
     if deadline <= Utc::now() {
         return Err(AppError::Forbidden);
     }

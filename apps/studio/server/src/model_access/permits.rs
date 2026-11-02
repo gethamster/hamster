@@ -79,7 +79,7 @@ async fn reserve_owned(
         (
             Some(invocation),
             None,
-            deadline,
+            Some(deadline),
             number(policy, "maxInputBytes")?,
             number(&legacy, "outputBytes")?,
             cfg.policy.max_output_tokens,
@@ -108,10 +108,12 @@ async fn reserve_owned(
         {
             return Err(exhausted());
         }
+        // The interactive window decides admission (checked above); an admitted
+        // call is not cut short when the window ends.
         (
             None,
             Some(budget),
-            row.get("deadline"),
+            None,
             input,
             output,
             row.get("max_output_tokens"),
@@ -149,9 +151,7 @@ async fn reserve_owned(
     } else {
         i64::MAX
     });
-    let deadline = deadline
-        .min(aggregate.get("deadline"))
-        .min(native_deadline.unwrap_or_else(|| Utc::now() + Duration::minutes(30)));
+    let deadline = call_deadline(Utc::now(), deadline, native_deadline);
     let requested = number(args, "requestedOutputTokens")?;
     let max_tokens = if requested > 0 {
         max_tokens.min(requested)
@@ -168,6 +168,22 @@ async fn reserve_owned(
         json!({"callId":call,"callPermit":permit,"connectionId":connection.get::<Uuid,_>("id"),"connectionRevision":connection.get::<i64,_>("revision"),"outputTokens":max_tokens,"outputBytes":output,"policy":{"kind":"bounded_calls","invocationId":invocation,"deadlineUnixMs":deadline.timestamp_millis(),"maxInputBytes":input,"maxOutputBytes":output}}),
     )
 }
+/// How long an admitted model call may run.
+///
+/// Budget windows (a conversation's interactive window, the organization's aggregate
+/// accounting window) decide whether a call is admitted and which window it is charged
+/// to; they never shorten a call already admitted. Otherwise a call made near the end
+/// of an hour-aligned aggregate window received a deadline of a few seconds and was
+/// aborted mid-response. An automation invocation keeps its own deadline.
+fn call_deadline(
+    now: DateTime<Utc>,
+    invocation_deadline: Option<DateTime<Utc>>,
+    native_deadline: Option<DateTime<Utc>>,
+) -> DateTime<Utc> {
+    let limit = native_deadline.unwrap_or(now + Duration::minutes(30));
+    invocation_deadline.map_or(limit, |deadline| deadline.min(limit))
+}
+
 pub(super) async fn aggregate(
     conn: &mut PgConnection,
     cfg: &config::Config,
@@ -420,4 +436,36 @@ pub(super) async fn complete(
         .await?;
     tx.commit().await?;
     Ok(json!({"settled":true}))
+}
+
+#[cfg(test)]
+mod call_deadline_tests {
+    use super::call_deadline;
+    use chrono::{Duration, TimeZone, Utc};
+
+    #[test]
+    fn an_admitted_interactive_call_gets_the_full_call_limit() {
+        let now = Utc.with_ymd_and_hms(2026, 11, 2, 21, 59, 55).unwrap();
+        // Five seconds before the aggregate window ends, the call still gets 30 minutes.
+        assert_eq!(call_deadline(now, None, None), now + Duration::minutes(30));
+    }
+
+    #[test]
+    fn a_native_deadline_bounds_the_call() {
+        let now = Utc::now();
+        let native = now + Duration::minutes(5);
+        assert_eq!(call_deadline(now, None, Some(native)), native);
+    }
+
+    #[test]
+    fn an_automation_invocation_keeps_its_own_deadline() {
+        let now = Utc::now();
+        let invocation = now + Duration::minutes(2);
+        assert_eq!(call_deadline(now, Some(invocation), None), invocation);
+        let later = now + Duration::hours(2);
+        assert_eq!(
+            call_deadline(now, Some(later), None),
+            now + Duration::minutes(30)
+        );
+    }
 }
