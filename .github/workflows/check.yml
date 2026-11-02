@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   changes:
-    runs-on: ubuntu-latest
+    runs-on: oss-linux-small
     outputs:
       application: ${{ steps.scope.outputs.application }}
     steps:
@@ -56,7 +56,7 @@ jobs:
   system:
     needs: [changes, system-runtime]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: oss-linux-small
     steps:
       - name: Report relevant verification
         env:
@@ -75,7 +75,7 @@ jobs:
   studio:
     needs: [changes, studio-runtime]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: oss-linux-small
     steps:
       - name: Report relevant verification
         env:
@@ -94,7 +94,7 @@ jobs:
   agent:
     needs: [changes, agent-runtime]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: oss-linux-small
     steps:
       - name: Report relevant verification
         env:
@@ -130,7 +130,7 @@ jobs:
   system-runtime:
     needs: changes
     if: needs.changes.outputs.application == 'true'
-    runs-on: gethamster-arc
+    runs-on: oss-ubuntu24-x64
     timeout-minutes: 20
     env:
       CARGO_INCREMENTAL: '0'
@@ -171,7 +171,8 @@ jobs:
       - run: cargo fmt --all --check
       - name: Test with disk telemetry
         env:
-          TMPDIR: ${{ runner.temp }}
+          # Workspace fsGroup mounts inherit setgid; security fixtures need ordinary modes.
+          TMPDIR: /tmp
         run: |
           report_disk() {
             printf 'TMPDIR=%s\n' "$TMPDIR"
@@ -192,7 +193,7 @@ jobs:
   studio-runtime:
     needs: changes
     if: needs.changes.outputs.application == 'true'
-    runs-on: gethamster-arc
+    runs-on: oss-ubuntu24-x64
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -219,7 +220,7 @@ jobs:
   studio-database:
     needs: changes
     if: needs.changes.outputs.application == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: oss-ubuntu24-x64
     timeout-minutes: 30
     services:
       postgres:
@@ -263,9 +264,11 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends postgresql-common
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y --no-install-recommends postgresql-client-17
+          sudo apt-get install -y --no-install-recommends postgresql-client-17 python3-venv
           echo /usr/lib/postgresql/17/bin >> "$GITHUB_PATH"
-          python3 -m pip install --user squawk-cli==2.61.0
+          python3 -m venv "$RUNNER_TEMP/migration-tools"
+          "$RUNNER_TEMP/migration-tools/bin/python" -m pip install squawk-cli==2.61.0
+          echo "$RUNNER_TEMP/migration-tools/bin" >> "$GITHUB_PATH"
       - name: Migration guard
         run: |
           python3 apps/studio/scripts/migrations.py guard \
@@ -281,7 +284,7 @@ jobs:
   agent-runtime:
     needs: changes
     if: needs.changes.outputs.application == 'true'
-    runs-on: gethamster-arc-small
+    runs-on: oss-linux-small
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -320,7 +323,7 @@ jobs:
   sandbox-access:
     needs: changes
     if: needs.changes.outputs.application == 'true'
-    runs-on: gethamster-arc
+    runs-on: oss-ubuntu24-x64
     timeout-minutes: 20
     env:
       CARGO_INCREMENTAL: '0'
@@ -339,7 +342,7 @@ jobs:
   model-broker:
     needs: changes
     if: needs.changes.outputs.application == 'true'
-    runs-on: gethamster-arc
+    runs-on: oss-ubuntu24-x64
     timeout-minutes: 20
     env:
       CARGO_INCREMENTAL: '0'

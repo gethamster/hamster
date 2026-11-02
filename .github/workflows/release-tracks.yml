@@ -34,7 +34,7 @@ jobs:
   reconcile:
     # Signing is restricted to the protected main workflow, never PR input.
     if: github.repository == 'gethamster/oss-system' && github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || vars.SYSTEM_RELEASE_AUTOMATION_ENABLED == 'true')
-    runs-on: ubuntu-latest
+    runs-on: oss-linux-small
     timeout-minutes: 120
     # Deployment locations are operator-supplied public identifiers, never credentials.
     env:
