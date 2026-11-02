@@ -6,7 +6,7 @@ mod google;
 pub mod identity;
 pub mod identity_admin;
 mod identity_connections;
-mod limits;
+pub(crate) mod limits;
 pub mod local;
 mod local_link;
 mod tenant_roles;
@@ -233,7 +233,14 @@ async fn login(
         if let Some(request) = query.request {
             federation::valid_request(&state, request).await?;
         }
-        return identity::oidc_login(&state, &headers, query.request).await;
+        let next = match query.next.as_deref() {
+            Some(path) => Some(
+                crate::agent_access::consent_return(path)
+                    .ok_or_else(|| AppError::Invalid("Invalid sign-in return path.".into()))?,
+            ),
+            None => None,
+        };
+        return identity::oidc_login(&state, &headers, query.request, next).await;
     }
     if state.config.federation.mode != federation::config::Mode::Off
         || !state.config.federation.providers.is_empty()

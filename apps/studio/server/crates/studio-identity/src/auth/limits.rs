@@ -16,9 +16,22 @@ use std::{
 };
 
 const WINDOW: Duration = Duration::from_secs(60);
-const CLIENT_LIMIT: u32 = 120;
-const GLOBAL_LIMIT: u32 = 600;
 const MAX_CLIENTS: usize = 4096;
+/// Requests per window for one caller and for everyone.
+struct Budget {
+    client: u32,
+    global: u32,
+}
+const AUTHENTICATION: Budget = Budget {
+    client: 120,
+    global: 600,
+};
+/// Anonymous OAuth client registration has its own, smaller budget, so a burst of
+/// registrations cannot turn away people signing in.
+const REGISTRATION: Budget = Budget {
+    client: 10,
+    global: 60,
+};
 struct Counter {
     started: Instant,
     requests: u32,
@@ -40,10 +53,11 @@ struct Limits {
     global: Counter,
     clients: HashMap<String, Counter>,
 }
-static LIMITS: OnceLock<Mutex<Limits>> = OnceLock::new();
-fn admit(key: String) -> bool {
+static AUTHENTICATION_LIMITS: OnceLock<Mutex<Limits>> = OnceLock::new();
+static REGISTRATION_LIMITS: OnceLock<Mutex<Limits>> = OnceLock::new();
+fn admit(limits: &OnceLock<Mutex<Limits>>, budget: &Budget, key: String) -> bool {
     let now = Instant::now();
-    let limits = LIMITS.get_or_init(|| {
+    let limits = limits.get_or_init(|| {
         Mutex::new(Limits {
             global: Counter::fresh(now),
             clients: HashMap::new(),
@@ -53,7 +67,7 @@ fn admit(key: String) -> bool {
         return false;
     };
     limits.global.reset_expired(now);
-    if limits.global.requests >= GLOBAL_LIMIT {
+    if limits.global.requests >= budget.global {
         return false;
     }
     limits
@@ -66,7 +80,7 @@ fn admit(key: String) -> bool {
         .clients
         .entry(key)
         .or_insert_with(|| Counter::fresh(now));
-    if client.requests >= CLIENT_LIMIT {
+    if client.requests >= budget.client {
         return false;
     }
     client.requests += 1;
@@ -74,6 +88,32 @@ fn admit(key: String) -> bool {
     true
 }
 pub(super) async fn middleware(request: Request, next: Next) -> Response {
+    limit(
+        request,
+        next,
+        &AUTHENTICATION_LIMITS,
+        &AUTHENTICATION,
+        "Too many authentication requests. Try again shortly.",
+    )
+    .await
+}
+pub(crate) async fn registration(request: Request, next: Next) -> Response {
+    limit(
+        request,
+        next,
+        &REGISTRATION_LIMITS,
+        &REGISTRATION,
+        "Too many client registrations. Try again shortly.",
+    )
+    .await
+}
+async fn limit(
+    request: Request,
+    next: Next,
+    limits: &OnceLock<Mutex<Limits>>,
+    budget: &Budget,
+    message: &str,
+) -> Response {
     let key = if let Some(ConnectInfo(peer)) = request.extensions().get::<ConnectInfo<SocketAddr>>()
     {
         format!("socket:{}", peer.ip())
@@ -87,12 +127,12 @@ pub(super) async fn middleware(request: Request, next: Next) -> Response {
     } else {
         "anonymous".to_owned()
     };
-    if admit(key) {
+    if admit(limits, budget, key) {
         return next.run(request).await;
     }
     let mut response = (
         StatusCode::TOO_MANY_REQUESTS,
-        Json(json!({"error":"Too many authentication requests. Try again shortly."})),
+        Json(json!({ "error": message })),
     )
         .into_response();
     response
