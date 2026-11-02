@@ -441,6 +441,57 @@ def unexpected_journal(row):
         'Out of memory', 'Killed process', 'Dumped core'))
 
 
+def cloud_run_evidence(dependency, release_id, started_at, ended_at):
+    require(set(dependency) == {'project_id', 'region', 'service', 'image', 'revision'},
+            'Invalid Cloud Run dependency descriptor')
+    project, region, service, image, revision = (dependency[key] for key in
+        ('project_id', 'region', 'service', 'image', 'revision'))
+    require(re.fullmatch(r'[a-z][a-z0-9-]{4,28}[a-z0-9]', project)
+            and re.fullmatch(r'[a-z][a-z0-9-]{1,40}', region)
+            and re.fullmatch('release-' + re.escape(release_id[:12]) + r'-[a-z0-9-]{1,40}', service)
+            and re.fullmatch(re.escape(service) + r'-[a-z0-9-]+', revision)
+            and re.fullmatch(r'[A-Za-z0-9._:/-]+@sha256:[0-9a-f]{64}', image),
+            'Cloud Run dependency must name the pinned release-owned service')
+    instant = lambda value: datetime.datetime.fromtimestamp(value, datetime.timezone.utc).isoformat().replace('+00:00', 'Z')
+    labels = {'project_id': project, 'location': region, 'service_name': service}
+    lifecycle = r'(?i)starting new instance|container.*(terminated|crash)|memory limit exceeded|failed to start'
+    query = ' AND '.join(['resource.type="cloud_run_revision"',
+        *['resource.labels.' + key + '=' + json.dumps(value) for key, value in labels.items()],
+        'timestamp>=' + json.dumps(instant(started_at)), 'timestamp<=' + json.dumps(instant(ended_at)),
+        '(' + release_fixture_kubernetes.cloud_failure_filter() + ' OR textPayload =~ ' + json.dumps(lifecycle) + ')'])
+    result = {'cloud_run_dependency': dependency, 'filter': query, 'logs': [], 'restarts': []}
+    try:
+        raw_service = subprocess.check_output(['gcloud', 'run', 'services', 'describe', service,
+            '--project=' + project, '--region=' + region, '--format=json'], stderr=subprocess.PIPE, timeout=90)
+        require(len(raw_service) <= 1024 * 1024, 'Cloud Run service metadata exceeds bound')
+        actual = json.loads(raw_service)
+        status = actual.get('status', {})
+        require(any(row.get('type') == 'Ready' and row.get('status') == 'True' for row in status.get('conditions', []))
+                and status.get('latestReadyRevisionName') == revision
+                and actual['spec']['template']['spec']['containers'][0]['image'] == image
+                and sum(row.get('percent', 0) for row in status.get('traffic', []) if row.get('revisionName') == revision) == 100,
+                'Cloud Run dependency revision, image or readiness changed')
+        result['verified_revision'] = revision
+        raw = subprocess.check_output(['gcloud', 'logging', 'read', query,
+            '--project=' + project, '--format=json', '--limit=201'], stderr=subprocess.PIPE, timeout=90)
+        require(len(raw) <= 4 * 1024 * 1024, 'Cloud Run log evidence exceeds bound')
+        result['raw_logs'] = raw.decode()
+        rows = json.loads(raw)
+        require(isinstance(rows, list) and len(rows) < 201, 'Cloud Run log evidence was truncated')
+        for row in rows:
+            resource = row.get('resource', {})
+            require(resource.get('type') == 'cloud_run_revision'
+                    and all(resource.get('labels', {}).get(key) == value for key, value in labels.items())
+                    and resource.get('labels', {}).get('revision_name') == revision
+                    and started_at <= release_fixture_kubernetes.timestamp(row['timestamp']) <= ended_at,
+                    'Cloud Run log escaped the pinned dependency or interval')
+        result['logs'] = rows
+        result['raw_logs'] = raw.decode()
+    except (subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError) as error:
+        result['logs'].append({'error': 'cloud_run_dependency_verification_failed', 'kind': type(error).__name__})
+    return result
+
+
 def cloud_evidence(config, contexts, started_at, directory, storage, rollout, prefix, cohort_baseline=None):
     evidence = []
     for context, _ in contexts:
@@ -471,6 +522,13 @@ def cloud_evidence(config, contexts, started_at, directory, storage, rollout, pr
     if cohort_baseline is not None:
         evidence.extend(release_fixture_kubernetes.collect_cohort(config['release_cohort'],
             config['dependency_images'], cohort_baseline, started_at, int(time.time()), directory))
+    dependencies = config.get('cloud_run_dependencies', [])
+    require(isinstance(dependencies, list) and len(dependencies) <= 4, 'Invalid Cloud Run dependency enrollment')
+    if dependencies:
+        release_ids = {context['release_id'] for context, _ in contexts}
+        require(len(release_ids) == 1, 'Cloud Run dependencies require one release cohort')
+        evidence.extend(cloud_run_evidence(dependency, next(iter(release_ids)), started_at, int(time.time()))
+                        for dependency in dependencies)
     pointer = immutable_json(storage, rollout, directory, prefix + '/cloud-logs', evidence)
     require(all(not item['logs'] and not item.get('unexpected_journal', []) and not item.get('restarts', []) for item in evidence),
             'Unexpected candidate cloud/journal errors or restarts')

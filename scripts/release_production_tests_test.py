@@ -14,6 +14,68 @@ import release_production_tests as production
 
 
 class ProductionTests(unittest.TestCase):
+    def cloud_run_fixture(self):
+        dependency = dict(project_id='test-project', region='us-central1', service='release-aaaaaaaaaaaa-knowledge',
+                          image='docker.io/rustfs/rustfs@sha256:' + 'b' * 64,
+                          revision='release-aaaaaaaaaaaa-knowledge-00001-abc')
+        service = dict(spec=dict(template=dict(spec=dict(containers=[dict(image=dependency['image'])]))),
+                       status=dict(latestReadyRevisionName=dependency['revision'],
+                                   conditions=[dict(type='Ready', status='True')],
+                                   traffic=[dict(revisionName=dependency['revision'], percent=100)]))
+        return dependency, service
+
+    def test_cloud_run_dependency_is_pinned_and_interval_scoped(self):
+        dependency, service = self.cloud_run_fixture()
+        with mock.patch.object(production.subprocess, 'check_output', side_effect=[json.dumps(service).encode(), b'[]']) as command:
+            result = production.cloud_run_evidence(dependency, 'a' * 64, 1000, 1300)
+        self.assertEqual(result['logs'], [])
+        self.assertEqual(result['verified_revision'], dependency['revision'])
+        args = command.call_args_list[-1].args[0]
+        query = args[3]
+        for value in ['resource.type="cloud_run_revision"', 'resource.labels.project_id="test-project"',
+                      'resource.labels.location="us-central1"', 'resource.labels.service_name="' + dependency['service'] + '"',
+                      'timestamp>="1970-01-01T00:16:40Z"', 'timestamp<="1970-01-01T00:21:40Z"',
+                      'severity>=ERROR', 'starting new instance']:
+            self.assertIn(value, query)
+        self.assertIn('--limit=201', args)
+        self.assertEqual(command.call_args.kwargs['timeout'], 90)
+
+    def test_cloud_run_errors_and_new_instance_events_fail_the_existing_gate(self):
+        dependency, service = self.cloud_run_fixture()
+        labels = dict(project_id=dependency['project_id'], location=dependency['region'],
+                      service_name=dependency['service'], revision_name=dependency['revision'])
+        for text in ['Starting new instance. Reason: AUTOSCALING', 'Container terminated by signal 11', 'panic: storage failed']:
+            entry = dict(resource=dict(type='cloud_run_revision', labels=labels), timestamp='1970-01-01T00:18:20Z', textPayload=text)
+            with self.subTest(text=text), mock.patch.object(production.subprocess, 'check_output', side_effect=[json.dumps(service).encode(), json.dumps([entry]).encode()]):
+                result = production.cloud_run_evidence(dependency, 'a' * 64, 1000, 1300)
+            self.assertEqual(result['logs'], [entry])
+            config = dict(cloud_run_dependencies=[dependency])
+            contexts = [(dict(release_id='a' * 64, identity=dict(target='kubernetes-linux-x86_64')), None)]
+            with mock.patch.object(production.release_fixture_transport, 'collect', return_value={'logs': []}), \
+                 mock.patch.object(production, 'cloud_run_evidence', return_value=result), \
+                 mock.patch.object(production, 'immutable_json', return_value={'uri': 'private'}) as saved:
+                with self.assertRaisesRegex(ValueError, 'cloud/journal errors or restarts'):
+                    production.cloud_evidence(config, contexts, 1000, Path('/tmp'), None, None, 'test')
+                self.assertEqual(saved.call_args.args[-1][-1], result)
+
+    def test_cloud_run_changed_image_revision_foreign_logs_and_truncation_fail_closed(self):
+        dependency, service = self.cloud_run_fixture()
+        changed = copy.deepcopy(service)
+        changed['status']['latestReadyRevisionName'] = 'different'
+        for response in [changed, {**service, 'spec': {'template': {'spec': {'containers': [{'image': 'wrong'}]}}}}]:
+            with mock.patch.object(production.subprocess, 'check_output', return_value=json.dumps(response).encode()):
+                self.assertTrue(production.cloud_run_evidence(dependency, 'a' * 64, 1000, 1300)['logs'])
+        labels = dict(project_id=dependency['project_id'], location=dependency['region'],
+                      service_name=dependency['service'], revision_name=dependency['revision'])
+        row = dict(resource=dict(type='cloud_run_revision', labels=labels), timestamp='1970-01-01T00:18:20Z')
+        for rows in [[{**row, 'timestamp': '1970-01-01T00:00:00Z'}],
+                     [{**row, 'resource': {'type': 'cloud_run_revision', 'labels': {**labels, 'service_name': 'unrelated'}}}],
+                     [row] * 201]:
+            with mock.patch.object(production.subprocess, 'check_output', side_effect=[json.dumps(service).encode(), json.dumps(rows).encode()]):
+                self.assertTrue(production.cloud_run_evidence(dependency, 'a' * 64, 1000, 1300)['logs'])
+        with mock.patch.object(production.subprocess, 'check_output', side_effect=production.subprocess.TimeoutExpired('gcloud', 90)):
+            self.assertTrue(production.cloud_run_evidence(dependency, 'a' * 64, 1000, 1300)['logs'])
+
     def test_failed_seed_is_preserved_before_the_temporary_directory_is_removed(self):
         capture = mock.Mock(return_value={'uri': 'gs://test/seed-diagnostics', 'sha256': 'b' * 64})
         with tempfile.TemporaryDirectory() as temporary:
