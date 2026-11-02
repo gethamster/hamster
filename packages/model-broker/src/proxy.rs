@@ -26,6 +26,7 @@ use zeroize::Zeroizing;
 pub struct Broker {
     pub(crate) tenants: Arc<Vec<Arc<Tenant>>>,
     pub(crate) client: reqwest::Client,
+    pub(crate) telemetry: crate::telemetry::Telemetry,
 }
 impl Broker {
     /// Build only after configuration and all enrolled identities have been validated.
@@ -33,6 +34,7 @@ impl Broker {
         Ok(Self {
             tenants: Arc::new(config.build()?),
             client: config::client()?,
+            telemetry: crate::telemetry::Telemetry::from_env(),
         })
     }
     /// Fixed inference routes; unsupported provider capabilities have no handler.
@@ -105,6 +107,8 @@ async fn admit(
     bytes: Bytes,
     model: Option<&str>,
 ) -> Result<Response, StatusCode> {
+    let mut timing = broker.telemetry.request();
+    let admission_started = std::time::Instant::now();
     let service = bearer(&headers, "x-model-service-authorization")?;
     if service.len() != 64 || !service.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err(StatusCode::UNAUTHORIZED);
@@ -154,6 +158,8 @@ async fn admit(
         .post("/internal/models/claim", &claim)
         .await
         .map_err(|_| StatusCode::FORBIDDEN)?;
+    timing.bind(&lease);
+    timing.stage("model.admission", admission_started);
     validate_lease(&lease, &tenant, route, &request, bytes.len())
         .map_err(|_| StatusCode::FORBIDDEN)?;
     let connection = tenant
@@ -181,9 +187,12 @@ async fn admit(
     let upstream = async {
         let mut rejected: Option<Zeroizing<String>> = None;
         for _ in 0..2 {
+            let credential_started = std::time::Instant::now();
             let credential = source
                 .resolve(rejected.as_deref().map(|s| s.as_str()), &cancel)
                 .await?;
+            timing.stage("model.credentials", credential_started);
+            let upstream_started = std::time::Instant::now();
             let response = broker
                 .client
                 .post(&endpoint)
@@ -194,6 +203,11 @@ async fn admit(
                 .body(bytes.clone())
                 .send()
                 .await?;
+            timing.stage("model.upstream_headers", upstream_started);
+            timing.number(
+                "http.response.status_code",
+                response.status().as_u16() as f64,
+            );
             if response.status() != StatusCode::UNAUTHORIZED || rejected.is_some() {
                 return Ok::<_, anyhow::Error>(response);
             }
@@ -223,7 +237,7 @@ async fn admit(
         return Err(StatusCode::BAD_GATEWAY);
     }
     cancel_guard.disarm();
-    let body = stream::relay(response, tenant, lease, cancel, watchdog, capacity);
+    let body = stream::relay(response, tenant, lease, cancel, watchdog, capacity, timing);
     Ok((
         [
             ("content-type", "text/event-stream"),
