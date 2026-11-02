@@ -180,16 +180,27 @@ async fn change(
     if row.get::<i64, _>("revision") != number(&args, "revision")? {
         return Err(AppError::Conflict("Reload the changed connection.".into()));
     }
+    let provider = row.get::<String, _>("provider");
+    if args["action"] == "revoke" && router_providers::PROVIDERS.contains(&provider.as_str()) {
+        tx.commit().await?;
+        return Ok(private(
+            router_providers::revoke(
+                &state,
+                &provider,
+                id,
+                user.user_id,
+                org,
+                number(&args, "revision")?,
+            )
+            .await?,
+        ));
+    }
     match text(&args, "action", 16)? {
         "select" if row.get::<String, _>("state") == "active" => {
             sqlx::query("UPDATE model_connections SET is_default=false WHERE org_id=$1 AND provider=$2 AND is_default").bind(org).bind(row.get::<String,_>("provider")).execute(&mut *tx).await?;
             sqlx::query("UPDATE model_connections SET is_default=true,authorized_by=$2,updated_at=now() WHERE id=$1").bind(id).bind(user.user_id).execute(&mut *tx).await?;
         }
         "revoke" => {
-            let provider = row.get::<String, _>("provider");
-            if router_providers::PROVIDERS.contains(&provider.as_str()) {
-                router_providers::delete(&provider, id, user.user_id, org).await?;
-            }
             sqlx::query("UPDATE model_connections SET state='revoked',is_default=false,revision=revision+1,updated_at=now() WHERE id=$1 AND state<>'revoked'").bind(id).execute(&mut *tx).await?;
         }
         _ => return Err(AppError::Forbidden),

@@ -67,8 +67,8 @@ pub(super) async fn create(
         .bind(json!({"kind":"openshell","providerName":name})).execute(&mut *tx).await?;
     tx.commit().await?;
     let mut tx = state.pool.begin().await?;
-    connections::admin(state, &mut tx, actor, org).await?;
-    // Serialize save/revoke without blocking the callback's ordinary read.
+    // Hold only the connection row across the RPC. The independent callback
+    // rechecks the administrator under the organization's authorization lock.
     let row = sqlx::query("SELECT * FROM model_connections WHERE id=$1 FOR UPDATE")
         .bind(id)
         .fetch_one(&mut *tx)
@@ -88,7 +88,8 @@ pub(super) async fn create(
         access
             .save(&name, profile, credential, key, actor, org)
             .await
-            .map_err(|_| {
+            .map_err(|error| {
+                tracing::warn!(%error, "OpenShell model provider save failed");
                 AppError::Unavailable("Could not save the provider. Retry this connection.".into())
             })?;
         sqlx::query("UPDATE model_connections SET state='active',updated_at=now() WHERE id=$1")
@@ -104,13 +105,35 @@ pub(super) async fn create(
     Ok(connections::projection(&row))
 }
 
-pub(super) async fn delete(provider: &str, id: Uuid, actor: Uuid, org: Uuid) -> AppResult<()> {
+pub(super) async fn revoke(
+    state: &AppState,
+    provider: &str,
+    id: Uuid,
+    actor: Uuid,
+    org: Uuid,
+    revision: i64,
+) -> AppResult<Value> {
+    let mut tx = state.pool.begin().await?;
+    let row = sqlx::query("SELECT * FROM model_connections WHERE id=$1 AND org_id=$2 FOR UPDATE")
+        .bind(id)
+        .bind(org)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if row.get::<i64, _>("revision") != revision || row.get::<String, _>("provider") != provider {
+        return Err(AppError::Conflict("Reload the changed connection.".into()));
+    }
     access()?
         .delete(&provider_name(provider, id)?, actor, org)
         .await
-        .map_err(|_| {
+        .map_err(|error| {
+            tracing::warn!(%error, "OpenShell model provider revocation failed");
             AppError::Unavailable("Could not revoke the provider. Retry revocation.".into())
-        })
+        })?;
+    let row = sqlx::query("UPDATE model_connections SET state='revoked',is_default=false,revision=revision+CASE WHEN state='revoked' THEN 0 ELSE 1 END,updated_at=now() WHERE id=$1 RETURNING *")
+        .bind(id).fetch_one(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(connections::projection(&row))
 }
 
 /// Recheck the administrator behind each selected connection before placement.
@@ -160,6 +183,7 @@ pub(crate) async fn authorize_credential(
     let authz = crate::authz::Authorization::new(pool.clone()).await?;
     let mut tx = pool.begin().await?;
     authz
+        .for_callback_reads()
         .check_in_tx(&mut tx, actor, org, org, "manage_org")
         .await
 }
