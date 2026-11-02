@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "files": {
+    "charts/clickhouse/Chart.yaml": "e5ba32fc072e78be377d59392fb0664f685740ed7a4bbb69ba7759c44f1f2274",
+    "charts/clickhouse/templates/networkpolicy.yaml": "fd6bc2e6c9eebfb79a937fa7c8ebb2c1c091ff14a2437a110480aaf650d821f5",
+    "charts/clickhouse/templates/service.yaml": "e18b34d4d0d62f77328d1d3e8cc17301a9d0cc48ae4fbbd04da7d54f9df5f7d7",
+    "charts/clickhouse/templates/statefulset.yaml": "40702e48042cf74296d35f8f4a38080aa1756ae5a916caa1bdbb2d7113a42a12",
+    "charts/clickhouse/values.yaml": "ba06ad6275db4f2454bf5fa1d3a86c9b8353e65a7fe173a325b8a42025839702",
+    "charts/clickstack/Chart.yaml": "b951f947f2704bcf37d02bc3a9f6db5602eb39df018a63fd2ec4caaeac8f2f90",
+    "charts/clickstack/README.md": "d607b0dac47054a8fa68f4b8ad3c62b4b2fdb5f694ef79c24e6d4a18541e8df1",
+    "charts/clickstack/templates/_helpers.tpl": "83fa6e741cf18a5060eec9f13221877608a2215dee1afad868f631e01683fe21",
+    "charts/clickstack/templates/networkpolicy.yaml": "e3f5a526f4e58a5280c7a06511d05e366f0404255e651a73a2e31074ff658f1a",
+    "charts/clickstack/templates/services.yaml": "757fc4ba6300c1fa64e724916057364de6f0e519a94c282d073c9f0f6b023c70",
+    "charts/clickstack/templates/workloads.yaml": "45a96d2e9d43733ff4e3a28b9bd0e058c45dc3840d9c63f516d1317c46963037",
+    "charts/clickstack/values.example.yaml": "97269951ebc65f556fa5d6ea99fecff8e5a0c11ad840d3d0f0a9ef0fe3189f2a",
+    "charts/clickstack/values.schema.json": "f4b61f83fc45e61e1ca12c0fd0b045bb9d569aefa30d3b8876a5094bcdaba718",
+    "charts/clickstack/values.yaml": "acfae9de9d6c9401b5496db9b80ddb57e39024bc27c0535a4dd93e8139d5a586",
+    "compose/host-docker.json": "9394dc297e179bc4af9879f2de37752dc01c1479f576bcbe942b97fbb0e4665b",
+    "compose/services.json": "003718f968db5c81cc4ca7b5a4c0fdb2b0135174abf2dff5fa572b49fb1e38b8",
+    "compose/studio-candidate.json": "78b3668ceb04bef67241a3e7526841fe82197a8930ad9d5e973dcea062329d4c",
+    "containers/host-docker/Dockerfile": "80c24e2edcfd7ac9309038dbceaddbdb7aa0255bead5dbfe863e67814397f85e",
+    "containers/host-docker/entrypoint.sh": "29569ab559eb4f8a85c3a9c66f8eaad25b5192a6d052ebda263ac52d3de70594",
+    "native/hyperdx-loopback.cjs": "3b2017d16fbbade99a439ffaaaff17f53b2615539cd67cda8e8933a4e3152652",
+    "probes/clickstack-sdk-canary/README.md": "72fcca21640820c9533510dc92213a8032cdaf8f1bdd453cd8dc48d0c8159aa9",
+    "probes/clickstack-sdk-canary/go.mod": "0308dc8f08466b75918c293b6574c94aa39d74e4c1624250c173321aebc52482",
+    "probes/clickstack-sdk-canary/go.sum": "fcdc6f1a66032498e2a43743e10d7d385272d8c95b30cc70dc2a3c3122c66d33",
+    "probes/clickstack-sdk-canary/main.go": "2f747b0efa36fb22f8550630d51809caa88a5506259ebb3c4de055503a31164b",
+    "probes/clickstack-sdk-canary/main_test.go": "6e65435d662ae94405c25b2e0e7e27ad0490c9720a3dc32e6f1368873e142a02"
+  },
+  "repository": "https://github.com/gethamster/oss-signals",
+  "revision": "922f360d41ca08d0f36e10ec7193dc86d7d34d64"
+}
