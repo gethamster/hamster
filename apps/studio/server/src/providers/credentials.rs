@@ -1,0 +1,178 @@
+use super::*;
+use base64::Engine;
+use std::collections::BTreeMap;
+
+pub(super) struct Prepared {
+    pub public: system_provider_library::Configuration,
+    pub credentials: BTreeMap<String, String>,
+    pub material: BTreeMap<String, String>,
+    pub expires_at: Option<i64>,
+}
+fn input(values: &BTreeMap<String, String>, key: &str) -> AppResult<String> {
+    values
+        .get(key)
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty() && value.len() <= 65_536)
+        .ok_or_else(|| AppError::Invalid(format!("Enter {key}.")))
+}
+fn field(value: &Value, key: &str) -> AppResult<String> {
+    value[key]
+        .as_str()
+        .filter(|value| !value.is_empty() && value.len() <= 65_536)
+        .map(str::to_owned)
+        .ok_or_else(|| AppError::Invalid("Invalid credential document.".into()))
+}
+fn document(value: &str) -> AppResult<Value> {
+    serde_json::from_str(value)
+        .map_err(|_| AppError::Invalid("Enter a valid credential JSON document.".into()))
+}
+pub(super) fn prepare(
+    library: &str,
+    method: &str,
+    values: &BTreeMap<String, String>,
+) -> AppResult<Prepared> {
+    let entry = system_provider_library::entry(library).ok_or(AppError::NotFound)?;
+    let method = entry
+        .methods
+        .iter()
+        .find(|candidate| candidate.id == method)
+        .ok_or(AppError::Forbidden)?;
+    if values
+        .keys()
+        .any(|key| !method.fields.iter().any(|field| field.id == key))
+    {
+        return Err(AppError::Forbidden);
+    }
+    let mut result = Prepared {
+        public: BTreeMap::new(),
+        credentials: BTreeMap::new(),
+        material: BTreeMap::new(),
+        expires_at: None,
+    };
+    for field in &method.fields {
+        let value = values
+            .get(field.id)
+            .map(String::as_str)
+            .unwrap_or(field.default_value)
+            .trim();
+        if field.required && value.is_empty() {
+            return Err(AppError::Invalid(format!("Enter {}.", field.label)));
+        }
+        if value.len() > 65_536 {
+            return Err(AppError::Invalid(
+                "Credential exceeds the size limit.".into(),
+            ));
+        }
+        if !field.secret {
+            result.public.insert(field.id.into(), value.into());
+        }
+    }
+    match library {
+        "claude-code" => {
+            let token = input(values, "token")?;
+            if !token.starts_with("sk-ant-oat01-") || token.bytes().any(|b| b.is_ascii_whitespace())
+            {
+                return Err(AppError::Invalid(
+                    "Enter the token from claude setup-token.".into(),
+                ));
+            }
+            result
+                .credentials
+                .insert("CLAUDE_CODE_OAUTH_TOKEN".into(), token);
+        }
+        "codex" => {
+            let auth = document(&input(values, "authJson")?)?;
+            let tokens = &auth["tokens"];
+            let access = field(tokens, "access_token")?;
+            let refresh = field(tokens, "refresh_token")?;
+            let payload = access
+                .split('.')
+                .nth(1)
+                .ok_or_else(|| AppError::Invalid("Invalid Codex access token.".into()))?;
+            let claims: Value = serde_json::from_slice(
+                &base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .decode(payload)
+                    .map_err(|_| AppError::Invalid("Invalid Codex access token.".into()))?,
+            )
+            .map_err(|_| AppError::Invalid("Invalid Codex access token.".into()))?;
+            let account = tokens["account_id"]
+                .as_str()
+                .or_else(|| claims["https://api.openai.com/auth"]["chatgpt_account_id"].as_str())
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| AppError::Invalid("Codex sign-in has no ChatGPT account.".into()))?;
+            result.public.insert("accountId".into(), account.into());
+            result.expires_at = claims["exp"].as_i64();
+            result
+                .credentials
+                .insert("CODEX_ACCESS_TOKEN".into(), access);
+            result.material.insert("refresh_token".into(), refresh);
+            result
+                .material
+                .insert("client_id".into(), "app_EMoamEEZ73f0CkXaXp7hrann".into());
+        }
+        "cursor" => {
+            result
+                .material
+                .insert("api_key".into(), input(values, "apiKey")?);
+        }
+        "gcp" => {
+            let credentials = document(&input(values, "credentialsJson")?)?;
+            if method.id == "service-account" {
+                if credentials["type"] != "service_account" {
+                    return Err(AppError::Invalid(
+                        "Choose a service account JSON key.".into(),
+                    ));
+                }
+                result
+                    .public
+                    .insert("project".into(), field(&credentials, "project_id")?);
+                for key in ["client_email", "private_key"] {
+                    result
+                        .material
+                        .insert(key.into(), field(&credentials, key)?);
+                }
+            } else {
+                if credentials["type"] != "authorized_user" {
+                    return Err(AppError::Invalid(
+                        "Choose application default credentials for a user account.".into(),
+                    ));
+                }
+                for key in ["client_id", "client_secret", "refresh_token"] {
+                    result
+                        .material
+                        .insert(key.into(), field(&credentials, key)?);
+                }
+            }
+        }
+        "bedrock" if method.id == "aws-credentials" => {
+            for (field, key) in [
+                ("accessKeyId", "AWS_ACCESS_KEY_ID"),
+                ("secretAccessKey", "AWS_SECRET_ACCESS_KEY"),
+                ("sessionToken", "AWS_SESSION_TOKEN"),
+            ] {
+                if let Some(value) = values.get(field).filter(|value| !value.trim().is_empty()) {
+                    result.credentials.insert(key.into(), value.trim().into());
+                }
+            }
+        }
+        _ => {
+            let key = match library {
+                "openrouter" => "OPENROUTER_API_KEY",
+                "tuara" => "TUARA_API_KEY",
+                "openai" | "openai-compatible" => "OPENAI_API_KEY",
+                "anthropic" => "ANTHROPIC_API_KEY",
+                "azure" => "AZURE_API_KEY",
+                "bedrock" => "AWS_BEARER_TOKEN_BEDROCK",
+                _ => return Err(AppError::NotFound),
+            };
+            let token = input(values, "apiKey")?;
+            if !token.bytes().all(|byte| byte.is_ascii_graphic()) {
+                return Err(AppError::Invalid(
+                    "Enter an API key without whitespace.".into(),
+                ));
+            }
+            result.credentials.insert(key.into(), token);
+        }
+    }
+    Ok(result)
+}

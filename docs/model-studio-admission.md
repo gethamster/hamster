@@ -38,10 +38,18 @@ hosted configuration fails startup; hosted admission never grants unmetered call
 
 ## Connections
 
-Organization administrators use Settings → Models to request a customer API
-connection, select an active connection per provider, or revoke one. Creating a
-record stores only a label/provider and returns its setup reference. It cannot
-activate an identity or accept cloud/provider account IDs as authority.
+The user-facing connection manager is **Settings → Providers**, with personal
+and instance-wide access through the
+[Provider Library](../apps/studio/server/examples/THREAD_MINION.md#provider-connections).
+Those connections store credentials and refresh material in OpenShell.
+
+The `/api/v1/organizations/{org}/model-connections` endpoints remain the retained
+hosted admission interface for operator-managed model bindings. They are not a
+second Settings tab. An organization administrator can request a customer API
+admission record, select an active binding per provider, or revoke one. Creating
+a record stores only a label/provider and returns its setup reference; it cannot
+activate an identity or accept cloud/provider account IDs as authority. An
+OpenShell connection does not itself attest hosted exchange or inference.
 
 A separate broker-authenticated `POST /internal/models/connections/enroll`
 attests a broker-owned verified connection binding:

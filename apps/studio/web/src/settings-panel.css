@@ -21,8 +21,6 @@
  .settings-close { top: var(--space-4); right: var(--space-4); }
  .settings-page-links { display: none; }
  .settings-mobile-pages { display: block; }
- /* 16px (--text-prose) keeps iOS Safari from zooming the page when the select gains focus. */
- .settings-mobile-pages select { width: 100%; min-height: max(var(--height-control-lg), var(--target-min)); padding: var(--space-2) var(--space-3); border: 1px solid var(--stroke-default); border-radius: var(--radius-pill); background: var(--surface-control); color: var(--text-primary); font: inherit; font-size: var(--text-prose); line-height: var(--text-body--line-height); }
  .settings-panel .settings-content > .page-content[data-spacing="responsive"] { padding: var(--space-4); }
  .settings-content .panel-content-header:first-child { padding-right: 0; }
 }

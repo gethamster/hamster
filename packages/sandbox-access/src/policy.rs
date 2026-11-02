@@ -2,6 +2,7 @@
 use crate::{network_profile::Profile, store::Caller};
 use anyhow::{Context, bail, ensure};
 use prost_reflect::{DescriptorPool, DynamicMessage, Value};
+mod library;
 use std::collections::BTreeSet;
 
 #[path = "policy_network.rs"]
@@ -67,6 +68,9 @@ const RUNTIME_METHODS: &[&str] = &[
 ];
 /// Whole thread and team environments: lifecycle, boot uploads and private ingress.
 const OWNER_METHODS: &[&str] = &[
+    "ListSandboxProviders",
+    "AttachSandboxProvider",
+    "DetachSandboxProvider",
     "CreateSandbox",
     "GetSandbox",
     "DeleteSandbox",
@@ -77,7 +81,17 @@ const OWNER_METHODS: &[&str] = &[
     "ForwardTcp",
 ];
 /// Member coding subscriptions, written through the policy principal's admin authority.
-const STUDIO_METHODS: &[&str] = &["CreateProvider", "UpdateProvider", "DeleteProvider"];
+const STUDIO_METHODS: &[&str] = &[
+    "CreateProvider",
+    "UpdateProvider",
+    "DeleteProvider",
+    "GetProviderProfile",
+    "ImportProviderProfiles",
+    "DeleteProviderProfile",
+    "ConfigureProviderRefresh",
+    "RotateProviderCredential",
+    "GetProviderRefreshStatus",
+];
 /// The only member credential shape Studio may broker.
 const MEMBER_PROVIDER_PREFIX: &str = "claude-sub-";
 const MEMBER_PROVIDER_TYPE: &str = "claude-subscription";
@@ -218,6 +232,9 @@ impl Policy {
         };
         ensure!(workspace == self.workspace, "workspace mismatch");
         if self.caller == Caller::Studio {
+            if let Some(operation) = self.accept_library(&target)? {
+                return Ok(operation);
+            }
             return self.accept_provider(&target);
         }
         let sandbox_ref = if [
@@ -242,6 +259,35 @@ impl Policy {
             "explicit sandbox name required"
         );
         let mut providers = Vec::new();
+        if self.caller == Caller::Owner
+            && [
+                "ListSandboxProviders",
+                "AttachSandboxProvider",
+                "DetachSandboxProvider",
+            ]
+            .contains(&self.method.as_str())
+        {
+            if self.method == "ListSandboxProviders" {
+                closed(&target, &["sandbox", "workspace_scope", "page_size"])?;
+            } else {
+                closed(
+                    &target,
+                    &["sandbox", "provider", "workspace_scope", "request_id"],
+                )?;
+                let provider = text(&target, "provider")?;
+                if member_provider(&provider)
+                    || model_provider(&provider)
+                    || system_provider_library::connection_id(&provider).is_some()
+                {
+                    providers.push(provider);
+                } else {
+                    ensure!(
+                        self.owner.installation_providers.contains(&provider),
+                        "provider is not attachable"
+                    );
+                }
+            }
+        }
         if self.method == "CreateSandbox" {
             ensure!(
                 !target.has_field_by_name("service_exposures"),
@@ -268,7 +314,9 @@ impl Policy {
         }
         let action = match self.method.as_str() {
             "CreateSandbox" => "create",
-            "GetSandbox" | "GetSandboxPolicyStatus" => "read",
+            "GetSandbox" | "GetSandboxPolicyStatus" | "ListSandboxProviders" => "read",
+            "AttachSandboxProvider" => "attach_provider",
+            "DetachSandboxProvider" => "detach_provider",
             "DeleteSandbox" => "delete",
             _ => "execute",
         };
@@ -335,7 +383,10 @@ impl Policy {
         );
         let mut members = Vec::new();
         for provider in strings(spec, "providers")? {
-            if member_provider(&provider) || model_provider(&provider) {
+            if member_provider(&provider)
+                || model_provider(&provider)
+                || system_provider_library::connection_id(&provider).is_some()
+            {
                 members.push(provider);
             } else {
                 ensure!(
@@ -696,12 +747,7 @@ mod tests {
                     .is_err()
             );
         }
-        for method in [
-            "CreateSandbox",
-            "ExecSandbox",
-            "GetProviderCredentials",
-            "ConfigureProviderRefresh",
-        ] {
+        for method in ["CreateSandbox", "ExecSandbox", "GetProviderCredentials"] {
             assert!(studio(method).is_err(), "{method}");
         }
     }

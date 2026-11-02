@@ -1,0 +1,136 @@
+use super::*;
+use anyhow::ensure;
+use std::collections::BTreeSet;
+
+pub(super) fn bindings_changed(environment: &Value) -> bool {
+    match (
+        environment["providerRevision"].as_i64(),
+        environment["appliedProviderRevision"].as_i64(),
+    ) {
+        (Some(desired), Some(applied)) => desired != applied,
+        _ => false,
+    }
+}
+
+impl Owner {
+    pub(super) async fn migrate_legacy_providers(&self) -> Result<()> {
+        let origin = self.config.system_url.trim_end_matches('/');
+        let pending: Value = self
+            .http
+            .get(format!("{origin}/internal/providers/migrations"))
+            .bearer_auth(self.config.identity.bearer().await?)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let mut members = pending["members"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>();
+        let cache = self.config.root.join("credentials");
+        if cache.is_dir() {
+            for entry in std::fs::read_dir(&cache)? {
+                let entry = entry?;
+                if let Some(name) = entry
+                    .file_name()
+                    .to_str()
+                    .filter(|name| uuid::Uuid::parse_str(name).is_ok())
+                    && entry.path().join("codex-auth.json").is_file()
+                {
+                    members.insert(name.to_owned());
+                }
+            }
+        }
+        for member in &members {
+            uuid::Uuid::parse_str(member)?;
+            let directory = self.config.root.join("credentials").join(member);
+            let path = directory.join("codex-auth.json");
+            let auth = if path.exists() {
+                ensure!(
+                    std::fs::metadata(&path)?.len() <= 65_536,
+                    "legacy credential exceeds limit"
+                );
+                Some(std::fs::read_to_string(&path)?)
+            } else {
+                None
+            };
+            let result: Value = self
+                .http
+                .post(format!("{origin}/internal/providers/migrate"))
+                .bearer_auth(self.config.identity.bearer().await?)
+                .json(&json!({"userId":member,"authJson":auth}))
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            if result["migrated"] == true && directory.exists() {
+                for name in ["codex-auth.json", "codex-revision"] {
+                    let path = directory.join(name);
+                    if path.is_file() {
+                        std::fs::remove_file(path)?;
+                    }
+                }
+                if std::fs::read_dir(&directory)?.next().is_none() {
+                    std::fs::remove_dir(directory)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    pub(super) async fn refresh_provider_bindings(&mut self, work: &Value) -> Result<()> {
+        let workspace = work["kind"] == "workspace";
+        let subject = text(work, if workspace { "projectId" } else { "threadId" })?;
+        let key = if workspace {
+            workspace_key(subject)
+        } else {
+            subject.to_owned()
+        };
+        let record = self.store.get(&key)?.clone();
+        let authority = record
+            .authority
+            .as_ref()
+            .context("missing provider placement authority")?;
+        let sandbox = record
+            .sandbox_id
+            .as_deref()
+            .context("missing provider placement")?;
+        let desired = self
+            .installation_model_provider(work)
+            .into_iter()
+            .chain(self.selected_model_providers(work))
+            .collect::<Vec<_>>();
+        self.placement
+            .sync_providers(
+                authority,
+                &record.name,
+                sandbox,
+                &desired,
+                self.config.model_provider.as_deref(),
+            )
+            .await?;
+        if !workspace && work["providerSlots"]["codex"].is_string() {
+            self.placement
+                .exec(
+                    authority,
+                    &record.name,
+                    sandbox,
+                    vec!["/usr/local/bin/node".into(), "-e".into(), CODEX_FILE.into()],
+                    Vec::new(),
+                )
+                .await?;
+        }
+        let mut result = json!({"action":if workspace{"workspace_providers_refreshed"}else{"providers_refreshed"},"generation":work["generation"],"providerRevision":work["providerRevision"]});
+        result[if workspace { "projectId" } else { "threadId" }] = json!(subject);
+        self.api(result).await?;
+        Ok(())
+    }
+}
+
+// Works in retained images too. The only token written is an identity-bound
+// OpenShell reference; gateway policy owns real expiry, refresh and revocation.
+const CODEX_FILE: &str = r#"const fs=require('fs'); const ref=process.env.SYSTEM_CODEX_ACCESS_TOKEN||''; const prefix=['openshell:resolve:env:','sk-OPENSHELL-RESOLVE-ENV-'].find(p=>ref.startsWith(p)); if(!prefix)process.exit(1); const id=ref.slice(prefix.length); if(!/^[A-Za-z0-9_-]+$/.test(id))process.exit(1); const account=process.env.CODEX_ACCOUNT_ID; if(!account)process.exit(1); const encode=v=>Buffer.from(JSON.stringify(v)).toString('base64url'); const claims={exp:4102444800,'https://api.openai.com/auth':{chatgpt_account_id:account}}; const token=encode({alg:'none'})+'.'+encode(claims)+'.OPENSHELL-RESOLVE-ENV-'+id; const home='/sandbox/.coding/codex-home'; fs.mkdirSync(home,{recursive:true,mode:448}); fs.writeFileSync(home+'/auth.json',JSON.stringify({auth_mode:'chatgptAuthTokens',OPENAI_API_KEY:null,tokens:{id_token:token,access_token:token,refresh_token:'',account_id:account},last_refresh:new Date().toISOString()}),{mode:384});"#;

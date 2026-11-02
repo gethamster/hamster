@@ -12,6 +12,7 @@ mod ingress;
 mod model_relay;
 mod placement;
 mod presence;
+mod providers;
 #[cfg(test)]
 mod recovery_tests;
 mod relay;
@@ -226,7 +227,16 @@ impl Owner {
                 "error": error.to_string()}));
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
+        let mut next_provider_migration = Instant::now();
         loop {
+            if Instant::now() >= next_provider_migration {
+                if let Err(error) = self.migrate_legacy_providers().await {
+                    self.store.record(
+                        json!({"event":"provider_migration_pending","error":format!("{error:#}")}),
+                    );
+                }
+                next_provider_migration = Instant::now() + Duration::from_secs(60);
+            }
             match self.api(json!({"action": "desired"})).await {
                 Ok(desired) => {
                     for env in desired["environments"]
@@ -299,7 +309,14 @@ impl Owner {
             (Want::Run, true, "suspended") => self.wake_workspace(env).await,
             (Want::Run, _, _) => {
                 let generation = env["generation"].as_i64().context("generation")?;
-                self.check(&key, generation).await;
+                let providers_changed = providers::bindings_changed(env);
+                if providers_changed {
+                    // Verify this live generation before changing its attachments.
+                    self.next_check.remove(&key);
+                }
+                if self.check(&key, generation).await && providers_changed {
+                    self.refresh_provider_bindings(env).await?;
+                }
                 Ok(())
             }
             (Want::Stop, false, "quiesced" | "suspending") => self.stop(env).await,
@@ -435,10 +452,26 @@ impl Owner {
         self.start_thread(thread, &sandbox, generation).await
     }
 
-    fn selected_model_providers(&self, work: &Value) -> Vec<String> {
-        if self.model_broker {
-            return Vec::new();
+    fn installation_model_provider(&self, work: &Value) -> Option<String> {
+        use crate::execution::ModelProvider;
+        let slot = crate::execution::ExecutionConfig::from_env()
+            .ok()
+            .map(|config| match config.provider {
+                ModelProvider::Vertex => "gcp",
+                ModelProvider::OpenRouter => "openrouter",
+                ModelProvider::Tuara => "tuara",
+                ModelProvider::OpenAi => "openai",
+                ModelProvider::Anthropic => "anthropic",
+                ModelProvider::ChatGpt => "codex",
+            });
+        if slot.is_some_and(|slot| work["providerSlots"][slot].is_string()) {
+            None
+        } else {
+            self.model_provider()
         }
+    }
+
+    fn selected_model_providers(&self, work: &Value) -> Vec<String> {
         work["modelProviders"]
             .as_array()
             .into_iter()
@@ -461,9 +494,8 @@ impl Owner {
         let member = format!("claude-sub-{}", compact(&authority.actor));
         let subscribed = !self.model_broker && work["claudeSubscription"].as_bool() == Some(true);
         let providers: Vec<String> = self
-            .model_provider()
+            .installation_model_provider(work)
             .into_iter()
-            .chain(subscribed.then_some(member.clone()))
             .chain(self.selected_model_providers(work))
             .collect();
         let sandbox = self
@@ -586,14 +618,7 @@ impl Owner {
             record.name.as_str(),
             record.sandbox_id.as_deref().unwrap_or(binding.sandbox_id()),
         );
-        // A sandbox without the member's Codex sign-in receives it once: on a fresh
-        // sandbox, or on a later boot after the member connected it.
-        let codex = match (binding.thread_id(), &record.member_id) {
-            (Some(_), Some(member)) => boot::codex_sign_in(&self.config.root, member, activation)?
-                .filter(|_| record.binding_id.is_none() || record.codex_sign_in != Some(true)),
-            _ => None,
-        };
-        let files = boot::prepare(&self.config, binding, activation, codex.as_deref())?;
+        let files = boot::prepare(&self.config, binding, activation)?;
         // The ready marker is uploaded last; the entry consumes this boot once.
         let (ready, rest) = files.names().split_last().context("boot files")?;
         for file in rest {
@@ -629,12 +654,6 @@ impl Owner {
                 &format!("/sandbox/.system-minion/boot/{ready}"),
             )
             .await?;
-        if codex.is_some() {
-            self.store.update(key, |r| Record {
-                codex_sign_in: Some(true),
-                ..r
-            })?;
-        }
         Ok(())
     }
 
@@ -781,7 +800,7 @@ impl Owner {
         };
         self.store.put(&key, record.clone())?;
         let providers: Vec<String> = self
-            .model_provider()
+            .installation_model_provider(work)
             .into_iter()
             .chain(self.selected_model_providers(work))
             .collect();
@@ -944,13 +963,13 @@ impl Owner {
     /// Checks one serving environment when it is due: every CHECK_INTERVAL while
     /// it serves, every RECHECK_INTERVAL while it does not. The first check after
     /// an owner restart reopens its tunnels and routes.
-    async fn check(&mut self, key: &str, generation: i64) {
+    async fn check(&mut self, key: &str, generation: i64) -> bool {
         if self
             .next_check
             .get(key)
             .is_some_and(|at| Instant::now() < *at)
         {
-            return;
+            return false;
         }
         let serving = self.observe(key, generation).await;
         let wait = if serving {
@@ -960,6 +979,7 @@ impl Owner {
         };
         self.next_check
             .insert(key.to_owned(), Instant::now() + wait);
+        serving
     }
 
     async fn presence(&self, record: &Record) -> Presence {

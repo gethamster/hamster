@@ -195,6 +195,14 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
     let phase: String = row.get("phase");
     let current: i64 = row.get("generation");
     let result = match action {
+        "workspace_providers_refreshed" => {
+            let revision = input["providerRevision"]
+                .as_i64()
+                .ok_or(AppError::Forbidden)?;
+            sqlx::query("UPDATE team_workspaces SET applied_provider_revision=$3 WHERE project_id=$1 AND generation=$2 AND provider_revision=$3")
+                .bind(project).bind(generation).bind(revision).execute(&mut *tx).await?;
+            json!({"updated":true})
+        }
         "workspace_activate" => {
             let sandbox = text(input, "sandboxId", 256)?;
             let name = text(input, "sandboxName", 256)?;
@@ -299,9 +307,10 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
 /// one boots in place first, then is replaced), `stop` keeps an idle or
 /// suspended one stopped until a recorded wake.
 pub(crate) async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
-    let mut environments: Vec<Value> = sqlx::query("SELECT project_id,org_id,phase,generation,sandbox_id,sandbox_name,CASE WHEN phase IN ('requested','starting','active','lost') OR (phase='suspended' AND wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END AS want FROM team_workspaces ORDER BY updated_at")
+    let mut environments: Vec<Value> = sqlx::query("SELECT project_id,org_id,phase,generation,provider_revision,applied_provider_revision,sandbox_id,sandbox_name,CASE WHEN phase IN ('requested','starting','active','lost') OR (phase='suspended' AND wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END AS want FROM team_workspaces ORDER BY updated_at")
         .fetch_all(&state.pool).await?.iter().map(|r| json!({"kind":"workspace",
             "want":r.get::<String,_>("want"),"phase":r.get::<String,_>("phase"),
+            "providerRevision":r.get::<i64,_>("provider_revision"),"appliedProviderRevision":r.get::<i64,_>("applied_provider_revision"),
             "sandboxId":r.get::<Option<String>,_>("sandbox_id"),"sandboxName":r.get::<Option<String>,_>("sandbox_name"),
             "replacing":r.get::<Option<String>,_>("sandbox_id"),
             "projectId":r.get::<Uuid,_>("project_id"),"organizationId":r.get::<Uuid,_>("org_id"),

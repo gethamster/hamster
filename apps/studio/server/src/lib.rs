@@ -8,6 +8,7 @@ pub mod integrations;
 pub mod intelligence;
 pub mod knowledge_files;
 pub mod model_access;
+pub mod providers;
 mod release_health;
 pub mod system_mcp;
 pub mod system_updates;
@@ -75,8 +76,8 @@ pub fn router(state: AppState) -> Router {
         .merge(system_mcp::router(state.clone()))
         .merge(integrations::external_agents::router())
         .merge(authz::router())
-        .merge(coding_subscriptions::router())
         .merge(model_access::router())
+        .merge(providers::router())
         .merge(knowledge_files::router())
         .merge(team_work::minion::router())
         .merge(team_work::oauth_vault::router())

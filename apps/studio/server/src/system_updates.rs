@@ -27,7 +27,7 @@ async fn authorize(state: &AppState, user: &CurrentUser) -> AppResult<()> {
     }
     Ok(())
 }
-async fn installation_admin(
+pub(crate) async fn installation_admin(
     pool: &sqlx::PgPool,
     user: &CurrentUser,
     issuer: &str,

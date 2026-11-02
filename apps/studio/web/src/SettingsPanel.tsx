@@ -1,7 +1,7 @@
 import { OrganizationAdmin, type OrganizationPage } from "./admin/OrganizationAdmin";
 import { useEffect, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
-import { BadgeCheck, Building2, Clock, CloudDownload, Cpu, Fingerprint, Folder, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, Terminal, UserRound, Users, X, type LucideIcon } from "lucide-react";
+import { BadgeCheck, Building2, Clock, CloudDownload, Cpu, Fingerprint, Folder, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, UserRound, Users, X, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -10,27 +10,25 @@ import { DividedList } from "./components/DividedList";
 import { SettingsRow, SettingsSection } from "./components/SettingsSection";
 import { APPEARANCE_EVENT, readAppearance, setAppearance } from "./appearance.mjs";
 import "./settings-panel.css";
-import { ModelConnections } from "./ModelConnections";
+import { Providers } from "./Providers";
+import { PillPicker } from "./components/PillPicker";
 import { AgentConnections } from "./AgentConnections";
-import { CodingSubscriptions } from "./CodingSubscriptions";
 import { IntelligenceRoutines } from "./IntelligenceRecords";
 import { IdentitySettings } from "./admin/IdentitySettings";
 import { AccountSecurity } from "./AccountSecurity";
 
 import { SystemUpdates } from "./SystemUpdates";
 
-export type SettingsPage = "updates" | "appearance" | "security" | "identity" | "agents" | "coding" | "routines" | "models" | OrganizationPage;
+export type SettingsPage = "updates" | "appearance" | "security" | "identity" | "agents" | "routines" | "providers" | OrganizationPage;
 type SettingsNavItem = { id: SettingsPage; label: string; icon: LucideIcon };
 const personalPages: SettingsNavItem[] = [
   { id: "appearance", label: "Appearance", icon: SunMoon },
   { id: "security", label: "Security", icon: Shield },
   { id: "agents", label: "Agents", icon: Plug },
-  { id: "coding", label: "Coding subscriptions", icon: Terminal },
   { id: "routines", label: "Routines", icon: Clock },
 ];
 const organizationPages: SettingsNavItem[] = [
   { id: "identity", label: "Identity", icon: Fingerprint },
-  { id: "models", label: "Models", icon: Cpu },
   { id: "people", label: "People", icon: UserRound },
   { id: "units", label: "Business units", icon: Building2 },
   { id: "projects", label: "Projects", icon: Folder },
@@ -60,7 +58,6 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
   }, []);
   const navItem = ({ id, label, icon: Icon }: SettingsNavItem) => <Button key={id} variant="ghost" className="nav-row"
     aria-current={page === id ? "page" : undefined} onClick={() => setPage(id)}><Icon size={16} aria-hidden="true" />{label}</Button>;
-  const options = (items: SettingsNavItem[]) => items.map(({ id, label }) => <option key={id} value={id}>{label}</option>);
 
   return <Dialog.Root open={open} onOpenChange={onOpenChange}>
     <Dialog.Portal>
@@ -69,6 +66,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
         <aside className="settings-navigation">
           <Dialog.Title>Settings</Dialog.Title>
           <nav aria-label="Settings pages" className="settings-page-links">
+            <section className="settings-navigation-group">{navItem({id:"providers",label:"Providers",icon:Cpu})}</section>
             <section aria-labelledby="personal-settings-label" className="settings-navigation-group">
               <h3 id="personal-settings-label">Personal</h3>
               {personalPages.map(navItem)}
@@ -82,24 +80,22 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
               {installationPages.map(navItem)}
             </section>
           </nav>
-          <label className="settings-mobile-pages">
-            <span className="sr-only">Settings page</span>
-            <select value={page} onChange={event => setPage(event.target.value as SettingsPage)}>
-              <optgroup label="Personal">{options(personalPages)}</optgroup>
-              {orgId && <optgroup label="Organization">{options(organizationPages)}</optgroup>}
-              <optgroup label="Installation">{options(installationPages)}</optgroup>
-            </select>
-          </label>
+          <div className="settings-mobile-pages">
+            <PillPicker variant="field" ariaLabel="Settings page" value={page} onChange={value=>setPage(value as SettingsPage)} options={[
+              {value:'providers',label:'Providers'}, ...personalPages.map(item=>({value:item.id,label:item.label})),
+              ...(orgId ? organizationPages.map(item=>({value:item.id,label:item.label})) : []),
+              ...installationPages.map(item=>({value:item.id,label:item.label})),
+            ]}/>
+          </div>
         </aside>
         <div className="settings-content" key={`${orgId}:${page}`}>
           <PageContent spacing="responsive" align="start">
-            {page !== "updates" && page !== "appearance" && page !== "security" && page !== "identity" && page !== "agents" && page !== "coding" && page !== "routines" && page !== "models" && orgId && <OrganizationAdmin orgId={orgId} page={page} />}
+            {page !== "updates" && page !== "appearance" && page !== "security" && page !== "identity" && page !== "agents" && page !== "routines" && page !== "providers" && orgId && <OrganizationAdmin orgId={orgId} page={page} />}
             {open && page === "updates" && <SystemUpdates />}
             {open && page === "security" && <AccountSecurity />}
             {open && page === "identity" && orgId && <IdentitySettings orgId={orgId} />}
-            {open && page === "models" && orgId && <ModelConnections orgId={orgId} />}
+            {open && page === "providers" && <Providers />}
             {open && page === "agents" && <AgentConnections orgId={orgId} />}
-            {open && page === "coding" && <CodingSubscriptions />}
             {open && page === "routines" && <IntelligenceRoutines orgId={orgId}/>}
             {page === "appearance" && <>
               <PanelContentHeader title="Appearance" />

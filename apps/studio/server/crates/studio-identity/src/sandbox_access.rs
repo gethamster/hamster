@@ -13,6 +13,7 @@ use tonic::{
 };
 use tonic_prost::ProstCodec;
 use uuid::Uuid;
+mod providers;
 
 #[derive(Clone, PartialEq, Message)]
 struct WorkspaceSelector {
