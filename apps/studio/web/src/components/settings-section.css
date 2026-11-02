@@ -1,0 +1,27 @@
+/* Settings groups (v1 / Base UI settings shape): a small muted label over a
+   card of rows. The card itself is `DividedList card` (divided-list.css). */
+.settings-section { display: grid; gap: var(--space-2); min-width: 0; }
+.settings-section + .settings-section { margin-top: var(--space-4); }
+.settings-section-header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: var(--height-control); padding-inline: var(--space-4); }
+.settings-section-label { margin: 0; color: var(--text-muted); font-family: var(--font-sans); font-size: var(--text-body); line-height: var(--text-body--line-height); font-weight: var(--weight-medium); }
+.settings-section-actions { display: flex; align-items: center; gap: var(--space-2); }
+.settings-section-description { margin: 0 0 var(--space-1); padding-inline: var(--space-4); color: var(--text-muted); font-size: var(--text-meta); line-height: var(--text-meta--line-height); }
+
+.settings-row { display: grid; gap: var(--space-3); min-height: var(--space-12); padding: var(--space-3) var(--space-4); min-width: 0; font-size: var(--text-body); line-height: var(--text-body--line-height); }
+.settings-row-main { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); min-width: 0; }
+.settings-row-text { display: grid; gap: var(--space-0_5); flex: 1 1 12rem; min-width: 0; }
+.settings-row-label { color: var(--text-primary); font-weight: var(--weight-regular); overflow-wrap: anywhere; }
+.settings-row-description { color: var(--text-muted); font-size: var(--text-meta); line-height: var(--text-meta--line-height); overflow-wrap: anywhere; }
+.settings-row-control { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); flex: 0 1 auto; min-width: 0; max-width: 100%; margin-left: auto; }
+.settings-row-control .page-tabs { margin: 0; }
+.settings-row-body { display: grid; gap: var(--space-3); min-width: 0; }
+.settings-row-body p { margin: 0; }
+
+/* Inline forms (add, edit) on Settings pages share the card surface. */
+.settings-form-card { padding: var(--space-4); border: 1px solid var(--stroke-default); border-radius: var(--radius-panel); background: var(--surface-subtle); min-width: 0; }
+
+/* Narrow: the control drops under its label and starts at the label's edge. */
+@media (max-width: 600px) {
+  .settings-row-control { flex-basis: 100%; justify-content: flex-start; margin-left: 0; }
+  .settings-section-header, .settings-section-description { padding-inline: var(--space-1); }
+}

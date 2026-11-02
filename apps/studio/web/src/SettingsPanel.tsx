@@ -1,11 +1,13 @@
 import { OrganizationAdmin, type OrganizationPage } from "./admin/OrganizationAdmin";
 import { useEffect, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
-import { Monitor, Moon, Sun, X } from "lucide-react";
+import { BadgeCheck, Building2, Clock, CloudDownload, Cpu, Fingerprint, Folder, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, Terminal, UserRound, Users, X, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { PageTabs } from "./components/PageTabs";
+import { DividedList } from "./components/DividedList";
+import { SettingsRow, SettingsSection } from "./components/SettingsSection";
 import { APPEARANCE_EVENT, readAppearance, setAppearance } from "./appearance.mjs";
 import "./settings-panel.css";
 import { ModelConnections } from "./ModelConnections";
@@ -18,15 +20,26 @@ import { AccountSecurity } from "./AccountSecurity";
 import { SystemUpdates } from "./SystemUpdates";
 
 export type SettingsPage = "updates" | "appearance" | "security" | "identity" | "agents" | "coding" | "routines" | "models" | OrganizationPage;
-const organizationPages: { id: OrganizationPage; label: string }[] = [
-  { id: "people", label: "People" },
-  { id: "units", label: "Business units" },
-  { id: "projects", label: "Projects" },
-  { id: "groups", label: "Groups" },
-  { id: "roles", label: "Roles" },
-  { id: "access", label: "Access" },
-  { id: "activity", label: "Activity" },
+type SettingsNavItem = { id: SettingsPage; label: string; icon: LucideIcon };
+const personalPages: SettingsNavItem[] = [
+  { id: "appearance", label: "Appearance", icon: SunMoon },
+  { id: "security", label: "Security", icon: Shield },
+  { id: "agents", label: "Agents", icon: Plug },
+  { id: "coding", label: "Coding subscriptions", icon: Terminal },
+  { id: "routines", label: "Routines", icon: Clock },
 ];
+const organizationPages: SettingsNavItem[] = [
+  { id: "identity", label: "Identity", icon: Fingerprint },
+  { id: "models", label: "Models", icon: Cpu },
+  { id: "people", label: "People", icon: UserRound },
+  { id: "units", label: "Business units", icon: Building2 },
+  { id: "projects", label: "Projects", icon: Folder },
+  { id: "groups", label: "Groups", icon: Users },
+  { id: "roles", label: "Roles", icon: BadgeCheck },
+  { id: "access", label: "Access", icon: LockKeyhole },
+  { id: "activity", label: "Activity", icon: History },
+];
+const installationPages: SettingsNavItem[] = [{ id: "updates", label: "Updates", icon: CloudDownload }];
 
 export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
   open: boolean;
@@ -45,6 +58,9 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
     window.addEventListener(APPEARANCE_EVENT, change);
     return () => window.removeEventListener(APPEARANCE_EVENT, change);
   }, []);
+  const navItem = ({ id, label, icon: Icon }: SettingsNavItem) => <Button key={id} variant="ghost" className="settings-nav-item"
+    aria-current={page === id ? "page" : undefined} onClick={() => setPage(id)}><Icon size={16} aria-hidden="true" />{label}</Button>;
+  const options = (items: SettingsNavItem[]) => items.map(({ id, label }) => <option key={id} value={id}>{label}</option>);
 
   return <Dialog.Root open={open} onOpenChange={onOpenChange}>
     <Dialog.Portal>
@@ -54,41 +70,24 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
           <Dialog.Title>Settings</Dialog.Title>
           <nav aria-label="Settings pages" className="settings-page-links">
             <section aria-labelledby="personal-settings-label" className="settings-navigation-group">
-              <h3 id="personal-settings-label">PERSONAL</h3>
-              <Button variant={page === "appearance" ? "secondary" : "ghost"}
-                aria-current={page === "appearance" ? "page" : undefined}
-                onClick={() => setPage("appearance")}>Appearance</Button>
-              <Button variant={page === "security" ? "secondary" : "ghost"} aria-current={page === "security" ? "page" : undefined} onClick={() => setPage("security")}>Security</Button>
-              <Button variant={page === "agents" ? "secondary" : "ghost"}
-                aria-current={page === "agents" ? "page" : undefined}
-                onClick={() => setPage("agents")}>Agents</Button>
-              <Button variant={page === "coding" ? "secondary" : "ghost"}
-                aria-current={page === "coding" ? "page" : undefined}
-                onClick={() => setPage("coding")}>Coding subscriptions</Button>
-              <Button variant={page === "routines" ? "secondary" : "ghost"} aria-current={page === "routines" ? "page" : undefined} onClick={() => setPage("routines")}>Routines</Button>
+              <h3 id="personal-settings-label">Personal</h3>
+              {personalPages.map(navItem)}
             </section>
             {orgId && <section aria-labelledby="organization-settings-label" className="settings-navigation-group">
-              <h3 id="organization-settings-label">ORGANIZATION</h3>
-              <Button variant={page === "identity" ? "secondary" : "ghost"} aria-current={page === "identity" ? "page" : undefined} onClick={() => setPage("identity")}>Identity</Button>
-              <Button variant={page === "models" ? "secondary" : "ghost"} aria-current={page === "models" ? "page" : undefined} onClick={() => setPage("models")}>Models</Button>
-              {organizationPages.map(({ id, label }) => <Button key={id}
-                variant={page === id ? "secondary" : "ghost"}
-                aria-current={page === id ? "page" : undefined}
-                onClick={() => setPage(id)}>{label}</Button>)}
+              <h3 id="organization-settings-label">Organization</h3>
+              {organizationPages.map(navItem)}
             </section>}
             <section aria-label="Installation settings" className="settings-navigation-group">
-              <h3>INSTALLATION</h3>
-              <Button variant={page === "updates" ? "secondary" : "ghost"} aria-current={page === "updates" ? "page" : undefined} onClick={() => setPage("updates")}>Updates</Button>
+              <h3>Installation</h3>
+              {installationPages.map(navItem)}
             </section>
           </nav>
           <label className="settings-mobile-pages">
             <span className="sr-only">Settings page</span>
             <select value={page} onChange={event => setPage(event.target.value as SettingsPage)}>
-              <optgroup label="PERSONAL"><option value="appearance">Appearance</option><option value="security">Security</option><option value="agents">Agents</option><option value="coding">Coding subscriptions</option><option value="routines">Routines</option></optgroup>
-              {orgId && <optgroup label="ORGANIZATION"><option value="identity">Identity</option><option value="models">Models</option>
-                {organizationPages.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
-              </optgroup>}
-              <optgroup label="INSTALLATION"><option value="updates">Updates</option></optgroup>
+              <optgroup label="Personal">{options(personalPages)}</optgroup>
+              {orgId && <optgroup label="Organization">{options(organizationPages)}</optgroup>}
+              <optgroup label="Installation">{options(installationPages)}</optgroup>
             </select>
           </label>
         </aside>
@@ -104,19 +103,20 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
             {open && page === "routines" && <IntelligenceRoutines orgId={orgId}/>}
             {page === "appearance" && <>
               <PanelContentHeader title="Appearance" />
-              <div className="settings-appearance-row compact-controls">
-                <span>Mode</span>
-                <PageTabs ariaLabel="Appearance mode" value={mode} onChange={value => {
-                  try {
-                    const saved = setAppearance(value, window, document);
-                    setError(saved ? "" : "Appearance changed, but could not be saved.");
-                  } catch { setError("Appearance changed, but could not be saved."); }
-                }} items={[
-                  { value: "system", label: <><Monitor size={16} />System</> },
-                  { value: "light", label: <><Sun size={16} />Light</> },
-                  { value: "dark", label: <><Moon size={16} />Dark</> },
-                ]} />
-              </div>
+              <SettingsSection>
+                <DividedList as="div" card>
+                  <SettingsRow label="Mode" control={<PageTabs ariaLabel="Appearance mode" value={mode} onChange={value => {
+                    try {
+                      const saved = setAppearance(value, window, document);
+                      setError(saved ? "" : "Appearance changed, but could not be saved.");
+                    } catch { setError("Appearance changed, but could not be saved."); }
+                  }} items={[
+                    { value: "system", label: <><Monitor size={16} />System</> },
+                    { value: "light", label: <><Sun size={16} />Light</> },
+                    { value: "dark", label: <><Moon size={16} />Dark</> },
+                  ]} />} />
+                </DividedList>
+              </SettingsSection>
               {error && <p role="alert">{error}</p>}
             </>}
           </PageContent>

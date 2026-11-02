@@ -133,7 +133,7 @@ export function AccessPage({ data, base, busy, mutate }: PageProps) {
         </fieldset>
       </form>}
       {!current.grants.length && <Empty>No direct or inherited assignments.</Empty>}
-      <DividedList>{current.grants.map(grant => {
+      <DividedList card>{current.grants.map(grant => {
         const subject = grant.subjectName || (grant.subject_type === 'user' ? data.members.find(member => member.id === grant.subject_id)?.name : data.groups.find(group => group.id === grant.subject_id)?.name) || (grant.subject_type === 'group' ? 'Removed group' : 'Removed person');
         const scope = grant.scopeName || resources.find(resource => resource.id === grant.resource_id)?.name || 'Parent resource';
         return <DetailRow key={grant.id} icon={<Shield size={16} />} title={<>{subject} · {roleLabel(grant.roleName)}</>}

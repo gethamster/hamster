@@ -19,7 +19,7 @@ const labels: Record<string, string> = {
 export function ActivityPage({ data }: { data: AdminData }) {
   return <><PanelContentHeader title="Activity" />
     {!data.audit.length && <Empty>No recent activity.</Empty>}
-    <DividedList>{data.audit.map(event => <DetailRow key={event.id} icon={<History size={16} />} title={labels[event.action] || event.action.replaceAll(/[._-]/g, ' ').replace(/^./, char => char.toUpperCase())}
+    <DividedList card>{data.audit.map(event => <DetailRow key={event.id} icon={<History size={16} />} title={labels[event.action] || event.action.replaceAll(/[._-]/g, ' ').replace(/^./, char => char.toUpperCase())}
       meta={<>{event.actorName && <span>{event.actorName}{event.targetName ? ` · ${event.targetName}` : ''} · </span>}<time dateTime={event.created_at}>{new Date(event.created_at).toLocaleString()}</time></>} />)}</DividedList>
   </>;
 }

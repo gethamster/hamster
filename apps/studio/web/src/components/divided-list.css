@@ -1,3 +1,14 @@
 .divided-list > * + * { border-top: 1px solid var(--stroke-default); }
 
 .divided-list > .list-row { border-radius: 0; }
+
+/* Card variant: rows sit inside a rounded, subtly filled card and inset their content. */
+.divided-list-card {
+  border: 1px solid var(--stroke-default);
+  border-radius: var(--radius-panel);
+  background: var(--surface-subtle);
+  overflow: hidden;
+}
+.divided-list-card:empty { display: none; }
+.divided-list-card > .detail-row { min-height: var(--space-12); padding: var(--space-3) var(--space-4); }
+.divided-list-card > .list-row { width: 100%; margin-inline: 0; padding-inline: var(--space-4); }

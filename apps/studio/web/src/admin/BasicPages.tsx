@@ -36,7 +36,7 @@ export function BasicPages({ page, data, base, busy, mutate }: PageProps & { pag
     </form>}
     {page === 'people' && <>
       {!data.members.length && <Empty>No people in this organization.</Empty>}
-      <DividedList>{data.members.map(person => <DetailRow key={person.id} icon={<UserRound size={16} />} title={person.name}
+      <DividedList card>{data.members.map(person => <DetailRow key={person.id} icon={<UserRound size={16} />} title={person.name}
         meta={<>{person.email && <span>{person.email} · </span>}{person.active ? (person.kind === 'guest' ? 'Guest' : 'Member') : 'Suspended'}{person.id === session.user.id && ' · You'}</>}
         actions={person.active ? (person.id !== session.user.id && <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmSuspend(confirmSuspend === person.id ? null : person.id)}>Suspend</Button>) : <Button size="sm" variant="secondary" disabled={busy} onClick={() => void mutate(`${base}/members/${person.id}`, { active: true })}>Restore</Button>}>
         {confirmSuspend === person.id && <div className="grid gap-3">
@@ -47,12 +47,12 @@ export function BasicPages({ page, data, base, busy, mutate }: PageProps & { pag
     </>}
     {page === 'units' && <>
       {!data.units.length && <Empty>No business units yet.</Empty>}
-      <DividedList>{data.units.map(unit => <DetailRow key={unit.id} icon={<Building2 size={16} />} title={unit.name} meta={`Within ${unitName(unit.parent_id)}`} />)}</DividedList>
+      <DividedList card>{data.units.map(unit => <DetailRow key={unit.id} icon={<Building2 size={16} />} title={unit.name} meta={`Within ${unitName(unit.parent_id)}`} />)}</DividedList>
     </>}
     {page === 'projects' && <>
       {data.repositoriesUnavailable && <p role="alert" className="text-sm text-destructive">Repository connections could not be loaded.</p>}
       {!data.projects.length && <Empty>No projects yet.</Empty>}
-      <DividedList>{data.projects.map(project => <DetailRow key={project.id} icon={<Folder size={16} />} title={project.name} meta={<>{unitName(project.unit_id)}{project.repositoryName && ` · ${project.repositoryName}`}</>} actions={!project.executionConfigured && <Button size="sm" variant="ghost" disabled={busy || !(data.repositories || []).length} onClick={() => setConnecting(connecting === project.id ? null : project.id)}>{connecting === project.id ? 'Cancel' : 'Connect repository'}</Button>}>
+      <DividedList card>{data.projects.map(project => <DetailRow key={project.id} icon={<Folder size={16} />} title={project.name} meta={<>{unitName(project.unit_id)}{project.repositoryName && ` · ${project.repositoryName}`}</>} actions={!project.executionConfigured && <Button size="sm" variant="ghost" disabled={busy || !(data.repositories || []).length} onClick={() => setConnecting(connecting === project.id ? null : project.id)}>{connecting === project.id ? 'Cancel' : 'Connect repository'}</Button>}>
         {connecting === project.id && <form className="grid gap-3" onSubmit={async event => { event.preventDefault(); const values = new FormData(event.currentTarget); if (await mutate(`${base}/projects/${project.id}/connection`, { repositoryId: formValue(values, 'repository') })) setConnecting(null); }}><fieldset disabled={busy} className="grid gap-3"><Choice label="Repository" name="repository" items={data.repositories || []} /><FormActions busy={busy} label="Connect repository" /></fieldset></form>}
       </DetailRow>)}</DividedList>
     </>}
