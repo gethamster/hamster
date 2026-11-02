@@ -5,37 +5,21 @@
       "components": {
         "agent": {
           "artifacts": {
-            "kubernetes-linux-x86_64": {
-              "bytes": 953,
-              "sha256": "645adeafb4b1ed4b9e90a60ddb0baf90ed275d65857cc605a71453e13fd90240",
-              "uri": "oci://us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/dashboard/native-agent@sha256:645adeafb4b1ed4b9e90a60ddb0baf90ed275d65857cc605a71453e13fd90240"
-            },
-            "standalone-linux-x86_64": {
-              "bytes": 37572724,
-              "sha256": "cbb67b893213cd081d1f18a7486e97c4983c6156aade62c8497cdd83f2ffaa79",
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.15/agent-cbb67b893213cd08.tar.gz"
+            "${SYSTEM_INSTANCE_ID}-linux-x86_64": {
+              "bytes": 37481600,
+              "sha256": "3a51a88a2bf42ae4bf23bc45761e0dcbaace60c907586105cbf9ab63640dc823",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/${SYSTEM_INSTANCE_ID}-v0.1.12/agent-3a51a88a2bf42ae4.tar.gz"
             }
           },
-          "source_commit": "5152076a9e28d3c37be596484177bf8e33fd44e2",
-          "version": "5152076a9e28d3c37be596484177bf8e33fd44e2"
-        },
-        "nginx": {
-          "artifacts": {
-            "kubernetes-linux-x86_64": {
-              "bytes": 6791,
-              "sha256": "7377697a821c131a924a7105fafbe7414db4e9fcc77a6f08f776f33f141ec3f8",
-              "uri": "oci://docker.io/nginxinc/nginx-unprivileged@sha256:7377697a821c131a924a7105fafbe7414db4e9fcc77a6f08f776f33f141ec3f8"
-            }
-          },
-          "source_commit": "61141700fbe3bb03ee7379fd0a5cba5c9c5fc885",
-          "version": "1.28.2-alpine"
+          "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
+          "version": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c"
         },
         "openshell": {
           "artifacts": {
-            "standalone-linux-x86_64": {
+            "${SYSTEM_INSTANCE_ID}-linux-x86_64": {
               "bytes": 55617373,
               "sha256": "7a1e5d19e9947ef3df95233961f95f7e02d697253cec34c52ed6ec92d018e4d7",
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.15/openshell-7a1e5d19e9947ef3.tar.gz"
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/${SYSTEM_INSTANCE_ID}-v0.1.12/openshell-7a1e5d19e9947ef3.tar.gz"
             }
           },
           "source_commit": "c3d710e6149b2481c1188ee2a270c02109d08d5e",
@@ -43,32 +27,21 @@
         },
         "openshell-kata": {
           "artifacts": {
-            "standalone-linux-x86_64": {
+            "${SYSTEM_INSTANCE_ID}-linux-x86_64": {
               "bytes": 11383913,
               "sha256": "319e530e7920f768353e68967d591481bf40d4384b62ac916658743c3fd5779b",
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.15/openshell-kata-319e530e7920f768.tar.gz"
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/${SYSTEM_INSTANCE_ID}-v0.1.12/openshell-kata-319e530e7920f768.tar.gz"
             }
           },
           "source_commit": "ea70f55c0da420b9de9bc778ee3554581021138d",
           "version": "ea70f55c0da420b9de9bc778ee3554581021138d"
         },
-        "postgres": {
-          "artifacts": {
-            "kubernetes-linux-x86_64": {
-              "bytes": 6496,
-              "sha256": "839fbb5a4942a7758dd93e18b42ea5649807491a0545b5eeeb8f0b8bb11857a5",
-              "uri": "oci://docker.io/library/postgres@sha256:839fbb5a4942a7758dd93e18b42ea5649807491a0545b5eeeb8f0b8bb11857a5"
-            }
-          },
-          "source_commit": "083ac033419f690758508e08c1736089384bbee8",
-          "version": "17.11"
-        },
         "sandbox-access": {
           "artifacts": {
-            "standalone-linux-x86_64": {
+            "${SYSTEM_INSTANCE_ID}-linux-x86_64": {
               "bytes": 5015582,
               "sha256": "f583def9116dbff317f31eeff7b737e13fdb12a5bb7227d41083ef184e872960",
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.15/sandbox-access-f583def9116dbff3.tar.gz"
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/${SYSTEM_INSTANCE_ID}-v0.1.12/sandbox-access-f583def9116dbff3.tar.gz"
             }
           },
           "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
@@ -76,10 +49,10 @@
         },
         "sandbox-preview": {
           "artifacts": {
-            "standalone-linux-x86_64": {
+            "${SYSTEM_INSTANCE_ID}-linux-x86_64": {
               "bytes": 4289065,
               "sha256": "1de23c1acfa48e0496f3a164cd52072f18ba3ceb9785f44c152b4cde8d629910",
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.15/sandbox-preview-1de23c1acfa48e04.tar.gz"
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/${SYSTEM_INSTANCE_ID}-v0.1.12/sandbox-preview-1de23c1acfa48e04.tar.gz"
             }
           },
           "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
@@ -87,31 +60,21 @@
         },
         "studio": {
           "artifacts": {
-            "kubernetes-linux-x86_64": {
-              "bytes": 1162,
-              "sha256": "a98d2c8d788036e0e37cf795a21f107c3cc0a45ec6df91318f4845a3a82c0106",
-              "uri": "oci://us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/dashboard/platform-studio@sha256:a98d2c8d788036e0e37cf795a21f107c3cc0a45ec6df91318f4845a3a82c0106"
-            },
-            "standalone-linux-x86_64": {
-              "bytes": 19086762,
-              "sha256": "60ff07dbc4ee79b38113addb6d14dec3572411f77d351df0c9388949e5cddaa4",
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.15/studio-60ff07dbc4ee79b3.tar.gz"
+            "${SYSTEM_INSTANCE_ID}-linux-x86_64": {
+              "bytes": 19086521,
+              "sha256": "86d0fd3202bed6a03fd54fb6068bb4e064ac768682194bb70a6fb2bd183e588a",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/${SYSTEM_INSTANCE_ID}-v0.1.12/studio-86d0fd3202bed6a0.tar.gz"
             }
           },
-          "source_commit": "46426bc4782ac75b30d320348cac1d913a7d9de5",
-          "version": "46426bc4782ac75b30d320348cac1d913a7d9de5"
+          "source_commit": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c",
+          "version": "aa63c0af0c7d8f0a62f13b98afbb0590a829774c"
         },
         "zitadel": {
           "artifacts": {
-            "kubernetes-linux-x86_64": {
-              "bytes": 1609,
-              "sha256": "d9bdccf3ae352a456a475ad5adef921e1287a3cfd5f488b86c767f91ea32d521",
-              "uri": "oci://us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/dashboard/zitadel@sha256:d9bdccf3ae352a456a475ad5adef921e1287a3cfd5f488b86c767f91ea32d521"
-            },
-            "standalone-linux-x86_64": {
+            "${SYSTEM_INSTANCE_ID}-linux-x86_64": {
               "bytes": 52424995,
               "sha256": "b83bbc3d5a5feb2d2305d5937c7d13d2287eeb9bc6003db067452143d96b72d4",
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.15/zitadel-b83bbc3d5a5feb2d.tar.gz"
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/${SYSTEM_INSTANCE_ID}-v0.1.12/zitadel-b83bbc3d5a5feb2d.tar.gz"
             }
           },
           "source_commit": "5212a7380abc0e8e8e50949b690bf16248267071",
@@ -121,24 +84,10 @@
       "feature_flags": {
         "studio.release-details": false
       },
-      "generation": 16,
-      "release_id": "system-v0.1.18-baseline.1",
+      "generation": 5,
+      "release_id": "${SYSTEM_INSTANCE_ID}-v0.1.12",
       "targets": {
-        "kubernetes-linux-x86_64": {
-          "components": [
-            "agent",
-            "nginx",
-            "postgres",
-            "studio",
-            "zitadel"
-          ],
-          "manifest": {
-            "bytes": 1435,
-            "sha256": "aa6eb569d56d5467fd92f6a721a648d87f2bfc9f198f0a296c87e6c3b1ee09ad",
-            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/kubernetes-5152076/aa6eb569d56d5467fd92f6a721a648d87f2bfc9f198f0a296c87e6c3b1ee09ad.json"
-          }
-        },
-        "standalone-linux-x86_64": {
+        "${SYSTEM_INSTANCE_ID}-linux-x86_64": {
           "components": [
             "agent",
             "openshell",
@@ -149,9 +98,9 @@
             "zitadel"
           ],
           "manifest": {
-            "bytes": 7379,
-            "sha256": "9d8af72c5a822e1749faee7ed6361397118a36f6937d23c797a0f1ca23a384d2",
-            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.15/manifest.json"
+            "bytes": 7335,
+            "sha256": "c4953efdd2cc0623e90ed792b936cca4361fb46a1cbc167703fe32ec224934fa",
+            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/${SYSTEM_INSTANCE_ID}-v0.1.12/manifest.json"
           }
         }
       }

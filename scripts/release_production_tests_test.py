@@ -193,6 +193,57 @@ class ProductionTests(unittest.TestCase):
             production.stable_selection(manager, config)
         self.assertTrue(all(call.args[0] == 'GET' for call in manager.call.call_args_list))
 
+    def test_protected_installation_preserves_actual_general_state_without_normalizing_it(self):
+        observed = dict(tenant_id='stable', installed_track='general-release',
+            installation_id='installed', instance_id='instance', manifest_digest='a' * 64,
+            descriptor_sha256='b' * 64, artifact_digests={'agent': 'c' * 64},
+            feature_flags={'enabled': False}, general_release_only=False)
+        config = {'protected_tenant_ids': ['stable'], 'protected_standalone': {'stable': {}},
+                  'general_entry': {'unrelated_current_catalog': True}}
+        config['protected_standalone']['stable'] = {'report_uri': 'existing'}
+        with mock.patch.object(production, 'protected_report', return_value=observed):
+            before = production.stable_selection(mock.Mock(), config)
+        self.assertEqual(before['stable']['manifest_digest'], 'a' * 64)
+        self.assertEqual(before['stable']['artifact_digests'], {'agent': 'c' * 64})
+        changed = dict(observed, artifact_digests={'agent': 'd' * 64})
+        with mock.patch.object(production, 'protected_report', return_value=changed):
+            self.assertNotEqual(production.stable_selection(mock.Mock(), config), before)
+        with mock.patch.object(production, 'protected_report', return_value=dict(observed, installed_track='developer-preview')):
+            with self.assertRaisesRegex(ValueError, 'General installation'):
+                production.stable_selection(mock.Mock(), config)
+
+    def test_tenant_only_baseline_initializes_preview_without_general_qualification(self):
+        record = dict(digest='a' * 64, source_digest='c' * 64,
+            source_entry={'targets': dict.fromkeys(production.TARGETS)},
+            entry={'targets': dict.fromkeys(production.TARGETS)},
+            baseline_repair={'tenant_only': True, 'entry': {'marker': 'tenant-initial'}, 'entry_digest': 'b' * 64})
+        enrolled = dict(record, production_test={'workflow_run_id': 123, 'expires_at': int(time.time()) + 7200})
+        rollout = types.SimpleNamespace(PREFIX='gs://private', LIVE='live',
+            verify=mock.Mock(return_value={'tracks': {'general-release': {'marker': 'unchanged-live'}}}),
+            tracks=types.SimpleNamespace(digest=lambda entry: 'b' * 64 if entry['marker']=='tenant-initial' else 'd' * 64),
+            publish=mock.Mock())
+        config = {'protected_tenant_ids': ['stable'], 'identities': {'preview': {'owner': {}, 'user': {}}}}
+        manager, storage = mock.Mock(), mock.Mock()
+        tenant = production.tenant_id(record['digest'], 'preview')
+        manager.call.return_value = {'operation_id': production.operation_id(record['digest'], 123, tenant)}
+        storage.get.return_value = (b'live', 1)
+        with mock.patch.dict(os.environ, {'GITHUB_RUN_ID': '123'}), \
+             mock.patch.object(production, 'stable_selection', return_value={'stable': 'a'}), \
+             mock.patch.object(production, 'enroll_stage', return_value=(enrolled, enrolled['production_test']['expires_at'])) as enroll, \
+             mock.patch.object(production, 'provision', side_effect=RuntimeError('stop before provisioning')) as provision:
+            with self.assertRaisesRegex(RuntimeError, 'stop before provisioning'):
+                production.run_stage(record, 'developer-preview', rollout, storage, None, Path('/private'), config, manager)
+        self.assertEqual(enroll.call_args.args[1], 'developer-preview')
+        self.assertEqual(provision.call_args.args[2]['initial_track'], 'general-release')
+        self.assertEqual(provision.call_args.args[2]['initial_candidate_digest'], 'b' * 64)
+        rollout.publish.assert_not_called()
+        with self.assertRaisesRegex(ValueError, 'Unsupported release test stage'):
+            production.run_stage(record, 'general-release', rollout, storage, None, Path('/private'), config, manager)
+        enrollment = production.enrollment_request(record, 'developer-preview', 123, record['source_digest'], 999)
+        self.assertNotIn('purpose', enrollment)
+        self.assertEqual(enrollment['stage'], 'developer-preview')
+        self.assertEqual(enrollment['candidate_digest'], record['source_digest'])
+
     def test_private_configuration_requires_three_isolated_identities(self):
         config = {'manager_url': 'https://manager.example', 'log_project': 'test-project',
                   'protected_tenant_ids': ['stable-installation'], 'identities': {
@@ -372,7 +423,7 @@ class ProductionTests(unittest.TestCase):
                                {'protected_tenant_ids': ['stable']}, manager)
             receipt = json.loads((Path(directory) / 'cleanup.json').read_bytes())
         self.assertEqual(len(receipt['tenants']), 3)
-        self.assertEqual(sum(call.args[0] == 'DELETE' for call in manager.call.call_args_list), 3)
+        self.assertEqual(sum(call.args[0] == 'DELETE' for call in manager.call.call_args_list), 0)
 
     def test_protected_report_binds_generation_identity_and_freshness(self):
         config = {'report_uri': 'gs://private-state/runtime-status/stable/current.json',
@@ -441,7 +492,7 @@ class CohortCleanupTests(unittest.TestCase):
         return types.SimpleNamespace(returncode=0, stderr='', stdout=json.dumps({
             'cleaned': True, 'release_id': self.digest, 'workflow_run_id': '123', 'evidence': []}))
 
-    def test_cohort_cleanup_runs_after_all_tenant_deletions_and_is_bound_by_signed_evidence(self):
+    def test_cohort_cleanup_follows_verified_absence_without_signing(self):
         with tempfile.TemporaryDirectory() as temporary, \
              mock.patch.object(production, 'stable_selection', return_value={'stable': 'b' * 64}), \
              mock.patch.object(production.subprocess, 'run', side_effect=self.command):
@@ -454,7 +505,76 @@ class CohortCleanupTests(unittest.TestCase):
         self.assertEqual(sum(event[0] == 'GET' and event[1].endswith('/deletion')
                              for event in self.events[:cohort_index]), 3)
         self.assertEqual(evidence['release_cohort']['receipt']['release_id'], self.digest)
-        self.rollout.release.sign.assert_called_once()
+        self.rollout.release.sign.assert_not_called()
+        self.assertTrue(all(row['deletion_operation_id'] is None for row in receipt['tenants']))
+        self.assertEqual(len(evidence['deletion_verifications']), 3)
+        self.assertEqual(self.events[0], ('GET', '/v1/tenants/release-preview/deletion'))
+        self.assertEqual(len(self.rollout.complete_cleanup.call_args.args), 3)
+        self.assertEqual(self.rollout.complete_cleanup.call_args.args[1].name, 'cleanup.json')
+
+    def test_tenant_only_baseline_cleanup_uses_stable_snapshot_without_repair_attestation(self):
+        import release_baseline_repair as baseline
+        record = dict(self.record, status='cleanup_required', baseline_repair={'tenant_only': True, 'status': 'qualifying'})
+        with tempfile.TemporaryDirectory() as temporary, \
+             mock.patch.object(production, 'stable_selection', return_value={'stable': 'unchanged'}) as stable, \
+             mock.patch.object(baseline, 'protected_state', side_effect=AssertionError('no General repair gate')), \
+             mock.patch.object(production.subprocess, 'run', side_effect=self.command):
+            result = production.cleanup(record, self.rollout, mock.Mock(), None, Path(temporary), self.config, self.manager)
+        self.assertEqual(result['status'], 'release_complete')
+        self.assertEqual(stable.call_count, 2)
+        self.rollout.release.sign.assert_not_called()
+
+    def test_already_absent_tenants_never_call_a_failing_delete_or_kms(self):
+        original = self.call
+        def lookup(method, path, body=None):
+            if method == 'DELETE':
+                raise production.ManagerError(503, method)
+            return original(method, path, body)
+        self.manager.call.side_effect = lookup
+        self.rollout.release.sign.side_effect = RuntimeError('KMS unavailable')
+        with tempfile.TemporaryDirectory() as temporary, \
+             mock.patch.object(production, 'stable_selection', return_value={'stable': 'b' * 64}), \
+             mock.patch.object(production.subprocess, 'run', side_effect=self.command):
+            result = production.cleanup(self.record, self.rollout, mock.Mock(), None, Path(temporary), self.config, self.manager)
+        self.assertEqual(result['status'], 'release_complete')
+        self.assertFalse(any(event[0] == 'DELETE' for event in self.events))
+        self.rollout.release.sign.assert_not_called()
+
+    def test_present_tenant_still_deletes_and_verifies_actual_absence(self):
+        original = self.call
+        absent = set()
+        def lookup(method, path, body=None):
+            tenant = path.split('/')[3]
+            if method == 'DELETE':
+                absent.add(tenant)
+            if path.endswith('/deletion') and tenant not in absent:
+                self.events.append((method, path))
+                return {'tenant_id': tenant, 'deleted': False}
+            return original(method, path, body)
+        self.manager.call.side_effect = lookup
+        with tempfile.TemporaryDirectory() as temporary, \
+             mock.patch.object(production, 'stable_selection', return_value={'stable': 'b' * 64}), \
+             mock.patch.object(production.subprocess, 'run', side_effect=self.command):
+            production.cleanup(self.record, self.rollout, mock.Mock(), None, Path(temporary), self.config, self.manager)
+            receipt = json.loads((Path(temporary) / 'cleanup.json').read_bytes())
+        self.assertEqual(len(absent), 3)
+        self.assertTrue(all(row['deletion_operation_id'] == 'delete-' + row['tenant_id'] for row in receipt['tenants']))
+        self.assertEqual(self.events[:4], [('GET', '/v1/tenants/release-preview/deletion'),
+            ('GET', '/v1/tenants/release-preview/release-test'), ('DELETE', '/v1/tenants/release-preview/release-test'),
+            ('GET', '/v1/tenants/release-preview/deletion')])
+
+    def test_verified_absence_does_not_bypass_owner_checks(self):
+        original = self.call
+        self.manager.call.side_effect = lambda method, path, body=None: (
+            {'enrollment': {'release_id': 'b' * 64}, 'operation_id': 'foreign'}
+            if path.endswith('/release-test') else original(method, path, body))
+        with tempfile.TemporaryDirectory() as temporary, \
+             mock.patch.object(production, 'stable_selection', return_value={'stable': 'b' * 64}), \
+             mock.patch.object(production.subprocess, 'run') as command:
+            with self.assertRaisesRegex(ValueError, 'owner mismatch'):
+                production.cleanup(self.record, self.rollout, mock.Mock(), None, Path(temporary), self.config, self.manager)
+        command.assert_not_called()
+        self.rollout.complete_cleanup.assert_not_called()
 
     def test_unverified_tenant_deletion_prevents_cohort_cleanup(self):
         original = self.call
