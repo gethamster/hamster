@@ -1,0 +1,278 @@
+"""Synchronous configuration of explicitly enrolled production release tenants."""
+import base64
+import copy
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import re
+import tempfile
+import sys
+import time
+import uuid
+
+import release_fixture_kubernetes as kube
+import release_fixture_transport as transport
+
+require = transport.require
+KNOWLEDGE = {'endpoint': 'SYSTEM_KNOWLEDGE_S3_ENDPOINT', 'bucket': 'SYSTEM_KNOWLEDGE_S3_BUCKET',
+             'access_key': 'SYSTEM_KNOWLEDGE_S3_ACCESS_KEY', 'secret_key': 'SYSTEM_KNOWLEDGE_S3_SECRET_KEY',
+             'region': 'SYSTEM_KNOWLEDGE_S3_REGION'}
+OBSOLETE = {'STUDIO_MODEL_BROKER_AUTHORITY', 'STUDIO_MODEL_TENANT_ID', 'STUDIO_MODEL_INTERACTIVE_POLICY_JSON'}
+MARKER = 'platform.tryhamster.dev/release-tenant-setup'
+
+
+def validate(config, context, protected, expires):
+    require(isinstance(config, dict) and set(config) <= {'release_id', 'workflow_run_id', 'knowledge', 'vertex', 'broker'},
+            'Unknown release tenant setup field')
+    release, tenant = context['release_id'], context['identity']['tenant_id']
+    require(re.fullmatch(r'[a-f0-9]{64}', release) and config.get('release_id') == release
+            and str(config.get('workflow_run_id')) == str(context['workflow_run_id']), 'Tenant setup owner changed')
+    role = tenant.removeprefix('rt-' + release[:12] + '-')
+    require(tenant == 'rt-' + release[:12] + '-' + role and tenant not in protected
+            and role in ('p', 'e1', 'e2') and context['stage'] == ('developer-preview' if role == 'p' else 'early-release')
+            and context['identity']['target'] == kube.TARGET, 'Tenant setup requires an enrolled preview or early tenant')
+    operation = str(uuid.UUID(bytes=hashlib.sha256(
+        f"{release}:{context['workflow_run_id']}:{tenant}:provision".encode()).digest()[:16]))
+    require(context['identity']['operation_id'] == operation, 'Tenant setup operation changed')
+    require(type(expires) is int and time.time() < expires <= time.time() + 7200, 'Tenant setup lease expired')
+    knowledge = config.get('knowledge', {})
+    require(isinstance(knowledge, dict) and set(knowledge) <= {'rt-' + release[:12] + '-' + r for r in ('p', 'e1', 'e2')},
+            'Knowledge configuration contains a foreign tenant')
+    if knowledge:
+        values = knowledge.get(tenant)
+        require(isinstance(values, dict) and set(values) == set(KNOWLEDGE)
+                and all(isinstance(v, str) and 0 < len(v) <= 8192 and '\x00' not in v for v in values.values()),
+                'Complete tenant Knowledge configuration required')
+        from urllib.parse import urlsplit
+        endpoint = urlsplit(values['endpoint'])
+        require(endpoint.scheme == 'https' and endpoint.hostname and not endpoint.username and not endpoint.password
+                and not endpoint.query and not endpoint.fragment and endpoint.path in ('', '/'), 'Invalid Knowledge HTTPS origin')
+    vertex, broker = config.get('vertex'), config.get('broker')
+    require((vertex is None) == (broker is None), 'Vertex and isolated broker configuration must be supplied together')
+    if vertex is not None:
+        require(isinstance(vertex, dict) and set(vertex) == {'binding', 'policy'}
+                and set(vertex['binding']) == {'project_id', 'location', 'model_id', 'service_account'}, 'Invalid Vertex configuration')
+        binding = vertex['binding']
+        require(re.fullmatch(r'[a-z][a-z0-9-]{4,28}[a-z0-9]', binding['project_id'])
+                and binding['location'] == 'global' and binding['model_id'] == 'gemini-4-argon'
+                and re.fullmatch(r'[a-z][a-z0-9-]{4,28}[a-z0-9]@' + re.escape(binding['project_id']) + r'\.iam\.gserviceaccount\.com', binding['service_account']),
+                'Invalid existing Vertex identity')
+        policy = vertex['policy']
+        limits = {'max_calls': (1, 100), 'max_input_bytes': (1024, 67108864), 'max_output_bytes': (1024, 16777216),
+                  'max_output_tokens': (1, 65536), 'duration_seconds': (60, 3600)}
+        aggregate = {'max_calls': (1, 10000), 'max_input_bytes': (1024, 1073741824),
+                     'max_output_bytes': (1024, 268435456), 'window_seconds': (60, 3600)}
+        require(isinstance(policy, dict) and set(policy) == set(limits) | {'aggregate'}
+                and isinstance(policy['aggregate'], dict) and set(policy['aggregate']) == set(aggregate), 'Invalid Vertex policy')
+        for values, bounds in ((policy, limits), (policy['aggregate'], aggregate)):
+            require(all(type(values[k]) is int and lo <= values[k] <= hi for k, (lo, hi) in bounds.items()), 'Unbounded Vertex policy')
+        require(isinstance(broker, dict) and set(broker) == {'url', 'ca_pem'}
+                and broker['url'] == 'https://model-broker.release-' + release[:12] + '-services.svc.cluster.local'
+                and isinstance(broker['ca_pem'], str) and '-----BEGIN CERTIFICATE-----' in broker['ca_pem']
+                and 'PRIVATE KEY' not in broker['ca_pem'], 'Broker must be the isolated release service with public CA')
+    require(knowledge or vertex is not None, 'Empty tenant setup configuration')
+
+
+def object_get(cluster, kind, name):
+    value = json.loads(transport.run(cluster.prefix + ['--namespace=' + cluster.namespace, 'get', kind, name, '-o=json'], env=cluster.env))
+    metadata = value.get('metadata', {})
+    require(metadata.get('namespace') == cluster.namespace and metadata.get('name') == name
+            and metadata.get('uid') and metadata.get('resourceVersion') and not metadata.get('deletionTimestamp'),
+            'Tenant setup resource ownership changed')
+    return value
+
+
+def patch(cluster, kind, name, before, path, value, directory):
+    if before.get(path[1:]) == value:
+        return before
+    operations = [{'op': 'test', 'path': '/metadata/uid', 'value': before['metadata']['uid']},
+                  {'op': 'test', 'path': '/metadata/resourceVersion', 'value': before['metadata']['resourceVersion']},
+                  {'op': 'add', 'path': path, 'value': value}]
+    with tempfile.NamedTemporaryFile(mode='w', dir=directory, prefix='setup-', suffix='.json') as handle:
+        json.dump(operations, handle)
+        handle.flush()
+        changed = json.loads(transport.run(cluster.prefix + ['--namespace=' + cluster.namespace, 'patch', kind, name,
+            '--type=json', '--patch-file=' + handle.name, '-o=json'], env=cluster.env))
+    expected = {**before, path[1:]: value}
+    require(changed.get(path[1:]) == expected[path[1:]] and changed['metadata']['uid'] == before['metadata']['uid'],
+            'Tenant setup patch changed unexpected fields')
+    return changed
+
+
+def environment(spec, container_name, values, remove=()):
+    result = copy.deepcopy(spec)
+    matches = [c for c in result['template']['spec']['containers'] if c['name'] == container_name]
+    require(len(matches) == 1, 'Expected exactly one tenant application container')
+    container = matches[0]
+    existing = container.get('env', [])
+    require(len({item['name'] for item in existing}) == len(existing), 'Duplicate application environment')
+    retained = [item for item in existing if item['name'] not in set(values) | set(remove)]
+    container['env'] = retained + [{'name': key, **value} for key, value in sorted(values.items())]
+    annotations = result['template'].setdefault('metadata', {}).setdefault('annotations', {})
+    annotations.pop(MARKER, None)
+    annotations[MARKER] = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
+    return result
+
+
+def prepare(context, config, enrollment, protected, expires, directory, *, sre_root=None):
+    """Finish configuration and rollout before the existing smoke/observation sequence."""
+    if config is None:
+        return None
+    validate(config, context, protected, expires)
+    require(enrollment.get('operation_id') == context['identity']['operation_id']
+            and enrollment.get('enrollment', {}).get('release_id') == context['release_id']
+            and str(enrollment['enrollment'].get('workflow_run_id')) == str(context['workflow_run_id']), 'Tenant setup enrollment changed')
+    directory = Path(directory) / (context['identity']['tenant_id'] + '-setup')
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    cluster = kube.Cluster(context, directory)
+    original, _ = cluster.verify_release()
+    tenant = context['identity']['tenant_id']
+    studio = object_get(cluster, 'deployment', 'studio')
+    studio_values = {}
+    secret = object_get(cluster, 'secret', 'studio-env')
+    data = dict(secret.get('data', {}))
+    if config.get('vertex'):
+        data = {key: value for key, value in data.items() if key not in OBSOLETE}
+    if config.get('knowledge'):
+        selected = config['knowledge'][tenant]
+        data = {**data, **{env: base64.b64encode(selected[key].encode()).decode() for key, env in KNOWLEDGE.items()}}
+        # EnvFrom values require a rollout, without exposing their contents in the receipt.
+        studio_values = {env: {'valueFrom': {'secretKeyRef': {'name': 'studio-env', 'key': env}}} for env in KNOWLEDGE.values()}
+    if config.get('vertex'):
+        ca = cluster.object('configmap', 'platform-ca').get('data', {}).get('ca.crt', '')
+        require(config['broker']['ca_pem'].strip() in ca, 'Tenant trust does not include the isolated broker CA')
+        authority = cluster.object('secret', 'model-broker-authority')
+        require(authority.get('data', {}).get('authority'), 'Tenant model broker authority is absent')
+        studio_values.update({
+            'STUDIO_VERTEX_BINDING_JSON': {'value': json.dumps({'tenant_id': tenant, 'binding': config['vertex']['binding']}, sort_keys=True)},
+            'STUDIO_VERTEX_POLICY_JSON': {'value': json.dumps(config['vertex']['policy'], sort_keys=True)},
+            'STUDIO_VERTEX_TRANSPORT': {'value': 'broker'},
+            'STUDIO_VERTEX_BROKER_AUTHORITY': {'valueFrom': {'secretKeyRef': {'name': 'model-broker-authority', 'key': 'authority'}}}})
+        agent = object_get(cluster, 'statefulset', 'native-agent')
+        current = next(c for c in agent['spec']['template']['spec']['containers'] if c['name'] == 'native-agent')
+        declared = {e['name']: e.get('value') for e in current.get('env', [])}
+        require(declared.get('SYSTEM_AGENT_MODEL_PROVIDER') == 'vertex'
+                and declared.get('SYSTEM_AGENT_MODEL_ID') == config['vertex']['binding']['model_id'], 'Existing Agent model selection differs')
+        agent_spec = environment(agent['spec'], 'native-agent', {
+            'SYSTEM_AGENT_MODEL_BROKER_URL': {'value': config['broker']['url']},
+            'SYSTEM_AGENT_MODEL_BROKER_CA_FILE': {'value': '/etc/platform/ca.crt'}})
+    studio_spec = environment(studio['spec'], 'studio', studio_values, OBSOLETE if config.get('vertex') else ())
+    # Include secret-value changes in restart identity; never persist the plaintext values.
+    studio_spec['template']['metadata']['annotations'][MARKER] = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+    if secret is not None:
+        patch(cluster, 'secret', 'studio-env', secret, '/data', data, directory)
+    if config.get('vertex'):
+        patch(cluster, 'statefulset', 'native-agent', agent, '/spec', agent_spec, directory)
+    patch(cluster, 'deployment', 'studio', studio, '/spec', studio_spec, directory)
+    workloads = [('deployment', 'studio', studio, studio_spec)]
+    if config.get('vertex'):
+        workloads.append(('statefulset', 'native-agent', agent, agent_spec))
+    deadline = min(expires, time.time() + 300)
+    for kind, name, before, expected in workloads:
+        while True:
+            require(time.time() < deadline, 'Tenant setup rollout did not become ready before its deadline')
+            after = object_get(cluster, kind, name)
+            require(after['metadata']['uid'] == before['metadata']['uid'] and after['spec'] == expected,
+                    'Tenant application changed during setup rollout')
+            status, replicas = after.get('status', {}), expected.get('replicas', 1)
+            ready = (status.get('observedGeneration', 0) >= after['metadata'].get('generation', 1)
+                     and status.get('updatedReplicas', 0) == status.get('readyReplicas', 0) == replicas)
+            ready = ready and (status.get('availableReplicas', 0) == replicas if kind == 'deployment'
+                               else status.get('currentRevision') == status.get('updateRevision'))
+            if ready:
+                break
+            time.sleep(2)
+    while any(pod.get('metadata', {}).get('deletionTimestamp') for pod in cluster.get('pods').get('items', [])):
+        require(time.time() < deadline, 'Old tenant pods did not terminate before setup deadline')
+        time.sleep(2)
+    broker_receipt = enroll_broker(context, config, cluster, directory, deadline, sre_root) if config.get('vertex') else None
+    installed, _ = cluster.verify_release()
+    require(original == installed, 'Tenant release changed during setup')
+    return {'tenant_id': tenant, 'namespace_uid': context['identity']['installation_id'], 'release_id': context['release_id'],
+            'manifest_digest': context['digest'], 'stage': context['stage'], 'configured_at': int(time.time()),
+            'configuration_sha256': hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest(),
+            'workloads': [kind + '/' + name for kind, name, _, _ in workloads], 'broker': broker_receipt}
+
+
+def enroll_broker(context, config, cluster, directory, deadline, sre_root):
+    """Reuse the pinned SRE materializer, then activate only this owned connection."""
+    materializer = load_materializer(sre_root)
+    descriptor = context.get('release_cohort')
+    require(isinstance(descriptor, dict) and descriptor['release_id'] == context['release_id']
+            and str(descriptor['workflow_run_id']) == str(context['workflow_run_id'])
+            and time.time() < descriptor['expires_at'], 'Broker cohort is not the enrolled release')
+    row = next(row for row in kube.cohort_namespaces(descriptor) if row['cluster'] == 'systems')
+    cohort = copy.copy(cluster)
+    cohort.namespace = row['name']
+    namespace = cohort.get('namespace', row['name'])
+    kube.verify_cohort_namespace(namespace['metadata'], descriptor, row)
+    def owned(kind, name):
+        value = object_get(cohort, kind, name)
+        m = value['metadata']
+        require(m.get('labels', {}).get('app.kubernetes.io/managed-by') == 'oss-release-cohort'
+                and m.get('annotations', {}).get('platform.tryhamster.dev/release-id') == context['release_id']
+                and m['annotations'].get('platform.tryhamster.dev/workflow-run') == str(context['workflow_run_id']),
+                'Broker resource is not owned by the release')
+        return value
+    secret = owned('secret', 'model-broker-runtime')
+    deployment = owned('deployment', 'cohort-model-broker')
+    existing = {k: base64.b64decode(v, validate=True) for k, v in secret['data'].items()}
+    current = materializer.initial(existing)
+    allowed = {'rt-' + context['release_id'][:12] + '-' + role for role in ('p', 'e1', 'e2')}
+    require({entry['tenant_id'] for entry in current['tenants']} <= allowed, 'Broker contains an unrelated tenant')
+    tenant = context['identity']['tenant_id']
+    class TenantMaterial:
+        def existing(self, kind, namespace, name):
+            require(kind == 'secret' and namespace == cluster.namespace
+                    and name in ('model-broker-authority', 'model-broker-native', 'studio-tls'), 'Broker material read escaped enrolled tenant')
+            return {k: base64.b64decode(v, validate=True) for k, v in cluster.object(kind, name)['data'].items()}
+    placement = context.get('placement')
+    require(isinstance(placement, dict), 'Broker materialization requires actual tenant placement')
+    catalog = dict(tenant_id=tenant, desired='present', project_id=context['project_id'], placement=placement)
+    values = materializer.build(TenantMaterial(), [tenant], lambda requested: catalog if requested == tenant else None, existing)
+    parsed = json.loads(values['config.json'])
+    binding = config['vertex']['binding']
+    require(parsed['google_email'] == binding['service_account'], 'Broker Google identity differs from the existing Vertex binding')
+    connection = dict(id=context['identity']['operation_id'], revision=1, verified=True, federation=None,
+                      google={k: binding[k] for k in ('project_id', 'location')}, models=[binding['model_id']])
+    entry = next(item for item in parsed['tenants'] if item['tenant_id'] == tenant)
+    require(entry['connections'] in ([], [connection]), 'Existing broker connection differs from enrolled operation')
+    entry['connections'] = [connection]
+    values['config.json'] = json.dumps(parsed, sort_keys=True, separators=(',', ':')).encode()
+    encoded = {key: base64.b64encode(value).decode() for key, value in values.items()}
+    expected = copy.deepcopy(deployment['spec'])
+    digest = hashlib.sha256(values['config.json']).hexdigest()
+    expected['template'].setdefault('metadata', {}).setdefault('annotations', {})['platform.tryhamster.dev/runtime-sha256'] = digest
+    inits = [item for item in expected['template']['spec']['initContainers'] if item['name'] == 'broker-runtime-files']
+    require(len(inits) == 1, 'Broker materializer container is absent')
+    variables = inits[0].get('env', [])
+    require(sum(item['name'] == 'MODEL_BROKER_CONFIG_SHA256' for item in variables) == 1, 'Broker materializer digest is ambiguous')
+    inits[0]['env'] = [dict(name='MODEL_BROKER_CONFIG_SHA256', value=digest) if item['name'] == 'MODEL_BROKER_CONFIG_SHA256' else item for item in variables]
+    patch(cohort, 'secret', 'model-broker-runtime', secret, '/data', encoded, directory)
+    patch(cohort, 'deployment', 'cohort-model-broker', deployment, '/spec', expected, directory)
+    while True:
+        require(time.time() < deadline, 'Broker setup rollout exceeded its deadline')
+        after = owned('deployment', 'cohort-model-broker')
+        require(after['metadata']['uid'] == deployment['metadata']['uid'] and after['spec'] == expected, 'Broker changed during registration')
+        status = after.get('status', {})
+        if (status.get('observedGeneration', 0) >= after['metadata'].get('generation', 1)
+                and status.get('readyReplicas') == status.get('updatedReplicas') == status.get('availableReplicas') == expected.get('replicas', 1)):
+            break
+        time.sleep(2)
+    return dict(namespace_uid=row['uid'], deployment_uid=deployment['metadata']['uid'],
+                config_sha256=digest, connection_id=connection['id'], revision=1)
+
+
+def load_materializer(sre_root):
+    require(sre_root is not None, 'Pinned SRE materializer is required')
+    tool = Path(sre_root).resolve() / 'scripts/materialize_model_broker.py'
+    require(tool.is_file(), 'Pinned SRE broker materializer is absent')
+    sys.path.insert(0, str(tool.parent))
+    try:
+        spec = importlib.util.spec_from_file_location('release_tenant_broker_materializer', tool)
+        materializer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(materializer)
+    finally:
+        sys.path.pop(0)
+    return materializer

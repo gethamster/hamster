@@ -1,0 +1,198 @@
+import base64
+import copy
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+import uuid
+
+import release_tenant_setup as setup
+
+REAL_ENROLL_BROKER = setup.enroll_broker
+
+
+class SetupTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.directory = Path(self.temp.name)
+        self.release = 'a' * 64
+        self.tenant = 'rt-' + self.release[:12] + '-p'
+        operation = str(uuid.UUID(bytes=hashlib.sha256(f'{self.release}:123:{self.tenant}:provision'.encode()).digest()[:16]))
+        self.context = dict(release_id=self.release, workflow_run_id='123', stage='developer-preview', digest='b' * 64,
+            identity=dict(tenant_id=self.tenant, operation_id=operation, target=setup.kube.TARGET,
+                          installation_id=str(uuid.uuid4()), instance_id='same'))
+        self.enrollment = dict(operation_id=operation, enrollment=dict(release_id=self.release, workflow_run_id='123'))
+        self.expires = int(time.time()) + 600
+        self.ca = '-----BEGIN CERTIFICATE-----\npublic\n-----END CERTIFICATE-----'
+        self.config = dict(release_id=self.release, workflow_run_id='123',
+            knowledge={self.tenant: dict(endpoint='https://store.example.com', region='us-east-1', bucket='release-p',
+                                         access_key='private-access', secret_key='private-secret')},
+            vertex=dict(binding=dict(project_id='systems-project', location='global', model_id='gemini-4-argon',
+                                     service_account='platform-models@systems-project.iam.gserviceaccount.com'),
+                policy=dict(max_calls=10, max_input_bytes=1024, max_output_bytes=1024, max_output_tokens=100,
+                    duration_seconds=300, aggregate=dict(max_calls=20, max_input_bytes=2048,
+                                                        max_output_bytes=2048, window_seconds=300))),
+            broker=dict(url='https://model-broker.release-' + self.release[:12] + '-services.svc.cluster.local', ca_pem=self.ca))
+        self.namespace = 'team-' + self.tenant
+        self.objects = {}
+        for kind, name, container in [('deployment', 'studio', 'studio'), ('statefulset', 'native-agent', 'native-agent')]:
+            env = ([dict(name='STUDIO_MODEL_BROKER_AUTHORITY', valueFrom={'secretKeyRef': {'name':'model-broker-authority','key':'authority'}})]
+                   if name == 'studio' else [dict(name='SYSTEM_AGENT_MODEL_PROVIDER', value='vertex'),
+                                              dict(name='SYSTEM_AGENT_MODEL_ID', value='gemini-4-argon')])
+            self.objects[kind, name] = dict(metadata=dict(name=name, namespace=self.namespace, uid=str(uuid.uuid4()), resourceVersion='1', generation=1),
+                spec=dict(replicas=1, template=dict(metadata=dict(labels={'app':name}), spec=dict(containers=[dict(name=container, image='image@sha256:'+'c'*64, env=env)]))),
+                status=dict(observedGeneration=1, updatedReplicas=1, readyReplicas=1, availableReplicas=1,
+                            currentRevision='same', updateRevision='same'))
+        self.objects['secret', 'studio-env'] = dict(metadata=dict(name='studio-env', namespace=self.namespace, uid=str(uuid.uuid4()), resourceVersion='1'),
+            data={'EXISTING': base64.b64encode(b'preserved').decode()})
+        self.objects['secret', 'model-broker-authority'] = dict(data={'authority':base64.b64encode(b'existing').decode()})
+        self.objects['configmap','platform-ca'] = dict(data={'ca.crt':self.ca})
+        self.calls = []
+        self.verifies = 0
+        test = self
+        class Cluster:
+            def __init__(self, context, directory):
+                self.namespace, self.prefix, self.env = test.namespace, ['kubectl'], {}
+            def object(self, kind, name):
+                return copy.deepcopy(test.objects[kind,name])
+            def get(self, kind, name=None):
+                return copy.deepcopy(test.objects[kind, name]) if name else {'items': []}
+            def verify_release(self):
+                test.verifies += 1
+                return {'digest':test.context['digest']}, []
+        broker = mock.patch.object(setup, 'enroll_broker', return_value={'revision':1})
+        broker.start()
+        self.addCleanup(broker.stop)
+        self.cluster = mock.patch.object(setup.kube, 'Cluster', Cluster)
+        self.cluster.start()
+        self.addCleanup(self.cluster.stop)
+        self.runner = mock.patch.object(setup.transport, 'run', side_effect=self.command)
+        self.runner.start()
+        self.addCleanup(self.runner.stop)
+
+    def command(self, command, env=None):
+        self.calls.append(command)
+        verb = 'patch' if 'patch' in command else 'get'
+        offset = command.index(verb)
+        key = tuple(command[offset+1:offset+3])
+        if verb == 'patch':
+            filename = next(item.split('=',1)[1] for item in command if item.startswith('--patch-file='))
+            patch = json.loads(Path(filename).read_text())
+            obj = self.objects[key]
+            self.assertEqual(patch[0]['value'],obj['metadata']['uid'])
+            self.assertEqual(patch[1]['value'],obj['metadata']['resourceVersion'])
+            obj[patch[2]['path'][1:]] = patch[2]['value']
+        return json.dumps(self.objects[key]).encode()
+
+    def prepare(self):
+        return setup.prepare(self.context,self.config,self.enrollment,['protected'],self.expires,self.directory)
+
+    def test_complete_setup_preserves_images_and_unrelated_secret_then_retries_without_patch(self):
+        original = copy.deepcopy(self.objects)
+        receipt = self.prepare()
+        self.assertEqual(receipt['manifest_digest'],self.context['digest'])
+        self.assertEqual(self.verifies,2)
+        data = self.objects['secret','studio-env']['data']
+        self.assertEqual(data['EXISTING'],original['secret','studio-env']['data']['EXISTING'])
+        for key in (('deployment','studio'),('statefulset','native-agent')):
+            before=original[key]['spec']['template']['spec']['containers'][0]
+            after=self.objects[key]['spec']['template']['spec']['containers'][0]
+            self.assertEqual(before['image'],after['image'])
+        env={e['name']:e for e in self.objects['deployment','studio']['spec']['template']['spec']['containers'][0]['env']}
+        self.assertNotIn('STUDIO_MODEL_BROKER_AUTHORITY',env)
+        self.assertEqual(env['STUDIO_VERTEX_BROKER_AUTHORITY']['valueFrom']['secretKeyRef']['name'],'model-broker-authority')
+        self.calls=[]
+        self.prepare()
+        self.assertFalse(any('patch' in c for c in self.calls))
+        self.assertNotIn('private-secret',repr(self.calls))
+        self.assertFalse(list(self.directory.rglob('setup-*.json')))
+
+    def test_rejects_foreign_general_protected_expired_or_unknown_before_effects(self):
+        for mutate in (lambda:setattr(self,'expires',0),
+                       lambda:self.context.update(stage='general-release'),
+                       lambda:self.context['identity'].update(tenant_id='customer'),
+                       lambda:self.config.update(extra='no'),
+                       lambda:self.enrollment.update(operation_id=str(uuid.uuid4()))):
+            with self.subTest(mutate=mutate):
+                old = copy.deepcopy((self.config,self.context,self.enrollment,self.expires))
+                mutate()
+                with self.assertRaises(ValueError):self.prepare()
+                self.assertEqual(self.calls,[])
+                self.config,self.context,self.enrollment,self.expires=old
+        with self.assertRaises(ValueError):setup.prepare(self.context,self.config,self.enrollment,[self.tenant],self.expires,self.directory)
+
+    def test_wrong_existing_model_or_missing_ca_never_mutates_secrets(self):
+        self.objects['configmap','platform-ca']['data']['ca.crt']='different'
+        with self.assertRaisesRegex(ValueError,'trust'):self.prepare()
+        self.assertFalse(any('patch' in c for c in self.calls))
+        self.objects['configmap','platform-ca']['data']['ca.crt']=self.ca
+        self.objects['statefulset','native-agent']['spec']['template']['spec']['containers'][0]['env'][0]['value']='other'
+        with self.assertRaisesRegex(ValueError,'model selection'):self.prepare()
+        self.assertFalse(any('patch' in c for c in self.calls))
+
+    def test_early_uses_same_setup_and_optional_configuration_is_noop(self):
+        self.assertIsNone(setup.prepare({},None,{},[],0,self.directory))
+        self.context['identity']['tenant_id']='rt-'+self.release[:12]+'-e1'
+        self.context['stage']='early-release'
+        self.config['knowledge']={self.context['identity']['tenant_id']:self.config['knowledge'][self.tenant]}
+        operation=str(uuid.UUID(bytes=hashlib.sha256(f"{self.release}:123:{self.context['identity']['tenant_id']}:provision".encode()).digest()[:16]))
+        self.context['identity']['operation_id']=operation
+        setup.validate(self.config,self.context,[],self.expires)
+
+    def test_broker_registration_preserves_other_tenant_and_retries_without_restart(self):
+        cluster = setup.kube.Cluster(self.context, self.directory)
+        namespace = 'release-' + self.release[:12] + '-services'
+        namespace_uid = str(uuid.uuid4())
+        self.context.update(project_id='oss-tenant-team-systems', placement={'verified':True}, release_cohort={
+            'release_id':self.release,'workflow_run_id':'123','expires_at':self.expires,
+            'resources':[dict(cluster='systems',kind='Namespace',name=namespace,namespace=None,uid=namespace_uid),
+                         dict(cluster='sandboxes',kind='Namespace',name='release-'+self.release[:12]+'-gateway',namespace=None,uid=str(uuid.uuid4()))]})
+        labels={'app.kubernetes.io/managed-by':'oss-release-cohort', 'platform.tryhamster.dev/release-cohort':self.release[:12]}
+        annotations={'platform.tryhamster.dev/release-id':self.release,'platform.tryhamster.dev/workflow-run':'123',
+                     'platform.tryhamster.dev/expires-at':str(self.expires)}
+        self.objects['namespace',namespace]={'metadata':dict(name=namespace,uid=namespace_uid,labels=labels,annotations=annotations)}
+        prior = dict(google_email=self.config['vertex']['binding']['service_account'], google_subject='existing-subject',
+                     tenants=[{'tenant_id':'rt-'+self.release[:12]+'-e1','connections':[{'id':'preserve'}]}])
+        encode=lambda b:base64.b64encode(b).decode()
+        self.objects['secret','model-broker-runtime']=dict(metadata=dict(name='model-broker-runtime',namespace=namespace,
+            uid=str(uuid.uuid4()),resourceVersion='1',labels=labels,annotations=annotations),
+            data={'config.json':encode(json.dumps(prior).encode()),'other.authority':encode(b'preserved-authority')})
+        dep=copy.deepcopy(self.objects['deployment','studio'])
+        dep['metadata'].update(name='cohort-model-broker',namespace=namespace,labels=labels,annotations=annotations)
+        dep['spec']['template']['spec']['initContainers']=[dict(name='broker-runtime-files',image='same-pinned-image',env=[dict(name='MODEL_BROKER_CONFIG_SHA256',value='old')])]
+        self.objects['deployment','cohort-model-broker']=dep
+        for name in ('model-broker-native','studio-tls'):
+            self.objects['secret',name]={'data':{'fixture':encode(b'private-material')}}
+        def build(adapter, tenants, catalog, existing):
+            self.assertEqual(tenants,[self.tenant])
+            self.assertEqual(catalog(self.tenant)['placement'],self.context['placement'])
+            for name in ('model-broker-authority','model-broker-native','studio-tls'):
+                adapter.existing('secret',self.namespace,name)
+            value=json.loads(existing['config.json'])
+            if not any(t['tenant_id']==self.tenant for t in value['tenants']):
+                value['tenants'].append(dict(tenant_id=self.tenant,connections=[]))
+            return {**existing,'config.json':json.dumps(value).encode(),self.tenant+'.authority':b'existing-authority'}
+        materializer=SimpleNamespace(initial=lambda existing:json.loads(existing['config.json']),build=build)
+        with mock.patch.object(setup,'load_materializer',return_value=materializer):
+            result=REAL_ENROLL_BROKER(self.context,self.config,cluster,self.directory,self.expires,Path('pinned-sre'))
+            parsed=json.loads(base64.b64decode(self.objects['secret','model-broker-runtime']['data']['config.json']))
+            self.assertEqual(parsed['tenants'][0],prior['tenants'][0])
+            self.assertEqual(parsed['tenants'][1]['connections'][0]['id'],self.context['identity']['operation_id'])
+            self.assertEqual(result['revision'],1)
+            self.calls=[]
+            REAL_ENROLL_BROKER(self.context,self.config,cluster,self.directory,self.expires,Path('pinned-sre'))
+            self.assertFalse(any('patch' in c for c in self.calls))
+            parsed['tenants'][1]['connections'][0]['id']='foreign'
+            self.objects['secret','model-broker-runtime']['data']['config.json']=encode(json.dumps(parsed).encode())
+            with self.assertRaisesRegex(ValueError,'connection differs'):
+                REAL_ENROLL_BROKER(self.context,self.config,cluster,self.directory,self.expires,Path('pinned-sre'))
+            self.assertFalse(any('patch' in c for c in self.calls))
+
+
+if __name__ == '__main__':
+    unittest.main()

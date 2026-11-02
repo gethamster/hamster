@@ -21,6 +21,7 @@ import urllib.request
 
 import release_fixture_transport
 import release_fixture_kubernetes
+import release_tenant_setup
 
 PRODUCER = 'gethamster/oss-system/.github/workflows/release-tracks.yml@refs/heads/main'
 TARGETS = {'kubernetes-linux-x86_64', 'docker-linux-arm64', 'local-darwin-arm64',
@@ -381,6 +382,8 @@ def browser_input(directory, context, state):
         feature_flags=entry['feature_flags'], identity_file=str(credentials.resolve()),
         state_file=str(state.resolve()), preview=context['fixture'],
         initial_track=context.get('initial_track'), initial_manifest_digest=context.get('initial_manifest_digest'))
+    if context.get('model_connection'):
+        result['model_connection'] = context['model_connection']
     if context.get('purpose'):
         result['purpose'] = context['purpose']
     return result
@@ -407,6 +410,8 @@ def browser(directory, context, mode, state, capture=None):
         raise
     if mode == 'seed':
         return json.loads(state.read_bytes())
+    if mode == 'prepare-model':
+        return json.loads((output / 'model-connection.json').read_bytes())
     return json.loads((output / 'browser-receipt.json').read_bytes()), output / 'browser-evidence.json'
 
 
@@ -775,11 +780,25 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
                               min(expires, time.time() + 1200))
         context['identity'] = dict(identity, installation_id=observed['installation_id'],
             instance_id=observed['instance_id'], target=observed['target'], public_url=origin)
+        setup = config.get('tenant_setup')
+        if setup is not None:
+            enrollment = manager.call('GET', path + '/release-test')
+            receipt = release_tenant_setup.prepare(context, setup, enrollment,
+                config['protected_tenant_ids'], int(expires), directory,
+                sre_root=Path(rollout.__file__).resolve().parents[1])
+            write_private(directory / (identity['tenant_id'] + '-setup.json'), receipt)
+            wait_ready(manager, identity['tenant_id'], stage, digest, entry, min(expires, time.time() + 300))
         if stage in ('early-release', 'general-release') and not saved:
             context['initial_track'], context['initial_manifest_digest'] = stage, digest
             browser(directory, context, 'seed', state,
                     lambda evidence: immutable_json(storage, rollout, directory, prefix + '/seed-diagnostics', evidence))
             storage.immutable(state, state_uri)
+        if setup is not None and setup.get('vertex'):
+            context['model_connection'] = {'operation_id': identity['operation_id'],
+                'label': 'Google Agent Platform', 'binding': setup['vertex']['binding']}
+            connection = browser(directory, context, 'prepare-model', state)
+            require(connection['connection_id'] == identity['operation_id'] and connection['revision'] == 1,
+                    'Prepared model connection differs from the enrolled operation')
         context['fixture'] = prepare_fixture(directory, context, state, expires, native_release_id=None)
         contexts.append((context, state))
     record = retry_mutation(rollout, rollout.update_tests, record['digest'], {'stage': stage,
