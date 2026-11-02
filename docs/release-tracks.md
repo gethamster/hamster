@@ -18,8 +18,8 @@ the browser submits credentials only to the configured login origin. Each identi
 be distinct. The workflow uses the ordinary tenant creation and authentication
 paths. Enrollment retains its original workflow run for retry identity; each
 signed smoke also binds the executing run, attempt, and source commit in its
-private evidence. Each stage records a fixed tenant deadline. Preview and its
-baseline repair share the original two-hour reservation. Fresh early-release
+private evidence. Each stage records a fixed tenant deadline. Preview
+initialization and qualification share the original two-hour reservation. Fresh early-release
 tenants receive their own two-hour lease when first enrolled after promotion;
 they do not inherit the completed preview tenant's remaining time. Retries retain the
 stage's original deadline, and an expired preview or existing early stage cannot
@@ -31,9 +31,8 @@ its operator-supplied project, `report_uri`, and expected instance and
 installation IDs. The existing private runtime collector reports the actual
 installed descriptor, artifact hashes, track, and root-owned policy. The
 workflow requires fresh evidence from that exact installation; it needs no SSH
-credential for the protected host. The installation operator can use its
-existing SSH access for an explicitly requested baseline repair. A protected
-installation is never enrolled as a test tenant.
+credential for the protected host and does not update its installed selection. A
+protected installation is never enrolled as a test tenant.
 
 For native test tenants, the manager accepts the optional
 `TENANT_RELEASE_TEST_OPERATOR_SERVICE_ACCOUNT`. Only an unexpired, explicitly
@@ -91,36 +90,26 @@ After qualification, the workflow verifies every release-owned tenant deletion
 before invoking the SRE cohort cleanup command. That command requires the reserved team and sandbox
 namespaces for all three test tenants to be absent and checks each remaining resource's
 UID and release ownership before deleting it. Cleanup remains available after
-the two-hour expiry. Its verified result is bound into the signed cleanup
+the two-hour expiry. Its verified result is bound into durable cleanup
 evidence; a cleanup failure leaves the release incomplete.
 
-## Explicit baseline repair
+## Tenant initialization baseline
 
-An existing general catalog may lack the production target required to create the
-first test tenant. Repairing that catalog requires a separate explicit operator
-decision. It is never inferred by a scheduled release cycle.
+If the published general entry cannot provision the test profile, the existing
+rollout record may retain a verified initialization snapshot under
+`baseline_repair` with `tenant_only: true`. Developer-preview testing creates its
+one disposable tenant on that exact general baseline, seeds its workspace, and
+then upgrades it to the frozen preview candidate. This snapshot does not replace
+the General channel or qualify General release, and it does not change the
+protected installation's catalog, binaries, feature flags, or policy settings.
 
-After reviewing the repaired catalog through the normal protected PR, dispatch
-the existing release workflow with `validate_only=false`,
-`repair_general_baseline=true`, and the frozen release `candidate_digest`.
-The repair stages an immutable general snapshot, verifies its configuration,
-and starts the same planned preview tenant directly on that exact general
-snapshot. Normal public authentication and the full smoke checks must pass.
-Fresh runtime evidence must agree with the snapshot.
-
-The repair also verifies the protected installation's actual signed descriptor
-and artifact hashes before publishing. Its application binaries must remain
-unchanged. Publication changes only the reviewed general baseline; early and
-preview entries remain byte-equivalent. The installation operator applies the
-checked general selection through the normal updater with an empty service-change
-plan, and the workflow observes the general track, defaults, and root-owned
-protection afterward. It does not force a downgrade or relabel an existing artifact.
-
-The same owned tenant then continues the general-to-preview upgrade test.
-Baseline evidence and its ownership history remain in the existing rollout
-record. This exceptional metadata repair adds neither another test tenant nor
-automatic early-to-general promotion. The release still requires the normal
-five-minute preview and thirty-minute early qualification windows.
+The normal release path runs only the five-minute developer-preview and
+thirty-minute early-release qualification windows. It performs no separate
+General qualification, publication, or protected-installation update. Retained
+unflagged repair records remain available for the existing verified cleanup flow.
+The protected installation must report General; its actual identities, artifact
+hashes, descriptor, and flags are compared before and after release work without
+forcing them to match a different catalog entry.
 
 ## Generate Kubernetes target metadata
 
@@ -519,8 +508,8 @@ testing cannot replace services used by the stable installation.
 
 The SRE publisher extends the existing candidate record rather than creating a
 second release controller. A schema-3 record retains a `production_test` object
-with its workflow run, two-hour expiry, stage enrollments, observations, signed
-public smoke, and cleanup evidence. The preview stage binds the frozen source
+with its workflow run, stage deadlines, enrollments, observations, signed
+public smoke, and ordinary verified cleanup receipts. The preview stage binds the frozen source
 entry digest; the early stage binds the destination entry digest.
 
 The workflow uses these existing publisher entrypoints with private payloads:
@@ -529,13 +518,15 @@ The workflow uses these existing publisher entrypoints with private payloads:
 python3 "$SRE_CHECKOUT/scripts/publish-tracks.py" enroll-tests --digest "$RELEASE_DIGEST" --payload enrollment.json
 python3 "$SRE_CHECKOUT/scripts/publish-tracks.py" bind-tests --digest "$RELEASE_DIGEST" --payload installations.json
 python3 "$SRE_CHECKOUT/scripts/publish-tracks.py" public-smoke --digest "$RELEASE_DIGEST" --envelope public-smoke.json --public-key KEY.pem
-python3 "$SRE_CHECKOUT/scripts/publish-tracks.py" complete-cleanup --digest "$RELEASE_DIGEST" --envelope cleanup.json --public-key KEY.pem
+python3 "$SRE_CHECKOUT/scripts/publish-tracks.py" complete-cleanup --digest "$RELEASE_DIGEST" --payload cleanup.json
 ```
 
 `RELEASE_DIGEST` is the frozen destination record identity. Enroll before creating
 infrastructure, then bind the returned operation and runtime identities. Submit
 signed public smoke only after the real public-URL checks. Complete cleanup only
-after all enrolled tenants are verified deleted. A successful record moves
+after all enrolled tenants are verified deleted. Cleanup reads existing deletion
+results before issuing a delete, and preserves ownership and absence evidence
+without an additional signing operation. A successful record moves
 through `qualifying`, `qualified`, `promoted`, `early_qualifying`, and
 `early_qualified` to `release_complete`. Cleanup after failure records
 `failed_cleaned` and never qualifies the release.

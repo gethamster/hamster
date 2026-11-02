@@ -152,14 +152,18 @@ def stable_selection(manager, config):
         standalone = config.get('protected_standalone', {}).get(tenant)
         if standalone:
             observed = protected_report(standalone)
-            expected = hashlib.sha256(json.dumps(config['general_entry'], sort_keys=True,
-                separators=(',', ':')).encode()).hexdigest()
             require(observed.get('tenant_id') == tenant
                     and observed.get('installed_track') == 'general-release'
-                    and observed.get('manifest_digest') == expected
-                    and observed.get('general_release_only') is True,
-                    'Protected collector differs from signed general release')
-            result[tenant] = expected
+                    and re.fullmatch(r'[a-f0-9]{64}', observed.get('manifest_digest', ''))
+                    and re.fullmatch(r'[a-f0-9]{64}', observed.get('descriptor_sha256', ''))
+                    and isinstance(observed.get('artifact_digests'), dict) and observed['artifact_digests']
+                    and all(isinstance(value, str) and re.fullmatch(r'[a-f0-9]{64}', value) for value in observed['artifact_digests'].values())
+                    and isinstance(observed.get('feature_flags'), dict)
+                    and all(type(value) is bool for value in observed['feature_flags'].values()),
+                    'Protected collector is not a verified General installation')
+            result[tenant] = {name: observed[name] for name in ('tenant_id', 'installation_id', 'instance_id',
+                'installed_track', 'manifest_digest', 'descriptor_sha256', 'artifact_digests', 'feature_flags')}
+            result[tenant]['general_release_only'] = observed.get('general_release_only')
             continue
         view = manager.call('GET', '/v1/tenants/' + tenant + '/runtime')
         observed = view.get('observed') or {}
@@ -600,7 +604,8 @@ def enrollment_request(record, stage, workflow, digest, expires):
     request = {'schema_version': 1, 'producer': PRODUCER, 'release_id': record['digest'],
                'workflow_run_id': str(workflow), 'stage': stage, 'candidate_digest': digest,
                'expires_at': int(expires)}
-    if stage == 'general-release' or stage == 'developer-preview' and 'baseline_repair' in record:
+    if stage == 'general-release' or (stage == 'developer-preview' and 'baseline_repair' in record
+                                     and record['baseline_repair'].get('tenant_only') is not True):
         request['purpose'] = 'baseline_repair'
     return request
 
@@ -627,7 +632,8 @@ def enroll_stage(record, stage, workflow, tenants, rollout, storage):
 
 
 def run_stage(record, stage, rollout, storage, key, directory, config, manager):
-    baseline = stage == 'general-release' and 'baseline_repair' in record
+    tenant_baseline = record.get('baseline_repair', {}).get('tenant_only') is True
+    baseline = stage == 'general-release' and 'baseline_repair' in record and not tenant_baseline
     require(baseline or stage in ('developer-preview', 'early-release'), 'Unsupported release test stage')
     require(set(record['source_entry']['targets']) == TARGETS
             and set(record['entry']['targets']) == TARGETS, 'Complete five-target candidate required')
@@ -643,7 +649,8 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
     prefix = rollout.PREFIX + '/releases/tracks/' + record['digest'] + '/' + stage
     live = storage.get(rollout.LIVE)
     require(live is not None, 'Published track manifest required')
-    general = record['baseline_repair']['entry'] if baseline else rollout.verify(live[0], key)['tracks']['general-release']
+    general = (record['baseline_repair']['entry'] if baseline or tenant_baseline and stage == 'developer-preview'
+               else rollout.verify(live[0], key)['tracks']['general-release'])
     general_digest = rollout.tracks.digest(general)
     tenants = [{'tenant_id': tenant_id(record['digest'], role),
                 'operation_id': operation_id(record['digest'], workflow, tenant_id(record['digest'], role)),
@@ -682,7 +689,7 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
         state = directory / (identity['tenant_id'] + '-state.json')
         state_uri = prefix + '/' + identity['tenant_id'] + '-seed.json'
         saved = storage.get(state_uri)
-        if not saved and stage == 'developer-preview' and 'baseline_repair' in record:
+        if not saved and stage == 'developer-preview' and 'baseline_repair' in record and not tenant_baseline:
             saved = storage.get(rollout.PREFIX + '/releases/tracks/' + record['digest']
                                 + '/general-release/' + identity['tenant_id'] + '-seed.json')
         if saved:
@@ -733,7 +740,7 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
 
 def cleanup(record, rollout, storage, key, directory, config, manager):
     descriptor = cohort_cleanup_descriptor(record, config)
-    incomplete_repair = (record.get('status') == 'cleanup_required'
+    incomplete_repair = (record.get('status') == 'cleanup_required' and not record.get('baseline_repair', {}).get('tenant_only')
                          and record.get('baseline_repair', {}).get('status') != 'complete')
     if incomplete_repair:
         import release_baseline_repair
@@ -742,6 +749,7 @@ def cleanup(record, rollout, storage, key, directory, config, manager):
         before = stable_selection(manager, config)
     production = record['production_test']
     receipts = []
+    verifications = []
     deleted_identities = set()
     for stage in production['stages'].values():
         for tenant in stage['tenants']:
@@ -751,11 +759,14 @@ def cleanup(record, rollout, storage, key, directory, config, manager):
                 continue
             deleted_identities.add(owned)
             require(identifier not in config['protected_tenant_ids'], 'Protected tenant cleanup forbidden')
+            verified = manager.call('GET', '/v1/tenants/' + identifier + '/deletion')
+            require(verified.get('tenant_id') == identifier and type(verified.get('deleted')) is bool, 'Invalid deletion verification')
             owner = manager.call('GET', '/v1/tenants/' + identifier + '/release-test')
             require(owner['enrollment']['release_id'] == record['digest']
                     and owner['operation_id'] == tenant['operation_id'], 'Cleanup owner mismatch')
             deadline = time.time() + 1200
-            while time.time() < deadline:
+            deleted = None
+            while not verified['deleted'] and time.time() < deadline:
                 deleted = manager.call('DELETE', '/v1/tenants/' + identifier + '/release-test', {
                     'release_id': record['digest'], 'workflow_run_id': str(production['workflow_run_id'])})
                 if deleted['state'] == 'deleted':
@@ -763,10 +774,12 @@ def cleanup(record, rollout, storage, key, directory, config, manager):
                     require(verified == {'tenant_id': identifier, 'deleted': True}, 'Deletion is not verified')
                     break
                 time.sleep(10)
-            else:
-                raise RuntimeError('Release-owned tenant cleanup is incomplete')
+                verified = manager.call('GET', '/v1/tenants/' + identifier + '/deletion')
+                require(verified.get('tenant_id') == identifier and type(verified.get('deleted')) is bool, 'Invalid deletion verification')
+            require(verified['deleted'], 'Release-owned tenant cleanup is incomplete')
             receipts.append({'tenant_id': identifier, 'operation_id': tenant['operation_id'],
-                'deletion_operation_id': deleted['operation_id'], 'status': 'absent'})
+                'deletion_operation_id': deleted['operation_id'] if deleted else None, 'status': 'absent'})
+            verifications.append({'tenant_id': identifier, 'response': verified, 'checked_at': int(time.time())})
     cohort = cleanup_cohort(descriptor, record, rollout, storage, directory)
     after = (release_baseline_repair.protected_state(config) if incomplete_repair
              else stable_selection(manager, config))
@@ -776,11 +789,10 @@ def cleanup(record, rollout, storage, key, directory, config, manager):
         'completed_at': int(time.time()), 'tenants': receipts,
         'evidence': immutable_json(storage, rollout, directory,
             rollout.PREFIX + '/releases/tracks/' + record['digest'] + '/cleanup',
-            {'tenants': receipts, 'release_cohort': cohort} if cohort else receipts)}
-    path, signed = directory / 'cleanup.json', directory / 'cleanup.signed.json'
+            {'tenants': receipts, 'deletion_verifications': verifications, 'release_cohort': cohort})}
+    path = directory / 'cleanup.json'
     path.write_bytes(rollout.tracks.encoded(receipt))
-    rollout.release.sign(path, key, signed, validator=lambda value: value)
-    return retry_mutation(rollout, rollout.complete_cleanup, record['digest'], signed, key, storage)
+    return retry_mutation(rollout, rollout.complete_cleanup, record['digest'], path, storage)
 
 
 def next_step(result, rollout, storage, key, directory):
