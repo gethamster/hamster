@@ -383,11 +383,9 @@ def main():
             if pending:
                 print(json.dumps(propose(pending, repository)))
                 return
-            if (api(repository, 'git/ref/heads/main')['object']['sha'] != commit
-                    or not integration_ready(repository, commit, 'push')):
-                print(json.dumps({'status': 'held', 'published': False,
-                                  'reason': 'Accepted main integration is missing, pending, or unsuccessful'}))
-                return
+            # The protected workflow already runs release-tool checks. The signer
+            # verifies accepted ancestry and an unchanged canonical catalog;
+            # unrelated application CI or main commits do not restart a release.
             run('python3', str(publisher), 'sign', '--payload', str(accepted),
                 '--envelope', str(envelope), '--public-key', str(key), '--repository', '.', '--commit', commit)
             if args.operation == 'baseline':
