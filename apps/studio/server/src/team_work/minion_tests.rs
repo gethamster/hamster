@@ -8,6 +8,32 @@ mod model;
 
 const SECRET: &str = "contract-service-secret-only-for-this-isolated-schema-0123456789";
 
+/// One environment's desired state, by thread or project ID.
+async fn environment(state: &AppState, id: Uuid) -> AppResult<Option<Value>> {
+    let all = lifecycle_action(state, &json!({"action":"desired"})).await?;
+    let mut matching = all["environments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["threadId"] == json!(id) || e["projectId"] == json!(id));
+    let found = matching.next().cloned();
+    assert!(matching.next().is_none(), "one entry per environment");
+    Ok(found)
+}
+
+async fn desired_of(state: &AppState, id: Uuid) -> AppResult<Option<(String, String)>> {
+    Ok(environment(state, id).await?.map(|e| {
+        (
+            e["want"].as_str().unwrap().to_owned(),
+            e["phase"].as_str().unwrap().to_owned(),
+        )
+    }))
+}
+
+fn wants(want: &str, phase: &str) -> Option<(String, String)> {
+    Some((want.to_owned(), phase.to_owned()))
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
 async fn generation_bindings_suspension_and_wake() -> anyhow::Result<()> {
@@ -124,8 +150,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     assert!(!admission_ready(&mut tx, thread).await?);
     assert!(admission_ready(&mut tx, unplaced).await?);
     tx.commit().await?;
-    let pending = lifecycle_action(&state, &json!({"action":"pending"})).await?;
-    assert_eq!(pending["work"][0]["action"], "provision");
+    assert_eq!(desired_of(&state, thread).await?, wants("run", "requested"));
     assert!(
         route(&state, conversation).await.is_err(),
         "no fallback route"
@@ -278,10 +303,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .bind(thread)
         .execute(pool)
         .await?;
-    assert_eq!(
-        lifecycle_action(&state, &json!({"action":"pending"})).await?["work"][0]["action"],
-        "stop"
-    );
+    assert_eq!(desired_of(&state, thread).await?, wants("stop", "quiesced"));
     lifecycle_action(&state, &ack).await?;
     assert!(
         active(&state, b1).await.is_err(),
@@ -314,24 +336,17 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
 
     // Stored status leaves it asleep until a delivery records one wake request.
     status(&state, actor, org, thread).await?;
-    assert!(
-        lifecycle_action(&state, &json!({"action":"pending"})).await?["work"]
-            .as_array()
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        desired_of(&state, thread).await?,
+        wants("stop", "suspended"),
+        "a planned suspension stays stopped"
     );
     for _ in 0..2 {
         let mut tx = pool.begin().await?;
         assert!(!admission_ready(&mut tx, thread).await?);
         tx.commit().await?;
     }
-    let pending = lifecycle_action(&state, &json!({"action":"pending"})).await?;
-    assert_eq!(
-        pending["work"].as_array().unwrap().len(),
-        1,
-        "one deduplicated wake"
-    );
-    assert_eq!(pending["work"][0]["action"], "wake");
+    assert_eq!(desired_of(&state, thread).await?, wants("run", "suspended"));
 
     // Concurrent owners: one advances the generation; stale and racing owners conflict.
     let (second, third) = (
@@ -476,18 +491,22 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     let mut tx = pool.begin().await?;
     assert!(!admission_ready(&mut tx, thread).await?);
     tx.commit().await?;
-    assert_eq!(
+    assert_ne!(
         status(&state, actor, org, thread).await?["state"],
-        "blocked"
+        "blocked",
+        "a loss never holds the work for manual repair"
     );
-    // An unconfirmed loss is never replaced automatically.
-    let queued = lifecycle_action(&state, &json!({"action":"pending"})).await?;
+    assert_eq!(
+        desired_of(&state, thread).await?,
+        wants("run", "lost"),
+        "a lost environment wants its next generation"
+    );
     assert!(
-        !queued["work"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|w| w["threadId"] == json!(thread))
+        matches!(
+            lifecycle_action(&state, &json!({"action":"lost","threadId":thread,"generation":generation2,"reason":"again"})).await,
+            Err(AppError::Conflict(_))
+        ),
+        "loss recorded once"
     );
 
     // ADR 0010: a provider-confirmed loss requests exactly one replacement
@@ -506,13 +525,24 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     )
     .await?;
     let original_binding: Uuid = serde_json::from_value(original["bindingId"].clone())?;
+    // The lost generation was running and had asked an unanswered question.
+    sqlx::query("UPDATE team_work SET state='running' WHERE thread_id=$1")
+        .bind(unplaced)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,'q-lost','Which region ships first?',$3)")
+        .bind(Uuid::new_v4())
+        .bind(unplaced)
+        .bind(actor)
+        .execute(pool)
+        .await?;
     let lost = lifecycle_action(
         &state,
         &json!({"action":"lost","threadId":unplaced,"generation":1,
-        "reason":"provider confirmed the sandbox is missing","confirmed":true}),
+        "reason":"provider confirmed the sandbox is missing"}),
     )
     .await?;
-    assert_eq!(lost["replacing"], json!(true));
+    assert_eq!(lost["lost"], json!(true));
     assert!(
         active(&state, original_binding).await.is_err(),
         "lost key revoked"
@@ -520,7 +550,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     let duplicate = lifecycle_action(
         &state,
         &json!({"action":"lost","threadId":unplaced,"generation":1,
-        "reason":"again","confirmed":true}),
+        "reason":"again"}),
     )
     .await;
     assert!(
@@ -531,15 +561,13 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         status(&state, actor, org, unplaced).await?["state"],
         "blocked"
     );
-    let queued = lifecycle_action(&state, &json!({"action":"pending"})).await?;
-    let work = queued["work"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|w| w["threadId"] == json!(unplaced))
-        .cloned()
+    let work = environment(&state, unplaced)
+        .await?
         .expect("replacement requested");
-    assert_eq!(work["action"], "replace");
+    assert_eq!(
+        (work["want"].as_str(), work["phase"].as_str()),
+        (Some("run"), Some("lost"))
+    );
     assert_eq!(work["sandboxId"], "sandbox-r1");
     assert_eq!(work["generation"], 1);
     assert!(
@@ -574,18 +602,21 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     .await?;
     assert_eq!(continuation.len(), 1, "one continuation per replacement");
     assert!(
-        continuation[0].contains("sandbox-r1") && continuation[0].contains("not recovered"),
+        continuation[0].contains("sandbox-r1")
+            && continuation[0].contains("not recovered")
+            && continuation[0].contains("Which region ships first?"),
         "{}",
         continuation[0]
     );
-    let queued = lifecycle_action(&state, &json!({"action":"pending"})).await?;
-    assert!(
-        !queued["work"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|w| w["threadId"] == json!(unplaced)),
-        "replacement no longer pending"
+    assert_eq!(
+        status(&state, actor, org, unplaced).await?["state"],
+        "queued",
+        "replaced work is queued for its continuation"
+    );
+    assert_eq!(
+        desired_of(&state, unplaced).await?,
+        wants("run", "starting"),
+        "the replacement is starting, no longer lost"
     );
     lifecycle_action(
         &state,
@@ -604,6 +635,77 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             .unwrap()
             .contains("uncheckpointed")
     );
+    // A sandbox stopped outside System: a report for a planned suspension is
+    // refused; an unexpected one restarts the same sandbox as the next
+    // generation with its files kept.
+    let stopped = json!({"action":"lost","threadId":unplaced,"generation":2,
+        "reason":"sandbox stopped outside System"});
+    sqlx::query("UPDATE team_delivery_environments SET phase='suspended' WHERE thread_id=$1")
+        .bind(unplaced)
+        .execute(pool)
+        .await?;
+    assert!(
+        matches!(
+            lifecycle_action(&state, &stopped).await,
+            Err(AppError::Conflict(_))
+        ),
+        "System does not want a suspended environment serving"
+    );
+    sqlx::query("UPDATE team_delivery_environments SET phase='active' WHERE thread_id=$1")
+        .bind(unplaced)
+        .execute(pool)
+        .await?;
+    assert_eq!(
+        lifecycle_action(&state, &stopped).await?["lost"],
+        json!(true)
+    );
+    // A delivery that spent its budget on the stopped generation is retried anew.
+    sqlx::query("UPDATE team_deliveries SET state='exhausted',attempts=5,failure_code='transport_unavailable' WHERE thread_id=$1 AND operation_id LIKE 'replacement:1:%'")
+        .bind(unplaced)
+        .execute(pool)
+        .await?;
+    lifecycle_action(&state, &replace_activate(3, "sandbox-r2", 18831)).await?;
+    let retried: (String, i32) = sqlx::query_as(
+        "SELECT state,retry_after_attempt FROM team_deliveries WHERE thread_id=$1 AND operation_id LIKE 'replacement:1:%'",
+    )
+    .bind(unplaced)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(retried, ("queued".to_owned(), 5), "fresh retry budget");
+    let restart: String = sqlx::query_scalar(
+        "SELECT text FROM team_deliveries WHERE thread_id=$1 AND operation_id='replacement:2:sandbox-r2'",
+    )
+    .bind(unplaced)
+    .fetch_one(pool)
+    .await?;
+    assert!(
+        restart.contains("restarted in place") && restart.contains("files are kept"),
+        "{restart}"
+    );
+    assert!(
+        status(&state, actor, org, unplaced).await?["progress"]
+            .as_str()
+            .unwrap()
+            .contains("files were kept")
+    );
+    // A wake whose sandbox is gone continues on a new one, with a continuation
+    // instead of a dead end.
+    sqlx::query("UPDATE team_delivery_environments SET phase='suspended',wake_requested_at=now() WHERE thread_id=$1")
+        .bind(unplaced)
+        .execute(pool)
+        .await?;
+    assert_eq!(
+        desired_of(&state, unplaced).await?,
+        wants("run", "suspended")
+    );
+    lifecycle_action(&state, &replace_activate(4, "sandbox-r4", 18831)).await?;
+    let woke: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM team_deliveries WHERE thread_id=$1 AND operation_id='replacement:3:sandbox-r4'",
+    )
+    .bind(unplaced)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(woke, 1, "one continuation for the new sandbox");
     // Team workspace (ADR 0006): one binding serves the project's Chief conversations.
     let chief = Uuid::new_v4();
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)")
@@ -637,13 +739,9 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     .await?; // The owner action stays idempotent.
     let chief_subject: String = sqlx::query_scalar("SELECT p.subject FROM agent_principals p JOIN team_workspaces w ON w.agent_principal_id=p.id WHERE w.project_id=$1").bind(project).fetch_one(pool).await?;
     let chief_bearer = identity.token(&chief_subject);
-    let pending = lifecycle_action(&state, &json!({"action":"pending"})).await?;
-    assert!(
-        pending["work"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|w| w["action"] == "provision_workspace")
+    assert_eq!(
+        desired_of(&state, project).await?,
+        wants("run", "requested")
     );
     assert!(
         route(&state, chief).await.is_ok()
@@ -785,14 +883,11 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     );
     quiet().execute(pool).await?;
     assert!(crate::team_work::workspace::idle_one(&state).await?);
-    let pending = lifecycle_action(&state, &json!({"action":"pending"})).await?;
-    let stop = pending["work"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|w| w["action"] == "stop_workspace")
-        .cloned()
-        .expect("stop requested");
+    let stop = environment(&state, project).await?.expect("stop requested");
+    assert_eq!(
+        (stop["want"].as_str(), stop["phase"].as_str()),
+        (Some("stop"), Some("idle"))
+    );
     assert_eq!(stop["sandboxId"], "ws-b");
     assert_eq!(stop["generation"], 2);
     lifecycle_action(
@@ -801,13 +896,9 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     )
     .await?;
     // An owner that crashed after acknowledging is asked to stop again, and may.
-    let pending = lifecycle_action(&state, &json!({"action":"pending"})).await?;
-    assert!(
-        pending["work"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|w| w["action"] == "stop_workspace")
+    assert_eq!(
+        desired_of(&state, project).await?,
+        wants("stop", "stopping")
     );
     lifecycle_action(
         &state,
@@ -864,16 +955,12 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             .fetch_one(pool)
             .await?;
     assert_eq!(first_wake, again, "repeated messages keep one wake request");
-    let pending = lifecycle_action(&state, &json!({"action":"pending"})).await?;
-    let wake = pending["work"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|w| w["action"] == "wake_workspace")
-        .cloned()
-        .collect::<Vec<_>>();
-    assert_eq!(wake.len(), 1);
-    assert_eq!(wake[0]["sandboxId"], "ws-b");
+    let wake = environment(&state, project).await?.expect("wake requested");
+    assert_eq!(
+        (wake["want"].as_str(), wake["phase"].as_str()),
+        (Some("run"), Some("suspended"))
+    );
+    assert_eq!(wake["sandboxId"], "ws-b");
     lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":3,"sandboxId":"ws-b","sandboxName":"tw-a","routeUrl":"http://127.0.0.1:18821/sandboxes/tw-a/"})).await?;
     assert!(
         lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":3,"sandboxId":"ws-b","sandboxName":"tw-a","routeUrl":"http://127.0.0.1:18821/sandboxes/tw-a/"})).await.is_err(),

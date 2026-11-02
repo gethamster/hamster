@@ -374,7 +374,10 @@ pub async fn sync_due(state: &AppState) -> AppResult<bool> {
     let Some(conversation) = due else {
         return Ok(false);
     };
-    sync_conversation(state, conversation).await?;
+    // New events are activity: a long turn stays on the sync schedule after its message.
+    if let Sync::Copied(1..) = sync_conversation(state, conversation).await? {
+        touch(&state.pool, conversation).await?;
+    }
     Ok(true)
 }
 

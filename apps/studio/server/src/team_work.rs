@@ -287,8 +287,11 @@ pub(crate) async fn external(
             }
         } else {
             sqlx::query("UPDATE team_questions SET answer=$2,answered_by=$3,answer_operation=$4,answered_at=now() WHERE id=$1").bind(question).bind(answer).bind(grant.actor_id).bind(op).execute(&mut *tx).await?;
+            // The question text travels with the answer: a replacement generation
+            // may not hold the turn that asked it.
             let message = format!(
-                "Shared question {question} answered by verified member {}: {answer}. Continue the same work; this answer is clarification, not product acceptance.",
+                "Shared question {question} (\"{}\") answered by verified member {}: {answer}. Continue the same work; this answer is clarification, not product acceptance.",
+                row.get::<String, _>("question"),
                 grant.actor_id
             );
             sqlx::query(
