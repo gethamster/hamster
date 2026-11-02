@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {publicOrigin, validateConfig, initialInstalledProof, waitForInstalled, installedProof, sandboxProof, conversationContext, validateIdentity, observationMinimum, firstPartyMatcher, ensureProject, previewPrefix, previewOriginMatches, redactedFailure, clientWriteHeader, ensureAgentConversation, agentMessageIdentity} from './release-public-smoke.mjs';
+import {publicOrigin, validateConfig, initialInstalledProof, waitForInstalled, installedProof, sandboxProof, conversationContext, validateIdentity, observationMinimum, firstPartyMatcher, ensureProject, previewPrefix, previewOriginMatches, redactedFailure, clientWriteHeader, ensureAgentConversation, agentMessageIdentity, prepareModelConnection, validateModelConnection} from './release-public-smoke.mjs';
 const hash = 'a'.repeat(64);
 const config = {schema_version: 1, producer: 'gethamster/oss-system/.github/workflows/release-tracks.yml@refs/heads/main', workflow_run_id: '123', release_id: 'candidate-1', stage: 'developer-preview', manifest_digest: hash, tenant_id: 'release-test-1', installation_id: 'install-1', instance_id: 'instance-1', target: 'linux-amd64', public_url: 'https://release-test.example', identity_file: '/private/identity.json', state_file: '/private/state.json', artifacts: {studio: '1.0.0'}, artifact_digests: {studio: hash}, feature_flags: {'studio.release-details': true}, initial_track: 'general-release', initial_manifest_digest: hash, initial_evidence_uri: 'gs://test-evidence/immutable/initial.json', evidence_uri: 'gs://test-evidence/immutable/final.json', preview: {conversation_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', sandbox_name: 'sandbox-1', port: 8080, body_marker: 'release-test-marker'}};
 function report() { return {status: {installed_track: config.stage, manifest_digest: hash, installed: {target: config.target, artifacts: config.artifacts}, artifact_digests: config.artifact_digests, feature_flags: config.feature_flags, phase: 'ready'}}; }
@@ -266,4 +266,54 @@ test('agent message operation identity is stable only for the same conversation 
 test('terminal native session failure is surfaced before any message marker', () => {
   assert.throws(() => sandboxProof([{type: 'session.failed', data: {code: 'WORKFLOW_EXECUTION_FAILED', message: 'OpenShell admission failed'}}], 'absent'), /Native agent session failed: OpenShell admission failed/);
   assert.throws(() => sandboxProof([{type: 'session.cancelled', data: {}}], 'absent'), /Native agent session failed/);
+});
+
+
+const modelRequest = {operation_id: '11111111-1111-4111-8111-111111111111', label: 'Release Google model',
+  binding: {project_id: 'test-project', location: 'global', model_id: 'gemini-4-argon', service_account: 'platform-models@test-project.iam.gserviceaccount.com'}};
+const modelOrg = '22222222-2222-4222-8222-222222222222';
+const modelActor = '33333333-3333-4333-8333-333333333333';
+function modelFixture(change = value => value) {
+  const calls = [];
+  const base = {id: modelRequest.operation_id, provider: 'google.vertex.chat', ownership: 'platform',
+    label: modelRequest.label, revision: 1, state: 'active', selected: true, binding: modelRequest.binding};
+  const response = value => ({status: () => 200, json: async () => value});
+  const context = {request: {
+    post: async (path, options) => { calls.push({path, ...options}); return response(change({...base})); },
+    get: async path => { calls.push({path}); return response({connections: [change({...base})]}); },
+  }};
+  const session = {user: {id: modelActor}, organizations: [{id: modelOrg}], csrfToken: 'fresh-token', writeHeader: 'x-studio-csrf'};
+  return {context, session, calls, state: {actor_id: modelActor, organization_id: modelOrg}};
+}
+test('model preparation uses the normal tenant API and exact durable selection without claiming qualification', async () => {
+  const value = {...config, model_connection: modelRequest};
+  const fixture = modelFixture();
+  const result = await prepareModelConnection(fixture.context, value, fixture.session, fixture.state);
+  assert.equal(result.connection_id, modelRequest.operation_id); assert.equal(result.revision, 1);
+  assert.deepEqual(result.binding, modelRequest.binding);
+  assert.equal(result.observation_seconds, undefined); assert.equal(result.inference_verified, undefined);
+  assert.deepEqual(fixture.calls[0].data, {provider: 'google.vertex.chat', label: modelRequest.label, operationId: modelRequest.operation_id});
+  assert.deepEqual(fixture.calls[0].headers, {Origin: config.public_url, 'x-studio-csrf': 'fresh-token'});
+  assert.deepEqual(fixture.calls[1].data, {action: 'select', revision: 1});
+  assert.ok(fixture.calls[1].path.endsWith(modelRequest.operation_id));
+  await prepareModelConnection(fixture.context, value, fixture.session, fixture.state);
+  assert.equal(fixture.calls[3].data.operationId, fixture.calls[0].data.operationId);
+});
+test('model preparation rejects wrong binding, identity, revision and selection', async () => {
+  for (const change of [v => ({...v, id: modelOrg}), v => ({...v, revision: 2}),
+    v => ({...v, provider: 'anthropic.messages'}), v => ({...v, selected: false}),
+    v => ({...v, binding: {...v.binding, model_id: 'different'}})]) {
+    const f = modelFixture(change);
+    await assert.rejects(() => prepareModelConnection(f.context, {...config, model_connection: modelRequest}, f.session, f.state));
+  }
+  const f = modelFixture();
+  await assert.rejects(() => prepareModelConnection(f.context, {...config, model_connection: modelRequest}, f.session, {...f.state, actor_id: modelOrg}));
+  assert.equal(f.calls.length, 0);
+});
+test('model setup is allowed only for the release-owned preview or early tenant', () => {
+  const scoped = {...config, release_id: hash, tenant_id: `rt-${hash.slice(0,12)}-p`, model_connection: modelRequest};
+  assert.equal(validateConfig(scoped, 'prepare-model'), scoped);
+  assert.throws(() => validateConfig({...scoped, tenant_id: 'stable-installation'}, 'prepare-model'));
+  assert.throws(() => validateConfig({...scoped, stage: 'general-release', purpose: 'baseline_repair'}, 'prepare-model'));
+  assert.throws(() => validateModelConnection({...modelRequest, api_key: 'not-allowed'}));
 });

@@ -80,7 +80,60 @@ export function validateConfig(input, mode) {
       assert.match(input.peer.thread_id, uuid);
     }
   }
+  if (mode === 'prepare-model') {
+    assert.ok(['developer-preview', 'early-release'].includes(input.stage), 'Model setup requires the installed preview or early candidate.');
+    assert.match(input.release_id, digest);
+    assert.match(input.tenant_id, new RegExp(`^rt-${input.release_id.slice(0, 12)}-(p|e1|e2)$`), 'Model setup is limited to release-owned tenants.');
+    validateModelConnection(input.model_connection);
+  }
   return input;
+}
+export function validateModelConnection(value) {
+  assert.deepEqual(Object.keys(value ?? {}).sort(), ['binding', 'label', 'operation_id']);
+  assert.match(value.operation_id, uuid);
+  assert.ok(typeof value.label === 'string' && value.label.trim() === value.label && value.label.length > 0 && value.label.length <= 120);
+  const binding = value.binding;
+  assert.deepEqual(Object.keys(binding ?? {}).sort(), ['location', 'model_id', 'project_id', 'service_account']);
+  assert.match(binding.project_id, /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/);
+  assert.match(binding.location, /^[a-z][a-z0-9-]{0,62}$/);
+  assert.match(binding.model_id, /^[A-Za-z0-9._-]{1,128}$/);
+  assert.ok(typeof binding.service_account === 'string' && binding.service_account.endsWith(`@${binding.project_id}.iam.gserviceaccount.com`));
+  return value;
+}
+export async function prepareModelConnection(context, config, session, state) {
+  const expected = validateModelConnection(config.model_connection);
+  const org = state.organization_id;
+  assert.match(org, uuid);
+  assert.equal(state.actor_id, session.user.id, 'Model setup identity differs from the seeded owner.');
+  assert.ok(session.organizations.some(item => item.id === org), 'Model organization is not in the authenticated session.');
+  assert.match(session.writeHeader, /^x-[a-z0-9-]+$/, 'No installed client CSRF contract.');
+  const headers = {Origin: publicOrigin(config.public_url), [session.writeHeader]: session.csrfToken};
+  const path = `/api/v1/organizations/${org}/model-connections`;
+  const verify = connection => {
+    assert.equal(connection.id, expected.operation_id);
+    assert.equal(connection.provider, 'google.vertex.chat');
+    assert.equal(connection.ownership, 'platform');
+    assert.equal(connection.label, expected.label);
+    assert.equal(connection.state, 'active');
+    assert.equal(connection.revision, 1);
+    assert.deepEqual(connection.binding, expected.binding);
+    return connection;
+  };
+  verify(await json(await context.request.post(path, {headers, data: {
+    provider: 'google.vertex.chat', label: expected.label, operationId: expected.operation_id,
+  }})));
+  const selected = verify(await json(await context.request.post(`${path}/${expected.operation_id}`, {
+    headers, data: {action: 'select', revision: 1},
+  })));
+  assert.equal(selected.selected, true);
+  const listed = await json(await context.request.get(path));
+  assert.ok(Array.isArray(listed.connections));
+  const current = listed.connections.filter(item => item.provider === 'google.vertex.chat' && item.selected);
+  assert.equal(current.length, 1, 'Exactly one Google connection must be selected.');
+  verify(current[0]);
+  return {schema_version: 1, tenant_id: config.tenant_id, release_id: config.release_id,
+    manifest_digest: config.manifest_digest, organization_id: org, connection_id: selected.id,
+    revision: selected.revision, binding: selected.binding, configured_at: Math.floor(Date.now() / 1000)};
 }
 /** Native completed tool output is the proof, never the assistant's prose. */
 export function sandboxProof(events, marker) {
@@ -458,7 +511,7 @@ export async function execute(config, mode, output) {
     }
   });
   context.on('requestfailed', request => { if (collecting && firstParty(request.url()) && (['script', 'stylesheet', 'font', 'image'].includes(request.resourceType()) || request.failure()?.errorText !== 'net::ERR_ABORTED')) errors.resources.push({path: new URL(request.url()).pathname, error: request.failure()?.errorText}); });
-  let state; let session; let failure;
+  let state; let session; let failure; let modelConnection;
   async function persist(prefix, evidenceUri) {
     const finished = Math.floor(Date.now() / 1000);
     const observationSeconds = observationMinimum(config) > 0 && observed.observation_finished_at ? observed.observation_finished_at - observed.observation_started_at : 0;
@@ -493,6 +546,18 @@ export async function execute(config, mode, output) {
         if (name) session.writeHeader = name;
       }
     });
+    if (mode === 'prepare-model') {
+      if (!session.writeHeader) {
+        await signOut(page, config);
+        const writeHeader = session.writeHeader;
+        assert.ok(writeHeader, 'The installed client did not supply its write contract.');
+        session = await authenticate(page, context, config, identity);
+        session.writeHeader = writeHeader;
+      }
+      observed.phase = 'model-connection';
+      modelConnection = await prepareModelConnection(context, config, session, state);
+      observed.model_connection = modelConnection;
+    } else {
     observed.phase = 'project'; state = await ensureProject(context, config, session, state, (org, name) => createProject(page, config, org, name));
     await page.reload();
     observed.phase = 'thread'; observed.thread = await seed(page, context, config, session, state); checks.push('thread-persistence');
@@ -529,6 +594,7 @@ export async function execute(config, mode, output) {
       }
       observed.observation_finished_at = Math.floor(Date.now() / 1000);
     }
+    }
     clean();
   } catch (error) {
     failure = error; errors.browser.push(error.name || 'QualificationError');
@@ -551,11 +617,16 @@ export async function execute(config, mode, output) {
   }
   await persist('browser', config.evidence_uri);
   if (failure) throw failure;
+  if (mode === 'prepare-model') {
+    const path = join(output, 'model-connection.json');
+    await save(path, modelConnection);
+    return {connection_file: path, ...modelConnection};
+  }
   return {state_file: config.state_file, evidence_file: join(output, 'browser-evidence.json'), ...(mode === 'qualify' ? {receipt_file: join(output, 'browser-receipt.json')} : {}), thread_id: state.thread_id};
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const [mode, configPath, outputPath] = process.argv.slice(2); assert.ok(['seed', 'qualify'].includes(mode) && configPath && outputPath, 'Usage: release-public-smoke.mjs <seed|qualify> PRIVATE_CONFIG OUTPUT_DIRECTORY');
+    const [mode, configPath, outputPath] = process.argv.slice(2); assert.ok(['seed', 'qualify', 'prepare-model'].includes(mode) && configPath && outputPath, 'Usage: release-public-smoke.mjs <seed|qualify|prepare-model> PRIVATE_CONFIG OUTPUT_DIRECTORY');
     console.log(JSON.stringify(await execute(await privateJson(resolve(configPath)), mode, resolve(outputPath))));
   } catch (error) { console.error(`Production browser qualification failed (${error.name || 'Error'}). See the private evidence file.`); process.exitCode = 1; }
 }
