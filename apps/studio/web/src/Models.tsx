@@ -4,7 +4,8 @@ import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
 import { PageTabs } from './components/PageTabs';
 import { PillPicker } from './components/PillPicker';
-import { Field } from './admin/AdminControls';
+import { DividedList } from './components/DividedList';
+import { SettingsRow, SettingsSection } from './components/SettingsSection';
 import { loadModelCatalog, loadModelSettings, saveModelDefault, type AvailableModel, type ModelDefault, type ModelRole, type ModelSettings } from './model-settings';
 import type { ProviderConnection, ProviderScope } from './provider-connections';
 
@@ -62,11 +63,10 @@ export function Models() {
     {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
     {loading&&<p role="status" className="text-sm text-muted-foreground">Loading models…</p>}
     {settings&&<>
-      <PageTabs ariaLabel="Model defaults access" value={scope} onChange={value=>{setScope(value);setSaved(undefined);setError('');}} items={[
+      <SettingsSection><DividedList as="div" card><SettingsRow label="Access" description={scope==='personal'?'Personal choices apply to private work. Shared work uses instance defaults.':undefined} control={<PageTabs ariaLabel="Model defaults access" value={scope} onChange={value=>{setScope(value);setSaved(undefined);setError('');}} items={[
         {value:'personal',label:'Just me',disabled:!!busy},
         {value:'instance',label:'Entire instance',disabled:!!busy||!settings.canManageInstance},
-      ]}/>
-      {scope==='personal'&&<p className="text-sm text-muted-foreground">Personal choices apply to private work. Shared work uses instance defaults.</p>}
+      ]}/>}/></DividedList></SettingsSection>
       <div className="grid gap-6">
         {roles.map(role=>{
           const selected=drafts[key(scope,role.id)]??emptyChoice;
@@ -108,21 +108,21 @@ function ModelChoice({role,name,scope,selected,connections,inherited,busy,saving
   const defaultLabel=scope==='personal'?'Use instance default':role==='system'?'Use installation default':'Use System default';
   const providerOptions=[{value:'',label:defaultLabel},...connections.map(item=>({value:item.id,label:item.name}))];
   if(selected.connectionId&&!provider)providerOptions.push({value:selected.connectionId,label:'Unavailable provider'});
-  return <form className="grid gap-4 border-b border-border pb-6 last:border-0" onSubmit={event=>{event.preventDefault();onSave();}} aria-label={`${name} model`}>
-    <h3 className="font-medium">{name}</h3>
-    {scope==='personal'&&role==='system'?<p className="text-sm text-muted-foreground">System uses the instance default: {inherited}.</p>:<>
-      <Field label="Provider"><PillPicker variant="field" value={selected.connectionId} options={providerOptions} ariaLabel={`${name} provider`} disabled={disabled}
-        onChange={connectionId=>onChange({connectionId,modelId:''})}/></Field>
-      {!selected.connectionId&&<p className="text-sm text-muted-foreground">{inherited}</p>}
-      {selected.connectionId&&<Field label="Model">{loading?<p role="status" className="text-sm text-muted-foreground">Loading models…</p>:models.length>0?
-        <PillPicker variant="field" searchable value={selected.modelId} options={options} ariaLabel={`${name} model`} placeholder="Choose model" disabled={disabled}
-          onChange={modelId=>onChange({...selected,modelId})}/>
-        :<Input value={selected.modelId} aria-label={`${name} model ID`} placeholder="Model ID" required maxLength={256} disabled={disabled}
-          onChange={event=>onChange({...selected,modelId:event.target.value})}/>}</Field>}
-      {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
-      <div className="flex items-center gap-3"><Button type="submit" size="sm" disabled={disabled||!changed||!!selected.connectionId&&(!provider||!selected.modelId.trim()||loading)}>{saving?'Saving…':'Save'}</Button>
-        {saved&&<span role="status" className="text-sm text-muted-foreground">Saved</span>}
-      </div>
-    </>}
+  const sharedSystem=scope==='personal'&&role==='system';
+  return <form className="grid gap-2" onSubmit={event=>{event.preventDefault();onSave();}} aria-label={`${name} model`}>
+    <SettingsSection label={name} actions={!sharedSystem&&<>{saved&&<span role="status" className="text-sm text-muted-foreground">Saved</span>}<Button type="submit" size="sm" disabled={disabled||!changed||!!selected.connectionId&&(!provider||!selected.modelId.trim()||loading)}>{saving?'Saving…':'Save'}</Button></>}>
+      <DividedList as="div" card>
+        {sharedSystem?<SettingsRow label={inherited} description="System uses instance defaults."/>:<>
+          <SettingsRow label="Provider" control={<div className="w-72 max-w-full"><PillPicker variant="field" value={selected.connectionId} options={providerOptions} ariaLabel={`${name} provider`} disabled={disabled}
+            onChange={connectionId=>onChange({connectionId,modelId:''})}/></div>}/>
+          {!selected.connectionId?<SettingsRow label="Model" description={inherited}/>:<SettingsRow label="Model" control={<div className="w-72 max-w-full">{loading?<p role="status" className="text-sm text-muted-foreground">Loading models…</p>:models.length>0?
+            <PillPicker variant="field" searchable value={selected.modelId} options={options} ariaLabel={`${name} model`} placeholder="Choose model" disabled={disabled}
+              onChange={modelId=>onChange({...selected,modelId})}/>
+            :<Input value={selected.modelId} aria-label={`${name} model ID`} placeholder="Model ID" required maxLength={256} disabled={disabled}
+              onChange={event=>onChange({...selected,modelId:event.target.value})}/>}</div>}/>}
+        </>}
+      </DividedList>
+    </SettingsSection>
+    {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
   </form>;
 }

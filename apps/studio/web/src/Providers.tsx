@@ -6,6 +6,7 @@ import { PanelContentHeader } from './components/PanelContentHeader';
 import { PageTabs } from './components/PageTabs';
 import { DetailRow } from './components/DetailRow';
 import { DividedList } from './components/DividedList';
+import { SettingsSection } from './components/SettingsSection';
 import { Field } from './admin/AdminControls';
 import { cancelProviderSignIn, changeProvider, connectProvider, loadProviders, providerSignInStatus, startProviderSignIn, type LibraryProvider, type ProviderConnection, type ProviderScope, type ProviderSignIn } from './provider-connections';
 
@@ -82,7 +83,7 @@ export function Providers() {
         </Button>)}
       </div>
     </>}
-    {provider&&selectedMethod&&<form className="grid gap-5" autoComplete="off" onSubmit={event=>{event.preventDefault();if(selectedMethod.flow==='oauth'){void beginSignIn();return;}void act(async()=>{await connectProvider(provider,method,scope,name,values,operation.current,existing);close();await refresh();});}}>
+    {provider&&selectedMethod&&<form className="settings-form-card grid gap-5" autoComplete="off" onSubmit={event=>{event.preventDefault();if(selectedMethod.flow==='oauth'){void beginSignIn();return;}void act(async()=>{await connectProvider(provider,method,scope,name,values,operation.current,existing);close();await refresh();});}}>
       {provider.methods.length>1&&!existing&&<PageTabs ariaLabel="Connection method" value={method} onChange={value=>{const next=provider.methods.find(item=>item.id===value)!;setMethod(value);setValues(Object.fromEntries(next.fields.map(field=>[field.id,field.defaultValue])));operation.current=crypto.randomUUID();}} items={provider.methods.map(item=>({value:item.id,label:item.name,disabled:busy||signingIn}))}/>}
       <Field label="Name"><Input value={name} maxLength={120} disabled={busy||signingIn} readOnly={!!existing} required onChange={event=>setName(event.target.value)}/></Field>
       <div className="grid gap-1.5 text-sm"><span>Access</span><PageTabs ariaLabel="Provider access" value={scope} onChange={setScope} items={[
@@ -96,7 +97,7 @@ export function Providers() {
       {signIn&&<div className="grid gap-2"><p role="status" className="text-sm">Finish signing in with {provider.name}.</p>{signIn.userCode&&<code className="text-sm">{signIn.userCode}</code>}<a href={signIn.authorizationUrl} target="_blank" rel="noopener noreferrer" className="w-fit text-sm underline underline-offset-4">Open sign-in</a></div>}
       <div className="flex gap-2">{!signingIn&&<Button type="submit" size="sm" disabled={busy}>{busy?'Connecting…':selectedMethod.flow==='oauth'?`Sign in with ${provider.name}`:existing&&!existing.reconnect?'Save':'Connect'}</Button>}<Button type="button" size="sm" variant="ghost" disabled={busy} onClick={()=>signingIn?void cancelSignIn().catch(failure=>setError((failure as Error).message)):close()}>Cancel</Button></div>
     </form>}
-    {!adding&&!provider&&<DividedList>{data?.connections.map(connection=>{
+    {!adding&&!provider&&<SettingsSection><DividedList card>{data?.connections.map(connection=>{
       const item=data.library.find(item=>item.id===connection.libraryId);
       return <DetailRow key={connection.id} icon={icon(item?.category??'API')} title={connection.name} meta={<>{item?.name??connection.libraryId} · {connection.scope==='personal'?'Just me':connection.scope==='instance'?'Entire instance':'Team'} · {connection.state==='active'?(connection.selected?'Connected':'Available'):connection.state==='revoking'?'Disconnect pending':'Reconnect required'}</>} actions={connection.canManage&&removing!==connection.id&&<>
         {connection.state==='active'&&!connection.selected&&<Button variant="secondary" size="sm" disabled={busy} onClick={()=>void act(async()=>{await changeProvider(connection,'select');await refresh();})}>Use provider</Button>}
@@ -105,6 +106,6 @@ export function Providers() {
       </>}>
         {removing===connection.id&&<div className="grid gap-3"><p className="text-sm">Disconnect {connection.name}?</p><div className="flex gap-2"><Button variant="destructive" size="sm" disabled={busy} onClick={()=>void disconnect(connection)}>{busy?'Disconnecting…':'Disconnect'}</Button><Button variant="ghost" size="sm" disabled={busy} onClick={()=>setRemoving(undefined)}>Cancel</Button></div></div>}
       </DetailRow>;
-    })}</DividedList>}
+    })}</DividedList></SettingsSection>}
   </section>;
 }
