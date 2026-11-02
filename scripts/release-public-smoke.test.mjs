@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {publicOrigin, validateConfig, installedProof, sandboxProof, conversationContext, validateIdentity, observationMinimum, firstPartyMatcher, ensureProject, previewPrefix, previewOriginMatches} from './release-public-smoke.mjs';
+import {publicOrigin, validateConfig, installedProof, sandboxProof, conversationContext, validateIdentity, observationMinimum, firstPartyMatcher, ensureProject, previewPrefix, previewOriginMatches, redactedFailure, clientWriteHeader} from './release-public-smoke.mjs';
 const hash = 'a'.repeat(64);
 const config = {schema_version: 1, producer: 'gethamster/oss-system/.github/workflows/release-tracks.yml@refs/heads/main', workflow_run_id: '123', release_id: 'candidate-1', stage: 'developer-preview', manifest_digest: hash, tenant_id: 'release-test-1', installation_id: 'install-1', instance_id: 'instance-1', target: 'linux-amd64', public_url: 'https://release-test.example', identity_file: '/private/identity.json', state_file: '/private/state.json', artifacts: {studio: '1.0.0'}, artifact_digests: {studio: hash}, feature_flags: {'studio.release-details': true}, initial_track: 'general-release', initial_manifest_digest: hash, initial_evidence_uri: 'gs://test-evidence/immutable/initial.json', evidence_uri: 'gs://test-evidence/immutable/final.json', preview: {conversation_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', sandbox_name: 'sandbox-1', port: 8080, body_marker: 'release-test-marker'}};
 function report() { return {status: {installed_track: config.stage, manifest_digest: hash, installed: {target: config.target, artifacts: config.artifacts}, artifact_digests: config.artifact_digests, feature_flags: config.feature_flags, phase: 'ready'}}; }
@@ -138,24 +138,55 @@ test('project seed uses normal authorized creation and resumes its exact project
     const response = value => ({status: () => 200, url: () => selected.public_url + '/api/v1/projects', json: async () => value});
     const context = {request: {
       get: async path => { assert.match(path, /^\/api\/v1\/projects\?orgId=/); return response(projects); },
-      post: async (path, options) => {
-        assert.equal(path, `/api/v1/admin/organizations/${org}/projects`);
-        assert.equal(options.headers['X-Studio-CSRF'], session.csrfToken);
-        assert.match(options.data.slug, /^release-[a-f0-9]{24}$/);
-        creates++; projects = [{id, orgId: org, name: options.data.name}]; return response({id});
-      },
     }};
+    const create = async (actualOrg, name) => {
+      assert.equal(actualOrg, org); creates++;
+      projects = [{id, orgId: org, name}];
+      return {id};
+    };
     const initial = {tenant_id: selected.tenant_id, release_id: selected.release_id};
-    const state = await ensureProject(context, selected, session, initial);
+    const state = await ensureProject(context, selected, session, initial, create);
     assert.equal(state.project_id, id); assert.equal(creates, 1);
     assert.deepEqual(await ensureProject(context, selected, session, state), state);
-    assert.deepEqual(await ensureProject(context, selected, session, initial), state);
+    assert.deepEqual(await ensureProject(context, selected, session, initial, create), state);
     assert.equal(creates, 1);
     assert.deepEqual(JSON.parse(await readFile(selected.state_file, 'utf8')), state);
     await assert.rejects(() => ensureProject(context, selected, session, {...state, actor_id: org}));
     await assert.rejects(() => ensureProject(context, selected, session, {...initial, conversation_id: id, project_id: null}));
     projects = [...projects, {...projects[0], id: actor}];
-    await assert.rejects(() => ensureProject(context, selected, session, initial));
+    await assert.rejects(() => ensureProject(context, selected, session, initial, create));
     assert.equal(creates, 1);
   } finally { await rm(dir, {recursive: true, force: true}); }
+});
+
+
+test('federation binds credentials to an explicit login UI and observes both trusted origins', () => {
+  const identity = {email: 'test@example.test', password: 'secret', provider: 'Hamster', issuer_origin: 'https://identity.example.test', login_origin: 'https://login.example.test'};
+  assert.deepEqual(validateIdentity(identity, config.public_url), {provider: 'Hamster', credentialOrigin: identity.login_origin});
+  const matches = firstPartyMatcher(config.public_url, identity);
+  assert.equal(matches(identity.issuer_origin + '/oauth/v2/authorize'), true);
+  assert.equal(matches(identity.login_origin + '/auth/password'), true);
+  assert.equal(matches('https://untrusted.example.test/auth/password'), false);
+  for (const login_origin of ['http://login.example.test', 'https://name:password@login.example.test', config.public_url]) {
+    assert.throws(() => validateIdentity({...identity, login_origin}, config.public_url));
+  }
+  assert.throws(() => validateIdentity({email: identity.email, password: identity.password, login_origin: identity.login_origin}, config.public_url));
+});
+
+test('failure diagnostics redact raw, JSON-escaped, and URL-encoded credentials', () => {
+  const identity = {email: 'private@example.test', password: 'secret"with\nline'};
+  const message = [identity.email, identity.password, JSON.stringify(identity.password).slice(1, -1), encodeURIComponent(identity.password)].join(' ');
+  const actual = redactedFailure({name: 'TimeoutError', message, stack: message}, identity);
+  assert.equal(actual.name, 'TimeoutError');
+  assert.ok(!actual.message.includes('secret'));
+  assert.ok(!actual.stack.includes(identity.email));
+  assert.equal(actual.message, '[redacted] [redacted] [redacted] [redacted]');
+});
+
+
+test('write contract is learned only from the authenticated client token', () => {
+  const session = {csrfToken: 'private-csrf'};
+  assert.equal(clientWriteHeader({'x-client-csrf': session.csrfToken, authorization: 'other'}, session), 'x-client-csrf');
+  assert.equal(clientWriteHeader({'x-client-csrf': 'wrong', authorization: session.csrfToken}, session), undefined);
+  assert.throws(() => clientWriteHeader({'x-one': session.csrfToken, 'x-two': session.csrfToken}, session));
 });
