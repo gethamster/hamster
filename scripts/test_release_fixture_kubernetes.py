@@ -223,6 +223,73 @@ class KubernetesTests(unittest.TestCase):
         self.assertTrue(kube.unexpected('panic: failed'))
         self.assertFalse(kube.unexpected('Documentation explains error handling.'))
 
+    def test_logfmt_errors_and_status_are_not_hidden_by_info_level(self):
+        self.assertFalse(kube.unexpected('time=2026-11-01T23:48:01Z level=INFO msg="request served" status=200'))
+        self.assertTrue(kube.unexpected('time=2026-11-01T23:48:01Z level=ERROR msg="request failed"'))
+        self.assertTrue(kube.unexpected('time=2026-11-01T23:48:01Z level=INFO status=503'))
+        self.assertTrue(kube.unexpected('severity="fatal" msg="runtime stopped"'))
+        self.assertFalse(kube.unexpected('level=INFO msg="documentation: status=503 and level=ERROR"'))
+
+    def test_cloud_severity_defers_only_to_explicit_benign_application_logs(self):
+        benign = [dict(textPayload='time=2026-11-01T23:48:01Z level=INFO status=200'),
+                  dict(jsonPayload=dict(level='debug', status=200, error=None))]
+        for payload in benign:
+            self.assertFalse(kube.cloud_failure(dict(severity='ERROR', **payload)))
+        for payload in [dict(textPayload='unclassified failure'),
+                        dict(textPayload='level=WARN msg="unexpected condition"'),
+                        dict(textPayload='level=INFO status=503'),
+                        dict(jsonPayload=dict(level='info', status_code=502)),
+                        dict(jsonPayload=dict(level='INFO', error='request failed')),
+                        dict(textPayload='level=INFO status=200', httpRequest=dict(status=500))]:
+            self.assertTrue(kube.cloud_failure(dict(severity='ERROR', **payload)))
+        self.assertTrue(kube.cloud_failure(dict(severity='INFO', textPayload='level=ERROR msg="failed"')))
+        self.assertTrue(kube.cloud_failure(dict(severity='INFO', jsonPayload=dict(status='503'))))
+
+    def test_standard_component_levels_do_not_inherit_stderr_severity(self):
+        benign = [
+            '2026-11-01 23:48:52.438 UTC [70] LOG:  checkpoint complete',
+            '2026/11/01 23:46:32 [notice] 1#1: worker process 23 exited with code 0',
+            '\x1b[2m2026-11-01T23:46:44.111893Z\x1b[0m \x1b[32m INFO\x1b[0m application started',
+        ]
+        for message in benign:
+            self.assertFalse(kube.cloud_failure(dict(severity='ERROR', textPayload=message)), message)
+        failures = [
+            '2026-11-01 23:48:52.438 UTC [70] ERROR:  query failed',
+            '2026/11/01 23:46:32 [error] 1#1: upstream failed',
+            '\x1b[2m2026-11-01T23:46:44.111893Z\x1b[0m \x1b[31m ERROR\x1b[0m application failed',
+            '2026/11/01 23:46:32 [notice] 1#1: worker process 23 exited with code 1',
+            '2026-11-01 23:48:52.438 UTC [70] LOG: server process 1 was terminated by signal 11',
+        ]
+        for message in failures:
+            self.assertTrue(kube.cloud_failure(dict(severity='INFO', textPayload=message)), message)
+
+    def test_cloud_query_filters_info_before_the_bound_and_retains_underreported_errors(self):
+        cluster = self.cluster()
+        now = int(time.time())
+        labels = dict(project_id=cluster.project, location=cluster.location,
+                      cluster_name=cluster.cluster, namespace_name=cluster.namespace)
+        common = dict(resource=dict(type='k8s_container', labels=labels),
+                      timestamp=kube.datetime.datetime.fromtimestamp(now - 1, kube.datetime.timezone.utc).isoformat())
+        rows = [dict(common, severity='ERROR', textPayload='level=INFO status=200'),
+                dict(common, severity='ERROR', jsonPayload=dict(level='INFO', status=200)),
+                dict(common, severity='INFO', textPayload='level=INFO status=503'),
+                dict(common, severity='ERROR', textPayload='unknown error')]
+        def command(args, **kwargs):
+            query = args[3]
+            self.assertIn('AND (', query)
+            self.assertIn('NOT (', query)
+            self.assertIn('jsonPayload.level', query)
+            self.assertIn('textPayload =~', query)
+            self.assertIn('httpRequest.status', query)
+            self.assertIn('--limit=201', args)
+            kwargs['stdout'].write(json.dumps(rows).encode())
+            return mock.Mock(returncode=0)
+        with mock.patch.object(kube.subprocess, 'run', side_effect=command):
+            result = REAL_CLOUD_LOGS(cluster, now - 60, now)
+        self.assertEqual(result['entries'], rows[2:])
+        self.assertEqual(result['errors'], [])
+        self.assertEqual(json.loads(result['raw']), rows)
+
     def test_cloud_logs_are_exactly_scoped_and_preserve_failures(self):
         cluster = self.cluster()
         end = int(time.time())

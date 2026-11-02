@@ -12,12 +12,19 @@ Git. The manager must have the same trusted workflow in
 
 Each test identity supplies an `owner` with the verified platform issuer and
 subject, and a `user` with its normal sign-in credentials. Federated sign-in
-also supplies the provider's displayed name and exact `issuer_origin`; the
-browser checks that origin before submitting credentials. Each identity must
+also supplies the provider's displayed name and exact `issuer_origin`. When the
+issuer redirects to a separate login UI, supply that exact `login_origin` too;
+the browser submits credentials only to the configured login origin. Each identity must
 be distinct. The workflow uses the ordinary tenant creation and authentication
 paths. Enrollment retains its original workflow run for retry identity; each
 signed smoke also binds the executing run, attempt, and source commit in its
-private evidence.
+private evidence. Each stage records a fixed tenant deadline. Preview and its
+baseline repair share the original two-hour reservation. Fresh early-release
+tenants receive their own two-hour lease when first enrolled after promotion;
+they do not inherit the completed preview tenant's remaining time. Retries retain the
+stage's original deadline, and an expired preview or existing early stage cannot
+be extended by retrying enrollment. Isolated dependency cohorts retain their
+separate configured expiry, which must also cover the test window.
 
 `protected_standalone` maps each separately operated protected installation to
 its operator-supplied project, `report_uri`, and expected instance and
@@ -43,7 +50,10 @@ then obtains a bounded token from its existing service identity and uses the
 authenticated OpenShell API. It retains no client secrets and removes temporary
 tunnels and credentials. Browser evidence, runtime observations, and scoped
 namespace logs and restart diagnostics remain in private immutable release
-storage. Track updates affect the enrolled tenant workloads only. Changed shared
+storage. Failed seed attempts preserve redacted browser diagnostics and partial
+workspace identities before temporary files are removed. Seed writes and sign-out
+use the installed client UI; any remaining API write uses the header observed
+from that authenticated client, bound to its exact installed digest. Track updates affect the enrolled tenant workloads only. Changed shared
 dependencies use separate cohort services; the protected installation's shared
 OpenShell, Access, preview, and identity services remain unchanged.
 
