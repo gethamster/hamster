@@ -92,3 +92,73 @@ pub async fn observe(request: Request, next: Next) -> Response {
     }
     response
 }
+
+fn record(name: &'static str, start: u128, attributes: Vec<(&str, String)>, failed: bool) {
+    let Some(exporter) = exporter() else { return };
+    let end = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let trace = Uuid::new_v4().simple().to_string();
+    let span = Uuid::new_v4().simple().to_string();
+    let attributes = attributes
+        .into_iter()
+        .map(|(key, value)| json!({"key":key,"value":{"stringValue":value}}))
+        .collect::<Vec<_>>();
+    let body = json!({"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"studio"}}]},"scopeSpans":[{"scope":{"name":"system.studio"},"spans":[{"traceId":trace,"spanId":&span[..16],"name":name,"startTimeUnixNano":start.to_string(),"endTimeUnixNano":end.max(start).to_string(),"attributes":attributes,"status":{"code":if failed{2}else{1}}}]}]}]});
+    if exporter.try_send(body).is_err() {
+        tracing::warn!("Studio telemetry queue full; sample dropped");
+    }
+}
+pub(crate) fn model_call(row: &sqlx::postgres::PgRow, outcome: &str) {
+    use sqlx::Row;
+    let created: chrono::DateTime<chrono::Utc> = row.get("created_at");
+    let mut attributes = vec![
+        ("model.call_id", row.get::<Uuid, _>("call_id").to_string()),
+        (
+            "conversation.id",
+            row.get::<Uuid, _>("conversation_id").to_string(),
+        ),
+        ("app.tenant_id", row.get::<String, _>("tenant_id")),
+        (
+            "app.organization_id",
+            row.get::<Uuid, _>("org_id").to_string(),
+        ),
+        ("gen_ai.provider.name", row.get::<String, _>("provider")),
+        ("gen_ai.request.model", row.get::<String, _>("model_id")),
+        ("inference.outcome", outcome.into()),
+    ];
+    if let Some(invocation) = row.get::<Option<Uuid>, _>("invocation_id") {
+        attributes.push(("agent.invocation.id", invocation.to_string()));
+    }
+    if let Some(claimed) = row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("claimed_at") {
+        attributes.push((
+            "model.admission.duration_ms",
+            (claimed - created).num_milliseconds().to_string(),
+        ));
+    }
+    record(
+        "gen_ai.authority.call",
+        created.timestamp_nanos_opt().unwrap_or_default().max(0) as u128,
+        attributes,
+        outcome != "completed",
+    );
+}
+pub(crate) fn operation(name: &str, context: &crate::intelligence::ExecutionContext) {
+    let start = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let mut attributes = vec![
+        ("event.name", name.to_owned()),
+        ("app.organization_id", context.organization_id.to_string()),
+        ("actor.id", context.actor_id.to_string()),
+    ];
+    if let Some(project) = context.project_id {
+        attributes.push(("app.project_id", project.to_string()));
+    }
+    if let Some(target) = context.resource_id {
+        attributes.push(("resource.id", target.to_string()));
+    }
+    record("system.operation", start, attributes, false);
+}
