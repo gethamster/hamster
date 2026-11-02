@@ -1,16 +1,10 @@
-//! One generation's boot files: binding, derived key, public CA, and optionally
-//! the member's Codex sign-in. They live owner-only on the host until uploaded.
-use super::{
-    config::Config,
-    state::{Record, private_file},
-};
+//! One generation's boot files: binding and derived key. They live owner-only
+//! on the host until uploaded.
+use super::{config::Config, state::private_file};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use serde_json::Value;
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{path::PathBuf, time::Duration};
 
 /// The `binding.json` the in-sandbox agent validates (see `crate::minion`).
 #[derive(Debug, Serialize)]
@@ -70,6 +64,9 @@ impl Binding {
 }
 
 impl Binding {
+    pub fn sandbox_id(&self) -> &str {
+        &self.sandbox_id
+    }
     /// The thread a minion binding serves; `None` for a team workspace.
     pub fn thread_id(&self) -> Option<&str> {
         self.thread_id.as_deref()
@@ -129,18 +126,17 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', r"'\''"))
 }
 
-pub fn codex_auth(root: &Path, member: &str) -> PathBuf {
-    root.join("credentials")
-        .join(member)
-        .join("codex-auth.json")
+/// Public material the private ingress uses to verify Studio for one generation.
+pub fn verifier(activation: &Value) -> Result<(String, system_identity::Principal)> {
+    let key = activation["key"].as_str().context("activation key")?;
+    let session = system_identity::proof::SigningKey::derive(key, "system-to-agent")?;
+    Ok((
+        session.public_key(),
+        serde_json::from_value(activation["systemPrincipal"].clone())?,
+    ))
 }
 
-pub fn prepare(
-    config: &Config,
-    binding: &Binding,
-    activation: &Value,
-    codex: Option<&Path>,
-) -> Result<Files> {
+pub fn prepare(config: &Config, binding: &Binding, activation: &Value) -> Result<Files> {
     let key = activation["key"].as_str().context("activation key")?;
     let system: system_identity::Principal =
         serde_json::from_value(activation["systemPrincipal"].clone())?;
@@ -199,11 +195,6 @@ pub fn prepare(
     private_file(&files.path("binding.json"), &serde_json::to_vec(binding)?)?;
     private_file(&files.path("minion.env"), environment.as_bytes())?;
     let mut names = vec!["binding.json", "minion.env"];
-    if let Some(codex) = codex {
-        // Uploaded once per sandbox; Codex refreshes its sign-in there afterwards.
-        private_file(&files.path("codex-auth.json"), &std::fs::read(codex)?)?;
-        names.push("codex-auth.json");
-    }
     private_file(
         &files.path("ready"),
         binding.generation.to_string().as_bytes(),
@@ -227,27 +218,6 @@ pub async fn healthy(http: &reqwest::Client, port: u16, attempts: u32) -> Result
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     bail!("agent on port {port} did not become ready")
-}
-
-/// Stops a forward a previous owner process recorded, only if it is still that
-/// exact `openshell forward service <name>` process.
-pub fn stop_recorded_forward(record: &Record) {
-    for pid in [record.forward_pid, record.relay_forward_pid]
-        .into_iter()
-        .flatten()
-    {
-        let command = std::process::Command::new("ps")
-            .args(["-o", "command=", "-p", &pid.to_string()])
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-            .unwrap_or_default();
-        if command.contains(&format!("forward service {} ", record.name)) {
-            let _ = std::process::Command::new("kill")
-                .arg(pid.to_string())
-                .status();
-            std::thread::sleep(Duration::from_millis(500));
-        }
-    }
 }
 
 #[cfg(test)]

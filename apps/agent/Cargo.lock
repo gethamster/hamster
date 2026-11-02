@@ -5601,6 +5601,7 @@ dependencies = [
  "system-identity",
  "system-model-federation",
  "system-sandbox-network-profile",
+ "system-sandbox-placement-policy",
  "system-shared",
  "tempfile",
  "tokio",
@@ -5678,6 +5679,16 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "system-sandbox-placement-policy"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "prost",
+ "serde",
+ "serde_yaml",
 ]
 
 [[package]]

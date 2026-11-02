@@ -22,50 +22,10 @@ impl Drop for Prepared {
     }
 }
 impl Prepared {
-    /// Keep CLI archives within plain tar name fields. The gateway deliberately
-    /// rejects long-name extension records; splitting changes no destination.
-    pub fn uploads(&self) -> Result<Vec<(std::path::PathBuf, String)>> {
-        let mut parts = Vec::new();
-        upload_parts(&self.payload, Path::new("/sandbox"), &mut parts)?;
-        Ok(parts)
+    /// The verified runtime tree, uploaded to `/sandbox/.system-runtime`.
+    pub fn payload(&self) -> &Path {
+        &self.payload
     }
-}
-
-fn upload_parts(
-    root: &Path,
-    destination: &Path,
-    parts: &mut Vec<(std::path::PathBuf, String)>,
-) -> Result<()> {
-    let parent = root.parent().context("runtime upload parent")?;
-    let mut pending = vec![root.to_path_buf()];
-    let mut fits = true;
-    while let Some(path) = pending.pop() {
-        // One byte is reserved for directory-entry trailing slashes.
-        if path.strip_prefix(parent)?.as_os_str().len() > 99 {
-            fits = false;
-            break;
-        }
-        if path.is_dir() {
-            for entry in std::fs::read_dir(path)? {
-                pending.push(entry?.path());
-            }
-        }
-    }
-    if fits {
-        parts.push((root.to_path_buf(), format!("{}/", destination.display())));
-    } else {
-        ensure!(
-            root.is_dir(),
-            "runtime filename exceeds the plain tar limit"
-        );
-        let destination = destination.join(root.file_name().context("runtime directory name")?);
-        let mut entries = std::fs::read_dir(root)?.collect::<std::io::Result<Vec<_>>>()?;
-        entries.sort_by_key(std::fs::DirEntry::file_name);
-        for entry in entries {
-            upload_parts(&entry.path(), &destination, parts)?;
-        }
-    }
-    Ok(())
 }
 
 fn allowed(path: &str) -> bool {
@@ -186,29 +146,6 @@ mod tests {
                 .payload
                 .join("minion/.adam/manifest.json")
                 .is_file()
-        );
-    }
-    #[test]
-    fn deep_runtime_paths_split_without_changing_destinations() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().join(".system-runtime");
-        let name = format!(
-            "chief/.adam/compile/workspace-resources/{}/skills/method/SKILL.md",
-            "agent".repeat(12)
-        );
-        let file = root.join(&name);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, "verified artifact").unwrap();
-        let mut parts = Vec::new();
-        upload_parts(&root, Path::new("/sandbox"), &mut parts).unwrap();
-        assert_eq!(parts.len(), 1);
-        let (local, remote) = &parts[0];
-        assert_ne!(local, &root);
-        let relative = file.strip_prefix(local.parent().unwrap()).unwrap();
-        assert!(relative.as_os_str().len() <= 99);
-        assert_eq!(
-            Path::new(remote).join(relative),
-            Path::new("/sandbox/.system-runtime").join(name)
         );
     }
 }

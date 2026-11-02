@@ -10,14 +10,17 @@ mod bundle;
 mod config;
 mod ingress;
 mod model_relay;
-mod openshell;
+mod placement;
 mod presence;
 mod relay;
+mod route;
+mod sandbox_access;
 mod state;
+mod tunnel;
 
 use anyhow::{Context, Result, bail};
 use config::Config;
-use openshell::{Create, OpenShell};
+use placement::{Authority, Create, Placement, SYSTEM_PLACEMENT_ACTOR};
 use presence::Presence;
 use serde_json::{Value, json};
 use state::{Record, Store, workspace_key};
@@ -26,7 +29,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::process::Child;
+use tokio::task::JoinHandle;
 
 /// Port the in-sandbox agent serves on.
 const AGENT_PORT: u16 = 18785;
@@ -34,7 +37,7 @@ const ENTRY: &str = "/usr/local/bin/system-minion-entry";
 
 pub fn main(arguments: &[String]) -> i32 {
     let outcome = Config::parse(arguments).and_then(|config| {
-        tokio::runtime::Runtime::new()?.block_on(async { Owner::new(config)?.run().await })
+        tokio::runtime::Runtime::new()?.block_on(async { Owner::new(config).await?.run().await })
     });
     match outcome {
         Ok(()) => 0,
@@ -47,12 +50,13 @@ pub fn main(arguments: &[String]) -> i32 {
 
 struct Owner {
     config: Config,
-    openshell: OpenShell,
+    placement: Arc<dyn Placement>,
     store: Store,
     http: reqwest::Client,
-    forwards: HashMap<String, Forward>,
-    relays: HashMap<String, tokio::task::JoinHandle<()>>,
+    tunnels: HashMap<String, [JoinHandle<()>; 2]>,
+    relays: HashMap<String, JoinHandle<()>>,
     ingress: Arc<ingress::Ingress>,
+    routes: route::Routes,
     model_broker: bool,
     /// Serving records whose provider presence is not yet established.
     unverified: BTreeSet<String>,
@@ -64,11 +68,6 @@ struct Owner {
 /// A sandbox that has not become Ready within this window is not serving.
 const STARTUP_WINDOW: Duration = Duration::from_secs(180);
 
-struct Forward {
-    agent: Child,
-    relay: Child,
-}
-
 fn text<'a>(work: &'a Value, field: &str) -> Result<&'a str> {
     work[field]
         .as_str()
@@ -79,14 +78,44 @@ fn compact(id: &str) -> String {
     id.chars().filter(|c| *c != '-').take(12).collect()
 }
 
+/// The Studio authorization context for a thread's environment.
+fn thread_authority(work: &Value) -> Result<Authority> {
+    Ok(Authority {
+        actor: text(work, "actorId")?.to_owned(),
+        organization: text(work, "organizationId")?.to_owned(),
+        conversation: text(work, "conversationId")?.to_owned(),
+    })
+}
+
+/// A team workspace belongs to its project; System itself places it.
+fn workspace_authority(work: &Value) -> Result<Authority> {
+    Ok(Authority {
+        actor: SYSTEM_PLACEMENT_ACTOR.to_owned(),
+        organization: text(work, "organizationId")?.to_owned(),
+        conversation: text(work, "projectId")?.to_owned(),
+    })
+}
+
 impl Owner {
-    fn new(config: Config) -> Result<Self> {
-        let openshell = OpenShell::new(
-            config.openshell_cli.clone(),
-            config.gateway.clone(),
-            Config::openshell_environment(),
-            config.identity.clone(),
-        )?;
+    async fn new(config: Config) -> Result<Self> {
+        let placement = sandbox_access::SandboxAccess::connect(
+            config.sandbox_access.clone(),
+            config.sandbox_workspace.clone(),
+            config.identity_file.clone(),
+            config.sandbox_access_ca.clone(),
+        )
+        .await?;
+        let routes = route::Routes::default();
+        let audience =
+            std::env::var("ADAM_STUDIO_SERVICE_AUDIENCE").unwrap_or_else(|_| "adam-studio".into());
+        let listen = config.ingress_listen;
+        let served = routes.clone();
+        tokio::spawn(async move {
+            if let Err(error) = route::serve(listen, served, audience).await {
+                eprintln!("minion owner: ingress stopped: {error:#}");
+                std::process::exit(1);
+            }
+        });
         Ok(Self {
             model_broker: crate::model_broker::owner_config()?.is_some(),
             ingress: Arc::new(ingress::Ingress::new(
@@ -94,18 +123,34 @@ impl Owner {
                 config.vault_dir.clone(),
             )?),
             store: Store::open(&config.root)?,
-            openshell,
+            placement: Arc::new(placement),
             http: reqwest::Client::builder()
                 .no_proxy()
                 .timeout(Duration::from_secs(30))
                 .build()?,
-            forwards: HashMap::new(),
+            tunnels: HashMap::new(),
             relays: HashMap::new(),
+            routes,
             unverified: BTreeSet::new(),
             checked_at: None,
             starting_since: HashMap::new(),
             config,
         })
+    }
+
+    /// The installation model credential, unless a model broker serves models.
+    fn model_provider(&self) -> Option<String> {
+        (!self.model_broker)
+            .then(|| self.config.model_provider.clone())
+            .flatten()
+    }
+
+    fn authority(&self, key: &str) -> Result<Authority> {
+        self.store
+            .get(key)?
+            .authority
+            .clone()
+            .context("record lacks its placement authority")
     }
 
     async fn api(&self, body: Value) -> Result<Value> {
@@ -146,7 +191,6 @@ impl Owner {
             self.restore().await;
         }
         loop {
-            self.supervise_forwards().await?;
             self.reverify().await;
             match self.api(json!({"action": "pending"})).await {
                 Ok(pending) => {
@@ -179,6 +223,7 @@ impl Owner {
             "provision_workspace" => self.provision_workspace(work).await,
             "stop_workspace" => self.stop_workspace(work).await,
             "wake_workspace" => self.wake_workspace(work).await,
+            "retire" => self.retire(work).await,
             other => bail!("unknown lifecycle action {other}"),
         }
     }
@@ -200,16 +245,17 @@ impl Owner {
         if self.store.records.contains_key(thread) {
             bail!("thread already has a provider record; reconcile explicitly");
         }
-        let actor = text(work, "actorId")?;
+        let authority = thread_authority(work)?;
         let record = Record {
             name: format!("tm-{}", compact(thread)),
             port: self.free_port(self.config.first_port),
             workspace_id: Some(text(work, "workspaceId")?.to_owned()),
-            member_id: Some(actor.to_owned()),
+            member_id: Some(authority.actor.clone()),
+            authority: Some(authority),
             ..Record::default()
         };
         self.store.put(thread, record.clone())?;
-        let sandbox = self.create_thread_sandbox(thread, &record, actor).await?;
+        let sandbox = self.create_thread_sandbox(thread, &record, work).await?;
         self.start_thread(thread, &sandbox, 1).await
     }
 
@@ -228,11 +274,10 @@ impl Owner {
         if !matches!(self.presence(&prior).await, Presence::Missing(_)) {
             bail!("the recorded sandbox is not confirmed missing; refusing replacement");
         }
-        let actor = prior
-            .member_id
-            .clone()
-            .or_else(|| work["actorId"].as_str().map(str::to_owned))
-            .context("thread member")?;
+        let authority = match prior.authority.clone() {
+            Some(authority) => authority,
+            None => thread_authority(work)?,
+        };
         self.unforward(thread).await;
         let retired = serde_json::to_value(Record {
             replaced: vec![],
@@ -241,13 +286,15 @@ impl Owner {
         let record = Record {
             name: format!("tm-{}-{generation}", compact(thread)),
             port: prior.port,
+            relay_port: prior.relay_port,
             workspace_id: prior.workspace_id.clone(),
-            member_id: Some(actor.clone()),
+            member_id: Some(authority.actor.clone()),
+            authority: Some(authority),
             replaced: prior.replaced.iter().cloned().chain([retired]).collect(),
             ..Record::default()
         };
         self.store.put(thread, record.clone())?;
-        let sandbox = self.create_thread_sandbox(thread, &record, &actor).await?;
+        let sandbox = self.create_thread_sandbox(thread, &record, work).await?;
         self.store
             .record(json!({"event": "replaced", "threadId": thread,
             "lostSandboxId": lost, "sandboxId": sandbox, "generation": generation}));
@@ -258,41 +305,45 @@ impl Owner {
         &mut self,
         thread: &str,
         record: &Record,
-        actor: &str,
+        work: &Value,
     ) -> Result<String> {
+        let authority = record.authority.clone().context("thread authority")?;
         // Coding sessions bill the member who started the thread (ADR 0006).
-        let member = format!("claude-sub-{}", compact(actor));
-        let subscribed = !self.model_broker && self.openshell.has_provider(&member).await?;
-        let providers: Vec<String> = (!self.model_broker)
-            .then(|| "vertex-local".to_owned())
+        // Studio records whether the member saved a subscription; access and
+        // Studio authorize attaching it to this actor's thread only.
+        let member = format!("claude-sub-{}", compact(&authority.actor));
+        let subscribed = !self.model_broker && work["claudeSubscription"].as_bool() == Some(true);
+        let providers: Vec<String> = self
+            .model_provider()
             .into_iter()
             .chain(subscribed.then_some(member.clone()))
             .collect();
         let sandbox = self
-            .openshell
-            .create(&Create {
-                name: &record.name,
-                image: &self.config.image,
-                policy: &self.config.policy,
-                providers: &providers,
-                command: if self.config.runtime_bundle.is_some() {
-                    &["/bin/sleep", "infinity"]
-                } else {
-                    &[ENTRY]
+            .placement
+            .create(
+                &authority,
+                &Create {
+                    name: &record.name,
+                    image: &self.config.image,
+                    policy: &self.config.policy,
+                    providers: &providers,
+                    command: if self.config.runtime_bundle.is_some() {
+                        &["/bin/sleep", "infinity"]
+                    } else {
+                        &[ENTRY]
+                    },
                 },
-            })
+            )
             .await?;
-        let codex = !self.model_broker && boot::codex_auth(&self.config.root, actor).is_file();
         self.store.update(thread, |r| Record {
             sandbox_id: Some(sandbox.id.clone()),
             claude_subscription: subscribed.then_some(member.clone()),
-            codex_sign_in: Some(codex),
             ..r
         })?;
         self.store
             .record(json!({"event": "created", "threadId": thread,
             "sandboxName": record.name, "sandboxId": sandbox.id, "image": self.config.image,
-            "claudeSubscription": subscribed.then_some(member), "codexSignIn": codex}));
+            "claudeSubscription": subscribed.then_some(member)}));
         Ok(sandbox.id)
     }
 
@@ -303,7 +354,9 @@ impl Owner {
         if work["sandboxId"].as_str() != Some(sandbox) {
             bail!("System and owner sandbox identities differ");
         }
-        self.openshell.wake(&record.name, sandbox).await?;
+        self.placement
+            .start(&self.authority(thread)?, &record.name, sandbox)
+            .await?;
         let previous = work["generation"].as_i64().context("generation")?;
         self.store
             .record(json!({"event": "woke", "threadId": thread,
@@ -319,35 +372,30 @@ impl Owner {
             .api(
                 json!({"action": "activate", "threadId": thread, "generation": generation,
                 "sandboxId": sandbox, "sandboxName": record.name,
-                "routeUrl": format!("http://127.0.0.1:{}/", record.port)}),
+                "routeUrl": route::url(&self.config.ingress_url, &record.name)}),
             )
             .await?;
-        // A sandbox without the member's Codex sign-in receives it once: on a fresh
-        // sandbox, or on a later boot after the member connected it.
-        let codex = (record.binding_id.is_none() || record.codex_sign_in != Some(true))
-            .then(|| {
-                boot::codex_auth(
-                    &self.config.root,
-                    record.member_id.as_deref().unwrap_or("-"),
-                )
-            })
-            .filter(|path| path.is_file());
         let binding = boot::Binding::thread(&activation, sandbox, &record.name, generation)?;
-        self.boot(&record.name, &binding, &activation, codex.as_deref())
-            .await?;
+        let (verify_key, principal) = boot::verifier(&activation)?;
+        self.store.update(thread, |r| Record {
+            verify_key: Some(verify_key),
+            system_principal: Some(principal),
+            ..r
+        })?;
+        self.boot(thread, &binding, &activation).await?;
         self.start_relay(thread, &binding.binding_id, generation)?;
         boot::healthy(&self.http, record.port, 240).await?;
+        self.publish_route(thread)?;
         self.api(json!({"action": "ready", "threadId": thread, "generation": generation}))
             .await?;
         self.store.update(thread, |r| Record {
             sandbox_id: Some(sandbox.to_owned()),
             generation: Some(generation),
             binding_id: Some(binding.binding_id.clone()),
-            codex_sign_in: Some(r.codex_sign_in == Some(true) || codex.is_some()),
             ..r
         })?;
         self.store.record(
-            json!({"event": "ready", "threadId": thread, "codexSignIn": codex.is_some(), "sandboxName": record.name,
+            json!({"event": "ready", "threadId": thread, "sandboxName": record.name,
             "sandboxId": sandbox, "generation": generation, "bindingId": binding.binding_id,
             "seconds": started.elapsed().as_secs_f64()}),
         );
@@ -362,7 +410,10 @@ impl Owner {
         self.api(json!({"action": "acknowledge", "threadId": thread, "generation": generation}))
             .await?;
         self.unforward(thread).await;
-        let stopped = self.openshell.stop(&record.name, &sandbox).await?;
+        let stopped = self
+            .placement
+            .stop(&self.authority(thread)?, &record.name, &sandbox)
+            .await?;
         let receipt = self
             .api(
                 json!({"action": "stopped", "threadId": thread, "generation": generation,
@@ -371,61 +422,97 @@ impl Owner {
             .await?;
         self.store.record(
             json!({"event": "stopped", "threadId": thread, "sandboxId": sandbox,
-            "generation": generation, "phase": stopped.phase,
+            "generation": generation, "phase": format!("{:?}", stopped.phase),
             "draftCheckpoint": receipt["draftCheckpoint"]}),
         );
         Ok(())
     }
 
-    async fn boot(
-        &self,
-        name: &str,
-        binding: &boot::Binding,
-        activation: &Value,
-        codex: Option<&std::path::Path>,
-    ) -> Result<()> {
-        let files = boot::prepare(&self.config, binding, activation, codex)?;
+    /// A finished thread's environment is deleted once System has its work.
+    async fn retire(&mut self, work: &Value) -> Result<()> {
+        let thread = text(work, "threadId")?;
+        if let Some(record) = self.store.records.get(thread).cloned() {
+            self.unforward(thread).await;
+            if let (Some(sandbox), Some(authority)) = (&record.sandbox_id, &record.authority) {
+                self.placement
+                    .delete(authority, &record.name, sandbox)
+                    .await?;
+            }
+            self.store.remove(thread)?;
+            self.store
+                .record(json!({"event": "retired", "threadId": thread,
+                "sandboxName": record.name, "sandboxId": record.sandbox_id}));
+        }
+        self.api(json!({"action": "retired", "threadId": thread,
+            "sandboxId": work["sandboxId"]}))
+            .await
+            .map(|_| ())
+    }
+
+    async fn boot(&self, key: &str, binding: &boot::Binding, activation: &Value) -> Result<()> {
+        let record = self.store.get(key)?.clone();
+        let authority = self.authority(key)?;
+        let (name, id) = (
+            record.name.as_str(),
+            record.sandbox_id.as_deref().unwrap_or(binding.sandbox_id()),
+        );
+        let files = boot::prepare(&self.config, binding, activation)?;
         if let Some(path) = &self.config.runtime_bundle {
             let bundle = bundle::prepare(path, &self.config.root)?;
-            for (path, destination) in bundle.uploads()? {
-                self.openshell.upload(name, &path, &destination).await?;
-            }
+            self.placement
+                .upload_tree(
+                    &authority,
+                    name,
+                    id,
+                    bundle.payload(),
+                    "/sandbox/.system-runtime",
+                )
+                .await?;
         }
         // The ready marker is uploaded last; the entry consumes this boot once.
         let (ready, rest) = files.names().split_last().context("boot files")?;
         for file in rest {
             let remote = format!("/sandbox/.system-minion/boot/{file}");
-            self.openshell
-                .upload(name, &files.path(file), &remote)
+            self.placement
+                .upload(&authority, name, id, &files.path(file), &remote)
                 .await?;
         }
         // A thread minion starts with the published knowledge tree at its delegation's bound
-        // revision (ADR 0008). A directory upload lands inside the destination directory.
+        // revision (ADR 0008).
         if let Some(thread) = binding.thread_id() {
             let bundle = self
                 .api(json!({"action": "thread_knowledge", "threadId": thread}))
                 .await?;
             if boot::write_knowledge(&files, &bundle)? {
-                self.openshell
-                    .upload(
+                self.placement
+                    .upload_tree(
+                        &authority,
                         name,
+                        id,
                         &files.path("knowledge"),
-                        "/sandbox/.system-minion/boot/",
+                        "/sandbox/.system-minion/boot/knowledge",
                     )
                     .await?;
             }
         }
-        self.openshell
+        self.placement
             .upload(
+                &authority,
                 name,
+                id,
                 &files.path(ready),
                 &format!("/sandbox/.system-minion/boot/{ready}"),
             )
             .await?;
         if self.config.runtime_bundle.is_some() {
-            self.openshell
-                .start_bundle(name, binding.thread_id().is_some())
-                .await?;
+            let role = if binding.thread_id().is_some() {
+                "minion"
+            } else {
+                "chief"
+            };
+            self.placement.exec(&authority, name, id, vec!["/bin/sh".into(), "-c".into(), format!(
+                "chmod -R u+rx /sandbox/.system-runtime/bin; chmod u+x /sandbox/.system-runtime/entry.sh; nohup /sandbox/.system-runtime/entry.sh {role} >/sandbox/.system-runtime/runtime.log 2>&1 </dev/null &"
+            )], Vec::new()).await?;
         }
         Ok(())
     }
@@ -452,7 +539,7 @@ impl Owner {
                     "projectId": project, "error": format!("{error:#}").chars().take(200).collect::<String>()})),
             }
         }
-        self.create_workspace(project, prior, generation).await
+        self.create_workspace(work, prior, generation).await
     }
 
     /// Stop an idle workspace (ADR 0007). Each Chief conversation's draft tree is
@@ -472,10 +559,23 @@ impl Owner {
         )
         .await?;
         self.unforward(&key).await;
+        let authority = self.authority(&key)?;
         // A sandbox that is already gone counts as stopped; waking replaces it.
-        let phase = match self.openshell.stop(&record.name, &sandbox).await {
-            Ok(stopped) => stopped.phase,
-            Err(_) if self.openshell.sandbox(&record.name).await.is_err() => "missing".into(),
+        let phase = match self
+            .placement
+            .stop(&authority, &record.name, &sandbox)
+            .await
+        {
+            Ok(stopped) => format!("{:?}", stopped.phase),
+            Err(_)
+                if self
+                    .placement
+                    .sandbox(&authority, &record.name)
+                    .await?
+                    .is_none() =>
+            {
+                "missing".into()
+            }
             Err(error) => return Err(error),
         };
         self.api(json!({"action": "workspace_stopped", "projectId": project,
@@ -503,7 +603,7 @@ impl Owner {
             self.store.record(json!({"event": "workspace_replacing", "projectId": project,
                 "sandboxId": sandbox, "error": format!("{error:#}").chars().take(200).collect::<String>()}));
             let prior = self.store.records.get(&key).cloned();
-            return self.create_workspace(project, prior, generation).await;
+            return self.create_workspace(work, prior, generation).await;
         }
         self.store
             .record(json!({"event": "workspace_woke", "projectId": project,
@@ -513,33 +613,20 @@ impl Owner {
 
     async fn wake_workspace_in_place(&mut self, key: &str, sandbox: &str) -> Result<()> {
         let record = self.store.get(key)?.clone();
-        // A workspace created before the model key existed lacks the provider.
-        if !self.model_broker
-            && record.model_provider != Some(true)
-            && self.openshell.has_provider("vertex-local").await?
-        {
-            self.openshell
-                .ensure_attached(&record.name, "vertex-local")
-                .await?;
-            self.openshell.restart(&record.name, sandbox).await?;
-            self.store.update(key, |r| Record {
-                model_provider: Some(true),
-                ..r
-            })?;
-            self.store
-                .record(json!({"event": "workspace_provider_attached",
-                "sandboxName": record.name, "provider": "vertex-local"}));
-        }
-        self.openshell.wake(&record.name, sandbox).await
+        self.placement
+            .start(&self.authority(key)?, &record.name, sandbox)
+            .await
     }
 
     async fn create_workspace(
         &mut self,
-        project: &str,
+        work: &Value,
         prior: Option<Record>,
         generation: i64,
     ) -> Result<()> {
+        let project = text(work, "projectId")?;
         let key = workspace_key(project);
+        let authority = workspace_authority(work)?;
         let image = self
             .config
             .workspace_image
@@ -579,33 +666,35 @@ impl Owner {
                     port: self.free_port(self.config.first_port + 40),
                     kind: Some("workspace".into()),
                     replaced,
-                    model_provider: Some(
-                        !self.model_broker && self.openshell.has_provider("vertex-local").await?,
-                    ),
+                    model_provider: Some(self.model_provider().is_some()),
                     ..Record::default()
                 }
             };
-
+        let record = Record {
+            authority: Some(authority.clone()),
+            ..record
+        };
         self.store.put(&key, record.clone())?;
-        let providers: Vec<String> = (!self.model_broker)
-            .then(|| "vertex-local".to_owned())
-            .into_iter()
-            .collect();
+        let providers: Vec<String> = self.model_provider().into_iter().collect();
         // ADR 0010: reconcile an uncertain launch before retrying. Only this owner's
         // journaled, unrecorded allocation is reconciled; any other name collision
         // still fails explicitly in `create`.
         let launched = if uncertain {
             let lookup = self
-                .openshell
-                .sandbox(&record.name)
+                .placement
+                .sandbox(&authority, &record.name)
                 .await
                 .map_err(|error| format!("{error:#}"));
             match presence::classify(None, lookup.clone()) {
                 Presence::Missing(_) => None,
                 Presence::Unknown(error) => bail!("cannot reconcile the earlier launch: {error}"),
                 _ => {
-                    let found = lookup.map_err(anyhow::Error::msg)?;
-                    self.openshell.wake(&record.name, &found.id).await?;
+                    let found = lookup
+                        .map_err(anyhow::Error::msg)?
+                        .context("reconciled sandbox vanished")?;
+                    self.placement
+                        .start(&authority, &record.name, &found.id)
+                        .await?;
                     self.store
                         .record(json!({"event": "workspace_launch_reconciled",
                         "projectId": project, "sandboxName": record.name, "sandboxId": found.id}));
@@ -618,18 +707,21 @@ impl Owner {
         let sandbox = match launched {
             Some(sandbox) => sandbox,
             None => {
-                self.openshell
-                    .create(&Create {
-                        name: &record.name,
-                        image: &image,
-                        policy: &policy,
-                        providers: &providers,
-                        command: if self.config.runtime_bundle.is_some() {
-                            &["/bin/sleep", "infinity"]
-                        } else {
-                            &[ENTRY, "/usr/local/bin/system-agent"]
+                self.placement
+                    .create(
+                        &authority,
+                        &Create {
+                            name: &record.name,
+                            image: &image,
+                            policy: &policy,
+                            providers: &providers,
+                            command: if self.config.runtime_bundle.is_some() {
+                                &["/bin/sleep", "infinity"]
+                            } else {
+                                &[ENTRY, "/usr/local/bin/system-agent"]
+                            },
                         },
-                    })
+                    )
                     .await?
             }
         };
@@ -640,7 +732,48 @@ impl Owner {
         self.store
             .record(json!({"event": "workspace_created", "projectId": project,
             "sandboxName": record.name, "sandboxId": sandbox.id, "image": image}));
-        self.boot_workspace(project, &sandbox.id, generation).await
+        self.boot_workspace(project, &sandbox.id, generation)
+            .await?;
+        self.delete_replaced(&key).await;
+        Ok(())
+    }
+
+    /// Replaced workspace environments are deleted once their successor serves.
+    async fn delete_replaced(&mut self, key: &str) {
+        let Ok(record) = self.store.get(key).cloned() else {
+            return;
+        };
+        let mut kept = Vec::new();
+        for value in record.replaced {
+            let Ok(old) = serde_json::from_value::<Record>(value.clone()) else {
+                kept.push(value);
+                continue;
+            };
+            let authority = old.authority.clone().or(record.authority.clone());
+            let deleted = match (&old.sandbox_id, authority) {
+                (Some(id), Some(authority)) => {
+                    self.placement.delete(&authority, &old.name, id).await
+                }
+                _ => Ok(()),
+            };
+            match deleted {
+                Ok(()) => self
+                    .store
+                    .record(json!({"event": "workspace_replaced_deleted",
+                    "sandboxName": old.name, "sandboxId": old.sandbox_id})),
+                Err(error) => {
+                    self.store
+                        .record(json!({"event": "workspace_replaced_delete_pending",
+                        "sandboxName": old.name,
+                        "error": format!("{error:#}").chars().take(200).collect::<String>()}));
+                    kept.push(value);
+                }
+            }
+        }
+        let _ = self.store.update(key, |r| Record {
+            replaced: kept,
+            ..r
+        });
     }
 
     async fn boot_workspace(
@@ -656,13 +789,20 @@ impl Owner {
         let activation = self
             .api(json!({"action": "workspace_activate", "projectId": project,
                 "generation": generation, "sandboxId": sandbox, "sandboxName": record.name,
-                "routeUrl": format!("http://127.0.0.1:{}/", record.port)}))
+                "routeUrl": route::url(&self.config.ingress_url, &record.name)}))
             .await?;
         let binding =
             boot::Binding::workspace(&activation, project, sandbox, &record.name, generation)?;
-        self.boot(&record.name, &binding, &activation, None).await?;
+        let (verify_key, principal) = boot::verifier(&activation)?;
+        self.store.update(&key, |r| Record {
+            verify_key: Some(verify_key),
+            system_principal: Some(principal),
+            ..r
+        })?;
+        self.boot(&key, &binding, &activation).await?;
         self.start_relay(&key, &binding.binding_id, generation)?;
         boot::healthy(&self.http, record.port, 240).await?;
+        self.publish_route(&key)?;
         self.api(
             json!({"action": "workspace_ready", "projectId": project, "generation": generation}),
         )
@@ -680,7 +820,7 @@ impl Owner {
         Ok(())
     }
 
-    /// Restarted owner: re-establish forwards for generations still serving,
+    /// Restarted owner: reopen tunnels and routes for generations still serving,
     /// report provider-confirmed loss, and keep checking anything the provider
     /// could not yet answer for (ADR 0010).
     async fn restore(&mut self) {
@@ -716,9 +856,12 @@ impl Owner {
     }
 
     async fn presence(&self, record: &Record) -> Presence {
+        let Some(authority) = &record.authority else {
+            return Presence::Unknown("record lacks its placement authority".into());
+        };
         let lookup = self
-            .openshell
-            .sandbox(&record.name)
+            .placement
+            .sandbox(authority, &record.name)
             .await
             .map_err(|error| format!("{error:#}"));
         presence::classify(record.sandbox_id.as_deref(), lookup)
@@ -775,6 +918,7 @@ impl Owner {
                 }
                 if let Some(binding) = &record.binding_id {
                     let _ = self.start_relay(key, binding, generation);
+                    let _ = self.publish_route(key);
                 }
                 if record.is_workspace()
                     && boot::healthy(&self.http, record.port, 20).await.is_err()
@@ -860,53 +1004,62 @@ impl Owner {
         }
     }
 
+    /// Opens owner-local tunnels to the agent and relay ports of one environment.
     async fn forward(&mut self, key: &str) -> Result<()> {
-        let record = self.store.get(key)?.clone();
-        boot::stop_recorded_forward(&record);
-        if let Some(mut forward) = self.forwards.remove(key) {
-            let _ = forward.agent.start_kill();
-            let _ = forward.relay.start_kill();
+        if let Some(tunnels) = self.tunnels.remove(key) {
+            tunnels.iter().for_each(JoinHandle::abort);
         }
-        let log = self
-            .config
-            .root
-            .join(format!("forward-{}.log", record.name));
-        let mut child = self
-            .openshell
-            .forward(&record.name, AGENT_PORT, record.port, &log)
-            .await?;
-        let pid = child.id();
+        let record = self.store.get(key)?.clone();
+        let authority = self.authority(key)?;
+        let id = record.sandbox_id.clone().context("no recorded sandbox")?;
         let relay_port = record.relay_port.unwrap_or_else(|| self.free_port(19000));
-        let relay = match self
-            .openshell
-            .forward(
-                &record.name,
-                crate::system_relay::PORT,
-                relay_port,
-                &self.config.root.join(format!("relay-{}.log", record.name)),
-            )
-            .await
+        let agent = tunnel::open(
+            self.placement.clone(),
+            authority.clone(),
+            record.name.clone(),
+            id.clone(),
+            AGENT_PORT,
+            record.port,
+        )
+        .await?;
+        let relay = match tunnel::open(
+            self.placement.clone(),
+            authority,
+            record.name.clone(),
+            id,
+            crate::system_relay::PORT,
+            relay_port,
+        )
+        .await
         {
             Ok(relay) => relay,
             Err(error) => {
-                let _ = child.start_kill();
+                agent.abort();
                 return Err(error);
             }
         };
-        let relay_pid = relay.id();
-        self.forwards.insert(
-            key.to_owned(),
-            Forward {
-                agent: child,
-                relay,
-            },
-        );
+        self.tunnels.insert(key.to_owned(), [agent, relay]);
         self.store.update(key, |r| Record {
-            forward_pid: pid,
             relay_port: Some(relay_port),
-            relay_forward_pid: relay_pid,
             ..r
         })
+    }
+
+    /// Lets Studio reach this generation through the private ingress.
+    fn publish_route(&mut self, key: &str) -> Result<()> {
+        let record = self.store.get(key)?.clone();
+        self.routes.set(
+            &record.name,
+            route::Route {
+                port: record.port,
+                verify_key: record.verify_key.clone().context("no verify key")?,
+                principal: record
+                    .system_principal
+                    .clone()
+                    .context("no System principal")?,
+            },
+        );
+        Ok(())
     }
 
     fn start_relay(&mut self, key: &str, binding: &str, generation: i64) -> Result<()> {
@@ -930,42 +1083,11 @@ impl Owner {
         if let Some(task) = self.relays.remove(key) {
             task.abort();
         }
-        if let Some(mut forward) = self.forwards.remove(key) {
-            let _ = forward.agent.kill().await;
-            let _ = forward.relay.kill().await;
-        } else if let Some(record) = self.store.records.get(key) {
-            // A previous owner process may have exited; stop only its exact forward.
-            boot::stop_recorded_forward(record);
+        if let Some(tunnels) = self.tunnels.remove(key) {
+            tunnels.iter().for_each(JoinHandle::abort);
         }
-    }
-
-    /// Restarts a forward whose process exited while its generation still serves.
-    async fn supervise_forwards(&mut self) -> Result<()> {
-        let exited: Vec<String> = self
-            .forwards
-            .iter_mut()
-            .filter_map(|(key, forward)| {
-                (matches!(forward.agent.try_wait(), Ok(Some(_)))
-                    || matches!(forward.relay.try_wait(), Ok(Some(_))))
-                .then(|| key.clone())
-            })
-            .collect();
-        for key in exited {
-            // A failed gateway must have time to recover before another pair
-            // of forwards is opened (and before its rate limit is retried).
-            tokio::time::sleep(Duration::from_secs(5)).await;
-            self.store
-                .record(json!({"event": "forward_restarted", "subject": key}));
-            // An exited forward may mean the sandbox is gone: ask the provider
-            // instead of failing the owner or reopening a forward to nothing.
-            if let Some(mut forward) = self.forwards.remove(&key) {
-                let _ = forward.agent.start_kill();
-                let _ = forward.relay.start_kill();
-            }
-            if !self.reconcile(&key, "forward exited").await {
-                self.unverified.insert(key);
-            }
+        if let Some(record) = self.store.records.get(key) {
+            self.routes.remove(&record.name);
         }
-        Ok(())
     }
 }

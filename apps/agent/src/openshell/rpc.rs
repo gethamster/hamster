@@ -68,6 +68,10 @@ impl Rpc {
             ("x-studio-project-id", self.context.project_id.clone()),
             ("x-studio-operation-id", operation.to_owned()),
         ] {
+            // The backend routing label is optional; whole-environment placements omit it.
+            if value.is_empty() && name == "x-studio-project-id" {
+                continue;
+            }
             let mut value = value.parse::<tonic::metadata::MetadataValue<_>>()?;
             value.set_sensitive(true);
             request.metadata_mut().insert(name, value);

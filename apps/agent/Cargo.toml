@@ -19,6 +19,7 @@ axum = "0.8"
 system-shared = { path = "extensions/system-shared" }
 system-model-federation = { path = "extensions/model-federation" }
 system-sandbox-network-profile = { path = "extensions/sandbox-network-profile" }
+system-sandbox-placement-policy = { path = "extensions/sandbox-placement-policy" }
 adam-tasks = { git = "https://github.com/gethamster/adam.git", rev = "e713c258a1a786ff4559e4f51a33ed4af53dacb0" }
 adam-harness = { git = "https://github.com/gethamster/adam.git", rev = "e713c258a1a786ff4559e4f51a33ed4af53dacb0" }
 adam-connections = { git = "https://github.com/gethamster/adam.git", rev = "e713c258a1a786ff4559e4f51a33ed4af53dacb0" }

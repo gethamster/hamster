@@ -29,11 +29,15 @@ pub struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binding_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub forward_pid: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_port: Option<u16>,
+    /// Studio authorization context for every placement call on this environment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub relay_forward_pid: Option<u32>,
+    pub authority: Option<super::placement::Authority>,
+    /// Public key verifying Studio's assertions for the current generation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_principal: Option<system_identity::Principal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_provider: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -103,6 +107,11 @@ impl Store {
         self.save()
     }
 
+    pub fn remove(&mut self, key: &str) -> Result<()> {
+        self.records.remove(key);
+        self.save()
+    }
+
     pub fn update(&mut self, key: &str, change: impl FnOnce(Record) -> Record) -> Result<()> {
         let current = self.get(key)?.clone();
         self.put(key, change(current))
@@ -161,7 +170,7 @@ mod tests {
     #[test]
     fn records_round_trip_python_owner_state() {
         let text = r#"{"1f0c":{"name":"tm-1f0c","port":18810,"workspaceId":"w",
-            "sandboxId":"s","generation":2,"bindingId":"b","forwardPid":42,
+            "sandboxId":"s","generation":2,"bindingId":"b",
             "memberId":"m","claudeSubscription":null,"codexSignIn":false},
             "workspace:p":{"name":"tw-p","port":18850,"kind":"workspace","replaced":[],
             "modelProvider":true,"providerGeneration":3}}"#;
