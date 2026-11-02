@@ -149,6 +149,7 @@ jobs:
           python3 -B scripts/test_release_fixture_identity.py
           python3 -B scripts/test_release_fixture_transport.py
           python3 -B scripts/test_release_fixture_kubernetes.py
+          python3 -B scripts/test_release_tenant_setup.py
           python3 -B scripts/test_release_preview_fixture.py
       - uses: dtolnay/rust-toolchain@stable
         if: steps.operation.outputs.kind == 'reconcile' || steps.operation.outputs.kind == 'baseline'

@@ -41,6 +41,10 @@ jobs:
                       'AGENTS.md', 'CLAUDE.md',
                       'apps/agent/AGENTS.md', 'apps/studio/AGENTS.md',
                       '.github/workflows/check.yml',
+                      '.github/workflows/release-tracks.yml',
+                      'scripts/release_production_tests.py',
+                      'scripts/release_tenant_setup.py',
+                      'scripts/test_release_tenant_setup.py',
                   } or path.startswith(('.agents/', '.claude/skills/')))
               application = any(path and not contributor_file(path) for path in paths)
               subprocess.run(['git', 'diff', '--check', base, head], check=True)
@@ -52,6 +56,8 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               output.write(f'application={str(application).lower()}\n')
           print('Application checks required' if application else 'Contributor guidance and CI routing only; no application build')
+          subprocess.run(['python3', '-B', 'scripts/test_release_tenant_setup.py'], check=True)
+          subprocess.run(['python3', '-B', 'scripts/release_production_tests_test.py'], check=True)
           PYTHON
   system:
     needs: [changes, system-runtime]
