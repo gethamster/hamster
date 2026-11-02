@@ -128,10 +128,11 @@ fn tuara_configuration_passes_only_its_explicit_key_to_the_native_consumer() {
     configure(&p).unwrap();
     let runtime = read(&p).unwrap();
     assert_eq!(
-        runtime.native_env["STUDIO_TUARA_API_KEY"],
+        runtime.native_env["TUARA_API_KEY"],
         "synthetic-tuara-owner-key"
     );
     assert!(!runtime.native_env.contains_key("OPENAI_API_KEY"));
+    assert!(!runtime.native_env.contains_key("STUDIO_TUARA_API_KEY"));
     assert!(
         !runtime
             .native_env
@@ -150,7 +151,7 @@ fn tuara_configuration_does_not_substitute_an_openai_key() {
     values["STUDIO_TUARA_API_KEY"] = json!("");
     private_json(path, &values).unwrap();
     let error = configure(&p).unwrap_err().to_string();
-    assert!(error.contains("STUDIO_TUARA_API_KEY"));
+    assert!(error.contains("TUARA_API_KEY"));
     assert!(!runtime_path(&p).exists());
 }
 
@@ -167,7 +168,7 @@ fn refresh_selects_only_the_new_explicit_provider_credential() {
     configure(&p).unwrap();
     let runtime = read(&p).unwrap();
     assert_eq!(
-        runtime.native_env["STUDIO_TUARA_API_KEY"],
+        runtime.native_env["TUARA_API_KEY"],
         "synthetic-new-tuara-key"
     );
     assert!(!runtime.native_env.contains_key("OPENAI_API_KEY"));
@@ -838,4 +839,25 @@ fn missing_dedicated_identity_fails_closed_without_requesting_google_credentials
             .contains("STUDIO_ZITADEL_API_URL")
     );
     assert!(!temp.path().join("config/studio-local-setup-token").exists());
+}
+
+#[test]
+fn openrouter_configuration_has_its_own_native_credential() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut p = candidate(temp.path());
+    p.manifest["applications"]["agent"]["local"]["execution"]["modelProvider"] =
+        json!("openrouter");
+    let path = p.options.config.as_ref().unwrap();
+    let mut values: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    values["OPENROUTER_API_KEY"] = json!("synthetic-openrouter-key");
+    private_json(path, &values).unwrap();
+    configure(&p).unwrap();
+    let runtime = read(&p).unwrap();
+    assert_eq!(
+        runtime.native_env["OPENROUTER_API_KEY"],
+        "synthetic-openrouter-key"
+    );
+    for key in ["OPENAI_API_KEY", "TUARA_API_KEY", "STUDIO_TUARA_API_KEY"] {
+        assert!(!runtime.native_env.contains_key(key));
+    }
 }

@@ -1,0 +1,18 @@
+id: openrouter
+display_name: OpenRouter
+description: Organization model API key
+category: inference
+inference_capable: true
+credentials:
+  - name: api_key
+    env_vars: [OPENROUTER_API_KEY]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+endpoints:
+  - host: openrouter.ai
+    port: 443
+    protocol: rest
+    access: read-write
+    enforcement: enforce
+binaries: [/usr/local/bin/system-agent]

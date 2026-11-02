@@ -66,7 +66,7 @@
           "properties": {
             "sandboxBackend": {"enum": ["docker", "process", "ax", "openshell"]},
             "profile": {"enum": ["studio", "studio", "local"]},
-            "modelProvider": {"enum": ["chatgpt", "openai", "anthropic", "tuara", "vertex"]},
+            "modelProvider": {"enum": ["chatgpt", "openai", "anthropic", "openrouter", "tuara", "vertex"]},
             "modelId": {"type": "string", "minLength": 1, "maxLength": 128},
             "contextWindowTokens": {"type": "integer", "minimum": 4096, "maximum": 2000000}
           },
@@ -77,7 +77,7 @@
               "properties": {"sandboxBackend": {"const": "openshell"}, "profile": {"enum": ["studio", "studio"]}, "modelId": {"const": "gemini-4-argon"}}
             }
           }, {
-            "if": {"properties": {"modelProvider": {"const": "tuara"}}},
+            "if": {"properties": {"modelProvider": {"enum": ["openrouter", "tuara"]}}},
             "then": {"properties": {"modelId": {"pattern": "^(?!\\.\\.?(?:/|$))[A-Za-z0-9_.-]+(?:/(?!\\.\\.?$)[A-Za-z0-9_.-]+)?$"}}},
             "else": {"properties": {"modelId": {"pattern": "^(?!\\.\\.?$)[A-Za-z0-9_.-]+$"}}}
           }]

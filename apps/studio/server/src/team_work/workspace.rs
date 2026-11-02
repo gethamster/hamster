@@ -299,13 +299,15 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
 /// one boots in place first, then is replaced), `stop` keeps an idle or
 /// suspended one stopped until a recorded wake.
 pub(crate) async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
-    Ok(sqlx::query("SELECT project_id,org_id,phase,generation,sandbox_id,sandbox_name,CASE WHEN phase IN ('requested','starting','active','lost') OR (phase='suspended' AND wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END AS want FROM team_workspaces ORDER BY updated_at")
+    let mut environments: Vec<Value> = sqlx::query("SELECT project_id,org_id,phase,generation,sandbox_id,sandbox_name,CASE WHEN phase IN ('requested','starting','active','lost') OR (phase='suspended' AND wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END AS want FROM team_workspaces ORDER BY updated_at")
         .fetch_all(&state.pool).await?.iter().map(|r| json!({"kind":"workspace",
             "want":r.get::<String,_>("want"),"phase":r.get::<String,_>("phase"),
             "sandboxId":r.get::<Option<String>,_>("sandbox_id"),"sandboxName":r.get::<Option<String>,_>("sandbox_name"),
             "replacing":r.get::<Option<String>,_>("sandbox_id"),
             "projectId":r.get::<Uuid,_>("project_id"),"organizationId":r.get::<Uuid,_>("org_id"),
-            "generation":r.get::<i64,_>("generation")})).collect())
+            "generation":r.get::<i64,_>("generation")})).collect();
+    minion::with_model_providers(state, &mut environments).await?;
+    Ok(environments)
 }
 
 /// External-native admission for Chief sessions in a workspace: the bearer is

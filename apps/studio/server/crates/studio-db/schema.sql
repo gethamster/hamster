@@ -2005,11 +2005,9 @@ CREATE TABLE public.model_connections (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     provider_binding jsonb,
-    CONSTRAINT model_connection_active_state CHECK (((state <> 'active'::text) OR ((provider = 'google.vertex.chat'::text) AND (provider_binding IS NOT NULL) AND (jsonb_typeof(provider_binding) = 'object'::text)) OR ((enrollment_id IS NOT NULL) AND (google_subject IS NOT NULL) AND (exchange_verified_at IS NOT NULL) AND (inference_verified_at IS NOT NULL)))),
     CONSTRAINT model_connections_check CHECK (((NOT is_default) OR (state = 'active'::text))),
     CONSTRAINT model_connections_label_check CHECK (((length(label) >= 1) AND (length(label) <= 120))),
     CONSTRAINT model_connections_ownership_check CHECK ((ownership = ANY (ARRAY['platform'::text, 'customer'::text]))),
-    CONSTRAINT model_connections_provider_check CHECK ((provider = ANY (ARRAY['openai.responses'::text, 'anthropic.messages'::text, 'google.vertex.chat'::text]))),
     CONSTRAINT model_connections_revision_check CHECK ((revision > 0)),
     CONSTRAINT model_connections_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'active'::text, 'revoked'::text]))),
     CONSTRAINT model_connections_tenant_id_check CHECK (((length(tenant_id) >= 1) AND (length(tenant_id) <= 128))),
@@ -3380,6 +3378,17 @@ ALTER TABLE ONLY public.model_call_permits
     ADD CONSTRAINT model_call_permits_pkey PRIMARY KEY (call_id);
 
 --
+-- Name: model_connections model_connection_active_state; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.model_connections
+    ADD CONSTRAINT model_connection_active_state CHECK (((state <> 'active'::text) OR ((provider = 'google.vertex.chat'::text) AND (provider_binding IS NOT NULL) AND (jsonb_typeof(provider_binding) = 'object'::text)) OR COALESCE(((provider = ANY (ARRAY['openrouter.chat'::text, 'tuara.chat'::text])) AND (ownership = 'customer'::text) AND (provider_binding IS NOT NULL) AND ((provider_binding ->> 'kind'::text) = 'openshell'::text) AND ((provider_binding ->> 'providerName'::text) = (
+CASE provider
+    WHEN 'openrouter.chat'::text THEN 'openrouter-'::text
+    ELSE 'tuara-'::text
+END || replace((id)::text, '-'::text, ''::text)))), false) OR ((provider = ANY (ARRAY['openai.responses'::text, 'anthropic.messages'::text, 'google.vertex.chat'::text])) AND (enrollment_id IS NOT NULL) AND (google_subject IS NOT NULL) AND (exchange_verified_at IS NOT NULL) AND (inference_verified_at IS NOT NULL)))) NOT VALID;
+
+--
 -- Name: model_connections model_connections_org_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3392,6 +3401,13 @@ ALTER TABLE ONLY public.model_connections
 
 ALTER TABLE ONLY public.model_connections
     ADD CONSTRAINT model_connections_pkey PRIMARY KEY (id);
+
+--
+-- Name: model_connections model_connections_provider_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.model_connections
+    ADD CONSTRAINT model_connections_provider_check CHECK ((provider = ANY (ARRAY['openai.responses'::text, 'anthropic.messages'::text, 'google.vertex.chat'::text, 'openrouter.chat'::text, 'tuara.chat'::text]))) NOT VALID;
 
 --
 -- Name: model_interactive_budgets model_interactive_budgets_org_id_conversation_id_key; Type: CONSTRAINT; Schema: public; Owner: -

@@ -152,6 +152,10 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     tx.commit().await?;
     assert_eq!(desired_of(&state, thread).await?, wants("run", "requested"));
     assert!(
+        environment(&state, thread).await?.unwrap()["modelProviders"].is_array(),
+        "the owner places with the organization's selected model providers"
+    );
+    assert!(
         route(&state, conversation).await.is_err(),
         "no fallback route"
     );
