@@ -197,6 +197,31 @@ pub(super) fn permits(capability: &str) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn diagnosis_is_bound_to_a_read_only_invocation_and_fixed_job() {
+        let id = Uuid::new_v4();
+        assert!(
+            validate(
+                "agent.invoke",
+                &serde_json::json!({"readOnly":true,"signalsDiagnosis":id})
+            )
+            .unwrap()
+        );
+        for input in [
+            serde_json::json!({"signalsDiagnosis":id}),
+            serde_json::json!({"readOnly":false,"signalsDiagnosis":id}),
+            serde_json::json!({"readOnly":true,"signalsDiagnosis":"arbitrary"}),
+        ] {
+            assert!(validate("agent.invoke", &input).is_err());
+        }
+        assert!(
+            validate(
+                "work.submit",
+                &serde_json::json!({"readOnly":true,"signalsDiagnosis":id})
+            )
+            .is_err()
+        );
+    }
+    #[test]
     fn validates_narrowing_argument_before_authorization() {
         assert!(!validate("agent.invoke", &serde_json::json!({})).unwrap());
         assert!(!validate("agent.continue", &serde_json::json!({"readOnly":false})).unwrap());
