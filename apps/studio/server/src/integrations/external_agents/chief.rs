@@ -66,7 +66,12 @@ pub(super) fn status(events: &[Value], requests: &[Value]) -> (&'static str, Opt
         .position(|e| e["type"] == "message.received")
         .unwrap_or(events.len());
     let turn = &events[start..];
-    if let Some(failed) = turn.iter().rev().find(|e| e["type"] == "session.failed") {
+    // A failed turn ends the ask even though the session stays open for the next message.
+    if let Some(failed) = turn
+        .iter()
+        .rev()
+        .find(|e| matches!(e["type"].as_str(), Some("session.failed" | "turn.failed")))
+    {
         let text = failed["data"]["error"]["message"]
             .as_str()
             .or(failed["data"]["message"].as_str())
@@ -270,6 +275,25 @@ pub(super) async fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_turn_fails_the_ask_while_the_session_waits() {
+        // The sequence a Discovery turn records when its model call is aborted.
+        let events = vec![
+            json!({"type":"message.received"}),
+            json!({"type":"step.started"}),
+            json!({"type":"step.failed","data":{"code":"MODEL_CALL_FAILED","message":"model call aborted"}}),
+            json!({"type":"turn.failed","data":{"code":"MODEL_CALL_FAILED","message":"model call aborted"}}),
+            json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
+        ];
+        assert_eq!(
+            status(&events, &[]),
+            (
+                "failed",
+                Some(json!({"code":-32000,"message":"model call aborted"}))
+            )
+        );
+    }
 
     #[test]
     fn transcript_reduces_to_invocation_status() {
