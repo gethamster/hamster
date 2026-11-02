@@ -69,15 +69,11 @@
 .chat-composer .chat-composer-bar {
   --field-inset: var(--space-2);
   align-items: center;
-  border-radius: calc(var(--field-control-size) / 2 + var(--field-inset) + 1px);
 }
 /* Body line-height with equal padding fills the 32px control height, so the
    text sits on the buttons' centre line (the JS auto-size keeps the padding). */
 .chat-composer .chat-composer-bar > textarea {
   padding-block: calc((var(--field-control-size) - var(--text-body--line-height)) / 2);
-}
-.chat-composer .chat-composer-bar > button {
-  border-radius: 50%;
 }
 .chat-composer .chat-composer-bar button:is(.chat-composer-add, .field-submit) svg {
   width: var(--space-4);
