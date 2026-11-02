@@ -19,7 +19,7 @@ export function NewThreadPage({ value, onChange, onSubmit, disabled = false, pro
     const idea = value.startsWith("/") ? value.replace(/^\/\S*\s*/, "") : value;
     onChange(`${command} ${idea}`); setActive(0); input.current?.focus();
   };
-  return <PageContent aria-label="Start a thread" centered className="new-thread-page">
+  return <PageContent aria-label="Start a thread" width="conversation" centered className="new-thread-page">
     <h1 className="sr-only">Start a thread</h1>
     <ChatComposer value={value} label="What do you want to work on?" submitLabel="Start thread"
       onSubmit={onSubmit} disabled={disabled} textareaRef={input}

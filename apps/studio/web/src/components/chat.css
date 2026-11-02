@@ -144,11 +144,10 @@
   margin-top: var(--space-3);
 }
 
-/* New thread: v1 home chat column (max-w-2xl). The empty view holds the
-   composer at the optical centre: the bottom padding lifts it a fixed
-   amount above true centre at any height. */
+/* New thread: the conversation column. The empty view holds the composer at
+   the optical centre: the bottom padding lifts it a fixed amount above true
+   centre at any height. */
 .page-content.new-thread-page[data-centered] {
-  --page-content-limit: 42rem;
   justify-content: center;
   padding-bottom: var(--space-16);
 }
