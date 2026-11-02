@@ -120,6 +120,8 @@ fn confirmed(
 pub(super) async fn accepted(
     client: &StudioClient,
     request: &ModelRequest,
+    provider: &str,
+    model: &str,
 ) -> ModelResult<Option<ModelStream>> {
     let Some(finish) = candidate(request) else {
         return Ok(None);
@@ -128,7 +130,7 @@ pub(super) async fn accepted(
         return Err(ModelError::Aborted);
     }
     let scope = client.broker_scope();
-    let current = policy(&scope).await?;
+    let current = policy(client, &scope, provider, model).await?;
     if current.invocation_id.as_deref() != Some(finish.invocation_id.as_str()) {
         return Ok(None);
     }

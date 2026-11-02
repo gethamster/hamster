@@ -147,11 +147,28 @@ pub(crate) async fn execute(capability: &str, args: Value) -> anyhow::Result<Val
     }
 }
 
-async fn policy(scope: &Value) -> ModelResult<Policy> {
+async fn budget_rpc(client: &StudioClient, capability: &str, args: Value) -> anyhow::Result<Value> {
+    if crate::minion::active() {
+        client.execute(capability, args).await
+    } else {
+        StudioClient::broker_execute(capability, args).await
+    }
+}
+
+async fn policy(
+    client: &StudioClient,
+    scope: &Value,
+    provider: &str,
+    model: &str,
+) -> ModelResult<Policy> {
     serde_json::from_value(
-        StudioClient::broker_execute("budget.policy", json!({"scope":scope}))
-            .await
-            .map_err(error)?,
+        budget_rpc(
+            client,
+            "budget.policy",
+            json!({"scope":scope,"provider":provider,"modelId":model}),
+        )
+        .await
+        .map_err(error)?,
     )
     .map_err(error)
 }
@@ -288,6 +305,9 @@ impl Drop for Watch {
     }
 }
 fn watch(
+    client: StudioClient,
+    provider: String,
+    model: String,
     scope: Value,
     auth: adam_protocol::SessionAuthContext,
     original: Policy,
@@ -301,7 +321,7 @@ fn watch(
                 false
             } else {
                 tokio::select! {
-                    result=policy(&scope)=>matches!(result,Ok(p) if same_policy_identity(&p, &original)),
+                    result=policy(&client, &scope, &provider, &model)=>matches!(result,Ok(p) if same_policy_identity(&p, &original)),
                     _=tokio::time::sleep(Duration::from_millis(original.deadline_unix_ms.saturating_sub(now_ms())))=>false,
                 }
             };
@@ -350,7 +370,14 @@ impl LanguageModel for BudgetedModel {
                 return Err(error("Native Vertex request headers are host-owned"));
             }
             let (client, auth) = scope()?;
-            if let Some(closed) = completion::accepted(&client, &request).await? {
+            if let Some(closed) = completion::accepted(
+                &client,
+                &request,
+                self.inner.provider(),
+                self.inner.model_id(),
+            )
+            .await?
+            {
                 return Ok(closed);
             }
             let scope = client.broker_scope();
@@ -359,19 +386,26 @@ impl LanguageModel for BudgetedModel {
                 return crate::model_broker::stream(self.inner.clone(), request, scope, bytes)
                     .await;
             }
-            let original = policy(&scope).await?;
+            let original = policy(
+                &client,
+                &scope,
+                self.inner.provider(),
+                self.inner.model_id(),
+            )
+            .await?;
             if vertex {
                 vertex_policy(&original)?;
             }
             if original.kind == "unmetered" {
                 return self.inner.stream(request).await;
             }
-            metered_stream(self.inner.clone(), request, scope, auth, original).await
+            metered_stream(client, self.inner.clone(), request, scope, auth, original).await
         })
     }
 }
 
 async fn metered_stream(
+    client: StudioClient,
     model: SharedModel,
     mut request: ModelRequest,
     scope: Value,
@@ -394,7 +428,15 @@ async fn metered_stream(
     }
     let abort = adam::CancelToken::any(request.abort.clone());
     request.abort = Some(abort.clone());
-    let watchdog = watch(scope.clone(), auth, original.clone(), abort.clone());
+    let watchdog = watch(
+        client.clone(),
+        model.provider().into(),
+        model.model_id().into(),
+        scope.clone(),
+        auth,
+        original.clone(),
+        abort.clone(),
+    );
     let strict = original.kind == "strict_tokens";
     let input = if strict {
         if !model.supports_strict_token_budget() {
@@ -408,7 +450,7 @@ async fn metered_stream(
     };
     let call_id = uuid::Uuid::new_v4().to_string();
     let request_hash = format!("{:x}", Sha256::digest(&bytes));
-    let receipt=StudioClient::broker_execute("budget.reserve",json!({"scope":scope,"callId":call_id,"requestHash":request_hash,"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":input,"requestedOutputTokens":request.max_output_tokens.unwrap_or(original.max_tokens).min(original.max_tokens)})).await.map_err(error)?;
+    let receipt=budget_rpc(&client, "budget.reserve",json!({"scope":scope,"callId":call_id,"requestHash":request_hash,"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":input,"requestedOutputTokens":request.max_output_tokens.unwrap_or(original.max_tokens).min(original.max_tokens)})).await.map_err(error)?;
     let max_bytes = reserved_output_bytes(&receipt, &call_id, &original)?;
     if model.provider() == "google.vertex.chat" {
         request.max_output_tokens = Some(
@@ -433,6 +475,7 @@ async fn metered_stream(
         model.stream(request).await?
     };
     let state = StreamState {
+        client,
         accounting_model: model.clone(),
         strict,
         inner,
@@ -495,7 +538,7 @@ async fn metered_stream(
                         receipt["inputTokens"] = json!(input);
                         receipt["outputTokens"] = json!(usage.output_tokens);
                     }
-                    let result = settle_receipt(receipt).await;
+                    let result = settle_receipt(&state.client, receipt).await;
                     state.ended = true;
                     match result {
                         Ok(receipt) if receipt["providerBudgetViolation"] == true => {
@@ -551,16 +594,17 @@ fn reserved_output_bytes(receipt: &Value, call_id: &str, original: &Policy) -> M
         .ok_or_else(|| error("Invalid reserved output byte ceiling"))
 }
 
-async fn settle_receipt(receipt: Value) -> anyhow::Result<Value> {
+async fn settle_receipt(client: &StudioClient, receipt: Value) -> anyhow::Result<Value> {
     // This retries only the identical accounting receipt, never the provider send.
     // The server compares both accounting dimensions before applying any change.
-    match StudioClient::broker_execute("budget.settle", receipt.clone()).await {
+    match budget_rpc(client, "budget.settle", receipt.clone()).await {
         Ok(value) => Ok(value),
-        Err(_) => StudioClient::broker_execute("budget.settle", receipt).await,
+        Err(_) => budget_rpc(client, "budget.settle", receipt).await,
     }
 }
 
 struct StreamState {
+    client: StudioClient,
     accounting_model: SharedModel,
     strict: bool,
     inner: ModelStream,

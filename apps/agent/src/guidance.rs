@@ -65,6 +65,27 @@ fn verify_scope(
     );
     Ok(())
 }
+/// Retrieve only a client admitted by a real runtime callback, then revalidate its scope.
+pub(crate) async fn admitted_client(
+    auth: &SessionAuthContext,
+    session: &str,
+) -> anyhow::Result<Option<(StudioClient, crate::contracts::ExecutionContext)>> {
+    let client = cache()
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Runtime admission cache unavailable"))?
+        .get(session)
+        .filter(|entry| entry.admitted.elapsed() < Duration::from_secs(86400))
+        .map(|entry| entry.client.clone());
+    let Some(client) = client else {
+        return Ok(None);
+    };
+    let canonical = client.canonical_auth(auth)?;
+    let context = client.context().await?;
+    let (_, expected) = crate::session_proof::receiver()?;
+    verify_scope(&canonical, &context, &expected)?;
+    Ok(Some((client, context)))
+}
+
 /// Resolver contexts cannot admit child lineage. Missing admission fails closed;
 /// after a real callback admits a child, its next supported turn boundary refreshes.
 pub async fn resolve(
@@ -74,20 +95,9 @@ pub async fn resolve(
     let Some(auth) = auth else {
         return Ok(DynamicSkillResult::None);
     };
-    let client = cache()
-        .lock()
-        .map_err(|_| anyhow::anyhow!("Guidance admission cache unavailable"))?
-        .get(session)
-        .filter(|entry| entry.admitted.elapsed() < Duration::from_secs(86400))
-        .map(|entry| entry.client.clone());
-    let Some(client) = client else {
+    let Some((client, context)) = admitted_client(auth, session).await? else {
         return Ok(DynamicSkillResult::None);
     };
-    let canonical = client.canonical_auth(auth)?;
-    let auth = &canonical;
-    let context = client.context().await?;
-    let (_, expected) = crate::session_proof::receiver()?;
-    verify_scope(auth, &context, &expected)?;
     if !context
         .capabilities
         .iter()

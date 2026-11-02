@@ -25,6 +25,7 @@ pub mod model_access;
 mod model_access_federation;
 mod model_broker;
 mod model_relay;
+mod model_selection;
 mod vertex;
 
 pub mod guidance;

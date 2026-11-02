@@ -308,6 +308,9 @@ fn install_local() -> ModelResult<()> {
     let endpoint =
         format!("https://{host}/v1/projects/{project}/locations/{location}/publishers/google");
     adam::model::resolve::install_host_model_factory(Some(Arc::new(move |instance| {
+        if instance.provider != "google.vertex.chat" {
+            return crate::model_selection::attached_model(instance);
+        }
         validate_instance(instance)?;
         Ok(Arc::new(native_model(&endpoint, Arc::new(GatewaySource))?) as SharedModel)
     })));
@@ -329,6 +332,9 @@ pub(crate) fn install() -> ModelResult<()> {
     }
     if crate::model_broker::enabled() {
         adam::model::resolve::install_host_model_factory(Some(Arc::new(|instance| {
+            if instance.provider != "google.vertex.chat" {
+                return crate::model_selection::attached_model(instance);
+            }
             validate_instance(instance)?;
             crate::model_broker::google_model(&instance.model_id)
         })));
@@ -339,6 +345,9 @@ pub(crate) fn install() -> ModelResult<()> {
     let base_url = target.base_url();
     let source: Arc<dyn ModelCredentialSource> = Arc::new(Source::new(target)?);
     adam::model::resolve::install_host_model_factory(Some(Arc::new(move |instance| {
+        if instance.provider != "google.vertex.chat" {
+            return crate::model_selection::attached_model(instance);
+        }
         validate_instance(instance)?;
         Ok(Arc::new(native_model(&base_url, source.clone())?) as SharedModel)
     })));
