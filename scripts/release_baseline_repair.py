@@ -57,8 +57,15 @@ def restore_protected(record, config, directory, tools):
 
 
 def execute(record, envelope, rollout, storage, key, directory, tools):
+    if record['status'] == 'failed_cleaned':
+        return record
     config = production.configuration()
     manager = production.Manager(config)
+    record = production.retry_mutation(rollout, rollout.observe, record['digest'], storage)
+    if record['status'] == 'cleanup_required':
+        return production.cleanup(record, rollout, storage, key, directory, config, manager)
+    if record['status'] == 'failed_cleaned':
+        return record
     repair = record['baseline_repair']
     production.require(repair['status'] != 'awaiting_smoke', 'Baseline configuration smoke is required')
     if repair['status'] not in ('published', 'complete'):
