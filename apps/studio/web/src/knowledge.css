@@ -1,13 +1,20 @@
 .knowledge-toolbar { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; margin-bottom: var(--space-4); }
 .knowledge-layout { display: grid; grid-template-columns: minmax(16rem, 22rem) minmax(0, 1fr); gap: var(--space-6); }
-@media (max-width: 800px) { .knowledge-layout { grid-template-columns: 1fr; } }
+@media (max-width: 800px) { .knowledge-layout { grid-template-columns: 1fr; } .knowledge-document > .knowledge-meta:only-child { padding-top: 0; } }
 .knowledge-results ul, .knowledge-links, .knowledge-history { list-style: none; padding: 0; margin: var(--space-2) 0 var(--space-4); display: grid; gap: var(--space-1); }
+/* Result labels sit on the page edge; their hover and current fills bleed into the gutter, like list rows. */
+.knowledge-results ul { margin-inline: calc(var(--space-3) * -1); }
+.knowledge-results > .knowledge-meta { margin: var(--space-2) 0 0; }
 .knowledge-result { display: grid; width: 100%; text-align: left; gap: var(--space-0_5); padding: var(--space-2) var(--space-3); border-radius: var(--radius-control); border: 1px solid transparent; background: transparent; }
 .knowledge-result:hover, .knowledge-result[aria-current] { border-color: var(--border); background: var(--muted); }
 .knowledge-title { font-size: var(--text-body); line-height: var(--text-body--line-height); font-weight: var(--weight-semibold); }
 .knowledge-path, .knowledge-meta, .knowledge-snippet { color: var(--muted-foreground); font-size: var(--text-meta); line-height: var(--text-meta--line-height); overflow-wrap: anywhere; }
-.knowledge-standing { justify-self: start; font-size: var(--text-meta); line-height: var(--text-meta--line-height); border-radius: var(--radius-pill); padding: 0 var(--space-1_5); border: 1px solid var(--border); }
-.standing-accepted { border-color: color-mix(in oklab, var(--primary) 60%, transparent); }
+/* Paths are IDs: one line with an ellipsis; the full path is in the title and the reader. */
+.knowledge-path { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; overflow-wrap: normal; }
+/* With nothing open, the reader's hint lines up with the first result's title. */
+.knowledge-document > .knowledge-meta:only-child { margin: 0; padding-top: calc(var(--height-control) + var(--text-meta--line-height) + var(--space-2) * 3); }
+/* One badge for every standing (the status-pill treatment); the label carries the meaning. */
+.knowledge-standing { justify-self: start; font-size: var(--text-meta); line-height: var(--text-meta--line-height); font-weight: var(--weight-medium); border-radius: var(--radius-pill); padding: 0 var(--space-2); background: var(--surface-hover); color: var(--text-secondary); }
 .standing-historical { opacity: 0.7; text-decoration: line-through; }
 .knowledge-document h3 { margin: var(--space-5) 0 var(--space-1); font-size: var(--text-body); line-height: var(--text-body--line-height); font-weight: var(--weight-semibold); }
 .knowledge-document button:not([class]) { text-decoration: underline; background: none; border: 0; padding: 0; color: inherit; }

@@ -108,7 +108,7 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
                 <button type="button" className="knowledge-result" aria-current={route.doc === item.id || undefined} onClick={() => open(item.id)}>
                   <span className="knowledge-title">{item.title || item.path}</span>
                   <span className={`knowledge-standing standing-${item.standing}`}>{standingLabel(item.standing)}</span>
-                  <span className="knowledge-path">{item.type ? `${item.type} · ` : ""}{item.path}</span>
+                  <span className="knowledge-path" title={item.path}>{item.type ? `${item.type} · ` : ""}{item.path}</span>
                   {item.snippet && <span className="knowledge-snippet">{item.snippet}</span>}
                 </button>
               </li>)}
