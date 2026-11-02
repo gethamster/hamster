@@ -108,6 +108,7 @@ const STUDIO_METHODS: &[&str] = &[
     "DeleteProvider",
     "GetProviderProfile",
     "ImportProviderProfiles",
+    "UpdateProviderProfiles",
     "DeleteProviderProfile",
     "ConfigureProviderRefresh",
     "DeleteProviderRefresh",

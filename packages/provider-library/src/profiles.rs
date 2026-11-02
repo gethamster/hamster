@@ -119,7 +119,7 @@ pub fn resolve_for_scope(
         }
         "codex" => {
             hosts.push("chatgpt.com".into());
-            binaries = vec!["/usr/local/bin/codex"];
+            binaries = vec!["/usr/local/bin/codex", "/usr/local/bin/system-agent"];
             primary("CODEX_ACCESS_TOKEN", "bearer", "authorization");
             credentials[0]["envVars"] = json!(["SYSTEM_CODEX_ACCESS_TOKEN"]);
             let account = public

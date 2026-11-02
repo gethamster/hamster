@@ -59,6 +59,46 @@ impl Policy {
                 let name = text(&profile, "id")?;
                 connection_name(profile_id(&name).context("invalid profile")?)
             }
+            "UpdateProviderProfiles" => {
+                closed(
+                    target,
+                    &[
+                        "id",
+                        "profile",
+                        "expected_resource_version",
+                        "workspace_scope",
+                        "request_id",
+                    ],
+                )?;
+                let id = text(target, "id")?;
+                let version = target.get_field_by_name("expected_resource_version");
+                ensure!(
+                    matches!(version.as_deref(), Some(Value::U64(value)) if *value > 0),
+                    "profile update requires a resource version"
+                );
+                let item = nested(target, "profile")?;
+                closed(&item, &["profile"])?;
+                let profile = nested(&item, "profile")?;
+                ensure!(text(&profile, "id")? == id, "profile target changed");
+                ensure!(
+                    map(&profile, "annotations")?
+                        .get("system.library")
+                        .map(String::as_str)
+                        == Some("codex"),
+                    "only Codex recipe upgrades are supported"
+                );
+                ensure!(
+                    self.owner.provider_execution_scope
+                        == system_provider_library::ExecutionScope::Process,
+                    "Codex process recipe required"
+                );
+                system_provider_library::wire::validate_profile_for_scope(
+                    &profile.encode_to_vec(),
+                    self.owner.provider_execution_scope,
+                )
+                .map_err(anyhow::Error::msg)?;
+                connection_name(profile_id(&id).context("invalid profile")?)
+            }
             "ConfigureProviderRefresh" => {
                 closed(
                     target,

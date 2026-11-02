@@ -365,41 +365,33 @@ impl LanguageModel for BudgetedModel {
     }
     fn stream(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
         Box::pin(async move {
-            let vertex = self.inner.provider() == "google.vertex.chat";
+            let model = crate::model_selection::bind_attached_model(self.inner.clone())?;
+            let vertex = model.provider() == "google.vertex.chat";
             if vertex && !request.headers.is_empty() {
                 return Err(error("Native Vertex request headers are host-owned"));
             }
+            if model.provider() == "codex.responses" && !request.headers.is_empty() {
+                return Err(error("Connected Codex request headers are provider-owned"));
+            }
             let (client, auth) = scope()?;
-            if let Some(closed) = completion::accepted(
-                &client,
-                &request,
-                self.inner.provider(),
-                self.inner.model_id(),
-            )
-            .await?
+            if let Some(closed) =
+                completion::accepted(&client, &request, model.provider(), model.model_id()).await?
             {
                 return Ok(closed);
             }
             let scope = client.broker_scope();
             if crate::model_broker::enabled() {
                 let bytes = request_bytes(&request, Some(&auth))?;
-                return crate::model_broker::stream(self.inner.clone(), request, scope, bytes)
-                    .await;
+                return crate::model_broker::stream(model.clone(), request, scope, bytes).await;
             }
-            let original = policy(
-                &client,
-                &scope,
-                self.inner.provider(),
-                self.inner.model_id(),
-            )
-            .await?;
+            let original = policy(&client, &scope, model.provider(), model.model_id()).await?;
             if vertex {
                 vertex_policy(&original)?;
             }
             if original.kind == "unmetered" {
-                return self.inner.stream(request).await;
+                return model.stream(request).await;
             }
-            metered_stream(client, self.inner.clone(), request, scope, auth, original).await
+            metered_stream(client, model.clone(), request, scope, auth, original).await
         })
     }
 }

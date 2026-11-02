@@ -1,5 +1,6 @@
 //! Studio selects an authorized provider at each native model boundary.
 use crate::execution::{ExecutionConfig, ModelProvider};
+mod codex;
 use adam::model::{
     ModelError, ModelResult, SharedModel,
     model_auth::transport::ModelAuth,
@@ -88,7 +89,7 @@ async fn resolve(
     anyhow::ensure!(
         matches!(
             selection.provider.as_str(),
-            "openrouter" | "tuara" | "openai" | "anthropic" | "vertex"
+            "openrouter" | "tuara" | "openai" | "anthropic" | "vertex" | "chatgpt"
         ),
         "Unsupported selected API provider"
     );
@@ -107,6 +108,10 @@ async fn resolve(
         instance.api_key_env = match config.provider {
             ModelProvider::OpenAi => Some("OPENAI_API_KEY".into()),
             ModelProvider::Anthropic => Some("ANTHROPIC_API_KEY".into()),
+            ModelProvider::ChatGpt => {
+                instance.api = Some(ModelApi::Responses);
+                Some("SYSTEM_CODEX_ACCESS_TOKEN".into())
+            }
             _ => instance.api_key_env.clone(),
         };
     }
@@ -118,13 +123,15 @@ async fn resolve(
     })
 }
 
-/// Extend the exclusive Vertex factory only with explicit attached API credentials.
-/// This cannot resolve subscription credentials, arbitrary endpoints, or saved logins.
+/// Resolve only exact attached provider descriptors, never arbitrary endpoints or saved logins.
 pub(crate) fn attached_model(instance: &ModelInstance) -> ModelResult<SharedModel> {
     if crate::model_broker::enabled() {
         return Err(ModelError::config(
             "Selected provider requires its attached OpenShell transport.",
         ));
+    }
+    if instance.provider == "codex" {
+        return codex::attached_model(instance);
     }
     let (key, api) = match instance.provider.as_str() {
         "openrouter" => ("OPENROUTER_API_KEY", ModelApi::ChatCompletions),
@@ -166,4 +173,23 @@ pub(crate) fn attached_model(instance: &ModelInstance) -> ModelResult<SharedMode
         "anthropic" => Arc::new(AnthropicModel::new(&instance.model_id, auth)),
         _ => unreachable!(),
     })
+}
+
+/// Bind a connected Codex descriptor before the existing native budget boundary.
+/// A deployment's unselected ChatGPT model keeps its established credential owner.
+pub(crate) fn bind_attached_model(inner: SharedModel) -> ModelResult<SharedModel> {
+    if inner.provider() != "codex.responses" {
+        return Ok(inner);
+    }
+    let context =
+        adam::context::load_context().map_err(|error| ModelError::config(error.to_string()))?;
+    let selected = adam::context::get_effective_model_selection(&*context.lock())
+        .map_err(|error| ModelError::config(error.to_string()))?;
+    if let Some(instance) = selected.and_then(|selected| selected.model)
+        && instance.provider == "codex"
+        && instance.api_key_env.as_deref() == Some("SYSTEM_CODEX_ACCESS_TOKEN")
+    {
+        return codex::attached_model(&instance);
+    }
+    Ok(inner)
 }

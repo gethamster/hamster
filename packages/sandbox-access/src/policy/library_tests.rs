@@ -227,3 +227,29 @@ fn owner_attachment_operations_forward_only_scoped_provider_names() {
         assert!(request(method, arbitrary, Caller::Owner).is_err());
     }
 }
+
+#[test]
+fn codex_profile_upgrade_is_versioned_and_cannot_widen_permissions() {
+    let profile = system_provider_library::resolve(
+        "codex",
+        "subscription",
+        ID,
+        &[("accountId".into(), "account-example".into())].into(),
+    )
+    .unwrap()
+    .profile;
+    let update = |profile: Json, version: u64| {
+        request(
+            "UpdateProviderProfiles",
+            json!({"id":profile_name(ID),"expectedResourceVersion":version,
+            "profile":{"profile":profile},"requestId":REQUEST_ID}),
+            Caller::Studio,
+        )
+    };
+    assert!(update(profile.clone(), 1).is_ok());
+    assert!(update(profile.clone(), 0).is_err());
+    let mut widened = profile;
+    widened["binaries"][0]["path"] = json!("/**");
+    assert!(update(widened, 1).is_err());
+    assert!(update(recipe("openrouter", "api-key").profile, 1).is_err());
+}

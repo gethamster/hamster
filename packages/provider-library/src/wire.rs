@@ -64,3 +64,81 @@ pub fn validate_profile_for_scope(
     }
     Ok(())
 }
+
+/// Recognize only the previous exact Codex process recipe before a versioned upgrade.
+pub fn is_previous_codex_profile(
+    bytes: &[u8],
+    execution_scope: crate::ExecutionScope,
+) -> Result<bool, String> {
+    if execution_scope != crate::ExecutionScope::Process {
+        return Ok(false);
+    }
+    let descriptor = descriptor("ProviderProfile")?;
+    let message = DynamicMessage::decode(descriptor.clone(), bytes)
+        .map_err(|_| "Invalid provider profile.")?;
+    let value = serde_json::to_value(&message).map_err(|_| "Invalid provider profile.")?;
+    let annotations = &value["annotations"];
+    if annotations["system.library"] != "codex"
+        || annotations["system.method"] != "subscription"
+        || !annotations["system.provider-execution-scope"].is_null()
+    {
+        return Ok(false);
+    }
+    let id = value["id"]
+        .as_str()
+        .and_then(crate::profile_id)
+        .ok_or("Invalid provider profile name.")?;
+    let public = serde_json::from_str(
+        annotations["system.config"]
+            .as_str()
+            .ok_or("Missing provider configuration.")?,
+    )
+    .map_err(|_| "Invalid provider configuration.")?;
+    let mut expected =
+        crate::resolve_for_scope("codex", "subscription", id, &public, execution_scope)?.profile;
+    expected["binaries"] = serde_json::json!([{"path":"/usr/local/bin/codex"}]);
+    let expected =
+        DynamicMessage::decode(descriptor, encode("ProviderProfile", &expected)?.as_slice())
+            .map_err(|_| "Invalid provider profile.")?;
+    Ok(message == expected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codex_upgrade_recognizes_only_the_exact_previous_process_recipe() {
+        let current = crate::resolve(
+            "codex",
+            "subscription",
+            "0123456789abcdef0123456789abcdef",
+            &[("accountId".into(), "account-example".into())].into(),
+        )
+        .unwrap()
+        .profile;
+        assert_eq!(
+            current["binaries"],
+            serde_json::json!([
+                {"path":"/usr/local/bin/codex"}, {"path":"/usr/local/bin/system-agent"}
+            ])
+        );
+        let check = |value: &Value| {
+            is_previous_codex_profile(
+                &encode("ProviderProfile", value).unwrap(),
+                crate::ExecutionScope::Process,
+            )
+            .unwrap()
+        };
+        assert!(!check(&current));
+        let mut previous = current;
+        previous["binaries"] = serde_json::json!([{"path":"/usr/local/bin/codex"}]);
+        assert!(check(&previous));
+        assert!(validate_profile(&encode("ProviderProfile", &previous).unwrap()).is_err());
+        let mut widened = previous.clone();
+        widened["binaries"][0]["path"] = serde_json::json!("/**");
+        assert!(!check(&widened));
+        previous["endpoints"][0]["host"] = serde_json::json!("attacker.example");
+        assert!(!check(&previous));
+    }
+}
