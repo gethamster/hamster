@@ -246,6 +246,11 @@ pub fn with_lifecycle(
         ext.insert(Yaml::String((*name).into()), value.clone());
     }
     meta.insert(key, Yaml::Mapping(ext));
-    let yaml = serde_yaml::to_string(&meta).map_err(|_| "Could not encode frontmatter.")?;
+    compose(&meta, &body)
+}
+
+/// Encodes a frontmatter mapping and Markdown body as one OKF concept document.
+pub fn compose(meta: &Mapping, body: &str) -> Result<String, &'static str> {
+    let yaml = serde_yaml::to_string(meta).map_err(|_| "Could not encode frontmatter.")?;
     Ok(format!("---\n{yaml}---\n{body}"))
 }
