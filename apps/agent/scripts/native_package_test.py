@@ -45,10 +45,10 @@ class VertexExecutionIdentityTests(unittest.TestCase):
             package.validate_owner_routes(manifest, {"ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON": "{}"})
 
     def test_legacy_package_execution_identity_is_unchanged(self):
-        for provider in ["openai", "anthropic", "chatgpt", "tuara"]:
+        for provider in ["openai", "anthropic", "chatgpt", "openrouter", "tuara"]:
             self.assertTrue(package.valid_execution(self.execution(
                 sandboxBackend="process", profile="local", modelProvider=provider,
-                modelId="google/gemini-4-argon" if provider == "tuara" else "model-1")))
+                modelId="google/gemini-4-argon" if provider in ("openrouter", "tuara") else "model-1")))
 
     def test_vertex_cli_selects_the_exact_qualified_default_model(self):
         with patch.object(sys, "argv", ["native_package.py", "build", "--sandbox-backend", "openshell", "--model-provider", "vertex"]), patch.object(package, "build") as build:
@@ -73,7 +73,7 @@ class VertexExecutionIdentityTests(unittest.TestCase):
             self.assertNotIn("ADAM_STUDIO_SERVICE_SECRET", env)
             self.assertFalse(list(state.iterdir()))
             for key in ("SYSTEM_AGENT_CHATGPT_ACCESS_FILE", "GOOGLE_APPLICATION_CREDENTIALS",
-                        "GOOGLE_VERTEX_ACCESS_TOKEN", "STUDIO_TUARA_API_KEY"):
+                        "GOOGLE_VERTEX_ACCESS_TOKEN", "STUDIO_TUARA_API_KEY", "OPENROUTER_API_KEY", "TUARA_API_KEY"):
                 self.assertNotIn(key, env)
 
 
@@ -295,22 +295,33 @@ class NativeDeploymentIdentityTests(unittest.TestCase):
                 package.main()
                 self.assertEqual(build.call_args.args[0].model_id, "google/gemini-4-argon")
 
-    def test_tuara_model_identifiers_preserve_provider_and_reject_url_or_path_inputs(self):
-        self.assertTrue(package.valid_model_id("google/gemini-4-argon", "tuara"))
-        self.assertTrue(package.valid_model_id("model-ticker", "tuara"))
-        self.assertFalse(package.valid_model_id("google/gemini-4-argon", "openai"))
-        for value in ("/model", "google/", "google//model", "../model", "google/../model", "https://host/model", "model\nsecret"):
-            self.assertFalse(package.valid_model_id(value, "tuara"), value)
+    def test_openrouter_cli_defaults_to_its_namespaced_model(self):
+        from unittest.mock import patch
+        with patch.object(sys, "argv", ["native_package.py", "build", "--model-provider", "openrouter"]):
+            with patch.object(package, "build") as build:
+                package.main()
+                self.assertEqual(build.call_args.args[0].model_provider, "openrouter")
+                self.assertEqual(build.call_args.args[0].model_id, "openai/gpt-oss-120b")
 
-    def test_tuara_smoke_uses_synthetic_owning_credentials_only(self):
+    def test_router_model_identifiers_preserve_provider_and_reject_url_or_path_inputs(self):
+        for provider in ("openrouter", "tuara"):
+            self.assertTrue(package.valid_model_id("google/gemini-4-argon", provider))
+            self.assertTrue(package.valid_model_id("model-ticker", provider))
+            for value in ("/model", "google/", "google//model", "../model", "google/../model", "https://host/model", "model\nsecret"):
+                self.assertFalse(package.valid_model_id(value, provider), value)
+        self.assertFalse(package.valid_model_id("google/gemini-4-argon", "openai"))
+
+    def test_router_smoke_uses_synthetic_owning_credentials_only(self):
         import package_smoke
         with tempfile.TemporaryDirectory() as temporary:
-            env = package_smoke.launch_environment(pathlib.Path(temporary), {
-                "application":{"revision":"source:fixture"},
-                "build":{"execution":{"modelProvider":"tuara"}}})
-            self.assertIn("STUDIO_TUARA_API_KEY", env)
-            self.assertNotIn("OPENAI_API_KEY", env)
-            self.assertNotIn("SYSTEM_AGENT_CHATGPT_ACCESS_FILE", env)
+            for provider, key in (("openrouter", "OPENROUTER_API_KEY"), ("tuara", "TUARA_API_KEY")):
+                env = package_smoke.launch_environment(pathlib.Path(temporary), {
+                    "application":{"revision":"source:fixture"},
+                    "build":{"execution":{"modelProvider":provider}}})
+                self.assertIn(key, env)
+                self.assertNotIn("OPENAI_API_KEY", env)
+                self.assertNotIn("STUDIO_TUARA_API_KEY", env)
+                self.assertNotIn("SYSTEM_AGENT_CHATGPT_ACCESS_FILE", env)
 
     def test_compiled_backend_is_frozen_and_legacy_packages_remain_docker(self):
         execution = {"profile":"studio", "modelProvider":"chatgpt", "modelId":"gpt-5.4", "contextWindowTokens":128000}

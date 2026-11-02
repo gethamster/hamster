@@ -216,12 +216,33 @@ impl SandboxAccess {
         member: Uuid,
         organization: Uuid,
     ) -> Result<(), Error> {
+        self.save(
+            provider,
+            CLAUDE_TYPE,
+            CLAUDE_CREDENTIAL,
+            token,
+            member,
+            organization,
+        )
+        .await
+    }
+
+    /// Store a fixed-profile credential in OpenShell; Studio retains no secret.
+    pub async fn save(
+        &self,
+        provider: &str,
+        profile: &str,
+        credential: &str,
+        token: &str,
+        member: Uuid,
+        organization: Uuid,
+    ) -> Result<(), Error> {
         let value = Provider {
             metadata: Some(ObjectMeta {
                 name: provider.into(),
             }),
-            r#type: CLAUDE_TYPE.into(),
-            credentials: [(CLAUDE_CREDENTIAL.to_owned(), token.to_owned())].into(),
+            r#type: profile.into(),
+            credentials: [(credential.to_owned(), token.to_owned())].into(),
             profile_workspace: self.workspace.clone(),
         };
         let operation = Uuid::new_v4();

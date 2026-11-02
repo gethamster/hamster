@@ -134,6 +134,7 @@ fn model_relay_environment(config: &ExecutionConfig) -> String {
         ModelProvider::OpenAi => "openai",
         ModelProvider::ChatGpt => "chatgpt",
         ModelProvider::Tuara => "tuara",
+        ModelProvider::OpenRouter => "openrouter",
         ModelProvider::Vertex => "vertex",
     };
     [
