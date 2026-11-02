@@ -84,6 +84,8 @@ export function validateConfig(input, mode) {
 }
 /** Native completed tool output is the proof, never the assistant's prose. */
 export function sandboxProof(events, marker) {
+  const failure = events.find(event => ['session.failed', 'session.cancelled'].includes(event.type));
+  assert.ok(!failure, `Native agent session failed: ${String(failure?.data?.message ?? failure?.data?.code ?? failure?.type).slice(0, 2000)}`);
   const index = events.findIndex(event => event.type === 'message.received' && event.data?.message?.includes(marker));
   if (index < 0) return null;
   const turn = events[index].data?.turnId;
@@ -312,9 +314,11 @@ async function ensureConversation(context, config, session, state) {
 }
 export async function ensureAgentConversation(context, config, session, state) {
   assert.ok(session.writeHeader, 'No verified installed client write contract.');
-  const saved = state.agent_conversations?.[config.stage];
+  assert.match(config.evidence_uri, /^gs:\/\/[^/]+\/[^?#]+$/);
+  const previous = state.agent_conversations?.[config.stage];
+  const saved = previous?.evidence_uri === config.evidence_uri ? previous : undefined;
   if (saved) assert.equal(saved.manifest_digest, config.manifest_digest, 'Agent stage candidate changed.');
-  const id = sha(`${config.release_id}:${config.tenant_id}:${config.stage}:${config.manifest_digest}:agent-conversation`);
+  const id = sha(`${config.release_id}:${config.tenant_id}:${config.stage}:${config.manifest_digest}:${config.evidence_uri}:agent-conversation`);
   const operationId = `${id.slice(0, 8)}-${id.slice(8, 12)}-4${id.slice(13, 16)}-8${id.slice(17, 20)}-${id.slice(20, 32)}`;
   const conversation = saved
     ? await json(await context.request.get(`/api/v1/conversations/${saved.conversation_id}`))
@@ -323,7 +327,7 @@ export async function ensureAgentConversation(context, config, session, state) {
   const {conversation_id: originalConversation, ...owner} = state;
   const agent = conversationContext(conversation, session, saved ? {...owner, conversation_id: saved.conversation_id} : owner);
   assert.notEqual(agent.conversation_id, originalConversation, 'Agent operation must preserve the seeded conversation.');
-  await save(config.state_file, {...state, agent_conversations: {...state.agent_conversations, [config.stage]: {manifest_digest: config.manifest_digest, conversation_id: agent.conversation_id}}});
+  await save(config.state_file, {...state, agent_conversations: {...state.agent_conversations, [config.stage]: {manifest_digest: config.manifest_digest, evidence_uri: config.evidence_uri, conversation_id: agent.conversation_id}}});
   return {...state, ...agent};
 }
 async function openLinks(page) {

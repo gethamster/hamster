@@ -223,8 +223,13 @@ test('agent checks use a stage conversation while preserving the General seed an
     const calls = [];
     const response = body => ({status: () => 200, json: async () => body});
     const conversation = {id: agentId, orgId: org, projectId: project, scope: 'personal'};
+    const created = new Map();
     const context = {request: {
-      post: async (url, value) => {calls.push(value); assert.equal(url, '/api/v1/conversations'); return response(conversation);},
+      post: async (url, value) => {
+        calls.push(value); assert.equal(url, '/api/v1/conversations');
+        if (!created.has(value.data.operationId)) created.set(value.data.operationId, [agentId, 'ffffffff-ffff-4fff-8fff-ffffffffffff', '11111111-1111-4111-8111-111111111111'][created.size]);
+        return response({...conversation, id: created.get(value.data.operationId)});
+      },
       get: async url => {assert.equal(url, `/api/v1/conversations/${agentId}`); return response(conversation);},
     }};
     const agent = await ensureAgentConversation(context, selected, session, state);
@@ -238,6 +243,12 @@ test('agent checks use a stage conversation while preserving the General seed an
     assert.equal(calls[0].data.operationId, calls[1].data.operationId);
     await ensureAgentConversation(context, {...selected, stage: 'early-release'}, session, state);
     assert.notEqual(calls[0].data.operationId, calls[2].data.operationId);
+    await ensureAgentConversation(context, {...selected, evidence_uri: selected.evidence_uri + '-next'}, session, persisted);
+    assert.notEqual(calls[0].data.operationId, calls[3].data.operationId);
+    const next = JSON.parse(await readFile(selected.state_file, 'utf8'));
+    assert.equal(next.conversation_id, original);
+    assert.equal(next.agent_conversations[selected.stage].evidence_uri, selected.evidence_uri + '-next');
+    assert.notEqual(next.agent_conversations[selected.stage].conversation_id, agent.conversation_id);
     await assert.rejects(() => ensureAgentConversation(context, {...selected, manifest_digest: 'b'.repeat(64)}, session, persisted), /candidate changed/);
   } finally { await rm(dir, {recursive: true, force: true}); }
 });
@@ -249,4 +260,10 @@ test('agent message operation identity is stable only for the same conversation 
   const other = agentMessageIdentity(config, 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
   assert.notEqual(first.operationId, other.operationId);
   assert.notEqual(first.marker, other.marker);
+});
+
+
+test('terminal native session failure is surfaced before any message marker', () => {
+  assert.throws(() => sandboxProof([{type: 'session.failed', data: {code: 'WORKFLOW_EXECUTION_FAILED', message: 'OpenShell admission failed'}}], 'absent'), /Native agent session failed: OpenShell admission failed/);
+  assert.throws(() => sandboxProof([{type: 'session.cancelled', data: {}}], 'absent'), /Native agent session failed/);
 });
