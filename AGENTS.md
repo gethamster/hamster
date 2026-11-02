@@ -69,6 +69,8 @@ contributor pack. The former BeautifulRust-only copy is superseded by the pinned
 oss-delivery pack, including its adapted Rust skills and preserved MIT licenses.
 [rust-build-disk](.agents/skills/rust-build-disk/SKILL.md) is repository-local,
 outside the pinned pack: apply it when creating Rust worktrees or agent runs.
+[pre-pr](.agents/skills/pre-pr/SKILL.md) is also repository-local: apply it before
+opening or updating a pull request. A pull request adds at most one Studio migration.
 
 Contributor-only changes use the lightweight CI path. The required check names
 remain available; application or mixed changes run the existing build/test jobs.
