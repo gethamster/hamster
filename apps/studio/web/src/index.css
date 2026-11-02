@@ -134,6 +134,11 @@
   --shell-inset: var(--space-2);
   --page-gutter: var(--space-4);
   --page-header-top: var(--space-12);
+
+  /* Overlay surfaces (v1 popover: shadow-md, 1px border, ~4px inset). */
+  --shadow-overlay: 0 4px 6px -1px rgb(0 0 0 / 10%), 0 2px 4px -2px rgb(0 0 0 / 10%);
+  --overlay-padding: var(--space-1);
+  --overlay-offset: var(--space-1);
 }
 @media (pointer: coarse) {
   :root { --target-min: 44px; }
@@ -339,6 +344,65 @@
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
   }
+}
+
+/* Overlay motion, after v1's shadcn feel, through Base UI's
+   data-starting-style / data-ending-style: enter eases out over
+   --duration-base, exit is quicker. Uses the individual `scale` and
+   `translate` properties so each popup keeps its own positioning transform. */
+:is(.settings-backdrop, .mobile-navigation-backdrop),
+:is(.settings-panel, .mobile-navigation-drawer),
+:is(.list-display-popup, .pill-picker-popup, .editor-choice-menu, .artifact-approver-popup,
+  .artifact-review-details, .thread-navigation-popover, .action-menu),
+.action-feedback {
+  transition-property: opacity, scale, translate;
+  transition-duration: var(--duration-base);
+  transition-timing-function: var(--ease-out);
+}
+:is(.settings-backdrop, .mobile-navigation-backdrop, .settings-panel, .mobile-navigation-drawer,
+  .list-display-popup, .pill-picker-popup, .editor-choice-menu, .artifact-approver-popup,
+  .artifact-review-details, .thread-navigation-popover, .action-menu, .action-feedback)[data-ending-style] {
+  transition-duration: var(--duration-fast);
+  transition-timing-function: var(--ease-standard);
+}
+/* Backdrops fade. */
+:is(.settings-backdrop, .mobile-navigation-backdrop):is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+}
+/* Dialogs fade and scale up from 0.96. */
+.settings-panel:is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+  scale: 0.96;
+}
+/* The drawer slides in from its edge. */
+.mobile-navigation-drawer:is([data-starting-style], [data-ending-style]) {
+  translate: -100% 0;
+}
+/* Popovers and menus fade and slide 4px away from their anchor side. */
+:is(.list-display-popup, .pill-picker-popup, .editor-choice-menu, .artifact-approver-popup,
+  .artifact-review-details, .thread-navigation-popover, .action-menu):is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+}
+:is(.list-display-popup, .editor-choice-menu, .artifact-approver-popup, .artifact-review-details,
+  .thread-navigation-popover, .action-menu):is([data-starting-style], [data-ending-style]) {
+  &[data-side="bottom"] { translate: 0 calc(var(--space-1) * -1); }
+  &[data-side="top"] { translate: 0 var(--space-1); }
+  &[data-side="left"], &[data-side="inline-start"] { translate: var(--space-1) 0; }
+  &[data-side="right"], &[data-side="inline-end"] { translate: calc(var(--space-1) * -1) 0; }
+}
+/* Toasts drop in from the top-centre viewport. */
+.action-feedback:is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+  translate: 0 calc(var(--space-2) * -1);
+}
+/* The native thread-message dialog unmounts on close, so it only animates in. */
+.thread-message-dialog[open] {
+  transition: opacity var(--duration-base) var(--ease-out), scale var(--duration-base) var(--ease-out);
+  @starting-style { opacity: 0; scale: 0.96; }
+}
+.thread-message-dialog[open]::backdrop {
+  transition: opacity var(--duration-base) var(--ease-out);
+  @starting-style { opacity: 0; }
 }
 
 /* Keyboard focus is always visible: an info-coloured ring in both themes.

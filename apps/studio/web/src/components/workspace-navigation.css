@@ -15,6 +15,9 @@
   padding: var(--space-3) var(--space-2) var(--space-4) var(--space-3);
   background: var(--surface-navigation);
   color: var(--text-primary);
+}
+/* The drawer animates with the shared overlay motion (index.css). */
+.workspace-nav:not(.mobile-navigation-drawer) {
   transition: width 220ms ease;
 }
 .has-navigation[data-menu-dragging="true"],
@@ -69,9 +72,9 @@
   font-weight: var(--weight-regular);
   color: var(--text-muted);
 }
-.workspace-nav nav button:hover { color: var(--text-primary); }
-/* v1 sidebar rows hover and select on the opaque soft fill (hover-solid). */
-.workspace-nav .system-navigation > button:hover { background: var(--hover-solid); }
+/* v1 sidebar rows: hover and press fill with the opaque soft fill (hover-solid);
+   the label stays muted until the row is active. */
+.workspace-nav .system-navigation > button:is(:hover, :active) { background: var(--hover-solid); }
 .workspace-nav nav button[aria-current="page"] {
   font-weight: var(--weight-medium);
   color: var(--text-primary);
