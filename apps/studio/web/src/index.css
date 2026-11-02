@@ -87,8 +87,10 @@
   --height-control: 2rem;
   --height-control-lg: 2.25rem;
 
-  /* Shapes: controls, tabs and nav are rounded-md like v1; only chips,
-     badges and status pills stay fully rounded. */
+  /* Shapes (interface-design rule): buttons, pickers, chips, badges, compact
+     controls, segmented tabs and the composer are pills (--radius-pill);
+     nav rows, list rows, menu rows and code blocks use --radius-control;
+     cards, panels and popover surfaces use --radius-panel. */
   --radius-control: calc(var(--radius) - 2px);
   --radius-panel: calc(var(--radius) + 2px);
   --radius-pill: 9999px;
@@ -186,7 +188,8 @@
   --info: oklch(0.55 0.2 255);
   --border: oklch(0.923 0.003 48.717); /* stone-200 */
   --input: oklch(0.923 0.003 48.717); /* stone-200 */
-  --ring: var(--info);
+  /* Never blue: Studio has no focus ring, so any vendored ring utility stays neutral. */
+  --ring: var(--stroke-strong);
   --chart-1: oklch(0.646 0.222 41.116);
   --chart-2: oklch(0.6 0.118 184.704);
   --chart-3: oklch(0.398 0.07 227.392);
@@ -199,7 +202,7 @@
   --sidebar-accent: var(--muted);
   --sidebar-accent-foreground: oklch(0.216 0.006 56.043); /* stone-900 */
   --sidebar-border: oklch(0.923 0.003 48.717); /* stone-200 */
-  --sidebar-ring: var(--info);
+  --sidebar-ring: var(--stroke-strong);
   --stone-950: oklch(0.147 0.004 49.25);
   --stone-940: oklch(0.167 0.01 51);
   --stone-925: oklch(0.185 0.01 53);
@@ -266,7 +269,7 @@
   --info: oklch(0.65 0.2 255);
   --border: var(--neutral-970);
   --input: var(--neutral-970);
-  --ring: var(--info);
+  --ring: var(--stroke-strong);
   --chart-1: oklch(0.488 0.243 264.376);
   --chart-2: oklch(0.696 0.17 162.48);
   --chart-3: oklch(0.769 0.188 70.08);
@@ -280,7 +283,7 @@
   --sidebar-accent: var(--muted);
   --sidebar-accent-foreground: oklch(0.985 0 0);
   --sidebar-border: var(--border);
-  --sidebar-ring: var(--info);
+  --sidebar-ring: var(--stroke-strong);
 
   --surface-canvas: var(--sidebar);
   --surface-navigation: var(--sidebar);
@@ -383,7 +386,8 @@
   .artifact-review-details, .thread-navigation-popover, .action-menu):is([data-starting-style], [data-ending-style]) {
   opacity: 0;
 }
-:is(.list-display-popup, .editor-choice-menu, .artifact-approver-popup, .artifact-review-details,
+/* PillPicker opens beside its trigger now (alignItemWithTrigger off), so it slides too. */
+:is(.list-display-popup, .pill-picker-popup, .editor-choice-menu, .artifact-approver-popup, .artifact-review-details,
   .thread-navigation-popover, .action-menu):is([data-starting-style], [data-ending-style]) {
   &[data-side="bottom"] { translate: 0 calc(var(--space-1) * -1); }
   &[data-side="top"] { translate: 0 var(--space-1); }
@@ -405,18 +409,18 @@
   @starting-style { opacity: 0; }
 }
 
-/* Keyboard focus is always visible: an info-coloured ring in both themes.
-   Pointer focus stays quiet. */
-:focus:not(:focus-visible) {
-  outline: none;
-}
+/* No focus outline or ring anywhere (Hamster Studio base.css). Keyboard focus
+   shows as the same quiet surface change as interaction: buttons take their
+   hover fill (ui/button.tsx), other focusable rows and links take --hover, and
+   bordered fields take a stroke-strong border. */
+:focus,
 :focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-}
-/* Text fields show focus on their border (they take focus on click too). */
-:where(input:not([type="checkbox"], [type="radio"]), textarea, select):focus-visible {
   outline: none;
+}
+:where(a, summary, [role="tab"], [role="option"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]):focus-visible {
+  background-color: var(--hover);
+}
+:where(input:not([type="checkbox"], [type="radio"]), textarea, select):focus-visible {
   border-color: var(--stroke-strong);
 }
 
@@ -437,21 +441,20 @@
   margin: auto;
 }
 
-/* v1 segmented control (LeverageSegmented: rounded-md px-2): the active item
-   on a soft fill, the rest muted. Alignment rule shared with list rows:
-   labels sit on the page edge and fills bleed into the gutter. */
+/* Segmented control: pill items, the active one on a soft fill, the rest
+   muted. Labels sit on the page edge and fills bleed into the gutter. */
 .page-tabs {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-1);
   margin: var(--space-4) 0;
-  margin-inline-start: calc(var(--space-2) * -1);
+  margin-inline-start: calc(var(--space-3) * -1);
 }
 .page-tabs button {
   height: var(--height-control);
   min-height: var(--target-min);
-  padding: 0 var(--space-2);
-  border-radius: var(--radius-control);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-pill);
   font-size: var(--text-body);
   line-height: var(--text-body--line-height);
   font-weight: var(--weight-medium);
@@ -475,6 +478,9 @@
   .search-input {
     width: 100%;
   }
+  /* Phones: a tighter pill keeps the thread filters on one row at 390px. */
+  .page-tabs { margin-inline-start: calc(var(--space-2) * -1); }
+  .page-tabs button { padding: 0 var(--space-2); }
 }
 
 input:not([type="checkbox"]):not([type="radio"]),

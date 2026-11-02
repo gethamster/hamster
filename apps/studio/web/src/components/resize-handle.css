@@ -6,7 +6,7 @@
   touch-action: none;
   cursor: col-resize;
   z-index: 3;
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-pill);
 }
 .resize-handle::after {
   content: "";

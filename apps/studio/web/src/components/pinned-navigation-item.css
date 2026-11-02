@@ -42,7 +42,7 @@
   min-height: var(--target-min);
   padding: 0;
   justify-content: center;
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-pill);
   background: var(--surface-control);
   opacity: 0;
   pointer-events: none;

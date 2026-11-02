@@ -42,9 +42,12 @@
 .reorderable-panel:hover {
   border-color: var(--stroke-hover);
 }
-.reorderable-panel:has(> .panel-drag-handle:focus-visible),
 .reorderable-panel.is-dragging {
   border-color: var(--dock-active);
+}
+/* Keyboard focus on the drag handle: a stroke-strong border, never the blue drag colour. */
+.reorderable-panel:has(> .panel-drag-handle:focus-visible) {
+  border-color: var(--stroke-strong);
 }
 .workspace-panes > .reorderable-panel[data-panel-id="chat"] {
   background: var(--surface-page);
@@ -53,13 +56,13 @@
     background-color 160ms ease,
     border-color 160ms ease;
 }
-.workspace-panes > .reorderable-panel[data-panel-id="chat"].is-dragging,
-.workspace-panes
-  > .reorderable-panel[data-panel-id="chat"]:has(
-    > .panel-drag-handle:focus-visible
-  ) {
+.workspace-panes > .reorderable-panel[data-panel-id="chat"].is-dragging {
   background: var(--surface-panel);
   border-color: var(--dock-active);
+}
+.workspace-panes > .reorderable-panel[data-panel-id="chat"]:has(> .panel-drag-handle:focus-visible) {
+  background: var(--surface-panel);
+  border-color: var(--stroke-strong);
 }
 @media (hover: hover) {
   .workspace-panes
@@ -114,7 +117,7 @@
   background: var(--stroke-hover);
 }
 .reorderable-panel > .panel-drag-handle:focus-visible span {
-  background: var(--dock-active);
+  background: var(--stroke-strong);
 }
 .reorderable-panel.is-dragging .panel-drag-handle {
   cursor: grabbing;

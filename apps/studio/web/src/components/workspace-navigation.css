@@ -96,6 +96,10 @@
 .workspace-nav .nav-title-row[data-active] { background: var(--surface-selected); }
 .workspace-nav .nav-title-row:hover,
 .workspace-nav .nav-title-row:has(:focus-visible) { background: var(--hover-solid); }
+/* The active row already carries the soft fill, so hover and keyboard focus step one tint darker. */
+.workspace-nav .nav-title-row[data-active]:hover,
+.workspace-nav .nav-title-row[data-active]:has(:focus-visible),
+.workspace-nav nav button[aria-current="page"]:focus-visible { background: var(--hover-secondary); }
 .workspace-nav .nav-title-row > button:first-child,
 .workspace-nav .nav-title-row > button:first-child:hover { background: transparent; }
 .workspace-nav .nav-title-row > .nav-new-thread {
@@ -107,6 +111,7 @@
   margin-inline: var(--space-0_5);
   padding: 0;
   justify-content: center;
+  border-radius: var(--radius-pill);
 }
 .workspace-nav .nav-title-row:hover > .nav-new-thread,
 .workspace-nav .nav-title-row:has(:focus-visible) > .nav-new-thread { background: var(--surface-control); }

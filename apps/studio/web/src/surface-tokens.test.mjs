@@ -80,8 +80,9 @@ for (const [name, theme] of [
       resolve("--surface-control", theme),
       resolve("--popover", theme),
     );
-    assert.equal(resolve("--ring", theme), resolve("--info", theme));
-    assert.equal(resolve("--sidebar-ring", theme), resolve("--info", theme));
+    // No blue focus ring: the ring tokens stay on the neutral strong stroke.
+    assert.equal(resolve("--ring", theme), resolve("--stroke-strong", theme));
+    assert.equal(resolve("--sidebar-ring", theme), resolve("--stroke-strong", theme));
     assert.notEqual(
       resolve("--foreground", theme),
       resolve("--background", theme),

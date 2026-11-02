@@ -40,7 +40,6 @@
   --muted-foreground: var(--preview-muted);
   --border: var(--preview-stroke);
   --input: var(--preview-stroke);
-  --ring: var(--preview-action);
   color: var(--preview-ink);
   background: var(--preview-canvas);
   padding: var(--space-5) var(--space-6);

@@ -67,7 +67,7 @@
 }
 select {
   border: 1px solid var(--stroke-default);
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-pill);
   padding: var(--space-2);
   background: var(--surface-control);
   color: var(--text-secondary);
@@ -75,7 +75,6 @@ select {
 textarea {
   font: inherit;
   resize: vertical;
-  outline-offset: 3px;
 }
 .brief-copy {
   color: var(--text-secondary);

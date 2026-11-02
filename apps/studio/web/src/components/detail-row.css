@@ -5,8 +5,8 @@
 .detail-row-body { margin-top: var(--space-2); display: grid; gap: var(--space-3); }
 .detail-row-body p { margin: 0; overflow-wrap: anywhere; }
 .evidence-disclosure { font-size: var(--text-body); line-height: var(--text-body--line-height); color: var(--text-secondary); }
-.evidence-disclosure summary { display: inline-flex; align-items: center; gap: var(--space-1_5); list-style: none; border-radius: var(--radius-control); padding: var(--space-1_5) var(--space-3); background: var(--surface-hover); }
-.evidence-disclosure summary:hover { background: var(--surface-selected); }
+.evidence-disclosure summary { display: inline-flex; align-items: center; gap: var(--space-1_5); list-style: none; border-radius: var(--radius-pill); padding: var(--space-1_5) var(--space-3); background: var(--surface-hover); }
+.evidence-disclosure summary:is(:hover, :focus-visible) { background: var(--surface-selected); }
 .evidence-disclosure summary::-webkit-details-marker { display: none; }
 .evidence-disclosure[open] summary svg { transform: rotate(90deg); }
 .evidence-disclosure > div { padding: var(--space-3); overflow-wrap: anywhere; }

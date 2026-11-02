@@ -9,7 +9,7 @@
   gap: var(--space-2);
   min-width: 0;
   border: 1px solid var(--stroke-default);
-  border-radius: var(--radius-control);
+  border-radius: calc(var(--field-control-size) / 2 + var(--field-inset) + 1px);
   padding: var(--field-inset);
   background: var(--surface-control);
 }
@@ -51,8 +51,7 @@
 .field-shell > button {
   width: var(--field-control-size);
   height: var(--field-control-size);
-  /* Nested inside the shell's radius, minus its inset. */
-  border-radius: max(var(--radius-xs), calc(var(--radius-control) - var(--field-inset)));
+  border-radius: 50%;
   flex-shrink: 0;
   padding: 0;
 }

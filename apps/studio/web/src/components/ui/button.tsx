@@ -3,20 +3,21 @@ import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "cn"
 
 const buttonVariants = cva(
-  "group/button inline-flex shrink-0 items-center justify-center rounded-control border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-colors outline-none select-none disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive dark:aria-invalid:border-destructive/50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  "group/button inline-flex shrink-0 items-center justify-center rounded-full border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-colors outline-none select-none disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive dark:aria-invalid:border-destructive/50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
     variants: {
+      // Keyboard focus repeats the hover fill; bordered and filled controls also take a stroke-strong border. No ring.
       variant: {
-        default: "bg-primary text-primary-foreground hover:bg-primary/90",
+        default: "bg-primary text-primary-foreground hover:bg-[var(--action-hover)] focus-visible:bg-[var(--action-hover)]",
         outline:
-          "border-border bg-[var(--surface-control)] hover:bg-hover-solid hover:text-foreground aria-expanded:bg-hover-solid aria-expanded:text-foreground dark:border-input",
+          "border-border bg-[var(--surface-control)] hover:bg-hover-solid hover:text-foreground aria-expanded:bg-hover-solid aria-expanded:text-foreground focus-visible:border-[var(--stroke-strong)] focus-visible:bg-hover-solid dark:border-input dark:focus-visible:border-[var(--stroke-strong)]",
         secondary:
-          "bg-secondary text-secondary-foreground hover:bg-hover-secondary aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
+          "bg-secondary text-secondary-foreground hover:bg-hover-secondary aria-expanded:bg-secondary aria-expanded:text-secondary-foreground focus-visible:border-[var(--stroke-strong)] focus-visible:bg-hover-secondary",
         ghost:
-          "hover:bg-hover hover:text-foreground aria-expanded:bg-hover aria-expanded:text-foreground",
+          "hover:bg-hover hover:text-foreground aria-expanded:bg-hover aria-expanded:text-foreground focus-visible:bg-hover focus-visible:text-foreground",
         destructive:
-          "bg-destructive text-[var(--destructive-foreground)] hover:bg-destructive/90",
-        link: "text-primary underline-offset-4 hover:underline",
+          "bg-[var(--destructive-surface)] text-destructive hover:bg-[var(--destructive-hover)] focus-visible:border-destructive/40 focus-visible:bg-[var(--destructive-hover)]",
+        link: "text-primary underline-offset-4 hover:underline focus-visible:underline",
       },
       size: {
         default:

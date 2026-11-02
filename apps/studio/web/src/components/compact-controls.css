@@ -1,11 +1,11 @@
-/* Compact controls (v1 sm button / FilterPill): 32px, meta text, rounded-md. */
+/* Compact controls (interface-design rule): 32px, meta text, pill. */
 .compact-controls button:not(.field-shell *, .page-tabs *),
 .compact-controls input:not(.field-shell *, .page-tabs *) {
   height: var(--height-control);
   font-size: var(--text-meta);
   font-weight: var(--weight-medium);
   line-height: var(--text-meta--line-height);
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-pill);
   padding-block: 0;
 }
 .compact-controls input:not(.field-shell *, .page-tabs *) { border-color: var(--stroke-default); }
