@@ -72,6 +72,7 @@ async fn backfill() -> anyhow::Result<()> {
 async fn serve() -> anyhow::Result<()> {
     let config = Arc::new(Config::from_env()?);
     studio_identity::sandbox_access::require()?;
+    studio::github::require()?;
     let mode = match std::env::var("STUDIO_MIGRATE") {
         Ok(value) => value.parse()?,
         Err(_) => MigrateMode::default(),
@@ -132,6 +133,8 @@ async fn serve() -> anyhow::Result<()> {
     });
     // MCP Events: deliver stored Discovery and delivery-thread changes to subscribers.
     let event_sweep = tokio::spawn(studio::system_mcp::events::run(state.clone()));
+    // Installation tokens for project repositories, renewed before they expire.
+    let github_rotation = tokio::spawn(studio::github::tokens::run(state.clone()));
     let update_poller = studio::system_updates::start_poller();
     let shutdown = shutdown()?;
     let listener = tokio::net::TcpListener::bind(config.bind).await?;
@@ -146,6 +149,7 @@ async fn serve() -> anyhow::Result<()> {
     workspace_sweep.abort();
     owner_move.abort();
     event_sweep.abort();
+    github_rotation.abort();
     if let Some(poller) = update_poller {
         poller.abort();
     }

@@ -187,6 +187,12 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         "SYSTEM_OWNER_SUBJECT",
         "SYSTEM_TOKEN_EXCHANGE_CLIENT_ID",
         "SYSTEM_TOKEN_EXCHANGE_CLIENT_SECRET_FILE",
+        "STUDIO_GITHUB_APP_ID",
+        "STUDIO_GITHUB_APP_SLUG",
+        "STUDIO_GITHUB_CLIENT_ID",
+        "STUDIO_GITHUB_CLIENT_SECRET",
+        "STUDIO_GITHUB_CLIENT_SECRET_FILE",
+        "STUDIO_GITHUB_PRIVATE_KEY_FILE",
     ] {
         if let Some(value) = env::var_os(name) {
             studio.env(name, value);

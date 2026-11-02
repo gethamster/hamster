@@ -1,0 +1,34 @@
+# A project's GitHub App installation token, narrowed to the project's
+# repositories. Studio mints a new one-hour token before the old one expires
+# and replaces this provider's value; threads clone and fetch with it.
+id: github-installation
+display_name: GitHub repositories
+description: GitHub App installation token for a project's repositories
+category: source_control
+credentials:
+  - name: installation_token
+    description: GitHub App installation access token
+    env_vars:
+      - GITHUB_INSTALLATION_TOKEN
+    required: true
+    auth_style: bearer
+    header_name: authorization
+# Clone and fetch only: pushes use the member's own token.
+endpoints:
+  - host: github.com
+    port: 443
+    protocol: rest
+    enforcement: enforce
+    rules:
+      - allow: { method: GET, path: "**" }
+      - allow: { method: HEAD, path: "**" }
+      - allow: { method: POST, path: "/**/git-upload-pack" }
+  - host: api.github.com
+    port: 443
+    protocol: rest
+    access: read-only
+    enforcement: enforce
+binaries:
+  - /usr/bin/git
+  - /usr/local/bin/system-agent
+version: 1

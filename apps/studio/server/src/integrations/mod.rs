@@ -12,7 +12,7 @@ pub mod external_agents;
 pub(crate) mod external_decisions;
 pub(crate) mod operations;
 pub(crate) mod runtime_owners;
-mod sandbox_access;
+pub(crate) mod sandbox_access;
 mod tools;
 pub fn router() -> axum::Router<crate::AppState> {
     conversations::router()

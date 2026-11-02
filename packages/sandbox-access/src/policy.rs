@@ -77,7 +77,12 @@ const OWNER_METHODS: &[&str] = &[
     "ForwardTcp",
 ];
 /// Member coding subscriptions, written through the policy principal's admin authority.
-const STUDIO_METHODS: &[&str] = &["CreateProvider", "UpdateProvider", "DeleteProvider"];
+const STUDIO_METHODS: &[&str] = &[
+    "CreateProvider",
+    "UpdateProvider",
+    "DeleteProvider",
+    "ConfigureProviderRefresh",
+];
 /// The only member credential shape Studio may broker.
 const MEMBER_PROVIDER_PREFIX: &str = "claude-sub-";
 const MEMBER_PROVIDER_TYPE: &str = "claude-subscription";
@@ -91,6 +96,22 @@ pub fn member_provider(name: &str) -> bool {
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     })
+}
+
+/// `<prefix>` and 12 lowercase hex digits.
+fn compact_named(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix).is_some_and(|id| {
+        id.len() == 12
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+/// A member's GitHub user token, or a project's installation token. Studio
+/// authorizes which member or project each name belongs to.
+pub fn github_provider(name: &str) -> bool {
+    compact_named(name, "github-user-") || compact_named(name, "github-repo-")
 }
 
 /// Connection-scoped providers use the full operation UUID, without hyphens.
@@ -108,6 +129,12 @@ pub fn model_provider(name: &str) -> bool {
 fn credential_shape(name: &str) -> Option<(&'static str, &'static str)> {
     if member_provider(name) {
         return Some((MEMBER_PROVIDER_TYPE, MEMBER_PROVIDER_CREDENTIAL));
+    }
+    if compact_named(name, "github-user-") {
+        return Some(("github-user", "GITHUB_USER_TOKEN"));
+    }
+    if compact_named(name, "github-repo-") {
+        return Some(("github-installation", "GITHUB_INSTALLATION_TOKEN"));
     }
     if model_provider(name) {
         return if name.starts_with("openrouter-") {
@@ -335,7 +362,8 @@ impl Policy {
         );
         let mut members = Vec::new();
         for provider in strings(spec, "providers")? {
-            if member_provider(&provider) || model_provider(&provider) {
+            if member_provider(&provider) || model_provider(&provider) || github_provider(&provider)
+            {
                 members.push(provider);
             } else {
                 ensure!(
@@ -349,7 +377,9 @@ impl Policy {
 
     /// Studio may create, replace or delete only member subscription providers.
     fn accept_provider(&mut self, target: &DynamicMessage) -> anyhow::Result<Operation> {
-        let name = if self.method == "DeleteProvider" {
+        let name = if self.method == "ConfigureProviderRefresh" {
+            accept_refresh(target)?
+        } else if self.method == "DeleteProvider" {
             closed(
                 target,
                 &["name", "workspace_scope", "allow_missing", "request_id"],
@@ -414,6 +444,62 @@ impl Policy {
         self.operation = Some(operation.clone());
         Ok(operation)
     }
+}
+
+/// Only a member GitHub token's OAuth refresh may be handed to the gateway,
+/// with exactly the refresh material GitHub's token endpoint takes.
+fn accept_refresh(target: &DynamicMessage) -> anyhow::Result<String> {
+    closed(
+        target,
+        &[
+            "provider",
+            "credential_key",
+            "strategy",
+            "material",
+            "secret_material_keys",
+            "workspace_scope",
+            "request_id",
+            "expiration_time",
+        ],
+    )?;
+    let name = text(target, "provider")?;
+    ensure!(
+        compact_named(&name, "github-user-"),
+        "unsupported refresh provider"
+    );
+    ensure!(
+        text(target, "credential_key")? == "GITHUB_USER_TOKEN",
+        "unsupported refresh credential"
+    );
+    // PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_REFRESH_TOKEN
+    ensure!(
+        matches!(
+            target.get_field_by_name("strategy").as_deref(),
+            Some(Value::EnumNumber(3))
+        ),
+        "unsupported refresh strategy"
+    );
+    let Some(Value::Map(material)) = target.get_field_by_name("material").as_deref().cloned()
+    else {
+        bail!("refresh material required")
+    };
+    let mut keys: Vec<String> = material
+        .iter()
+        .map(|(key, value)| match (key, value) {
+            (prost_reflect::MapKey::String(key), Value::String(value))
+                if !value.is_empty() && value.len() <= 4096 =>
+            {
+                Ok(key.clone())
+            }
+            _ => bail!("invalid refresh material"),
+        })
+        .collect::<anyhow::Result<_>>()?;
+    keys.sort();
+    ensure!(
+        keys == ["client_id", "client_secret", "refresh_token"],
+        "unsupported refresh material"
+    );
+    Ok(name)
 }
 
 /// Reject unset-by-design fields and unknown protobuf data in a message.
@@ -645,6 +731,76 @@ mod tests {
             (operation.action, operation.sandbox_ref.as_str()),
             ("credential", "claude-sub-0123456789ab")
         );
+        for (name, kind, key) in [
+            (
+                "github-user-0123456789ab",
+                "github-user",
+                "GITHUB_USER_TOKEN",
+            ),
+            (
+                "github-repo-0123456789ab",
+                "github-installation",
+                "GITHUB_INSTALLATION_TOKEN",
+            ),
+        ] {
+            assert!(
+                studio("CreateProvider")
+                    .expect("test fixture succeeds")
+                    .accept(&create(name, kind, key))
+                    .is_ok()
+            );
+            assert!(
+                studio("CreateProvider")
+                    .expect("test fixture succeeds")
+                    .accept(&create(name, kind, "OTHER"))
+                    .is_err()
+            );
+            assert!(
+                studio("CreateProvider")
+                    .expect("test fixture succeeds")
+                    .accept(&create(name, "claude-subscription", key))
+                    .is_err()
+            );
+        }
+        let refresh = |name: &str, strategy: i32, keys: &[&str]| {
+            crate::proto::openshell::v1::ConfigureProviderRefreshRequest {
+                workspace_scope: scope("mine"),
+                provider: name.into(),
+                credential_key: "GITHUB_USER_TOKEN".into(),
+                strategy,
+                material: keys
+                    .iter()
+                    .map(|k| (k.to_string(), "value".to_owned()))
+                    .collect(),
+                ..Default::default()
+            }
+            .encode_to_vec()
+        };
+        let material = ["client_id", "client_secret", "refresh_token"];
+        let operation = studio("ConfigureProviderRefresh")
+            .expect("test fixture succeeds")
+            .accept(&refresh("github-user-0123456789ab", 3, &material))
+            .expect("member GitHub refresh is admitted");
+        assert_eq!(operation.sandbox_ref, "github-user-0123456789ab");
+        for (name, strategy, keys) in [
+            ("github-repo-0123456789ab", 3, &material[..]),
+            ("claude-sub-0123456789ab", 3, &material[..]),
+            ("github-user-0123456789ab", 4, &material[..]),
+            ("github-user-0123456789ab", 3, &material[..2]),
+            (
+                "github-user-0123456789ab",
+                3,
+                &["client_id", "client_secret", "token_url"][..],
+            ),
+        ] {
+            assert!(
+                studio("ConfigureProviderRefresh")
+                    .expect("test fixture succeeds")
+                    .accept(&refresh(name, strategy, keys))
+                    .is_err(),
+                "{name} {strategy} {keys:?}"
+            );
+        }
         for (prefix, kind, key) in [
             ("openrouter", "openrouter", "OPENROUTER_API_KEY"),
             ("tuara", "tuara", "TUARA_API_KEY"),
@@ -700,7 +856,7 @@ mod tests {
             "CreateSandbox",
             "ExecSandbox",
             "GetProviderCredentials",
-            "ConfigureProviderRefresh",
+            "RotateProviderCredential",
         ] {
             assert!(studio(method).is_err(), "{method}");
         }

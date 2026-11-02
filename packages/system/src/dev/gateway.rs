@@ -226,6 +226,8 @@ pub fn ensure_profiles(layout: &Layout) -> Result<()> {
         ("claude-subscription", "claude-subscription.profile.yaml"),
         ("openrouter", "openrouter.profile.yaml"),
         ("tuara", "tuara.profile.yaml"),
+        ("github-user", "github-user.profile.yaml"),
+        ("github-installation", "github-installation.profile.yaml"),
     ] {
         if !profiles
             .lines()
