@@ -811,12 +811,14 @@ impl Owner {
         // System now holds this generation as starting. Record it before booting so a
         // failed boot is reconciled, and reported lost, as this generation rather than
         // the superseded one System would reject as stale.
+        let execution = boot::execution_sha256(&self.config.root)?;
         self.store.update(&key, |r| Record {
             verify_key: Some(verify_key),
             system_principal: Some(principal),
             sandbox_id: Some(sandbox.to_owned()),
             generation: Some(generation),
             binding_id: Some(binding.binding_id.clone()),
+            execution_sha256: Some(execution),
             ..r
         })?;
         self.boot(&key, &binding, &activation).await?;
@@ -969,6 +971,20 @@ impl Owner {
                 if let Some(binding) = &record.binding_id {
                     let _ = self.start_relay(key, binding, generation);
                     let _ = self.publish_route(key);
+                }
+                if record.is_workspace()
+                    && boot::execution_sha256(&self.config.root).is_ok_and(|current| {
+                        boot::grant_changed(record.execution_sha256.as_deref(), &current)
+                    })
+                {
+                    return self
+                        .report_lost(
+                            key,
+                            &record,
+                            generation,
+                            "organization execution grant changed",
+                        )
+                        .await;
                 }
                 if record.is_workspace()
                     && boot::healthy(&self.http, record.port, 20).await.is_err()
