@@ -263,9 +263,11 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends postgresql-common
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y --no-install-recommends postgresql-client-17
+          sudo apt-get install -y --no-install-recommends postgresql-client-17 python3-venv
           echo /usr/lib/postgresql/17/bin >> "$GITHUB_PATH"
-          python3 -m pip install --user squawk-cli==2.61.0
+          python3 -m venv "$RUNNER_TEMP/migration-tools"
+          "$RUNNER_TEMP/migration-tools/bin/python" -m pip install squawk-cli==2.61.0
+          echo "$RUNNER_TEMP/migration-tools/bin" >> "$GITHUB_PATH"
       - name: Migration guard
         run: |
           python3 apps/studio/scripts/migrations.py guard \
