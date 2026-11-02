@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
 import { PageTabs } from './components/PageTabs';
@@ -24,7 +25,7 @@ function inherited(settings:ModelSettings,scope:ProviderScope,role:ModelRole) {
   return `${provider?.name??'Unavailable provider'} · ${candidate.modelId}`;
 }
 
-export function Models() {
+export function Models({onOpenProviders}: {onOpenProviders:()=>void}) {
   const [settings,setSettings] = useState<ModelSettings>();
   const [scope,setScope] = useState<ProviderScope>('personal');
   const [drafts,setDrafts] = useState<Record<string,Choice>>({});
@@ -71,6 +72,7 @@ export function Models() {
         {value:'instance',label:'Entire instance',disabled:!!busy},
       ]}/>}/></DividedList></SettingsSection>
       {scope==='instance'&&!settings.canManageInstance&&<p className="text-sm text-muted-foreground">An instance administrator can change these defaults.</p>}
+      {scope==='instance'&&settings.canManageInstance&&!settings.connections.some(item=>item.scope==='instance'&&item.state==='active'&&item.selected)&&<div className="flex flex-wrap items-center gap-3 text-sm"><span>Connect a provider with Entire instance access.</span><Button variant="secondary" size="sm" onClick={onOpenProviders}>Open Providers</Button></div>}
       <div className="grid gap-6">
         {roles.map(role=>{
           const selected=drafts[key(scope,role.id)]??emptyChoice;

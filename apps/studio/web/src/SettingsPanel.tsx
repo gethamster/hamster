@@ -96,7 +96,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
             {open && page === "security" && <AccountSecurity />}
             {open && page === "identity" && orgId && <IdentitySettings orgId={orgId} />}
             {open && page === "providers" && <Providers />}
-            {open && page === "models" && <Models />}
+            {open && page === "models" && <Models onOpenProviders={()=>setPage("providers")} />}
             {open && page === "agents" && <AgentConnections orgId={orgId} />}
             {open && page === "routines" && <IntelligenceRoutines orgId={orgId}/>}
             {page === "appearance" && <>
