@@ -5,6 +5,7 @@ WORKDIR /build
 COPY packages/identity ./packages/identity
 COPY packages/sandbox-access ./packages/sandbox-access
 COPY apps/agent/extensions/sandbox-network-profile ./apps/agent/extensions/sandbox-network-profile
+COPY apps/agent/extensions/sandbox-placement-policy ./apps/agent/extensions/sandbox-placement-policy
 RUN cargo build --locked --release --manifest-path packages/sandbox-access/Cargo.toml --target-dir /build/target
 
 FROM ${RUNTIME_IMAGE}
