@@ -56,16 +56,20 @@ fn unavailable(message: &str) -> AppError {
 }
 
 fn executable(setting: &str, fallback: &str) -> AppResult<PathBuf> {
+    let runnable = |path: &Path| {
+        path.metadata()
+            .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+    };
     let configured = std::env::var_os(setting).map(PathBuf::from);
     let path = configured.or_else(|| {
         std::env::var_os("PATH").and_then(|paths| {
             std::env::split_paths(&paths)
                 .map(|directory| directory.join(fallback))
-                .find(|path| path.is_file())
+                .find(|path| runnable(path))
         })
     });
     path.and_then(|path| path.canonicalize().ok())
-        .filter(|path| path.is_file())
+        .filter(|path| runnable(path))
         .ok_or_else(|| {
             unavailable(&format!(
                 "Install {fallback} on this System host to sign in."
@@ -133,9 +137,10 @@ impl ClientProcess {
 
     fn spawn_owned(mut command: Command, directory: PrivateDirectory) -> AppResult<Self> {
         command.kill_on_drop(true);
-        let child = command
-            .spawn()
-            .map_err(|_| unavailable("Could not start the subscription sign-in client."))?;
+        let child = command.spawn().map_err(|error| {
+            tracing::warn!(%error, "Could not spawn the subscription sign-in client");
+            unavailable("Could not start the subscription sign-in client.")
+        })?;
         Ok(Self {
             child,
             directory,
