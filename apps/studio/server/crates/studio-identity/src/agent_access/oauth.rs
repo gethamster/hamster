@@ -7,8 +7,8 @@ use axum::{
 };
 use serde_json::{Value, json};
 
+/// Unrecognized parameters are ignored, as RFC 6749 requires; only these round-trip consent.
 #[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct AuthorizationRequest {
     pub response_type: String,
     pub client_id: String,
@@ -20,12 +20,9 @@ pub(super) struct AuthorizationRequest {
     pub resource: Option<String>,
 }
 impl AuthorizationRequest {
-    pub(super) fn validate<'a>(&self, state: &'a AppState) -> AppResult<&'a OAuthClient> {
-        let client = state
-            .config
-            .agent_oauth_clients
-            .iter()
-            .find(|c| c.client_id == self.client_id)
+    pub(super) async fn validate(&self, state: &AppState) -> AppResult<registration::Client> {
+        let client = registration::find(state, &self.client_id)
+            .await?
             .ok_or_else(|| AppError::Invalid("Unknown agent OAuth client.".into()))?;
         if self.response_type != "code"
             || self.code_challenge_method != "S256"
@@ -33,7 +30,10 @@ impl AuthorizationRequest {
             || URL_SAFE_NO_PAD.decode(&self.code_challenge).is_err()
             || !client.redirect_uris.contains(&self.redirect_uri)
             || self.state.as_ref().is_some_and(|s| s.len() > 2048)
-            || self.scope.as_deref().is_some_and(|s| s != "system:access")
+            || self
+                .scope
+                .as_deref()
+                .is_some_and(|s| s.split_whitespace().any(|scope| scope != "system:access"))
             || self
                 .resource
                 .as_ref()
@@ -57,12 +57,16 @@ impl AuthorizationRequest {
 }
 pub(super) async fn metadata(State(state): State<AppState>) -> AppResult<Response> {
     let origin = &state.config.public_origin;
-    Ok(([(header::ACCESS_CONTROL_ALLOW_ORIGIN,"*")],Json(json!({
+    let mut metadata = json!({
         "issuer":origin,"authorization_endpoint":format!("{origin}/oauth/authorize"),
         "token_endpoint":format!("{origin}/oauth/token"),"response_types_supported":["code"],
         "grant_types_supported":["authorization_code"],"code_challenge_methods_supported":["S256"],
         "token_endpoint_auth_methods_supported":["none"],"scopes_supported":["system:access"]
-    }))).into_response())
+    });
+    if registration::open() {
+        metadata["registration_endpoint"] = json!(format!("{origin}/oauth/register"));
+    }
+    Ok(([(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")], Json(metadata)).into_response())
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -76,7 +80,7 @@ pub(super) async fn authorize(
     user: CurrentUser,
     Json(input): Json<Consent>,
 ) -> AppResult<Json<Value>> {
-    let client = input.request.validate(&state)?;
+    let client = input.request.validate(&state).await?;
     if !input.approve {
         return Ok(Json(
             json!({"redirectUrl":input.request.redirect("error","access_denied")?}),
@@ -117,8 +121,8 @@ pub(super) async fn authorize(
         json!({"redirectUrl":input.request.redirect("code",&code)?}),
     ))
 }
+/// Unrecognized parameters (such as an empty `client_secret`) are ignored, as RFC 6749 requires.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct TokenRequest {
     grant_type: String,
     client_id: String,
@@ -137,11 +141,7 @@ pub(super) async fn token(
     if input.grant_type != "authorization_code" {
         return Ok(oauth_error("unsupported_grant_type"));
     }
-    let client = state
-        .config
-        .agent_oauth_clients
-        .iter()
-        .find(|c| c.client_id == input.client_id);
+    let client = registration::find(&state, &input.client_id).await?;
     if client.is_none_or(|c| !c.redirect_uris.contains(&input.redirect_uri)) {
         return Ok(oauth_error("invalid_client"));
     }
@@ -198,6 +198,7 @@ pub(super) async fn token(
     let credential = random()?;
     let remaining:i64=sqlx::query_scalar("UPDATE agent_connections SET token_hash=$2 WHERE id=$1 AND revoked_at IS NULL AND expires_at>now() AND token_hash IS NULL RETURNING floor(extract(epoch FROM expires_at-now()))::bigint")
         .bind(id).bind(hash(&credential)).fetch_optional(&mut *tx).await?.ok_or(AppError::Unauthorized)?;
+    registration::used(&mut tx, &input.client_id).await?;
     tx.commit().await?;
     guard.commit().await?;
     Ok(Json(json!({"access_token":credential,"token_type":"Bearer","expires_in":remaining,"scope":"system:access"})).into_response())

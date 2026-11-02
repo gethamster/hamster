@@ -25,6 +25,7 @@ mod server;
 mod tools;
 
 pub const METADATA_PATH: &str = "/.well-known/oauth-protected-resource/mcp";
+const ROOT_METADATA_PATH: &str = "/.well-known/oauth-protected-resource";
 const SCOPE: &str = "system:access";
 const BODY_MAX_BYTES: usize = 1024 * 1024;
 
@@ -41,6 +42,8 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route_service("/mcp", service(state.clone()))
         .route_layer(middleware::from_fn_with_state(state, authorize))
         .route(METADATA_PATH, get(metadata))
+        // RFC 9728 places `/mcp`'s metadata at METADATA_PATH; some clients probe the root.
+        .route(ROOT_METADATA_PATH, get(metadata))
 }
 
 /// No server sessions: every tool is one request, answered as JSON unless a handler streams

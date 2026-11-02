@@ -2,6 +2,7 @@
 mod connections;
 mod consent;
 mod oauth;
+mod registration;
 
 use crate::{
     AppState,
@@ -29,6 +30,7 @@ pub struct OAuthClient {
 }
 
 pub fn validate_config(config: &crate::config::Config) -> anyhow::Result<()> {
+    registration::validate_setting()?;
     if let Some(secret) = &config.harness_service_secret {
         anyhow::ensure!(
             secret.len() >= 32,
@@ -42,6 +44,11 @@ pub fn validate_config(config: &crate::config::Config) -> anyhow::Result<()> {
                 && client.client_id.len() <= 200
                 && ids.insert(&client.client_id),
             "OAuth client IDs must be nonempty and unique"
+        );
+        anyhow::ensure!(
+            !client.client_id.starts_with(registration::PREFIX),
+            "OAuth client IDs starting with `{}` are reserved for registered clients",
+            registration::PREFIX
         );
         anyhow::ensure!(
             !client.name.trim().is_empty() && client.name.len() <= 200,
@@ -64,6 +71,11 @@ pub fn validate_config(config: &crate::config::Config) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+/// The only page a sign-in may return to: an agent's pending consent on this origin.
+pub(crate) fn consent_return(path: &str) -> Option<&str> {
+    let printable = path.bytes().all(|b| b.is_ascii_graphic() && b != b'\\');
+    (path.starts_with("/oauth/authorize?") && path.len() <= 4096 && printable).then_some(path)
 }
 fn safe_url(url: &url::Url) -> bool {
     let loopback = match url.host() {
@@ -114,6 +126,15 @@ pub fn router() -> Router<AppState> {
             "/oauth/token",
             post(oauth::token).options(|| async { axum::http::StatusCode::NO_CONTENT }),
         )
+        .route(
+            "/oauth/register",
+            post(registration::register)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    registration::BODY_MAX_BYTES,
+                ))
+                .layer(axum::middleware::from_fn(crate::auth::limits::registration))
+                .options(|| async { axum::http::StatusCode::NO_CONTENT }),
+        )
         .layer(axum::middleware::from_fn(no_store))
 }
 async fn no_store(
@@ -121,7 +142,8 @@ async fn no_store(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     let metadata_endpoint = request.uri().path() == "/.well-known/oauth-authorization-server";
-    let token_endpoint = request.uri().path() == "/oauth/token";
+    // Browser-based MCP clients call these cross-origin, without credentials.
+    let token_endpoint = ["/oauth/token", "/oauth/register"].contains(&request.uri().path());
     let mut response = next.run(request).await;
     if token_endpoint || metadata_endpoint {
         response
@@ -390,4 +412,21 @@ pub async fn audit_operation(
         .bind(serde_json::json!({"grantId":grant.id,"clientId":grant.client_id,"operation":operation,"operationId":arguments["operationId"].as_str().filter(|id| studio_core::operation_ids::validate_operation(id).is_ok()),"succeeded":succeeded}))
         .execute(&state.pool).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn sign_in_returns_only_to_consent_on_this_origin() {
+        let ok = |path: &str| super::consent_return(path).is_some();
+        assert!(ok("/oauth/authorize?client_id=dcr_x&state=a%20b"));
+        assert!(!ok("/"));
+        assert!(!ok("//evil.example/oauth/authorize?x"));
+        assert!(!ok("https://evil.example/oauth/authorize?x"));
+        assert!(!ok("/oauth/authorize"));
+        assert!(!ok("/oauth/authorize?x\r\nSet-Cookie: a=b"));
+        assert!(!ok("/oauth/authorize?a b"));
+        assert!(!ok("/oauth/authorize?\\evil"));
+        assert!(!ok(&format!("/oauth/authorize?{}", "a".repeat(5000))));
+    }
 }
