@@ -3,7 +3,6 @@ import type { Session } from "./api";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { ChatComposer } from "./components/ChatComposer";
 import { PageContent } from "./components/PageContent";
-import { PageHeader } from "./components/PageHeader";
 import { Button } from "./components/ui/button";
 import { matchingThreadCommands, threadCommands } from "./thread-command.mjs";
 
@@ -20,13 +19,13 @@ export function NewThreadPage({ value, onChange, onSubmit, disabled = false, pro
     const idea = value.startsWith("/") ? value.replace(/^\/\S*\s*/, "") : value;
     onChange(`${command} ${idea}`); setActive(0); input.current?.focus();
   };
-  return <PageContent aria-label="Start a thread" centered>
-    <PageHeader title="Start a thread" align="center" />
-    {projects.length>0&&<PillPicker ariaLabel="Project" value={projectId} onChange={onProjectChange} options={projects.map(project=>({value:project.id,label:project.name}))}/>}
+  return <PageContent aria-label="Start a thread" centered className="new-thread-page">
+    <h1 className="sr-only">Start a thread</h1>
     <ChatComposer value={value} label="What do you want to work on?" submitLabel="Start thread"
       onSubmit={onSubmit} disabled={disabled} textareaRef={input}
+      controls={projects.length>0&&<PillPicker ariaLabel="Project" value={projectId} onChange={onProjectChange} options={projects.map(project=>({value:project.id,label:project.name}))}/>}
       actions={threadCommands.map(option => ({ label: option.command, onSelect: () => choose(option.command) }))}
-      suggestions={options.length > 0 && <div id={id} role="listbox" aria-label="Thread commands">
+      suggestions={options.length > 0 && <div id={id} role="listbox" aria-label="Thread commands" className="new-thread-commands">
         {options.map((option, index) => <Button key={option.command} id={`${id}-${index}`} type="button"
           role="option" aria-selected={index === active} variant={index === active ? "secondary" : "ghost"} size="sm"
           onMouseDown={event => event.preventDefault()} onClick={() => choose(option.command)}>{option.command}</Button>)}

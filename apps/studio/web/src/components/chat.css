@@ -1,21 +1,24 @@
 .chat-message {
   width: fit-content;
   max-width: 82%;
-  margin-bottom: 18px;
+  margin-bottom: var(--space-4);
 }
 .chat-message-author {
-  font-size: 11px;
+  font-size: var(--text-label);
+  line-height: var(--text-label--line-height);
+  letter-spacing: var(--text-label--letter-spacing);
+  text-transform: uppercase;
+  font-weight: var(--weight-medium);
   color: var(--text-muted);
-  margin: 0 12px 5px;
-  font-weight: 550;
+  margin: 0 var(--space-3) var(--space-1);
 }
 .chat-message p {
   margin: 0;
-  padding: 12px 16px;
-  border-radius: 20px 20px 20px 5px;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-bubble) var(--radius-bubble) var(--radius-bubble) var(--radius-xs);
   background: var(--surface-hover);
-  font-size: 14px;
-  line-height: 1.65;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
   color: var(--text-primary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -27,7 +30,7 @@
   text-align: right;
 }
 .chat-message-outgoing p {
-  border-radius: 20px 20px 5px 20px;
+  border-radius: var(--radius-bubble) var(--radius-bubble) var(--radius-xs) var(--radius-bubble);
   background: var(--action-primary);
   color: var(--action-foreground);
 }
@@ -35,26 +38,71 @@
   color: var(--action-foreground);
   background: var(--action-hover);
 }
+
+/* Composer card, after Studio v1 thread-chat-input: bordered card with
+   8px inset and 8px gaps, `+` left and send right as 32px circles. */
 .chat-composer {
   position: relative;
-  margin-top: 18px;
+  margin-top: var(--space-4);
 }
 .chat-composer-sticky {
   position: sticky;
-  bottom: 16px;
+  bottom: var(--space-4);
 }
-.chat-composer-bar { align-items: flex-end; }
-.chat-composer-add {
+.chat-composer .chat-composer-bar {
+  --field-inset: var(--space-2);
+  align-items: flex-end;
+  border-radius: var(--radius-panel);
+}
+.chat-composer .chat-composer-bar > button {
+  border-radius: 50%;
+}
+.chat-composer .chat-composer-bar button:is(.chat-composer-add, .field-submit) svg {
+  width: var(--space-4);
+  height: var(--space-4);
+}
+.chat-composer .chat-composer-add {
+  border: 1px solid var(--stroke-default);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-primary);
+}
+.chat-composer .chat-composer-add:hover,
+.chat-composer .chat-composer-add[data-popup-open] {
   background: var(--surface-hover);
-  color: var(--text-secondary);
 }
-.chat-composer-add:hover,
-.chat-composer-add[data-popup-open] {
-  background: var(--surface-selected);
+
+/* With inline controls the text takes the first row and `+`, the controls
+   and send share the action row below it (v1's stacked layout). */
+.chat-composer .chat-composer-bar.chat-composer-stacked {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "text text" "controls send";
+  align-items: center;
 }
+.chat-composer .chat-composer-bar.chat-composer-stacked > textarea {
+  grid-area: text;
+  padding-inline: var(--space-2);
+}
+.chat-composer .chat-composer-bar.chat-composer-stacked > .field-submit {
+  grid-area: send;
+}
+.chat-composer-controls {
+  grid-area: controls;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.chat-composer-controls .pill-picker-trigger {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
 .chat-composer-suggestions {
   position: absolute;
-  inset: auto 0 calc(100% + 8px);
+  inset: auto 0 calc(100% + var(--space-2));
   z-index: 25;
 }
 .chat-composer-suggestions .mention-picker {
@@ -62,6 +110,27 @@
 }
 .chat-composer-error {
   color: var(--destructive);
-  font-size: 13px;
-  margin-top: 12px;
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  margin-top: var(--space-3);
+}
+
+/* New thread: v1 home chat column (max-w-2xl), composer at its foot. */
+.page-content.new-thread-page[data-centered] {
+  --page-content-limit: 42rem;
+  justify-content: flex-end;
+}
+.new-thread-commands {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0_5);
+  width: min(20rem, 100%);
+  padding: var(--space-2);
+  border: 1px solid var(--stroke-default);
+  border-radius: var(--radius-panel);
+  background: var(--surface-control);
+  box-shadow: 0 4px 20px rgb(0 0 0 / 10%);
+}
+.new-thread-commands > button {
+  justify-content: flex-start;
 }

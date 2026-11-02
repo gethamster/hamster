@@ -33,6 +33,8 @@ type ChatComposerProps = {
   error?: string;
   recoveryAction?: { label: string; onSelect: () => void };
   sticky?: boolean;
+  /** Compact controls (e.g. a project picker) placed beside `+` in an action row under the text. */
+  controls?: ReactNode;
 };
 
 export function ChatComposer({
@@ -49,6 +51,7 @@ export function ChatComposer({
   error,
   recoveryAction,
   sticky = false,
+  controls,
 }: ChatComposerProps) {
   const input = useRef<HTMLTextAreaElement>(null);
   const focusAfterSubmit = useRef(false);
@@ -114,6 +117,36 @@ export function ChatComposer({
     observer.observe(textarea);
     return () => observer.disconnect();
   }, [value]);
+  const addMenu = actions.length > 0 && (
+    <Menu.Root modal={false}>
+      <Menu.Trigger
+        render={
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="chat-composer-add"
+          />
+        }
+        disabled={disabled}
+        aria-label="Add to thread"
+      >
+        <Plus size={16} aria-hidden="true" />
+      </Menu.Trigger>
+      <ActionMenuContent label="Add to thread">
+        {actions.map((action) => (
+          <Menu.Item
+            key={action.label}
+            className="action-menu-item"
+            onClick={action.onSelect}
+          >
+            {action.icon}
+            <span>{action.label}</span>
+          </Menu.Item>
+        ))}
+      </ActionMenuContent>
+    </Menu.Root>
+  );
   return (
     <form
       className={`chat-composer${sticky ? " chat-composer-sticky" : ""}`}
@@ -130,37 +163,8 @@ export function ChatComposer({
       {suggestions && (
         <div className="chat-composer-suggestions">{suggestions}</div>
       )}
-      <FieldShell className="chat-composer-bar">
-        {actions.length > 0 && (
-          <Menu.Root modal={false}>
-            <Menu.Trigger
-              render={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="chat-composer-add"
-                />
-              }
-              disabled={disabled}
-              aria-label="Add to thread"
-            >
-              <Plus size={18} aria-hidden="true" />
-            </Menu.Trigger>
-            <ActionMenuContent label="Add to thread">
-              {actions.map((action) => (
-                <Menu.Item
-                  key={action.label}
-                  className="action-menu-item"
-                  onClick={action.onSelect}
-                >
-                  {action.icon}
-                  <span>{action.label}</span>
-                </Menu.Item>
-              ))}
-            </ActionMenuContent>
-          </Menu.Root>
-        )}
+      <FieldShell className={`chat-composer-bar${controls ? " chat-composer-stacked" : ""}`}>
+        {!controls && addMenu}
         <textarea
           rows={1}
           maxLength={4000}
@@ -197,6 +201,12 @@ export function ChatComposer({
             }
           }}
         />
+        {controls && (
+          <div className="chat-composer-controls">
+            {addMenu}
+            {controls}
+          </div>
+        )}
         <FieldSubmit label={submitLabel} disabled={disabled || !!recoveryAction || !value.trim()} />
       </FieldShell>
       {hint && (
