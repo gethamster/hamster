@@ -449,14 +449,21 @@ impl Owner {
             .map(|_| ())
     }
 
-    async fn boot(&self, key: &str, binding: &boot::Binding, activation: &Value) -> Result<()> {
+    async fn boot(&mut self, key: &str, binding: &boot::Binding, activation: &Value) -> Result<()> {
         let record = self.store.get(key)?.clone();
         let authority = self.authority(key)?;
         let (name, id) = (
             record.name.as_str(),
             record.sandbox_id.as_deref().unwrap_or(binding.sandbox_id()),
         );
-        let files = boot::prepare(&self.config, binding, activation)?;
+        // A sandbox without the member's Codex sign-in receives it once: on a fresh
+        // sandbox, or on a later boot after the member connected it.
+        let codex = match (binding.thread_id(), &record.member_id) {
+            (Some(_), Some(member)) => boot::codex_sign_in(&self.config.root, member, activation)?
+                .filter(|_| record.binding_id.is_none() || record.codex_sign_in != Some(true)),
+            _ => None,
+        };
+        let files = boot::prepare(&self.config, binding, activation, codex.as_deref())?;
         if let Some(path) = &self.config.runtime_bundle {
             let bundle = bundle::prepare(path, &self.config.root)?;
             self.placement
@@ -504,6 +511,12 @@ impl Owner {
                 &format!("/sandbox/.system-minion/boot/{ready}"),
             )
             .await?;
+        if codex.is_some() {
+            self.store.update(key, |r| Record {
+                codex_sign_in: Some(true),
+                ..r
+            })?;
+        }
         if self.config.runtime_bundle.is_some() {
             let role = if binding.thread_id().is_some() {
                 "minion"

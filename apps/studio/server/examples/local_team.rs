@@ -173,9 +173,6 @@ async fn main() -> anyhow::Result<()> {
             {
                 tracing::warn!(%error, "Conversation transcript sync pending");
             }
-            if let Err(error) = studio::team_work::minion::reconcile_one(&worker_state).await {
-                eprintln!("Thread minion quiescence pending: {error}");
-            }
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
     });

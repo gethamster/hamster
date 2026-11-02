@@ -885,6 +885,11 @@ async fn record_transient_failure(
 /// Direct status requests never call this function or contact the harness.
 pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
     workspace::idle_one(state).await?;
+    // A suspension request becomes quiesced once the thread's history settles,
+    // so the lifecycle owner can stop its environment.
+    if let Err(error) = minion::reconcile_one(state).await {
+        tracing::warn!(%error, "Thread minion quiescence pending");
+    }
     // A sleeping thread environment is not contacted; its stored state is authoritative.
     let row = sqlx::query("SELECT thread_id,conversation_id,actor_id,grant_id,updated_at FROM team_work WHERE state='running' AND updated_at<now()-interval '5 seconds' AND NOT EXISTS(SELECT 1 FROM team_minion_environments e WHERE e.thread_id=team_work.thread_id AND e.phase NOT IN ('active','suspend_requested')) ORDER BY updated_at LIMIT 1")
         .fetch_optional(&state.pool).await?;

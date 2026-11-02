@@ -186,7 +186,7 @@ impl Clients {
         if let Some(route) = &conversation.minion {
             return Ok(self
                 .http
-                .request(method, endpoint(&base(&route.url)?, segments)?)
+                .request(method, endpoint(&environment_route(&route.url)?, segments)?)
                 .header("x-studio-assertion", assertion)
                 .header("x-adam-tenant", &conversation.tenant)
                 .header("x-adam-project", &conversation.backend_project));
@@ -441,6 +441,19 @@ fn optional_base(key: &str) -> AppResult<Option<url::Url>> {
         .ok()
         .map(|v| base(&v))
         .transpose()
+}
+/// A thread or team environment's route, validated when the owner activated it.
+fn environment_route(value: &str) -> AppResult<url::Url> {
+    let url =
+        url::Url::parse(value).map_err(|_| AppError::Unavailable("Invalid backend URL.".into()))?;
+    let name = url
+        .path()
+        .strip_prefix("/sandboxes/")
+        .and_then(|rest| rest.strip_suffix('/'))
+        .ok_or_else(|| AppError::Unavailable("Invalid backend URL.".into()))?;
+    crate::team_work::minion::owner_route(value, name)
+        .map_err(|_| AppError::Unavailable("Invalid backend URL.".into()))?;
+    Ok(url)
 }
 fn base(value: &str) -> AppResult<url::Url> {
     let url =

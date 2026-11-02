@@ -445,6 +445,27 @@ async fn ensure_binding_principal(state: &AppState, binding: Uuid) -> AppResult<
     Ok(())
 }
 
+/// An environment route is the lifecycle owner's private ingress for exactly
+/// that sandbox: HTTPS, or HTTP to loopback or a cluster-local service.
+pub(crate) fn owner_route(route: &str, sandbox_name: &str) -> AppResult<()> {
+    let url = url::Url::parse(route).map_err(|_| AppError::Invalid("Invalid route.".into()))?;
+    let private = url.host_str().is_some_and(|host| {
+        matches!(host, "127.0.0.1" | "localhost") || host.ends_with(".svc.cluster.local")
+    });
+    if !(url.scheme() == "https" || (url.scheme() == "http" && private))
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.path() != format!("/sandboxes/{sandbox_name}/")
+    {
+        return Err(AppError::Invalid(
+            "Environment routes are the lifecycle owner's private ingress.".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Privileged owner operations. Only the host lifecycle owner holds the bearer.
 async fn lifecycle(
     State(state): State<AppState>,
@@ -475,6 +496,7 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
     let thread = id(input, "threadId")?;
     let generation = input["generation"]
         .as_i64()
+        .or_else(|| (action == "retired").then_some(1))
         .filter(|g| *g > 0)
         .ok_or_else(|| AppError::Invalid("Provide the provider generation.".into()))?;
     let mut tx = state.pool.begin().await?;
@@ -489,17 +511,7 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
             let sandbox = text(input, "sandboxId", 256)?;
             let name = text(input, "sandboxName", 256)?;
             let route = text(input, "routeUrl", 256)?;
-            let url =
-                url::Url::parse(route).map_err(|_| AppError::Invalid("Invalid route.".into()))?;
-            if url.scheme() != "http"
-                || url.host_str() != Some("127.0.0.1")
-                || url.path() != "/"
-                || url.query().is_some()
-            {
-                return Err(AppError::Invalid(
-                    "Minion routes are loopback provider forwards.".into(),
-                ));
-            }
+            owner_route(route, name)?;
             let replay = sqlx::query_scalar::<_, Uuid>("SELECT id FROM team_minion_bindings WHERE thread_id=$1 AND generation=$2 AND sandbox_id=$3 AND route_url=$4 AND state='active'")
                 .bind(thread).bind(generation).bind(sandbox).bind(route).fetch_optional(&mut *tx).await?;
             let binding = if let Some(binding) = replay.filter(|_| {
@@ -537,9 +549,19 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                 }
                 binding
             };
-            json!({"bindingId":binding,"key":binding_key(&service_secret()?, binding)?,
+            let mut activation = json!({"bindingId":binding,"key":binding_key(&service_secret()?, binding)?,
                 "threadId":thread,"workspaceId":env.get::<Uuid,_>("workspace_id"),
-                "conversationId":env.get::<Uuid,_>("conversation_id"),"generation":generation})
+                "conversationId":env.get::<Uuid,_>("conversation_id"),"generation":generation});
+            // The owner learns the starter's current Codex revision on every boot and
+            // collects a newly saved sign-in exactly once.
+            let coding = crate::coding_subscriptions::owner_handoff(
+                &mut tx,
+                env.get::<Uuid, _>("actor_id"),
+            )
+            .await?;
+            activation["codexRevision"] = coding["codexRevision"].clone();
+            activation["codexAuth"] = coding["codexAuth"].clone();
+            activation
         }
         "ready" => {
             if current != generation || !matches!(phase.as_str(), "starting" | "active") {
@@ -583,6 +605,20 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
             sqlx::query("UPDATE team_work SET workspace_observation=jsonb_set(jsonb_set(workspace_observation,'{phase}','\"suspended\"'),'{draftCheckpoint}',to_jsonb($2::text)),updated_at=now() WHERE thread_id=$1 AND workspace_observation->>'sandboxId'=$3 AND (workspace_observation->>'generation')::bigint=$4")
                 .bind(thread).bind(&checkpoint).bind(sandbox).bind(generation).execute(&mut *tx).await?;
             json!({"suspended":true,"threadId":thread,"generation":generation,"draftCheckpoint":checkpoint})
+        }
+        "retired" => {
+            // The owner deleted a finished thread's environment.
+            let sandbox = input["sandboxId"].as_str();
+            if env.get::<Option<String>, _>("sandbox_id").as_deref() != sandbox {
+                return Err(AppError::Conflict(
+                    "Thread sandbox identity differs.".into(),
+                ));
+            }
+            sqlx::query("UPDATE team_minion_bindings SET state='revoked',revoked_at=now(),revoke_reason='retired' WHERE thread_id=$1 AND state='active'")
+                .bind(thread).execute(&mut *tx).await?;
+            sqlx::query("UPDATE team_minion_environments SET phase='retired',route_url=NULL,wake_requested_at=NULL,updated_at=now() WHERE thread_id=$1")
+                .bind(thread).execute(&mut *tx).await?;
+            json!({"retired":true,"threadId":thread})
         }
         "lost" => {
             // The owner observed the provider sandbox missing. Revoke its key. A
@@ -652,14 +688,25 @@ async fn replacement_continuation(
 /// Work for the owner: provision, wake on a recorded request, replace a confirmed
 /// lost environment, or stop after quiescence.
 async fn pending(state: &AppState) -> AppResult<Value> {
-    let rows = sqlx::query("SELECT e.thread_id,e.phase,e.generation,e.sandbox_id,e.sandbox_name,e.wake_requested_at,w.workspace_id,w.conversation_id,w.org_id,w.actor_id FROM team_minion_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.phase IN ('requested','quiesced') OR (e.phase IN ('suspended','lost') AND e.wake_requested_at IS NOT NULL) ORDER BY e.updated_at LIMIT 20")
+    // A completed thread whose environment has stopped (or was lost) is retired.
+    let rows = sqlx::query("SELECT e.thread_id,e.phase,e.generation,e.sandbox_id,e.sandbox_name,e.wake_requested_at,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.state='completed' AND e.phase IN ('suspended','lost') AS retire,s.claude_saved_at IS NOT NULL AS claude FROM team_minion_environments e JOIN team_work w ON w.thread_id=e.thread_id LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id WHERE e.phase IN ('requested','quiesced') OR (e.phase IN ('suspended','lost') AND e.wake_requested_at IS NOT NULL) OR (w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL) ORDER BY e.updated_at LIMIT 20")
         .fetch_all(&state.pool).await?;
     let work: Vec<Value> = rows
         .iter()
         .map(|r| {
             let phase: String = r.get("phase");
+            let action = if r.get::<bool, _>("retire") {
+                "retire"
+            } else {
+                match phase.as_str() {
+                    "requested" => "provision",
+                    "quiesced" => "stop",
+                    "lost" => "replace",
+                    _ => "wake",
+                }
+            };
             json!({"threadId":r.get::<Uuid,_>("thread_id"),
-                "action":match phase.as_str(){"requested"=>"provision","quiesced"=>"stop","lost"=>"replace",_=>"wake"},
+                "action":action,"claudeSubscription":r.get::<bool,_>("claude"),
                 "generation":r.get::<i64,_>("generation"),"sandboxId":r.get::<Option<String>,_>("sandbox_id"),
                 "sandboxName":r.get::<Option<String>,_>("sandbox_name"),"workspaceId":r.get::<Uuid,_>("workspace_id"),
                 "conversationId":r.get::<Uuid,_>("conversation_id"),"organizationId":r.get::<Uuid,_>("org_id"),"actorId":r.get::<Uuid,_>("actor_id")})
