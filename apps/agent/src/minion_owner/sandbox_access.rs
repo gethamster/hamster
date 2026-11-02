@@ -130,7 +130,7 @@ impl SandboxAccess {
     async fn wait_ready(&self, authority: &Authority, name: &str, id: &str) -> Result<()> {
         let sandbox = self
             .wait(authority, name, |s| {
-                s.id != id || matches!(s.phase, Phase::Ready | Phase::Failed)
+                s.id != id || matches!(s.phase, Phase::Ready | Phase::Failed | Phase::Deleting)
             })
             .await?;
         ensure!(sandbox.id == id, "OpenShell sandbox identity changed");
@@ -147,6 +147,7 @@ fn phase(value: i32) -> Phase {
         1 => Phase::Provisioning,
         2 => Phase::Ready,
         3 => Phase::Failed,
+        4 => Phase::Deleting,
         6 => Phase::Stopping,
         7 => Phase::Stopped,
         8 => Phase::Starting,

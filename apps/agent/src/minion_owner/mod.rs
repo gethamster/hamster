@@ -12,6 +12,8 @@ mod ingress;
 mod model_relay;
 mod placement;
 mod presence;
+#[cfg(test)]
+mod recovery_tests;
 mod relay;
 mod route;
 mod sandbox_access;
@@ -25,7 +27,7 @@ use presence::Presence;
 use serde_json::{Value, json};
 use state::{Record, Store, workspace_key};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::HashMap,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -58,17 +60,43 @@ struct Owner {
     ingress: Arc<ingress::Ingress>,
     routes: route::Routes,
     model_broker: bool,
-    /// Serving records whose provider presence is not yet established.
-    unverified: BTreeSet<String>,
-    checked_at: Option<Instant>,
-    /// When each record was first seen starting; startup is bounded.
+    /// When each serving environment is next checked against the provider.
+    next_check: HashMap<String, Instant>,
+    /// When each environment was first seen not serving (starting, or its agent
+    /// not answering); this is bounded by STARTUP_WINDOW.
     starting_since: HashMap<String, Instant>,
     /// Paces retries of failed work per thread or project.
     backoff: backoff::Backoff,
 }
 
-/// A sandbox that has not become Ready within this window is not serving.
+/// A sandbox that has not served within this window is not serving.
 const STARTUP_WINDOW: Duration = Duration::from_secs(180);
+/// A serving environment is checked against the provider this often.
+// ponytail: one lookup and one probe per environment per check, sequential; the
+// access rate limit (120/min per tenant) caps this near 30 environments.
+const CHECK_INTERVAL: Duration = Duration::from_secs(30);
+/// An environment that is not yet known to serve is checked this often.
+const RECHECK_INTERVAL: Duration = Duration::from_secs(5);
+
+/// What System wants for one environment (ADR 0010).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Want {
+    /// Serve the current generation, or bring up the next one.
+    Run,
+    /// Stay stopped: a planned suspension or idle workspace.
+    Stop,
+    /// Delete a finished thread's environment.
+    Retire,
+}
+
+fn want(env: &Value) -> Result<Want> {
+    Ok(match text(env, "want")? {
+        "run" => Want::Run,
+        "stop" => Want::Stop,
+        "retire" => Want::Retire,
+        other => bail!("unknown desired state {other}"),
+    })
+}
 
 fn text<'a>(work: &'a Value, field: &str) -> Result<&'a str> {
     work[field]
@@ -118,6 +146,15 @@ impl Owner {
                 std::process::exit(1);
             }
         });
+        Self::with_placement(config, Arc::new(placement), routes)
+    }
+
+    /// An owner over any placement; production connects sandbox access in `new`.
+    fn with_placement(
+        config: Config,
+        placement: Arc<dyn Placement>,
+        routes: route::Routes,
+    ) -> Result<Self> {
         Ok(Self {
             model_broker: crate::model_broker::owner_config()?.is_some(),
             ingress: Arc::new(ingress::Ingress::new(
@@ -125,7 +162,7 @@ impl Owner {
                 config.vault_dir.clone(),
             )?),
             store: Store::open(&config.root)?,
-            placement: Arc::new(placement),
+            placement,
             http: reqwest::Client::builder()
                 .no_proxy()
                 .timeout(Duration::from_secs(30))
@@ -133,8 +170,7 @@ impl Owner {
             tunnels: HashMap::new(),
             relays: HashMap::new(),
             routes,
-            unverified: BTreeSet::new(),
-            checked_at: None,
+            next_check: HashMap::new(),
             starting_since: HashMap::new(),
             backoff: backoff::Backoff::default(),
             config,
@@ -183,35 +219,37 @@ impl Owner {
     }
 
     async fn run(mut self) -> Result<()> {
-        // Restoration must not be skipped while the issuer is starting.
+        // Convergence must not start while the issuer is starting.
         while let Err(error) = self.config.identity.access_token().await {
             self.store
                 .record(json!({"event": "restore_identity_pending",
                 "error": error.to_string()}));
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
-        self.restore().await;
         loop {
-            self.reverify().await;
-            match self.api(json!({"action": "pending"})).await {
-                Ok(pending) => {
-                    for work in pending["work"].as_array().cloned().unwrap_or_default() {
-                        let subject = work
+            match self.api(json!({"action": "desired"})).await {
+                Ok(desired) => {
+                    for env in desired["environments"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default()
+                    {
+                        let subject = env
                             .get("threadId")
-                            .or(work.get("projectId"))
+                            .or(env.get("projectId"))
                             .and_then(Value::as_str)
                             .unwrap_or_default()
                             .to_owned();
                         if !self.backoff.ready(&subject, Instant::now()) {
                             continue;
                         }
-                        match self.dispatch(&work).await {
+                        match self.converge(&env).await {
                             Ok(()) => self.backoff.succeeded(&subject),
                             Err(error) => {
                                 let retry = self.backoff.failed(&subject, Instant::now());
-                                // System retains the request; the journal keeps the reason.
+                                // The desired state is unchanged; the next attempt retries.
                                 self.store.record(json!({"event": "failed",
-                                    "action": work["action"], "subject": subject,
+                                    "want": env["want"], "phase": env["phase"], "subject": subject,
                                     "retryAfterMs": retry.as_millis() as u64,
                                     "error": format!("{error:#}").chars().take(300).collect::<String>()}));
                             }
@@ -219,7 +257,7 @@ impl Owner {
                     }
                 }
                 Err(error) => {
-                    // System may be restarting; its durable requests stay pending.
+                    // System may be restarting; its desired state is durable.
                     self.store.record(json!({"event": "poll_unavailable",
                         "error": format!("{error:#}").chars().take(200).collect::<String>()}));
                     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -229,17 +267,48 @@ impl Owner {
         }
     }
 
-    async fn dispatch(&mut self, work: &Value) -> Result<()> {
-        match text(work, "action")? {
-            "provision" => self.provision(work).await,
-            "wake" => self.wake(work).await,
-            "replace" => self.replace(work).await,
-            "stop" => self.stop(work).await,
-            "provision_workspace" => self.provision_workspace(work).await,
-            "stop_workspace" => self.stop_workspace(work).await,
-            "wake_workspace" => self.wake_workspace(work).await,
-            "retire" => self.retire(work).await,
-            other => bail!("unknown lifecycle action {other}"),
+    /// Moves one environment toward System's desired state (ADR 0010). A phase
+    /// that needs a new generation acts at once; a serving one is checked against
+    /// the provider on its schedule, and a loss is reported for System to fence.
+    async fn converge(&mut self, env: &Value) -> Result<()> {
+        let workspace = env["kind"] == "workspace";
+        let key = if workspace {
+            workspace_key(text(env, "projectId")?)
+        } else {
+            text(env, "threadId")?.to_owned()
+        };
+        // System's authority is the source: a record written before placement
+        // authority, or by another owner, adopts it.
+        if let Some(record) = self.store.records.get(&key).cloned()
+            && record.authority.is_none()
+        {
+            let authority = if workspace {
+                workspace_authority(env)?
+            } else {
+                thread_authority(env)?
+            };
+            self.store.update(&key, |r| Record {
+                authority: Some(authority),
+                ..r
+            })?;
+        }
+        match (want(env)?, workspace, text(env, "phase")?) {
+            (Want::Retire, false, _) => self.retire(env).await,
+            (Want::Run, false, "requested" | "suspended" | "lost") => self.recover(env).await,
+            (Want::Run, true, "requested" | "lost") => self.provision_workspace(env).await,
+            (Want::Run, true, "suspended") => self.wake_workspace(env).await,
+            (Want::Run, _, _) => {
+                let generation = env["generation"].as_i64().context("generation")?;
+                self.check(&key, generation).await;
+                Ok(())
+            }
+            (Want::Stop, false, "quiesced" | "suspending") => self.stop(env).await,
+            (Want::Stop, true, "idle" | "stopping") => self.stop_workspace(env).await,
+            // Stopped as System wants; nothing to do until it asks to run again.
+            (Want::Stop, _, _) | (Want::Retire, true, _) => {
+                self.next_check.remove(&key);
+                Ok(())
+            }
         }
     }
 
@@ -255,64 +324,106 @@ impl Owner {
         (base..).find(|port| !used.contains(port)).unwrap_or(base)
     }
 
-    async fn provision(&mut self, work: &Value) -> Result<()> {
-        let thread = text(work, "threadId")?;
-        if self.store.records.contains_key(thread) {
-            bail!("thread already has a provider record; reconcile explicitly");
+    /// Brings up a thread's next generation: the first one, a wake, or a
+    /// replacement. The recorded sandbox is reused while it exists, so its files
+    /// survive; otherwise a new sandbox is created. System fences every
+    /// generation, so a stale or concurrent owner cannot activate.
+    async fn recover(&mut self, env: &Value) -> Result<()> {
+        let thread = text(env, "threadId")?;
+        let generation = env["generation"].as_i64().context("generation")? + 1;
+        if let Some(prior) = self.store.records.get(thread).cloned()
+            && let Some(sandbox) = prior.sandbox_id.clone()
+        {
+            match self.presence(&prior).await {
+                Presence::Ready | Presence::Stopped => {
+                    self.unforward(thread).await;
+                    self.placement
+                        .start(&self.authority(thread)?, &prior.name, &sandbox)
+                        .await?;
+                    self.store
+                        .record(json!({"event": "restarted", "threadId": thread,
+                        "sandboxId": sandbox, "generation": generation}));
+                    return self.start_thread(thread, &sandbox, generation).await;
+                }
+                Presence::Unknown(error) => bail!("provider presence unknown: {error}"),
+                // Stuck in another phase: a provider restart keeps its files; one that
+                // does not come back is deleted (its key is already revoked).
+                Presence::Starting(_) => {
+                    self.unforward(thread).await;
+                    let authority = self.authority(thread)?;
+                    let restarted = async {
+                        self.placement
+                            .stop(&authority, &prior.name, &sandbox)
+                            .await?;
+                        self.placement
+                            .start(&authority, &prior.name, &sandbox)
+                            .await
+                    }
+                    .await;
+                    match restarted {
+                        Ok(()) => {
+                            self.store
+                                .record(json!({"event": "restarted", "threadId": thread,
+                                "sandboxId": sandbox, "generation": generation}));
+                            return self.start_thread(thread, &sandbox, generation).await;
+                        }
+                        Err(error) => {
+                            self.store.record(json!({"event": "restart_failed", "threadId": thread,
+                                "error": format!("{error:#}").chars().take(200).collect::<String>()}));
+                            self.placement
+                                .delete(&authority, &prior.name, &sandbox)
+                                .await?;
+                        }
+                    }
+                }
+                Presence::Missing(_) => {}
+            }
         }
-        let authority = thread_authority(work)?;
-        let record = Record {
-            name: format!("tm-{}", compact(thread)),
-            port: self.free_port(self.config.first_port),
-            workspace_id: Some(text(work, "workspaceId")?.to_owned()),
-            member_id: Some(authority.actor.clone()),
-            authority: Some(authority),
-            ..Record::default()
-        };
-        self.store.put(thread, record.clone())?;
-        let sandbox = self.create_thread_sandbox(thread, &record, work).await?;
-        self.start_thread(thread, &sandbox, 1).await
-    }
-
-    /// Replaces a provider-confirmed lost thread environment (ADR 0010): a new
-    /// sandbox under a generation-suffixed name, the next generation, and the
-    /// lost record retained. System refuses a stale or concurrent replacement.
-    async fn replace(&mut self, work: &Value) -> Result<()> {
-        let thread = text(work, "threadId")?;
-        let prior = self.store.get(thread)?.clone();
-        let lost = text(work, "sandboxId")?;
-        if prior.sandbox_id.as_deref() != Some(lost) {
-            bail!("System and owner sandbox identities differ");
-        }
-        let generation = work["generation"].as_i64().context("generation")? + 1;
-        // Only replace what the provider still confirms missing.
-        if !matches!(self.presence(&prior).await, Presence::Missing(_)) {
-            bail!("the recorded sandbox is not confirmed missing; refusing replacement");
-        }
-        let authority = match prior.authority.clone() {
-            Some(authority) => authority,
-            None => thread_authority(work)?,
-        };
+        let authority = thread_authority(env)?;
+        let prior = self.store.records.get(thread).cloned();
         self.unforward(thread).await;
-        let retired = serde_json::to_value(Record {
-            replaced: vec![],
-            ..prior.clone()
-        })?;
-        let record = Record {
-            name: format!("tm-{}-{generation}", compact(thread)),
-            port: prior.port,
-            relay_port: prior.relay_port,
-            workspace_id: prior.workspace_id.clone(),
-            member_id: Some(authority.actor.clone()),
-            authority: Some(authority),
-            replaced: prior.replaced.iter().cloned().chain([retired]).collect(),
-            ..Record::default()
+        let record = match &prior {
+            // An unrecorded launch is retried under its journaled name.
+            Some(prior) if prior.sandbox_id.is_none() => prior.clone(),
+            Some(prior) => Record {
+                name: format!("tm-{}-{generation}", compact(thread)),
+                port: prior.port,
+                relay_port: prior.relay_port,
+                workspace_id: prior.workspace_id.clone(),
+                member_id: Some(authority.actor.clone()),
+                authority: Some(authority),
+                replaced: prior
+                    .replaced
+                    .iter()
+                    .cloned()
+                    .chain([serde_json::to_value(Record {
+                        replaced: vec![],
+                        ..prior.clone()
+                    })?])
+                    .collect(),
+                ..Record::default()
+            },
+            // Later generations never reuse the first name a leftover may still hold.
+            None => Record {
+                name: if generation == 1 {
+                    format!("tm-{}", compact(thread))
+                } else {
+                    format!("tm-{}-{generation}", compact(thread))
+                },
+                port: self.free_port(self.config.first_port),
+                workspace_id: Some(text(env, "workspaceId")?.to_owned()),
+                member_id: Some(authority.actor.clone()),
+                authority: Some(authority),
+                ..Record::default()
+            },
         };
         self.store.put(thread, record.clone())?;
-        let sandbox = self.create_thread_sandbox(thread, &record, work).await?;
-        self.store
-            .record(json!({"event": "replaced", "threadId": thread,
-            "lostSandboxId": lost, "sandboxId": sandbox, "generation": generation}));
+        let sandbox = self.create_thread_sandbox(thread, &record, env).await?;
+        if let Some(lost) = prior.and_then(|p| p.sandbox_id) {
+            self.store
+                .record(json!({"event": "replaced", "threadId": thread,
+                "lostSandboxId": lost, "sandboxId": sandbox, "generation": generation}));
+        }
         self.start_thread(thread, &sandbox, generation).await
     }
 
@@ -358,23 +469,6 @@ impl Owner {
         Ok(sandbox.id)
     }
 
-    async fn wake(&mut self, work: &Value) -> Result<()> {
-        let thread = text(work, "threadId")?;
-        let record = self.store.get(thread)?.clone();
-        let sandbox = record.sandbox_id.as_deref().unwrap_or_default();
-        if work["sandboxId"].as_str() != Some(sandbox) {
-            bail!("System and owner sandbox identities differ");
-        }
-        self.placement
-            .start(&self.authority(thread)?, &record.name, sandbox)
-            .await?;
-        let previous = work["generation"].as_i64().context("generation")?;
-        self.store
-            .record(json!({"event": "woke", "threadId": thread,
-            "sandboxId": sandbox, "previousGeneration": previous, "generation": previous + 1}));
-        self.start_thread(thread, sandbox, previous + 1).await
-    }
-
     async fn start_thread(&mut self, thread: &str, sandbox: &str, generation: i64) -> Result<()> {
         let started = std::time::Instant::now();
         let record = self.store.get(thread)?.clone();
@@ -418,8 +512,13 @@ impl Owner {
         let generation = work["generation"].as_i64().context("generation")?;
         let record = self.store.get(thread)?.clone();
         let sandbox = record.sandbox_id.clone().context("no recorded sandbox")?;
-        self.api(json!({"action": "acknowledge", "threadId": thread, "generation": generation}))
+        // An owner that stopped after acknowledging resumes at the stop.
+        if work["phase"] == "quiesced" {
+            self.api(
+                json!({"action": "acknowledge", "threadId": thread, "generation": generation}),
+            )
             .await?;
+        }
         self.unforward(thread).await;
         let stopped = self
             .placement
@@ -525,13 +624,6 @@ impl Owner {
         let key = workspace_key(project);
         let generation = work["generation"].as_i64().context("generation")? + 1;
         let prior = self.store.records.get(&key).cloned();
-        if prior
-            .as_ref()
-            .is_some_and(|record| record.sandbox_id.is_some())
-            && work["replacing"].is_null()
-        {
-            bail!("workspace already has a provider record; reconcile explicitly");
-        }
         if let Some(sandbox) = prior.as_ref().and_then(|p| p.sandbox_id.clone()) {
             // A lost agent in a surviving sandbox boots its next generation in
             // place, keeping its identity and drafts.
@@ -722,13 +814,10 @@ impl Owner {
             .record(json!({"event": "workspace_created", "projectId": project,
             "sandboxName": record.name, "sandboxId": sandbox.id,
             "template": placement::WORKSPACE_TEMPLATE}));
-        self.boot_workspace(project, &sandbox.id, generation)
-            .await?;
-        self.delete_replaced(&key).await;
-        Ok(())
+        self.boot_workspace(project, &sandbox.id, generation).await
     }
 
-    /// Replaced workspace environments are deleted once their successor serves.
+    /// Replaced workspace environments are deleted once a successor serves.
     async fn delete_replaced(&mut self, key: &str) {
         let Ok(record) = self.store.get(key).cloned() else {
             return;
@@ -807,42 +896,30 @@ impl Owner {
             .record(json!({"event": "workspace_ready", "projectId": project,
             "sandboxName": record.name, "sandboxId": sandbox, "generation": generation,
             "bindingId": binding.binding_id, "seconds": started.elapsed().as_secs_f64()}));
+        // On every serving boot, including an in-place retry after a failed one.
+        self.delete_replaced(&key).await;
         Ok(())
     }
 
-    /// Restarted owner: reopen tunnels and routes for generations still serving,
-    /// report provider-confirmed loss, and keep checking anything the provider
-    /// could not yet answer for (ADR 0010).
-    async fn restore(&mut self) {
-        let keys: Vec<String> = self
-            .store
-            .records
-            .iter()
-            .filter(|(_, r)| r.generation.is_some())
-            .map(|(k, _)| k.clone())
-            .collect();
-        for key in keys {
-            if !self.reconcile(&key, "owner restart").await {
-                self.unverified.insert(key);
-            }
-        }
-    }
-
-    /// Re-asks the provider about unverified records at most every five seconds.
-    async fn reverify(&mut self) {
-        if self.unverified.is_empty()
-            || self
-                .checked_at
-                .is_some_and(|at| at.elapsed() < Duration::from_secs(5))
+    /// Checks one serving environment when it is due: every CHECK_INTERVAL while
+    /// it serves, every RECHECK_INTERVAL while it does not. The first check after
+    /// an owner restart reopens its tunnels and routes.
+    async fn check(&mut self, key: &str, generation: i64) {
+        if self
+            .next_check
+            .get(key)
+            .is_some_and(|at| Instant::now() < *at)
         {
             return;
         }
-        self.checked_at = Some(Instant::now());
-        for key in std::mem::take(&mut self.unverified) {
-            if !self.reconcile(&key, "retry").await {
-                self.unverified.insert(key);
-            }
-        }
+        let serving = self.observe(key, generation).await;
+        let wait = if serving {
+            CHECK_INTERVAL
+        } else {
+            RECHECK_INTERVAL
+        };
+        self.next_check
+            .insert(key.to_owned(), Instant::now() + wait);
     }
 
     async fn presence(&self, record: &Record) -> Presence {
@@ -857,107 +934,102 @@ impl Owner {
         presence::classify(record.sandbox_id.as_deref(), lookup)
     }
 
-    /// Establishes one serving record's state; true when nothing is left to check.
-    async fn reconcile(&mut self, key: &str, cause: &str) -> bool {
+    /// Compares one environment System wants serving with the provider; true when
+    /// it serves. A sandbox that cannot serve is reported lost.
+    /// The generation is System's: an owner that stopped mid-boot never recorded it.
+    async fn observe(&mut self, key: &str, generation: i64) -> bool {
+        // No record (lost owner state, or another host): nothing here can serve it.
         let Some(record) = self.store.records.get(key).cloned() else {
-            return true;
-        };
-        let Some(generation) = record.generation else {
-            return true;
+            let reason = "the owner holds no record of this environment";
+            self.report_lost(key, &Record::default(), generation, reason)
+                .await;
+            return false;
         };
         let observed = self.presence(&record).await;
-        if !matches!(observed, Presence::Starting(_)) {
+        // An unanswered lookup says nothing about the sandbox: keep the window.
+        if !matches!(
+            observed,
+            Presence::Starting(_) | Presence::Ready | Presence::Unknown(_)
+        ) {
             self.starting_since.remove(key);
         }
         match observed {
-            Presence::Missing(reason) => self.report_lost(key, &record, generation, reason).await,
+            Presence::Missing(reason) => {
+                self.report_lost(key, &record, generation, reason).await;
+                false
+            }
             Presence::Unknown(error) => {
                 self.store
                     .record(json!({"event": "presence_unknown", "subject": key,
-                    "generation": generation, "cause": cause, "error": error}));
+                    "generation": generation, "error": error}));
                 false
             }
             Presence::Starting(phase) => {
-                let since = *self
-                    .starting_since
-                    .entry(key.to_owned())
-                    .or_insert_with(Instant::now);
-                if since.elapsed() < STARTUP_WINDOW {
-                    self.store
-                        .record(json!({"event": "presence_starting", "subject": key,
-                        "generation": generation, "cause": cause, "phase": phase}));
-                    return false;
-                }
-                // Present but never serving: a workspace is replaced; a thread is held
-                // for explicit recovery because its sandbox is not confirmed missing.
-                self.starting_since.remove(key);
-                let reason = format!("sandbox stayed {phase} beyond the startup window");
-                if record.is_workspace() {
-                    self.report_lost(key, &record, generation, &reason).await
-                } else {
-                    self.report_unserving_thread(key, generation, &reason).await
-                }
+                self.not_serving(key, &record, generation, &format!("sandbox stayed {phase}"))
+                    .await;
+                false
             }
-            // System's suspension and wake records own a stopped environment.
-            Presence::Stopped => true,
+            // System wants it serving, so this stop was not planned.
+            Presence::Stopped => {
+                self.report_lost(key, &record, generation, "sandbox stopped outside System")
+                    .await;
+                false
+            }
             Presence::Ready => {
-                if let Err(error) = self.forward(key).await {
-                    self.store.record(json!({"event": "forward_pending", "subject": key,
-                        "cause": cause, "error": format!("{error:#}").chars().take(200).collect::<String>()}));
+                // Open tunnels are kept: a check must not interrupt live traffic.
+                if !self.tunnels.contains_key(key)
+                    && let Err(error) = self.forward(key).await
+                {
+                    self.store
+                        .record(json!({"event": "forward_pending", "subject": key,
+                        "error": format!("{error:#}").chars().take(200).collect::<String>()}));
                     return false;
                 }
-                if let Some(binding) = &record.binding_id {
+                if !self.relays.contains_key(key)
+                    && let Some(binding) = &record.binding_id
+                {
                     let _ = self.start_relay(key, binding, generation);
                     let _ = self.publish_route(key);
                 }
-                if record.is_workspace()
-                    && boot::healthy(&self.http, record.port, 20).await.is_err()
-                {
-                    return self
-                        .report_lost(key, &record, generation, "workspace agent not serving")
-                        .await;
+                // One probe: each opens a placement connection, which access rate-limits.
+                if boot::healthy(&self.http, record.port, 1).await.is_ok() {
+                    self.starting_since.remove(key);
+                    return true;
                 }
-                true
-            }
-        }
-    }
-
-    /// Holds a thread whose sandbox exists but never served: System revokes the
-    /// generation and blocks the work for explicit recovery (no automatic replacement).
-    async fn report_unserving_thread(&mut self, key: &str, generation: i64, reason: &str) -> bool {
-        self.unforward(key).await;
-        match self
-            .api(
-                json!({"action": "lost", "threadId": key, "generation": generation,
-                "reason": reason}),
-            )
-            .await
-        {
-            Ok(_) => {
-                self.store
-                    .record(json!({"event": "thread_unserving", "subject": key,
-                    "generation": generation, "reason": reason}));
-                true
-            }
-            Err(error) if format!("{error:#}").contains("409") => true,
-            Err(error) => {
-                self.store.record(json!({"event": "recovery_pending", "subject": key,
-                    "generation": generation, "error": format!("{error:#}").chars().take(200).collect::<String>()}));
+                self.not_serving(key, &record, generation, "agent did not answer")
+                    .await;
                 false
             }
         }
     }
 
-    /// Records loss with System, which fences the generation and revokes its key.
-    /// System then requests a replacement: `provision_workspace` for a workspace,
-    /// `replace` for a thread. True once System holds the outcome.
-    async fn report_lost(
-        &mut self,
-        key: &str,
-        record: &Record,
-        generation: i64,
-        reason: &str,
-    ) -> bool {
+    /// A sandbox that exists but does not serve gets STARTUP_WINDOW to recover,
+    /// then is reported lost. Recovery decides whether the same sandbox can serve.
+    async fn not_serving(&mut self, key: &str, record: &Record, generation: i64, state: &str) {
+        let since = match self.starting_since.get(key) {
+            Some(since) => *since,
+            None => {
+                // Journal the window once; rechecks every five seconds add nothing.
+                self.store
+                    .record(json!({"event": "not_serving", "subject": key,
+                    "generation": generation, "state": state}));
+                *self
+                    .starting_since
+                    .entry(key.to_owned())
+                    .or_insert_with(Instant::now)
+            }
+        };
+        if since.elapsed() >= STARTUP_WINDOW {
+            self.starting_since.remove(key);
+            let reason = format!("{state} beyond the startup window");
+            self.report_lost(key, record, generation, &reason).await;
+        }
+    }
+
+    /// Reports that an environment System wants serving cannot serve. System
+    /// fences the generation, revokes its key and asks for the next one, which
+    /// recovery brings up. A refusal means System no longer wants it serving.
+    async fn report_lost(&mut self, key: &str, record: &Record, generation: i64, reason: &str) {
         self.unforward(key).await;
         let (event, body) = match key.strip_prefix("workspace:") {
             Some(project) => (
@@ -967,31 +1039,17 @@ impl Owner {
             ),
             None => (
                 "thread_lost",
-                // The owner reports only provider-confirmed thread loss, which
-                // asks System for one replacement generation.
                 json!({"action": "lost", "threadId": key, "generation": generation,
-                    "reason": reason, "confirmed": true}),
+                    "reason": reason}),
             ),
         };
-        match self.api(body).await {
-            Ok(_) => {
-                self.store.record(json!({"event": event, "subject": key,
-                    "sandboxId": record.sandbox_id, "generation": generation, "reason": reason}));
-                true
-            }
-            // A newer generation or an already recorded loss: System holds the outcome.
-            Err(error) if format!("{error:#}").contains("409") => {
-                self.store
-                    .record(json!({"event": "loss_already_recorded", "subject": key,
-                    "generation": generation}));
-                true
-            }
-            Err(error) => {
-                self.store.record(json!({"event": "recovery_pending", "subject": key,
-                    "generation": generation, "error": format!("{error:#}").chars().take(200).collect::<String>()}));
-                false
-            }
-        }
+        let outcome = match self.api(body).await {
+            Ok(_) => event,
+            Err(error) if format!("{error:#}").contains("409") => "loss_refused",
+            Err(_) => "loss_report_pending",
+        };
+        self.store.record(json!({"event": outcome, "subject": key,
+            "sandboxId": record.sandbox_id, "generation": generation, "reason": reason}));
     }
 
     /// Opens owner-local tunnels to the agent and relay ports of one environment.
