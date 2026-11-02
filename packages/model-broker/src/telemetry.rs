@@ -148,6 +148,7 @@ impl RequestTrace {
         }
         let end = self.started.elapsed().as_nanos();
         let duration = start.elapsed().as_nanos();
+        self.number(&format!("{name}.duration_ms"), duration as f64 / 1e6);
         self.stages.push(json!({"traceId":self.trace_id,"spanId":&Uuid::new_v4().simple().to_string()[..16],"parentSpanId":self.span_id,"name":name,"kind":3,"startTimeUnixNano":(self.unix_nanos+end.saturating_sub(duration)).to_string(),"endTimeUnixNano":(self.unix_nanos+end).to_string()}));
     }
     pub fn chunk(&mut self, content: bool) {
