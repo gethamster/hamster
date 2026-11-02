@@ -123,6 +123,23 @@ async fn create(
 ) -> AppResult<Response> {
     let (tenant, backend) = scope(&state, user.user_id, org, project, true).await?;
     let client = Clients::configured(org)?;
+    let thread = crate::workspace::create_thread_as(
+        &state,
+        user.user_id,
+        crate::workspace::CreateThread {
+            org_id: org,
+            project_id: Some(project),
+            idea: "Telemetry investigations".into(),
+            thread_kind: "work".into(),
+            parent_thread_ids: vec![],
+            operation_id: format!("telemetry-diagnostics:{project}"),
+        },
+    )
+    .await?;
+    let thread_id = thread["id"]
+        .as_str()
+        .ok_or_else(|| AppError::Unavailable("Diagnostic thread was not created.".into()))?;
+    client.signals(&backend,&tenant,&["v1","telemetry","sources"],&input.operation_id.to_string(),&json!({"project_id":backend,"scope":"product","environment":input.environment,"thread_id":thread_id})).await?;
     let result=client.signals(&backend,&tenant,&["v1","telemetry","credentials"],&input.operation_id.to_string(),&json!({"project_id":backend,"scope":"product","environment":input.environment,"name":input.name})).await?;
     Ok(private(result))
 }
