@@ -108,6 +108,8 @@ async fn admit(
     model: Option<&str>,
 ) -> Result<Response, StatusCode> {
     let mut timing = broker.telemetry.request();
+    timing.inherit(headers.get("traceparent").and_then(|v| v.to_str().ok()));
+    let traceparent = timing.context_header();
     let admission_started = std::time::Instant::now();
     let service = bearer(&headers, "x-model-service-authorization")?;
     if service.len() != 64 || !service.bytes().all(|c| c.is_ascii_hexdigit()) {
@@ -199,6 +201,7 @@ async fn admit(
                 .bearer_auth(credential.as_str())
                 .header("content-type", "application/json")
                 .header("accept", "text/event-stream")
+                .header("traceparent", &traceparent)
                 .header("anthropic-version", "2023-06-01")
                 .body(bytes.clone())
                 .send()

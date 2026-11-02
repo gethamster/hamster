@@ -64,6 +64,7 @@ impl Telemetry {
                 .unwrap_or_default()
                 .as_nanos(),
             trace_id: Uuid::new_v4().simple().to_string(),
+            parent_span_id: String::new(),
             span_id: Uuid::new_v4().simple().to_string()[..16].to_string(),
             attributes: Vec::new(),
             stages: Vec::new(),
@@ -81,6 +82,7 @@ pub(crate) struct RequestTrace {
     started: Instant,
     unix_nanos: u128,
     trace_id: String,
+    parent_span_id: String,
     span_id: String,
     attributes: Vec<Value>,
     stages: Vec<Value>,
@@ -92,6 +94,28 @@ pub(crate) struct RequestTrace {
     downstream: Duration,
 }
 impl RequestTrace {
+    pub fn inherit(&mut self, value: Option<&str>) {
+        let Some(value) = value else {
+            return;
+        };
+        let fields = value.split('-').collect::<Vec<_>>();
+        if fields.len() == 4
+            && fields[0] == "00"
+            && fields[1].len() == 32
+            && fields[2].len() == 16
+            && matches!(fields[3], "00" | "01")
+            && fields[1..3].iter().all(|part| {
+                part.bytes().all(|b| b.is_ascii_hexdigit()) && part.bytes().any(|b| b != b'0')
+            })
+        {
+            self.trace_id = fields[1].to_ascii_lowercase();
+            self.parent_span_id = fields[2].to_ascii_lowercase();
+        }
+    }
+    pub fn context_header(&self) -> String {
+        format!("00-{}-{}-01", self.trace_id, self.span_id)
+    }
+
     pub fn bind(&mut self, lease: &Lease) {
         self.outcome = "unknown";
         for (key, value) in [
@@ -173,7 +197,7 @@ impl Drop for RequestTrace {
             "inference.downstream_wait_ms",
             self.downstream.as_secs_f64() * 1000.0,
         );
-        self.stages.push(json!({"traceId":self.trace_id,"spanId":self.span_id,"name":"gen_ai.client.inference","kind":3,"startTimeUnixNano":self.unix_nanos.to_string(),"endTimeUnixNano":(self.unix_nanos+self.started.elapsed().as_nanos()).to_string(),"attributes":self.attributes,"status":{"code":if self.outcome=="completed"{1}else{2}}}));
+        self.stages.push(json!({"traceId":self.trace_id,"spanId":self.span_id,"parentSpanId":self.parent_span_id,"name":"gen_ai.client.inference","kind":3,"startTimeUnixNano":self.unix_nanos.to_string(),"endTimeUnixNano":(self.unix_nanos+self.started.elapsed().as_nanos()).to_string(),"attributes":self.attributes,"status":{"code":if self.outcome=="completed"{1}else{2}}}));
         let body = json!({"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"model-broker"}}]},"scopeSpans":[{"scope":{"name":"system.model-broker"},"spans":self.stages}]}]});
         if send.try_send(body).is_err() {
             tracing::warn!("Model telemetry queue full; sample dropped");
