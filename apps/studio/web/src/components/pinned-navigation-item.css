@@ -5,7 +5,7 @@
   transition: background-color var(--duration-fast) var(--ease-standard);
 }
 .pinned-nav-item:hover,
-.pinned-nav-item:focus-within { background: var(--surface-hover); }
+.pinned-nav-item:has(:focus-visible) { background: var(--surface-hover); }
 .pinned-nav-item[data-active="true"] { background: var(--surface-selected); }
 .workspace-nav nav .pinned-nav-open { width: 100%; }
 .workspace-nav nav .pinned-nav-open,
@@ -50,12 +50,12 @@
 }
 .workspace-nav .pinned-nav-unpin:hover { background: var(--surface-control); }
 .pinned-nav-item:hover .pinned-nav-unpin,
-.pinned-nav-item:focus-within .pinned-nav-unpin {
+.pinned-nav-item:has(:focus-visible) .pinned-nav-unpin {
   opacity: 1;
   pointer-events: auto;
 }
 .pinned-nav-item:hover .pinned-nav-open,
-.pinned-nav-item:focus-within .pinned-nav-open { padding-right: var(--space-8); }
+.pinned-nav-item:has(:focus-visible) .pinned-nav-open { padding-right: var(--space-8); }
 @media (hover: none), (pointer: coarse) {
   .workspace-nav .pinned-nav-unpin { opacity: 1; pointer-events: auto; }
   .workspace-nav nav .pinned-nav-open { padding-right: var(--space-12); }

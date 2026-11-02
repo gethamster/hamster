@@ -95,7 +95,7 @@
 .workspace-nav .nav-title-row > button:first-child { flex: 1; }
 .workspace-nav .nav-title-row[data-active] { background: var(--surface-selected); }
 .workspace-nav .nav-title-row:hover,
-.workspace-nav .nav-title-row:focus-within { background: var(--hover-solid); }
+.workspace-nav .nav-title-row:has(:focus-visible) { background: var(--hover-solid); }
 .workspace-nav .nav-title-row > button:first-child,
 .workspace-nav .nav-title-row > button:first-child:hover { background: transparent; }
 .workspace-nav .nav-title-row > .nav-new-thread {
@@ -109,7 +109,7 @@
   justify-content: center;
 }
 .workspace-nav .nav-title-row:hover > .nav-new-thread,
-.workspace-nav .nav-title-row:focus-within > .nav-new-thread { background: var(--surface-control); }
+.workspace-nav .nav-title-row:has(:focus-visible) > .nav-new-thread { background: var(--surface-control); }
 
 /* Small uppercase muted group label (v1 SidebarGroupLabel). */
 .nav-section-label {

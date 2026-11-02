@@ -17,19 +17,8 @@ html {
   padding: var(--page-top) var(--page-gutter) var(--page-bottom);
   border: 1px solid color-mix(in oklab, var(--stroke-default) 50%, transparent);
   border-radius: var(--radius-panel);
-  /* v1 workspace card wash: darker toward the sidebar, lighter toward the open page. */
-  background: linear-gradient(
-    to right,
-    color-mix(in oklab, var(--muted) 55%, var(--card)),
-    var(--card)
-  );
-}
-.dark .page-shell {
-  background: linear-gradient(
-    to right,
-    var(--card),
-    color-mix(in oklab, var(--muted) 40%, var(--card))
-  );
+  /* Flat card surface. v1's horizontal wash banded across wide panels. */
+  background: var(--surface-panel);
 }
 
 @media (max-width: 800px) {
