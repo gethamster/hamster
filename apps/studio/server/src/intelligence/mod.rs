@@ -838,6 +838,17 @@ pub async fn execute(
     {
         return Err(AppError::Forbidden);
     }
+    if context
+        .capabilities
+        .iter()
+        .any(|cap| cap == read_only::DIAGNOSIS_MARKER)
+        && !matches!(
+            capability,
+            "context" | "signals.investigate" | "invocation.finish" | "invocation.get"
+        )
+    {
+        return Err(AppError::Forbidden);
+    }
     if capability.starts_with("workspace.action.") {
         return Err(AppError::Forbidden);
     }

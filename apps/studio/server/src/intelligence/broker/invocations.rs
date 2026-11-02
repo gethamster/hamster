@@ -59,7 +59,15 @@ async fn context_mode(
         &row.get::<String, _>("action"),
         &row.get::<Value, _>("arguments"),
     )? {
-        crate::intelligence::read_only::narrow(&mut ctx);
+        if row
+            .get::<Value, _>("arguments")
+            .get("signalsDiagnosis")
+            .is_some()
+        {
+            crate::intelligence::read_only::narrow_diagnosis(&mut ctx);
+        } else {
+            crate::intelligence::read_only::narrow(&mut ctx);
+        }
     }
     let closing = if require_grant {
         crate::intelligence::routines::ceiling::apply(&scoped, &mut ctx).await?
