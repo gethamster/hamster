@@ -465,6 +465,19 @@ impl Owner {
             .into_iter()
             .chain(subscribed.then_some(member.clone()))
             .chain(self.selected_model_providers(work))
+            // The project's installation token and the member's GitHub token, as
+            // Studio names them for this thread; access and Studio authorize both.
+            .chain(
+                work["githubProviders"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter(|name| {
+                        name.starts_with("github-user-") || name.starts_with("github-repo-")
+                    })
+                    .map(str::to_owned),
+            )
             .collect();
         let sandbox = self
             .placement

@@ -36,6 +36,33 @@ fi
 set -a
 . "$state/current/minion.env"
 set +a
+# The project's GitHub repositories persist in the thread environment: cloned on
+# the first boot, fetched on later ones. git only ever sees credential
+# placeholders; the gateway substitutes the member's token (to push as them) or
+# the project's installation token (clone and fetch only).
+if [ -n "${SYSTEM_REPOSITORIES:-}" ]; then
+  GIT_CONFIG_GLOBAL=/sandbox/.coding/gitconfig
+  export GIT_CONFIG_GLOBAL
+  mkdir -p /sandbox/.coding /sandbox/repos
+  git config --global credential.helper \
+    '!f() { test "$1" = get || exit 0; echo username=x-access-token; echo "password=${GITHUB_USER_TOKEN:-$GITHUB_INSTALLATION_TOKEN}"; }; f'
+  git config --global init.defaultBranch main
+  if [ -n "${SYSTEM_GIT_AUTHOR_NAME:-}" ]; then
+    git config --global user.name "$SYSTEM_GIT_AUTHOR_NAME"
+    git config --global user.email "$SYSTEM_GIT_AUTHOR_EMAIL"
+  fi
+  for entry in $SYSTEM_REPOSITORIES; do
+    name=${entry%%:*}
+    branch=${entry#*:}
+    dir=/sandbox/repos/${name#*/}
+    if [ -d "$dir/.git" ]; then
+      git -C "$dir" fetch --quiet origin || echo "fetching $name failed" >&2
+    else
+      git clone --quiet --branch "$branch" "https://github.com/$name.git" "$dir" \
+        || echo "cloning $name failed" >&2
+    fi
+  done
+fi
 SYSTEM_MINION_CONFIG="$state/current/binding.json"
 SYSTEM_AGENT_INTERNAL_SECRET=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
 SYSTEM_AGENT_PROFILE=${SYSTEM_AGENT_PROFILE:-local}

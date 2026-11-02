@@ -196,6 +196,49 @@ pub fn verifier(activation: &Value) -> Result<(String, system_identity::Principa
     ))
 }
 
+/// The project's GitHub repositories (`owner/name:branch`, space separated) and
+/// the git author for the member who started the thread. Names were validated
+/// by Studio; anything else is dropped rather than passed to the shell.
+fn repository_environment(activation: &Value) -> String {
+    let safe = |value: &str, extra: &[u8]| {
+        !value.is_empty()
+            && value.len() <= 255
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b) || extra.contains(&b))
+    };
+    let repositories: Vec<String> = activation["repositories"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|repository| {
+            let name = repository["fullName"].as_str()?;
+            let branch = repository["defaultBranch"].as_str()?;
+            (safe(name, b"/") && name.matches('/').count() == 1 && safe(branch, b"/"))
+                .then(|| format!("{name}:{branch}"))
+        })
+        .collect();
+    if repositories.is_empty() {
+        return String::new();
+    }
+    let mut environment = format!(
+        "SYSTEM_REPOSITORIES={}\n",
+        shell_quote(&repositories.join(" "))
+    );
+    let author = &activation["gitAuthor"];
+    if let (Some(name), Some(email)) = (author["name"].as_str(), author["email"].as_str())
+        && safe(name, b"")
+        && safe(email, b"@+")
+    {
+        environment.push_str(&format!(
+            "SYSTEM_GIT_AUTHOR_NAME={}\nSYSTEM_GIT_AUTHOR_EMAIL={}\n",
+            shell_quote(name),
+            shell_quote(email)
+        ));
+    }
+    environment
+}
+
 pub fn prepare(
     config: &Config,
     binding: &Binding,
@@ -257,6 +300,7 @@ pub fn prepare(
     if crate::model_broker::owner_config()?.is_some() {
         environment.push_str(&model_relay_environment(&ExecutionConfig::from_env()?));
     }
+    environment.push_str(&repository_environment(activation));
     private_file(&files.path("binding.json"), &serde_json::to_vec(binding)?)?;
     private_file(&files.path("minion.env"), environment.as_bytes())?;
     let mut names = vec!["binding.json", "minion.env"];
@@ -462,5 +506,31 @@ mod tests {
                 .unwrap();
         assert_eq!(workspace["threadId"], Value::Null);
         assert_eq!(workspace["workspaceId"], "p");
+    }
+}
+
+#[cfg(test)]
+mod repository_tests {
+    use super::*;
+
+    #[test]
+    fn repositories_reach_the_entry_only_when_shell_safe() {
+        let activation = serde_json::json!({
+            "repositories": [
+                {"fullName": "acme/web", "defaultBranch": "main"},
+                {"fullName": "acme/api", "defaultBranch": "release/2026"},
+                {"fullName": "acme/x;rm -rf /", "defaultBranch": "main"},
+                {"fullName": "noslash", "defaultBranch": "main"},
+            ],
+            "gitAuthor": {"name": "octo-cat", "email": "42+octo-cat@users.noreply.github.com"},
+        });
+        assert_eq!(
+            repository_environment(&activation),
+            "SYSTEM_REPOSITORIES='acme/web:main acme/api:release/2026'\nSYSTEM_GIT_AUTHOR_NAME='octo-cat'\nSYSTEM_GIT_AUTHOR_EMAIL='42+octo-cat@users.noreply.github.com'\n"
+        );
+        assert_eq!(
+            repository_environment(&serde_json::json!({"repositories": []})),
+            ""
+        );
     }
 }
