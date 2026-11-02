@@ -104,7 +104,7 @@ pub(super) fn prepare(
             result.expires_at = claims["exp"].as_i64();
             result
                 .credentials
-                .insert("CODEX_ACCESS_TOKEN".into(), access);
+                .insert("SYSTEM_CODEX_ACCESS_TOKEN".into(), access);
             result.material.insert("refresh_token".into(), refresh);
             result
                 .material

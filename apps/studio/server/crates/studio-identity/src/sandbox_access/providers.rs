@@ -255,16 +255,18 @@ impl SandboxAccess {
                 organization,
             )
             .await?;
-            self.provider_rpc(
-                "RotateProviderCredential",
-                "RotateProviderCredentialRequest",
-                "RotateProviderCredentialResponse",
-                json!({"provider":name,"credentialKey":refresh.credential}),
-                &nonce,
-                member,
-                organization,
-            )
-            .await?;
+            if expires_at.is_none_or(|expiry| expiry <= chrono::Utc::now().timestamp()) {
+                self.provider_rpc(
+                    "RotateProviderCredential",
+                    "RotateProviderCredentialRequest",
+                    "RotateProviderCredentialResponse",
+                    json!({"provider":name,"credentialKey":refresh.credential}),
+                    &nonce,
+                    member,
+                    organization,
+                )
+                .await?;
+            }
         }
         Ok(())
     }

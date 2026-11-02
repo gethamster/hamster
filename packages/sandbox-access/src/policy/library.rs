@@ -82,7 +82,7 @@ impl Policy {
                 };
                 let material = map(target, "material")?;
                 let expected: &[&str] = match (key.as_str(), strategy) {
-                    ("CODEX_ACCESS_TOKEN", 3) => &["client_id", "refresh_token"],
+                    ("SYSTEM_CODEX_ACCESS_TOKEN", 3) => &["client_id", "refresh_token"],
                     ("CURSOR_AUTH_TOKEN", 7) => &["api_key"],
                     ("GOOGLE_OAUTH_ACCESS_TOKEN", 3) => {
                         &["client_id", "client_secret", "refresh_token"]
@@ -99,7 +99,7 @@ impl Policy {
                                 && value.len() <= 65_536),
                     "invalid refresh material"
                 );
-                if key == "CODEX_ACCESS_TOKEN" {
+                if key == "SYSTEM_CODEX_ACCESS_TOKEN" {
                     ensure!(
                         material.get("client_id").map(String::as_str)
                             == Some("app_EMoamEEZ73f0CkXaXp7hrann"),
@@ -142,7 +142,7 @@ impl Policy {
                 ensure!(connection_id(&name).is_some(), "only library providers");
                 ensure!(
                     [
-                        "CODEX_ACCESS_TOKEN",
+                        "SYSTEM_CODEX_ACCESS_TOKEN",
                         "CURSOR_AUTH_TOKEN",
                         "GOOGLE_OAUTH_ACCESS_TOKEN"
                     ]

@@ -59,6 +59,11 @@ mod tests {
                 };
                 let resolved = resolve(entry.id, method.id, ID, &public).unwrap();
                 if entry.id == "codex" {
+                    assert_eq!(resolved.credentials, ["SYSTEM_CODEX_ACCESS_TOKEN"]);
+                    assert_eq!(
+                        resolved.refresh.as_ref().unwrap().credential,
+                        "SYSTEM_CODEX_ACCESS_TOKEN"
+                    );
                     assert_eq!(
                         resolved.profile["credentials"][0]["envVars"],
                         serde_json::json!(["SYSTEM_CODEX_ACCESS_TOKEN"])

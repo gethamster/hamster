@@ -128,7 +128,7 @@ pub fn resolve_for_scope(
                 .ok_or("Invalid Codex account.")?;
             config.insert("CODEX_ACCOUNT_ID".into(), account.clone());
             refresh = Some((
-                "CODEX_ACCESS_TOKEN",
+                "SYSTEM_CODEX_ACCESS_TOKEN",
                 3,
                 "https://auth.openai.com/oauth/token",
                 vec!["client_id", "refresh_token"],
@@ -247,7 +247,8 @@ pub fn resolve_for_scope(
     });
     let keys = credentials
         .iter()
-        .filter_map(|value| value["name"].as_str().map(str::to_owned))
+        .flat_map(|value| value["envVars"].as_array().into_iter().flatten())
+        .filter_map(|value| value.as_str().map(str::to_owned))
         .collect();
     let endpoints=hosts.into_iter().map(|host| {
         let mut value=json!({"host":host,"port":endpoint_port,"protocol":"rest","access":2,"enforcement":1});
