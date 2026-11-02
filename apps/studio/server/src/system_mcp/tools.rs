@@ -132,7 +132,7 @@ fn specs() -> Vec<Spec> {
         Spec {
             name: "thread_status",
             operation: "team.get",
-            description: "Read a delivery thread's state, progress, its bound baseline, coding attempts and any questions waiting for an answer. Reads stored state.",
+            description: "Read a delivery thread's state, progress, its bound baseline, coding attempts and any questions waiting for an answer. attention.waitingFor says what the thread is waiting for and whether a person must act. Reads stored state.",
             input: object(json!({"threadId":uuid()}), &["threadId"]),
             read_only: true,
         },

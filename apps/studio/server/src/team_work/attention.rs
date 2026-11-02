@@ -1,0 +1,242 @@
+//! What a thread's team work is waiting for, derived from stored state only.
+//!
+//! The most actionable reason wins. A thread reads "Needs you" only when a
+//! human action is required and the viewer is someone who can take it;
+//! queued, starting and running work reads as in progress.
+use super::*;
+
+const IN_PROGRESS: &str = "Execution in progress";
+
+/// Stored signals that explain a wait. Read in one statement per thread.
+struct Signals {
+    state: String,
+    progress: String,
+    starter: Uuid,
+    subscribed: bool,
+    proposals: i64,
+    environment: Option<String>,
+    lost_reason: Option<String>,
+    wake_requested: bool,
+    question: Option<(Uuid, String, Uuid)>,
+    delivery: Option<Delivery>,
+}
+
+struct Delivery {
+    id: Uuid,
+    state: String,
+    attempts: i32,
+    failure_code: Option<String>,
+    next_attempt_at: chrono::DateTime<chrono::Utc>,
+}
+
+const SIGNALS: &str = "SELECT w.state,w.progress,w.actor_id,\
+ (s.claude_saved_at IS NOT NULL OR s.codex_saved_at IS NOT NULL) AS subscribed,\
+ (SELECT count(*) FROM knowledge_file_proposals p WHERE p.thread_id=w.thread_id) AS proposals,\
+ e.phase,e.lost_reason,e.wake_requested_at IS NOT NULL AS wake_requested,\
+ q.id AS question_id,q.question,q.respondent_id,\
+ d.id AS delivery_id,d.state AS delivery_state,d.attempts,d.failure_code,d.next_attempt_at \
+ FROM team_work w \
+ LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id \
+ LEFT JOIN team_delivery_environments e ON e.thread_id=w.thread_id \
+ LEFT JOIN LATERAL (SELECT id,question,respondent_id FROM team_questions WHERE thread_id=w.thread_id AND answer IS NULL ORDER BY id LIMIT 1) q ON true \
+ LEFT JOIN LATERAL (SELECT id,state,attempts,failure_code,next_attempt_at FROM team_deliveries WHERE thread_id=w.thread_id AND state<>'delivered' ORDER BY sequence LIMIT 1) d ON true \
+ WHERE w.thread_id=$1";
+
+async fn signals(state: &AppState, thread: Uuid) -> AppResult<Option<Signals>> {
+    let Some(r) = sqlx::query(SIGNALS)
+        .bind(thread)
+        .fetch_optional(&state.pool)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let question = match (
+        r.get::<Option<Uuid>, _>("question_id"),
+        r.get::<Option<String>, _>("question"),
+        r.get::<Option<Uuid>, _>("respondent_id"),
+    ) {
+        (Some(id), Some(text), Some(respondent)) => Some((id, text, respondent)),
+        _ => None,
+    };
+    let delivery = match (
+        r.get::<Option<Uuid>, _>("delivery_id"),
+        r.get::<Option<String>, _>("delivery_state"),
+        r.get::<Option<i32>, _>("attempts"),
+        r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("next_attempt_at"),
+    ) {
+        (Some(id), Some(state), Some(attempts), Some(next_attempt_at)) => Some(Delivery {
+            id,
+            state,
+            attempts,
+            failure_code: r.get("failure_code"),
+            next_attempt_at,
+        }),
+        _ => None,
+    };
+    Ok(Some(Signals {
+        state: r.get("state"),
+        progress: r.get("progress"),
+        starter: r.get("actor_id"),
+        subscribed: r.get("subscribed"),
+        proposals: r.get("proposals"),
+        environment: r.get("phase"),
+        lost_reason: r.get("lost_reason"),
+        wake_requested: r.get::<Option<bool>, _>("wake_requested") == Some(true),
+        question,
+        delivery,
+    }))
+}
+
+/// `None` when the thread has no team work.
+pub(crate) async fn attention(
+    state: &AppState,
+    thread: Uuid,
+    viewer: Uuid,
+) -> AppResult<Option<Value>> {
+    Ok(signals(state, thread).await?.map(|s| derive(&s, viewer)))
+}
+
+/// A required human action by `actor` (anyone authorized when `None`).
+fn action(
+    viewer: Uuid,
+    actor: Option<Uuid>,
+    stage: &str,
+    other_stage: &str,
+    mut waiting: Value,
+) -> Value {
+    waiting["actionRequired"] = json!(true);
+    waiting["actorId"] = json!(actor);
+    if actor.is_none_or(|actor| actor == viewer) {
+        json!({"stage":stage,"state":"Needs you","waitingFor":waiting})
+    } else {
+        json!({"stage":other_stage,"state":"Working","waitingFor":waiting})
+    }
+}
+
+fn progress(stage: &str, mut waiting: Value) -> Value {
+    waiting["actionRequired"] = json!(false);
+    json!({"stage":stage,"state":"Working","waitingFor":waiting})
+}
+
+fn derive(s: &Signals, viewer: Uuid) -> Value {
+    if let Some((id, question, respondent)) = &s.question {
+        return action(
+            viewer,
+            Some(*respondent),
+            "Question for you",
+            "Waiting for an answer",
+            json!({"kind":"question","message":question,"questionId":id,"respondentId":respondent}),
+        );
+    }
+    if s.proposals > 0 {
+        return action(
+            viewer,
+            None,
+            "Review needed",
+            "Review needed",
+            json!({"kind":"knowledge_acceptance","message":format!("{} proposed knowledge change{} awaiting acceptance or rejection.", s.proposals, if s.proposals == 1 { " is" } else { "s are" }),"count":s.proposals}),
+        );
+    }
+    if s.state == "completed" {
+        return json!({"stage":"Execution complete","state":"Done","waitingFor":null});
+    }
+    if !s.subscribed {
+        return action(
+            viewer,
+            Some(s.starter),
+            "Connect a coding subscription",
+            "Waiting for a coding subscription",
+            json!({"kind":"coding_subscription","message":"The member who started this thread must connect Claude Code or Codex in Settings → Coding subscriptions; coding sessions run on their own subscription."}),
+        );
+    }
+    if s.state == "failed" {
+        return action(
+            viewer,
+            None,
+            "Execution failed",
+            "Execution failed",
+            json!({"kind":"failed","message":non_empty(&s.progress, "The delivery session failed.")}),
+        );
+    }
+    if let Some(d) = s.delivery.as_ref().filter(|d| d.state == "exhausted") {
+        return action(
+            viewer,
+            None,
+            "Execution needs attention",
+            "Execution needs attention",
+            json!({"kind":"retry","message":format!("Message delivery stopped after {} attempts. An authorized teammate can retry it.", d.attempts),"deliveryId":d.id,"attempts":d.attempts,"failureCode":d.failure_code,"exhausted":true}),
+        );
+    }
+    let blocked_delivery = s.delivery.as_ref().filter(|d| d.state == "blocked");
+    if s.state == "blocked" || blocked_delivery.is_some() {
+        return action(
+            viewer,
+            None,
+            "Execution needs attention",
+            "Execution needs attention",
+            json!({"kind":"blocked","message":non_empty(&s.progress, "Delivery is blocked."),"deliveryId":blocked_delivery.map(|d| d.id),"failureCode":blocked_delivery.and_then(|d| d.failure_code.clone())}),
+        );
+    }
+    if let Some(waiting) = environment(s) {
+        return progress(IN_PROGRESS, waiting);
+    }
+    if let Some(d) = s
+        .delivery
+        .as_ref()
+        .filter(|d| d.state == "queued" && d.failure_code.is_some())
+    {
+        return progress(
+            IN_PROGRESS,
+            json!({"kind":"retry","message":format!("Message delivery failed after {} attempt{}; retrying automatically.", d.attempts, if d.attempts == 1 { "" } else { "s" }),"deliveryId":d.id,"attempts":d.attempts,"failureCode":d.failure_code,"nextAttemptAt":d.next_attempt_at,"exhausted":false}),
+        );
+    }
+    if s.state == "ready" {
+        return action(
+            viewer,
+            Some(s.starter),
+            "Waiting for your message",
+            "Waiting for a message",
+            json!({"kind":"message","message":"The delivery agent finished its turn without completing and is waiting for a message."}),
+        );
+    }
+    json!({"stage":IN_PROGRESS,"state":"Working","waitingFor":null})
+}
+
+/// The environment explains a wait while it is provisioning, recovering, or
+/// paused with a message queued for it.
+fn environment(s: &Signals) -> Option<Value> {
+    let phase = s.environment.as_deref()?;
+    let queued = s.delivery.as_ref().is_some_and(|d| d.state == "queued");
+    let message = match phase {
+        "requested" => "Waiting for the delivery environment to be provisioned.".to_owned(),
+        "starting" => "Waiting for the delivery environment to start.".to_owned(),
+        "lost" => format!(
+            "The delivery environment stopped serving{}; System is recovering it.",
+            s.lost_reason
+                .as_deref()
+                .filter(|r| !r.is_empty())
+                .map(|r| format!(" ({r})"))
+                .unwrap_or_default()
+        ),
+        "suspended" if s.wake_requested || queued => {
+            "Waking the paused delivery environment.".to_owned()
+        }
+        "suspend_requested" | "quiesced" | "suspending" if queued => {
+            "The delivery environment is pausing; it wakes for the queued message.".to_owned()
+        }
+        _ => return None,
+    };
+    Some(json!({"kind":"environment","message":message,"phase":phase,"lostReason":s.lost_reason}))
+}
+
+fn non_empty<'a>(text: &'a str, fallback: &'a str) -> &'a str {
+    if text.trim().is_empty() {
+        fallback
+    } else {
+        text
+    }
+}
+
+#[cfg(test)]
+#[path = "attention_tests.rs"]
+mod tests;

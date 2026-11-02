@@ -5,7 +5,13 @@ import { MarkdownView } from "./MarkdownView";
 import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import "./lifecycle-panel.css";
+/** Why the work is waiting, derived by Studio from stored state. */
+type WaitingFor = { kind: string; message: string; actionRequired: boolean; exhausted?: boolean };
+// Questions, proposals, blocked progress and exhausted deliveries already render below.
+const shownElsewhere = (waiting: WaitingFor) =>
+  ["question", "knowledge_acceptance", "blocked", "failed"].includes(waiting.kind) || Boolean(waiting.exhausted);
 type SharedWork = {
+  attention?: { stage: string; state: string; waitingFor: WaitingFor | null } | null;
   state?: string | null;
   progress?: string | null;
   workspace?: { phase: string; generation: number; draftCheckpoint?: string | null; hydratedRevision?: string | null } | null;
@@ -42,6 +48,7 @@ export function TeamWorkSummary({ work, decisions = [], proposals = [], members 
     <div className="detail-row-body">
       {work?.workspace && <p>{work.workspace.phase === "suspended" ? "Workspace paused · private draft saved" : work.workspace.phase === "suspending" ? "Saving draft and pausing workspace" : "Workspace available"}</p>}
       {work?.state && <MarkdownView compact content={`${work.state}${work.progress ? ` · ${work.progress}` : ""}`} />}
+      {work?.attention?.waitingFor && !shownElsewhere(work.attention.waitingFor) && <p>{work.attention.waitingFor.message}</p>}
       {work?.scopeBinding && <EvidenceDisclosure label={`Delivery baseline · revision ${work.scopeBinding.revision.slice(0, 8)}`}>
         <p>Scope: {work.scopeBinding.scope.title || work.scopeBinding.scope.path}</p>
         {work.scopeBinding.decisions.map(d => <p key={d.path}>Decision: {d.title || d.path}</p>)}

@@ -259,6 +259,7 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
         result["lifecycle"]["questions"] = project_questions(state, id).await?;
         project_delivery(state, actor, org, id, &mut result).await?;
     }
+    let team_work = crate::team_work::status(state, actor, org, id).await?;
     let phase = result["phase"].as_str().unwrap_or("discovery");
     let (stage, status) = match result["backend"]["summary"]["status"].as_str() {
         Some("failed") => ("Execution failed", "Needs you"),
@@ -270,7 +271,15 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
             "prototype" => ("Review the preview", "Needs you"),
             "review" => ("Release review", "Needs you"),
             "released" => ("Released", "Done"),
-            _ => ("Shape the idea", "Needs you"),
+            // Delegated team work keeps the discovery phase; its own attention
+            // says whether it is in progress or what it is waiting for.
+            _ => match (
+                team_work["attention"]["stage"].as_str(),
+                team_work["attention"]["state"].as_str(),
+            ) {
+                (Some(stage), Some(state)) => (stage, state),
+                _ => ("Shape the idea", "Needs you"),
+            },
         },
     };
     result["stage"] = json!(stage);
@@ -281,7 +290,7 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     }
     result["knowledgeProposals"] =
         crate::knowledge_files::acceptance::proposals(state, actor, org, id).await?;
-    result["teamWork"] = crate::team_work::status(state, actor, org, id).await?;
+    result["teamWork"] = team_work;
     if let Some(project) = row.get::<Option<Uuid>, _>("project_id")
         && state.authz.check(actor, org, project, "read").await.is_ok()
     {

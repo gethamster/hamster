@@ -21,6 +21,11 @@ test('statuses distinguish approval, incoming message, progress and no action', 
   assert.equal(threadListPresentation({...row,state:'Done'}, {}, owner).status,'No action needed');
   assert.equal(threadListPresentation({...row,parentId:'root',state:'Working',object:{kind:'artifact'}}, {}, owner).status,'In progress');
 });
+test('team work that needs a person names the action', () => {
+  const work = { ...owner, teamWork: { attention: { waitingFor: { kind: 'coding_subscription', actionRequired: true } } } };
+  assert.equal(threadListPresentation({ ...row, stage: 'Connect a coding subscription' }, {}, work).status, 'Connect a coding subscription');
+  assert.equal(threadListPresentation({ ...row, state: 'Working', stage: 'Execution in progress' }, {}, work).status, 'In progress');
+});
 test('description skips section headings in favor of document prose', () => {
   const child = { ...row, title: 'Brief', parentId: 'root', object: {kind:'artifact'} };
   assert.equal(threadListPresentation(child, {handoff:'# Brief\n\n## Scope\n\nSupport keyboard input.'}, owner).description, 'Support keyboard input.');
