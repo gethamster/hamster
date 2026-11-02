@@ -240,7 +240,8 @@ class StudioTargetTests(unittest.TestCase):
         der = subprocess.check_output(['openssl', 'pkey', '-pubin', '-in', str(proposal.STANDALONE_PUBLIC_KEY), '-outform', 'DER'])
         self.assertEqual(hashlib.sha256(der).hexdigest(), '6f3cd321c96c8b116ec6ccb794b18e6e0e5a10b72d128f8e4328fa4c6b7a2c69')
 
-    def test_current_seven_native_components_use_studio_key(self):
+    def test_retained_native_components_use_studio_key_without_new_extensions(self):
+        self.assertNotIn('delivery_threads', self.native)
         self.assertEqual(len(self.native['components']), 7)
         self.verify(self.signed())
 
@@ -445,15 +446,15 @@ class AutomationTests(unittest.TestCase):
             finally:
                 os.chdir(previous)
 
-    def test_unverified_main_holds_before_signing_or_publication(self):
-        for trusted, current in [(False, True), (True, False)]:
-            with self.subTest(trusted=trusted, current=current):
-                argv = ['automation', 'reconcile', '--tools-dir', '/tmp/tools']
-                with mock.patch.object(sys, 'argv', argv), mock.patch.object(automation, 'run', return_value='a' * 40) as commands, mock.patch.object(automation, 'api', return_value={'object': {'sha': ('a' if current else 'b') * 40}}), mock.patch.object(automation, 'integration_ready', return_value=trusted), mock.patch.object(automation, 'pending_component', return_value=None), mock.patch.object(automation, 'publish_private_mirror') as mirror, mock.patch('builtins.print') as output:
-                    automation.main()
-                self.assertEqual(commands.call_count, 1)
-                mirror.assert_not_called()
-                self.assertEqual(json.loads(output.call_args.args[0])['status'], 'held')
+    def test_frozen_release_uses_signer_without_unrelated_main_ci_gate(self):
+        argv = ['automation', 'reconcile', '--tools-dir', '/tmp/tools']
+        def run(*args):
+            return json.dumps({'status': 'current', 'published': False}) if 'cycle' in args else 'a' * 40
+        with mock.patch.object(sys, 'argv', argv), mock.patch.object(automation, 'run', side_effect=run) as commands, mock.patch.object(automation, 'api', side_effect=AssertionError('no broad main gate')), mock.patch.object(automation, 'integration_ready', side_effect=AssertionError('no unrelated CI gate')), mock.patch.object(automation, 'pending_component', return_value=None), mock.patch.object(automation, 'publish_private_mirror') as mirror, mock.patch('builtins.print'):
+            automation.main()
+        self.assertTrue(any('sign' in call.args for call in commands.call_args_list))
+        self.assertTrue(any('cycle' in call.args for call in commands.call_args_list))
+        mirror.assert_not_called()
 
     def test_promotion_durations_validate_before_external_access(self):
         for option in ('--preview-seconds', '--early-seconds'):
