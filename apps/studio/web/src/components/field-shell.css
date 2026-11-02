@@ -1,25 +1,25 @@
 .field-shell {
-  --field-control-size: 32px;
-  --field-inset: 6px;
-  --field-font-size: 14px;
-  --field-font-weight: 400;
-  --field-line-height: 24px;
+  --field-control-size: var(--height-control);
+  --field-inset: var(--space-1_5);
+  --field-font-size: var(--text-body);
+  --field-font-weight: var(--weight-regular);
+  --field-line-height: var(--text-body--line-height);
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   min-width: 0;
   border: 1px solid var(--stroke-default);
-  border-radius: calc(var(--field-control-size) / 2 + var(--field-inset) + 1px);
+  border-radius: var(--radius-control);
   padding: var(--field-inset);
   background: var(--surface-control);
 }
 .field-shell-compact {
-  --field-control-size: 24px;
-  --field-inset: 3px;
-  --field-font-size: 12px;
-  --field-font-weight: 500;
-  --field-line-height: 18px;
-  gap: 6px;
+  --field-control-size: var(--height-control-xs);
+  --field-inset: var(--space-1);
+  --field-font-size: var(--text-meta);
+  --field-font-weight: var(--weight-medium);
+  --field-line-height: var(--text-meta--line-height);
+  gap: var(--space-1_5);
 }
 .field-shell > input,
 .field-shell > textarea {
@@ -32,7 +32,7 @@
   border: 0;
   border-radius: 0;
   margin: 0;
-  padding: 0 6px;
+  padding: 0 var(--space-1_5);
   box-shadow: none;
   outline: none;
   background: transparent;
@@ -43,13 +43,16 @@
 }
 .field-shell > input:focus,
 .field-shell > textarea:focus { outline: none; box-shadow: none; border: 0; }
+/* The shell carries the focus ring for its embedded control. */
+.field-shell:has(> :is(input, textarea):focus-visible) { outline: 2px solid var(--ring); outline-offset: 0; }
 .field-shell > input:first-child,
-.field-shell > textarea:first-child { padding-left: 12px; }
-.field-shell > textarea { resize: none; max-height: 168px; padding-block: 4px; }
+.field-shell > textarea:first-child { padding-left: var(--space-3); }
+.field-shell > textarea { resize: none; max-height: 168px; padding-block: var(--space-1); }
 .field-shell > button {
   width: var(--field-control-size);
   height: var(--field-control-size);
-  border-radius: 50%;
+  /* Nested inside the shell's radius, minus its inset. */
+  border-radius: max(var(--radius-xs), calc(var(--radius-control) - var(--field-inset)));
   flex-shrink: 0;
   padding: 0;
 }
@@ -58,5 +61,5 @@
   color: var(--text-muted);
   background: var(--surface-hover);
 }
-.field-shell > svg { flex-shrink: 0; margin-left: 7px; color: var(--text-muted); }
-.field-form { margin: 0 0 24px; }
+.field-shell > svg { flex-shrink: 0; margin-left: var(--space-2); color: var(--text-muted); }
+.field-form { margin: 0 0 var(--space-6); }

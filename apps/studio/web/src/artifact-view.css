@@ -3,7 +3,7 @@
   min-width: 0;
 }
 .editor-choice-positioner { z-index: 120; }
-.editor-choice-menu { display: flex; flex-direction: column; gap: 2px; padding: 6px; min-width: 160px; background: var(--popover); color: var(--popover-foreground); border: 1px solid var(--border); border-radius: 14px; }
-.editor-choice-menu button { justify-content: space-between; border-radius: 999px; gap: 16px; }
+.editor-choice-menu { display: flex; flex-direction: column; gap: var(--space-0_5); padding: var(--space-1_5); min-width: 160px; background: var(--popover); color: var(--popover-foreground); border: 1px solid var(--border); border-radius: var(--radius-panel); }
+.editor-choice-menu button { justify-content: space-between; border-radius: var(--radius-control); gap: var(--space-4); }
 
-.artifact-source { color: var(--muted-foreground); font-size: 0.8rem; margin: 0 0 0.75rem; overflow-wrap: anywhere; }
+.artifact-source { color: var(--muted-foreground); font-size: var(--text-meta); line-height: var(--text-meta--line-height); margin: 0 0 var(--space-3); overflow-wrap: anywhere; }

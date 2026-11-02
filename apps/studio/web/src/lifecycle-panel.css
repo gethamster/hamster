@@ -1,2 +1,2 @@
 .lifecycle-panel { min-width: 0; }
-.lifecycle-section { margin-top: 28px; }
+.lifecycle-section { margin-top: var(--space-8); }

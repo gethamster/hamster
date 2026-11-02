@@ -6,13 +6,13 @@
   touch-action: none;
   cursor: col-resize;
   z-index: 3;
-  border-radius: 999px;
+  border-radius: var(--radius-control);
 }
 .resize-handle::after {
   content: "";
   position: absolute;
   inset: 0 9px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--stroke-hover);
   opacity: 0;
   transition: opacity 120ms ease, background 120ms ease;
@@ -21,9 +21,6 @@
 .resize-handle:focus-visible::after,
 .resize-handle[data-active="true"]::after {
   opacity: 1;
-}
-.resize-handle:focus-visible {
-  outline: none;
 }
 .resize-handle[aria-orientation="horizontal"] {
   width: 64px;
