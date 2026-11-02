@@ -215,6 +215,7 @@ def probe(config, record, messages, stub, now):
 
 
 def seed(config, state_path, messages, stub, now=time.time, sleep=time.sleep):
+    import grpc
     expected = intent(config)
     record = private_json(state_path) if Path(state_path).exists() else expected
     require(all(record.get(key) == value for key, value in expected.items() if key != 'phase')
@@ -224,10 +225,22 @@ def seed(config, state_path, messages, stub, now=time.time, sleep=time.sleep):
     if not Path(state_path).exists():
         save(state_path, record)  # Durable before any remote mutation.
     if record['phase'] == 'creating':
-        response = stub.CreateSandbox(request(messages, config, record),
-            metadata=metadata(config, record['create_request_id'], now()), timeout=750)
+        recovered = False
+        try:
+            response = stub.CreateSandbox(request(messages, config, record),
+                metadata=metadata(config, record['create_request_id'], now()), timeout=750)
+        except grpc.RpcError as create_error:
+            try:
+                response = stub.GetSandbox(messages.GetSandboxRequest(
+                    name=record['sandbox_name'], workspace_scope={'workspace': config['workspace']}),
+                    metadata=metadata(config, str(uuid.uuid4()), now()), timeout=30)
+            except grpc.RpcError as lookup_error:
+                raise create_error from lookup_error
+            recovered = True
         sandbox_id = verify(response.sandbox, config, record)
-        record = {**record, 'sandbox_id': sandbox_id, 'phase': 'waiting'}
+        record = {**record, 'sandbox_id': sandbox_id, 'phase': 'waiting',
+                  'create_request_succeeded': not recovered,
+                  'creation_recovered_by_lookup': recovered}
         save(state_path, record)
     deadline = min(now() + 720, config['expires_at'])
     while now() < deadline:
@@ -264,7 +277,8 @@ def main():
                 options=options) as channel:
             result = seed(config, state_path, messages, clients.OpenShellStub(channel))
     print(json.dumps({key: result[key] for key in
-          ('conversation_id', 'sandbox_name', 'sandbox_id', 'create_request_id', 'port', 'body_marker')}))
+          ('conversation_id', 'sandbox_name', 'sandbox_id', 'create_request_id', 'port', 'body_marker',
+           'create_request_succeeded', 'creation_recovered_by_lookup') if key in result}))
 
 
 if __name__ == '__main__':
