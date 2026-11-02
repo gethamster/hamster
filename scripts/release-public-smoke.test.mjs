@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {publicOrigin, validateConfig, initialInstalledProof, waitForInstalled, installedProof, sandboxProof, conversationContext, validateIdentity, observationMinimum, firstPartyMatcher, ensureProject, previewPrefix, previewOriginMatches, redactedFailure, clientWriteHeader, ensureAgentConversation} from './release-public-smoke.mjs';
+import {publicOrigin, validateConfig, initialInstalledProof, waitForInstalled, installedProof, sandboxProof, conversationContext, validateIdentity, observationMinimum, firstPartyMatcher, ensureProject, previewPrefix, previewOriginMatches, redactedFailure, clientWriteHeader, ensureAgentConversation, agentMessageIdentity} from './release-public-smoke.mjs';
 const hash = 'a'.repeat(64);
 const config = {schema_version: 1, producer: 'gethamster/oss-system/.github/workflows/release-tracks.yml@refs/heads/main', workflow_run_id: '123', release_id: 'candidate-1', stage: 'developer-preview', manifest_digest: hash, tenant_id: 'release-test-1', installation_id: 'install-1', instance_id: 'instance-1', target: 'linux-amd64', public_url: 'https://release-test.example', identity_file: '/private/identity.json', state_file: '/private/state.json', artifacts: {studio: '1.0.0'}, artifact_digests: {studio: hash}, feature_flags: {'studio.release-details': true}, initial_track: 'general-release', initial_manifest_digest: hash, initial_evidence_uri: 'gs://test-evidence/immutable/initial.json', evidence_uri: 'gs://test-evidence/immutable/final.json', preview: {conversation_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', sandbox_name: 'sandbox-1', port: 8080, body_marker: 'release-test-marker'}};
 function report() { return {status: {installed_track: config.stage, manifest_digest: hash, installed: {target: config.target, artifacts: config.artifacts}, artifact_digests: config.artifact_digests, feature_flags: config.feature_flags, phase: 'ready'}}; }
@@ -240,4 +240,13 @@ test('agent checks use a stage conversation while preserving the General seed an
     assert.notEqual(calls[0].data.operationId, calls[2].data.operationId);
     await assert.rejects(() => ensureAgentConversation(context, {...selected, manifest_digest: 'b'.repeat(64)}, session, persisted), /candidate changed/);
   } finally { await rm(dir, {recursive: true, force: true}); }
+});
+
+
+test('agent message operation identity is stable only for the same conversation resource', () => {
+  const first = agentMessageIdentity(config, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+  assert.deepEqual(first, agentMessageIdentity(config, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'));
+  const other = agentMessageIdentity(config, 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+  assert.notEqual(first.operationId, other.operationId);
+  assert.notEqual(first.marker, other.marker);
 });

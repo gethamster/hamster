@@ -364,14 +364,17 @@ async function seed(page, context, config, session, state) {
   assert.equal(persisted.title, marker); assert.equal(persisted.projectId, state.project_id); assert.ok(persisted.jobs.context.some(item => item.url === link));
   await save(config.state_file, writeContract(config, session, state)); return {thread_id: state.thread_id};
 }
+export function agentMessageIdentity(config, conversationId) {
+  const marker = `release-smoke-${sha(`${config.release_id}:${config.stage}:${config.tenant_id}:${config.workflow_run_id}:${conversationId}`).slice(0, 24)}`;
+  const hash = sha(marker);
+  return {marker, operationId: `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`};
+}
 async function agentOperation(page, context, config, session, state) {
-  const marker = `release-smoke-${sha(`${config.release_id}:${config.stage}:${config.tenant_id}:${config.workflow_run_id}`).slice(0, 24)}`;
+  const {marker, operationId: messageOperation} = agentMessageIdentity(config, state.conversation_id);
   let conversation = await json(await context.request.get(`/api/v1/conversations/${state.conversation_id}`));
   const alreadySent = (conversation.events ?? []).some(event => event.type === 'message.received' && event.data?.message?.includes(marker));
   await page.goto(`${config.public_url}/#system`);
   const text = `Release qualification ${marker}. Perform exactly one bounded read: call system_knowledge_files with action list to refresh the current team's knowledge in your OpenShell workspace, then report completion and this marker. Do not create, edit, publish, delegate, or start any other work.`;
-  const operationHash = sha(marker);
-  const messageOperation = `${operationHash.slice(0, 8)}-${operationHash.slice(8, 12)}-4${operationHash.slice(13, 16)}-8${operationHash.slice(17, 20)}-${operationHash.slice(20, 32)}`;
   await page.evaluate(({key, id, pendingKey, pending}) => {
     sessionStorage.setItem(key, id);
     if (pending) sessionStorage.setItem(pendingKey, JSON.stringify(pending));
@@ -379,7 +382,13 @@ async function agentOperation(page, context, config, session, state) {
       pendingKey: `studio:${session.user.id}:operation:chief-message:${state.conversation_id}`,
       pending: alreadySent ? null : {operationId: messageOperation, value: {text}}});
   await page.reload();
-  if (!alreadySent) await page.getByRole('button', {name: 'Retry message', exact: true}).click();
+  if (!alreadySent) {
+    const [response] = await Promise.all([
+      page.waitForResponse(value => new URL(value.url()).pathname === `/api/v1/conversations/${state.conversation_id}/messages` && value.request().method() === 'POST'),
+      page.getByRole('button', {name: 'Retry message', exact: true}).click(),
+    ]);
+    await json(response);
+  }
   const until = Date.now() + (config.timeout_seconds ?? 180) * 1000;
   while (Date.now() < until) {
     conversation = await json(await context.request.get(`/api/v1/conversations/${state.conversation_id}`));
