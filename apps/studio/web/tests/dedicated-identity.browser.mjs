@@ -47,7 +47,7 @@ try {
   }
   assert.equal(await dialog.getByRole('button', { name: 'Coding subscriptions', exact: true }).count(), 0, 'Plans live on the Agents page.');
   await dialog.getByRole('button', { name: 'Agents', exact: true }).click();
-  await dialog.getByRole('region', { name: 'Your Claude or Codex plan' }).getByRole('heading', { name: 'Your Claude or Codex plan', exact: true }).waitFor();
+  await dialog.getByRole('region', { name: 'Your Claude or ChatGPT plan' }).getByRole('heading', { name: 'Your Claude or ChatGPT plan', exact: true }).waitFor();
   await dialog.getByRole('button', { name: 'Security', exact: true }).click();
   await dialog.getByRole('form', { name: 'Change password', exact: true }).waitFor();
   assert.ok(await dialog.getByLabel('New password', { exact: true }).getAttribute('aria-describedby'));

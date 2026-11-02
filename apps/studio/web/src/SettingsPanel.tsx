@@ -1,7 +1,7 @@
 import { OrganizationAdmin, type OrganizationPage } from "./admin/OrganizationAdmin";
 import { useEffect, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
-import { Monitor, Moon, Sun, X } from "lucide-react";
+import { Monitor, Moon, RefreshCw, Sun, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -39,6 +39,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
     try { return readAppearance(window.localStorage); } catch { return "system"; }
   });
   const [error, setError] = useState("");
+  const [agentsReload, setAgentsReload] = useState(0);
   useEffect(() => { if (open && initialPage) setPage(initialPage); }, [open, initialPage]);
   useEffect(() => {
     const change = (event: Event) => setMode((event as CustomEvent).detail);
@@ -96,7 +97,10 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
             {open && page === "security" && <AccountSecurity />}
             {open && page === "identity" && orgId && <IdentitySettings orgId={orgId} />}
             {open && page === "models" && orgId && <ModelConnections orgId={orgId} />}
-            {open && page === "agents" && <div className="grid gap-6"><AgentConnections orgId={orgId} /><CodingSubscriptions /></div>}
+            {open && page === "agents" && <>
+              <PanelContentHeader title="Agents" actions={<Button variant="ghost" size="icon-sm" aria-label="Refresh agents" onClick={() => setAgentsReload(value => value + 1)}><RefreshCw size={16} /></Button>} />
+              <div className="grid gap-6"><AgentConnections orgId={orgId} reload={agentsReload} /><CodingSubscriptions key={agentsReload} /></div>
+            </>}
             {open && page === "routines" && <IntelligenceRoutines orgId={orgId}/>}
             {page === "appearance" && <>
               <PanelContentHeader title="Appearance" />

@@ -34,7 +34,7 @@ try {
   await fresh.goto('/');
   await fresh.getByText('Connect your agent to get started.', { exact: true }).waitFor();
   await fresh.getByRole('button', { name: 'Connect your agent', exact: true }).click();
-  await fresh.getByRole('region', { name: 'Agent connections' }).waitFor();
+  await fresh.getByRole('region', { name: 'Connect your agent' }).waitFor();
   await fresh.close();
   const nativePost = (path, data) => context.request.post(path, {
     headers: { 'X-Studio-CSRF': session.csrfToken, Origin: base }, data,
@@ -96,17 +96,17 @@ try {
   await page.getByRole('button', { name: 'Connect your agent', exact: true }).click();
   await page.getByRole('heading', { name: 'Agents', exact: true }).waitFor();
   await page.getByRole('heading', { name: 'Connect your agent', exact: true }).waitFor();
-  await page.getByRole('heading', { name: 'Your Claude or Codex plan', exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'Your Claude or ChatGPT plan', exact: true }).waitFor();
   await page.getByRole('heading', { name: 'PERSONAL', exact: true }).waitFor();
   await page.getByRole('heading', { name: 'ORGANIZATION', exact: true }).waitFor();
-  const panel = page.getByRole('region', { name: 'Agent connections' });
+  const panel = page.getByRole('region', { name: 'Connect your agent' });
   const initial = await (await context.request.get('/api/v1/agent-connections')).json();
   assert.ok(initial.mcpUrl, 'Real MCP endpoint must be configured.');
   const clientRegistration = Boolean((await (await context.request.get('/.well-known/oauth-authorization-server')).json()).registration_endpoint);
   const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
   if (clientRegistration) {
     await panel.getByRole('button', { name: 'Copy prompt', exact: true }).click();
-    assert.equal(await clipboard(), setupPrompt(initial.mcpUrl));
+    assert.equal(await clipboard(), setupPrompt(new URL(base).origin));
     const guide = await context.request.get(connectSkillPath);
     assert.equal(guide.status(), 200);
     assert.match(guide.headers()['content-type'], /^text\/markdown/);
@@ -151,7 +151,7 @@ try {
     data: { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'studio-browser-smoke', version: '1.0' } } },
   }).catch(() => { throw new Error('Could not complete the real MCP request.'); });
   assert.equal((await handshake(firstToken)).status(), 200, 'Real authenticated MCP handshake must succeed.');
-  await panel.getByRole('button', { name: 'Refresh connections' }).click();
+  await page.getByRole('button', { name: 'Refresh agents' }).click();
   await panel.getByText(/^Connected · /).first().waitFor();
   let current = await (await context.request.get('/api/v1/agent-connections')).json();
   assert.equal(current.connections.find(connection => connection.id === created.connection.id).status, 'connected');
@@ -166,7 +166,7 @@ try {
   assert.ok([401, 403].includes((await handshake(firstToken)).status()), 'Old token must stop working after rotation.');
   await panel.getByRole('button', { name: 'Done', exact: true }).click();
   assert.equal((await handshake(secondToken)).status(), 200);
-  await panel.getByRole('button', { name: 'Refresh connections' }).click();
+  await page.getByRole('button', { name: 'Refresh agents' }).click();
   await panel.getByText(/^Connected · /).first().waitFor();
   await page.getByRole('button', { name: 'Close settings', exact: true }).click();
   await page.getByRole('button', { name: 'Connect your agent', exact: true }).click();

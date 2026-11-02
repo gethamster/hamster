@@ -15,13 +15,13 @@ const providers: {
   steps: ReactNode; custody: string; save: (value: string) => Promise<void>;
 }[] = [
   {
-    id: 'claude', name: 'Claude Code', icon: <Bot size={16} />, label: 'Claude Code token', placeholder: 'sk-ant-oat01-…',
-    steps: <>In your own terminal, run <code>claude setup-token</code>, sign in with your Claude subscription and paste the token it prints.</>,
+    id: 'claude', name: 'Claude', icon: <Bot size={16} />, label: 'Claude Code token', placeholder: 'sk-ant-oat01-…',
+    steps: <>In your own terminal, run <code>claude setup-token</code>, sign in with your Claude plan and paste the token it prints.</>,
     custody: 'Only your own threads use it. It never enters a sandbox: the gateway adds it to requests to Anthropic.',
     save: saveClaudeSubscription,
   },
   {
-    id: 'codex', name: 'Codex', icon: <SquareTerminal size={16} />, label: 'Codex auth.json', placeholder: '{"tokens":{…}}',
+    id: 'codex', name: 'ChatGPT', icon: <SquareTerminal size={16} />, label: 'Codex auth.json', placeholder: '{"tokens":{…}}',
     steps: <>In your own terminal, sign in to Codex in a fresh directory so threads get their own sign-in: <code>CODEX_HOME=$(mktemp -d) sh -c 'codex login --device-auth && cat "$CODEX_HOME/auth.json"'</code>. Choose Sign in with ChatGPT and paste the JSON it prints.</>,
     custody: 'Only your own threads use it. It is copied into each new thread sandbox, because Codex refreshes its own tokens.',
     save: saveCodexSignIn,
@@ -62,13 +62,13 @@ export function CodingSubscriptions() {
   }
   function close() { setEditing(null); setRemoving(null); setValue(''); }
 
-  return <section aria-label="Your Claude or Codex plan" className="grid gap-3" aria-busy={busy}>
-    <h3 className="text-sm font-medium">Your Claude or Codex plan</h3>
+  return <section aria-labelledby="agents-plan-heading" className="grid gap-3" aria-busy={busy}>
+    <h3 id="agents-plan-heading" className="text-sm font-medium">Your Claude or ChatGPT plan</h3>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading plans…</p>}
     {data && <>
-      <p className="text-sm text-muted-foreground">Threads you start write code using the plan you connect here.</p>
+      <p className="text-sm text-muted-foreground">Threads you start run Claude Code or Codex on the plan you connect here.</p>
       <DividedList>{providers.map(provider => {
         const stored = data[provider.id];
         const meta = stored.connected
