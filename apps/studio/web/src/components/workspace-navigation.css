@@ -3,7 +3,7 @@
    full foreground on a soft fill. */
 .has-navigation:has(.workspace-nav) {
   padding-left: var(--sidebar-width, 218px);
-  transition: padding-left 220ms ease;
+  transition: padding-left var(--duration-base) var(--ease-standard);
 }
 .workspace-nav {
   position: fixed;
@@ -18,7 +18,7 @@
 }
 /* The drawer animates with the shared overlay motion (index.css). */
 .workspace-nav:not(.mobile-navigation-drawer) {
-  transition: width 220ms ease;
+  transition: width var(--duration-base) var(--ease-standard);
 }
 .has-navigation[data-menu-dragging="true"],
 .workspace-nav[data-dragging="true"] {
@@ -179,9 +179,4 @@
     padding: 0 var(--space-1);
   }
   .has-navigation:has(.workspace-nav) .page-shell { --navigation-top: var(--space-12); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .has-navigation:has(.workspace-nav),
-  .workspace-nav,
-  .nav-resize-handle::after { transition: none; }
 }

@@ -280,7 +280,7 @@
 .reorderable-panel .page-actions,
 .reorderable-panel .panel-muted-actions {
   opacity: 0.4;
-  transition: opacity 150ms ease;
+  transition: opacity var(--duration-fast) var(--ease-standard);
 }
 .reorderable-panel:hover .docked-page-heading,
 .reorderable-panel:hover .page-actions,

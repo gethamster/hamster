@@ -25,7 +25,7 @@
   margin-left: var(--space-1);
   vertical-align: middle;
   opacity: 0;
-  transition: opacity 120ms ease;
+  transition: opacity var(--duration-fast) var(--ease-standard);
 }
 .chat-message:hover .thread-message-action,
 .chat-message:focus-within .thread-message-action,
