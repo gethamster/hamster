@@ -1,0 +1,286 @@
+//! Studio's own calls to the tenant's private sandbox-access proxy.
+//!
+//! Studio holds no gateway address or gateway credential. It uses its tenant
+//! Zitadel principal (`SYSTEM_SERVICE_IDENTITY_FILE`) and the Studio context
+//! headers like every other tenant caller; access asks Studio to authorize the
+//! operation and then performs it in the tenant's workspace.
+use prost::Message;
+use std::{path::PathBuf, time::Duration};
+use tonic::{
+    Request,
+    client::Grpc,
+    transport::{Certificate, Channel, ClientTlsConfig, Endpoint},
+};
+use tonic_prost::ProstCodec;
+use uuid::Uuid;
+
+#[derive(Clone, PartialEq, Message)]
+struct WorkspaceSelector {
+    #[prost(string, tag = "1")]
+    workspace: String,
+}
+#[derive(Clone, PartialEq, Message)]
+struct ObjectMeta {
+    #[prost(string, tag = "2")]
+    name: String,
+}
+#[derive(Clone, PartialEq, Message)]
+struct Provider {
+    #[prost(message, optional, tag = "1")]
+    metadata: Option<ObjectMeta>,
+    #[prost(string, tag = "2")]
+    r#type: String,
+    #[prost(btree_map = "string, string", tag = "3")]
+    credentials: std::collections::BTreeMap<String, String>,
+    /// The tenant workspace holding the provider's type profile.
+    #[prost(string, tag = "6")]
+    profile_workspace: String,
+}
+#[derive(Clone, PartialEq, Message)]
+struct CreateProvider {
+    #[prost(message, optional, tag = "1")]
+    provider: Option<Provider>,
+    #[prost(message, optional, tag = "2")]
+    workspace_scope: Option<WorkspaceSelector>,
+    #[prost(string, tag = "3")]
+    request_id: String,
+}
+#[derive(Clone, PartialEq, Message)]
+struct UpdateProvider {
+    #[prost(message, optional, tag = "1")]
+    provider: Option<Provider>,
+    #[prost(message, optional, tag = "3")]
+    workspace_scope: Option<WorkspaceSelector>,
+    #[prost(string, tag = "4")]
+    request_id: String,
+}
+#[derive(Clone, PartialEq, Message)]
+struct DeleteProvider {
+    #[prost(string, tag = "1")]
+    name: String,
+    #[prost(message, optional, tag = "3")]
+    workspace_scope: Option<WorkspaceSelector>,
+    #[prost(bool, tag = "4")]
+    allow_missing: bool,
+    #[prost(string, tag = "5")]
+    request_id: String,
+}
+/// Responses carry nothing Studio needs; unknown fields are discarded.
+#[derive(Clone, PartialEq, Message)]
+struct Ignored {}
+
+/// The member subscription provider type and its single credential.
+const CLAUDE_TYPE: &str = "claude-subscription";
+const CLAUDE_CREDENTIAL: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("sandbox access is not configured")]
+    NotConfigured,
+    #[error("sandbox access is unavailable")]
+    Unavailable,
+    #[error("sandbox access returned {0}")]
+    Status(tonic::Code),
+}
+
+/// The installation's sandbox access: its private origin and the tenant workspace.
+pub struct SandboxAccess {
+    endpoint: String,
+    workspace: String,
+    ca_file: Option<PathBuf>,
+    identity_file: PathBuf,
+}
+
+/// Studio's required sandbox configuration: every installation places thread and team
+/// environments through its sandbox access and lifecycle owner. Checked at startup.
+pub fn require() -> anyhow::Result<()> {
+    let var = |name: &str| {
+        studio_core::env::var(name)
+            .ok()
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("{name} is required"))
+    };
+    let endpoint = url::Url::parse(&var("STUDIO_SANDBOX_ACCESS_URL")?)
+        .map_err(|_| anyhow::anyhow!("STUDIO_SANDBOX_ACCESS_URL must be a URL"))?;
+    let loopback = matches!(
+        endpoint.host_str(),
+        Some("127.0.0.1" | "localhost" | "[::1]")
+    );
+    anyhow::ensure!(
+        endpoint.scheme() == "https" || (endpoint.scheme() == "http" && loopback),
+        "STUDIO_SANDBOX_ACCESS_URL must use TLS outside loopback"
+    );
+    if endpoint.scheme() == "https" {
+        var("STUDIO_SANDBOX_ACCESS_CA_FILE")?;
+    }
+    for name in [
+        "STUDIO_SANDBOX_ACCESS_TENANT",
+        "SYSTEM_SERVICE_IDENTITY_FILE",
+        "SYSTEM_OWNER_SUBJECT",
+        "SYSTEM_AGENT_SERVICE_SUBJECT",
+    ] {
+        var(name)?;
+    }
+    anyhow::ensure!(
+        var("STUDIO_HARNESS_SERVICE_SECRET")?.len() >= 32,
+        "STUDIO_HARNESS_SERVICE_SECRET must be at least 32 characters"
+    );
+    Ok(())
+}
+
+impl SandboxAccess {
+    /// The installation's sandbox access; `require` guarantees it at startup.
+    pub fn from_env() -> Option<Self> {
+        let var = |name| studio_core::env::var(name).ok().filter(|v| !v.is_empty());
+        Some(Self {
+            endpoint: var("STUDIO_SANDBOX_ACCESS_URL")?,
+            workspace: var("STUDIO_SANDBOX_ACCESS_TENANT")?,
+            ca_file: var("STUDIO_SANDBOX_ACCESS_CA_FILE").map(PathBuf::from),
+            identity_file: var("SYSTEM_SERVICE_IDENTITY_FILE")?.into(),
+        })
+    }
+
+    async fn channel(&self) -> Result<Channel, Error> {
+        let mut endpoint = Endpoint::from_shared(self.endpoint.clone())
+            .map_err(|_| Error::NotConfigured)?
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(30));
+        if self.endpoint.starts_with("https://") {
+            let mut tls = ClientTlsConfig::new().with_webpki_roots();
+            if let Some(path) = &self.ca_file {
+                let pem = tokio::fs::read(path)
+                    .await
+                    .map_err(|_| Error::NotConfigured)?;
+                tls = tls.ca_certificate(Certificate::from_pem(pem));
+            }
+            endpoint = endpoint.tls_config(tls).map_err(|_| Error::NotConfigured)?;
+        }
+        endpoint.connect().await.map_err(|_| Error::Unavailable)
+    }
+
+    async fn call<B: Message + Default + Clone + 'static>(
+        &self,
+        method: &'static str,
+        body: B,
+        operation: Uuid,
+        member: Uuid,
+        organization: Uuid,
+    ) -> Result<(), Error> {
+        let identity = system_identity::ServiceClient::load(&self.identity_file)
+            .map_err(|_| Error::NotConfigured)?;
+        let mut request = Request::new(body);
+        // A member credential is scoped to the member within their organization.
+        for (name, value) in [
+            (
+                "authorization",
+                format!(
+                    "Bearer {}",
+                    identity.bearer().await.map_err(|_| Error::Unavailable)?
+                ),
+            ),
+            ("x-studio-actor-id", member.to_string()),
+            ("x-studio-organization-id", organization.to_string()),
+            ("x-studio-conversation-id", organization.to_string()),
+            ("x-studio-operation-id", operation.to_string()),
+        ] {
+            let mut value: tonic::metadata::MetadataValue<_> =
+                value.parse().map_err(|_| Error::Unavailable)?;
+            value.set_sensitive(true);
+            request.metadata_mut().insert(name, value);
+        }
+        let mut client = Grpc::new(self.channel().await?);
+        client.ready().await.map_err(|_| Error::Unavailable)?;
+        client
+            .unary(
+                request,
+                http::uri::PathAndQuery::from_static(method),
+                ProstCodec::<B, Ignored>::default(),
+            )
+            .await
+            .map(|_| ())
+            .map_err(|status| Error::Status(status.code()))
+    }
+
+    fn scope(&self) -> Option<WorkspaceSelector> {
+        Some(WorkspaceSelector {
+            workspace: self.workspace.clone(),
+        })
+    }
+
+    /// Creates or replaces the member's Claude subscription provider in place,
+    /// so environments that already attach it keep working.
+    pub async fn save_claude(
+        &self,
+        provider: &str,
+        token: &str,
+        member: Uuid,
+        organization: Uuid,
+    ) -> Result<(), Error> {
+        let value = Provider {
+            metadata: Some(ObjectMeta {
+                name: provider.into(),
+            }),
+            r#type: CLAUDE_TYPE.into(),
+            credentials: [(CLAUDE_CREDENTIAL.to_owned(), token.to_owned())].into(),
+            profile_workspace: self.workspace.clone(),
+        };
+        let operation = Uuid::new_v4();
+        let created = self
+            .call(
+                "/openshell.v1.OpenShell/CreateProvider",
+                CreateProvider {
+                    provider: Some(value.clone()),
+                    workspace_scope: self.scope(),
+                    request_id: operation.to_string(),
+                },
+                operation,
+                member,
+                organization,
+            )
+            .await;
+        match created {
+            // An existing provider is replaced in place; its type never changes.
+            Err(Error::Status(tonic::Code::AlreadyExists)) => {
+                let operation = Uuid::new_v4();
+                self.call(
+                    "/openshell.v1.OpenShell/UpdateProvider",
+                    UpdateProvider {
+                        provider: Some(Provider {
+                            r#type: String::new(),
+                            ..value
+                        }),
+                        workspace_scope: self.scope(),
+                        request_id: operation.to_string(),
+                    },
+                    operation,
+                    member,
+                    organization,
+                )
+                .await
+            }
+            other => other,
+        }
+    }
+
+    pub async fn delete(
+        &self,
+        provider: &str,
+        member: Uuid,
+        organization: Uuid,
+    ) -> Result<(), Error> {
+        let operation = Uuid::new_v4();
+        self.call(
+            "/openshell.v1.OpenShell/DeleteProvider",
+            DeleteProvider {
+                name: provider.into(),
+                workspace_scope: self.scope(),
+                allow_missing: true,
+                request_id: operation.to_string(),
+            },
+            operation,
+            member,
+            organization,
+        )
+        .await
+    }
+}

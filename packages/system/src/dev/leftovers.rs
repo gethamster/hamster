@@ -12,11 +12,12 @@ use std::{
 };
 
 /// Ports the stack's own processes bind; Postgres and RustFS are containers.
-const PROCESS_PORTS: [u16; 5] = [
+const PROCESS_PORTS: [u16; 6] = [
     ports::GATEWAY,
     ports::STUDIO,
     ports::CHIEF,
     ports::INGRESS,
+    ports::SANDBOX_ACCESS,
     ports::WEB,
 ];
 

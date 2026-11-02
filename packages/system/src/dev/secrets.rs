@@ -88,7 +88,7 @@ pub fn execution(secrets: &Secrets, runtime_url: Option<String>) -> Value {
     json!({ secrets.organization.as_str(): entry })
 }
 
-/// Private runtime files: the minion owner reads execution.json; local tools
+/// Private runtime files: the owner reads execution.json; local tools
 /// and evaluations read the service and knowledge configuration.
 pub fn write_runtime_files(layout: &Layout, secrets: &Secrets) -> Result<()> {
     let write = |name: &str, value: Value| -> Result<()> {
@@ -102,7 +102,14 @@ pub fn write_runtime_files(layout: &Layout, secrets: &Secrets) -> Result<()> {
         "mcp-service.env.json",
         json!({"ADAM_STUDIO_SERVICE_SECRET":secrets.service_secret}),
     )?;
-    write("execution.json", execution(secrets, None))?;
+    // The owner's execution.json is exactly Studio's STUDIO_ORGANIZATION_EXECUTION_JSON.
+    write(
+        "execution.json",
+        execution(
+            secrets,
+            Some(format!("http://127.0.0.1:{}", super::layout::ports::CHIEF)),
+        ),
+    )?;
     write(
         "knowledge-env.json",
         json!({

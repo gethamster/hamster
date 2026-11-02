@@ -1,7 +1,7 @@
 //! The local OpenShell gateway: PKI, configuration, CLI registration and the
 //! installation model provider. Provider credentials stay inside the gateway.
 use super::{
-    layout::{GATEWAY, Layout, ports},
+    layout::{GATEWAY, Layout, TENANT, ports},
     secrets::{private_dir, private_file},
     services::docker,
 };
@@ -13,7 +13,7 @@ use std::{
 };
 
 // The sandbox images OpenShell 0.1.6 was qualified with locally.
-const DEFAULT_IMAGE: &str = "nvcr.io/nvidia/base/ubuntu@sha256:d9461f428eea54e553add3a5158a0f245c6e1ea73efc59fff8e98e3d4a38e378";
+pub(super) const DEFAULT_IMAGE: &str = "nvcr.io/nvidia/base/ubuntu@sha256:d9461f428eea54e553add3a5158a0f245c6e1ea73efc59fff8e98e3d4a38e378";
 const RUNTIME_IMAGE: &str = "ghcr.io/nvidia/openshell/sandbox@sha256:1038eb5c1f191fa3c34684fd7041b891c78ec570979d487f36e06e08f91bfb63";
 const SUPERVISOR_IMAGE: &str = "ghcr.io/nvidia/openshell/supervisor@sha256:ce859a7d77ee515d3fe0b3c7dc61286516f402eb1d25c761d806d9ae5ed96c0b";
 
@@ -100,12 +100,6 @@ pub fn ensure_pki(layout: &Layout) -> Result<()> {
 
 pub fn write_config(layout: &Layout) -> Result<()> {
     let identity = configured_identity("SYSTEM_STUDIO_IDENTITY_FILE")?;
-    let owner = configured_identity("SYSTEM_OWNER_IDENTITY_FILE")?;
-    anyhow::ensure!(
-        identity.principal().issuer() == owner.principal().issuer()
-            && identity.audience() == owner.audience(),
-        "local owner identity must use the installation issuer and audience"
-    );
     let host = docker(&[
         "context",
         "inspect",
@@ -145,7 +139,7 @@ roles_claim = "aud"
 user_role = "system-runtime"
 admin_role = "system-operator"
 scopes_claim = ""
-federation_registry_url = "http://127.0.0.1:{studio_port}/internal/openshell/issuers"
+federation_registry_url = "http://127.0.0.1:{access_port}/v1/federation/issuers"
 dangerously_allow_insecure_http = true
 [openshell.drivers.docker]
 socket_path = "{socket}"
@@ -158,7 +152,7 @@ supervisor_image = "{SUPERVISOR_IMAGE}"
 enable_bind_mounts = false
 "#,
         port = ports::GATEWAY,
-        studio_port = ports::STUDIO,
+        access_port = ports::SANDBOX_ACCESS,
         issuer = serde_json::to_string(identity.principal().issuer())?,
         audience = serde_json::to_string(identity.audience())?,
     );
@@ -187,22 +181,6 @@ enable_bind_mounts = false
         &layout.path("config/openshell/active_gateway"),
         GATEWAY.as_bytes(),
     )?;
-    let owner_registration = layout.path("config-owner/openshell/gateways").join(GATEWAY);
-    private_dir(&owner_registration.join("mtls"))?;
-    // The owner writes its refreshed OIDC token here and refuses a directory others can read.
-    private_dir(&owner_registration)?;
-    private_file(
-        &owner_registration.join("mtls/ca.crt"),
-        &fs::read(layout.path("tls/ca.crt"))?,
-    )?;
-    private_file(
-        &owner_registration.join("metadata.json"),
-        &serde_json::to_vec(&json!({
-            "name":GATEWAY,"gateway_endpoint":format!("https://127.0.0.1:{}",ports::GATEWAY),
-            "is_remote":false,"gateway_port":0,"auth_mode":"oidc",
-            "oidc_issuer":owner.principal().issuer(),"oidc_client_id":owner.client_id(),"oidc_audience":owner.audience()
-        }))?,
-    )?;
     private_dir(&layout.path("state"))
 }
 
@@ -211,46 +189,6 @@ fn configured_identity(variable: &str) -> Result<system_identity::ServiceClient>
     Ok(system_identity::ServiceClient::load(std::path::Path::new(
         &path,
     ))?)
-}
-
-/// The operator grants only the two registered runtime principals their workspace.
-pub fn ensure_workspace(layout: &Layout) -> Result<()> {
-    let workspaces = cli(layout, &["workspace", "list", "-o", "json"])?;
-    let value: serde_json::Value = serde_json::from_str(&workspaces)?;
-    let workspaces = value["workspaces"]
-        .as_array()
-        .context("workspace listing omitted workspaces")?;
-    if !workspaces
-        .iter()
-        .any(|workspace| workspace["name"] == GATEWAY)
-    {
-        cli(layout, &["workspace", "create", "--name", GATEWAY])?;
-    }
-    for variable in ["SYSTEM_RUNTIME_IDENTITY_FILE", "SYSTEM_OWNER_IDENTITY_FILE"] {
-        let identity = configured_identity(variable)?;
-        let added = cli(
-            layout,
-            &[
-                "workspace",
-                "member",
-                "add",
-                "--workspace",
-                GATEWAY,
-                "--subject",
-                &identity.principal().gateway_subject(),
-                "--role",
-                "user",
-            ],
-        );
-        // Every start re-applies membership; a principal added by an earlier start is kept.
-        match added {
-            Err(error) if error.to_string().contains("already exists") => {}
-            other => {
-                other?;
-            }
-        }
-    }
-    Ok(())
 }
 
 pub fn cli(layout: &Layout, args: &[&str]) -> Result<String> {
@@ -264,7 +202,8 @@ fn cli_with(layout: &Layout, args: &[&str], extra: &[(&str, &str)]) -> Result<St
         .env_clear()
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
         .envs(layout.openshell_env())
-        .env("OPENSHELL_WORKSPACE", GATEWAY)
+        // The operator configures installation providers in the enrolled tenant workspace.
+        .env("OPENSHELL_WORKSPACE", TENANT)
         .envs(extra.iter().copied())
         .stdin(Stdio::null())
         .output()?;
@@ -311,45 +250,6 @@ pub fn has_provider(layout: &Layout, name: &str) -> Result<bool> {
     Ok(providers
         .lines()
         .any(|line| line.split_whitespace().next() == Some(name)))
-}
-
-/// Copies one credential from the developer's environment (`.env`) into the
-/// gateway provider `name`, creating it or updating it in place, so editing
-/// `.env` and restarting rotates it. The value reaches the CLI through its
-/// environment, never argv; sandboxes only ever see a placeholder.
-/// Returns false when the variable is unset.
-pub fn sync_provider(layout: &Layout, name: &str, kind: &str, variable: &str) -> Result<bool> {
-    let Some(value) = env::var(variable)
-        .ok()
-        .map(|v| v.trim().to_owned())
-        .filter(|v| !v.is_empty())
-    else {
-        return Ok(false);
-    };
-    let secret = [(variable, value.as_str())];
-    if has_provider(layout, name)? {
-        cli_with(
-            layout,
-            &["provider", "update", name, "--credential", variable],
-            &secret,
-        )?;
-    } else {
-        cli_with(
-            layout,
-            &[
-                "provider",
-                "create",
-                "--name",
-                name,
-                "--type",
-                kind,
-                "--credential",
-                variable,
-            ],
-            &secret,
-        )?;
-    }
-    Ok(true)
 }
 
 /// Local model credentials stay in OpenShell, which refreshes the authorized-user ADC grant.

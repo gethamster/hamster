@@ -4,21 +4,7 @@
 # boot is never reused, so a restarted sandbox waits for its new generation binding.
 set -eu
 umask 077
-# The prepared binding selects Discovery or Delivery in the same runtime.
 agent=${1:-/usr/local/bin/system-agent}
-case "$agent" in
-  chief|minion)
-    runtime=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-    role=$agent
-    agent="$runtime/bin/system-agent"
-    if [ "$role" = chief ]; then SYSTEM_AGENT_ROLE=discovery; else SYSTEM_AGENT_ROLE=delivery; fi
-    export SYSTEM_AGENT_ROLE
-    rm -rf /sandbox/.adam
-    cp -R "$runtime/$role/.adam" /sandbox/.adam
-    PATH="$runtime/bin:$PATH"
-    export PATH
-    ;;
-esac
 state=/sandbox/.system-minion
 mkdir -p "$state/observations"
 chmod 700 "$state" "$state/observations"
@@ -53,8 +39,8 @@ set +a
 SYSTEM_MINION_CONFIG="$state/current/binding.json"
 SYSTEM_AGENT_INTERNAL_SECRET=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
 SYSTEM_AGENT_PROFILE=${SYSTEM_AGENT_PROFILE:-local}
-SYSTEM_AGENT_MODEL_PROVIDER=vertex
-SYSTEM_AGENT_MODEL_ID=gemini-4-argon
+# The model profile this image was compiled for (build arguments MODEL_PROVIDER/MODEL_ID).
+. /usr/local/share/system-minion/model.env
 SYSTEM_AGENT_SANDBOX_BACKEND=process
 SYSTEM_OBSERVATION_SPOOL="$state/observations"
 ADAM_FROZEN_ARTIFACTS=1

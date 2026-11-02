@@ -3,12 +3,7 @@ use crate::{
     AppState,
     error::{AppError, AppResult},
 };
-use axum::{
-    Json, Router,
-    extract::State,
-    http::HeaderMap,
-    routing::{get, post},
-};
+use axum::{Json, Router, extract::State, http::HeaderMap, routing::post};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -26,38 +21,16 @@ struct AuthorizationRequest {
     action: String,
     sandbox_ref: String,
     external_grant_id: Option<Uuid>,
+    /// Member subscription providers an owner placement attaches.
+    #[serde(default)]
+    providers: Vec<String>,
 }
+
+/// System's own actor for a project's team workspace placement (matches the owner).
+const SYSTEM_PLACEMENT_ACTOR: Uuid = Uuid::from_u128(0x00000000_0000_4000_8000_000000000001);
 
 pub(super) fn router() -> Router<AppState> {
-    Router::new()
-        .route("/internal/sandbox/authorize", post(authorize))
-        .route("/internal/openshell/issuers", get(local_issuers))
-}
-
-/// Local installations expose the same public federation metadata as sandbox-access.
-/// Hosted gateways use the aggregate registry maintained by sandbox-access.
-async fn local_issuers(State(state): State<AppState>) -> AppResult<Json<Value>> {
-    if !state.config.bind.ip().is_loopback()
-        || studio_core::env::var("SYSTEM_LOCAL_FEDERATION").as_deref() != Ok("1")
-    {
-        return Err(AppError::NotFound);
-    }
-    let path = studio_core::env::var("SYSTEM_SERVICE_IDENTITY_FILE")
-        .map_err(|_| AppError::Unauthorized)?;
-    let identity = system_identity::ServiceClient::load(std::path::Path::new(&path))
-        .map_err(|_| AppError::Unauthorized)?;
-    let mut subjects = Vec::new();
-    for key in ["SYSTEM_AGENT_SERVICE_SUBJECT", "SYSTEM_OWNER_SUBJECT"] {
-        let subject = studio_core::env::var(key).map_err(|_| AppError::Unauthorized)?;
-        let principal = system_identity::Principal::new(identity.principal().issuer(), subject)
-            .map_err(|_| AppError::Unauthorized)?;
-        subjects.push(principal.subject().to_owned());
-    }
-    subjects.sort();
-    subjects.dedup();
-    Ok(Json(json!({"version":1,"issuers":[{
-        "issuer":identity.principal().issuer(),"audience":identity.audience(),"subjects":subjects
-    }]})))
+    Router::new().route("/internal/sandbox/authorize", post(authorize))
 }
 
 async fn authorize(
@@ -67,10 +40,117 @@ async fn authorize(
 ) -> AppResult<Json<Value>> {
     let tenant = studio_core::env::var("STUDIO_SANDBOX_ACCESS_TENANT")
         .map_err(|_| AppError::Unauthorized)?;
-    crate::agent_access::service_auth(&state, &headers).await?;
-    authorize_request(&state.pool, &state.authz, &tenant, input)
-        .await
-        .map(Json)
+    // Access forwards each caller's own tenant token; its registered role decides the check.
+    let caller = crate::agent_access::principal_auth(&state, &headers).await?;
+    let subject = |key: &str| studio_core::env::var(key).ok();
+    if Some(caller.subject()) == subject("SYSTEM_AGENT_SERVICE_SUBJECT").as_deref() {
+        return authorize_request(&state.pool, &state.authz, &tenant, input)
+            .await
+            .map(Json);
+    }
+    if Some(caller.subject()) == subject("SYSTEM_OWNER_SUBJECT").as_deref() {
+        return authorize_placement(&state.pool, &tenant, input)
+            .await
+            .map(Json);
+    }
+    if caller == crate::agent_access::local_principal()? {
+        return authorize_credential(&state.pool, &tenant, input)
+            .await
+            .map(Json);
+    }
+    Err(AppError::Forbidden)
+}
+
+/// Lowercase hex of the first 12 digits, as the owner names environments and providers.
+fn compact(id: Uuid) -> String {
+    id.simple().to_string()[..12].to_owned()
+}
+
+/// `<compact id>` or a replacement `<compact id>-<generation>`.
+fn environment_name(rest: &str, id: Uuid) -> bool {
+    rest.strip_prefix(&compact(id)).is_some_and(|suffix| {
+        suffix.is_empty()
+            || suffix
+                .strip_prefix('-')
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+/// The lifecycle owner places, runs and deletes exactly the environments System
+/// recorded: a thread's `tm-` sandbox for its starter's conversation, or a
+/// project's `tw-` team workspace under System's own placement actor.
+async fn authorize_placement(
+    pool: &sqlx::PgPool,
+    tenant: &str,
+    input: AuthorizationRequest,
+) -> AppResult<Value> {
+    if input.tenant_id != tenant
+        || input.external_grant_id.is_some()
+        || !matches!(
+            input.action.as_str(),
+            "create" | "read" | "execute" | "delete"
+        )
+    {
+        return Err(AppError::Forbidden);
+    }
+    if let Some(rest) = input.sandbox_ref.strip_prefix("tm-") {
+        let thread: Option<(Uuid, String)> = sqlx::query_as("SELECT thread_id,state FROM team_work WHERE conversation_id=$1 AND org_id=$2 AND actor_id=$3")
+            .bind(input.conversation_id).bind(input.organization_id).bind(input.actor_id)
+            .fetch_optional(pool).await?;
+        let Some((thread, state)) = thread else {
+            return Err(AppError::Forbidden);
+        };
+        // A member's subscription is attached only to threads that member started.
+        let member = format!("claude-sub-{}", compact(input.actor_id));
+        if !environment_name(rest, thread)
+            || (input.action == "create" && state == "completed")
+            || input.providers.iter().any(|provider| provider != &member)
+        {
+            return Err(AppError::Forbidden);
+        }
+        return Ok(json!({"authorized":true,"thread_id":thread}));
+    }
+    if let Some(rest) = input.sandbox_ref.strip_prefix("tw-") {
+        let project = input.conversation_id;
+        let replacement = environment_name(rest, project);
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM team_workspaces WHERE project_id=$1 AND org_id=$2)",
+        )
+        .bind(project)
+        .bind(input.organization_id)
+        .fetch_one(pool)
+        .await?;
+        if input.actor_id != SYSTEM_PLACEMENT_ACTOR
+            || !replacement
+            || !exists
+            || !input.providers.is_empty()
+        {
+            return Err(AppError::Forbidden);
+        }
+        return Ok(json!({"authorized":true,"project_id":project}));
+    }
+    Err(AppError::Forbidden)
+}
+
+/// Studio writes only an active member's own subscription provider.
+async fn authorize_credential(
+    pool: &sqlx::PgPool,
+    tenant: &str,
+    input: AuthorizationRequest,
+) -> AppResult<Value> {
+    let member: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.org_id=$1 AND m.user_id=$2 AND m.active AND u.active)")
+        .bind(input.organization_id).bind(input.actor_id).fetch_one(pool).await?;
+    if input.tenant_id != tenant
+        || input.action != "credential"
+        || input.conversation_id != input.organization_id
+        || input.external_grant_id.is_some()
+        || !input.providers.is_empty()
+        || input.sandbox_ref != crate::coding_subscriptions::claude_provider(input.actor_id)
+        || !member
+    {
+        return Err(AppError::Forbidden);
+    }
+    Ok(json!({"authorized":true}))
 }
 
 async fn authorize_request(
@@ -80,6 +160,7 @@ async fn authorize_request(
     input: AuthorizationRequest,
 ) -> AppResult<Value> {
     if input.tenant_id != tenant
+        || !input.providers.is_empty()
         || input.actor_id.is_nil()
         || input.operation_id.is_nil()
         || input.sandbox_ref.is_empty()

@@ -13,15 +13,36 @@ pub enum DeploymentProfile {
     Hosted,
     /// One operator-named instance with fixed loopback TLS authorities.
     Standalone,
+    /// One developer instance (`cargo dev`) whose services all listen on loopback.
+    /// Authentication is unchanged; only loopback transports may omit TLS.
+    Local,
 }
 impl DeploymentProfile {
     /// Validate an ID within the operator-selected deployment boundary.
     pub fn tenant_name(self, tenant: &str) -> anyhow::Result<String> {
         match self {
             Self::Hosted => tenant_name(tenant),
-            Self::Standalone => instance_name(tenant),
+            Self::Standalone | Self::Local => instance_name(tenant),
         }
     }
+    /// Whether the deployment serves exactly one operator-named instance.
+    pub fn single_instance(self) -> bool {
+        self != Self::Hosted
+    }
+}
+
+/// The environments the lifecycle owner places: one per thread, one per project.
+pub const OWNER_TEMPLATES: [&str; 2] = ["thread-minion", "team-workspace"];
+
+/// One operator-pinned workload template (image and resources) and the exact
+/// native policy the lifecycle owner must place it with.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerPlacement {
+    pub template: String,
+    pub image: String,
+    pub resources: SandboxResourceProfile,
+    pub policy_file: PathBuf,
 }
 
 /// Operator-selected capacities; enrollment callers cannot select or enlarge them.
@@ -38,6 +59,9 @@ pub enum SandboxResourceProfile {
     /// Native build capacity; requires the standalone deployment boundary.
     #[serde(rename = "standalone-32cpu-128gib")]
     Standalone32Cpu128Gib,
+    /// One owner-placed thread or team environment.
+    #[serde(rename = "owner-4cpu-8gib")]
+    Owner4Cpu8Gib,
 }
 impl SandboxResourceProfile {
     pub(crate) fn resources(self) -> crate::proto::openshell::v1::SandboxResources {
@@ -45,6 +69,7 @@ impl SandboxResourceProfile {
             Self::Hosted2Cpu4Gib => ("2", "4Gi"),
             Self::Local1Cpu2Gib => ("1", "2Gi"),
             Self::Standalone32Cpu128Gib => ("32", "128Gi"),
+            Self::Owner4Cpu8Gib => ("4", "8Gi"),
         };
         crate::proto::openshell::v1::SandboxResources {
             cpu: cpu.into(),
@@ -79,6 +104,15 @@ pub struct Config {
     /// Validated profile captured once at startup, never read from request data.
     #[serde(skip)]
     pub network_profile: Option<crate::network_profile::Profile>,
+    /// The thread-minion and team-workspace templates with their exact policies.
+    pub owner_placements: Vec<OwnerPlacement>,
+    /// Canonical policy bytes per template name, loaded once at startup.
+    #[serde(skip)]
+    pub owner_policies: Vec<(String, Vec<u8>)>,
+    /// Installation providers the owner may attach to any placement (e.g. Vertex);
+    /// empty when a model broker serves models.
+    #[serde(default)]
+    pub owner_installation_providers: BTreeSet<String>,
     pub studio_endpoint_template: String,
     pub google_audience: String,
     pub provisioner_emails: BTreeSet<String>,
@@ -114,8 +148,17 @@ impl Config {
             .as_deref()
             .map(crate::network_profile::Profile::load)
             .transpose()?;
+        let owner_policies = config
+            .owner_placements
+            .iter()
+            .map(|placement| {
+                system_sandbox_placement_policy::SandboxPolicy::load(&placement.policy_file)
+                    .map(|policy| (placement.template.clone(), policy.canonical()))
+            })
+            .collect::<anyhow::Result<_>>()?;
         let config = Self {
             network_profile,
+            owner_policies,
             ..config
         };
         config.validate()?;
@@ -125,12 +168,53 @@ impl Config {
     pub fn validate(&self) -> anyhow::Result<()> {
         match (self.deployment_profile, self.instance_id.as_deref()) {
             (DeploymentProfile::Hosted, None) => {}
-            (DeploymentProfile::Standalone, Some(instance)) => {
+            (DeploymentProfile::Standalone | DeploymentProfile::Local, Some(instance)) => {
                 instance_name(instance)?;
             }
-            _ => anyhow::bail!("standalone deployments require an explicit instance_id"),
+            _ => anyhow::bail!("single-instance deployments require an explicit instance_id"),
         }
-        validate_image(&self.sandbox_image)?;
+        let local = self.deployment_profile == DeploymentProfile::Local;
+        validate_image(&self.sandbox_image, local)?;
+        ensure!(
+            self.owner_placements.len() == self.owner_policies.len(),
+            "owner placement policies must be loaded before startup"
+        );
+        let mut templates: Vec<&str> = self
+            .owner_placements
+            .iter()
+            .map(|placement| placement.template.as_str())
+            .collect();
+        templates.sort_unstable();
+        let mut required = OWNER_TEMPLATES.to_vec();
+        required.sort_unstable();
+        ensure!(
+            templates == required,
+            "owner_placements must define exactly the thread-minion and team-workspace templates"
+        );
+        for placement in &self.owner_placements {
+            validate_image(&placement.image, local)?;
+            // A standalone host sizes every Kata guest from its one operator VM profile.
+            ensure!(
+                placement.resources == SandboxResourceProfile::Owner4Cpu8Gib
+                    || (placement.resources == SandboxResourceProfile::Standalone32Cpu128Gib
+                        && self.deployment_profile == DeploymentProfile::Standalone),
+                "owner placements use owner-4cpu-8gib, or standalone-32cpu-128gib on a standalone host"
+            );
+            ensure!(
+                placement.policy_file.is_absolute(),
+                "owner policy paths must be absolute"
+            );
+        }
+        ensure!(
+            self.sandbox_resource_profile != SandboxResourceProfile::Owner4Cpu8Gib,
+            "the owner profile is only for owner placements"
+        );
+        for provider in &self.owner_installation_providers {
+            ensure!(
+                provider_name(provider) && !provider.starts_with("claude-sub-"),
+                "invalid installation provider"
+            );
+        }
         ensure!(
             self.sandbox_resource_profile != SandboxResourceProfile::Standalone32Cpu128Gib
                 || self.deployment_profile == DeploymentProfile::Standalone,
@@ -153,10 +237,30 @@ impl Config {
             (1..=30).contains(&self.authorization_recheck_seconds),
             "authorization recheck must be within 30 seconds"
         );
-        for endpoint in [&self.issuer, &self.gateway_endpoint, &self.google_audience] {
-            secure_url(endpoint)?;
+        if local {
+            ensure!(
+                self.listen.ip().is_loopback(),
+                "the local profile listens only on loopback"
+            );
+            for endpoint in [
+                &self.issuer,
+                &self.gateway_endpoint,
+                &self.studio_endpoint_template,
+            ] {
+                loopback_url(endpoint)?;
+            }
+            ensure!(
+                self.studio_endpoint_template
+                    .ends_with("/internal/sandbox/authorize"),
+                "fixed Studio authorization path required"
+            );
+        } else {
+            for endpoint in [&self.issuer, &self.gateway_endpoint, &self.google_audience] {
+                secure_url(endpoint)?;
+            }
         }
         match self.deployment_profile {
+            DeploymentProfile::Local => {}
             DeploymentProfile::Hosted => {
                 ensure!(
                     self.studio_endpoint_template.matches("{tenant}").count()
@@ -214,7 +318,36 @@ impl Config {
         Ok(())
     }
 }
-fn validate_image(value: &str) -> anyhow::Result<()> {
+impl Config {
+    /// The separate policy principal always holds Workspace Admin membership: it
+    /// brokers member credential writes and, when profiled, network updates.
+    pub fn policy_broker(&self) -> bool {
+        true
+    }
+}
+
+/// Provider-safe names: lowercase letters, digits and '-'.
+pub fn provider_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 63
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn validate_image(value: &str, local: bool) -> anyhow::Result<()> {
+    // A developer machine places locally built images by their immutable image ID.
+    if local && let Some(id) = value.strip_prefix("sha256:") {
+        ensure!(
+            id.len() == 64
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            "invalid local image ID"
+        );
+        return Ok(());
+    }
     let (image, digest) = value
         .rsplit_once("@sha256:")
         .context("sandbox image must be pinned by digest")?;
@@ -230,6 +363,48 @@ fn validate_image(value: &str) -> anyhow::Result<()> {
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
         "invalid sandbox image digest"
+    );
+    Ok(())
+}
+/// Valid thread and team placements with real policy files, for configuration fixtures.
+#[doc(hidden)]
+pub fn test_owner_placements() -> (Vec<OwnerPlacement>, Vec<(String, Vec<u8>)>) {
+    let directory = std::env::temp_dir().join(format!(
+        "sandbox-access-test-owner-policies-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&directory).expect("policy fixture directory");
+    let mut placements = Vec::new();
+    let mut policies = Vec::new();
+    for (template, digest) in OWNER_TEMPLATES.iter().zip(['c', 'd']) {
+        let policy_file = directory.join(format!("{template}.yaml"));
+        std::fs::write(&policy_file, "version: 1\n").expect("policy fixture");
+        let policy = system_sandbox_placement_policy::SandboxPolicy::load(&policy_file)
+            .expect("policy fixture");
+        policies.push(((*template).to_owned(), policy.canonical()));
+        placements.push(OwnerPlacement {
+            template: (*template).to_owned(),
+            image: format!(
+                "registry.example/{template}@sha256:{}",
+                digest.to_string().repeat(64)
+            ),
+            resources: SandboxResourceProfile::Owner4Cpu8Gib,
+            policy_file,
+        });
+    }
+    (placements, policies)
+}
+
+fn loopback_url(value: &str) -> anyhow::Result<()> {
+    let url = Url::parse(value)?;
+    ensure!(
+        matches!(url.scheme(), "http" | "https")
+            && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "loopback endpoint without credentials required"
     );
     Ok(())
 }
@@ -293,7 +468,11 @@ mod tests {
     #[test]
     fn guest_images_require_an_immutable_oci_digest() {
         assert!(
-            validate_image(&format!("registry.example/guest@sha256:{}", "a".repeat(64))).is_ok()
+            validate_image(
+                &format!("registry.example/guest@sha256:{}", "a".repeat(64)),
+                false
+            )
+            .is_ok()
         );
         for image in [
             "registry.example/guest:latest",
@@ -301,8 +480,17 @@ mod tests {
             "https://registry.example/guest@sha256:abc",
             "registry.example/guest@sha256:ABC",
         ] {
-            assert!(validate_image(image).is_err(), "reject {image}");
+            assert!(validate_image(image, false).is_err(), "reject {image}");
         }
+        let id = format!("sha256:{}", "b".repeat(64));
+        assert!(
+            validate_image(&id, false).is_err(),
+            "hosted guests need a registry digest"
+        );
+        assert!(
+            validate_image(&id, true).is_ok(),
+            "local guests use their image ID"
+        );
     }
 
     #[test]
@@ -330,7 +518,8 @@ mod tests {
             "google_audience":"https://localhost", "provisioner_emails":["manager@example.iam.gserviceaccount.com"],
             "state_dir":"/tmp/state", "service_identity_file":"/tmp/service-identity",
             "policy_identity_file":"/tmp/policy-identity", "private_ca_file":"/tmp/ca",
-            "admin_client_cert_file":"/tmp/cert", "admin_client_key_file":"/tmp/key"
+            "admin_client_cert_file":"/tmp/cert", "admin_client_key_file":"/tmp/key",
+            "owner_placements": []
         });
         let default: super::Config =
             serde_json::from_value(value.clone()).expect("valid operator configuration");
@@ -364,7 +553,11 @@ mod tests {
             "studio_endpoint_template":"https://localhost/tenant/{tenant}/internal/sandbox/authorize",
             "google_audience":"https://localhost", "provisioner_emails":["manager@example.iam.gserviceaccount.com"],
             "state_dir":"/tmp/state", "service_identity_file":"/tmp/service-identity", "policy_identity_file":"/tmp/policy-identity", "private_ca_file":"/tmp/ca", "admin_client_cert_file":"/tmp/cert",
-            "admin_client_key_file":"/tmp/key", "network_profile_file":profile
+            "admin_client_key_file":"/tmp/key", "network_profile_file":profile,
+            "owner_placements": super::test_owner_placements().0.iter().map(|placement| serde_json::json!({
+                "template": placement.template, "image": placement.image,
+                "resources": "owner-4cpu-8gib", "policy_file": placement.policy_file,
+            })).collect::<Vec<_>>()
         });
         std::fs::write(&config, serde_json::to_vec(&value).expect("configuration"))
             .expect("config");
@@ -424,6 +617,23 @@ mod standalone_tests {
             .expect("explicit standalone operator config");
         assert_eq!(config.tenant_name("studio").expect("own tenant"), "studio");
         assert!(config.tenant_name("tenant-a").is_err());
+        let mut native = config.clone();
+        for placement in &mut native.owner_placements {
+            placement.resources = SandboxResourceProfile::Standalone32Cpu128Gib;
+        }
+        native
+            .validate()
+            .expect("standalone hosts size owner guests from the operator VM profile");
+        assert!(
+            Config {
+                deployment_profile: DeploymentProfile::Hosted,
+                instance_id: None,
+                ..native.clone()
+            }
+            .validate()
+            .is_err(),
+            "only a standalone host may place owner guests at native build capacity"
+        );
         assert!(
             tenant_name("studio").is_err(),
             "hosted reserved ID guard is unchanged"

@@ -114,7 +114,7 @@ async fn native_claims(
     id: Uuid,
 ) -> AppResult<(Claims, Option<crate::team_work::minion::Binding>)> {
     let Some(binding) = crate::team_work::minion::requested_binding(headers)? else {
-        let placed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_minion_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE w.conversation_id=$1)")
+        let placed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE w.conversation_id=$1)")
             .bind(id).fetch_one(&state.pool).await?;
         if placed || crate::team_work::workspace::placed(state, id).await? {
             // Placed work accepts effects only from its current sandbox generation.

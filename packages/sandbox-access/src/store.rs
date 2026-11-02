@@ -59,8 +59,22 @@ pub struct Registration {
     pub audience: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_subject: Option<String>,
+    /// Tenant Studio, which may only write its members' brokered provider credentials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub studio_subject: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issuer_ca_pem: Option<String>,
+}
+
+/// The registered role of a verified tenant principal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Caller {
+    /// Tenant runtime: per-session tool sandboxes created from the workload template.
+    Runtime,
+    /// System lifecycle owner: operator-pinned thread and team placements.
+    Owner,
+    /// Tenant Studio: brokered member provider credentials only.
+    Studio,
 }
 impl Registration {
     pub fn owner(&self) -> Result<Option<system_identity::Principal>, system_identity::Error> {
@@ -69,18 +83,32 @@ impl Registration {
             .map(|subject| system_identity::Principal::new(self.principal.issuer(), subject))
             .transpose()
     }
+    pub fn studio(&self) -> Result<Option<system_identity::Principal>, system_identity::Error> {
+        self.studio_subject
+            .as_ref()
+            .map(|subject| system_identity::Principal::new(self.principal.issuer(), subject))
+            .transpose()
+    }
+    fn subjects(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.principal.subject())
+            .chain(self.owner_subject.as_deref())
+            .chain(self.studio_subject.as_deref())
+    }
 
     pub fn validate(&self) -> anyhow::Result<()> {
         ensure!(
             !self.audience.is_empty() && self.audience.len() <= 2048,
             "invalid audience"
         );
-        if let Some(owner) = self.owner()? {
-            ensure!(
-                owner != self.principal,
-                "owner and runtime principals must differ"
-            );
-        }
+        let subjects: std::collections::BTreeSet<_> = self.subjects().collect();
+        ensure!(
+            subjects.len()
+                == 1 + usize::from(self.owner_subject.is_some())
+                    + usize::from(self.studio_subject.is_some()),
+            "runtime, owner and Studio principals must differ"
+        );
+        self.owner()?;
+        self.studio()?;
         if let Some(ca) = &self.issuer_ca_pem {
             ensure!(
                 ca.len() <= 65536 && !ca.contains("PRIVATE KEY"),
@@ -145,14 +173,10 @@ impl Store {
         );
         for existing in principals.values() {
             if existing.principal.issuer() == registration.principal.issuer() {
-                let existing_subjects = std::iter::once(existing.principal.subject())
-                    .chain(existing.owner_subject.as_deref());
-                let subjects: Vec<_> = std::iter::once(registration.principal.subject())
-                    .chain(registration.owner_subject.as_deref())
-                    .collect();
+                let subjects: Vec<_> = registration.subjects().collect();
                 ensure!(
-                    existing_subjects
-                        .into_iter()
+                    existing
+                        .subjects()
                         .all(|subject| !subjects.contains(&subject)),
                     "service principal already belongs to another tenant"
                 );
@@ -182,10 +206,36 @@ impl Store {
         &self,
         principal: &system_identity::Principal,
     ) -> anyhow::Result<Option<Registration>> {
-        let Some(binding) = self.for_principal(principal)? else {
+        let Some((binding, _)) = self.caller(principal)? else {
             return Ok(None);
         };
         self.registration(&binding.tenant_id)
+    }
+
+    /// Resolve a verified principal to its live tenant and registered role.
+    pub fn caller(
+        &self,
+        principal: &system_identity::Principal,
+    ) -> anyhow::Result<Option<(Binding, Caller)>> {
+        for (tenant, registration) in self.principals()? {
+            let role = if registration.principal == *principal {
+                Caller::Runtime
+            } else if registration.owner()?.as_ref() == Some(principal) {
+                Caller::Owner
+            } else if registration.studio()?.as_ref() == Some(principal) {
+                Caller::Studio
+            } else {
+                continue;
+            };
+            let binding = self.binding(&tenant)?.filter(|binding| {
+                binding.tenant_principal == registration.principal.gateway_subject()
+                    && (role != Caller::Owner
+                        || binding.owner_principal.as_deref()
+                            == Some(principal.gateway_subject().as_str()))
+            });
+            return Ok(binding.map(|binding| (binding, role)));
+        }
+        Ok(None)
     }
 
     /// Resolve a verified principal; an old tenant credential grants no identity here.
@@ -218,7 +268,7 @@ impl Store {
         instance_id: Option<&str>,
     ) -> anyhow::Result<Self> {
         ensure!(
-            (profile == crate::config::DeploymentProfile::Standalone) == instance_id.is_some(),
+            profile.single_instance() == instance_id.is_some(),
             "standalone state requires its configured instance_id"
         );
         if let Some(instance) = instance_id {

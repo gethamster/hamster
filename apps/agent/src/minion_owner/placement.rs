@@ -1,0 +1,171 @@
+//! The provider-neutral surface through which the owner places whole thread and
+//! team environments. OpenShell through sandbox-access is the one implementation;
+//! another provider implements the same operations.
+use anyhow::Result;
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+/// A UUID actor for System's own team placement (no human starts a workspace).
+/// Studio authorizes it only for the project's team workspace.
+pub const SYSTEM_PLACEMENT_ACTOR: &str = "00000000-0000-4000-8000-000000000001";
+
+/// The Studio authorization context every placement call carries.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Authority {
+    /// Thread starter, or [`SYSTEM_PLACEMENT_ACTOR`] for a team workspace.
+    pub actor: String,
+    pub organization: String,
+    /// The thread's conversation, or the project for a team workspace.
+    pub conversation: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Provisioning,
+    Ready,
+    Stopping,
+    Stopped,
+    Starting,
+    Failed,
+    Other,
+}
+
+/// Provider-visible state of one environment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sandbox {
+    pub id: String,
+    pub phase: Phase,
+}
+
+/// The operator-pinned workload template (image and resources) for each environment.
+pub const THREAD_TEMPLATE: &str = "thread-minion";
+pub const WORKSPACE_TEMPLATE: &str = "team-workspace";
+
+/// What to run in a new environment.
+pub struct Create<'a> {
+    pub name: &'a str,
+    pub template: &'a str,
+    pub policy: &'a system_sandbox_placement_policy::SandboxPolicy,
+    pub providers: &'a [String],
+    pub command: &'a [&'a str],
+}
+
+/// Byte stream from a forwarded sandbox port.
+pub type Inbound = adam::BoxStream<'static, Result<bytes::Bytes, adam::BoxError>>;
+
+#[async_trait]
+pub trait Placement: Send + Sync {
+    async fn sandbox(&self, authority: &Authority, name: &str) -> Result<Option<Sandbox>>;
+    /// Creates a new environment and waits until it serves; never adopts a name.
+    async fn create(&self, authority: &Authority, spec: &Create<'_>) -> Result<Sandbox>;
+    /// Starts the exact recorded environment if stopped and waits until it serves.
+    async fn start(&self, authority: &Authority, name: &str, id: &str) -> Result<()>;
+    async fn stop(&self, authority: &Authority, name: &str, id: &str) -> Result<Sandbox>;
+    /// Deletes the exact recorded environment; an already missing one is deleted.
+    async fn delete(&self, authority: &Authority, name: &str, id: &str) -> Result<()>;
+    /// Runs a command to completion with the given stdin; fails on a nonzero exit.
+    async fn exec(
+        &self,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        command: Vec<String>,
+        stdin: Vec<u8>,
+    ) -> Result<()>;
+    /// Opens one TCP connection to a port inside the environment.
+    async fn forward(
+        &self,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        port: u16,
+        input: adam::BoxStream<'static, bytes::Bytes>,
+    ) -> Result<Inbound>;
+
+    /// Writes one owner-prepared file atomically at an absolute guest path.
+    async fn upload(
+        &self,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        local: &Path,
+        remote: &str,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            remote.starts_with("/sandbox/") && !remote.split('/').any(|part| part == ".."),
+            "uploads stay inside /sandbox"
+        );
+        let bytes = tokio::fs::read(local).await?;
+        let script =
+            r#"set -eu; umask 077; mkdir -p "$(dirname "$1")"; cat > "$1.part"; mv "$1.part" "$1""#;
+        self.exec(
+            authority,
+            name,
+            id,
+            ["/bin/sh", "-c", script, "upload", remote]
+                .map(str::to_owned)
+                .to_vec(),
+            bytes,
+        )
+        .await
+    }
+
+    /// Uploads every regular file below `local` to `remote/<relative path>`.
+    async fn upload_tree(
+        &self,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        local: &Path,
+        remote: &str,
+    ) -> Result<()> {
+        let mut pending = vec![local.to_path_buf()];
+        while let Some(path) = pending.pop() {
+            if path.is_dir() {
+                for entry in std::fs::read_dir(&path)? {
+                    pending.push(entry?.path());
+                }
+            } else {
+                let relative = path.strip_prefix(local)?.to_str().map(str::to_owned);
+                let relative =
+                    relative.ok_or_else(|| anyhow::anyhow!("upload path must be UTF-8"))?;
+                self.upload(
+                    authority,
+                    name,
+                    id,
+                    &path,
+                    &format!("{}/{relative}", remote.trim_end_matches('/')),
+                )
+                .await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Provider-safe sandbox names: lowercase letters, digits and '-'.
+pub fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 19
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_provider_safe() {
+        for name in ["tm-0123456789ab", "a", "tw-0123456789ab-2"] {
+            assert!(valid_name(name), "{name}");
+        }
+        for name in ["", "-x", "Upper", "a/b", "a_b", "01234567890123456789"] {
+            assert!(!valid_name(name), "{name}");
+        }
+    }
+}

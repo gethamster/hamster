@@ -11,14 +11,24 @@ use tonic::transport::Channel;
 
 pub(crate) const NAME: &str = "system-agent";
 
+#[cfg(test)]
 fn expected(
     binding: &Binding,
     image: &str,
     profile: SandboxResourceProfile,
 ) -> SandboxWorkloadTemplate {
+    expected_named(binding, NAME, image, profile)
+}
+
+fn expected_named(
+    binding: &Binding,
+    name: &str,
+    image: &str,
+    profile: SandboxResourceProfile,
+) -> SandboxWorkloadTemplate {
     SandboxWorkloadTemplate {
         metadata: Some(ObjectMeta {
-            name: NAME.into(),
+            name: name.into(),
             workspace: binding.workspace_id.clone(),
             labels: HashMap::from([
                 ("platform.tenant-id".into(), binding.tenant_id.clone()),
@@ -43,13 +53,23 @@ fn verify(
     image: &str,
     profile: SandboxResourceProfile,
 ) -> Result<String, ApiError> {
-    let target = expected(binding, image, profile);
+    verify_named(template, binding, NAME, image, profile)
+}
+
+fn verify_named(
+    template: &SandboxWorkloadTemplate,
+    binding: &Binding,
+    name: &str,
+    image: &str,
+    profile: SandboxResourceProfile,
+) -> Result<String, ApiError> {
+    let target = expected_named(binding, name, image, profile);
     let metadata = template
         .metadata
         .as_ref()
         .ok_or(ApiError(StatusCode::CONFLICT, "template_metadata_missing"))?;
     let labels = target.metadata.as_ref().expect("expected metadata");
-    if metadata.name != NAME
+    if metadata.name != name
         || metadata.workspace != binding.workspace_id
         || metadata.id.is_empty()
         || metadata.resource_version == 0
@@ -69,10 +89,18 @@ async fn get(
     client: &mut open_shell_client::OpenShellClient<Channel>,
     binding: &Binding,
 ) -> Result<Option<SandboxWorkloadTemplate>, ApiError> {
+    get_named(client, binding, NAME).await
+}
+
+async fn get_named(
+    client: &mut open_shell_client::OpenShellClient<Channel>,
+    binding: &Binding,
+    name: &str,
+) -> Result<Option<SandboxWorkloadTemplate>, ApiError> {
     match client
         .get_sandbox_template(GetSandboxTemplateRequest {
             workspace_scope: crate::provision::scope(&binding.workspace_id),
-            name: NAME.into(),
+            name: name.into(),
         })
         .await
     {
@@ -109,13 +137,24 @@ pub(crate) async fn ensure(
     image: &str,
     profile: SandboxResourceProfile,
 ) -> Result<String, ApiError> {
-    let template = if let Some(template) = get(client, binding).await? {
+    ensure_named(client, binding, NAME, image, profile).await
+}
+
+/// Creates or verifies one operator-pinned immutable template by name.
+pub(crate) async fn ensure_named(
+    client: &mut open_shell_client::OpenShellClient<Channel>,
+    binding: &Binding,
+    name: &str,
+    image: &str,
+    profile: SandboxResourceProfile,
+) -> Result<String, ApiError> {
+    let template = if let Some(template) = get_named(client, binding, name).await? {
         template
     } else {
         match client
             .create_sandbox_template(CreateSandboxTemplateRequest {
                 workspace_scope: crate::provision::scope(&binding.workspace_id),
-                template: Some(expected(binding, image, profile)),
+                template: Some(expected_named(binding, name, image, profile)),
                 request_id: String::new(),
             })
             .await
@@ -125,13 +164,15 @@ pub(crate) async fn ensure(
                 "invalid_template_response",
             ))?,
             // A competing or previously unacknowledged create is safe only after verifying its actual value.
-            Err(error) if error.code() == tonic::Code::AlreadyExists => get(client, binding)
-                .await?
-                .ok_or(ApiError(StatusCode::CONFLICT, "template_missing"))?,
+            Err(error) if error.code() == tonic::Code::AlreadyExists => {
+                get_named(client, binding, name)
+                    .await?
+                    .ok_or(ApiError(StatusCode::CONFLICT, "template_missing"))?
+            }
             Err(_) => return Err(ApiError(StatusCode::BAD_GATEWAY, "template_create_failed")),
         }
     };
-    verify(&template, binding, image, profile)
+    verify_named(&template, binding, name, image, profile)
 }
 
 pub(crate) async fn remove(
@@ -140,14 +181,24 @@ pub(crate) async fn remove(
     image: &str,
     profile: SandboxResourceProfile,
 ) -> Result<(), ApiError> {
-    let Some(template) = get(client, binding).await? else {
+    remove_named(client, binding, NAME, image, profile).await
+}
+
+pub(crate) async fn remove_named(
+    client: &mut open_shell_client::OpenShellClient<Channel>,
+    binding: &Binding,
+    name: &str,
+    image: &str,
+    profile: SandboxResourceProfile,
+) -> Result<(), ApiError> {
+    let Some(template) = get_named(client, binding, name).await? else {
         return Ok(());
     };
-    verify(&template, binding, image, profile)?;
+    verify_named(&template, binding, name, image, profile)?;
     let result = client
         .delete_sandbox_template(DeleteSandboxTemplateRequest {
             workspace_scope: crate::provision::scope(&binding.workspace_id),
-            name: NAME.into(),
+            name: name.into(),
             allow_missing: true,
             request_id: String::new(),
         })
@@ -159,7 +210,7 @@ pub(crate) async fn remove(
         DeletionOutcome::AlreadyAbsent as i32,
     ]
     .contains(&result.outcome)
-        || get(client, binding).await?.is_some()
+        || get_named(client, binding, name).await?.is_some()
     {
         return Err(ApiError(
             StatusCode::CONFLICT,
@@ -217,6 +268,7 @@ mod tests {
             (SandboxResourceProfile::Hosted2Cpu4Gib, "2", "4Gi"),
             (SandboxResourceProfile::Local1Cpu2Gib, "1", "2Gi"),
             (SandboxResourceProfile::Standalone32Cpu128Gib, "32", "128Gi"),
+            (SandboxResourceProfile::Owner4Cpu8Gib, "4", "8Gi"),
         ] {
             let template = expected(&binding, "registry.example/guest", profile);
             let resources = template
@@ -243,9 +295,8 @@ mod tests {
             let other = match profile {
                 SandboxResourceProfile::Hosted2Cpu4Gib => SandboxResourceProfile::Local1Cpu2Gib,
                 SandboxResourceProfile::Local1Cpu2Gib
-                | SandboxResourceProfile::Standalone32Cpu128Gib => {
-                    SandboxResourceProfile::Hosted2Cpu4Gib
-                }
+                | SandboxResourceProfile::Standalone32Cpu128Gib
+                | SandboxResourceProfile::Owner4Cpu8Gib => SandboxResourceProfile::Hosted2Cpu4Gib,
             };
             assert!(verify(&observed, &binding, "registry.example/guest", other).is_err());
             assert!(verify(&observed, &binding, "registry.example/other", profile).is_err());

@@ -1,16 +1,10 @@
-//! One generation's boot files: binding, derived key, public CA, and optionally
-//! the member's Codex sign-in. They live owner-only on the host until uploaded.
-use super::{
-    config::Config,
-    state::{Record, private_file},
-};
+//! One generation's boot files: binding and derived key. They live owner-only
+//! on the host until uploaded.
+use super::{config::Config, state::private_file};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use serde_json::Value;
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{path::PathBuf, time::Duration};
 
 /// The `binding.json` the in-sandbox agent validates (see `crate::minion`).
 #[derive(Debug, Serialize)]
@@ -70,6 +64,9 @@ impl Binding {
 }
 
 impl Binding {
+    pub fn sandbox_id(&self) -> &str {
+        &self.sandbox_id
+    }
     /// The thread a minion binding serves; `None` for a team workspace.
     pub fn thread_id(&self) -> Option<&str> {
         self.thread_id.as_deref()
@@ -129,17 +126,54 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', r"'\''"))
 }
 
-pub fn codex_auth(root: &Path, member: &str) -> PathBuf {
-    root.join("credentials")
-        .join(member)
-        .join("codex-auth.json")
+/// The owner's private copy of a member's Codex sign-in, collected once from System.
+/// Returns the sign-in to place in a thread's first generation, if the member has one.
+pub fn codex_sign_in(
+    root: &std::path::Path,
+    member: &str,
+    activation: &Value,
+) -> Result<Option<Vec<u8>>> {
+    anyhow::ensure!(uuid::Uuid::parse_str(member).is_ok(), "invalid member");
+    let directory = root.join("credentials").join(member);
+    let revision = activation["codexRevision"].as_i64().unwrap_or(0);
+    if revision == 0 {
+        let _ = std::fs::remove_dir_all(&directory);
+        return Ok(None);
+    }
+    if let Some(auth) = activation["codexAuth"].as_str() {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&directory)?;
+        private_file(&directory.join("codex-auth.json"), auth.as_bytes())?;
+        private_file(
+            &directory.join("codex-revision"),
+            revision.to_string().as_bytes(),
+        )?;
+    }
+    let stored = std::fs::read_to_string(directory.join("codex-revision")).unwrap_or_default();
+    if stored.trim() != revision.to_string() {
+        return Ok(None);
+    }
+    Ok(Some(std::fs::read(directory.join("codex-auth.json"))?))
+}
+
+/// Public material the private ingress uses to verify Studio for one generation.
+pub fn verifier(activation: &Value) -> Result<(String, system_identity::Principal)> {
+    let key = activation["key"].as_str().context("activation key")?;
+    let session = system_identity::proof::SigningKey::derive(key, "system-to-agent")?;
+    Ok((
+        session.public_key(),
+        serde_json::from_value(activation["systemPrincipal"].clone())?,
+    ))
 }
 
 pub fn prepare(
     config: &Config,
     binding: &Binding,
     activation: &Value,
-    codex: Option<&Path>,
+    codex: Option<&[u8]>,
 ) -> Result<Files> {
     let key = activation["key"].as_str().context("activation key")?;
     let system: system_identity::Principal =
@@ -201,7 +235,7 @@ pub fn prepare(
     let mut names = vec!["binding.json", "minion.env"];
     if let Some(codex) = codex {
         // Uploaded once per sandbox; Codex refreshes its sign-in there afterwards.
-        private_file(&files.path("codex-auth.json"), &std::fs::read(codex)?)?;
+        private_file(&files.path("codex-auth.json"), codex)?;
         names.push("codex-auth.json");
     }
     private_file(
@@ -227,27 +261,6 @@ pub async fn healthy(http: &reqwest::Client, port: u16, attempts: u32) -> Result
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     bail!("agent on port {port} did not become ready")
-}
-
-/// Stops a forward a previous owner process recorded, only if it is still that
-/// exact `openshell forward service <name>` process.
-pub fn stop_recorded_forward(record: &Record) {
-    for pid in [record.forward_pid, record.relay_forward_pid]
-        .into_iter()
-        .flatten()
-    {
-        let command = std::process::Command::new("ps")
-            .args(["-o", "command=", "-p", &pid.to_string()])
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-            .unwrap_or_default();
-        if command.contains(&format!("forward service {} ", record.name)) {
-            let _ = std::process::Command::new("kill")
-                .arg(pid.to_string())
-                .status();
-            std::thread::sleep(Duration::from_millis(500));
-        }
-    }
 }
 
 #[cfg(test)]

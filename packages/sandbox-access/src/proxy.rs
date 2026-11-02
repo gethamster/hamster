@@ -71,9 +71,9 @@ pub async fn forward(
     }
     let principal = app.identity.authenticate(&app.store, headers).await?;
     let token = bearer(headers)?.to_owned();
-    let binding = app
+    let (binding, caller) = app
         .store
-        .for_principal(&principal)
+        .caller(&principal)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable"))?
         .ok_or(ApiError(StatusCode::UNAUTHORIZED, "invalid_identity"))?;
     let permit = app.limits.admit(&binding.tenant_id).await?;
@@ -100,16 +100,28 @@ pub async fn forward(
         }
         None => None,
     };
-    if !["CreateSandbox", "GetSandbox"].contains(&method.as_str()) && expected_id.is_none() {
+    let provider_write = caller == crate::store::Caller::Studio;
+    if provider_write && expected_id.is_some() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "invalid_sandbox_identity",
+        ));
+    }
+    if !provider_write
+        && !["CreateSandbox", "GetSandbox"].contains(&method.as_str())
+        && expected_id.is_none()
+    {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
             "sandbox_identity_required",
         ));
     }
-    let mut policy = Policy::with_network_profile(
+    let mut policy = Policy::for_caller(
         &method,
         &binding.workspace_id,
+        caller,
         app.config.network_profile.as_ref(),
+        crate::policy::OwnerRules::from_config(&app.config),
     )
     .map_err(|_| ApiError(StatusCode::FORBIDDEN, "method_denied"))?;
     let (_, body) = request.into_parts();
@@ -148,7 +160,10 @@ pub async fn forward(
     if let Some(expected) = expected_id {
         verify_sandbox_id(&app, &binding, &operation, &expected, &token).await?;
     }
-    let downstream_token = if method == "UpdateConfig" {
+    // Member credential writes need Workspace Admin; Studio never holds that authority.
+    let downstream_token = if provider_write {
+        app.identity.policy_token().await?
+    } else if method == "UpdateConfig" {
         if operation.update_profile.is_none() {
             return Err(ApiError(StatusCode::FORBIDDEN, "network_update_denied"));
         }
@@ -362,20 +377,31 @@ pub async fn authorize(
     let object = body.as_object_mut().context("invalid context")?;
     object.insert("action".into(), json!(operation.action));
     object.insert("sandbox_ref".into(), json!(operation.sandbox_ref));
+    if !operation.providers.is_empty() {
+        object.insert("providers".into(), json!(operation.providers));
+    }
     object.insert("tenant_id".into(), json!(binding.tenant_id));
-    let certificate = binding
-        .studio_ca_pem
-        .as_ref()
-        .context("tenant authorization certificate missing")?;
-    let client = reqwest::Client::builder()
+    let endpoint = studio_endpoint(&app.config, binding);
+    let mut client = reqwest::Client::builder()
         .tls_built_in_root_certs(false)
         .no_proxy()
-        .add_root_certificate(reqwest::Certificate::from_pem(certificate.as_bytes())?)
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(5))
-        .build()?;
+        .timeout(Duration::from_secs(5));
+    match &binding.studio_ca_pem {
+        Some(certificate) => {
+            client = client
+                .add_root_certificate(reqwest::Certificate::from_pem(certificate.as_bytes())?);
+        }
+        // Enrollment admits a missing pin only for a local loopback Studio.
+        None => ensure!(
+            app.config.deployment_profile == crate::config::DeploymentProfile::Local
+                && endpoint.starts_with("http://"),
+            "tenant authorization certificate missing"
+        ),
+    }
+    let client = client.build()?;
     let response = client
-        .post(studio_endpoint(&app.config, binding))
+        .post(endpoint)
         .bearer_auth(token)
         .json(&body)
         .timeout(Duration::from_secs(5))

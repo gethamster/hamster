@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    studio::sandbox_access::require()?;
     let url = std::env::var("TEST_DATABASE_URL")?;
     let root = std::path::PathBuf::from(std::env::var("SYSTEM_TEAM_FIXTURE_DIR")?);
     anyhow::ensure!(root.is_absolute(), "fixture directory must be absolute");
@@ -172,9 +173,6 @@ async fn main() -> anyhow::Result<()> {
                 studio::integrations::sync_conversation_transcripts(&worker_state).await
             {
                 tracing::warn!(%error, "Conversation transcript sync pending");
-            }
-            if let Err(error) = studio::team_work::minion::reconcile_one(&worker_state).await {
-                eprintln!("Thread minion quiescence pending: {error}");
             }
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }

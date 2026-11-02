@@ -12,14 +12,14 @@ for the current runtime boundary. This example describes local placement, not re
 | --- | --- | --- |
 | Studio/API fixture (`local_team`) | host | System grants and identity provisioning |
 | Top-level Chief (`system-agent serve`) | host | MCP bridge and renewable runtime identity |
-| Lifecycle owner (`system-agent minion-owner`) | host | Renewable owner identity and OpenShell CLI state |
+| Lifecycle owner (`system-agent minion-owner`) | host | Renewable sandbox-owner identity; no gateway credential |
 | Callback relay (`system-agent system-relay`) | sandbox loopback | Bounded callback queue; no host credential |
 | Delivery role (`system-agent` through the `system-minion-entry` shell launcher) | thread sandbox | One generation's session context |
 
 System registers a persistent Delivery principal for each thread and records
 short-lived Zitadel tokens against the current binding and generation. The host
 owner obtains those tokens, polls the guest's loopback relay through an
-OpenShell service forward, and attaches the matching token before forwarding an
+authorized ForwardTcp tunnel, and attaches the matching token before forwarding an
 allowlisted callback to System. The guest never receives host service credentials
 or the ability to choose a System origin.
 
@@ -41,25 +41,37 @@ runtime so a second owner cannot start.
 ## Run it
 
 `cargo dev` (see `apps/cli/README.md`) builds the images and runs the whole stack,
-including the owner and sandbox loopback relay. To run the owner by hand against another stack:
+including sandbox access, the owner and the sandbox loopback relay. To run the
+owner by hand against another stack:
 
 ```sh
-SYSTEM_SERVICE_IDENTITY_FILE=<private owner identity JSON> \
-XDG_CONFIG_HOME=… XDG_STATE_HOME=… OPENSHELL_LOCAL_TLS_DIR=… \
+SYSTEM_SERVICE_IDENTITY_FILE=<private sandbox-owner identity JSON> \
 system-agent minion-owner --runtime <private dir> \
-  --openshell-cli <openshell> --gateway <name> --image sha256:<minion image ID> \
-  --policy <thread-minion policy> --workspace-image sha256:<workspace image ID> \
-  --workspace-policy <team-workspace policy> --system-url http://127.0.0.1:<studio>
+  --sandbox-access <access origin> --workspace <tenant> [--sandbox-access-ca <CA PEM, required for https>] \
+  --policy <thread-minion.yaml> --workspace-policy <team-workspace.yaml> \
+  [--model-provider vertex-local] --system-url <studio origin> \
+  --ingress-listen <addr:port> --ingress-url <owner ingress origin>
 ```
+
+The owner is the only component that places sandboxes. Its placement trait
+(`minion_owner/placement.rs`) has one implementation, OpenShell through sandbox
+access. Each call carries the owner's token and the Studio context of the thread
+(its conversation and starter) or team workspace (the project and System's placement
+actor); access admits only the operator-pinned image and policy pairs and asks
+Studio to authorize the exact `tm-`/`tw-` name. Images and resources come from the
+`thread-minion` and `team-workspace` templates access enrolled; both images are built
+by `sandboxes/environments/Dockerfile`. Studio reaches each environment at
+`<ingress>/sandboxes/<name>/`; the ingress forwards only requests carrying a Studio
+assertion valid for the current generation. The owner deletes replaced workspace
+environments and retires finished threads.
 
 The runtime directory holds `execution.json`, the owner's records
 (`owner-state.json`), its credential-free journal (`owner-journal.jsonl`) and
-members' Codex sign-ins under `credentials/<member>/`. Use immutable image IDs,
-never tags. Images contain `/usr/local/share/system-minion/{source,binary}.sha256`.
+members' Codex sign-ins collected from System under `credentials/<member>/`. Images contain `/usr/local/share/system-minion/{source,binary}.sha256`.
 
 The authored agent uses Vertex through the gateway's configured `vertex-local`
 provider; the workload never receives the provider credential. `policy.yaml` permits the configured model route and denies direct System
-egress. The guest uses its loopback callback relay. Confirm with `openshell policy get NAME --full -o json`.
+egress. The guest uses its loopback callback relay.
 
 ## Exercise it
 
@@ -70,8 +82,8 @@ created/ready/stopped. Both members read `team.get` while the sandbox is `Stoppe
 wakes the next generation and the same Adam session continues, then suspends.
 
 Inspect without waking: `team.get`; `openshell sandbox get tm-…`; the owner's
-`owner-journal.jsonl`; and read-only SQL on `team_minion_environments`,
-`team_minion_bindings` and `team_minion_suspensions` in the candidate schema.
+`owner-journal.jsonl`; and read-only SQL on `team_delivery_environments`,
+`team_delivery_bindings` and `team_delivery_suspensions` in the candidate schema.
 Private Adam history lives in the sleeping sandbox; a transcript read returns
 unavailable rather than waking it. The lifecycle contract itself is covered by
 `team_work::minion_tests` (run with `TEST_DATABASE_URL`).
@@ -79,9 +91,11 @@ unavailable rather than waking it. The lifecycle contract itself is covered by
 ## Coding subscriptions and the team workspace
 
 Members connect their own Claude Code or Codex sign-in in Studio (Settings,
-Coding subscriptions). Threads a member starts get that member's `claude-sub-…`
-provider; a Codex sign-in is uploaded once into the first generation, since Codex
-refreshes its own tokens.
+Coding subscriptions). Studio writes the Claude token as the member's
+`claude-sub-…` provider through sandbox access; threads a member starts attach it,
+and the guest sees only a placeholder. Codex refreshes its own tokens, so it remains
+the in-sandbox exception: Studio holds a saved sign-in only until the owner collects
+it at the member's next thread activation, and the owner uploads it once per sandbox.
 
 The owner also places one Chief workspace per project after the lifecycle action
 `workspace_ensure {projectId}`. Members talk to Chief with `conversations.create`

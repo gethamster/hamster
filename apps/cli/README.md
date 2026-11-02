@@ -37,8 +37,12 @@ lockfiles are left unchanged.
 
 It builds what changed and runs the complete stack in one terminal: PostgreSQL
 and RustFS containers, the stack's own Zitadel identity service, an OpenShell
-gateway, the Studio API and web app (with live reload), Chief's host process,
-the minion ingress and the sandbox lifecycle owner. Chief serves members from
+gateway behind the tenant's private sandbox access, the Studio API and web app
+(with live reload), Chief's host process and the sandbox lifecycle owner with its
+private ingress. Local runs the cloud path: the owner, Studio and the agent reach
+OpenShell only through sandbox access, each with its own tenant Zitadel principal,
+and sandbox access asks Studio to authorize every operation. Only sandbox access
+holds the gateway's operator certificate; sandboxes are still local Docker containers. Chief serves members from
 its team workspace sandbox, and each started thread gets a delivery minion in
 its own sandbox (ADR 0005/0006). When ready it opens Studio and prints the local
 founder's sign-in. Ctrl-C stops the processes. Data, sandboxes and grants persist
@@ -60,22 +64,30 @@ The tools live in a versioned state directory. `SUPABUILD_OPENSHELL_BIN` can sel
 an explicit directory containing both tools at that qualified version; an older
 binary on `PATH` is not selected.
 
-Credentials come from a gitignored `.env` in the System checkout, the usual
+Settings come from a gitignored `.env` in the System checkout, the usual
 Rust convention (read with `dotenvy`); copy `.env.example` to start. Variables
-already set in your shell take precedence. On every start `cargo dev` copies
-them into the local gateway, so editing `.env` and restarting rotates them;
-sandboxes only ever see placeholders.
+already set in your shell take precedence; sandboxes only ever see placeholders.
+
+The first start enrolls the local tenant (`local-team`) with sandbox access using
+the platform's own provisioner check: a Google service-account ID token. `cargo dev`
+mints it with `gcloud auth print-identity-token --impersonate-service-account`
+for the shared, role-less dev provisioner
+`supabuild-dev-provisioner@oss-tenant-team-systems.iam.gserviceaccount.com`, which
+any `tryhamster.com` account signed in with `gcloud auth login` may impersonate
+(override with `SUPABUILD_SANDBOX_PROVISIONER`). The token never leaves the machine;
+it only proves the enrollment caller to local sandbox access.
+
+A stack created before sandbox access placed its sandboxes in the old
+`supabuild-dev` workspace without placement authority; run `cargo dev reset` once.
 
 - `GOOGLE_CLOUD_PROJECT`: Google Agent Platform project for Chief and thread minions
   (default `oss-tenant-team-systems`, global location, `gemini-4-argon`). It uses
   the Application Default Credentials from the setup above. OpenShell's `google-vertex-ai`
   provider stores the ADC refresh grant in the local gateway and refreshes
   short-lived tokens automatically. Sandboxes receive only token placeholders.
-- `CLAUDE_CODE_OAUTH_TOKEN`: your own Claude subscription (`claude setup-token`)
-  for coding sessions in threads you start.
-
-Any member, including teammates, can instead connect their own Claude Code or
-Codex sign-in in Studio under Settings, Coding subscriptions. `cargo dev help`
+Every member, including the founder, connects their own Claude Code or Codex
+sign-in in Studio under Settings, Coding subscriptions. Studio writes the Claude
+token to the gateway through sandbox access; threads that member starts attach it. `cargo dev help`
 lists the other commands (`login`, `status`, `reset`).
 
 Private state lives in `~/.local/share/supabuild/dev` (override with

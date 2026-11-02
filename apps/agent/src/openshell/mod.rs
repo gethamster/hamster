@@ -1,12 +1,12 @@
 //! OpenShell execution through the tenant-authorized private access proxy.
 mod backend;
-mod config;
+pub(crate) mod config;
 mod network;
 use system_sandbox_network_profile as network_profile;
 mod preview;
-mod rpc;
+pub(crate) mod rpc;
 mod session;
-mod wire;
+pub(crate) mod wire;
 pub use backend::OpenShellBackend;
 pub use config::session_options;
 pub use preview::{Preview, forward_preview};

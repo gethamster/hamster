@@ -15,7 +15,7 @@ parser.add_argument('--web-dir', required=True)
 parser.add_argument('--port', type=int, default=18790)
 parser.add_argument('--agent-port', type=int, default=18791)
 parser.add_argument('--revision', default='team-alignment-candidate')
-parser.add_argument('--minion-provider', choices=['openshell'], help='Place new team work in thread minions')
+parser.add_argument('--sandbox-access', help='Sandbox access origin; new team work gets thread environments')
 args = parser.parse_args()
 root = Path(args.runtime).resolve()
 root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -46,8 +46,8 @@ environment.update({
         'applicationId': 'system-agent', 'revision': args.revision
     }}),
 })
-if args.minion_provider:
-    environment['STUDIO_TEAM_MINION_PROVIDER'] = args.minion_provider
+if args.sandbox_access:
+    environment['STUDIO_SANDBOX_ACCESS_URL'] = args.sandbox_access
 # The same organization execution identity, without a runtime URL, for minions.
 execution = root / 'execution.json'
 if not execution.exists():

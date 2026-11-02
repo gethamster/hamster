@@ -88,11 +88,13 @@ impl Gateway {
                 }),
             }),
             members: ListWorkspaceMembersResponse {
-                members: vec![WorkspaceMember {
-                    principal_subject: binding.tenant_principal,
-                    role: WorkspaceRole::User as i32,
-                    ..Default::default()
-                }],
+                // The runtime user and the always-enrolled policy broker admin.
+                members: crate::provision::expected_members(
+                    &binding,
+                    true,
+                    crate::config::DeploymentProfile::Hosted,
+                )
+                .expect("isolated test fixture"),
                 next_page_token: String::new(),
             },
             template: Some(template),

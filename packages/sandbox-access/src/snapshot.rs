@@ -62,7 +62,7 @@ async fn snapshot(app: &App, tenant: &str) -> Result<Value, ApiError> {
     validate_ca(&gateway_ca)?;
     let mut client = provision::admin_client(app).await?;
     let workspace = workspace(&mut client, &binding).await?;
-    let network_enabled = app.config.network_profile.is_some();
+    let network_enabled = app.config.policy_broker();
     let members = members(
         &mut client,
         &binding,

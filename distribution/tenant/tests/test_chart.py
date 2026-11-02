@@ -32,8 +32,8 @@ class TenantChart(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         for forbidden in ('hostPath:', 'hostNetwork:', 'privileged: true', 'nodeSelector:', 'kind: Ingress'):
             self.assertNotIn(forbidden, result.stdout)
-        self.assertEqual(result.stdout.count('automountServiceAccountToken: false'), 2)
-        self.assertEqual(result.stdout.count('readOnlyRootFilesystem: true'), 5)
+        self.assertEqual(result.stdout.count('automountServiceAccountToken: false'), 3)
+        self.assertEqual(result.stdout.count('readOnlyRootFilesystem: true'), 7)
         self.assertIn('SYSTEM_AGENT_SANDBOX_BACKEND, value: openshell', result.stdout)
         self.assertIn('kind: StatefulSet', result.stdout)
         self.assertIn('mountPath: /data', result.stdout)
@@ -44,7 +44,7 @@ class TenantChart(unittest.TestCase):
     def test_runtime_identity_is_private_and_cannot_read_studio_credentials(self):
         result = render(values())
         self.assertEqual(result.returncode, 0, result.stderr)
-        native = result.stdout.split('kind: StatefulSet', 1)[1]
+        native = result.stdout.split('kind: StatefulSet', 2)[1]
         for required in ('name: "native-env"', 'key: runtime.json', 'key: runtime.secret',
                          'key: api.secret', 'chmod 600 /target/*', 'medium: Memory',
                          'value: /run/system-identity/runtime.json'):
@@ -52,6 +52,19 @@ class TenantChart(unittest.TestCase):
         for forbidden in ('studio-env', 'studio.json', 'studio.secret', 'exchange.secret',
                           'service-key.json', 'SYSTEM_AGENT_OPENSHELL_TOKEN'):
             self.assertNotIn(forbidden, native)
+
+    def test_owner_places_through_sandbox_access_with_its_own_principal(self):
+        result = render(values())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        owner = result.stdout.split('kind: StatefulSet\nmetadata:\n  name: minion-owner', 1)[1]
+        for required in ('key: sandbox-owner.json', 'value: /run/system-identity/sandbox-owner.json',
+                         '- --sandbox-access', '/etc/owner-policies/thread-minion.yaml', 'medium: Memory',
+                         'minion-owner.team-1h31c.svc.cluster.local:8082/'):
+            self.assertIn(required, owner)
+        for forbidden in ('studio.json', 'runtime.json', 'service-key.json', 'tls.key', 'STUDIO_CODING'):
+            self.assertNotIn(forbidden, owner)
+        self.assertIn('STUDIO_SANDBOX_ACCESS_URL', result.stdout)
+        self.assertNotIn('STUDIO_CODING', result.stdout)
 
     def test_mutable_images_and_missing_template_revision_are_rejected(self):
         config = values()

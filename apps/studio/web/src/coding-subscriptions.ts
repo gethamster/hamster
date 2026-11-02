@@ -2,9 +2,7 @@ import { request } from './api';
 
 export type CodingProvider = 'claude' | 'codex';
 export type CodingSubscription = { connected: boolean; savedAt: string | null };
-export type CodingSubscriptionsData =
-  | { configured: false }
-  | { configured: true; claude: CodingSubscription; codex: CodingSubscription };
+export type CodingSubscriptionsData = { claude: CodingSubscription; codex: CodingSubscription };
 const base = '/api/v1/coding-subscriptions';
 
 export const loadCodingSubscriptions = (signal?: AbortSignal) => request<CodingSubscriptionsData>(base, { signal });

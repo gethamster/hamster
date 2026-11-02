@@ -71,6 +71,8 @@ oss-delivery pack, including its adapted Rust skills and preserved MIT licenses.
 outside the pinned pack: apply it when creating Rust worktrees or agent runs.
 [pre-pr](.agents/skills/pre-pr/SKILL.md) is also repository-local: apply it before
 opening or updating a pull request. A pull request adds at most one Studio migration.
+[provider-profiles](.agents/skills/provider-profiles/SKILL.md) is repository-local:
+apply it when a sandbox workload needs a credential.
 
 Contributor-only changes use the lightweight CI path. The required check names
 remain available; application or mixed changes run the existing build/test jobs.

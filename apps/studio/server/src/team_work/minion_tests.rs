@@ -15,7 +15,7 @@ async fn generation_bindings_suspension_and_wake() -> anyhow::Result<()> {
     // SAFETY: this ignored contract test runs alone in its own process invocation.
     unsafe {
         std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", SECRET);
-        std::env::set_var("STUDIO_TEAM_MINION_PROVIDER", "openshell");
+        std::env::set_var("STUDIO_SANDBOX_ACCESS_URL", "http://127.0.0.1:1");
     }
     let scratch = studio_db::test_util::TestSchema::create("team_minion", 8).await?;
     let pool = scratch.pool();
@@ -134,7 +134,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
 
     let activate = |generation: i64, sandbox: &str, port: u16| {
         json!({"action":"activate","threadId":thread,"generation":generation,"sandboxId":sandbox,
-            "sandboxName":"tm-contract","routeUrl":format!("http://127.0.0.1:{port}/")})
+            "sandboxName":"tm-contract","routeUrl":format!("http://127.0.0.1:{port}/sandboxes/tm-contract/")})
     };
     for invalid in [
         json!({"action":"activate","threadId":thread,"generation":1,"sandboxId":"sb","sandboxName":"tm","routeUrl":"http://example.com/"}),
@@ -169,7 +169,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     tx.commit().await?;
     let routed = route(&state, conversation).await?.unwrap();
     assert_eq!((routed.binding, routed.key.as_str()), (b1, k1.as_str()));
-    assert_eq!(routed.url, "http://127.0.0.1:18810/");
+    assert_eq!(routed.url, "http://127.0.0.1:18810/sandboxes/tm-contract/");
 
     // Callback verification: only the binding's derived key, for its own conversation.
     let verify = |token: String, binding: Option<Uuid>, id: Uuid| {
@@ -274,7 +274,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         Err(AppError::Conflict(_))
     ));
     // Quiescence is observed from harness history by reconcile_one in the live path.
-    sqlx::query("UPDATE team_minion_environments SET phase='quiesced' WHERE thread_id=$1")
+    sqlx::query("UPDATE team_delivery_environments SET phase='quiesced' WHERE thread_id=$1")
         .bind(thread)
         .execute(pool)
         .await?;
@@ -497,7 +497,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     tx.commit().await?;
     let replace_activate = |generation: i64, sandbox: &str, port: u16| {
         json!({"action":"activate","threadId":unplaced,"generation":generation,"sandboxId":sandbox,
-            "sandboxName":"tm-replaced","routeUrl":format!("http://127.0.0.1:{port}/")})
+            "sandboxName":"tm-replaced","routeUrl":format!("http://127.0.0.1:{port}/sandboxes/tm-replaced/")})
     };
     let original = lifecycle_action(&state, &replace_activate(1, "sandbox-r1", 18830)).await?;
     lifecycle_action(
@@ -649,7 +649,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
                 .is_err(),
         "no host fallback while starting"
     );
-    let ws = lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":1,"sandboxId":"ws-a","sandboxName":"tw-a","routeUrl":"http://127.0.0.1:18820/"})).await?;
+    let ws = lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":1,"sandboxId":"ws-a","sandboxName":"tw-a","routeUrl":"http://127.0.0.1:18820/sandboxes/tw-a/"})).await?;
     lifecycle_action(
         &state,
         &json!({"action":"workspace_ready","projectId":project,"generation":1}),
@@ -733,7 +733,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .is_err(),
         "lost key revoked"
     );
-    lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":2,"sandboxId":"ws-b","sandboxName":"tw-a","routeUrl":"http://127.0.0.1:18821/"})).await?;
+    lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":2,"sandboxId":"ws-b","sandboxName":"tw-a","routeUrl":"http://127.0.0.1:18821/sandboxes/tw-a/"})).await?;
     let replaced: Vec<String> =
         sqlx::query_scalar("SELECT replaced_sandbox_ids FROM team_workspaces WHERE project_id=$1")
             .bind(project)
@@ -871,9 +871,9 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .collect::<Vec<_>>();
     assert_eq!(wake.len(), 1);
     assert_eq!(wake[0]["sandboxId"], "ws-b");
-    lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":3,"sandboxId":"ws-b","sandboxName":"tw-a","routeUrl":"http://127.0.0.1:18821/"})).await?;
+    lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":3,"sandboxId":"ws-b","sandboxName":"tw-a","routeUrl":"http://127.0.0.1:18821/sandboxes/tw-a/"})).await?;
     assert!(
-        lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":3,"sandboxId":"ws-b","sandboxName":"tw-a","routeUrl":"http://127.0.0.1:18821/"})).await.is_err(),
+        lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":3,"sandboxId":"ws-b","sandboxName":"tw-a","routeUrl":"http://127.0.0.1:18821/sandboxes/tw-a/"})).await.is_err(),
         "concurrent wake has one owner"
     );
     lifecycle_action(
@@ -910,14 +910,14 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         &json!({"action":"workspace_stopped","projectId":project,"generation":3}),
     )
     .await?;
-    lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":4,"sandboxId":"ws-c","sandboxName":"tw-a-2","routeUrl":"http://127.0.0.1:18822/"})).await?;
+    lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":4,"sandboxId":"ws-c","sandboxName":"tw-a-2","routeUrl":"http://127.0.0.1:18822/sandboxes/tw-a-2/"})).await?;
     let replaced: Vec<String> =
         sqlx::query_scalar("SELECT replaced_sandbox_ids FROM team_workspaces WHERE project_id=$1")
             .bind(project)
             .fetch_one(pool)
             .await?;
     assert_eq!(replaced, vec!["ws-a".to_string(), "ws-b".to_string()]);
-    let suspensions: i64 = sqlx::query_scalar("SELECT count(*) FROM team_minion_suspensions WHERE thread_id=$1 AND acknowledged_at IS NOT NULL AND stopped_at IS NOT NULL")
+    let suspensions: i64 = sqlx::query_scalar("SELECT count(*) FROM team_delivery_suspensions WHERE thread_id=$1 AND acknowledged_at IS NOT NULL AND stopped_at IS NOT NULL")
         .bind(thread).fetch_one(pool).await?;
     assert_eq!(suspensions, 1);
     Ok(())

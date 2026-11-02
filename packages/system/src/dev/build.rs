@@ -17,10 +17,13 @@ use std::{
 };
 
 const ADAM_GIT: &str = "git+https://github.com/gethamster/adam.git";
+/// The one recipe for thread and team environment images, shared with release builds.
+const RECIPE: &str = "sandboxes/environments";
 
 pub struct Artifacts {
     pub studio: PathBuf,
     pub agent: PathBuf,
+    pub sandbox_access: PathBuf,
     pub minion_image: String,
     pub workspace_image: String,
 }
@@ -260,14 +263,21 @@ fn hash_tree(hasher: &mut Sha256, root: &Path, path: &Path) -> Result<()> {
 /// A digest of everything the image build can read: the Dockerfile, its allowlist of
 /// System paths (`!path` lines in Dockerfile.dockerignore), the Adam override and the
 /// Adam source.
-fn fingerprint(layout: &Layout, adam: &Path, folder: &str) -> Result<String> {
-    let recipe = layout.examples().join(folder);
+fn fingerprint(layout: &Layout, adam: &Path, target: &str) -> Result<String> {
+    let recipe = layout.system.join(RECIPE);
     let ignore = fs::read_to_string(recipe.join("Dockerfile.dockerignore"))?;
     let mut hasher = Sha256::new();
+    hasher.update(target.as_bytes());
+    hasher.update(super::stack::MODEL.as_bytes());
     hasher.update(fs::read(recipe.join("Dockerfile"))?);
     hasher.update(ignore.as_bytes());
     hasher.update(fs::read(layout.path("build/image/adam-override.toml"))?);
-    for allowed in ignore.lines().filter_map(|line| line.strip_prefix('!')) {
+    // Release-only inputs (the Git bundles) are absent from a checkout build.
+    for allowed in ignore
+        .lines()
+        .filter_map(|line| line.strip_prefix('!'))
+        .filter(|allowed| layout.system.join(allowed.trim()).exists())
+    {
         hash_tree(
             &mut hasher,
             &layout.system,
@@ -287,6 +297,7 @@ fn fingerprint(layout: &Layout, adam: &Path, folder: &str) -> Result<String> {
 /// `adam` context (filtered by Adam's own .dockerignore).
 fn image(layout: &Layout, adam: &Path, what: &str, folder: &str, tag: &str) -> Result<String> {
     let digest = fingerprint(layout, adam, folder)?;
+    let recipe = layout.system.join(RECIPE);
     let record = layout.path(&format!("build/{folder}.image"));
     if let Some((recorded, id)) = fs::read_to_string(&record)
         .ok()
@@ -306,7 +317,11 @@ fn image(layout: &Layout, adam: &Path, what: &str, folder: &str, tag: &str) -> R
     command
         .env("DOCKER_BUILDKIT", "1")
         .args(["build", "--quiet", "-f"])
-        .arg(layout.examples().join(folder).join("Dockerfile"))
+        .arg(recipe.join("Dockerfile"))
+        .args(["--target", folder])
+        .args(["--build-arg", "SOURCE=checkout"])
+        .args(["--build-arg", "MODEL_PROVIDER=vertex"])
+        .args(["--build-arg", &format!("MODEL_ID={}", super::stack::MODEL)])
         .arg("--build-context")
         .arg(format!("override={}", layout.path("build/image").display()))
         .arg("--build-context")
@@ -324,6 +339,7 @@ fn image(layout: &Layout, adam: &Path, what: &str, folder: &str, tag: &str) -> R
 }
 
 /// Sandbox policies have no direct System egress; callbacks use gateway forwarding.
+/// The owner and sandbox access both read these exact files; access admits only them.
 fn render_policies(layout: &Layout) -> Result<()> {
     let dir = layout.path("policies");
     private_dir(&dir)?;
@@ -341,6 +357,12 @@ pub fn all(layout: &Layout) -> Result<Artifacts> {
         "Build Studio API",
         &system.join("apps/studio/server/Cargo.toml"),
         &["--example", "local_team"],
+    )?;
+    cargo(
+        layout,
+        "Build sandbox access",
+        &system.join("packages/sandbox-access/Cargo.toml"),
+        &[],
     )?;
     let adam = Adam::resolve(layout)?;
     match &adam {
@@ -371,6 +393,7 @@ pub fn all(layout: &Layout) -> Result<Artifacts> {
     Ok(Artifacts {
         studio: system.join("apps/studio/server/target/debug/examples/local_team"),
         agent: system.join("apps/agent/target/debug/system-agent"),
+        sandbox_access: system.join("packages/sandbox-access/target/debug/system-sandbox-access"),
         minion_image,
         workspace_image,
     })

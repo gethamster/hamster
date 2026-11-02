@@ -1,7 +1,9 @@
 // Smoke tests set process environment, which is `unsafe` since edition 2024; each runs alone.
 #![cfg_attr(test, allow(unsafe_code))]
 pub use studio_core::{error, http};
-pub use studio_identity::{AppState, agent_access, auth, authz, coding_subscriptions, config};
+pub use studio_identity::{
+    AppState, agent_access, auth, authz, coding_subscriptions, config, sandbox_access,
+};
 pub mod integrations;
 pub mod intelligence;
 pub mod knowledge_files;

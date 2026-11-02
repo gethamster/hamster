@@ -91,9 +91,9 @@ async fn exercise(state: &AppState, issuer: &str) -> anyhow::Result<()> {
     let scope = json!({"revision":Uuid::new_v4(),"scope":{"fileId":Uuid::new_v4()}});
     sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,agent_principal_id,scope_binding) VALUES($1,$2,$3,$4,$5,$6,'result','fixture',$7,$8)")
         .bind(thread).bind(org).bind(project).bind(conversation).bind(actor).bind(grant).bind(principal).bind(scope).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO team_minion_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name) VALUES($1,'openshell','active',1,'sandbox','result-test')")
+    sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name) VALUES($1,'openshell','active',1,'sandbox','result-test')")
         .bind(thread).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO team_minion_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,1,'sandbox','result-test','http://127.0.0.1:1/')")
+    sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,1,'sandbox','result-test','http://127.0.0.1:1/')")
         .bind(binding).bind(thread).execute(&mut *tx).await?;
     tx.commit().await?;
     let mut context = crate::intelligence::browser_context(state, actor, org, Some(thread)).await?;
@@ -131,7 +131,7 @@ async fn exercise(state: &AppState, issuer: &str) -> anyhow::Result<()> {
             .fetch_one(&state.pool)
             .await?;
     assert_eq!(publications, 1);
-    sqlx::query("UPDATE team_minion_bindings SET state='revoked' WHERE id=$1")
+    sqlx::query("UPDATE team_delivery_bindings SET state='revoked' WHERE id=$1")
         .bind(binding)
         .execute(&state.pool)
         .await?;

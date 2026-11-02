@@ -207,8 +207,6 @@ The current loopback routes support OpenAI Responses, Anthropic Messages and the
 pinned Gemini model. Streaming input/output, concurrent calls and duration remain
 bounded; client disconnects close the associated stream.
 
-Use the explicit Kata policy in
-[`examples/runtime-bundle`](../apps/studio/server/examples/runtime-bundle/README.md)
-for the whole-VM boundary. The native executable/path policy remains a separate
-operator choice for backends that enforce it; policies are not rewritten to fit
-an unsupported backend.
+Owner-placed thread and team sandboxes use the operator-pinned policies that
+sandbox access admits for each environment image (`thread-minion.yaml`,
+`team-workspace.yaml`); policies are not rewritten to fit an unsupported backend.

@@ -1,0 +1,351 @@
+//! OpenShell placement through the tenant's private sandbox-access proxy.
+//!
+//! Every call uses the owner's own renewable Zitadel token and the Studio
+//! authorization context of the thread or team workspace it serves. Access
+//! admits only operator-pinned templates with their exact policies and asks Studio to approve
+//! each operation; the owner holds no gateway credential.
+use super::placement::{Authority, Create, Inbound, Phase, Placement, Sandbox};
+use crate::openshell::{config, rpc::Rpc, wire};
+use anyhow::{Context, Result, bail, ensure};
+use async_trait::async_trait;
+use prost::Message;
+use std::{path::PathBuf, sync::Arc, time::Duration};
+
+#[derive(Clone, PartialEq, Message)]
+struct PlacementSpec {
+    #[prost(message, optional, tag = "7")]
+    policy: Option<system_sandbox_placement_policy::SandboxPolicy>,
+    #[prost(string, repeated, tag = "8")]
+    providers: Vec<String>,
+    #[prost(string, repeated, tag = "12")]
+    command: Vec<String>,
+}
+#[derive(Clone, PartialEq, Message)]
+struct PlacementCreate {
+    #[prost(message, optional, tag = "1")]
+    spec: Option<PlacementSpec>,
+    #[prost(string, tag = "2")]
+    name: String,
+    /// Operator-pinned template: the image and resources access enrolled.
+    #[prost(string, tag = "6")]
+    workload_template: String,
+    #[prost(message, optional, tag = "7")]
+    workspace_scope: Option<wire::Workspace>,
+    #[prost(string, tag = "8")]
+    request_id: String,
+}
+
+/// Only the identity and phase of a placed sandbox. Its full native policy is not
+/// the runtime client's network-only policy shape, so the spec is never decoded.
+#[derive(Clone, PartialEq, Message)]
+struct Placed {
+    #[prost(message, optional, tag = "1")]
+    metadata: Option<wire::Meta>,
+    #[prost(message, optional, tag = "3")]
+    status: Option<wire::Status>,
+}
+#[derive(Clone, PartialEq, Message)]
+struct PlacedResponse {
+    #[prost(message, optional, tag = "1")]
+    sandbox: Option<Placed>,
+}
+
+pub struct SandboxAccess {
+    rpc: Rpc,
+}
+
+impl SandboxAccess {
+    pub async fn connect(
+        endpoint: String,
+        workspace: String,
+        identity_file: PathBuf,
+        ca_file: Option<PathBuf>,
+    ) -> Result<Self> {
+        let config = config::Config::transport(endpoint, workspace, identity_file, ca_file)?;
+        let placeholder = config::Context {
+            actor_id: String::new(),
+            organization_id: String::new(),
+            conversation_id: String::new(),
+            project_id: String::new(),
+            external_grant_id: None,
+        };
+        Ok(Self {
+            rpc: Rpc::connect(Arc::new(config), placeholder).await?,
+        })
+    }
+
+    fn rpc(&self, authority: &Authority, id: Option<&str>) -> Rpc {
+        let mut rpc = self.rpc.clone();
+        rpc.context = config::Context {
+            actor_id: authority.actor.clone(),
+            organization_id: authority.organization.clone(),
+            conversation_id: authority.conversation.clone(),
+            project_id: String::new(),
+            external_grant_id: None,
+        };
+        rpc.sandbox_id = id.map(str::to_owned);
+        rpc
+    }
+
+    async fn lifecycle(
+        &self,
+        authority: &Authority,
+        method: &'static str,
+        name: &str,
+        id: &str,
+    ) -> Result<()> {
+        let operation = uuid::Uuid::new_v4().to_string();
+        let _: PlacedResponse = self
+            .rpc(authority, Some(id))
+            .unary(
+                method,
+                wire::Lifecycle {
+                    name: name.into(),
+                    workspace_scope: self.rpc.scope(),
+                    request_id: operation.clone(),
+                },
+                &operation,
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn wait(
+        &self,
+        authority: &Authority,
+        name: &str,
+        done: impl Fn(&Sandbox) -> bool + Send,
+    ) -> Result<Sandbox> {
+        for _ in 0..960 {
+            if let Some(sandbox) = self.sandbox(authority, name).await?
+                && done(&sandbox)
+            {
+                return Ok(sandbox);
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        bail!("sandbox {name} did not reach the expected phase within four minutes")
+    }
+
+    async fn wait_ready(&self, authority: &Authority, name: &str, id: &str) -> Result<()> {
+        let sandbox = self
+            .wait(authority, name, |s| {
+                s.id != id || matches!(s.phase, Phase::Ready | Phase::Failed)
+            })
+            .await?;
+        ensure!(sandbox.id == id, "OpenShell sandbox identity changed");
+        ensure!(
+            sandbox.phase == Phase::Ready,
+            "OpenShell sandbox failed readiness"
+        );
+        Ok(())
+    }
+}
+
+fn phase(value: i32) -> Phase {
+    match value {
+        1 => Phase::Provisioning,
+        2 => Phase::Ready,
+        3 => Phase::Failed,
+        6 => Phase::Stopping,
+        7 => Phase::Stopped,
+        8 => Phase::Starting,
+        _ => Phase::Other,
+    }
+}
+
+#[async_trait]
+impl Placement for SandboxAccess {
+    async fn sandbox(&self, authority: &Authority, name: &str) -> Result<Option<Sandbox>> {
+        let lookup = self
+            .rpc(authority, None)
+            .unary_status::<_, PlacedResponse>(
+                "/openshell.v1.OpenShell/GetSandbox",
+                wire::Get {
+                    name: name.into(),
+                    workspace_scope: self.rpc.scope(),
+                },
+                &uuid::Uuid::new_v4().to_string(),
+            )
+            .await?;
+        let found = match lookup {
+            Ok(response) => response
+                .sandbox
+                .context("OpenShell response omitted sandbox")?,
+            Err(status) if status.code() == tonic::Code::NotFound => return Ok(None),
+            Err(status) => bail!(
+                "OpenShell lookup returned {}: {}",
+                status.code(),
+                status.message().chars().take(160).collect::<String>()
+            ),
+        };
+        let id = found
+            .metadata
+            .as_ref()
+            .filter(|meta| meta.name == name)
+            .map(|meta| meta.id.clone())
+            .context("OpenShell sandbox identity missing")?;
+        Ok(Some(Sandbox {
+            id,
+            phase: phase(found.status.map_or(0, |status| status.phase)),
+        }))
+    }
+
+    async fn create(&self, authority: &Authority, spec: &Create<'_>) -> Result<Sandbox> {
+        ensure!(
+            super::placement::valid_name(spec.name) && !spec.command.is_empty(),
+            "invalid placement {}",
+            spec.name
+        );
+        let operation = uuid::Uuid::new_v4().to_string();
+        let created: PlacedResponse = self
+            .rpc(authority, None)
+            .unary(
+                "/openshell.v1.OpenShell/CreateSandbox",
+                PlacementCreate {
+                    spec: Some(PlacementSpec {
+                        policy: Some(spec.policy.clone()),
+                        providers: spec.providers.to_vec(),
+                        command: spec.command.iter().map(|part| (*part).to_owned()).collect(),
+                    }),
+                    name: spec.name.into(),
+                    workload_template: spec.template.into(),
+                    workspace_scope: self.rpc.scope(),
+                    request_id: operation.clone(),
+                },
+                &operation,
+            )
+            .await?;
+        let id = created
+            .sandbox
+            .and_then(|sandbox| sandbox.metadata)
+            .map(|meta| meta.id)
+            .filter(|id| !id.is_empty())
+            .context("OpenShell create omitted the sandbox identity")?;
+        self.wait_ready(authority, spec.name, &id).await?;
+        Ok(Sandbox {
+            id,
+            phase: Phase::Ready,
+        })
+    }
+
+    async fn start(&self, authority: &Authority, name: &str, id: &str) -> Result<()> {
+        let current = self
+            .sandbox(authority, name)
+            .await?
+            .context("sandbox is missing")?;
+        ensure!(
+            current.id == id,
+            "sandbox identity changed; explicit recovery is required"
+        );
+        if current.phase != Phase::Ready {
+            if matches!(current.phase, Phase::Stopping) {
+                self.wait(authority, name, |s| s.phase != Phase::Stopping)
+                    .await?;
+            }
+            if current.phase != Phase::Starting {
+                self.lifecycle(authority, "/openshell.v1.OpenShell/StartSandbox", name, id)
+                    .await?;
+            }
+        }
+        self.wait_ready(authority, name, id).await
+    }
+
+    async fn stop(&self, authority: &Authority, name: &str, id: &str) -> Result<Sandbox> {
+        self.lifecycle(authority, "/openshell.v1.OpenShell/StopSandbox", name, id)
+            .await?;
+        self.wait(authority, name, |s| s.id != id || s.phase == Phase::Stopped)
+            .await
+    }
+
+    async fn delete(&self, authority: &Authority, name: &str, id: &str) -> Result<()> {
+        match self.sandbox(authority, name).await? {
+            None => return Ok(()),
+            Some(current) if current.id != id => return Ok(()),
+            Some(_) => {}
+        }
+        let operation = uuid::Uuid::new_v4().to_string();
+        let _: wire::Deleted = self
+            .rpc(authority, Some(id))
+            .unary(
+                "/openshell.v1.OpenShell/DeleteSandbox",
+                wire::Delete {
+                    name: name.into(),
+                    workspace_scope: self.rpc.scope(),
+                    allow_missing: true,
+                    request_id: operation.clone(),
+                },
+                &operation,
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn exec(
+        &self,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        command: Vec<String>,
+        stdin: Vec<u8>,
+    ) -> Result<()> {
+        let operation = uuid::Uuid::new_v4().to_string();
+        let rpc = self.rpc(authority, Some(id));
+        let (sender, mut events) = rpc
+            .exec(wire::Exec {
+                sandbox: name.into(),
+                command,
+                workdir: "/sandbox".into(),
+                stdin,
+                no_login_shell: true,
+                request_id: operation,
+                workspace_scope: self.rpc.scope(),
+                execution_timeout: Some(wire::Duration {
+                    seconds: 300,
+                    nanos: 0,
+                }),
+                ..Default::default()
+            })
+            .await?;
+        drop(sender);
+        let mut stderr = Vec::new();
+        while let Some(event) = events
+            .message()
+            .await
+            .map_err(|status| anyhow::anyhow!("OpenShell exec stream returned {}", status.code()))?
+        {
+            match event.payload {
+                Some(wire::event::Payload::Stderr(bytes)) if stderr.len() < 4096 => {
+                    stderr.extend(bytes.data);
+                }
+                Some(wire::event::Payload::Exit(exit)) => {
+                    ensure!(
+                        exit.exit_code == 0,
+                        "sandbox command exited {}: {}",
+                        exit.exit_code,
+                        String::from_utf8_lossy(&stderr)
+                            .chars()
+                            .take(300)
+                            .collect::<String>()
+                    );
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        bail!("sandbox command returned no exit status")
+    }
+
+    async fn forward(
+        &self,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        port: u16,
+        input: adam::BoxStream<'static, bytes::Bytes>,
+    ) -> Result<Inbound> {
+        self.rpc(authority, Some(id))
+            .forward(name, port, input)
+            .await
+    }
+}

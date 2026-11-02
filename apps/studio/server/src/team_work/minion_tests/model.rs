@@ -83,12 +83,12 @@ pub(super) async fn exercise(
     assert_eq!(authorize(binding).await?.status(), StatusCode::OK);
     assert!(!authorize(Uuid::new_v4()).await?.status().is_success());
     // Revocation terminates both model use and later callbacks, despite an unexpired permit.
-    sqlx::query("UPDATE team_minion_bindings SET state='revoked' WHERE id=$1")
+    sqlx::query("UPDATE team_delivery_bindings SET state='revoked' WHERE id=$1")
         .bind(binding)
         .execute(&state.pool)
         .await?;
     assert!(!authorize(binding).await?.status().is_success());
-    sqlx::query("UPDATE team_minion_bindings SET state='active' WHERE id=$1")
+    sqlx::query("UPDATE team_delivery_bindings SET state='active' WHERE id=$1")
         .bind(binding)
         .execute(&state.pool)
         .await?;

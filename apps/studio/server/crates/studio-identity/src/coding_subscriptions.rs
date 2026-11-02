@@ -1,114 +1,46 @@
 //! Each member's own coding subscriptions for their thread minions (ADR 0006),
-//! adapted from ax-bridge's credential pages. A Claude `claude setup-token` token
-//! becomes a host-side OpenShell provider, so sandboxes only see a placeholder.
-//! A Codex ChatGPT `auth.json` is kept owner-only on the host and uploaded once
-//! into each new thread sandbox, because Codex refreshes its own tokens.
-//! Stored values are never returned, logged or placed on a command line.
-//! The routes are available only where the installation configures a store.
+//! adapted from ax-bridge's credential pages.
+//!
+//! A Claude `claude setup-token` token becomes the member's provider in the
+//! tenant's OpenShell gateway, written through sandbox access with Studio's
+//! tenant principal, so sandboxes only ever see a placeholder. Studio records
+//! only that it was saved. A Codex ChatGPT `auth.json` refreshes its own tokens,
+//! so it is the documented in-sandbox exception: Studio keeps it only until the
+//! lifecycle owner collects it into its private store (`codex_handoff`), then
+//! clears it. Stored values are never returned, logged or placed on a command
+//! line.
 use crate::{
     AppState,
     auth::CurrentUser,
     error::{AppError, AppResult},
+    sandbox_access::SandboxAccess,
 };
 use axum::{
     Json, Router,
+    extract::State,
     http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, put},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{
-    io::Write,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
-    path::{Path, PathBuf},
-    process::Stdio,
-    sync::OnceLock,
-    time::SystemTime,
-};
-use tokio::{process::Command, sync::Mutex};
+use sqlx::Row;
+use std::sync::OnceLock;
 use uuid::Uuid;
 
 const TOKEN_PREFIX: &str = "sk-ant-oat01-";
 const MAX_AUTH_JSON: usize = 32 * 1024;
-const CODEX_FILE: &str = "codex-auth.json";
-/// Records when the Claude provider was last saved; the token stays in the gateway.
-const CLAUDE_MARKER: &str = "claude-subscription";
 
-/// Where this installation keeps member subscriptions: an OpenShell gateway for
-/// Claude and an owner-only host directory for Codex sign-ins.
-struct Store {
-    cli: PathBuf,
-    gateway: String,
-    openshell_home: PathBuf,
-    credentials: PathBuf,
-    /// Serializes provider changes so a replace never races a second save.
-    writes: Mutex<()>,
+fn access() -> Option<&'static SandboxAccess> {
+    static ACCESS: OnceLock<Option<SandboxAccess>> = OnceLock::new();
+    ACCESS.get_or_init(SandboxAccess::from_env).as_ref()
 }
 
-impl Store {
-    fn from_env() -> Option<Self> {
-        let var = |name| studio_core::env::var_os(name).filter(|v| !v.is_empty());
-        Some(Self {
-            cli: var("STUDIO_CODING_OPENSHELL_CLI")?.into(),
-            gateway: studio_core::env::var("STUDIO_CODING_OPENSHELL_GATEWAY").ok()?,
-            openshell_home: var("STUDIO_CODING_OPENSHELL_HOME")?.into(),
-            credentials: var("STUDIO_CODING_CREDENTIALS_DIR")?.into(),
-            writes: Mutex::new(()),
-        })
-    }
-
-    async fn openshell(&self, args: &[&str], token: Option<&str>) -> AppResult<String> {
-        let mut command = Command::new(&self.cli);
-        command
-            .args(["--color", "never", "-g", &self.gateway])
-            .args(args)
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-            .env("XDG_CONFIG_HOME", self.openshell_home.join("config"))
-            .env("XDG_STATE_HOME", self.openshell_home.join("state"))
-            .env("OPENSHELL_LOCAL_TLS_DIR", self.openshell_home.join("tls"))
-            .stdin(Stdio::null());
-        // The CLI resolves `--credential NAME` from its environment, never argv.
-        if let Some(token) = token {
-            command.env("CLAUDE_CODE_OAUTH_TOKEN", token);
-        }
-        let output = command.output().await.map_err(|error| {
-            tracing::error!(%error, "running openshell failed");
-            unavailable()
-        })?;
-        if !output.status.success() {
-            tracing::error!(
-                command = args.first().copied().unwrap_or_default(),
-                stderr = %String::from_utf8_lossy(&output.stderr).trim(),
-                "openshell provider command failed"
-            );
-            return Err(unavailable());
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-    }
-
-    async fn has_provider(&self, name: &str) -> AppResult<bool> {
-        let listed = self.openshell(&["provider", "list"], None).await?;
-        Ok(listed
-            .lines()
-            .any(|line| line.split_whitespace().next() == Some(name)))
-    }
-
-    fn member_dir(&self, member: Uuid) -> PathBuf {
-        self.credentials.join(member.to_string())
-    }
-}
-
-fn store() -> Option<&'static Store> {
-    static STORE: OnceLock<Option<Store>> = OnceLock::new();
-    STORE.get_or_init(Store::from_env).as_ref()
-}
-
-fn configured() -> AppResult<&'static Store> {
-    store().ok_or_else(|| {
+fn configured() -> AppResult<&'static SandboxAccess> {
+    access().ok_or_else(|| {
         AppError::Unavailable(
-            "Coding subscriptions are not configured on this installation.".into(),
+            "Coding subscriptions need sandbox access, which this installation doesn't have."
+                .into(),
         )
     })
 }
@@ -120,6 +52,17 @@ fn unavailable() -> AppError {
 /// The provider name the thread-minion owner attaches for this member.
 pub fn claude_provider(member: Uuid) -> String {
     format!("claude-sub-{}", &member.simple().to_string()[..12])
+}
+
+/// The organization a member's subscription is authorized within.
+async fn organization(state: &AppState, member: Uuid) -> AppResult<Uuid> {
+    sqlx::query_scalar(
+        "SELECT org_id FROM memberships WHERE user_id=$1 AND active ORDER BY org_id LIMIT 1",
+    )
+    .bind(member)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or(AppError::Forbidden)
 }
 
 pub fn router() -> Router<AppState> {
@@ -143,22 +86,22 @@ fn no_store(value: Value) -> Response {
     response
 }
 
-fn saved_at(path: &Path) -> Option<String> {
-    let modified: SystemTime = std::fs::metadata(path).ok()?.modified().ok()?;
-    Some(chrono::DateTime::<chrono::Utc>::from(modified).to_rfc3339())
-}
-
-async fn status(user: CurrentUser) -> AppResult<Response> {
-    let Some(store) = store() else {
-        return Ok(no_store(json!({"configured":false})));
+async fn status(State(state): State<AppState>, user: CurrentUser) -> AppResult<Response> {
+    let row = sqlx::query(
+        "SELECT claude_saved_at,codex_saved_at FROM member_coding_subscriptions WHERE user_id=$1",
+    )
+    .bind(user.user_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let saved = |column: &str| {
+        row.as_ref()
+            .and_then(|row| row.get::<Option<chrono::DateTime<chrono::Utc>>, _>(column))
+            .map(|at| at.to_rfc3339())
     };
-    let dir = store.member_dir(user.user_id);
-    let claude = store.has_provider(&claude_provider(user.user_id)).await?;
-    let codex = dir.join(CODEX_FILE);
+    let (claude, codex) = (saved("claude_saved_at"), saved("codex_saved_at"));
     Ok(no_store(json!({
-        "configured": true,
-        "claude": {"connected": claude, "savedAt": claude.then(|| saved_at(&dir.join(CLAUDE_MARKER))).flatten()},
-        "codex": {"connected": codex.is_file(), "savedAt": saved_at(&codex)},
+        "claude": {"connected": claude.is_some(), "savedAt": claude},
+        "codex": {"connected": codex.is_some(), "savedAt": codex},
     })))
 }
 
@@ -168,57 +111,48 @@ struct ClaudeToken {
     token: String,
 }
 
-async fn save_claude(user: CurrentUser, Json(body): Json<ClaudeToken>) -> AppResult<StatusCode> {
-    let store = configured()?;
+async fn save_claude(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Json(body): Json<ClaudeToken>,
+) -> AppResult<StatusCode> {
+    let access = configured()?;
     let token = valid_token(&body.token).map_err(|m| AppError::Invalid(m.into()))?;
-    let name = claude_provider(user.user_id);
-    let _guard = store.writes.lock().await;
-    // Updating in place keeps sandboxes that already attach the provider working.
-    if store.has_provider(&name).await? {
-        store
-            .openshell(
-                &[
-                    "provider",
-                    "update",
-                    &name,
-                    "--credential",
-                    "CLAUDE_CODE_OAUTH_TOKEN",
-                ],
-                Some(token),
-            )
-            .await?;
-    } else {
-        store
-            .openshell(
-                &[
-                    "provider",
-                    "create",
-                    "--name",
-                    &name,
-                    "--type",
-                    "claude-subscription",
-                    "--credential",
-                    "CLAUDE_CODE_OAUTH_TOKEN",
-                ],
-                Some(token),
-            )
-            .await?;
-    }
-    write_private(&store.member_dir(user.user_id), CLAUDE_MARKER, b"")?;
+    let organization = organization(&state, user.user_id).await?;
+    access
+        .save_claude(
+            &claude_provider(user.user_id),
+            token,
+            user.user_id,
+            organization,
+        )
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "storing a Claude subscription failed");
+            unavailable()
+        })?;
+    sqlx::query("INSERT INTO member_coding_subscriptions(user_id,claude_saved_at) VALUES($1,now()) ON CONFLICT(user_id) DO UPDATE SET claude_saved_at=now()")
+        .bind(user.user_id)
+        .execute(&state.pool)
+        .await?;
     tracing::info!(member = %user.user_id, "stored Claude subscription");
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn remove_claude(user: CurrentUser) -> AppResult<StatusCode> {
-    let store = configured()?;
-    let name = claude_provider(user.user_id);
-    let _guard = store.writes.lock().await;
-    if store.has_provider(&name).await? {
-        store
-            .openshell(&["provider", "delete", &name], None)
-            .await?;
-    }
-    remove_file(&store.member_dir(user.user_id).join(CLAUDE_MARKER))?;
+async fn remove_claude(State(state): State<AppState>, user: CurrentUser) -> AppResult<StatusCode> {
+    let access = configured()?;
+    let organization = organization(&state, user.user_id).await?;
+    access
+        .delete(&claude_provider(user.user_id), user.user_id, organization)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "removing a Claude subscription failed");
+            unavailable()
+        })?;
+    sqlx::query("UPDATE member_coding_subscriptions SET claude_saved_at=NULL WHERE user_id=$1")
+        .bind(user.user_id)
+        .execute(&state.pool)
+        .await?;
     tracing::info!(member = %user.user_id, "removed Claude subscription");
     Ok(StatusCode::NO_CONTENT)
 }
@@ -229,57 +163,50 @@ struct CodexSignIn {
     auth_json: String,
 }
 
-async fn save_codex(user: CurrentUser, Json(body): Json<CodexSignIn>) -> AppResult<StatusCode> {
-    let store = configured()?;
+async fn save_codex(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Json(body): Json<CodexSignIn>,
+) -> AppResult<StatusCode> {
+    configured()?;
     let auth_json = valid_auth_json(&body.auth_json).map_err(|m| AppError::Invalid(m.into()))?;
-    write_private(
-        &store.member_dir(user.user_id),
-        CODEX_FILE,
-        auth_json.as_bytes(),
-    )?;
-    tracing::info!(member = %user.user_id, "stored Codex sign-in");
+    sqlx::query("INSERT INTO member_coding_subscriptions(user_id,codex_saved_at,codex_revision,codex_handoff) VALUES($1,now(),1,$2) ON CONFLICT(user_id) DO UPDATE SET codex_saved_at=now(),codex_revision=member_coding_subscriptions.codex_revision+1,codex_handoff=$2")
+        .bind(user.user_id)
+        .bind(auth_json)
+        .execute(&state.pool)
+        .await?;
+    tracing::info!(member = %user.user_id, "stored Codex sign-in for the lifecycle owner");
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn remove_codex(user: CurrentUser) -> AppResult<StatusCode> {
-    let store = configured()?;
-    remove_file(&store.member_dir(user.user_id).join(CODEX_FILE))?;
+async fn remove_codex(State(state): State<AppState>, user: CurrentUser) -> AppResult<StatusCode> {
+    configured()?;
+    sqlx::query("UPDATE member_coding_subscriptions SET codex_saved_at=NULL,codex_handoff=NULL,codex_revision=codex_revision+1 WHERE user_id=$1")
+        .bind(user.user_id)
+        .execute(&state.pool)
+        .await?;
     tracing::info!(member = %user.user_id, "removed Codex sign-in");
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Writes owner-only through a temporary file so readers never see a partial value.
-fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> AppResult<()> {
-    let write = || -> std::io::Result<()> {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)?;
-        let staged = dir.join(format!(".{name}.tmp"));
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&staged)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        std::fs::rename(&staged, dir.join(name))
-    };
-    write().map_err(|error| {
-        tracing::error!(%error, "writing a member credential failed");
-        unavailable()
+/// What the lifecycle owner learns about a thread starter's subscriptions when it
+/// provisions or activates the thread's first generation. A pending Codex
+/// sign-in is returned once and cleared in the same transaction.
+pub async fn owner_handoff(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    member: Uuid,
+) -> AppResult<Value> {
+    let row = sqlx::query("UPDATE member_coding_subscriptions m SET codex_handoff=NULL FROM (SELECT user_id,codex_handoff FROM member_coding_subscriptions WHERE user_id=$1 FOR UPDATE) old WHERE m.user_id=old.user_id RETURNING old.codex_handoff,m.codex_saved_at IS NOT NULL AS codex,m.codex_revision")
+        .bind(member)
+        .fetch_optional(&mut **tx)
+        .await?;
+    Ok(match row {
+        Some(row) => json!({
+            "codexRevision": if row.get::<bool, _>("codex") { row.get::<i64, _>("codex_revision") } else { 0 },
+            "codexAuth": row.get::<Option<String>, _>("codex_handoff"),
+        }),
+        None => json!({"codexRevision": 0, "codexAuth": null}),
     })
-}
-
-fn remove_file(path: &Path) -> AppResult<()> {
-    match std::fs::remove_file(path) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            tracing::error!(%error, "removing a member credential failed");
-            Err(unavailable())
-        }
-        _ => Ok(()),
-    }
 }
 
 fn valid_token(raw: &str) -> Result<&str, &'static str> {
@@ -351,20 +278,5 @@ mod tests {
         let member = Uuid::parse_str("0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0").unwrap();
         // The minion owner attaches 'claude-sub-' + the first 12 hex digits of the actor ID.
         assert_eq!(claude_provider(member), "claude-sub-0f1e2d3c4b5a");
-    }
-
-    #[test]
-    fn private_writes_are_owner_only_and_replace_atomically() {
-        use std::os::unix::fs::PermissionsExt;
-        let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("member");
-        write_private(&dir, CODEX_FILE, b"one").unwrap();
-        write_private(&dir, CODEX_FILE, b"two").unwrap();
-        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-        assert_eq!(std::fs::read(dir.join(CODEX_FILE)).unwrap(), b"two");
-        assert_eq!(mode(&dir), 0o700);
-        assert_eq!(mode(&dir.join(CODEX_FILE)), 0o600);
-        remove_file(&dir.join(CODEX_FILE)).unwrap();
-        remove_file(&dir.join(CODEX_FILE)).unwrap();
     }
 }

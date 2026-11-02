@@ -172,13 +172,7 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
             let sandbox = text(input, "sandboxId", 256)?;
             let name = text(input, "sandboxName", 256)?;
             let route = text(input, "routeUrl", 256)?;
-            let url =
-                url::Url::parse(route).map_err(|_| AppError::Invalid("Invalid route.".into()))?;
-            if url.scheme() != "http" || url.host_str() != Some("127.0.0.1") || url.path() != "/" {
-                return Err(AppError::Invalid(
-                    "Workspace routes are loopback provider forwards.".into(),
-                ));
-            }
+            super::minion::owner_route(route, name)?;
             if generation <= current
                 || !matches!(phase.as_str(), "requested" | "lost" | "suspended")
             {

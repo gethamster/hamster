@@ -102,6 +102,40 @@ impl Config {
         );
         Ok(())
     }
+    /// Transport to sandbox-access for a caller that places whole environments
+    /// (the lifecycle owner); it never creates from the runtime workload template.
+    pub fn transport(
+        endpoint: String,
+        workspace: String,
+        identity_file: PathBuf,
+        ca_file: Option<PathBuf>,
+    ) -> Result<Self> {
+        let value = Self {
+            endpoint,
+            workspace,
+            workload_template: String::new(),
+            template_version: String::new(),
+            image: String::new(),
+            identity_file,
+            ca_file,
+            state: PathBuf::from("/"),
+            network_profile: None,
+        };
+        let endpoint = Url::parse(&value.endpoint)?;
+        ensure!(
+            endpoint.scheme() == "https"
+                || (endpoint.scheme() == "http"
+                    && endpoint
+                        .host_str()
+                        .is_some_and(|host| matches!(host, "localhost" | "127.0.0.1" | "[::1]"))),
+            "OpenShell access requires TLS outside loopback"
+        );
+        ensure!(
+            !value.workspace.is_empty() && value.identity_file.is_absolute(),
+            "sandbox-access workspace and absolute identity are required"
+        );
+        Ok(value)
+    }
     #[cfg(test)]
     pub fn fixture() -> Self {
         Self {
