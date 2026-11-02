@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
+import { cloudUnreachable, connectSkillPath, reachableFromCloud, setupPrompt } from '../src/agent-setup.mjs';
 
 const environment = (process.env.STUDIO_SMOKE_ENV_FILE)
   ? JSON.parse(await readFile((process.env.STUDIO_SMOKE_ENV_FILE), 'utf8')) : process.env;
@@ -10,6 +11,7 @@ const token = environment.STUDIO_SMOKE_TOKEN;
 assert.ok(base && token, 'Provide the explicitly isolated origin and smoke identity configuration.');
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
 const context = await browser.newContext({ baseURL: base, viewport: { width: 1440, height: 1000 } });
+await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
 const failures = [];
 try {
   const login = await context.request.post('/auth/smoke', {
@@ -92,11 +94,31 @@ try {
   const panel = page.getByRole('region', { name: 'Agent connections' });
   const initial = await (await context.request.get('/api/v1/agent-connections')).json();
   assert.ok(initial.mcpUrl, 'Real MCP endpoint must be configured.');
-  for (const [provider, label] of [['claude', 'Claude'], ['openai', 'OpenAI'], ['grok', 'Grok']]) {
+  const clientRegistration = Boolean((await (await context.request.get('/.well-known/oauth-authorization-server')).json()).registration_endpoint);
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+  if (clientRegistration) {
+    await panel.getByRole('button', { name: 'Copy prompt', exact: true }).click();
+    assert.equal(await clipboard(), setupPrompt(initial.mcpUrl));
+    const guide = await context.request.get(connectSkillPath);
+    assert.equal(guide.status(), 200);
+    assert.match(guide.headers()['content-type'], /^text\/markdown/);
+  }
+  for (const [label, provider, copyLabel, snippet] of [
+    ['Claude Code', 'claude', 'Copy command', `claude mcp add --transport http system ${initial.mcpUrl}`],
+    ['Cursor', null, 'Copy config', JSON.stringify({ mcpServers: { system: { url: initial.mcpUrl } } }, null, 2)],
+    ['Codex', 'openai', 'Copy command', `codex mcp add system --url ${initial.mcpUrl}`],
+    ['Grok Bot', 'grok', 'Copy message', `Add this MCP server: ${initial.mcpUrl}`],
+    ['OpenCode', null, 'Copy command', `opencode mcp add system --url ${initial.mcpUrl}`],
+  ]) {
     await panel.getByRole('button', { name: label, exact: true }).click();
-    const instructions = initial.oauthClients.some(client => client.provider === provider)
-      ? `Add this MCP server in ${label}` : `Native OAuth setup for ${label} is not configured`;
-    await panel.getByText(instructions, { exact: false }).waitFor();
+    if (label === 'Grok Bot' && !reachableFromCloud(initial.mcpUrl)) await panel.getByText(cloudUnreachable(label), { exact: true }).waitFor();
+    else if (clientRegistration || initial.oauthClients.some(client => client.provider === provider)) {
+      const setup = panel.getByRole('list', { name: `${label} setup` });
+      assert.equal(await setup.getByLabel(`${label} ${copyLabel.replace('Copy ', '')}`, { exact: true }).textContent(), snippet);
+      await setup.getByRole('button', { name: copyLabel, exact: true }).click();
+      await setup.getByRole('button', { name: 'Copied', exact: true }).waitFor();
+      assert.equal(await clipboard(), snippet);
+    } else await panel.getByText(`Native OAuth setup for ${label} is not configured`, { exact: false }).waitFor();
     assert.equal(await panel.getByRole('button', { name: 'Create MCP access token' }).count(), 0);
   }
   await panel.getByRole('button', { name: 'Other MCP client', exact: true }).click();

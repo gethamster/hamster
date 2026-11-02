@@ -1,0 +1,13 @@
+import type { AgentProvider } from './agent-connections';
+export type AgentClient = { value: string; label: string; provider: AgentProvider | null; cloud?: true; add: string; command: (url: string) => string; copyLabel: string; open?: (url: string) => string; openFallback?: string; signIn: string };
+export function cloudUnreachable(label: string): string;
+export function reachableFromCloud(url: string): boolean;
+export const connectSkillPath: string;
+export function connectGuide(): string;
+export const agentServerName: string;
+export const signInStep: string;
+export const agentClients: AgentClient[];
+export function agentMessage(url: string): string;
+export function setupPrompt(url: string): string;
+export function rememberedAgent(userId: string, storage?: Pick<Storage, 'getItem'>): string;
+export function rememberAgent(userId: string, value: string, storage?: Pick<Storage, 'setItem'>): void;
