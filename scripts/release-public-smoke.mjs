@@ -310,6 +310,22 @@ async function ensureConversation(context, config, session, state) {
   await save(config.state_file, saved);
   return saved;
 }
+export async function ensureAgentConversation(context, config, session, state) {
+  assert.ok(session.writeHeader, 'No verified installed client write contract.');
+  const saved = state.agent_conversations?.[config.stage];
+  if (saved) assert.equal(saved.manifest_digest, config.manifest_digest, 'Agent stage candidate changed.');
+  const id = sha(`${config.release_id}:${config.tenant_id}:${config.stage}:${config.manifest_digest}:agent-conversation`);
+  const operationId = `${id.slice(0, 8)}-${id.slice(8, 12)}-4${id.slice(13, 16)}-8${id.slice(17, 20)}-${id.slice(20, 32)}`;
+  const conversation = saved
+    ? await json(await context.request.get(`/api/v1/conversations/${saved.conversation_id}`))
+    : await json(await context.request.post('/api/v1/conversations', {headers: {Origin: publicOrigin(config.public_url), [session.writeHeader]: session.csrfToken}, data: {orgId: state.organization_id, projectId: state.project_id, operationId}}));
+  assert.equal(conversation.scope, 'personal');
+  const {conversation_id: originalConversation, ...owner} = state;
+  const agent = conversationContext(conversation, session, saved ? {...owner, conversation_id: saved.conversation_id} : owner);
+  assert.notEqual(agent.conversation_id, originalConversation, 'Agent operation must preserve the seeded conversation.');
+  await save(config.state_file, {...state, agent_conversations: {...state.agent_conversations, [config.stage]: {manifest_digest: config.manifest_digest, conversation_id: agent.conversation_id}}});
+  return {...state, ...agent};
+}
 async function openLinks(page) {
   await page.getByRole('button', {name: 'Add to thread', exact: true}).click();
   await page.getByRole('menuitem', {name: 'Add link', exact: true}).click();
@@ -468,7 +484,7 @@ export async function execute(config, mode, output) {
     await page.reload();
     observed.phase = 'thread'; observed.thread = await seed(page, context, config, session, state); checks.push('thread-persistence');
     state = await privateJson(config.state_file);
-    if (!state.conversation_id && !session.writeHeader) {
+    if (!session.writeHeader && (!state.conversation_id || mode === 'qualify')) {
       await signOut(page, config);
       const writeHeader = session.writeHeader;
       assert.ok(writeHeader, 'The installed client did not supply its write contract.');
@@ -479,7 +495,9 @@ export async function execute(config, mode, output) {
     observed.phase = 'conversation'; state = await ensureConversation(context, config, session, state);
     observed.conversation = {actor_id: state.actor_id, organization_id: state.organization_id, conversation_id: state.conversation_id, project_id: state.project_id};
     if (mode === 'qualify') {
-      observed.phase = 'agent'; observed.agent = await agentOperation(page, context, config, session, state); checks.push('agent-openshell');
+      observed.phase = 'agent';
+      const agentState = await ensureAgentConversation(context, config, session, state);
+      observed.agent = await agentOperation(page, context, config, session, agentState); checks.push('agent-openshell');
       observed.phase = 'preview'; observed.preview = await previewOperation(page, context, config); checks.push('preview-access');
       observed.phase = 'authorization-denials';
       await denials(browser, context, config, state); checks.push('authorization-denials'); if (config.stage === 'early-release') checks.push('tenant-isolation');

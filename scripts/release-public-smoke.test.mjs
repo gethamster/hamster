@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {publicOrigin, validateConfig, initialInstalledProof, waitForInstalled, installedProof, sandboxProof, conversationContext, validateIdentity, observationMinimum, firstPartyMatcher, ensureProject, previewPrefix, previewOriginMatches, redactedFailure, clientWriteHeader} from './release-public-smoke.mjs';
+import {publicOrigin, validateConfig, initialInstalledProof, waitForInstalled, installedProof, sandboxProof, conversationContext, validateIdentity, observationMinimum, firstPartyMatcher, ensureProject, previewPrefix, previewOriginMatches, redactedFailure, clientWriteHeader, ensureAgentConversation} from './release-public-smoke.mjs';
 const hash = 'a'.repeat(64);
 const config = {schema_version: 1, producer: 'gethamster/oss-system/.github/workflows/release-tracks.yml@refs/heads/main', workflow_run_id: '123', release_id: 'candidate-1', stage: 'developer-preview', manifest_digest: hash, tenant_id: 'release-test-1', installation_id: 'install-1', instance_id: 'instance-1', target: 'linux-amd64', public_url: 'https://release-test.example', identity_file: '/private/identity.json', state_file: '/private/state.json', artifacts: {studio: '1.0.0'}, artifact_digests: {studio: hash}, feature_flags: {'studio.release-details': true}, initial_track: 'general-release', initial_manifest_digest: hash, initial_evidence_uri: 'gs://test-evidence/immutable/initial.json', evidence_uri: 'gs://test-evidence/immutable/final.json', preview: {conversation_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', sandbox_name: 'sandbox-1', port: 8080, body_marker: 'release-test-marker'}};
 function report() { return {status: {installed_track: config.stage, manifest_digest: hash, installed: {target: config.target, artifacts: config.artifacts}, artifact_digests: config.artifact_digests, feature_flags: config.feature_flags, phase: 'ready'}}; }
@@ -208,4 +208,36 @@ test('write contract is learned only from the authenticated client token', () =>
   assert.equal(clientWriteHeader({'x-client-csrf': session.csrfToken, authorization: 'other'}, session), 'x-client-csrf');
   assert.equal(clientWriteHeader({'x-client-csrf': 'wrong', authorization: session.csrfToken}, session), undefined);
   assert.throws(() => clientWriteHeader({'x-one': session.csrfToken, 'x-two': session.csrfToken}, session));
+});
+
+
+test('agent checks use a stage conversation while preserving the General seed and preview identity', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'release-agent-conversation-'));
+  try {
+    const actor = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', org = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const original = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', project = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const agentId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    const selected = {...config, state_file: join(dir, 'state.json')};
+    const state = {actor_id: actor, organization_id: org, project_id: project, conversation_id: original, thread_id: original};
+    const session = {user: {id: actor}, organizations: [{id: org}], csrfToken: 'current-token', writeHeader: 'x-current-client-csrf'};
+    const calls = [];
+    const response = body => ({status: () => 200, json: async () => body});
+    const conversation = {id: agentId, orgId: org, projectId: project, scope: 'personal'};
+    const context = {request: {
+      post: async (url, value) => {calls.push(value); assert.equal(url, '/api/v1/conversations'); return response(conversation);},
+      get: async url => {assert.equal(url, `/api/v1/conversations/${agentId}`); return response(conversation);},
+    }};
+    const agent = await ensureAgentConversation(context, selected, session, state);
+    assert.equal(agent.conversation_id, agentId); assert.equal(state.conversation_id, original);
+    let persisted = JSON.parse(await readFile(selected.state_file, 'utf8'));
+    assert.equal(persisted.conversation_id, original); assert.equal(persisted.thread_id, original);
+    assert.equal(calls[0].data.scope, undefined); assert.equal(calls[0].headers[session.writeHeader], session.csrfToken);
+    assert.equal((await ensureAgentConversation(context, selected, session, persisted)).conversation_id, agent.conversation_id);
+    assert.equal(calls.length, 1);
+    await ensureAgentConversation(context, selected, session, state);
+    assert.equal(calls[0].data.operationId, calls[1].data.operationId);
+    await ensureAgentConversation(context, {...selected, stage: 'early-release'}, session, state);
+    assert.notEqual(calls[0].data.operationId, calls[2].data.operationId);
+    await assert.rejects(() => ensureAgentConversation(context, {...selected, manifest_digest: 'b'.repeat(64)}, session, persisted), /candidate changed/);
+  } finally { await rm(dir, {recursive: true, force: true}); }
 });
