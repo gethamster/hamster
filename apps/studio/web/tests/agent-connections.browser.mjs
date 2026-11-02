@@ -30,6 +30,12 @@ try {
     session = await (await context.request.get('/auth/session')).json();
   }
   assert.ok(session.projects.length, 'The isolated smoke identity must have a project.');
+  const fresh = await context.newPage();
+  await fresh.goto('/');
+  await fresh.getByText('Connect your agent to get started.', { exact: true }).waitFor();
+  await fresh.getByRole('button', { name: 'Connect your agent', exact: true }).click();
+  await fresh.getByRole('region', { name: 'Agent connections' }).waitFor();
+  await fresh.close();
   const nativePost = (path, data) => context.request.post(path, {
     headers: { 'X-Studio-CSRF': session.csrfToken, Origin: base }, data,
   });

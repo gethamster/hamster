@@ -148,6 +148,7 @@ function WorkspaceApp() {
   });
   function openNativeRecord(id:string){setNativeRecordId(id);setSelected(null);setCreating(false);setSection("Threads");window.location.hash=new URLSearchParams({record:id}).toString();}
   function backToThreads(){setNativeRecordId(null);setSelected(null);setCreating(false);setSection("Threads");history.replaceState(null,"",window.location.pathname);}
+  function connectAgent(){setSettingsInitialPage("agents");setSettingsOpen(true);}
   function openIntelligenceSource(id:string){
     if(intelligence.records.some(record=>record.id===id)){openNativeRecord(id);return;}
     const owner=items.find(item=>item.id===id||item.records.artifacts.some((record:any)=>record.id===id||record.documentId===id));
@@ -269,7 +270,7 @@ function WorkspaceApp() {
       <PageShell
         screenKey={`${section}:${creating ? "new" : nativeRecordId || selected || "list"}:${recordTarget?.id || ""}`}
       >
-        <SystemConversation key={orgId} active={section === "System"} orgId={orgId} threads={items} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} />
+        <SystemConversation key={orgId} active={section === "System"} orgId={orgId} threads={items} onOpenThread={openThread} onConnectAgent={connectAgent} />
         {section === "Threads" && !creating && !thread && !nativeRecordId && (
           <ListPanel
             className="thread-inbox"
@@ -313,7 +314,12 @@ function WorkspaceApp() {
               {visibleNativeRecords.map(record=><ListRow key={record.id} icon={intelligenceRecordIcon(record.kind)} title={record.title} subtitle={record.body?.split("\n")[0]} trailing={record.data?.state} onClick={()=>openNativeRecord(record.id)}/>)}
               {intelligence.error&&<p role="alert">{intelligence.error}</p>}
               {loading && <p role="status">Loading threads…</p>}
-              {!loading && !visible.length && !visibleNativeRecords.length && (
+              {!loading && !visible.length && !visibleNativeRecords.length && (!listItems.length && !intelligence.records.length && !query.trim() && filter === "All" && listPreference.type === "all" ? (
+                <div className="empty-list">
+                  <p>Connect your agent to get started.</p>
+                  <Button variant="outline" onClick={connectAgent}>Connect your agent</Button>
+                </div>
+              ) : (
                 <div className="empty-list">
                   <p>No matching threads.</p>
                   <Button
@@ -328,7 +334,7 @@ function WorkspaceApp() {
                     Reset filters
                   </Button>
                 </div>
-              )}
+              ))}
             </div>
           </ListPanel>
         )}
