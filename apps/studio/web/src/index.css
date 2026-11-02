@@ -90,8 +90,8 @@
      controls, segmented tabs and the composer are pills (--radius-pill);
      nav rows, list rows, menu rows and code blocks use --radius-control;
      cards, panels and popover surfaces use --radius-panel. */
-  --radius-control: calc(var(--radius) - 2px);
-  --radius-panel: calc(var(--radius) + 2px);
+  --radius-control: var(--radius-md);
+  --radius-panel: var(--radius-xl);
   --radius-pill: 9999px;
   --radius-bubble: 20px;
 
