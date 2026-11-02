@@ -108,7 +108,7 @@ def intent(config):
     digest = hashlib.sha256(json.dumps(scope, sort_keys=True).encode()).hexdigest()
     return dict(schema_version=1, phase='creating', scope=scope,
                 create_request_id=str(uuid.UUID(digest[:32])),
-                conversation_id=config['conversation_id'], sandbox_name='release-' + digest[:24],
+                conversation_id=config['conversation_id'], sandbox_name='s' + digest[:18],
                 port=8080, body_marker='release-preview-' + digest[:32])
 
 
