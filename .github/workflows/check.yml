@@ -14,6 +14,7 @@ jobs:
     runs-on: oss-linux-small
     outputs:
       application: ${{ steps.scope.outputs.application }}
+      release-tools: ${{ steps.scope.outputs.release_tools }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,6 +31,10 @@ jobs:
           import subprocess
 
           base, head = os.environ['BASE_SHA'], os.environ['HEAD_SHA']
+          release_paths = {'distribution/tracks.json', '.github/workflows/release-tracks.yml',
+                           'scripts/release_production_tests.py', 'scripts/release_tenant_setup.py',
+                           'scripts/test_release_tenant_setup.py'}
+          release_tools = False
           if not base or set(base) == {'0'}:
               application = True
           else:
@@ -41,12 +46,9 @@ jobs:
                       'AGENTS.md', 'CLAUDE.md',
                       'apps/agent/AGENTS.md', 'apps/studio/AGENTS.md',
                       '.github/workflows/check.yml',
-                      '.github/workflows/release-tracks.yml',
-                      'scripts/release_production_tests.py',
-                      'scripts/release_tenant_setup.py',
-                      'scripts/test_release_tenant_setup.py',
-                  } or path.startswith(('.agents/', '.claude/skills/')))
+                  } or path in release_paths or path.startswith(('.agents/', '.claude/skills/')))
               application = any(path and not contributor_file(path) for path in paths)
+              release_tools = any(path in release_paths for path in paths)
               subprocess.run(['git', 'diff', '--check', base, head], check=True)
               for path in paths:
                   file = Path(path)
@@ -55,12 +57,47 @@ jobs:
                       assert text.startswith('---\n') and '\nname:' in text, path
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               output.write(f'application={str(application).lower()}\n')
+              output.write(f'release_tools={str(release_tools).lower()}\n')
           print('Application checks required' if application else 'Contributor guidance and CI routing only; no application build')
-          subprocess.run(['python3', '-B', 'scripts/test_release_tenant_setup.py'], check=True)
-          subprocess.run(['python3', '-B', 'scripts/release_production_tests_test.py'], check=True)
           PYTHON
+  release-tools:
+    needs: changes
+    if: needs.changes.outputs.release-tools == 'true'
+    runs-on: oss-linux-small
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Create read-only release tooling token
+        id: release-tools-token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        with:
+          app-id: ${{ vars.OSS_CI_APP_ID }}
+          private-key: ${{ secrets.OSS_CI_APP_PRIVATE_KEY }}
+          owner: gethamster
+          repositories: oss-sre
+          permission-contents: read
+      - uses: actions/checkout@v4
+        with:
+          repository: gethamster/oss-sre
+          ref: 31ea4630ef5104c24732be9fe3ffa318c0d17f9a
+          path: release-tools
+          token: ${{ steps.release-tools-token.outputs.token }}
+          persist-credentials: false
+      - name: Validate the full catalog and release operation fixtures
+        run: |
+          python3 -B scripts/track_catalog_test.py
+          python3 -B scripts/update-release-tracks-test.py release-tools/scripts
+          python3 -B scripts/release_production_tests_test.py
+          python3 -B scripts/test_release_tenant_setup.py
+          node --test scripts/release-public-smoke.test.mjs
   system:
-    needs: [changes, system-runtime]
+    needs: [changes, release-tools, system-runtime]
     if: always()
     runs-on: oss-linux-small
     steps:
@@ -68,18 +105,21 @@ jobs:
         env:
           CLASSIFICATION: ${{ needs.changes.result }}
           APPLICATION: ${{ needs.changes.outputs.application }}
+          TOOLS_REQUIRED: ${{ needs.changes.outputs.release-tools }}
+          TOOLS_RESULT: ${{ needs['release-tools'].result }}
           BUILD: ${{ needs['system-runtime'].result }}
         run: |
           set -eu
           test "$CLASSIFICATION" = success
+          if [ "$TOOLS_REQUIRED" = true ]; then test "$TOOLS_RESULT" = success; fi
           if [ "$APPLICATION" = true ]; then
             test "$BUILD" = success
           else
             test "$APPLICATION" = false
-            echo 'Contributor-only change: whitespace and skill metadata checked; application build not needed.'
+            echo 'Contributor or release-tool change: applicable focused checks passed; application build not needed.'
           fi
   studio:
-    needs: [changes, studio-runtime]
+    needs: [changes, release-tools, studio-runtime]
     if: always()
     runs-on: oss-linux-small
     steps:
@@ -87,18 +127,21 @@ jobs:
         env:
           CLASSIFICATION: ${{ needs.changes.result }}
           APPLICATION: ${{ needs.changes.outputs.application }}
+          TOOLS_REQUIRED: ${{ needs.changes.outputs.release-tools }}
+          TOOLS_RESULT: ${{ needs['release-tools'].result }}
           BUILD: ${{ needs['studio-runtime'].result }}
         run: |
           set -eu
           test "$CLASSIFICATION" = success
+          if [ "$TOOLS_REQUIRED" = true ]; then test "$TOOLS_RESULT" = success; fi
           if [ "$APPLICATION" = true ]; then
             test "$BUILD" = success
           else
             test "$APPLICATION" = false
-            echo 'Contributor-only change: whitespace and skill metadata checked; application build not needed.'
+            echo 'Contributor or release-tool change: applicable focused checks passed; application build not needed.'
           fi
   agent:
-    needs: [changes, agent-runtime]
+    needs: [changes, release-tools, agent-runtime]
     if: always()
     runs-on: oss-linux-small
     steps:
@@ -106,15 +149,18 @@ jobs:
         env:
           CLASSIFICATION: ${{ needs.changes.result }}
           APPLICATION: ${{ needs.changes.outputs.application }}
+          TOOLS_REQUIRED: ${{ needs.changes.outputs.release-tools }}
+          TOOLS_RESULT: ${{ needs['release-tools'].result }}
           BUILD: ${{ needs['agent-runtime'].result }}
         run: |
           set -eu
           test "$CLASSIFICATION" = success
+          if [ "$TOOLS_REQUIRED" = true ]; then test "$TOOLS_RESULT" = success; fi
           if [ "$APPLICATION" = true ]; then
             test "$BUILD" = success
           else
             test "$APPLICATION" = false
-            echo 'Contributor-only change: whitespace and skill metadata checked; application build not needed.'
+            echo 'Contributor or release-tool change: applicable focused checks passed; application build not needed.'
           fi
   native-macos:
     needs: changes
