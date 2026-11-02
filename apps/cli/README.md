@@ -66,6 +66,15 @@ already set in your shell take precedence. On every start `cargo dev` copies
 them into the local gateway, so editing `.env` and restarting rotates them;
 sandboxes only ever see placeholders.
 
+To create `.env` with prompts instead of copying the example, use
+[oss-platform](https://github.com/gethamster/oss-platform). Run its
+`configure.py` from inside this checkout. Hamster developers add
+`--map hamster.json` from that repository to get the Hamster defaults:
+
+```sh
+python3 /path/to/oss-platform/configure.py --map /path/to/oss-platform/hamster.json
+```
+
 - `GOOGLE_CLOUD_PROJECT`: Google Agent Platform project for Chief and thread minions
   (default `oss-tenant-team-systems`, global location, `gemini-4-argon`). It uses
   the Application Default Credentials from the setup above. OpenShell's `google-vertex-ai`
