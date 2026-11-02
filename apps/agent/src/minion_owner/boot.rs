@@ -274,7 +274,6 @@ pub fn prepare(
     Ok(files)
 }
 
-/// Any HTTP answer from the forwarded agent port means the agent is serving.
 /// Digest of the organization execution grant a generation boots with. The agent
 /// accepts only conversations stamped with this grant's application revision.
 pub fn execution_sha256(root: &std::path::Path) -> anyhow::Result<String> {
@@ -290,14 +289,18 @@ pub fn grant_changed(booted: Option<&str>, current: &str) -> bool {
     booted != Some(current)
 }
 
+/// The agent serves once its Eve health route answers successfully through the
+/// forwarded port. Any other answer (including the 404 of a route the agent does not
+/// serve, or a tunnel error status) is not readiness: Studio starts delivering as soon
+/// as the owner reports a generation ready.
 pub async fn healthy(http: &reqwest::Client, port: u16, attempts: u32) -> Result<()> {
     for _ in 0..attempts {
         let probe = http
-            .get(format!("http://127.0.0.1:{port}/healthz"))
+            .get(format!("http://127.0.0.1:{port}/eve/v1/health"))
             .timeout(Duration::from_secs(2))
             .send()
             .await;
-        if probe.is_ok() {
+        if probe.is_ok_and(|response| response.status().is_success()) {
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -307,6 +310,57 @@ pub async fn healthy(http: &reqwest::Client, port: u16, attempts: u32) -> Result
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test]
+    async fn readiness_requires_a_successful_eve_health_answer() {
+        use axum::{Router, http::StatusCode, routing::get};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                Router::new().route(
+                    "/eve/v1/health",
+                    get(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+                ),
+            )
+            .await
+            .unwrap()
+        });
+        let http = reqwest::Client::new();
+        assert!(
+            super::healthy(&http, port, 2).await.is_err(),
+            "an error status is not ready"
+        );
+        server.abort();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                Router::new().route("/eve/v1/health", get(|| async { "ok" })),
+            )
+            .await
+            .unwrap()
+        });
+        assert!(super::healthy(&http, port, 2).await.is_ok());
+        server.abort();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                Router::new().route("/healthz", get(|| async { "ok" })),
+            )
+            .await
+            .unwrap()
+        });
+        assert!(
+            super::healthy(&http, port, 2).await.is_err(),
+            "a 404 health route is not ready"
+        );
+        server.abort();
+    }
 
     #[test]
     fn a_workspace_boots_again_when_its_execution_grant_changes() {
