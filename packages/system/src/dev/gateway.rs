@@ -111,7 +111,7 @@ pub fn write_config(layout: &Layout) -> Result<()> {
         .context("the Docker context must use a local unix socket")?;
     let tls = layout.path("tls");
     let tls = tls.display();
-    let config = format!(
+    let mut config = format!(
         r#"[openshell]
 version = 2
 [openshell.gateway]
@@ -156,6 +156,14 @@ enable_bind_mounts = false
         issuer = serde_json::to_string(identity.principal().issuer())?,
         audience = serde_json::to_string(identity.audience())?,
     );
+    if let Some(endpoint) = crate::telemetry::environment(&layout.state, "openshell")?
+        .get("OTEL_EXPORTER_OTLP_ENDPOINT")
+    {
+        config.push_str(&format!(
+            "\n[openshell.gateway.otlp]\nendpoint = {}\nservice_name = \"openshell-gateway\"\n",
+            serde_json::to_string(endpoint)?
+        ));
+    }
     private_file(&layout.path("gateway.toml"), config.as_bytes())?;
     // Register the gateway for the CLI in the stack's own XDG config.
     let registration = layout.path("config/openshell/gateways").join(GATEWAY);

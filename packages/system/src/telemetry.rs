@@ -12,7 +12,7 @@ pub(crate) fn environment(state: &Path, service: &str) -> Result<BTreeMap<String
         !producer.is_empty()
             && producer
                 .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
         "invalid telemetry producer"
     );
     let path = state.join("telemetry").join(producer).join("environment");
