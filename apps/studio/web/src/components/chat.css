@@ -31,6 +31,11 @@
   inset-inline-start: auto;
   inset-inline-end: 100%;
 }
+/* A full-width assistant reply leaves room beside it for those actions, so
+   they stay inside the row on narrow columns. */
+.chat-message-assistant:has(> .chat-message-actions-only) {
+  max-width: min(95%, 100% - var(--space-1) - var(--height-control-xs));
+}
 .chat-message-body {
   margin: 0;
   padding: var(--space-2) var(--space-3);
