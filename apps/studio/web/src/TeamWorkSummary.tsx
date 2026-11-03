@@ -48,7 +48,8 @@ export function TeamWorkSummary({ work, decisions = [], proposals = [], members 
     <PanelContentHeader title="Shared work" />
     <div className="detail-row-body">
       {work?.workspace && <p>{work.workspace.phase === "suspended" ? "Workspace paused · private draft saved" : work.workspace.phase === "suspending" ? "Saving draft and pausing workspace" : "Workspace available"}</p>}
-      {work?.state && <MarkdownView compact content={`${work.state}${work.progress ? ` · ${work.progress}` : ""}`} />}
+      {/* The server words the state as attention.stage ("Execution complete"); the raw enum is never shown. */}
+      {work?.state && (work.attention?.stage || work.progress) && <MarkdownView compact content={[work.attention?.stage, work.progress].filter(Boolean).join(" · ")} />}
       {work?.attention?.waitingFor && !shownElsewhere(work.attention.waitingFor) && <p>{work.attention.waitingFor.message}</p>}
       {work?.scopeBinding && <EvidenceDisclosure label={`Delivery baseline · revision ${work.scopeBinding.revision.slice(0, 8)}`}>
         <p>Scope: {displayTitle(work.scopeBinding.scope)}</p>
