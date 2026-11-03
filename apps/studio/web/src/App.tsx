@@ -104,7 +104,7 @@ function WorkspaceApp() {
   const userStorage={getItem:(key:string)=>localStorage.getItem(`studio:${session!.user.id}:${key}`),setItem:(key:string,value:string)=>localStorage.setItem(`studio:${session!.user.id}:${key}`,value)};
   const [listPreference,setListPreference] = useState(()=>readThreadListPreference(()=>userStorage));
 
-  function changeListPreference(patch:{view?:string;type?:string | string[]}) {
+  function changeListPreference(patch:{type?:string | string[]}) {
     const next={...listPreference,...patch};setListPreference(next);
     if(!saveThreadListPreference(()=>userStorage,next)) hierarchyFeedback("Display preferences could not be saved.");
   }
@@ -194,10 +194,10 @@ function WorkspaceApp() {
   async function changeMembership(action:string,payload:Record<string,unknown>){try{await dispatch(thread.id,action,payload);hierarchyFeedback("");}catch(error){hierarchyFeedback((error as Error).message);}}
   const listItems:any[]=conversationRows(conversations,items,session.user.id).map((row:any)=>({...row,pinned:pins.some(pin=>pin.id===row.id),...threadListPresentation(row,conversations.find(node=>node.id===row.id)!,items.find(item=>item.id===row.ownerId)!)}));
   const matchingIds=new Set<string>(filterThreads(listItems,filter,query).map((row:any)=>row.id));
-  const visible:any[]=projectThreadList(listItems,"list",listPreference.type,matchingIds).map((entry:any)=>entry.row);
+  const visible:any[]=projectThreadList(listItems,listPreference.type,matchingIds).map((entry:any)=>entry.row);
   const grouped:Map<string,any[]>=visible.reduce((result:Map<string,any[]>,item:any)=>{const label=group==="Status"?item.status:group==="Type"?threadTypeGroup(item):"";result.set(label,[...(result.get(label)||[]),item]);return result;},new Map());
   // Goals and initiatives join the chosen groups (their type, or their status); otherwise they follow the threads.
-  const recordGroup=listPreference.view==="tree"?null:group==="Type"?recordTypeGroup:group==="Status"?recordStatusGroup:null;
+  const recordGroup=group==="Type"?recordTypeGroup:group==="Status"?recordStatusGroup:null;
   const statusRanking=new Map(grouped);
   if(recordGroup===recordStatusGroup)for(const record of visibleNativeRecords){const label=recordStatusGroup(record);statusRanking.set(label,[...(statusRanking.get(label)||[]),{state:recordAttentionState(record)}]);}
   const groupLabels=group==="Status"?statusGroupOrder(statusRanking):group==="Type"?[...new Set([...grouped.keys(),...(recordGroup?visibleNativeRecords.map(recordTypeGroup):[])])].sort(compareTypeGroups):[...grouped.keys()];
@@ -315,24 +315,24 @@ function WorkspaceApp() {
                 onChange: type => changeListPreference({type}), options: [{value:"goal",label:"Goals"},{value:"initiative",label:"Initiatives"},{value:"work",label:"Briefs"}] }
             ]}
             toolbarActions={
-              <ListDisplay view={listPreference.view} onView={view => changeListPreference({view})} group={group} onGroup={setGroup}
-                groups={listPreference.view === "tree" ? undefined : ["None", "Status", "Type"].map(value => ({ value, label: value }))} />
+              <ListDisplay group={group} onGroup={setGroup}
+                groups={["None", "Status", "Type"].map(value => ({ value, label: value }))} />
             }
           >
             <div className="thread-list">
-              {(listPreference.view === "tree" ? [""] : groupLabels).map(label => [label, grouped.get(label) || []] as [string, typeof visible]).map(([label, rows]) => <section key={label} className="thread-list-group">
+              {groupLabels.map(label => [label, grouped.get(label) || []] as [string, typeof visible]).map(([label, rows]) => <section key={label} className="thread-list-group">
               {label && <h2>{label}</h2>}
-              {projectThreadList(listPreference.view === "tree" ? listItems : rows, listPreference.view, listPreference.type, matchingIds).map(({row: t, depth, key}: {row: Thread & { parentId: string | null; object?: { kind: string }; description: string; status: string }; depth: number; key: string}) => {
+              {rows.map((t: Thread & { object?: { kind: string }; description: string; status: string }) => {
                 const kind = t.object?.kind;
                 const Icon = kind === "artifact" ? FileText : kind === "prototype" ? AppWindow : kind === "release" ? Rocket : MessageCircle;
                 return (
-                  <div key={key} className="thread-list-indent" style={{"--depth": Math.min(depth, 5)} as React.CSSProperties}><ListRow
+                  <ListRow key={t.id}
                     icon={<Icon size={20} aria-hidden="true" />}
                     title={t.title}
                     subtitle={t.description}
                     trailing={t.status}
                     onClick={() => openThread(t.id)}
-                  /></div>
+                  />
                 );
               })}
               {recordGroup && visibleNativeRecords.filter(record => recordGroup(record) === label).map(nativeRow)}

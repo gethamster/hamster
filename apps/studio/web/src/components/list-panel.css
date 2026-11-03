@@ -1,8 +1,4 @@
 .list-panel-items { min-width: 0; }
-/* Tree depth (capped at 5) indents a level per step; phones use a narrower step. */
-.thread-list-indent { padding-inline-start: calc(var(--depth, 0) * var(--space-5)); }
-@media (max-width: 600px) { .thread-list-indent { padding-inline-start: calc(var(--depth, 0) * var(--space-2)); } }
-
 .list-toolbar-container { container: list-toolbar / inline-size; }
 .list-panel-toolbar { display: flex; align-items: center; gap: var(--space-2); margin: var(--space-4) 0; }
 .list-panel-toolbar .page-tabs { margin: 0; }
