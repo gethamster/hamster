@@ -119,8 +119,8 @@ impl Registry {
 }
 
 /// A digest of everything a snapshot build reads: the base image, the recipe and the
-/// project source (`source` is a git tree id, plus the content of any allowed
-/// uncommitted files). Each input is length-prefixed so inputs cannot run together.
+/// repository files the recipe copies (`source`, from [`source_id`]). Each input is
+/// length-prefixed so inputs cannot run together.
 pub fn fingerprint(base_id: &str, recipe: &[u8], source: &str) -> String {
     let mut hasher = Sha256::new();
     for part in [base_id.as_bytes(), recipe, source.as_bytes()] {
@@ -217,41 +217,115 @@ fn git(repo: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?)
 }
 
-/// The source identity of `repo`: the git tree of the repository, or of its
-/// subdirectory when `repo` is inside a larger repository. Uncommitted changes in
-/// that scope are refused, or with `allow_dirty` hashed into the identity.
-fn source_id(repo: &Path, allow_dirty: bool) -> Result<String> {
+/// The build-context paths the recipe reads: the sources of its `COPY` and `ADD`
+/// instructions, relative to the repository root. `None` means the whole repository:
+/// the recipe copies `.`, uses a wildcard or a path outside the root, or bind-mounts
+/// the context. A recipe that copies only its lockfiles is then rebuilt only when
+/// they change, not for every source commit.
+fn context_paths(recipe: &str) -> Option<Vec<String>> {
+    let joined = recipe.replace("\\\n", " ");
+    let mut paths = Vec::new();
+    for line in joined.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let Some((instruction, args)) = words.split_first() else {
+            continue;
+        };
+        if line.contains("--mount") && line.contains("type=bind") {
+            return None;
+        }
+        if !matches!(instruction.to_ascii_uppercase().as_str(), "COPY" | "ADD") {
+            continue;
+        }
+        if args.iter().any(|arg| arg.starts_with("--from")) {
+            continue; // Another stage or image, not the build context.
+        }
+        let args: Vec<&str> = args
+            .iter()
+            .copied()
+            .filter(|a| !a.starts_with("--"))
+            .collect();
+        let args: Vec<String> = match args.first() {
+            // The JSON form: COPY ["a", "b", "dest"].
+            Some(first) if first.starts_with('[') => serde_json::from_str(&args.join(" ")).ok()?,
+            _ => args.iter().map(|a| a.to_string()).collect(),
+        };
+        let Some((_, sources)) = args.split_last() else {
+            continue;
+        };
+        for source in sources {
+            if source.starts_with("<<") || source.contains("://") {
+                continue; // A heredoc is in the recipe; a URL is outside the repository.
+            }
+            let path = source.trim_start_matches("./").trim_end_matches('/');
+            if path.is_empty()
+                || path == "."
+                || path.starts_with('/')
+                || path.split('/').any(|part| part == "..")
+                || path.contains(['*', '?', '['])
+            {
+                return None;
+            }
+            paths.push(path.to_owned());
+        }
+    }
+    paths.sort_unstable();
+    paths.dedup();
+    Some(paths)
+}
+
+/// The source identity of `repo` for a recipe that reads `paths` (`None`: all of it):
+/// the git object of each path at HEAD (of the repository, or of its subdirectory when
+/// `repo` is inside a larger repository). Uncommitted changes to those paths are
+/// refused, or with `allow_dirty` hashed into the identity.
+fn source_id(repo: &Path, paths: Option<&[String]>, allow_dirty: bool) -> Result<String> {
     let prefix = git(repo, &["rev-parse", "--show-prefix"])?;
     let prefix = prefix.trim().trim_end_matches('/');
-    let rev = if prefix.is_empty() {
-        "HEAD^{tree}".to_owned()
-    } else {
-        format!("HEAD:{prefix}")
+    let object = |path: &str| {
+        let rev = match (prefix.is_empty(), path.is_empty()) {
+            (true, true) => "HEAD^{tree}".to_owned(),
+            (true, false) => format!("HEAD:{path}"),
+            (false, true) => format!("HEAD:{prefix}"),
+            (false, false) => format!("HEAD:{prefix}/{path}"),
+        };
+        // A path that is not committed has no object; only --allow-dirty accepts it.
+        git(repo, &["rev-parse", "--verify", "--quiet", &rev])
+            .map(|id| id.trim().to_owned())
+            .unwrap_or_default()
     };
-    // A directory that is not committed yet has no tree; only --allow-dirty accepts it.
-    let tree = git(repo, &["rev-parse", "--verify", "--quiet", &rev])
-        .map(|tree| tree.trim().to_owned())
-        .unwrap_or_default();
-    let changed = git(
-        repo,
-        &[
-            "ls-files",
-            "-z",
-            "-m",
-            "-o",
-            "--exclude-standard",
-            "--full-name",
-            ".",
-        ],
-    )?;
-    let staged = git(repo, &["diff", "--cached", "--name-only", "--", "."])?;
-    if !tree.is_empty() && changed.is_empty() && staged.trim().is_empty() {
+    // The whole repository is the one path "" (pathspec ".").
+    let whole = [String::new()];
+    let paths = paths.unwrap_or(&whole);
+    let tree: String = paths
+        .iter()
+        .map(|path| format!("{path}={}\n", object(path)))
+        .collect();
+    if paths.is_empty() {
+        return Ok(tree);
+    }
+    let pathspecs = paths
+        .iter()
+        .map(|path| if path.is_empty() { "." } else { path.as_str() });
+    let mut changed_args = vec![
+        "ls-files",
+        "-z",
+        "-m",
+        "-o",
+        "--exclude-standard",
+        "--full-name",
+        "--",
+    ];
+    changed_args.extend(pathspecs.clone());
+    let changed = git(repo, &changed_args)?;
+    let mut staged_args = vec!["diff", "--cached", "--name-only", "--"];
+    staged_args.extend(pathspecs);
+    let staged = git(repo, &staged_args)?;
+    if !tree.contains("=\n") && changed.is_empty() && staged.trim().is_empty() {
         return Ok(tree);
     }
     if !allow_dirty {
         bail!(
-            "{} has uncommitted changes. Commit them first, or pass --allow-dirty to \
-             fingerprint the working files as they are",
+            "{} has uncommitted changes in the files the snapshot recipe copies. Commit them \
+             first, or pass --allow-dirty to fingerprint the working files as they are",
             repo.display()
         );
     }
@@ -400,7 +474,8 @@ pub fn build(request: &Request) -> Result<Entry> {
     })?;
     let base_id = docker(&["image", "inspect", "--format", "{{.Id}}", &request.base])
         .with_context(|| format!("base image {} is not available locally", request.base))?;
-    let source = source_id(&repo, request.allow_dirty)?;
+    let paths = context_paths(&String::from_utf8_lossy(&recipe));
+    let source = source_id(&repo, paths.as_deref(), request.allow_dirty)?;
     let wanted = Entry {
         project: request.project,
         template: template_name(request.project),
@@ -527,6 +602,47 @@ mod tests {
         assert_ne!(base, fingerprint("sha256:a", b"recipe", "tree2"));
         // Inputs cannot be shifted across the boundary.
         assert_ne!(fingerprint("ab", b"c", "d"), fingerprint("a", b"bc", "d"));
+    }
+
+    #[test]
+    fn context_paths_are_what_the_recipe_copies() {
+        let notes =
+            include_str!("../../../examples/local-projects/notes/.system/sandbox.Dockerfile");
+        assert_eq!(
+            context_paths(notes).unwrap(),
+            [
+                ".gitignore",
+                "Cargo.lock",
+                "Cargo.toml",
+                "rust-toolchain.toml",
+                "src"
+            ]
+        );
+        let node =
+            include_str!("../../../examples/local-projects/hello-node/.system/sandbox.Dockerfile");
+        assert_eq!(
+            context_paths(node).unwrap(),
+            [
+                ".gitignore",
+                "index.js",
+                "package-lock.json",
+                "package.json",
+                "test"
+            ]
+        );
+        // Flags, the JSON form and continued lines; other stages and heredocs are skipped.
+        let recipe = "COPY --chown=1:1 ./Cargo.lock \\\n  web/ /a/\n\
+                      ADD [\"x y\", \"/b\"]\nCOPY --from=build /out /c\nCOPY <<EOF /d\n";
+        assert_eq!(context_paths(recipe).unwrap(), ["Cargo.lock", "web", "x y"]);
+        // Anything that may read the whole context hashes the whole repository.
+        for whole in [
+            "COPY . /app",
+            "COPY src/*.rs /app/",
+            "COPY ../shared /x",
+            "RUN --mount=type=bind,target=/s make",
+        ] {
+            assert_eq!(context_paths(whole), None, "{whole}");
+        }
     }
 
     #[test]
