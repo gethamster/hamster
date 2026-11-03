@@ -115,27 +115,27 @@ impl Owner {
             .await?;
         // OpenShell injects updated references into new processes, not the
         // already-running agent. Publish its current references before acking.
+        // The gateway does not project custom profile config, so Studio supplies
+        // the member's non-secret Codex account.
+        let codex_account = work["codexAccountId"]
+            .as_str()
+            .filter(|account| crate::provider_environment::valid_account(account));
+        let mut publish: Vec<String> = vec![
+            "/usr/local/bin/system-agent".into(),
+            "provider-environment".into(),
+        ];
+        if let Some(account) = codex_account {
+            publish.extend(["--codex-account".into(), account.to_owned()]);
+        }
         self.placement
-            .exec(
-                authority,
-                &record.name,
-                sandbox,
-                vec![
-                    "/usr/local/bin/system-agent".into(),
-                    "provider-environment".into(),
-                ],
-                Vec::new(),
-            )
+            .exec(authority, &record.name, sandbox, publish, Vec::new())
             .await?;
         if !workspace && work["providerSlots"]["codex"].is_string() {
+            let mut command: Vec<String> =
+                vec!["/usr/local/bin/node".into(), "-e".into(), CODEX_FILE.into()];
+            command.extend(codex_account.map(str::to_owned));
             self.placement
-                .exec(
-                    authority,
-                    &record.name,
-                    sandbox,
-                    vec!["/usr/local/bin/node".into(), "-e".into(), CODEX_FILE.into()],
-                    Vec::new(),
-                )
+                .exec(authority, &record.name, sandbox, command, Vec::new())
                 .await?;
         }
         let mut result = json!({"action":if workspace{"workspace_providers_refreshed"}else{"providers_refreshed"},"generation":work["generation"],"providerRevision":work["providerRevision"]});
@@ -147,4 +147,4 @@ impl Owner {
 
 // Works in retained images too. The only token written is an identity-bound
 // OpenShell reference; gateway policy owns real expiry, refresh and revocation.
-const CODEX_FILE: &str = r#"const fs=require('fs'); const ref=process.env.SYSTEM_CODEX_ACCESS_TOKEN||''; const prefix=['openshell:resolve:env:','sk-OPENSHELL-RESOLVE-ENV-'].find(p=>ref.startsWith(p)); if(!prefix)process.exit(1); const id=ref.slice(prefix.length); if(!/^[A-Za-z0-9_-]+$/.test(id))process.exit(1); const account=process.env.CODEX_ACCOUNT_ID; if(!account)process.exit(1); const encode=v=>Buffer.from(JSON.stringify(v)).toString('base64url'); const claims={exp:4102444800,'https://api.openai.com/auth':{chatgpt_account_id:account}}; const token=encode({alg:'none'})+'.'+encode(claims)+'.OPENSHELL-RESOLVE-ENV-'+id; const home='/sandbox/.coding/codex-home'; fs.mkdirSync(home,{recursive:true,mode:448}); fs.writeFileSync(home+'/auth.json',JSON.stringify({auth_mode:'chatgptAuthTokens',OPENAI_API_KEY:null,tokens:{id_token:token,access_token:token,refresh_token:'',account_id:account},last_refresh:new Date().toISOString()}),{mode:384});"#;
+const CODEX_FILE: &str = r#"const fs=require('fs'); const ref=process.env.SYSTEM_CODEX_ACCESS_TOKEN||''; const prefix=['openshell:resolve:env:','sk-OPENSHELL-RESOLVE-ENV-'].find(p=>ref.startsWith(p)); if(!prefix)process.exit(1); const id=ref.slice(prefix.length); if(!/^[A-Za-z0-9_-]+$/.test(id))process.exit(1); const account=process.env.CODEX_ACCOUNT_ID||process.argv[1]; if(!account)process.exit(1); const encode=v=>Buffer.from(JSON.stringify(v)).toString('base64url'); const claims={exp:4102444800,'https://api.openai.com/auth':{chatgpt_account_id:account}}; const token=encode({alg:'none'})+'.'+encode(claims)+'.OPENSHELL-RESOLVE-ENV-'+id; const home='/sandbox/.coding/codex-home'; fs.mkdirSync(home,{recursive:true,mode:448}); fs.writeFileSync(home+'/auth.json',JSON.stringify({auth_mode:'chatgptAuthTokens',OPENAI_API_KEY:null,tokens:{id_token:token,access_token:token,refresh_token:'',account_id:account},last_refresh:new Date().toISOString()}),{mode:384});"#;

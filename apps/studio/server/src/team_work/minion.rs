@@ -577,6 +577,14 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                 super::code_checkpoint::for_sandbox(&mut tx, thread, sandbox).await?;
             activation["repositories"] = repositories;
             activation["gitAuthor"] = author;
+            activation["codexAccountId"] = json!(
+                crate::providers::selected_codex_account(
+                    &state.pool,
+                    env.get("org_id"),
+                    Some(env.get("actor_id")),
+                )
+                .await?
+            );
             activation
         }
         "ready" => {
@@ -875,6 +883,10 @@ pub(super) async fn with_model_providers(
         let providers = &selected[&(org, actor)];
         environment["modelProviders"] = json!(providers.values().collect::<Vec<_>>());
         environment["providerSlots"] = json!(providers);
+        if providers.contains_key("codex") {
+            environment["codexAccountId"] =
+                json!(crate::providers::selected_codex_account(&state.pool, org, actor).await?);
+        }
     }
     Ok(())
 }
