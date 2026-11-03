@@ -1,7 +1,7 @@
 # Project snapshot recipe. `system snapshot build` passes BASE (the pinned
 # thread-minion image) and uses the repository root as the build context.
-# Thread sandboxes have no package-registry access, so everything a thread needs
-# to build and test this project is installed here.
+# Thread sandboxes have no package-registry access, so the toolchain and a cache
+# of every dependency in the lockfile are installed here.
 ARG BASE
 FROM ${BASE}
 
@@ -21,22 +21,28 @@ RUN channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' /tmp/toolchain/rust-toolchain.
  && ln -s /usr/local/rustup/toolchains/"$channel"-*/bin/* /usr/local/bin/
 # ponytail: toolchain binaries on the default PATH, so threads need no image ENV.
 
+# Dependency cache: the crates of Cargo.lock in a directory source under /sandbox,
+# and /sandbox/.cargo/config.toml that replaces crates.io with it and keeps cargo
+# offline. Cargo finds that config from every directory under /sandbox, whatever
+# HOME is (coding sessions use another HOME), so any clone of the project builds
+# offline. This layer is reused while the lockfile and manifests are unchanged.
+COPY Cargo.toml Cargo.lock rust-toolchain.toml /tmp/deps/
+RUN cd /tmp/deps && mkdir src && echo 'fn main() {}' > src/main.rs \
+ && mkdir -p /sandbox/.cargo \
+ && CARGO_HOME=/tmp/cargo cargo vendor --locked /sandbox/.cargo/vendor > /sandbox/.cargo/config.toml \
+ && printf '\n[net]\noffline = true\n' >> /sandbox/.cargo/config.toml \
+ && chown -R 1000:1000 /sandbox/.cargo && rm -rf /tmp/deps /tmp/cargo
+
+# The example application, for threads of a project without a linked repository.
+# A project with a linked repository stops here: threads clone its source.
 ARG APP=/usr/local/share/system-minion/app
 WORKDIR ${APP}
 RUN rm -rf ${APP} && mkdir -p ${APP}
-
-# Dependencies first: this layer is reused while Cargo.lock is unchanged.
-# The thread commits the app tree to git, so git ignores the generated files.
+# The thread commits the app tree to git, so git ignores build output (.gitignore).
 COPY Cargo.toml Cargo.lock rust-toolchain.toml .gitignore ./
-RUN mkdir -p src .cargo && echo 'fn main() {}' > src/main.rs \
- && CARGO_HOME=/tmp/cargo cargo vendor --locked vendor > .cargo/config.toml \
- && printf '\n[net]\noffline = true\n' >> .cargo/config.toml \
- && printf '/vendor/\n/.cargo/\n' >> .gitignore \
- && rm -rf src /tmp/cargo
-
-# Source last, then a warm build so the first thread build is incremental.
 COPY src ./src
-RUN CARGO_HOME=/tmp/cargo cargo build --locked --all-targets && rm -rf /tmp/cargo \
+# A warm build from the cache, so the first thread build is incremental.
+RUN CARGO_HOME=/sandbox/.cargo cargo build --locked --all-targets \
  && chown -R 1000:1000 ${APP}
 
 # The sandbox policy makes the image's working directory writable; keep the base's.
