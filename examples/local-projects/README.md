@@ -55,7 +55,7 @@ project needs. See `notes/.system/sandbox.Dockerfile` (Rust) and
 Rules:
 
 - Start with `ARG BASE` and `FROM ${BASE}`. The builder supplies the thread image.
-- The build context is the repository root. Use `COPY` paths relative to it.
+- The build context is the committed project tree (`git archive`), so ignored files such as `target/` and `node_modules/` are never sent. With `--allow-dirty` it is the working directory. Use `COPY` paths relative to the project root.
 - Put the project at `/usr/local/share/system-minion/app/`. Do not change the
   base image's entrypoint (`/usr/local/bin/system-minion-entry`).
 - Install every tool the project needs. The thread image has `node` but not `npm`;

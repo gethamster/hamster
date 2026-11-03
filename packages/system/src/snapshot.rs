@@ -1,7 +1,7 @@
 //! Per-project sandbox snapshots: `system snapshot build`.
 //!
 //! A project commits `.system/sandbox.Dockerfile` (`ARG BASE` / `FROM ${BASE}`; the
-//! build context is the repository root). The recipe installs the toolchain and
+//! build context is the committed project tree). The recipe installs the toolchain and
 //! dependencies and places the project at [`APP_DIR`]. The result is recorded in a
 //! registry file (`snapshots.json`) that sandbox access and the minion owner read.
 use anyhow::{Context, Result, bail};
@@ -12,7 +12,7 @@ use std::{
     io::Write,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 use uuid::Uuid;
 
@@ -22,6 +22,8 @@ pub const APP_DIR: &str = "/usr/local/share/system-minion/app";
 pub const ENTRYPOINT: &str = "/usr/local/bin/system-minion-entry";
 const RECIPE: &str = ".system/sandbox.Dockerfile";
 const BASE_TAG: &str = "system-snapshot-base";
+/// The local repository that names built snapshots, `system-snapshot:<template>`.
+const SNAPSHOT_REPOSITORY: &str = "system-snapshot";
 
 pub const USAGE: &str = "\
   system snapshot build --project <uuid> --repo <path> --base <image> --registry <snapshots.json>
@@ -115,6 +117,23 @@ impl Registry {
         file.sync_all()?;
         fs::rename(&temporary, path)?;
         Ok(())
+    }
+
+    /// Adds or replaces `entry` in the registry file under an exclusive lock, so
+    /// concurrent builds of different projects cannot drop each other's entries.
+    pub fn record(path: &Path, entry: Entry) -> Result<()> {
+        let lock_path = path.with_extension("lock");
+        let lock = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(&lock_path)
+            .with_context(|| format!("open {}", lock_path.display()))?;
+        lock.lock()
+            .with_context(|| format!("lock {}", lock_path.display()))?;
+        // The lock is released when `lock` is dropped.
+        Self::load(path)?.with_entry(entry).save(path)
     }
 }
 
@@ -277,6 +296,50 @@ fn source_id(repo: &Path, allow_dirty: bool) -> Result<String> {
     Ok(format!("{tree}+dirty:{digest}"))
 }
 
+/// Runs `docker build` for the recipe. A clean source builds from `git archive` of
+/// the fingerprinted tree, so the context is exactly what the fingerprint covers and
+/// ignored build output (`target/`, `node_modules/`) is never sent. A dirty source
+/// (`--allow-dirty`) builds from the working directory.
+fn docker_build(repo: &Path, source: &str, args: &[&str]) -> Result<String> {
+    let mut build = Command::new("docker");
+    build.env("DOCKER_BUILDKIT", "1").arg("build").args(args);
+    if source.contains("+dirty:") {
+        build.arg("-f").arg(repo.join(RECIPE)).arg(repo);
+        return finish(
+            "docker build",
+            build.output().context("docker is required")?,
+        );
+    }
+    let mut archive = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["archive", "--format=tar", source])
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("git is required")?;
+    let tar = archive.stdout.take().context("git archive output")?;
+    // With a context on stdin, `-f` names the recipe inside the archive.
+    let output = build
+        .args(["-f", RECIPE, "-"])
+        .stdin(tar)
+        .output()
+        .context("docker is required")?;
+    if !archive.wait()?.success() {
+        bail!("`git archive {source}` failed in {}", repo.display());
+    }
+    finish("docker build", output)
+}
+
+fn finish(what: &str, output: std::process::Output) -> Result<String> {
+    if !output.status.success() {
+        bail!(
+            "`{what}` failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+}
+
 fn image_exists(reference: &str) -> bool {
     docker(&["image", "inspect", "--format", "{{.Id}}", reference]).is_ok()
 }
@@ -435,19 +498,21 @@ pub fn build(request: &Request) -> Result<Entry> {
         "==> Building snapshot for project {} ({platform})",
         request.project
     );
-    let recipe_arg = recipe_path.to_string_lossy();
-    let repo_arg = repo.to_string_lossy();
-    let id = docker(&[
-        "build",
-        "--platform",
-        &platform,
-        "-f",
-        &recipe_arg,
-        "--build-arg",
-        &format!("BASE={tag}"),
-        "-q",
-        &repo_arg,
-    ])?;
+    // A tag keeps a local snapshot from being a dangling image that `docker image prune` deletes.
+    let local_tag = format!("{SNAPSHOT_REPOSITORY}:{}", wanted.template);
+    let id = docker_build(
+        &repo,
+        &source,
+        &[
+            "--platform",
+            &platform,
+            "--build-arg",
+            &format!("BASE={tag}"),
+            "-t",
+            &local_tag,
+            "-q",
+        ],
+    )?;
     if !id.starts_with("sha256:") || id.len() != 71 {
         bail!("docker build returned no image id (got `{id}`)");
     }
@@ -457,7 +522,7 @@ pub fn build(request: &Request) -> Result<Entry> {
         None => id,
     };
     let entry = Entry { image, ..wanted };
-    registry.with_entry(entry.clone()).save(&request.registry)?;
+    Registry::record(&request.registry, entry.clone())?;
     println!("snapshot built: {} ({})", entry.template, entry.image);
     Ok(entry)
 }
@@ -468,11 +533,15 @@ pub fn rebuild_stale(registry: &Path, base: &str) -> Result<()> {
     let base_id = docker(&["image", "inspect", "--format", "{{.Id}}", base])
         .with_context(|| format!("base image {base} is not available locally"))?;
     for entry in Registry::load(registry)?.snapshots {
-        if entry.base == base_id {
+        let reason = if entry.base != base_id {
+            "base image changed"
+        } else if !image_exists(&entry.image) {
+            "image is missing"
+        } else {
             continue;
-        }
+        };
         let stale = format!(
-            "snapshot {} (project {}) is built on an old thread image",
+            "snapshot {} (project {}) cannot be used: its {reason}",
             entry.template, entry.project
         );
         let fix = format!(
@@ -483,10 +552,7 @@ pub fn rebuild_stale(registry: &Path, base: &str) -> Result<()> {
         let repo = entry
             .repo
             .with_context(|| format!("{stale} and has no recorded repository. {fix}"))?;
-        eprintln!(
-            "==> Rebuild snapshot {}: base image changed",
-            entry.template
-        );
+        eprintln!("==> Rebuild snapshot {}: {reason}", entry.template);
         build(&Request {
             project: entry.project,
             repo,
@@ -561,6 +627,21 @@ mod tests {
         assert_eq!(placements[0]["image"], "sha256:x");
         assert_eq!(placements[0]["project"], Uuid::from_u128(7).to_string());
         assert!(placements[0].get("fingerprint").is_none());
+    }
+
+    #[test]
+    fn concurrent_records_keep_every_entry() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("snapshots.json");
+        std::thread::scope(|scope| {
+            for n in 0..16u128 {
+                let path = &path;
+                scope.spawn(move || {
+                    Registry::record(path, entry(Uuid::from_u128(n + 1), "sha256:x")).unwrap()
+                });
+            }
+        });
+        assert_eq!(Registry::load(&path).unwrap().snapshots.len(), 16);
     }
 
     #[test]

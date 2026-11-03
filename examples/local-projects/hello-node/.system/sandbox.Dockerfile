@@ -1,5 +1,5 @@
 # Project snapshot recipe. `system snapshot build` passes BASE (the pinned
-# thread-minion image) and uses the repository root as the build context.
+# thread-minion image) and uses the committed project tree as the build context.
 # Thread sandboxes have no package-registry access, so everything a thread needs
 # to test this project is installed here.
 ARG BASE
