@@ -320,6 +320,8 @@ pub(crate) async fn stream(
             "Hosted inference requires supported stateless transport and host-owned headers.",
         ));
     }
+    let mut observation =
+        crate::telemetry::inference::Observation::new(model.provider(), model.model_id(), &scope);
     let call = uuid::Uuid::new_v4().to_string();
     let args = json!({"scope":scope,"hostedBroker":true,"callId":call,"requestHash":format!("{:x}",Sha256::digest(&bytes)),"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":null,"requestedOutputTokens":request.max_output_tokens.unwrap_or(4096).min(64_000)});
     let receipt: Receipt = serde_json::from_value(
@@ -329,6 +331,7 @@ pub(crate) async fn stream(
     )
     .map_err(|_| ModelError::config("Invalid hosted model reservation."))?;
     validate_receipt(&receipt, &call, bytes.len())?;
+    observation.admitted(&call);
     request.max_output_tokens = Some(receipt.output_tokens);
     let abort = CancelToken::any(request.abort.clone());
     request.abort = Some(abort.clone());
@@ -374,7 +377,9 @@ pub(crate) async fn stream(
     };
     let deadline = Duration::from_millis(receipt.policy.deadline_unix_ms.saturating_sub(now_ms()));
     // No replay or local settlement: broker owns single admission and wire accounting.
-    tokio::select! {biased;_=abort.cancelled()=>Err(ModelError::Aborted),_=tokio::time::sleep(deadline)=>{abort.cancel();Err(ModelError::Aborted)},result=remote.stream(request)=>result,}
+    let stream = tokio::select! {biased;_=abort.cancelled()=>Err(ModelError::Aborted),_=tokio::time::sleep(deadline)=>{abort.cancel();Err(ModelError::Aborted)},result=remote.stream(request)=>result,}?;
+    observation.headers();
+    Ok(observation.stream(stream))
 }
 
 #[cfg(test)]

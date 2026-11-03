@@ -142,6 +142,27 @@ impl Observation {
     pub(crate) fn outcome(&mut self, outcome: &'static str) {
         self.outcome = outcome;
     }
+    pub(crate) fn stream(mut self, stream: adam::model::ModelStream) -> adam::model::ModelStream {
+        use futures::StreamExt;
+        self.outcome("cancelled");
+        Box::pin(futures::stream::unfold(
+            (stream, self),
+            |(mut stream, mut observation)| async move {
+                observation.polling();
+                let part = stream.next().await;
+                observation.received(matches!(&part, Some(Ok(adam::model::ModelStreamPart::TextDelta { delta, .. })) if !delta.is_empty()));
+                match &part {
+                    Some(Err(_)) => observation.outcome("failed"),
+                    Some(Ok(adam::model::ModelStreamPart::Finish { .. })) => {
+                        observation.outcome("completed")
+                    }
+                    None if observation.outcome != "completed" => observation.outcome("incomplete"),
+                    _ => {}
+                }
+                part.map(|part| (part, (stream, observation)))
+            },
+        ))
+    }
     fn body(&self) -> Value {
         let mut attributes = self.attributes.clone();
         attributes.push(string("inference.outcome", self.outcome));
