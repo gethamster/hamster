@@ -305,7 +305,7 @@ export function ReorderablePanels({
     <div
       ref={container}
       hidden={hidden}
-      className={`reorderable-panels ${className}${multiple ? " is-split" : ""}${resizing ? " is-resizing" : ""}`}
+      className={`reorderable-panels ${className}${multiple ? " is-split" : ""}${resizing ? " is-resizing" : ""}${activeId ? " is-docking" : ""}`}
       data-orientation={orientation}
       style={
         {
@@ -346,6 +346,7 @@ export function ReorderablePanels({
                         keyboard.current = { id, side };
                         setActiveId(id);
                         setTarget(side);
+                        setAnnouncement(`Press Enter to dock ${panel.props.label} ${side}.`);
                       }
                       return;
                     }
@@ -364,6 +365,8 @@ export function ReorderablePanels({
                       : null;
                     setActiveId(next.active ? id : null);
                     setTarget(next.side as Side | null);
+                    if (next.active && next.side)
+                      setAnnouncement(`Press Enter to dock ${panel.props.label} ${next.side}.`);
                     if (!next.active) {
                       setTarget(null);
                       if (!next.commit)
@@ -405,13 +408,16 @@ export function ReorderablePanels({
                     )
                       return;
                     state.started = true;
-                    state.side = dockTarget(
+                    const side = dockTarget(
                       box,
                       event.clientX,
                       event.clientY,
                     ) as Side | null;
+                    if (side && side !== state.side)
+                      setAnnouncement(`Release to dock ${panel.props.label} ${side}.`);
+                    state.side = side;
                     setActiveId(id);
-                    setTarget(state.side);
+                    setTarget(side);
                   }}
                   onPointerUp={(event) => {
                     const state = drag.current;
@@ -436,14 +442,9 @@ export function ReorderablePanels({
           </Fragment>
         );
       })}
+      {/* Where the pane will land: a neutral zone, no label over the content. */}
       {activeId && target && (
-        <div
-          className="pane-drop-preview"
-          data-side={target}
-          aria-hidden="true"
-        >
-          <span>Move {target} ↵</span>
-        </div>
+        <div className="pane-drop-preview" data-side={target} aria-hidden="true" />
       )}
       <span id={instructions} className="sr-only">
         Drag to a workspace edge to dock. Arrow keys move along the current
