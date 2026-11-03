@@ -1,4 +1,5 @@
 import { OrganizationAdmin, type OrganizationPage } from "./admin/OrganizationAdmin";
+import { isOrganizationPage, pageTitles } from "./admin/admin-types";
 import { useEffect, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
 import { BadgeCheck, Building2, Clock, CloudDownload, Cpu, Fingerprint, Folder, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, Terminal, UserRound, Users, X, type LucideIcon } from "lucide-react";
@@ -28,16 +29,14 @@ const personalPages: SettingsNavItem[] = [
   { id: "coding", label: "Coding subscriptions", icon: Terminal },
   { id: "routines", label: "Routines", icon: Clock },
 ];
+const adminIcons: Record<OrganizationPage, LucideIcon> = {
+  people: UserRound, units: Building2, projects: Folder, groups: Users, roles: BadgeCheck, access: LockKeyhole, activity: History,
+};
 const organizationPages: SettingsNavItem[] = [
   { id: "identity", label: "Identity", icon: Fingerprint },
   { id: "models", label: "Models", icon: Cpu },
-  { id: "people", label: "People", icon: UserRound },
-  { id: "units", label: "Business units", icon: Building2 },
-  { id: "projects", label: "Projects", icon: Folder },
-  { id: "groups", label: "Groups", icon: Users },
-  { id: "roles", label: "Roles", icon: BadgeCheck },
-  { id: "access", label: "Access", icon: LockKeyhole },
-  { id: "activity", label: "Activity", icon: History },
+  // Admin pages and their labels come from admin-types.ts, which OrganizationAdmin also titles from.
+  ...(Object.entries(pageTitles) as [OrganizationPage, string][]).map(([id, label]) => ({ id, label, icon: adminIcons[id] })),
 ];
 const installationPages: SettingsNavItem[] = [{ id: "updates", label: "Updates", icon: CloudDownload }];
 
@@ -93,7 +92,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
         </aside>
         <div className="settings-content" key={`${orgId}:${page}`}>
           <PageContent spacing="responsive" align="start">
-            {page !== "updates" && page !== "appearance" && page !== "security" && page !== "identity" && page !== "agents" && page !== "coding" && page !== "routines" && page !== "models" && orgId && <OrganizationAdmin orgId={orgId} page={page} />}
+            {isOrganizationPage(page) && orgId && <OrganizationAdmin orgId={orgId} page={page} />}
             {open && page === "updates" && <SystemUpdates />}
             {open && page === "security" && <AccountSecurity />}
             {open && page === "identity" && orgId && <IdentitySettings orgId={orgId} />}
