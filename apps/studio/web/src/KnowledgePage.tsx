@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { flushSync } from "react-dom";
 import { History, Link, X } from "lucide-react";
 import { request, post, operationId } from "./api";
 import { MarkdownView } from "./MarkdownView";
@@ -6,7 +7,7 @@ import { PageHeader } from "./components/PageHeader";
 import { ListDisplay, cardViews } from "./components/ListDisplay";
 import { ListToolbar } from "./components/ListToolbar";
 import { PanelActions } from "./components/PanelActions";
-import { Panel, ReorderablePanels } from "./components/ReorderablePanels";
+import { Panel, ReorderablePanels, useStackedPanes } from "./components/ReorderablePanels";
 import { useActionFeedback } from "./components/ActionFeedback";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { PillPicker } from "./components/PillPicker";
@@ -44,6 +45,7 @@ type UserStorage = Pick<Storage, "getItem" | "setItem">;
 export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: UserStorage }) {
   const [route, setRoute] = useState(() => knowledgeRoute(window.location.hash));
   const [projects, setProjects] = useState<{ id: string; name: string }[]>([]);
+  const stacked = useStackedPanes();
   const [query, setQuery] = useState("");
   const [standing, setStanding] = useState("");
   // The query and standing the current results answer; the search is debounced, so they can lag the inputs.
@@ -106,6 +108,8 @@ export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: Use
   function close() {
     const doc = route.doc;
     window.location.hash = knowledgeHash({ project: project });
+    // Render the closed route now: when panes stack, the row being focused is in the pane this unhides.
+    flushSync(() => setRoute(knowledgeRoute(window.location.hash)));
     if (doc) items.current.get(doc)?.focus({ preventScroll: true });
   }
   useEffect(() => {
@@ -163,7 +167,8 @@ export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: Use
   const showingHistory = view !== null && historyFor === view.document.id;
   const reading = view && view.document.id === route.doc ? view : null;
   return <ReorderablePanels scope="knowledge-panes" className="workspace-panes knowledge-page">
-    <Panel id="collection" label="Knowledge" minWidth={320} surface="page">
+    {/* Stacked panes give the reader the whole screen; close (X or Escape) returns to the list. */}
+    <Panel id="collection" label="Knowledge" minWidth={320} surface="page" hidden={stacked && !!route.doc}>
       <PageHeader title="Knowledge" />
       <ListToolbar
         filters={<>
