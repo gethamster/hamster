@@ -1,3 +1,4 @@
+import { useProjectSelection } from "./components/useProjectSelection";
 import { hierarchyNavigation, threadTypeGroup } from "./thread-hierarchy-navigation.mjs";
 import { useActionFeedback } from "./components/ActionFeedback";
 import { threadKind, threadParents, threadChildren, hierarchyChildCandidates } from "./thread-hierarchy.mjs";
@@ -87,8 +88,8 @@ function WorkspaceApp() {
   const [nativeRecordId,setNativeRecordId]=useState<string|null>(()=>new URLSearchParams(window.location.hash.slice(1)).get("record"));
   const intelligence=useIntelligence(orgId);
   const [idea,setIdea] = useState("");
-  const [projectId,setProjectId]=useState(session.projects.find(project=>project.orgId===orgId)?.id||"");
-  useEffect(()=>setProjectId(session.projects.find(project=>project.orgId===orgId)?.id||""),[orgId,session.projects]);
+  const availableProjects = useMemo(() => session.projects.filter(project => project.orgId === orgId), [session.projects, orgId]);
+  const [projectId, setProjectId] = useProjectSelection(orgId, availableProjects);
   const [newParent,setNewParent] = useState<string|null>(null);
   const [recordTarget,setRecordTarget] = useState<PinTarget|null>(null);
   const hierarchyFeedback = useActionFeedback();
@@ -128,6 +129,7 @@ function WorkspaceApp() {
   },[items]);
   const conversation=conversations.find(node=>node.id===selected);
   const thread=items.find(item=>item.id===(conversation?.ownerId||selected));
+  useEffect(() => { if (section === "Threads" && thread?.projectId) setProjectId(thread.projectId); }, [section, thread?.id, thread?.projectId, setProjectId]);
   const nativeRecord=intelligence.records.find(record=>record.id===nativeRecordId);
   const actualConversationId=conversation?.conversationId || (conversation?.object?.kind==="artifact" ? thread?.records?.artifacts?.find((record:any)=>record.id===conversation.object.recordId)?.conversationId : conversation?.id===thread?.id ? thread?.conversationId : undefined);
   const contextResource=conversation?conversationResource(conversation):undefined;

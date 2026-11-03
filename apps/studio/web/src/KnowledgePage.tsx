@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useProjectSelection } from "./components/useProjectSelection";
+import { useEffect, useState, useRef } from "react";
 import { request, post, operationId } from "./api";
 import { ListPanel } from "./components/ListPanel";
 import { SearchInput } from "./components/SearchInput";
@@ -21,6 +22,8 @@ const standings = [["", "All"], ["accepted", "Accepted guidance"], ["proposed", 
 export function KnowledgePage({ orgId }: { orgId?: string }) {
   const [route, setRoute] = useState(() => knowledgeRoute(window.location.hash));
   const [projects, setProjects] = useState<{ id: string; name: string }[]>([]);
+  const [selectedProject, selectProject] = useProjectSelection(orgId || "", projects);
+  const lastRouteProject = useRef<string | null>(null);
   const [query, setQuery] = useState("");
   const [standing, setStanding] = useState<string[]>([]);
   const [results, setResults] = useState<Summary[]>([]);
@@ -41,10 +44,22 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
     void request<{ id: string; name: string }[]>(`/api/v1/projects${orgId ? `?orgId=${encodeURIComponent(orgId)}` : ""}`)
       .then(items => {
         setProjects(items);
-        if (!route.project && items[0]) window.location.hash = knowledgeHash({ project: items[0].id });
+
       })
       .catch(failure => setError(failure instanceof Error ? failure.message : "Projects are unavailable."));
   }, [orgId]);
+  useEffect(() => {
+    if (!projects.length) return;
+    if (route.project && projects.some(project => project.id === route.project)) {
+      if (lastRouteProject.current !== route.project) {
+        lastRouteProject.current = route.project;
+        selectProject(route.project);
+      }
+    } else if (selectedProject) {
+      lastRouteProject.current = null;
+      window.location.hash = knowledgeHash({ project: selectedProject });
+    }
+  }, [route.project, projects, selectedProject, selectProject]);
   useEffect(() => {
     if (!route.project) return;
     const controller = new AbortController();
@@ -90,7 +105,7 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
         filters={[{ ariaLabel: "Filter knowledge status", singularLabel: "Status", pluralLabel: "Statuses", values: standing, onChange: setStanding,
           options: standings.filter(([value]) => value).map(([value, label]) => ({ value, label })) }]}
         pickers={projects.length ? [{ ariaLabel: "Project", value: route.project || "",
-          onChange: project => { setCreating(false); window.location.hash = knowledgeHash({ project }); },
+          onChange: project => { setCreating(false); selectProject(project); window.location.hash = knowledgeHash({ project }); },
           options: projects.map(p => ({ value: p.id, label: p.name })) }] : []}
         toolbarActions={<ListDisplay view={layout === "table" ? "table" : "grid"} onView={value => setLayout(value === "table" ? "table" : "grid")}
           viewLabel="Knowledge view" views={[{ value: "grid", label: "Grid", icon: Grid2X2 }, { value: "table", label: "Table", icon: Table2 }]} />}>

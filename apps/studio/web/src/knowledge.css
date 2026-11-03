@@ -15,6 +15,7 @@
 .document-history-notice { display: flex; align-items: center; gap: var(--space-2); color: var(--text-muted); margin-bottom: var(--space-4); }
 .document-save-error { margin-block: var(--space-4); color: var(--destructive); }
 .document-save-error button { margin-inline-end: var(--space-2); }
-.document-review-note { display: grid; gap: var(--space-2); }
+.document-review-prompt { margin: var(--space-6) 0 var(--space-4); font-size: var(--text-body); line-height: var(--text-body--line-height); }
+.document-review-note { display: grid; gap: var(--space-2); font-size: var(--text-body); }
 .document-review-note textarea { min-height: 100px; padding: var(--space-3); border: 1px solid var(--stroke-default); border-radius: var(--radius-control); background: var(--surface-control); font: inherit; }
 .document-review-actions { display: flex; gap: var(--space-2); margin-top: var(--space-4); }

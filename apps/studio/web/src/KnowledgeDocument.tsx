@@ -65,9 +65,10 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
       {view.links.unresolved.map(link => <li key={`missing-${link.rel}-${link.target}`}>{link.target}</li>)}
     </ul></>}
     {section === "review" && <>
-      <PanelContentHeader title={decidable ? "Review proposal" : "Agent guidance"} />
-      <p className="knowledge-meta">{decidable
-        ? "Accept this version as guidance for agents working on this project, or reject the proposal."
+      <PanelContentHeader title={view.document.title || (decidable ? "Review proposal" : "Agent guidance")} />
+      <MarkdownView content={view.document.content} showFrontmatter={false} />
+      <p className="document-review-prompt">{decidable
+        ? "Use this version as guidance for agents working on this project?"
         : "Agents follow this version as project guidance. You can stop using it while keeping its history."}</p>
       <label className="document-review-note">Reason (optional)<textarea value={rationale} maxLength={4000} onChange={event => setRationale(event.target.value)} /></label>
       <div className="document-review-actions">{decidable && <><Button disabled={pending} onClick={() => void decide("accept")}>Use as guidance</Button><Button variant="outline" disabled={pending} onClick={() => void decide("reject")}>Reject proposal</Button></>}
