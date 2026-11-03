@@ -33,6 +33,7 @@ import { usePageScrollReset } from "./components/PageShell";
 import { ChatComposer } from "./components/ChatComposer";
 import { handleListboxKey } from "./components/listbox-keys";
 import { MessageBubble } from "./components/MessageBubble";
+import { MarkdownView } from "./MarkdownView";
 import { PanelAddAction } from "./components/PanelAddAction";
 import { PanelActions } from "./components/PanelActions";
 import { PageHeader } from "./components/PageHeader";
@@ -400,18 +401,22 @@ export function Detail({
                         }
                       </button>
                     )}
-                    {mentionSegments(m.text, thread.members).map(
-                      (
-                        part: { text: string; mention: boolean },
-                        partIndex: number,
-                      ) =>
-                        part.mention ? (
-                          <span className="member-mention" key={partIndex}>
-                            {part.text}
-                          </span>
-                        ) : (
-                          part.text
-                        ),
+                    {m.assistant ? (
+                      <MarkdownView compact showFrontmatter={false} content={m.text} />
+                    ) : (
+                      mentionSegments(m.text, thread.members).map(
+                        (
+                          part: { text: string; mention: boolean },
+                          partIndex: number,
+                        ) =>
+                          part.mention ? (
+                            <span className="member-mention" key={partIndex}>
+                              {part.text}
+                            </span>
+                          ) : (
+                            part.text
+                          ),
+                      )
                     )}
                     <ArtifactMessageLinks
                       files={messageArtifacts[index] || []}
