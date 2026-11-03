@@ -1,0 +1,182 @@
+name: Release images
+# Builds and pushes digest-addressed release images only. It never signs,
+# changes a release track or promotes; Releases owns promotion.
+on:
+  workflow_dispatch:
+    inputs:
+      source_commit:
+        description: Full commit SHA on main to build
+        required: true
+        type: string
+      images:
+        description: Image set to build
+        required: true
+        default: all
+        type: choice
+        options: [all, tenant, native, model-broker]
+      tag:
+        description: Immutable tag; defaults to the source commit
+        required: false
+        type: string
+      model_provider:
+        description: Native agent model provider
+        required: false
+        default: openai
+        type: string
+      model_id:
+        description: Native agent model ID
+        required: false
+        default: gpt-6.1-sol
+        type: string
+      environment_model_provider:
+        description: Thread and workspace environment model provider
+        required: false
+        default: vertex
+        type: string
+      environment_model_id:
+        description: Thread and workspace environment model ID
+        required: false
+        default: gemini-4-argon
+        type: string
+  workflow_call:
+    inputs:
+      source_commit: {required: true, type: string}
+      images: {required: false, default: all, type: string}
+      tag: {required: false, default: '', type: string}
+      model_provider: {required: false, default: openai, type: string}
+      model_id: {required: false, default: gpt-6.1-sol, type: string}
+      environment_model_provider: {required: false, default: vertex, type: string}
+      environment_model_id: {required: false, default: gemini-4-argon, type: string}
+    outputs:
+      images:
+        description: JSON record of every built image with its registry digest and manifest size
+        value: ${{ jobs.collect.outputs.images }}
+permissions:
+  contents: read
+concurrency:
+  group: release-images-${{ inputs.source_commit }}-${{ inputs.tag }}
+  cancel-in-progress: false
+env:
+  SYSTEM_PROJECT_ID: ${{ vars.SYSTEM_PROJECT_ID }}
+  # The release catalog's repository for kubernetes-linux-x86_64 images.
+  SYSTEM_IMAGE_REGISTRY: us-central1-docker.pkg.dev/${{ vars.SYSTEM_PROJECT_ID }}/dashboard
+jobs:
+  plan:
+    # Publication identities are granted only to the protected main workflow.
+    if: github.repository == 'gethamster/oss-system' && github.ref == 'refs/heads/main'
+    runs-on: oss-linux-small
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Plan image builds
+        id: plan
+        env:
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+          IMAGE_SET: ${{ inputs.images }}
+          IMAGE_TAG: ${{ inputs.tag }}
+          MODEL_PROVIDER: ${{ inputs.model_provider }}
+          MODEL_ID: ${{ inputs.model_id }}
+          ENVIRONMENT_MODEL_PROVIDER: ${{ inputs.environment_model_provider }}
+          ENVIRONMENT_MODEL_ID: ${{ inputs.environment_model_id }}
+        run: |
+          matrix=$(python3 -B scripts/release-images.py plan --set "$IMAGE_SET" --source-commit "$SOURCE_COMMIT" \
+            --registry "$SYSTEM_IMAGE_REGISTRY" --tag "$IMAGE_TAG" \
+            --model-provider "$MODEL_PROVIDER" --model-id "$MODEL_ID" \
+            --environment-model-provider "$ENVIRONMENT_MODEL_PROVIDER" --environment-model-id "$ENVIRONMENT_MODEL_ID")
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+  build:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    name: build ${{ matrix.key }}
+    # Heavy ephemeral ARC runner: a dedicated node and its own Docker daemon per job.
+    runs-on: oss-ubuntu24-x64
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Create read-only Adam SDK token
+        if: matrix.context == 'bundles'
+        id: sdk-token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ vars.OSS_CI_APP_ID }}
+          private-key: ${{ secrets.OSS_CI_APP_PRIVATE_KEY }}
+          owner: gethamster
+          repositories: oss-adam
+          permission-contents: read
+      - uses: google-github-actions/auth@v2
+        id: gcp
+        with:
+          token_format: access_token
+          workload_identity_provider: ${{ vars.SYSTEM_IMAGE_WORKLOAD_IDENTITY_PROVIDER || vars.SYSTEM_RELEASE_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.SYSTEM_IMAGE_SERVICE_ACCOUNT }}
+          create_credentials_file: false
+      - name: Start from an empty build state
+        run: |
+          docker buildx prune --all --force
+          docker image prune --all --force
+      - name: Build, push and record
+        env:
+          ENTRY: ${{ toJSON(matrix) }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+          ACCESS_TOKEN: ${{ steps.gcp.outputs.access_token }}
+          SDK_READ_TOKEN: ${{ steps.sdk-token.outputs.token }}
+        run: |
+          umask 077
+          export DOCKER_CONFIG="$RUNNER_TEMP/docker-config"
+          mkdir -p "$DOCKER_CONFIG"
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$ACCESS_TOKEN" | docker login -u oauth2accesstoken --password-stdin "${SYSTEM_IMAGE_REGISTRY%%/*}" >/dev/null
+          unset ACCESS_TOKEN
+          mkdir -p "$RUNNER_TEMP/release-image"
+          python3 -B scripts/release-images.py build --entry "$ENTRY" --source-commit "$SOURCE_COMMIT" \
+            --output "$RUNNER_TEMP/release-image/${{ matrix.key }}.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-image-${{ matrix.key }}
+          path: ${{ runner.temp }}/release-image/${{ matrix.key }}.json
+          if-no-files-found: error
+          retention-days: 90
+  collect:
+    needs: [plan, build]
+    runs-on: oss-linux-small
+    timeout-minutes: 10
+    outputs:
+      images: ${{ steps.collect.outputs.images }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-image-*
+          path: ${{ runner.temp }}/fragments
+      - name: Collect image digests
+        id: collect
+        env:
+          MATRIX: ${{ needs.plan.outputs.matrix }}
+        run: |
+          images=$(python3 -B scripts/release-images.py collect --matrix "$MATRIX" \
+            --fragments "$RUNNER_TEMP/fragments" --output "$RUNNER_TEMP/release-images.json")
+          echo "images=$images" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-images
+          path: ${{ runner.temp }}/release-images.json
+          if-no-files-found: error
+          retention-days: 90
