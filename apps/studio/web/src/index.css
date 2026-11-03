@@ -136,10 +136,10 @@
   --page-gutter: var(--space-4);
   --page-header-top: var(--space-12);
 
-  /* Overlay surfaces (v1 popover: shadow-md, 1px border, ~4px inset). */
+  /* Overlay surfaces (v1 popover: shadow-md, 1px border, ~4px inset). The trigger
+     offset is a React prop, so it lives in components/overlay.ts. */
   --shadow-overlay: 0 4px 6px -1px rgb(0 0 0 / 10%), 0 2px 4px -2px rgb(0 0 0 / 10%);
   --overlay-padding: var(--space-1);
-  --overlay-offset: var(--space-1);
 }
 @media (pointer: coarse) {
   :root { --target-min: 44px; }

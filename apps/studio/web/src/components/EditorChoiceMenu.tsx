@@ -2,6 +2,7 @@ import { Popover } from "@base-ui/react/popover";
 import { useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { overlayPositioning } from "./overlay";
 import "./overlay.css";
 
 export function EditorChoiceMenu({ container, label, value, placeholder, options, onChange }: {
@@ -16,7 +17,7 @@ export function EditorChoiceMenu({ container, label, value, placeholder, options
       {options.find(option => option.value === value)?.label || placeholder}<ChevronDown size={12} />
     </Popover.Trigger>
     <Popover.Portal container={container}>
-    <Popover.Positioner sideOffset={4} align="start" collisionPadding={16} className="editor-choice-positioner">
+    <Popover.Positioner {...overlayPositioning} align="start" className="editor-choice-positioner">
       <Popover.Popup finalFocus={false} className="editor-choice-menu" aria-label={label}>
         {options.map(option => <button key={option.value} type="button" className="overlay-item editor-choice-option"
           aria-pressed={value === option.value} onMouseDown={event => event.preventDefault()}

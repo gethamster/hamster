@@ -2,6 +2,7 @@ import type { KeyboardEvent } from "react";
 import { Popover } from "@base-ui/react/popover";
 import { List, ListTree, SlidersHorizontal, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { overlayPositioning } from "./overlay";
 import "./overlay.css";
 
 type Option = { value: string; label: string; icon?: LucideIcon };
@@ -43,7 +44,7 @@ export function ListDisplay({ group, onGroup, groups, view, onView, label = "", 
       <SlidersHorizontal size={14} />Display
     </Popover.Trigger>
     <Popover.Portal>
-      <Popover.Positioner side="bottom" align="end" sideOffset={4} collisionPadding={16} className="list-display-positioner">
+      <Popover.Positioner side="bottom" align="end" {...overlayPositioning} className="list-display-positioner">
         <Popover.Popup className="list-display-popup" onKeyDown={moveFocus}>
           {view && onView && <ChipGroup label="View" ariaLabel="Thread view" value={view} onChange={onView} options={viewOptions} size="view" />}
           <ChipGroup label={label || (view ? "Group by" : "")} ariaLabel={ariaLabel} value={group} onChange={onGroup} options={groups} size="option" />

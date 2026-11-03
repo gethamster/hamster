@@ -7,6 +7,7 @@ import { ChatComposer } from "./ChatComposer";
 import "./thread-navigation.css";
 import { PillPicker } from "./PillPicker";
 import { ListRow } from "./ListRow";
+import { overlayPositioning } from "./overlay";
 
 type HierarchyChoice = { id: string; title: string };
 export type ThreadHierarchyControl = {
@@ -78,7 +79,7 @@ export function ThreadNavigation({
         <Network aria-hidden="true" />
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Positioner sideOffset={4} align="end" className="thread-navigation-positioner">
+        <Popover.Positioner {...overlayPositioning} align="end" className="thread-navigation-positioner">
           <Popover.Popup className="thread-navigation-popover" aria-label={hierarchy ? "Thread structure" : "Sub-threads"}>
             {hierarchy?.parents.length ? <div className="thread-navigation-children">
               <div className="thread-navigation-label">Parents</div>
