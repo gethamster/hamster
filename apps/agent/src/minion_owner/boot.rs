@@ -100,6 +100,34 @@ pub fn write_knowledge(files: &Files, bundle: &Value) -> Result<bool> {
     Ok(written)
 }
 
+/// Writes a thread's code checkpoint under `code/`: System's receipt and each part,
+/// checked against its own digest. The entry's restore verifies the whole archive.
+pub fn write_code_checkpoint(files: &Files, receipt: &Value, parts: &[Value]) -> Result<()> {
+    use base64::Engine;
+    use sha2::Digest;
+    let count = receipt["parts"].as_u64().context("checkpoint part count")?;
+    anyhow::ensure!(
+        (1..=crate::code_checkpoint::MAX_PARTS as u64).contains(&count)
+            && parts.len() as u64 == count,
+        "checkpoint part count differs"
+    );
+    let root = files.path("code");
+    std::fs::create_dir_all(&root)?;
+    for (index, part) in parts.iter().enumerate() {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(part["data"].as_str().context("checkpoint part data")?)?;
+        anyhow::ensure!(
+            bytes.len() <= crate::code_checkpoint::PART_BYTES
+                && Some(format!("{:x}", sha2::Sha256::digest(&bytes)).as_str())
+                    == part["sha256"].as_str(),
+            "checkpoint part {index} is corrupt"
+        );
+        std::fs::write(root.join(format!("part-{index:04}")), bytes)?;
+    }
+    std::fs::write(root.join("checkpoint.json"), serde_json::to_vec(receipt)?)?;
+    Ok(())
+}
+
 /// A private directory of boot files, removed when dropped.
 pub struct Files {
     directory: PathBuf,
@@ -107,6 +135,15 @@ pub struct Files {
 }
 
 impl Files {
+    /// An empty private directory, for evals of what the owner places in a boot.
+    #[cfg(test)]
+    pub fn scratch(directory: PathBuf) -> Self {
+        std::fs::create_dir_all(&directory).unwrap();
+        Self {
+            directory,
+            names: vec![],
+        }
+    }
     /// Upload order; `ready` is always last.
     pub fn names(&self) -> &[&'static str] {
         &self.names

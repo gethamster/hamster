@@ -482,6 +482,9 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
     if action == "thread_knowledge" {
         return super::knowledge_bundle::bundle(state, id(input, "threadId")?).await;
     }
+    if action == "thread_code_checkpoint" {
+        return super::code_checkpoint::owner_part(state, input).await;
+    }
     let thread = id(input, "threadId")?;
     let generation = input["generation"]
         .as_i64()
@@ -558,6 +561,9 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                     .await?;
             let (repositories, author) =
                 thread_repositories(&mut tx, thread, env.get::<Uuid, _>("actor_id")).await?;
+            // Only a sandbox other than the checkpoint's own restores it.
+            activation["codeCheckpoint"] =
+                super::code_checkpoint::for_sandbox(&mut tx, thread, sandbox).await?;
             activation["repositories"] = repositories;
             activation["gitAuthor"] = author;
             activation["codexRevision"] = coding["codexRevision"].clone();
@@ -676,10 +682,17 @@ async fn replacement_continuation(
         .unwrap_or_default();
     // The same sandbox means it still existed and restarted in place.
     let restarted = lost_sandbox == sandbox;
+    let checkpoint = super::code_checkpoint::for_sandbox(tx, thread, sandbox).await?;
     let files = if restarted {
-        "The sandbox restarted in place, so its files are kept, but the turn in progress when it stopped was interrupted: check the state of your work on disk and rerun validation before completing."
+        "The sandbox restarted in place, so its files are kept, but the turn in progress when it stopped was interrupted: check the state of your work on disk and rerun validation before completing.".to_owned()
+    } else if checkpoint.is_null() {
+        "No code checkpoint was saved from the lost sandbox, so its files are not recovered: re-establish them, rerun validation, and record any loss with system_team_progress before completing.".to_owned()
     } else {
-        "Files that were not committed, pushed or published from the lost sandbox are not recovered: re-establish them, rerun validation, and record any loss with system_team_progress before completing."
+        format!(
+            "The repositories were restored from the code checkpoint saved at {} (generation {}): branches, commits and uncommitted changes as they were then. Read /sandbox/.coding/restore.json for what was restored and anything that was not, run git status in each repository, redo work done after that checkpoint, and rerun validation before completing. Coding sessions from the lost sandbox are gone: start new ones with new operation IDs.",
+            checkpoint["savedAt"].as_str().unwrap_or("an earlier time"),
+            checkpoint["generation"]
+        )
     };
     let text = format!(
         "System {} this thread's environment after generation {lost_generation} ({lost_sandbox}) stopped serving: {}. Continue the same accepted scope from the bound knowledge baseline on disk and this conversation's history. {files} Open shared questions still awaiting an answer (do not ask them again; answers arrive as messages): {questions}. Last recorded progress: {}",

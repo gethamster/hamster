@@ -36,7 +36,8 @@ fn wants(want: &str, phase: &str) -> Option<(String, String)> {
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
-async fn generation_bindings_suspension_and_wake() -> anyhow::Result<()> {
+async fn postgres_thread_minion_generations_suspension_and_code_checkpoints() -> anyhow::Result<()>
+{
     let url = std::env::var("TEST_DATABASE_URL")?;
     // SAFETY: this ignored contract test runs alone in its own process invocation.
     unsafe {
@@ -108,6 +109,17 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .execute(&mut *tx)
         .await?;
     let org = state.authz.bootstrap_org_in_tx(&mut tx, actor).await?;
+    // Activation stamps the conversation with the organization's execution grant.
+    // SAFETY: this ignored contract test runs alone in its own process invocation.
+    unsafe {
+        std::env::set_var(
+            "STUDIO_ORGANIZATION_EXECUTION_JSON",
+            json!({org.to_string(): {"tenantId":"contract","projectId":"contract",
+                "runtimeUrl":"http://127.0.0.1:1/","applicationId":"system-agent",
+                "revision":"contract-revision"}})
+            .to_string(),
+        );
+    }
     let project = Uuid::new_v4();
     sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Minion','minion')")
         .bind(project)
@@ -488,6 +500,98 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(coding(stale).await, axum::http::StatusCode::CONFLICT);
     let shown = status(&state, actor, org, thread).await?;
     assert_eq!(shown["codingAttempts"][0]["nativeSessionId"], "s-1");
+    // Code checkpoints: the current generation uploads parts and commits them.
+    let checkpoint = |args: Value| {
+        use tower::ServiceExt;
+        let app = app.clone();
+        let token = assertion(&k2, org, conversation, actor, grant);
+        let delivery_bearer = delivery_bearer.clone();
+        async move {
+            let response = app
+                .oneshot(
+                    axum::http::Request::post(format!(
+                        "/internal/agent/conversations/{conversation}/operations"
+                    ))
+                    .header("content-type", "application/json")
+                    .header("x-adam-tool-assertion", token)
+                    .header("authorization", format!("Bearer {delivery_bearer}"))
+                    .header(BINDING_HEADER, b2.to_string())
+                    .body(axum::body::Body::from(
+                        json!({"capability":"team.code_checkpoint","arguments":args}).to_string(),
+                    ))
+                    .unwrap(),
+                )
+                .await
+                .unwrap();
+            let code = response.status();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (
+                code,
+                serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null),
+            )
+        }
+    };
+    let archive: Vec<u8> = (0..1024 * 1024 + 4096)
+        .map(|i: u32| (i % 251) as u8)
+        .collect();
+    let digest = hex::encode(Sha256::digest(&archive));
+    let chunks: Vec<&[u8]> = archive.chunks(1024 * 1024).collect();
+    let part = |index: usize, data: &[u8]| {
+        use base64::Engine;
+        json!({"action":"part","generation":generation2,"digest":digest,"index":index,
+            "count":chunks.len(),"sha256":hex::encode(Sha256::digest(data)),
+            "data":base64::engine::general_purpose::STANDARD.encode(data)})
+    };
+    let commit = json!({"action":"commit","generation":generation2,"digest":digest,
+        "size":archive.len(),"count":chunks.len(),
+        "repositories":[{"dir":"repos/web","head":{"branch":"system/t-fix","commit":null}}]});
+    let (early, _) = checkpoint(commit.clone()).await;
+    assert_eq!(
+        early,
+        axum::http::StatusCode::CONFLICT,
+        "parts must precede the commit"
+    );
+    let mut tampered = part(0, chunks[0]);
+    tampered["sha256"] = json!("0".repeat(64));
+    assert_eq!(
+        checkpoint(tampered).await.0,
+        axum::http::StatusCode::BAD_REQUEST
+    );
+    let mut stale = part(0, chunks[0]);
+    stale["generation"] = json!(1);
+    assert_eq!(checkpoint(stale).await.0, axum::http::StatusCode::CONFLICT);
+    for (index, data) in chunks.iter().enumerate() {
+        let (code, body) = checkpoint(part(index, data)).await;
+        assert_eq!(code, axum::http::StatusCode::OK, "{body}");
+    }
+    let (code, replay) = checkpoint(part(0, chunks[0])).await;
+    assert_eq!(
+        (code, replay["replayed"].clone()),
+        (axum::http::StatusCode::OK, json!(true))
+    );
+    let mut wrong_size = commit.clone();
+    wrong_size["size"] = json!(archive.len() - 1);
+    assert_eq!(
+        checkpoint(wrong_size).await.0,
+        axum::http::StatusCode::CONFLICT
+    );
+    let (code, saved) = checkpoint(commit.clone()).await;
+    assert_eq!(code, axum::http::StatusCode::OK, "{saved}");
+    let (_, again) = checkpoint(commit.clone()).await;
+    assert_eq!(
+        again["checkpointId"], saved["checkpointId"],
+        "one checkpoint per digest"
+    );
+    // The same sandbox, booting again, keeps its newer files: nothing to restore.
+    let mut tx = pool.begin().await?;
+    assert!(
+        super::code_checkpoint::for_sandbox(&mut tx, thread, "sandbox-a")
+            .await?
+            .is_null()
+    );
+    tx.commit().await?;
     // Provider loss: key revoked, delivery held, no fallback route.
     lifecycle_action(&state, &json!({"action":"lost","threadId":thread,"generation":generation2,"reason":"sandbox deleted outside System"})).await?;
     assert!(active(&state, b2).await.is_err());
@@ -1014,5 +1118,49 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     let suspensions: i64 = sqlx::query_scalar("SELECT count(*) FROM team_delivery_suspensions WHERE thread_id=$1 AND acknowledged_at IS NOT NULL AND stopped_at IS NOT NULL")
         .bind(thread).fetch_one(pool).await?;
     assert_eq!(suspensions, 1);
+
+    // The lost thread's replacement sandbox is handed its code checkpoint, which
+    // the owner reads back part by part, and the continuation says so.
+    let replacement =
+        lifecycle_action(&state, &activate(generation2 + 1, "sandbox-c", 18840)).await?;
+    let handed = &replacement["codeCheckpoint"];
+    assert_eq!(handed["id"], saved["checkpointId"], "{replacement}");
+    assert_eq!(
+        (handed["parts"].clone(), handed["generation"].clone()),
+        (json!(2), json!(generation2))
+    );
+    let mut reassembled = Vec::new();
+    for index in 0..2 {
+        use base64::Engine;
+        let part = lifecycle_action(
+            &state,
+            &json!({"action":"thread_code_checkpoint",
+            "threadId":thread,"checkpointId":handed["id"],"part":index}),
+        )
+        .await?;
+        reassembled.extend(
+            base64::engine::general_purpose::STANDARD.decode(part["data"].as_str().unwrap())?,
+        );
+    }
+    assert_eq!(reassembled, archive);
+    assert!(
+        matches!(
+            lifecycle_action(
+                &state,
+                &json!({"action":"thread_code_checkpoint",
+            "threadId":unplaced,"checkpointId":handed["id"],"part":0})
+            )
+            .await,
+            Err(AppError::NotFound)
+        ),
+        "a checkpoint is readable only for its own thread"
+    );
+    let continued: String = sqlx::query_scalar("SELECT text FROM team_deliveries WHERE thread_id=$1 AND operation_id LIKE 'replacement:%:sandbox-c'")
+        .bind(thread).fetch_one(pool).await?;
+    assert!(
+        continued.contains("restored from the code checkpoint")
+            && continued.contains("restore.json"),
+        "{continued}"
+    );
     Ok(())
 }

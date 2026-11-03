@@ -18,6 +18,9 @@ fn main() {
     // Host-side provider lifecycle for thread minions and team workspaces.
     match arguments.first().map(String::as_str) {
         Some("system-relay") => std::process::exit(system_agent::system_relay::main()),
+        Some("code-restore") => {
+            std::process::exit(system_agent::code_checkpoint::main(&arguments[1..]))
+        }
         Some("minion-owner") => {
             std::process::exit(system_agent::minion_owner::main(&arguments[1..]))
         }

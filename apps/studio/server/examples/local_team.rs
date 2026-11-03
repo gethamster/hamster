@@ -177,6 +177,21 @@ async fn main() -> anyhow::Result<()> {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
     });
+    // As `studio serve`: every project gets its Chief workspace, or Chief has
+    // nowhere to reason and falls back to the credential-free host bridge.
+    let workspace_state = state.clone();
+    let workspace_sweep = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(
+            studio::team_work::workspace::ENSURE_INTERVAL_SECONDS,
+        ));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            if let Err(error) = studio::team_work::workspace::ensure_all(&workspace_state).await {
+                tracing::warn!(%error, "Team workspace sweep pending");
+            }
+        }
+    });
     studio::github::require()?;
     tokio::spawn(studio::github::tokens::run(state.clone()));
     let diagnosis = studio::telemetry_scheduler::start(state.clone());
@@ -191,6 +206,7 @@ async fn main() -> anyhow::Result<()> {
         diagnosis.abort();
     }
     worker.abort();
+    workspace_sweep.abort();
     pool.close().await;
     // Keep fixture grants and publication identity across controlled service restarts.
     // Explicit test cleanup owns deletion, never ordinary shutdown.
