@@ -166,32 +166,21 @@ pub(crate) async fn sync(
         .await?;
         return Ok(Sync::Lost);
     }
-    let clients = Clients::configured(conversation.org)?;
     let identity = work::identity(state, actor, conversation, false).await?;
     let session = generation.session.as_str();
-    let segments = if identity.is_some() {
-        vec!["internal", "channels", "work", "session", session, "stream"]
-    } else {
-        vec!["eve", "v1", "session", session, "stream"]
-    };
     let start = generation.synced + 1;
-    let mut response = clients
-        .conversation_request_with_attributes(
-            reqwest::Method::GET,
-            &segments,
-            conversation,
-            actor,
-            state.authz.external_grant_id(),
-            identity.as_ref().map(|i| &i.attributes),
-        )?
-        .query(&[
-            ("startIndex", start.to_string()),
-            ("includeTailIndex", "1".into()),
-            ("streamControlVersion", "1".into()),
-        ])
-        .send()
-        .await
-        .map_err(|_| AppError::Unavailable("Agent history is unavailable.".into()))?;
+    let mut response = stream_request(
+        state,
+        conversation,
+        actor,
+        identity.as_ref().map(|i| &i.attributes),
+        session,
+        start,
+        true,
+    )?
+    .send()
+    .await
+    .map_err(|_| AppError::Unavailable("Agent history is unavailable.".into()))?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         end(&state.pool, conversation.id, session, SESSION_MISSING).await?;
         return Ok(Sync::Lost);
@@ -221,25 +210,236 @@ pub(crate) async fn sync(
             .await?;
         return Ok(Sync::Copied(0));
     }
+    let copied = store(
+        &state.pool,
+        conversation.id,
+        generation.number,
+        start,
+        &events,
+    )
+    .await?;
+    Ok(Sync::Copied(copied))
+}
+
+/// A read of a session's event stream from absolute index `start`. A `bounded` read closes at
+/// the tail the harness observed when it opened (immediately when nothing is new); otherwise
+/// the harness follows live under its 60 s lease with heartbeats.
+fn stream_request(
+    state: &AppState,
+    conversation: &Conversation,
+    actor: Uuid,
+    attributes: Option<&Value>,
+    session: &str,
+    start: i64,
+    bounded: bool,
+) -> AppResult<reqwest::RequestBuilder> {
+    let segments = if attributes.is_some() {
+        vec!["internal", "channels", "work", "session", session, "stream"]
+    } else {
+        vec!["eve", "v1", "session", session, "stream"]
+    };
+    let mut query = vec![
+        ("startIndex", start.to_string()),
+        ("streamControlVersion", "1".to_owned()),
+    ];
+    if bounded {
+        query.push(("includeTailIndex", "1".to_owned()));
+    }
+    Ok(Clients::configured(conversation.org)?
+        .conversation_request_with_attributes(
+            reqwest::Method::GET,
+            &segments,
+            conversation,
+            actor,
+            state.authz.external_grant_id(),
+            attributes,
+        )?
+        .query(&query))
+}
+
+/// Stores events read from absolute index `start` and advances the generation's cursor.
+/// Copies are idempotent, so concurrent readers of the same session agree.
+async fn store(
+    pool: &PgPool,
+    conversation: Uuid,
+    generation: i64,
+    start: i64,
+    events: &[Value],
+) -> AppResult<u64> {
     let indexes: Vec<i64> = (0..events.len() as i64).map(|i| start + i).collect();
-    let last = *indexes.last().unwrap_or(&generation.synced);
-    let mut tx = state.pool.begin().await?;
+    let Some(&last) = indexes.last() else {
+        return Ok(0);
+    };
+    let mut tx = pool.begin().await?;
     let copied = sqlx::query("INSERT INTO conversation_events(conversation_id,generation,harness_index,event) SELECT $1,$2,i,e FROM unnest($3::bigint[],$4::jsonb[]) AS t(i,e) ON CONFLICT DO NOTHING")
-        .bind(conversation.id)
-        .bind(generation.number)
+        .bind(conversation)
+        .bind(generation)
         .bind(&indexes)
-        .bind(&events)
+        .bind(events)
         .execute(&mut *tx)
         .await?
         .rows_affected();
-    sqlx::query("UPDATE conversation_sessions SET synced_index=greatest(synced_index,$3),synced_at=now() WHERE conversation_id=$1 AND generation=$2")
-        .bind(conversation.id)
-        .bind(generation.number)
+    sqlx::query("UPDATE conversation_sessions SET synced_index=greatest(synced_index,$3),synced_at=now(),last_activity_at=now() WHERE conversation_id=$1 AND generation=$2")
+        .bind(conversation)
+        .bind(generation)
         .bind(last)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(Sync::Copied(copied))
+    Ok(copied)
+}
+
+/// What one step of a live read produced.
+#[derive(Debug)]
+pub(crate) enum Read {
+    /// New harness events, already stored.
+    Events(Vec<Value>),
+    /// A heartbeat, a reconnect or the deadline: nothing new, the session is still there.
+    Quiet,
+    /// The harness no longer has the session; its generation has ended.
+    Lost,
+}
+
+/// Reads a conversation's session as it runs: events are stored the moment they arrive and
+/// handed to the caller, so nothing has to re-read the harness or the stored transcript to
+/// learn what happened. Follows Adam's leased stream from Studio's cursor and continues from
+/// the cursor when a lease ends.
+pub(crate) struct Live {
+    state: AppState,
+    conversation: Conversation,
+    actor: Uuid,
+    attributes: Option<Value>,
+    generation: i64,
+    session: String,
+    cursor: i64,
+    lost: bool,
+    response: Option<reqwest::Response>,
+    pending: Vec<u8>,
+}
+
+/// Pause before reopening a read the harness closed, so a closing harness is not hammered.
+const REOPEN_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
+
+impl Live {
+    /// Starts reading the conversation's active session after the last stored event. `None` when
+    /// the conversation has no session yet.
+    pub(crate) async fn open(
+        state: &AppState,
+        conversation: &Conversation,
+        actor: Uuid,
+    ) -> AppResult<Option<Self>> {
+        let route = conversation.minion.as_ref().map(|r| r.binding);
+        if let Some(session) = conversation.session.as_deref() {
+            bind(&state.pool, conversation.id, session, route).await?;
+        }
+        let Some(generation) = active(&state.pool, conversation.id).await? else {
+            return Ok(None);
+        };
+        let lost = generation.replaced(route);
+        if lost {
+            end(
+                &state.pool,
+                conversation.id,
+                &generation.session,
+                SANDBOX_REPLACED,
+            )
+            .await?;
+        }
+        let attributes = work::identity(state, actor, conversation, false)
+            .await?
+            .map(|identity| identity.attributes);
+        Ok(Some(Self {
+            state: state.clone(),
+            conversation: conversation.clone(),
+            actor,
+            attributes,
+            generation: generation.number,
+            session: generation.session,
+            cursor: generation.synced + 1,
+            lost,
+            response: None,
+            pending: Vec::new(),
+        }))
+    }
+
+    /// Waits for the next events, a heartbeat or `deadline`, whichever comes first. Every harness
+    /// call is bounded by `deadline`.
+    pub(crate) async fn next(&mut self, deadline: tokio::time::Instant) -> AppResult<Read> {
+        use tokio::time::timeout_at;
+        loop {
+            if self.lost {
+                return Ok(Read::Lost);
+            }
+            if self.response.is_none() {
+                let request = stream_request(
+                    &self.state,
+                    &self.conversation,
+                    self.actor,
+                    self.attributes.as_ref(),
+                    &self.session,
+                    self.cursor,
+                    false,
+                )?;
+                let Ok(sent) = timeout_at(deadline, request.send()).await else {
+                    return Ok(Read::Quiet);
+                };
+                let response = sent
+                    .map_err(|_| AppError::Unavailable("Agent history is unavailable.".into()))?;
+                if response.status() == reqwest::StatusCode::NOT_FOUND {
+                    end(
+                        &self.state.pool,
+                        self.conversation.id,
+                        &self.session,
+                        SESSION_MISSING,
+                    )
+                    .await?;
+                    self.lost = true;
+                    return Ok(Read::Lost);
+                }
+                if !response.status().is_success() {
+                    return Err(AppError::Unavailable(
+                        "Agent history could not be read.".into(),
+                    ));
+                }
+                self.pending.clear();
+                self.response = Some(response);
+            }
+            let Some(response) = self.response.as_mut() else {
+                continue;
+            };
+            let Ok(chunk) = timeout_at(deadline, response.chunk()).await else {
+                return Ok(Read::Quiet);
+            };
+            let chunk = chunk
+                .map_err(|_| AppError::Unavailable("Agent history was interrupted.".into()))?;
+            let Some(bytes) = chunk else {
+                // The lease ended or the harness closed the read: continue from the cursor.
+                self.response = None;
+                let pause = tokio::time::Instant::now() + REOPEN_DELAY;
+                tokio::time::sleep_until(pause.min(deadline)).await;
+                return Ok(Read::Quiet);
+            };
+            self.pending.extend_from_slice(&bytes);
+            let Some(end) = self.pending.iter().rposition(|b| *b == b'\n') else {
+                continue;
+            };
+            let complete: Vec<u8> = self.pending.drain(..=end).collect();
+            let events = complete_events(&complete);
+            if events.is_empty() {
+                return Ok(Read::Quiet);
+            }
+            store(
+                &self.state.pool,
+                self.conversation.id,
+                self.generation,
+                self.cursor,
+                &events,
+            )
+            .await?;
+            self.cursor += events.len() as i64;
+            return Ok(Read::Events(events));
+        }
+    }
 }
 
 /// Harness events in a session stream body, redacted; control frames and a trailing partial

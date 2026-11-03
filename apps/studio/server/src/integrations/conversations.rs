@@ -22,6 +22,8 @@ use sqlx::Row;
 use std::time::Duration;
 use uuid::Uuid;
 
+#[cfg(test)]
+pub(crate) mod fake_harness;
 pub mod transcripts;
 pub mod work;
 

@@ -96,8 +96,16 @@ async fn serve() -> anyhow::Result<()> {
             if let Err(error) = studio::team_work::reconcile_one(&team_state).await {
                 tracing::warn!(%error, "Team lifecycle reconciliation pending");
             }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    });
+    // Catch-up copies of sessions nobody is reading live (a turn that runs on after its caller
+    // left) run on their own, so a slow harness read never delays team dispatch.
+    let transcript_state = state.clone();
+    let transcript_sync = tokio::spawn(async move {
+        loop {
             if let Err(error) =
-                studio::integrations::sync_conversation_transcripts(&team_state).await
+                studio::integrations::sync_conversation_transcripts(&transcript_state).await
             {
                 tracing::warn!(%error, "Conversation transcript sync pending");
             }
@@ -150,6 +158,7 @@ async fn serve() -> anyhow::Result<()> {
         worker.abort();
     }
     team_dispatch.abort();
+    transcript_sync.abort();
     workspace_sweep.abort();
     owner_move.abort();
     event_sweep.abort();

@@ -1,0 +1,228 @@
+//! A mock Adam session server for database smokes. Sessions live in memory, like a sandbox's
+//! SQLite journal, and are lost when the sandbox is "replaced". Stream reads behave like Adam's:
+//! a bounded read (`includeTailIndex`) closes at the tail, and a live read follows the session
+//! under a lease with heartbeats, ending with the lease-ended control line.
+use axum::{
+    Json, Router,
+    body::Body,
+    extract::{Path, Query, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use futures::StreamExt;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Lease and heartbeat of live reads, shortened from Adam's 60 s and 10 s.
+pub(crate) const LEASE: Duration = Duration::from_millis(300);
+pub(crate) const HEARTBEAT: Duration = Duration::from_millis(100);
+
+#[derive(Clone, Default)]
+pub(crate) struct Harness {
+    pub sessions: Arc<Mutex<HashMap<String, Vec<Value>>>>,
+    pub created: Arc<Mutex<Vec<Value>>>,
+    pub messages: Arc<Mutex<Vec<Value>>>,
+    /// Sessions that refuse messages as no longer active.
+    pub ended: Arc<Mutex<HashSet<String>>>,
+    /// When set, a message only records `message.received`; the test emits the rest of the
+    /// turn with `emit`. Otherwise every message is answered at once with an echo.
+    pub scripted: Arc<AtomicBool>,
+    /// Live (unbounded) reads opened, to observe reconnects across lease ends.
+    pub live_reads: Arc<AtomicUsize>,
+    /// Bounded (catch-up) reads served.
+    pub bounded_reads: Arc<AtomicUsize>,
+}
+
+impl Harness {
+    pub(crate) fn replace_sandbox(&self) {
+        self.sessions.lock().unwrap().clear();
+    }
+
+    /// Every current session ends; later messages to them are refused.
+    pub(crate) fn end_sessions(&self) {
+        self.ended
+            .lock()
+            .unwrap()
+            .extend(self.sessions.lock().unwrap().keys().cloned());
+    }
+
+    /// The agent emits an event mid-turn.
+    pub(crate) fn emit(&self, session: &str, event: Value) {
+        if let Some(events) = self.sessions.lock().unwrap().get_mut(session) {
+            events.push(event);
+        }
+    }
+
+    /// The events a session has emitted so far.
+    pub(crate) fn events(&self, session: &str) -> Vec<Value> {
+        self.sessions
+            .lock()
+            .unwrap()
+            .get(session)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Serves the harness on a loopback port; returns its base URL.
+    pub(crate) async fn serve(&self) -> anyhow::Result<(String, tokio::task::JoinHandle<()>)> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let router = Router::new()
+            .route("/eve/v1/session", post(prewarm))
+            .route("/eve/v1/session/{id}", post(message))
+            .route("/eve/v1/session/{id}/stream", get(stream))
+            .with_state(self.clone());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        Ok((url, server))
+    }
+}
+
+async fn prewarm(State(harness): State<Harness>, Json(body): Json<Value>) -> Json<Value> {
+    let mut created = harness.created.lock().unwrap();
+    let session = format!("session-{}", created.len() + 1);
+    created.push(body);
+    harness
+        .sessions
+        .lock()
+        .unwrap()
+        .insert(session.clone(), vec![]);
+    Json(json!({"sessionId":session}))
+}
+
+async fn message(
+    State(harness): State<Harness>,
+    Path(session): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    if harness.ended.lock().unwrap().contains(&session) {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({"code":"session_not_active"})),
+        )
+            .into_response();
+    }
+    let mut sessions = harness.sessions.lock().unwrap();
+    let Some(events) = sessions.get_mut(&session) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"Session not found."})),
+        )
+            .into_response();
+    };
+    let text = body["message"].as_str().unwrap_or_default().to_owned();
+    let turn = events.len();
+    events.push(json!({"type":"message.received","data":{"message":text,"turnId":turn}}));
+    if !harness.scripted.load(Ordering::SeqCst) {
+        events.push(json!({"type":"message.completed","data":{"message":format!("Echo: {text}"),"turnId":turn}}));
+    }
+    harness.messages.lock().unwrap().push(body);
+    Json(json!({"sessionId":session,"accepted":true})).into_response()
+}
+
+async fn stream(
+    State(harness): State<Harness>,
+    Path(session): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let sessions = harness.sessions.lock().unwrap();
+    let Some(events) = sessions.get(&session) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"Session not found."})),
+        )
+            .into_response();
+    };
+    let start: usize = query
+        .get("startIndex")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    if !query.contains_key("includeTailIndex") {
+        harness.live_reads.fetch_add(1, Ordering::SeqCst);
+        return live_body(harness.clone(), session, start).into_response();
+    }
+    harness.bounded_reads.fetch_add(1, Ordering::SeqCst);
+    let mut body = String::from("\n");
+    for event in events.iter().skip(start) {
+        body.push_str(&event.to_string());
+        body.push('\n');
+    }
+    let tail = events.len() as i64 - 1;
+    ([("x-eve-stream-tail-index", tail.to_string())], body).into_response()
+}
+
+/// Adam's leased live read: events from `start` as they are emitted, a blank heartbeat while
+/// quiet, and the lease-ended control line when the lease runs out.
+fn live_body(harness: Harness, session: String, start: usize) -> Body {
+    let opened = tokio::time::Instant::now();
+    let events = futures::stream::unfold(
+        (start, opened, false),
+        move |(mut cursor, mut beat, done)| {
+            let (harness, session) = (harness.clone(), session.clone());
+            async move {
+                if done {
+                    return None;
+                }
+                loop {
+                    let next = harness
+                        .sessions
+                        .lock()
+                        .unwrap()
+                        .get(&session)
+                        .and_then(|events| events.get(cursor).cloned());
+                    if let Some(event) = next {
+                        cursor += 1;
+                        let line = format!("{event}\n");
+                        return Some((Ok::<_, std::io::Error>(line), (cursor, beat, false)));
+                    }
+                    if opened.elapsed() >= LEASE {
+                        let control = "{\"$eve\":\"stream.lease-ended\",\"version\":1}\n";
+                        return Some((Ok(control.to_owned()), (cursor, beat, true)));
+                    }
+                    if beat.elapsed() >= HEARTBEAT {
+                        beat = tokio::time::Instant::now();
+                        return Some((Ok("\n".to_owned()), (cursor, beat, false)));
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+        },
+    );
+    Body::from_stream(futures::stream::once(async { Ok("\n".to_owned()) }).chain(events))
+}
+
+/// Restores the process-wide harness configuration a smoke changed.
+pub(crate) struct Environment(Vec<(&'static str, Option<String>)>);
+impl Environment {
+    pub(crate) fn capture() -> Self {
+        Self(
+            [
+                "STUDIO_ORGANIZATION_EXECUTION_JSON",
+                "STUDIO_HARNESS_SERVICE_SECRET",
+                "STUDIO_HARNESS_URL",
+                "STUDIO_BACKEND_CREDENTIALS_JSON",
+            ]
+            .into_iter()
+            .map(|key| (key, std::env::var(key).ok()))
+            .collect(),
+        )
+    }
+}
+impl Drop for Environment {
+    fn drop(&mut self) {
+        for (key, value) in &self.0 {
+            // SAFETY: database smokes run one at a time.
+            unsafe {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+}

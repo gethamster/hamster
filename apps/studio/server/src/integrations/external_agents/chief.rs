@@ -17,11 +17,24 @@ const POLL_AFTER_MS: u64 = 2000;
 /// client continues with `discovery_status`.
 pub(crate) const ASK_WAIT: Duration = Duration::from_secs(50);
 /// How long a held `discovery_ask` waits when the client asked for progress: a
-/// notification on every re-read keeps the stream alive, so long turns still answer in
-/// the same call instead of falling back to `discovery_status` polling.
+/// notification on each step and harness heartbeat keeps the stream alive, so long turns
+/// still answer in the same call instead of falling back to `discovery_status` polling.
 pub(crate) const ASK_WAIT_WITH_PROGRESS: Duration = Duration::from_secs(600);
-/// How often a held `discovery_ask` re-reads the stored transcript.
-pub(super) const ASK_RECHECK: Duration = Duration::from_secs(1);
+/// Longest a held `discovery_ask` goes without re-checking its grant and stored status while
+/// the agent is quiet. Turn events re-check at once.
+pub(super) const ASK_REVALIDATE: Duration = Duration::from_secs(10);
+/// Events that can change what an ask reports.
+const DECISIVE: [&str; 9] = [
+    "message.completed",
+    "session.waiting",
+    "session.completed",
+    "session.failed",
+    "turn.failed",
+    "turn.cancelled",
+    "input.requested",
+    "input.resolved",
+    "authorization.required",
+];
 
 /// Stable operation IDs derived from the client's key; retries reuse the same run.
 fn operations(key: &str) -> AppResult<(String, String)> {
@@ -109,6 +122,22 @@ fn turn_range(
             Some((start, events.len()))
         }
     }
+}
+
+/// The delivery IDs the agent recorded receiving, each once, in the order received.
+fn received_ids(events: &[Value]) -> Vec<&str> {
+    let mut ids = Vec::new();
+    for id in events
+        .iter()
+        .filter(|e| e["type"] == "message.received")
+        .flat_map(|e| e["meta"]["deliveryIds"].as_array().into_iter().flatten())
+        .filter_map(Value::as_str)
+    {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
 }
 
 /// The conversation a follow-up continues: the caller's own earlier ask, which must have
@@ -236,13 +265,24 @@ async fn invocation(
     let all = history["events"].as_array().cloned().unwrap_or_default();
     let deliveries = liveness::deliveries(state, id).await?;
     let ask = deliveries.ask(operation);
-    let later = ask.map(|a| deliveries.later(a)).unwrap_or_default();
-    let range = turn_range(
-        &all,
-        ask.map(|d| d.eve.as_str()),
-        &later,
-        deliveries.accepted.len(),
-    );
+    let received = received_ids(&all);
+    let later: Vec<String> = ask
+        .map(|a| deliveries.later(a))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|d| deliveries.recorded(d, &received))
+        .collect();
+    let later: Vec<&str> = later.iter().map(String::as_str).collect();
+    let range = match ask.map(|a| deliveries.recorded(a, &received)) {
+        // The transcript names its deliveries and this one is not among them yet.
+        Some(None) if !received.is_empty() => None,
+        recorded => turn_range(
+            &all,
+            recorded.flatten().as_deref(),
+            &later,
+            deliveries.accepted.len(),
+        ),
+    };
     // The ask's turn; empty until the agent records receiving it.
     let events = range.map_or(&[][..], |(start, end)| &all[start..end]);
     let requests =
@@ -312,35 +352,103 @@ async fn invocation(
     Ok(value)
 }
 
-/// Re-read an invocation until it leaves `working` or `deadline` passes, and return the latest
-/// result. `report` runs before each re-read. A failed re-read ends the wait with the last
-/// result: the ask was accepted, so the client continues with `discovery_status`.
-pub(super) async fn settle<R, RF, P, PF>(
+/// What the live read of an ask's session saw since the last step.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Signal {
+    /// New events; `decisive` when one can change the reported status, `activity` naming the
+    /// tool the agent most recently started.
+    Moved {
+        decisive: bool,
+        activity: Option<String>,
+    },
+    /// A heartbeat or reconnect: the session is alive and nothing changed.
+    Quiet,
+    /// The session is gone; its generation has ended.
+    Lost,
+}
+
+/// Classifies newly read harness events. Tool names are Studio's identifiers, not agent text.
+pub(super) fn signal(events: &[Value]) -> Signal {
+    let decisive = events
+        .iter()
+        .any(|e| e["type"].as_str().is_some_and(|t| DECISIVE.contains(&t)));
+    let activity = events
+        .iter()
+        .rev()
+        .filter(|e| e["type"] == "action.input.appended")
+        .find_map(|e| {
+            e["data"]["toolName"]
+                .as_str()
+                .or(e["data"]["name"].as_str())
+        })
+        .map(|tool| format!("The Discovery agent is running {tool}."));
+    Signal::Moved { decisive, activity }
+}
+
+/// Wait for a working ask to settle by reading its session as it runs. `next` yields what the
+/// live read saw; the ask is re-read (fresh grant, authorization and stored status) only when
+/// an event can change its status, when the session is lost, or every `ASK_REVALIDATE` while
+/// the agent is quiet, so a revocation still takes effect promptly. `report` sends progress:
+/// the running tool when it changes, and again (as a keep-alive) on quiet steps. Every step and re-read is
+/// bounded by `deadline`; a failed read or re-read ends the wait with the last result, and the
+/// client continues with `discovery_status`.
+pub(super) async fn settle<N, NF, R, RF, P, PF>(
     mut current: Value,
     deadline: Instant,
-    interval: Duration,
+    mut next: N,
     mut reread: R,
     mut report: P,
 ) -> Value
 where
+    N: FnMut() -> NF,
+    NF: Future<Output = AppResult<Signal>>,
     R: FnMut() -> RF,
     RF: Future<Output = AppResult<Value>>,
-    P: FnMut() -> PF,
+    P: FnMut(Option<String>) -> PF,
     PF: Future<Output = ()>,
 {
-    while current["status"] == "working" {
-        let now = Instant::now();
-        if now >= deadline {
-            break;
-        }
-        tokio::time::sleep(interval.min(deadline - now)).await;
-        report().await;
-        match reread().await {
-            Ok(next) => current = next,
-            Err(error) => {
+    let mut checked = Instant::now();
+    let mut activity: Option<String> = None;
+    while current["status"] == "working" && Instant::now() < deadline {
+        let signal = match tokio::time::timeout_at(deadline, next()).await {
+            Err(_) => break,
+            Ok(Ok(signal)) => signal,
+            Ok(Err(error)) => {
                 tracing::warn!(%error, "returning a working Discovery ask for the client to poll");
                 break;
             }
+        };
+        let lost = signal == Signal::Lost;
+        let recheck = match signal {
+            Signal::Lost => true,
+            Signal::Moved {
+                decisive,
+                activity: latest,
+            } => {
+                if latest.is_some() && latest != activity {
+                    activity = latest;
+                    report(activity.clone()).await;
+                }
+                decisive
+            }
+            Signal::Quiet => {
+                report(activity.clone()).await;
+                checked.elapsed() >= ASK_REVALIDATE
+            }
+        };
+        if recheck {
+            match tokio::time::timeout_at(deadline, reread()).await {
+                Err(_) => break,
+                Ok(Ok(next)) => current = next,
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "returning a working Discovery ask for the client to poll");
+                    break;
+                }
+            }
+            checked = Instant::now();
+        }
+        if lost {
+            break;
         }
     }
     current
@@ -524,6 +632,60 @@ mod tests {
         assert_eq!(turn_range(&plain, Some("d1"), &[], 1), Some((0, 3)));
     }
 
+    /// Adam stamps events with delivery IDs it mints, not the one Studio sent (seen on the
+    /// local stack): Studio's deliveries are matched to them in the order received.
+    #[test]
+    fn asks_find_their_turn_by_order_when_the_agent_mints_delivery_ids() {
+        let delivery = |operation: &str| liveness::Delivery {
+            operation: operation.into(),
+            state: "complete".into(),
+            at: chrono::Utc::now(),
+            eve: format!("eve:browser:eve:op:{operation}"),
+        };
+        let mut deliveries = liveness::Deliveries {
+            accepted: vec![delivery("first")],
+            refused: false,
+        };
+        let failed = vec![
+            json!({"type":"turn.started","meta":{"deliveryIds":["u1"]}}),
+            json!({"type":"message.received","meta":{"deliveryIds":["u1"]}}),
+            json!({"type":"turn.failed","data":{"message":"model call failed"},"meta":{"deliveryIds":["u1"]}}),
+            json!({"type":"session.waiting","data":{"wait":"next-user-message"},"meta":{"deliveryIds":["u1"]}}),
+        ];
+        let received = received_ids(&failed);
+        assert_eq!(received, ["u1"]);
+        let first = deliveries.recorded(&deliveries.accepted[0], &received);
+        assert_eq!(first.as_deref(), Some("u1"));
+        let (a, b) = turn_range(&failed, first.as_deref(), &[], 1).unwrap();
+        assert_eq!(status(&failed[a..b], &[]).0, "failed");
+        // A follow-up the agent has not received yet has no ID, so it is not the old turn.
+        deliveries.accepted.insert(0, delivery("second"));
+        assert_eq!(
+            deliveries.recorded(&deliveries.accepted[0], &received),
+            None
+        );
+        // Once received (here steered into one turn with the first), each keeps its own ID.
+        let steered = [
+            &failed[..],
+            &[json!({"type":"message.received","meta":{"deliveryIds":["u1","u2"]}})],
+        ]
+        .concat();
+        let received = received_ids(&steered);
+        assert_eq!(received, ["u1", "u2"]);
+        let ids: Vec<_> = deliveries
+            .accepted
+            .iter()
+            .map(|d| deliveries.recorded(d, &received))
+            .collect();
+        assert_eq!(ids, [Some("u2".into()), Some("u1".into())]);
+        // Eve's own stamping, the ID Studio derived, is matched exactly.
+        let eve = deliveries.accepted[1].eve.clone();
+        assert_eq!(
+            deliveries.recorded(&deliveries.accepted[1], &["other", &eve]),
+            Some(eve)
+        );
+    }
+
     #[test]
     fn transcript_reduces_to_invocation_status() {
         let working = vec![
@@ -552,48 +714,87 @@ mod tests {
         assert_eq!(status(&failed, &[]).1.unwrap()["message"], "boom");
     }
 
-    /// Drive `settle` with a scripted sequence of re-read results; count reports.
+    /// Drive `settle` with scripted live-read signals and re-read results. A missing signal
+    /// is silence (the read never returns); a missing re-read never returns either.
     async fn settle_with(
         first: Value,
-        script: Vec<AppResult<Value>>,
+        signals: Vec<AppResult<Signal>>,
+        rereads: Vec<AppResult<Value>>,
         wait: Duration,
-    ) -> (Value, usize, usize) {
-        let script = std::sync::Mutex::new(script.into_iter());
+    ) -> (Value, usize, Vec<Option<String>>) {
+        let signals = std::sync::Mutex::new(signals.into_iter());
+        let rereads = std::sync::Mutex::new(rereads.into_iter());
         let reads = std::sync::atomic::AtomicUsize::new(0);
-        let reports = std::sync::atomic::AtomicUsize::new(0);
+        let reports = std::sync::Mutex::new(Vec::new());
         let settled = settle(
             first,
             Instant::now() + wait,
-            Duration::from_millis(1),
             || async {
-                reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                script.lock().unwrap().next().unwrap_or_else(|| {
-                    Ok(json!({"invocationId":"i","status":"working","pollAfterMs":POLL_AFTER_MS}))
-                })
+                let next = signals.lock().unwrap().next();
+                match next {
+                    Some(signal) => signal,
+                    None => std::future::pending().await,
+                }
             },
             || async {
-                reports.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let next = rereads.lock().unwrap().next();
+                match next {
+                    Some(value) => value,
+                    None => std::future::pending().await,
+                }
+            },
+            |message| {
+                reports.lock().unwrap().push(message);
+                async {}
             },
         )
         .await;
-        (settled, reads.into_inner(), reports.into_inner())
+        (settled, reads.into_inner(), reports.into_inner().unwrap())
+    }
+
+    fn moved(decisive: bool, tool: Option<&str>) -> AppResult<Signal> {
+        Ok(Signal::Moved {
+            decisive,
+            activity: tool.map(|t| format!("The Discovery agent is running {t}.")),
+        })
+    }
+
+    fn working() -> Value {
+        json!({"invocationId":"i","status":"working","pollAfterMs":POLL_AFTER_MS})
     }
 
     #[tokio::test]
-    async fn held_ask_returns_as_soon_as_the_turn_settles() {
-        let working = || Ok(json!({"invocationId":"i","status":"working","pollAfterMs":2000}));
+    async fn held_ask_returns_on_the_event_that_settles_it() {
         let done = json!({"invocationId":"i","status":"completed","result":{"text":"Answer"}});
         let (value, reads, reports) = settle_with(
-            json!({"invocationId":"i","status":"working"}),
-            vec![working(), working(), Ok(done.clone())],
+            working(),
+            vec![
+                moved(false, Some("system_orient")),
+                moved(false, Some("system_orient")),
+                moved(true, None),
+            ],
+            vec![Ok(done.clone())],
             Duration::from_secs(5),
         )
         .await;
-        assert_eq!((value, reads, reports), (done, 3, 3));
+        assert_eq!(
+            (value, reads),
+            (done, 1),
+            "only the decisive event re-reads"
+        );
+        assert_eq!(
+            reports,
+            [Some(
+                "The Discovery agent is running system_orient.".to_owned()
+            )],
+            "a running tool is reported once"
+        );
         for state in ["failed", "input_required"] {
             let end = json!({"invocationId":"i","status":state});
             let (value, reads, _) = settle_with(
-                json!({"status":"working"}),
+                working(),
+                vec![moved(true, None)],
                 vec![Ok(end.clone())],
                 Duration::from_secs(5),
             )
@@ -606,41 +807,109 @@ mod tests {
     async fn settled_or_retried_asks_return_without_waiting() {
         let done = json!({"invocationId":"i","status":"completed","result":{"text":"A"}});
         let (value, reads, reports) =
-            settle_with(done.clone(), vec![], Duration::from_secs(5)).await;
-        assert_eq!((value, reads, reports), (done, 0, 0));
+            settle_with(done.clone(), vec![], vec![], Duration::from_secs(5)).await;
+        assert_eq!((value, reads, reports.len()), (done, 0, 0));
     }
 
     #[tokio::test]
-    async fn long_turns_return_working_at_the_deadline() {
-        let started = Instant::now();
-        let (value, reads, _) = settle_with(
-            json!({"invocationId":"i","status":"working","pollAfterMs":2000}),
+    async fn the_deadline_bounds_a_silent_read_and_a_hanging_reread() {
+        for (signals, rereads) in [
+            (vec![], vec![]),
+            (vec![moved(true, None)], vec![]),
+            (vec![moved(false, None), Ok(Signal::Quiet)], vec![]),
+        ] {
+            let started = Instant::now();
+            let (value, _, _) =
+                settle_with(working(), signals, rereads, Duration::from_millis(50)).await;
+            assert!(started.elapsed() < Duration::from_secs(1));
+            assert_eq!(value, working());
+        }
+    }
+
+    #[tokio::test]
+    async fn quiet_steps_keep_progress_alive_without_rereading() {
+        let (value, reads, reports) = settle_with(
+            working(),
+            vec![Ok(Signal::Quiet), Ok(Signal::Quiet)],
             vec![],
-            Duration::from_millis(30),
+            Duration::from_millis(50),
         )
         .await;
-        assert!(started.elapsed() < Duration::from_secs(2));
-        assert_eq!(value["status"], "working");
-        assert_eq!(value["invocationId"], "i");
-        assert_eq!(value["pollAfterMs"], POLL_AFTER_MS);
-        assert!(reads >= 1);
+        assert_eq!((value, reads), (working(), 0));
+        assert_eq!(reports, [None, None]);
     }
 
     #[tokio::test]
-    async fn a_failed_reread_returns_the_last_working_result() {
-        let first = json!({"invocationId":"i","status":"working","pollAfterMs":2000});
+    async fn a_lost_session_rereads_once_and_stops() {
+        let failed =
+            json!({"invocationId":"i","status":"failed","error":{"reason":"session_ended"}});
         let (value, reads, _) = settle_with(
-            first.clone(),
+            working(),
+            vec![Ok(Signal::Lost)],
+            vec![Ok(failed.clone())],
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!((value, reads), (failed, 1));
+        let started = Instant::now();
+        let (value, reads, _) = settle_with(
+            working(),
+            vec![Ok(Signal::Lost), Ok(Signal::Lost)],
+            vec![Ok(working()), Ok(working())],
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!((value, reads), (working(), 1));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_or_reread_returns_the_last_working_result() {
+        let (value, reads, _) = settle_with(
+            working(),
+            vec![Err(AppError::Unavailable("gone".into()))],
+            vec![],
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!((value, reads), (working(), 0));
+        let (value, reads, _) = settle_with(
+            working(),
+            vec![moved(true, None)],
             vec![Err(AppError::Unauthorized)],
             Duration::from_secs(5),
         )
         .await;
-        assert_eq!((value, reads), (first, 1));
+        assert_eq!((value, reads), (working(), 1));
+    }
+
+    #[test]
+    fn events_are_classified_by_whether_they_can_settle_the_ask() {
+        assert_eq!(
+            signal(&[
+                json!({"type":"step.started"}),
+                json!({"type":"action.input.appended","data":{"toolName":"system_orient"}}),
+                json!({"type":"message.appended","data":{"messageDelta":"Hel"}}),
+            ]),
+            Signal::Moved {
+                decisive: false,
+                activity: Some("The Discovery agent is running system_orient.".into())
+            }
+        );
+        for decisive in ["session.waiting", "turn.failed", "input.requested"] {
+            assert!(matches!(
+                signal(&[json!({"type":decisive})]),
+                Signal::Moved {
+                    decisive: true,
+                    activity: None
+                }
+            ));
+        }
     }
 
     #[test]
     fn the_held_ask_stays_below_client_tool_timeouts() {
-        assert!(ASK_WAIT < Duration::from_secs(60) && ASK_RECHECK < ASK_WAIT);
+        assert!(ASK_WAIT < Duration::from_secs(60) && ASK_REVALIDATE < ASK_WAIT);
         assert!(ASK_WAIT_WITH_PROGRESS > ASK_WAIT);
     }
 

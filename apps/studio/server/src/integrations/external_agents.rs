@@ -50,14 +50,7 @@ pub(crate) async fn perform(
     operation: &str,
     arguments: &Value,
 ) -> AppResult<Value> {
-    let state = AppState {
-        authz: std::sync::Arc::new(state.authz.within_project(
-            grant.org_id,
-            grant.project_id,
-            grant.id,
-        )),
-        ..state.clone()
-    };
+    let state = scoped_state(state, grant);
     if !arguments.is_object() {
         return Err(AppError::Invalid(
             "Provide operation arguments as an object.".into(),
@@ -72,9 +65,14 @@ pub(crate) async fn perform(
 /// Run one MCP tool operation. A Discovery ask (`chief.start`) then holds the call until the
 /// turn completes, fails or asks for input, up to `wait` (`chief::ASK_WAIT`, or
 /// `chief::ASK_WAIT_WITH_PROGRESS` when the client receives progress), so clients usually get
-/// the answer without polling. Each re-read is its own admitted `chief.get` call with a fresh
-/// revocation guard and grant, exactly as `discovery_status` is: a held ask pins no guard slot
-/// and a revocation takes effect at the next re-read. `report(elapsed)` runs before each one.
+/// the answer without polling.
+///
+/// The wait reads the ask's session as it runs (`transcripts::Live`): events are stored as they
+/// arrive and the ask is re-read only when one can change its status. Each re-read is its own
+/// admitted `chief.get` call with a fresh revocation guard and grant, exactly as
+/// `discovery_status` is: a held ask pins no guard slot, and a revocation takes effect at the
+/// next re-read (at most `chief::ASK_REVALIDATE` apart). `report(elapsed, activity)` sends
+/// progress with the tool the agent is running, if any.
 pub(crate) async fn call<P, PF>(
     state: &AppState,
     guard: OperationGuard,
@@ -85,26 +83,67 @@ pub(crate) async fn call<P, PF>(
     mut report: P,
 ) -> AppResult<Value>
 where
-    P: FnMut(std::time::Duration) -> PF,
+    P: FnMut(std::time::Duration, Option<String>) -> PF,
     PF: std::future::Future<Output = ()>,
 {
     let started = tokio::time::Instant::now();
+    let deadline = started + wait;
     let first = perform(state, guard, grant, operation, arguments).await?;
-    if operation != "chief.start" {
+    if operation != "chief.start" || first["status"] != "working" {
         return Ok(first);
     }
+    let Some(id) = first["invocationId"]
+        .as_str()
+        .and_then(|v| Uuid::parse_str(v).ok())
+    else {
+        return Ok(first);
+    };
+    let scoped = scoped_state(state, grant);
+    let live = match super::conversations::load(&scoped, grant.actor_id, id, "read").await {
+        Ok(conversation) => {
+            super::conversations::transcripts::Live::open(&scoped, &conversation, grant.actor_id)
+                .await
+        }
+        Err(error) => Err(error),
+    };
+    let live = match live {
+        Ok(Some(live)) => tokio::sync::Mutex::new(live),
+        Ok(None) => return Ok(first),
+        Err(error) => {
+            tracing::warn!(%error, "returning a working Discovery ask for the client to poll");
+            return Ok(first);
+        }
+    };
     let invocation = json!({ "invocationId": first["invocationId"] });
     let reread = || async {
         let guard = agent_access::operation_guard(state, grant.id).await?;
         let grant = agent_access::active_grant(state, grant.id).await?;
         perform(state, guard, &grant, "chief.get", &invocation).await
     };
-    Ok(
-        chief::settle(first, started + wait, chief::ASK_RECHECK, reread, || {
-            report(started.elapsed())
+    let next = || async {
+        use super::conversations::transcripts::Read;
+        Ok(match live.lock().await.next(deadline).await? {
+            Read::Events(events) => chief::signal(&events),
+            Read::Quiet => chief::Signal::Quiet,
+            Read::Lost => chief::Signal::Lost,
         })
-        .await,
-    )
+    };
+    Ok(chief::settle(first, deadline, next, reread, |activity| {
+        report(started.elapsed(), activity)
+    })
+    .await)
+}
+
+/// The application state an operation runs under: authorization scoped to the grant's project.
+fn scoped_state(state: &AppState, grant: &Grant) -> AppState {
+    AppState {
+        authz: std::sync::Arc::new(state.authz.within_project(
+            grant.org_id,
+            grant.project_id,
+            grant.id,
+        )),
+        ..state.clone()
+    }
 }
 
 fn id(args: &Value, key: &str) -> AppResult<Uuid> {
@@ -331,5 +370,7 @@ pub(crate) async fn execute(
 
 mod chief;
 pub(crate) use chief::{ASK_WAIT, ASK_WAIT_WITH_PROGRESS, LOST_AFTER};
+#[cfg(test)]
+mod held_ask_smoke;
 #[cfg(test)]
 mod smoke;
