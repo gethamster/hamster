@@ -19,13 +19,13 @@ export type ListToolbarProps = {
 };
 
 export function ListToolbar({ filters, tabs, pickers, search, actions }: ListToolbarProps) {
-  return <div className="compact-controls list-panel-toolbar">
+  return <div className="list-toolbar-container"><div className="compact-controls list-panel-toolbar">
     {search}
-    {filters?.map(filter => <FilterPill key={filter.ariaLabel} {...filter} />)}
-    {tabs && <PageTabs {...tabs} />}
-    {(pickers?.length || actions) && <div className="list-panel-tools">
+    {(filters?.length || tabs || pickers?.length) ? <div className="list-panel-filters">
+      {filters?.map(filter => <FilterPill key={filter.ariaLabel} {...filter} />)}
+      {tabs && <PageTabs {...tabs} />}
       {pickers?.map(picker => <PillPicker key={picker.ariaLabel} {...picker} />)}
-      {actions}
-    </div>}
-  </div>;
+    </div> : null}
+    {actions && <div className="list-panel-tools">{actions}</div>}
+  </div></div>;
 }

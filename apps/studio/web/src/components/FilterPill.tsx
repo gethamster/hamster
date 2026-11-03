@@ -29,7 +29,7 @@ export function FilterPill({ values, options, onChange, singularLabel, pluralLab
     itemToStringLabel={label} onOpenChange={open => { if (!open) setSearch(""); }}
     onValueChange={next => onChange(values.length && next.includes(all) ? [] : next.filter(value => value !== all))}>
     <Combobox.Trigger aria-label={ariaLabel} className="filter-pill-trigger" render={<Button variant="outline" size="sm" />}>
-      {summary}<ChevronDown size={14} aria-hidden="true" />
+      <span className="filter-pill-summary">{summary}</span><ChevronDown size={14} aria-hidden="true" />
     </Combobox.Trigger>
     <Combobox.Portal><Combobox.Positioner align="start" sideOffset={4} collisionPadding={16} className="filter-pill-positioner">
       <Combobox.Popup className="filter-pill-popup" aria-label={ariaLabel}>

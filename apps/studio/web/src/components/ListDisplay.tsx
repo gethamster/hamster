@@ -39,8 +39,8 @@ export function ListDisplay({ group, onGroup, groups, view, onView, views = defa
   group?: string; onGroup?: (value: string) => void; groups?: Option[];
 }) {
   return <Popover.Root>
-    <Popover.Trigger render={<Button variant="outline" size="sm" className="list-display-trigger" />}>
-      <SlidersHorizontal size={14} />Display
+    <Popover.Trigger aria-label="Display" render={<Button variant="outline" size="sm" className="list-display-trigger" />}>
+      <SlidersHorizontal size={14} /><span className="list-display-trigger-label">Display</span>
     </Popover.Trigger>
     <Popover.Portal>
       <Popover.Positioner side="bottom" align="end" sideOffset={4} collisionPadding={16} className="list-display-positioner">

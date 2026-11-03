@@ -1,10 +1,21 @@
 .list-panel-items { min-width: 0; }
 
-.list-panel-toolbar { display: flex; align-items: center; justify-content: flex-start; flex-wrap: wrap; gap: var(--space-2); margin: var(--space-4) 0; }
-.list-panel-toolbar .page-tabs { margin-block: 0; }
-.list-panel-toolbar .search-input + .page-tabs { margin-inline-start: 0; }
-.list-panel-toolbar .search-input { width: 240px; }
+.list-toolbar-container { container: list-toolbar / inline-size; }
+.list-panel-toolbar { display: flex; align-items: center; gap: var(--space-2); margin: var(--space-4) 0; }
+.list-panel-toolbar .page-tabs { margin: 0; }
+.list-panel-toolbar .search-input { width: 240px; flex: 0 1 240px; }
+.list-panel-filters { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.list-panel-filters > :is(.filter-pill-trigger, .pill-picker-trigger) { min-width: 0; flex-shrink: 1; }
+.list-panel-filters :is(.filter-pill-summary, .pill-picker-trigger > span:first-child) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list-panel-tools { display: flex; align-items: center; gap: var(--space-2); min-width: 0; margin-left: auto; }
+@container list-toolbar (max-width: 40rem) {
+  .list-panel-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  .list-panel-toolbar .search-input { grid-column: 1 / -1; width: 100%; }
+  .list-panel-filters { grid-column: 1; }
+  .list-panel-tools { grid-column: 2; margin-left: 0; align-self: start; }
+  .list-display-trigger-label { display: none; }
+  .list-display-trigger { width: var(--height-control); padding-inline: 0; }
+}
 /* v1 display-settings.tsx:73-158: outline trigger, p-3 panel at least 16rem wide,
    space-y-4 groups, text-sm medium labels (mb-2), gap-1 chip rows; View chips h-7 px-3
    with icons, option chips h-6 px-2; selected = secondary fill, others outline. */
@@ -37,9 +48,4 @@
 @media (max-width: 800px) {
   /* The mobile top bar already carries New thread. */
   .thread-inbox .page-actions { display: none; }
-  .list-panel-tools { flex: 1 1 260px; }
-}
-@media (max-width: 600px) {
-  .list-panel-toolbar .search-input { width: 100%; }
-  .list-panel-toolbar .search-input { flex: 1 0 100%; min-width: 0; }
 }
