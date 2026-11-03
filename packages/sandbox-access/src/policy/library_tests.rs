@@ -257,7 +257,8 @@ fn codex_profile_upgrade_is_versioned_and_cannot_widen_permissions() {
 #[test]
 fn owner_reads_provider_installation_without_provider_secrets() {
     let body = json!({"sandbox":"tm-0123456789ab","provider":connection_name(ID)});
-    let operation = request("GetSandboxProviderStatus", body.clone(), Caller::Owner).unwrap();
+    let operation = request("GetSandboxProviderStatus", body.clone(), Caller::Owner)
+        .expect("owner can read provider readiness");
     assert_eq!(operation.action, "read");
     assert_eq!(operation.sandbox_ref, "tm-0123456789ab");
     assert!(request("GetSandboxProviderStatus", body.clone(), Caller::Runtime).is_err());
