@@ -4,6 +4,7 @@ import { Check, LogOut, Settings } from "lucide-react";
 import { useAuth } from "../auth/AuthBoundary";
 import { Button } from "./ui/button";
 import { ActionMenuContent } from "./ActionMenuContent";
+import { initials as initialsOf } from "../initials.mjs";
 import "./account-menu.css";
 
 export function AccountMenu({ orgId, onOrganizationChange, onSettings }: {
@@ -16,7 +17,7 @@ export function AccountMenu({ orgId, onOrganizationChange, onSettings }: {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const name = session.user.name || session.user.email || "Account";
-  const initials = name.trim().split(/\s+/).map(part => Array.from(part)[0]).slice(0, 2).join("").toUpperCase();
+  const initials = initialsOf(name);
 
   async function signOut() {
     setPending(true);

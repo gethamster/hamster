@@ -35,12 +35,14 @@
 }
 @media (max-width: 800px) {
   /* Wrapped rows start on the page edge; the tools keep their own auto margin. */
-  .list-panel-toolbar-right { flex-wrap: wrap; justify-content: flex-start; }
+  .list-panel-toolbar-right { flex-wrap: wrap; }
   /* The mobile top bar already carries New thread. */
   .thread-inbox .page-actions { display: none; }
   .list-panel-toolbar-right .list-panel-tools { flex: 1 1 260px; }
 }
 @media (max-width: 600px) {
   .list-panel-toolbar .search-input { width: 100%; }
-  .list-panel-toolbar-right .search-input { flex: 1; min-width: 0; }
+  /* Search takes its own row so it never shrinks to a few letters. */
+  .list-panel-toolbar-right .list-panel-tools { flex-wrap: wrap; }
+  .list-panel-toolbar-right .search-input { flex: 1 1 100%; min-width: 0; }
 }

@@ -10,10 +10,6 @@
   padding: var(--space-1_5) var(--space-2);
   font-weight: var(--weight-medium);
 }
-.thread-navigation-children {
-  max-height: 220px;
-  overflow-y: auto;
-}
 .thread-navigation-empty {
   padding: var(--space-2);
   color: var(--text-muted);
@@ -45,9 +41,10 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* The parent thread (or "Sending…") keeps up to 40% so a long title truncates first. */
+/* The title keeps its width; the parent thread (or "Sending…") gives way first, up to 40%. */
+.thread-send-title { flex: 1 0 auto; max-width: 100%; }
 .thread-send-detail {
-  flex: none;
+  flex: 0 1 auto;
   max-width: 40%;
   color: var(--text-muted);
 }

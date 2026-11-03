@@ -110,7 +110,7 @@ function WorkspaceApp() {
       if(!orgId){setLoading(false);return;}
       try {
         const response=await request(`/api/v1/threads?orgId=${encodeURIComponent(orgId)}`);
-        if(!disposed){setItems(previous=>{const incoming=Array.isArray(response)?response:response.threads||[];return incoming.map((item:any)=>{const current=previous.find(value=>value.id===item.id);return current&&current.version>item.version?current:item;});});setLoading(false);}
+        if(!disposed){setItems(previous=>{const incoming=Array.isArray(response)?response:response.threads||[];const next=incoming.map((item:any)=>{const current=previous.find(value=>value.id===item.id);return current&&current.version>item.version?current:item;});return next.length===previous.length&&next.every((item:any,index:number)=>item.id===previous[index].id&&item.version===previous[index].version)?previous:next;});setLoading(false);}
       } catch(error){if(!disposed){setNotice((error as Error).message);setLoading(false);}}
     };
     void refresh();
@@ -301,7 +301,7 @@ function WorkspaceApp() {
             }
             toolbarActions={
               <><PillPicker ariaLabel="Filter thread type" value={listPreference.type} onChange={type => changeListPreference({type})} options={[{value:"all",label:"All types"},{value:"goal",label:"Goals"},{value:"initiative",label:"Initiatives"},{value:"work",label:"Briefs"}]} /><ListDisplay view={listPreference.view} onView={view => changeListPreference({view})} group={group} onGroup={setGroup}
-                groups={["None", "Status", "Type"].map(value => ({ value, label: value }))} /></>
+                groups={listPreference.view === "tree" ? undefined : ["None", "Status", "Type"].map(value => ({ value, label: value }))} /></>
             }
           >
             <div className="thread-list">

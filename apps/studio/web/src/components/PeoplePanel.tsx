@@ -1,4 +1,5 @@
 import { request } from "../api";
+import { initials } from "../initials.mjs";
 import { PillPicker } from "./PillPicker";
 import { Button } from "./ui/button";
 import { DividedList } from "./DividedList";
@@ -50,12 +51,7 @@ export function PeoplePanel({
         {members.map((member) => (
           <li key={member.id}>
             <span className="person-avatar" aria-hidden="true">
-              {member.name
-                .trim()
-                .split(/\s+/)
-                .slice(0, 2)
-                .map((part) => part[0])
-                .join("")}
+              {initials(member.name)}
             </span>
             <div className="person-details">
               <strong>{member.name}</strong>
