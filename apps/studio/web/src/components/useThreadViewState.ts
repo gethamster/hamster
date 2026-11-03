@@ -42,6 +42,7 @@ export function useThreadViewState<T extends string>(
   const latest = useRef({ view, draft, recordId, scroll: initial.scroll });
   latest.current = { ...latest.current, view, draft, recordId };
   const pendingScroll = useRef<number | null>(null);
+  const hidden = useRef(false);
   useLayoutEffect(() => {
     const element = scrollRef.current;
     if (element) element.scrollTop = initial.scroll;
@@ -71,6 +72,14 @@ export function useThreadViewState<T extends string>(
     element.scrollTop = pendingScroll.current;
     if (element.scrollTop >= pendingScroll.current - 1) pendingScroll.current = null;
   });
+  // Stacked panes hide Chat with display:none while a page is open, and WebKit drops the
+  // scroller's offset then; put the reader back when it shows again.
+  useLayoutEffect(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    if (hidden.current && element.clientHeight && pendingScroll.current === null) element.scrollTop = latest.current.scroll;
+    hidden.current = !element.clientHeight;
+  }, [view]);
   useEffect(() => {
     const save = () => {
       // Until a clamped restore lands, the saved offset is the one still to restore.
