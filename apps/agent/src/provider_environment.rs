@@ -22,15 +22,15 @@ const TOKEN_KEYS: &[&str] = &[
 const ACCOUNT_KEY: &str = "CODEX_ACCOUNT_ID";
 const MAX_BYTES: u64 = 32_768;
 
+/// A provider account identifier: short printable ASCII, never a credential.
+pub fn valid_account(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 256 && value.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
 fn validate(values: &BTreeMap<String, String>) -> Result<()> {
     for (key, value) in values {
         if key == ACCOUNT_KEY {
-            ensure!(
-                !value.is_empty()
-                    && value.len() <= 256
-                    && value.bytes().all(|byte| byte.is_ascii_graphic()),
-                "Invalid provider account identifier"
-            );
+            ensure!(valid_account(value), "Invalid provider account identifier");
         } else {
             ensure!(
                 TOKEN_KEYS.contains(&key.as_str()),
@@ -54,13 +54,22 @@ fn validate(values: &BTreeMap<String, String>) -> Result<()> {
 }
 
 /// Called in a fresh OpenShell exec after its provider attachments converge.
-pub fn main() -> Result<()> {
-    let values = TOKEN_KEYS
+/// `--codex-account ID` supplies the Codex account the gateway does not project.
+pub fn main(args: &[String]) -> Result<()> {
+    let account = match args {
+        [] => None,
+        [flag, account] if flag == "--codex-account" => Some(account.clone()),
+        _ => anyhow::bail!("usage: provider-environment [--codex-account ID]"),
+    };
+    let mut values: BTreeMap<String, String> = TOKEN_KEYS
         .iter()
         .copied()
         .chain([ACCOUNT_KEY])
         .filter_map(|key| std::env::var(key).ok().map(|value| (key.to_owned(), value)))
         .collect();
+    if let Some(account) = account {
+        values.entry(ACCOUNT_KEY.to_owned()).or_insert(account);
+    }
     write(Path::new(PATH), &values)
 }
 
@@ -125,6 +134,15 @@ pub(crate) fn var(key: &str) -> Result<Option<String>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn provider_environment_accepts_only_a_codex_account_argument() {
+        assert!(super::valid_account("acct-123"));
+        assert!(!super::valid_account("acct 123"));
+        assert!(!super::valid_account(""));
+        let error = super::main(&["--other".into(), "x".into()]).unwrap_err();
+        assert!(format!("{error:#}").contains("usage"));
+    }
+
     use super::*;
 
     #[test]

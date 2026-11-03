@@ -243,6 +243,17 @@ fn repository_environment(activation: &Value) -> String {
     environment
 }
 
+/// The member's non-secret Codex account. OpenShell does not project custom
+/// provider profile config into the sandbox, so Studio sends it with activation.
+fn codex_account_environment(activation: &Value) -> String {
+    match activation["codexAccountId"].as_str() {
+        Some(account) if crate::provider_environment::valid_account(account) => {
+            format!("CODEX_ACCOUNT_ID={}\n", shell_quote(account))
+        }
+        _ => String::new(),
+    }
+}
+
 pub fn prepare(config: &Config, binding: &Binding, activation: &Value) -> Result<Files> {
     let key = activation["key"].as_str().context("activation key")?;
     let system: system_identity::Principal =
@@ -300,6 +311,7 @@ pub fn prepare(config: &Config, binding: &Binding, activation: &Value) -> Result
         environment.push_str(&model_relay_environment(&ExecutionConfig::from_env()?));
     }
     environment.push_str(&repository_environment(activation));
+    environment.push_str(&codex_account_environment(activation));
     private_file(&files.path("binding.json"), &serde_json::to_vec(binding)?)?;
     private_file(&files.path("minion.env"), environment.as_bytes())?;
     let mut names = vec!["binding.json", "minion.env"];
@@ -348,6 +360,19 @@ pub async fn healthy(http: &reqwest::Client, port: u16, attempts: u32) -> Result
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn codex_account_reaches_minion_env_only_when_valid() {
+        let line =
+            super::codex_account_environment(&serde_json::json!({"codexAccountId": "acct-123"}));
+        assert_eq!(line, "CODEX_ACCOUNT_ID='acct-123'\n");
+        for invalid in [
+            serde_json::json!({}),
+            serde_json::json!({"codexAccountId": "has space"}),
+            serde_json::json!({"codexAccountId": ""}),
+        ] {
+            assert_eq!(super::codex_account_environment(&invalid), "");
+        }
+    }
 
     #[tokio::test]
     async fn readiness_requires_a_successful_eve_health_answer() {

@@ -107,6 +107,24 @@ pub(crate) async fn selected(
     Ok(by_slot)
 }
 
+/// The non-secret Codex account of the connection a thread sandbox selects for
+/// the `codex` slot, chosen by the same scope order as [`selected`]. OpenShell
+/// does not project custom profile config into the sandbox, so System carries it.
+pub(crate) async fn selected_codex_account(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    actor: Option<Uuid>,
+) -> AppResult<Option<String>> {
+    let Ok(tenant) = tenant() else {
+        return Ok(None);
+    };
+    let rows: Vec<Option<String>> = sqlx::query_scalar(&format!("SELECT public_config->>'accountId' FROM provider_connections WHERE {SANDBOX_CONNECTIONS} AND slot='codex' ORDER BY CASE scope WHEN 'instance' THEN 0 WHEN 'organization' THEN 1 ELSE 2 END,id"))
+        .bind(tenant).bind(org).bind(actor).fetch_all(pool).await?;
+    Ok(rows.into_iter().last().flatten().filter(|account| {
+        !account.is_empty() && account.len() <= 256 && account.bytes().all(|b| b.is_ascii_graphic())
+    }))
+}
+
 pub(crate) async fn can_detach(
     pool: &sqlx::PgPool,
     org: Uuid,
