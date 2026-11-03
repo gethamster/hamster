@@ -1,7 +1,8 @@
 //! Processes a previous `cargo dev` left running. Each child runs in its own process
 //! group, so a killed terminal or crashed supervisor leaves them holding the stack's
 //! ports and state. Only processes this checkout or its gateway started are stopped;
-//! anything else on those ports is reported by the port check instead.
+//! anything else on those ports is reported by the port check instead. A stack in
+//! another slot uses other ports and another state directory, so it is never stopped.
 use super::layout::{Layout, ports};
 use std::{
     collections::BTreeSet,
@@ -12,14 +13,17 @@ use std::{
 };
 
 /// Ports the stack's own processes bind; Postgres and RustFS are containers.
-const PROCESS_PORTS: [u16; 6] = [
-    ports::GATEWAY,
-    ports::STUDIO,
-    ports::CHIEF,
-    ports::INGRESS,
-    ports::SANDBOX_ACCESS,
-    ports::WEB,
-];
+fn process_ports() -> [u16; 6] {
+    let ports = ports();
+    [
+        ports.gateway,
+        ports.studio,
+        ports.chief,
+        ports.ingress,
+        ports.sandbox_access,
+        ports.web,
+    ]
+}
 
 pub fn stop(layout: &Layout) {
     let leftovers = find(layout);
@@ -48,7 +52,7 @@ pub fn stop(layout: &Layout) {
 
 fn find(layout: &Layout) -> Vec<(i32, String)> {
     let mut candidates = BTreeSet::new();
-    for port in PROCESS_PORTS {
+    for port in process_ports() {
         candidates.extend(pids(Command::new("lsof").args([
             "-t",
             "-nP",
@@ -56,11 +60,17 @@ fn find(layout: &Layout) -> Vec<(i32, String)> {
             "-sTCP:LISTEN",
         ])));
     }
-    candidates.extend(pids(
+    // pgrep matches text, so `.../dev` also finds slot 1's `.../dev-1`; keep only
+    // processes that name a path inside this stack's state directory.
+    let in_state: BTreeSet<i32> = pids(
         Command::new("pgrep")
             .arg("-f")
             .arg(layout.state.as_os_str()),
-    ));
+    )
+    .into_iter()
+    .filter(|pid| arguments(*pid).is_some_and(|args| names_path_in(&args, &layout.state)))
+    .collect();
+    candidates.extend(in_state);
     let own = std::process::id() as i32;
     candidates
         .into_iter()
@@ -79,6 +89,12 @@ fn started_by(args: &str, system: &Path, gateway: &Path) -> bool {
         || args
             .split_whitespace()
             .any(|word| Path::new(word).starts_with(system))
+}
+
+/// Whether a command line names `dir` or a path inside it (by path component).
+fn names_path_in(args: &str, dir: &Path) -> bool {
+    args.split_whitespace()
+        .any(|word| Path::new(word).starts_with(dir))
 }
 
 fn pids(command: &mut Command) -> Vec<i32> {
@@ -126,7 +142,7 @@ fn brief(args: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::started_by;
+    use super::{names_path_in, started_by};
     use std::path::Path;
 
     #[test]
@@ -149,5 +165,22 @@ mod tests {
         ] {
             assert!(!started_by(theirs, system, gateway), "{theirs}");
         }
+    }
+
+    #[test]
+    fn another_slots_state_directory_does_not_count() {
+        let state = Path::new("/home/me/.local/share/supabuild/dev");
+        assert!(names_path_in(
+            "/src/system/apps/agent/target/debug/system-agent minion-owner --runtime /home/me/.local/share/supabuild/dev",
+            state
+        ));
+        assert!(names_path_in(
+            "x --config /home/me/.local/share/supabuild/dev/gateway.toml",
+            state
+        ));
+        assert!(!names_path_in(
+            "x --config /home/me/.local/share/supabuild/dev-1/gateway.toml",
+            state
+        ));
     }
 }

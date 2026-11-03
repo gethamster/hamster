@@ -1,6 +1,6 @@
 //! Persistent supporting containers: PostgreSQL and RustFS (S3) on loopback.
 use super::{
-    layout::{Layout, ports},
+    layout::{Layout, ports, slot},
     s3,
     secrets::{Secrets, private_file},
 };
@@ -16,8 +16,14 @@ const POSTGRES_IMAGE: &str =
     "postgres@sha256:b8faeff7712663c2773a190181e1246e37e364b887611c04658c28b44e2408fe";
 const RUSTFS_IMAGE: &str =
     "rustfs/rustfs@sha256:ed9210d6411d77ffceb70d94b964a3cb7d225983368bc25bebe01e995293dcc2";
-pub const POSTGRES: &str = "supabuild-dev-postgres";
-pub const RUSTFS: &str = "supabuild-dev-rustfs";
+
+pub fn postgres() -> String {
+    slot().container("postgres")
+}
+
+pub fn rustfs() -> String {
+    slot().container("rustfs")
+}
 
 struct Container<'a> {
     name: &'a str,
@@ -105,6 +111,7 @@ fn ensure(layout: &Layout, container: &Container) -> Result<()> {
     let publish = format!("127.0.0.1:{}:{}", container.port.0, container.port.1);
     let volume = format!("{}:{}", container.name, container.data);
     let env_path = env_file.to_string_lossy();
+    let label = slot().label();
     let mut args = vec![
         "run",
         "-d",
@@ -113,7 +120,7 @@ fn ensure(layout: &Layout, container: &Container) -> Result<()> {
         "--restart",
         "unless-stopped",
         "--label",
-        "supabuild.dev=1",
+        &label,
         "--env-file",
         &env_path,
         "-p",
@@ -128,12 +135,13 @@ fn ensure(layout: &Layout, container: &Container) -> Result<()> {
 }
 
 pub fn ensure_all(layout: &Layout, secrets: &Secrets) -> Result<()> {
+    let (postgres, rustfs) = (postgres(), rustfs());
     ensure(
         layout,
         &Container {
-            name: POSTGRES,
+            name: &postgres,
             image: POSTGRES_IMAGE,
-            port: (ports::POSTGRES, 5432),
+            port: (ports().postgres, 5432),
             data: "/var/lib/postgresql/data",
             env: vec![
                 ("POSTGRES_USER", "supabuild".into()),
@@ -146,9 +154,9 @@ pub fn ensure_all(layout: &Layout, secrets: &Secrets) -> Result<()> {
     ensure(
         layout,
         &Container {
-            name: RUSTFS,
+            name: &rustfs,
             image: RUSTFS_IMAGE,
-            port: (ports::RUSTFS, 9000),
+            port: (ports().rustfs, 9000),
             data: "/data",
             env: vec![
                 ("RUSTFS_ACCESS_KEY", secrets.s3_access_key.clone()),
@@ -164,7 +172,7 @@ pub fn ensure_all(layout: &Layout, secrets: &Secrets) -> Result<()> {
     wait("Postgres", || {
         docker(&[
             "exec",
-            POSTGRES,
+            &postgres,
             "pg_isready",
             "-q",
             "-U",
@@ -173,9 +181,9 @@ pub fn ensure_all(layout: &Layout, secrets: &Secrets) -> Result<()> {
             "supabuild",
         ])
         .is_ok()
-            && listening(ports::POSTGRES)
+            && listening(ports().postgres)
     })?;
-    let endpoint = format!("http://127.0.0.1:{}", ports::RUSTFS);
+    let endpoint = format!("http://127.0.0.1:{}", ports().rustfs);
     wait("RustFS", || {
         s3::ensure_versioned_bucket(&endpoint, secrets).is_ok()
     })?;

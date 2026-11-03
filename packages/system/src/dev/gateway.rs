@@ -1,7 +1,7 @@
 //! The local OpenShell gateway: PKI, configuration, CLI registration and the
 //! installation model provider. Provider credentials stay inside the gateway.
 use super::{
-    layout::{GATEWAY, Layout, TENANT, ports},
+    layout::{Layout, ports, slot},
     secrets::{private_dir, private_file},
     services::docker,
 };
@@ -111,11 +111,12 @@ pub fn write_config(layout: &Layout) -> Result<()> {
         .context("the Docker context must use a local unix socket")?;
     let tls = layout.path("tls");
     let tls = tls.display();
+    let gateway = slot().gateway();
     let mut config = format!(
         r#"[openshell]
 version = 2
 [openshell.gateway]
-name = "{GATEWAY}"
+name = "{gateway}"
 bind_address = "127.0.0.1:{port}"
 compute_driver = "docker"
 guest_tls_ca = "{tls}/ca.crt"
@@ -130,7 +131,7 @@ operator_enabled = true
 signing_key_path = "{tls}/jwt/signing.pem"
 public_key_path = "{tls}/jwt/public.pem"
 kid_path = "{tls}/jwt/kid"
-gateway_id = "{GATEWAY}"
+gateway_id = "{gateway}"
 ttl_secs = 300
 [openshell.gateway.oidc]
 issuer = {issuer}
@@ -143,7 +144,7 @@ federation_registry_url = "http://127.0.0.1:{access_port}/v1/federation/issuers"
 dangerously_allow_insecure_http = true
 [openshell.drivers.docker]
 socket_path = "{socket}"
-sandbox_label = "{GATEWAY}"
+sandbox_label = "{gateway}"
 supervisor_network_mode = "bridge"
 grpc_endpoint = "https://host.docker.internal:{port}"
 default_image = "{DEFAULT_IMAGE}"
@@ -151,8 +152,8 @@ sandbox_runtime_image = "{RUNTIME_IMAGE}"
 supervisor_image = "{SUPERVISOR_IMAGE}"
 enable_bind_mounts = false
 "#,
-        port = ports::GATEWAY,
-        access_port = ports::SANDBOX_ACCESS,
+        port = ports().gateway,
+        access_port = ports().sandbox_access,
         issuer = serde_json::to_string(identity.principal().issuer())?,
         audience = serde_json::to_string(identity.audience())?,
     );
@@ -166,10 +167,10 @@ enable_bind_mounts = false
     }
     private_file(&layout.path("gateway.toml"), config.as_bytes())?;
     // Register the gateway for the CLI in the stack's own XDG config.
-    let registration = layout.path("config/openshell/gateways").join(GATEWAY);
+    let registration = layout.path("config/openshell/gateways").join(&gateway);
     private_dir(&registration.join("mtls"))?;
     private_dir(&registration)?;
-    let metadata = json!({"name":GATEWAY,"gateway_endpoint":format!("https://127.0.0.1:{}",ports::GATEWAY),
+    let metadata = json!({"name":gateway,"gateway_endpoint":format!("https://127.0.0.1:{}",ports().gateway),
         "is_remote":false,"gateway_port":0,"auth_mode":"mtls"});
     private_file(
         &registration.join("metadata.json"),
@@ -187,7 +188,7 @@ enable_bind_mounts = false
     }
     private_file(
         &layout.path("config/openshell/active_gateway"),
-        GATEWAY.as_bytes(),
+        gateway.as_bytes(),
     )?;
     private_dir(&layout.path("state"))
 }
@@ -205,13 +206,13 @@ pub fn cli(layout: &Layout, args: &[&str]) -> Result<String> {
 
 fn cli_with(layout: &Layout, args: &[&str], extra: &[(&str, &str)]) -> Result<String> {
     let output = Command::new(&layout.openshell)
-        .args(["--color", "never", "-g", GATEWAY])
+        .args(["--color", "never", "-g", &slot().gateway()])
         .args(args)
         .env_clear()
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
         .envs(layout.openshell_env())
         // The operator configures installation providers in the enrolled tenant workspace.
-        .env("OPENSHELL_WORKSPACE", TENANT)
+        .env("OPENSHELL_WORKSPACE", slot().tenant())
         .envs(extra.iter().copied())
         .stdin(Stdio::null())
         .output()?;

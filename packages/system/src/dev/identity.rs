@@ -3,15 +3,17 @@
 //! again on later starts. Its settings are loaded into this process's environment for every
 //! service; settings already in the shell or `.env` select another identity service instead.
 use super::{
-    layout::{Layout, ports},
+    layout::{Layout, ports, slot},
     login, services,
 };
 use anyhow::{Context, Result, bail};
 use std::{env, process::Command};
 
-pub const CONTAINER: &str = "supabuild-dev-identity";
-/// The helper needs a user-defined network shared with PostgreSQL.
-const NETWORK: &str = "supabuild-dev-identity";
+/// The Zitadel container; the helper's user-defined network shared with
+/// PostgreSQL has the same name.
+pub fn container() -> String {
+    slot().container("identity")
+}
 const REQUIRED: [&str; 4] = [
     "SYSTEM_RUNTIME_IDENTITY_FILE",
     "SYSTEM_STUDIO_IDENTITY_FILE",
@@ -21,7 +23,7 @@ const REQUIRED: [&str; 4] = [
 
 /// OpenShell accepts a plain-HTTP OIDC issuer only on a numeric loopback address.
 pub fn issuer() -> String {
-    format!("http://127.0.0.1:{}", ports::IDENTITY)
+    format!("http://127.0.0.1:{}", ports().identity)
 }
 
 /// Provision or start the identity service unless one is already configured, then load it.
@@ -30,7 +32,8 @@ pub fn ensure(layout: &Layout) -> Result<()> {
         return Ok(());
     }
     eprintln!("==> Start the identity service (Zitadel)");
-    network()?;
+    let (name, postgres) = (container(), services::postgres());
+    network(&name, &postgres)?;
     let state = layout.path("identity");
     // The helper imports its sibling modules, so it runs with its own directory on the path.
     let output = Command::new("python3")
@@ -39,19 +42,19 @@ pub fn ensure(layout: &Layout) -> Result<()> {
         .arg(&state)
         .args([
             "--postgres-container",
-            services::POSTGRES,
+            &postgres,
             "--postgres-admin-user",
             "supabuild",
             "--network",
-            NETWORK,
+            &name,
             "--studio-origin",
             &login::origin(),
             "--issuer",
             &issuer(),
             "--port",
-            &ports::IDENTITY.to_string(),
+            &ports().identity.to_string(),
             "--name",
-            CONTAINER,
+            &name,
             "--apply",
         ])
         .output()
@@ -74,20 +77,20 @@ pub fn ensure(layout: &Layout) -> Result<()> {
     Ok(())
 }
 
-fn network() -> Result<()> {
-    if services::docker(&["network", "inspect", NETWORK]).is_err() {
-        services::docker(&["network", "create", NETWORK])?;
+fn network(network: &str, postgres: &str) -> Result<()> {
+    if services::docker(&["network", "inspect", network]).is_err() {
+        services::docker(&["network", "create", network])?;
     }
     let networks: serde_json::Value = serde_json::from_str(&services::docker(&[
         "container",
         "inspect",
         "--format",
         "{{json .NetworkSettings.Networks}}",
-        services::POSTGRES,
+        postgres,
     ])?)?;
     // A recreated PostgreSQL container starts on the default bridge only.
-    if networks.get(NETWORK).is_none() {
-        services::docker(&["network", "connect", NETWORK, services::POSTGRES])?;
+    if networks.get(network).is_none() {
+        services::docker(&["network", "connect", network, postgres])?;
     }
     Ok(())
 }

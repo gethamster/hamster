@@ -4,7 +4,7 @@
 //! to it, since the image cannot fetch the private repository. SUPABUILD_ADAM_DIR
 //! swaps in a local Adam checkout for working on Adam itself.
 use super::{
-    layout::Layout,
+    layout::{Layout, slot},
     secrets::{private_dir, private_file},
 };
 use anyhow::{Context, Result, bail};
@@ -435,19 +435,20 @@ pub fn all(layout: &Layout) -> Result<Artifacts> {
         &layout.path("build/image/adam-override.toml"),
         render_override(&adam_crates(adam.root())?, "/src/adam").as_bytes(),
     )?;
+    let tag = |folder: &str| format!("{}/{folder}:latest", slot().gateway());
     let minion_image = image(
         layout,
         adam.root(),
         "Build thread minion image",
         "thread-minion",
-        "supabuild-dev/thread-minion:latest",
+        &tag("thread-minion"),
     )?;
     let workspace_image = image(
         layout,
         adam.root(),
         "Build team workspace image",
         "team-workspace",
-        "supabuild-dev/team-workspace:latest",
+        &tag("team-workspace"),
     )?;
     base_image(layout)?;
     render_policies(layout)?;

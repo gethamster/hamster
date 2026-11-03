@@ -9,7 +9,7 @@
 //! service-account ID token. Developers impersonate a shared, role-less dev
 //! provisioner (`SUPABUILD_SANDBOX_PROVISIONER` overrides it) with gcloud.
 use super::{
-    layout::{Layout, TENANT, ports},
+    layout::{Layout, ports, slot},
     secrets::{private_dir, private_file},
 };
 use anyhow::{Context, Result, bail};
@@ -21,7 +21,7 @@ const PROVISIONER: &str =
     "supabuild-dev-provisioner@oss-tenant-team-systems.iam.gserviceaccount.com";
 
 pub fn origin() -> String {
-    format!("http://127.0.0.1:{}", ports::SANDBOX_ACCESS)
+    format!("http://127.0.0.1:{}", ports().sandbox_access)
 }
 
 fn provisioner() -> String {
@@ -45,11 +45,11 @@ pub fn write_config(layout: &Layout, minion_image: &str, workspace_image: &str) 
     let tls = layout.path("tls");
     let config = json!({
         "deployment_profile": "local",
-        "instance_id": TENANT,
-        "listen": format!("127.0.0.1:{}", ports::SANDBOX_ACCESS),
+        "instance_id": slot().tenant(),
+        "listen": format!("127.0.0.1:{}", ports().sandbox_access),
         "issuer": policy.principal().issuer(),
         "audience": policy.audience(),
-        "gateway_endpoint": format!("https://127.0.0.1:{}", ports::GATEWAY),
+        "gateway_endpoint": format!("https://127.0.0.1:{}", ports().gateway),
         // The runtime's per-session tool template is unused locally; it pins the
         // gateway's default guest so a rebuilt minion image never conflicts with it.
         "sandbox_image": super::gateway::DEFAULT_IMAGE,
@@ -60,7 +60,7 @@ pub fn write_config(layout: &Layout, minion_image: &str, workspace_image: &str) 
              "policy_file": layout.path("policies/team-workspace.yaml")},
         ],
         "owner_installation_providers": ["vertex-local"],
-        "studio_endpoint_template": format!("http://127.0.0.1:{}/internal/sandbox/authorize", ports::STUDIO),
+        "studio_endpoint_template": format!("http://127.0.0.1:{}/internal/sandbox/authorize", ports().studio),
         "google_audience": origin(),
         "provisioner_emails": [provisioner()],
         "state_dir": layout.path("access-state"),
@@ -113,13 +113,17 @@ pub fn enroll() -> Result<()> {
             "owner_subject": owner.principal().subject(),
             "studio_subject": studio.principal().subject(),
         },
-        "studio_endpoint": format!("http://127.0.0.1:{}/internal/sandbox/authorize", ports::STUDIO),
+        "studio_endpoint": format!("http://127.0.0.1:{}/internal/sandbox/authorize", ports().studio),
     });
     let response = reqwest::blocking::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(60))
         .build()?
-        .put(format!("{}/v1/tenants/{TENANT}/workspace", origin()))
+        .put(format!(
+            "{}/v1/tenants/{}/workspace",
+            origin(),
+            slot().tenant()
+        ))
         .bearer_auth(provisioner_token()?)
         .json(&body)
         .send()?;

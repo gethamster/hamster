@@ -16,7 +16,7 @@ pub const FOUNDER: (&str, &str) = ("team-founder", "Local founder");
 pub const TEAMMATE: (&str, &str) = ("team-demo", "Demo teammate");
 
 pub fn origin() -> String {
-    format!("http://localhost:{}", ports::WEB)
+    format!("http://localhost:{}", ports().web)
 }
 
 pub fn link(secrets: &Secrets, (identity, name): (&str, &str)) -> String {
