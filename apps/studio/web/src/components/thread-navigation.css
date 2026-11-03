@@ -30,10 +30,19 @@
 .thread-message-action:has([data-popup-open]) {
   opacity: 1;
 }
-/* Surface and rows come from overlay.css. */
+/* Surface and rows come from overlay.css. The error and search stay put; only the targets scroll. */
 .action-menu.thread-send-menu {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  overflow: hidden;
+  width: min(320px, calc(100vw - var(--space-8)));
   max-width: min(320px, calc(100vw - var(--space-8)));
 }
+.thread-send-menu .search-input { flex-shrink: 0; }
+.thread-send-list { min-height: 0; overflow-y: auto; }
+/* The keyboard's active option (the search keeps focus), as in the composer suggestions. */
+.thread-send-list .overlay-item[aria-selected="true"] { background: var(--hover); }
 .thread-send-title,
 .thread-send-detail {
   min-width: 0;
