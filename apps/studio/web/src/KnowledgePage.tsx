@@ -45,6 +45,8 @@ export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: Use
   const [projects, setProjects] = useState<{ id: string; name: string }[]>([]);
   const [query, setQuery] = useState("");
   const [standing, setStanding] = useState("");
+  // The query and standing the current results answer; the search is debounced, so they can lag the inputs.
+  const [resultsFor, setResultsFor] = useState<{ query: string; standing: string } | null>(null);
   const [results, setResults] = useState<Summary[]>([]);
   const [corpusRevision, setCorpusRevision] = useState<string | null>(null);
   const [view, setView] = useState<DocumentView | null>(null);
@@ -81,7 +83,7 @@ export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: Use
       : `${base}/documents${standing ? `?standing=${standing}` : ""}`;
     const timer = setTimeout(() => {
       void request<{ revision: string | null; results?: Summary[]; documents?: Summary[] }>(path, { signal: controller.signal })
-        .then(value => { setResults(value.results ?? value.documents ?? []); setCorpusRevision(value.revision); setError(""); })
+        .then(value => { setResults(value.results ?? value.documents ?? []); setResultsFor({ query, standing }); setCorpusRevision(value.revision); setError(""); })
         .catch(failure => { if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Search failed."); });
     }, 200);
     return () => { clearTimeout(timer); controller.abort(); };
@@ -188,7 +190,7 @@ export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: Use
           </button>
         </li>)}
       </ul>
-      {corpusRevision && results.length === 0 && !error && (query.trim() || standing) &&
+      {corpusRevision && results.length === 0 && !error && (query.trim() || standing) && resultsFor?.query === query && resultsFor.standing === standing &&
         <EmptyList message="No matching documents." action={{ label: "Reset filters", onClick: () => { setQuery(""); setStanding(""); } }} />}
     </Panel>
     <Panel id="reader" label="Document" minWidth={320} hidden={!route.doc}>

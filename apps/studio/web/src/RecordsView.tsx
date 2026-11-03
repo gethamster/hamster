@@ -3,6 +3,7 @@ import { FileText, MessageCircle, CheckCheck, Rocket, AppWindow, Activity } from
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { ArtifactMessageLinks } from "./components/ArtifactMessageLinks";
 import { memberName } from "./member-name.mjs";
+import { EmptyList } from "./components/EmptyList";
 import { historyTimeline, formatHistoryDate } from "./history-timeline.mjs";
 import { ListPanel } from "./components/ListPanel";
 import { usePageScrollReset } from "./components/PageShell";
@@ -352,13 +353,7 @@ export function RecordsView({
             </button>
           );
         })}
-        {!visible.length && (
-          <div className="empty-list">
-            {rows.length
-              ? "No matching records."
-              : `No ${section.toLowerCase()} yet.`}
-          </div>
-        )}
+        {!visible.length && <EmptyList message={rows.length ? "No matching records." : `No ${section.toLowerCase()} yet.`} />}
       </div>
     </ListPanel>
   );
