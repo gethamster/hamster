@@ -113,7 +113,25 @@ pub async fn execute(
         }
         _ => return Err(AppError::Forbidden),
     }
-    client
+    let request = serde_json::json!({"action":&input.action,
+        "investigationId":input.investigation_id,"payload":&input.payload});
+    let operation = format!("signals.{}", input.action);
+    let confirmed = crate::integrations::operations::begin(
+        state,
+        context.organization_id,
+        target,
+        context.actor_id,
+        &input.operation_id,
+        &operation,
+        &request,
+    )
+    .await?;
+    if input.action == "complete"
+        && let Some(receipt) = confirmed
+    {
+        return Ok(receipt);
+    }
+    let result = client
         .signals_diagnosis(
             &backend,
             &tenant,
@@ -121,7 +139,37 @@ pub async fn execute(
             &input.operation_id,
             &input.payload,
         )
-        .await
+        .await;
+    // Keep lifecycle acknowledgements durable. Query receipts retain only their
+    // evidence identity; raw telemetry remains in its retention-owned store.
+    if let Ok(value) = &result {
+        crate::integrations::operations::finish(
+            state,
+            context.organization_id,
+            context.actor_id,
+            &input.operation_id,
+            &Ok(recorded_receipt(&input.action, value)),
+        )
+        .await?;
+    } else if confirmed.is_none() {
+        crate::integrations::operations::finish(
+            state,
+            context.organization_id,
+            context.actor_id,
+            &input.operation_id,
+            &result,
+        )
+        .await?;
+    }
+    result
+}
+
+fn recorded_receipt(action: &str, value: &Value) -> Value {
+    if action == "query" {
+        serde_json::json!({"evidence_id":value["evidence_id"]})
+    } else {
+        value.clone()
+    }
 }
 
 fn valid_operation_id(id: &str) -> bool {
@@ -134,6 +182,15 @@ fn valid_operation_id(id: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn query_receipts_do_not_duplicate_raw_telemetry() {
+        let result = serde_json::json!({"evidence_id":"query-1", "result":{"body":"private"}});
+        assert_eq!(
+            super::recorded_receipt("query", &result),
+            serde_json::json!({"evidence_id":"query-1"})
+        );
+        assert_eq!(super::recorded_receipt("complete", &result), result);
+    }
     #[test]
     fn operation_ids_match_the_signals_contract() {
         for id in [
