@@ -32,6 +32,13 @@ REVISION = "f8e3005f65c55763697e6c7138773ca324a135c7"
 IDENTIFIER = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
 API_URL = None
 PUBLIC_ISSUER = None
+PASSWORD_POLICY = {"minLength": "12", "hasUppercase": False, "hasLowercase": False, "hasNumber": False, "hasSymbol": False}
+
+
+def reconcile_password_policy(issuer: str, token: str) -> None:
+    current = json_request(issuer, "/admin/v1/policies/password/complexity", token)["policy"]
+    if str(current.get("minLength")) != PASSWORD_POLICY["minLength"] or any(current.get(field) is not value for field, value in PASSWORD_POLICY.items() if field != "minLength"):
+        json_request(issuer, "/admin/v1/policies/password/complexity", token, PASSWORD_POLICY, "PUT")
 
 
 def run(*args: str, input: bytes | None = None, check: bool = True) -> str:
@@ -77,6 +84,7 @@ def action_manifest(args) -> dict:
             "create dedicated identity database and role only when absent; refuse foreign ownership",
             "initialize Zitadel identity schemas and instance", "grant the Studio service account IAM_OWNER, IAM_LOGIN_CLIENT and IAM_ADMIN_IMPERSONATOR",
             "set custom Studio LoginV2 routes and five-minute OIDC access/ID-token lifetimes",
+            "set the default password policy to 12 characters without character-class requirements",
             "create or reconcile the Studio PKCE browser OAuth client and setup capability",
             "register separate Studio, runtime and sandbox-owner principals with private credentials",
             "register API introspection and agent exchange clients; select Ed25519 instance signing",
@@ -334,6 +342,7 @@ def main() -> None:
     key = json.loads(key_file.read_text())
     token = service_token(issuer, key_file, state)
     json_request(issuer, f"/admin/v1/members/{key['userId']}", token, {"roles": ["IAM_OWNER", "IAM_LOGIN_CLIENT", "IAM_ADMIN_IMPERSONATOR"]}, "PUT")
+    reconcile_password_policy(issuer, token)
     security = json_request(issuer, "/admin/v1/policies/security", token)["policy"]
     if not security.get("enableImpersonation", False):
         json_request(issuer, "/admin/v1/policies/security", token, {

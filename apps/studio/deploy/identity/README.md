@@ -81,7 +81,7 @@ code and PKCE with an exact `/auth/callback` URI and no client secret. The
 helper registers separate Studio, runtime and sandbox-owner principals, an API
 introspection client, and a confidential agent exchange client. It selects
 Ed25519 instance signing and enables agent impersonation while preserving the
-existing iframe policy. It preserves the effective password policy, enables the Argon2 verifier for
+existing iframe policy. It sets the default password policy to at least 12 characters without character-class requirements, enables the Argon2 verifier for
 explicit legacy hash imports and sets access/ID-token lifetimes to five minutes.
 
 ## Native installation

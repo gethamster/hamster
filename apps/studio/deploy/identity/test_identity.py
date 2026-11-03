@@ -29,6 +29,14 @@ assembler=module("identity_assemble","assemble-native.py")
 
 
 class IdentityInstaller(unittest.TestCase):
+    def test_password_policy_reconciles_and_is_idempotent(self):
+        with patch.object(boot, "json_request", return_value={"policy": {"minLength": 8, "hasUppercase": True, "hasLowercase": True, "hasNumber": True, "hasSymbol": True}}) as request:
+            boot.reconcile_password_policy("http://localhost", "token")
+            self.assertEqual(request.call_args_list[-1].args, ("http://localhost", "/admin/v1/policies/password/complexity", "token", boot.PASSWORD_POLICY, "PUT"))
+        with patch.object(boot, "json_request", return_value={"policy": {**boot.PASSWORD_POLICY, "minLength": 12}}) as request:
+            boot.reconcile_password_policy("http://localhost", "token")
+            self.assertEqual(request.call_count, 1)
+
     def test_plan_creates_nothing_and_starts_nothing(self):
         with tempfile.TemporaryDirectory() as temp:
             state=Path(temp)/"absent"
