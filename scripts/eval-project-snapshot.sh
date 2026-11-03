@@ -9,8 +9,9 @@
 #   PROJECT        project uuid that has the snapshot            (required)
 #   OTHER_PROJECT  project uuid without a snapshot, with a team workspace (optional; E5 is skipped without it)
 #   REPO           project source (default examples/local-projects/notes)
-#   STATE          dev state dir (default ~/.local/share/supabuild/dev)
-#   ORIGIN         Studio web origin (default http://localhost:28765)
+#   SUPABUILD_DEV_SLOT  the cargo dev stack slot (default 0); sets the defaults below
+#   STATE          dev state dir (default ~/.local/share/supabuild/dev, dev-<n> in slot n)
+#   ORIGIN         Studio web origin (default http://localhost:28765, +n*1000 in slot n)
 #   PROJECT_THREAD / OTHER_THREAD
 #                  thread uuids you already started (for example from the UI) in each project.
 #                  When set, the script does not start work itself and only observes them.
@@ -23,10 +24,14 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-STATE="${STATE:-$HOME/.local/share/supabuild/dev}"
+# packages/system/src/dev/layout.rs Slot: slot n adds n*1000 to ports and -n to names.
+SLOT="${SUPABUILD_DEV_SLOT:-0}"
+case "$SLOT" in [0-9]) ;; *) echo "SUPABUILD_DEV_SLOT must be 0-9" >&2; exit 2 ;; esac
+slot_name() { if [ "$SLOT" = 0 ]; then printf '%s' "$1"; else printf '%s-%s' "$1" "$SLOT"; fi; }
+STATE="${STATE:-$HOME/.local/share/supabuild/$(slot_name dev)}"
 REPO="${REPO:-examples/local-projects/notes}"
 case "$REPO" in /*) ;; *) REPO="$ROOT/$REPO" ;; esac
-ORIGIN="${ORIGIN:-http://localhost:28765}"
+ORIGIN="${ORIGIN:-http://localhost:$((28765 + SLOT * 1000))}"
 WAIT_SECONDS="${WAIT_SECONDS:-900}"
 PROJECT="${PROJECT:-}"
 OTHER_PROJECT="${OTHER_PROJECT:-}"
@@ -35,8 +40,8 @@ OTHER_THREAD="${OTHER_THREAD:-}"
 DELEGATE_PROMPT="${DELEGATE_PROMPT:-Start a delivery thread now to run the tests of this project and report the result. Use the accepted scope for this project.}"
 JOURNAL="$STATE/owner-journal.jsonl"
 OPENSHELL="$STATE/bin/0.1.6-system.1/openshell"
-GATEWAY="supabuild-dev"   # packages/system/src/dev/layout.rs GATEWAY
-TENANT="local-team"       # packages/system/src/dev/layout.rs TENANT
+GATEWAY="$(slot_name supabuild-dev)"   # layout.rs Slot::gateway
+TENANT="$(slot_name local-team)"       # layout.rs Slot::tenant
 TIMINGS="$STATE/eval-project-snapshot.timings"
 
 CYAN=$'\033[36m'; GREEN=$'\033[32m'; RED=$'\033[31m'; DIM=$'\033[2m'; OFF=$'\033[0m'
@@ -281,7 +286,7 @@ Build it as cargo dev does after PR #437 (sandboxes/native-agent/Dockerfile), th
     fail E2 "no thread was created in the project (Chief did not delegate; see request_thread notes)"
   fi
 
-  header "E3: cargo test --locked and cargo build --release --locked inside /sandbox/app (offline)"
+  header "E3: cargo test and release build in /sandbox/app, and cargo test in a clean clone (offline)"
   if [ -n "$sb" ]; then
     local t0 out bout rc=0 brc=0 test_s build_s
     t0=$SECONDS
@@ -292,10 +297,21 @@ Build it as cargo dev does after PR #437 (sandboxes/native-agent/Dockerfile), th
     printf '%s\n' "$bout" | tail -3
     build_s=$((SECONDS - t0))
     record_time e3_test_seconds "$test_s"; record_time e3_build_seconds "$build_s"
-    if [ "$rc" -eq 0 ] && [ "$brc" -eq 0 ] && grep -q 'test result: ok. 4 passed' <<<"$out"; then
-      pass E3 "test result: ok. 4 passed; cargo test ${test_s}s, release build ${build_s}s"
+    # A clone has only the tracked files, like a GitHub repository a thread clones into
+    # /sandbox/repos: no target/ and no dependencies. It must build from the snapshot's
+    # caches with a coding session's HOME. It is cloned beside /sandbox/repos, not into
+    # it, so later coding sessions of this thread still start where they would.
+    local cout crc=0
+    # shellcheck disable=SC2016 # $rc expands inside the sandbox.
+    cout="$(sbx "$sb" 'rm -rf /sandbox/.eval-clone && git clone -q /sandbox/app /sandbox/.eval-clone/app \
+      && cd /sandbox/.eval-clone/app && mkdir -p /sandbox/.coding/home \
+      && HOME=/sandbox/.coding/home cargo test --locked 2>&1; rc=$?; rm -rf /sandbox/.eval-clone; exit $rc')" || crc=$?
+    printf '%s\n' "$cout" | grep -E '^(test result|error)' | head -2
+    if [ "$rc" -eq 0 ] && [ "$brc" -eq 0 ] && [ "$crc" -eq 0 ] \
+      && grep -q 'test result: ok. 4 passed' <<<"$out" && grep -q 'test result: ok. 4 passed' <<<"$cout"; then
+      pass E3 "test result: ok. 4 passed in /sandbox/app and in a clean clone; cargo test ${test_s}s, release build ${build_s}s"
     else
-      fail E3 "cargo test exit=$rc, release build exit=$brc, '4 passed' lines=$(grep -c '4 passed' <<<"$out" || true)"
+      fail E3 "cargo test exit=$rc, release build exit=$brc, clone cargo test exit=$crc"
     fi
   else
     fail E3 "no usable E2 sandbox"

@@ -2,8 +2,9 @@
 //!
 //! A project commits `.system/sandbox.Dockerfile` (`ARG BASE` / `FROM ${BASE}`; the
 //! build context is the committed project tree). The recipe installs the toolchain and
-//! dependencies and places the project at [`APP_DIR`]. The result is recorded in a
-//! registry file (`snapshots.json`) that sandbox access and the minion owner read.
+//! fills dependency caches under `/sandbox` from the lockfiles; a project without a
+//! linked repository also places its source at [`APP_DIR`]. The result is recorded in
+//! a registry file (`snapshots.json`) that sandbox access and the minion owner read.
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -16,7 +17,8 @@ use std::{
 };
 use uuid::Uuid;
 
-/// Where the recipe must place the project inside the image.
+/// Where a project without a linked repository places its source inside the image
+/// (the thread image ships an example application there).
 pub const APP_DIR: &str = "/usr/local/share/system-minion/app";
 /// The entrypoint the base image provides; a snapshot must keep it.
 pub const ENTRYPOINT: &str = "/usr/local/bin/system-minion-entry";
@@ -138,8 +140,8 @@ impl Registry {
 }
 
 /// A digest of everything a snapshot build reads: the base image, the recipe and the
-/// project source (`source` is a git tree id, plus the content of any allowed
-/// uncommitted files). Each input is length-prefixed so inputs cannot run together.
+/// repository files the recipe copies (`source`, from [`source_id`]). Each input is
+/// length-prefixed so inputs cannot run together.
 pub fn fingerprint(base_id: &str, recipe: &[u8], source: &str) -> String {
     let mut hasher = Sha256::new();
     for part in [base_id.as_bytes(), recipe, source.as_bytes()] {
@@ -236,41 +238,115 @@ fn git(repo: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?)
 }
 
-/// The source identity of `repo`: the git tree of the repository, or of its
-/// subdirectory when `repo` is inside a larger repository. Uncommitted changes in
-/// that scope are refused, or with `allow_dirty` hashed into the identity.
-fn source_id(repo: &Path, allow_dirty: bool) -> Result<String> {
+/// The build-context paths the recipe reads: the sources of its `COPY` and `ADD`
+/// instructions, relative to the repository root. `None` means the whole repository:
+/// the recipe copies `.`, uses a wildcard or a path outside the root, or bind-mounts
+/// the context. A recipe that copies only its lockfiles is then rebuilt only when
+/// they change, not for every source commit.
+fn context_paths(recipe: &str) -> Option<Vec<String>> {
+    let joined = recipe.replace("\\\n", " ");
+    let mut paths = Vec::new();
+    for line in joined.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let Some((instruction, args)) = words.split_first() else {
+            continue;
+        };
+        if line.contains("--mount") && line.contains("type=bind") {
+            return None;
+        }
+        if !matches!(instruction.to_ascii_uppercase().as_str(), "COPY" | "ADD") {
+            continue;
+        }
+        if args.iter().any(|arg| arg.starts_with("--from")) {
+            continue; // Another stage or image, not the build context.
+        }
+        let args: Vec<&str> = args
+            .iter()
+            .copied()
+            .filter(|a| !a.starts_with("--"))
+            .collect();
+        let args: Vec<String> = match args.first() {
+            // The JSON form: COPY ["a", "b", "dest"].
+            Some(first) if first.starts_with('[') => serde_json::from_str(&args.join(" ")).ok()?,
+            _ => args.iter().map(|a| a.to_string()).collect(),
+        };
+        let Some((_, sources)) = args.split_last() else {
+            continue;
+        };
+        for source in sources {
+            if source.starts_with("<<") || source.contains("://") {
+                continue; // A heredoc is in the recipe; a URL is outside the repository.
+            }
+            let path = source.trim_start_matches("./").trim_end_matches('/');
+            if path.is_empty()
+                || path == "."
+                || path.starts_with('/')
+                || path.split('/').any(|part| part == "..")
+                || path.contains(['*', '?', '['])
+            {
+                return None;
+            }
+            paths.push(path.to_owned());
+        }
+    }
+    paths.sort_unstable();
+    paths.dedup();
+    Some(paths)
+}
+
+/// The source identity of `repo` for a recipe that reads `paths` (`None`: all of it):
+/// the git object of each path at HEAD (of the repository, or of its subdirectory when
+/// `repo` is inside a larger repository). Uncommitted changes to those paths are
+/// refused, or with `allow_dirty` hashed into the identity.
+fn source_id(repo: &Path, paths: Option<&[String]>, allow_dirty: bool) -> Result<String> {
     let prefix = git(repo, &["rev-parse", "--show-prefix"])?;
     let prefix = prefix.trim().trim_end_matches('/');
-    let rev = if prefix.is_empty() {
-        "HEAD^{tree}".to_owned()
-    } else {
-        format!("HEAD:{prefix}")
+    let object = |path: &str| {
+        let rev = match (prefix.is_empty(), path.is_empty()) {
+            (true, true) => "HEAD^{tree}".to_owned(),
+            (true, false) => format!("HEAD:{path}"),
+            (false, true) => format!("HEAD:{prefix}"),
+            (false, false) => format!("HEAD:{prefix}/{path}"),
+        };
+        // A path that is not committed has no object; only --allow-dirty accepts it.
+        git(repo, &["rev-parse", "--verify", "--quiet", &rev])
+            .map(|id| id.trim().to_owned())
+            .unwrap_or_default()
     };
-    // A directory that is not committed yet has no tree; only --allow-dirty accepts it.
-    let tree = git(repo, &["rev-parse", "--verify", "--quiet", &rev])
-        .map(|tree| tree.trim().to_owned())
-        .unwrap_or_default();
-    let changed = git(
-        repo,
-        &[
-            "ls-files",
-            "-z",
-            "-m",
-            "-o",
-            "--exclude-standard",
-            "--full-name",
-            ".",
-        ],
-    )?;
-    let staged = git(repo, &["diff", "--cached", "--name-only", "--", "."])?;
-    if !tree.is_empty() && changed.is_empty() && staged.trim().is_empty() {
+    // The whole repository is the one path "" (pathspec ".").
+    let whole = [String::new()];
+    let paths = paths.unwrap_or(&whole);
+    let tree: String = paths
+        .iter()
+        .map(|path| format!("{path}={}\n", object(path)))
+        .collect();
+    if paths.is_empty() {
+        return Ok(tree);
+    }
+    let pathspecs = paths
+        .iter()
+        .map(|path| if path.is_empty() { "." } else { path.as_str() });
+    let mut changed_args = vec![
+        "ls-files",
+        "-z",
+        "-m",
+        "-o",
+        "--exclude-standard",
+        "--full-name",
+        "--",
+    ];
+    changed_args.extend(pathspecs.clone());
+    let changed = git(repo, &changed_args)?;
+    let mut staged_args = vec!["diff", "--cached", "--name-only", "--"];
+    staged_args.extend(pathspecs);
+    let staged = git(repo, &staged_args)?;
+    if !tree.contains("=\n") && changed.is_empty() && staged.trim().is_empty() {
         return Ok(tree);
     }
     if !allow_dirty {
         bail!(
-            "{} has uncommitted changes. Commit them first, or pass --allow-dirty to \
-             fingerprint the working files as they are",
+            "{} has uncommitted changes in the snapshot recipe or the files it copies. Commit \
+             them first, or pass --allow-dirty to fingerprint the working files as they are",
             repo.display()
         );
     }
@@ -296,10 +372,22 @@ fn source_id(repo: &Path, allow_dirty: bool) -> Result<String> {
     Ok(format!("{tree}+dirty:{digest}"))
 }
 
+/// The committed tree of the project directory: `HEAD^{tree}` at the top level of a
+/// repository, or `HEAD:<prefix>` for a project inside a larger repository.
+fn project_tree(repo: &Path) -> Result<String> {
+    let prefix = git(repo, &["rev-parse", "--show-prefix"])?;
+    let prefix = prefix.trim().trim_end_matches('/');
+    Ok(if prefix.is_empty() {
+        "HEAD^{tree}".to_owned()
+    } else {
+        format!("HEAD:{prefix}")
+    })
+}
+
 /// Runs `docker build` for the recipe. A clean source builds from `git archive` of
-/// the fingerprinted tree, so the context is exactly what the fingerprint covers and
-/// ignored build output (`target/`, `node_modules/`) is never sent. A dirty source
-/// (`--allow-dirty`) builds from the working directory.
+/// the project's committed tree, so ignored build output (`target/`, `node_modules/`)
+/// is never sent; the fingerprint covers the files the recipe copies from it. A dirty
+/// source (`--allow-dirty`) builds from the working directory.
 fn docker_build(repo: &Path, source: &str, args: &[&str]) -> Result<String> {
     let mut build = Command::new("docker");
     build.env("DOCKER_BUILDKIT", "1").arg("build").args(args);
@@ -312,11 +400,13 @@ fn docker_build(repo: &Path, source: &str, args: &[&str]) -> Result<String> {
     }
     // From a subdirectory, `git archive` keeps only that subdirectory's path inside
     // the tree, which for a subdirectory tree is empty. Run it from the top level.
+    // The fingerprint (`source`) is not a tree-ish; archive the project tree itself.
+    let tree = project_tree(repo)?;
     let top = git(repo, &["rev-parse", "--show-toplevel"])?;
     let mut archive = Command::new("git")
         .arg("-C")
         .arg(top.trim())
-        .args(["archive", "--format=tar", source])
+        .args(["archive", "--format=tar", &tree])
         .stdout(Stdio::piped())
         .spawn()
         .context("git is required")?;
@@ -328,7 +418,7 @@ fn docker_build(repo: &Path, source: &str, args: &[&str]) -> Result<String> {
         .output()
         .context("docker is required")?;
     if !archive.wait()?.success() {
-        bail!("`git archive {source}` failed in {}", repo.display());
+        bail!("`git archive {tree}` failed in {}", repo.display());
     }
     finish("docker build", output)
 }
@@ -466,7 +556,13 @@ pub fn build(request: &Request) -> Result<Entry> {
     })?;
     let base_id = docker(&["image", "inspect", "--format", "{{.Id}}", &request.base])
         .with_context(|| format!("base image {} is not available locally", request.base))?;
-    let source = source_id(&repo, request.allow_dirty)?;
+    // A clean build uses the committed recipe inside the archive, so an uncommitted
+    // recipe must count as a change like the files it copies.
+    let paths = context_paths(&String::from_utf8_lossy(&recipe)).map(|mut paths| {
+        paths.push(RECIPE.to_owned());
+        paths
+    });
+    let source = source_id(&repo, paths.as_deref(), request.allow_dirty)?;
     let wanted = Entry {
         project: request.project,
         template: template_name(request.project),
@@ -599,6 +695,47 @@ mod tests {
     }
 
     #[test]
+    fn context_paths_are_what_the_recipe_copies() {
+        let notes =
+            include_str!("../../../examples/local-projects/notes/.system/sandbox.Dockerfile");
+        assert_eq!(
+            context_paths(notes).unwrap(),
+            [
+                ".gitignore",
+                "Cargo.lock",
+                "Cargo.toml",
+                "rust-toolchain.toml",
+                "src"
+            ]
+        );
+        let node =
+            include_str!("../../../examples/local-projects/hello-node/.system/sandbox.Dockerfile");
+        assert_eq!(
+            context_paths(node).unwrap(),
+            [
+                ".gitignore",
+                "index.js",
+                "package-lock.json",
+                "package.json",
+                "test"
+            ]
+        );
+        // Flags, the JSON form and continued lines; other stages and heredocs are skipped.
+        let recipe = "COPY --chown=1:1 ./Cargo.lock \\\n  web/ /a/\n\
+                      ADD [\"x y\", \"/b\"]\nCOPY --from=build /out /c\nCOPY <<EOF /d\n";
+        assert_eq!(context_paths(recipe).unwrap(), ["Cargo.lock", "web", "x y"]);
+        // Anything that may read the whole context hashes the whole repository.
+        for whole in [
+            "COPY . /app",
+            "COPY src/*.rs /app/",
+            "COPY ../shared /x",
+            "RUN --mount=type=bind,target=/s make",
+        ] {
+            assert_eq!(context_paths(whole), None, "{whole}");
+        }
+    }
+
+    #[test]
     fn template_name_fits_the_gateway_limit() {
         let id = Uuid::parse_str("0b6f2a1e-4c3d-4e5f-8a9b-0c1d2e3f4a5b").unwrap();
         assert_eq!(template_name(id), "snap-0b6f2a1e4c3d4e");
@@ -645,6 +782,66 @@ mod tests {
             }
         });
         assert_eq!(Registry::load(&path).unwrap().snapshots.len(), 16);
+    }
+
+    /// The build context is `git archive` of the project tree. The fingerprint is not a
+    /// tree-ish, so archiving it failed for every committed build (found when #429's
+    /// archive context met #454's path fingerprint).
+    #[test]
+    fn the_committed_project_tree_is_what_git_archive_sends() {
+        let directory = tempfile::tempdir().unwrap();
+        let top = directory.path();
+        let run = |dir: &Path, args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        run(top, &["init", "-q"]);
+        let project = top.join("examples/app");
+        fs::create_dir_all(project.join(".system")).unwrap();
+        fs::write(project.join(RECIPE), "FROM scratch\n").unwrap();
+        fs::write(project.join("Cargo.lock"), "lock\n").unwrap();
+        fs::write(top.join("outside.txt"), "not in the context\n").unwrap();
+        run(top, &["add", "-A"]);
+        run(
+            top,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "x",
+            ],
+        );
+        assert_eq!(project_tree(&project).unwrap(), "HEAD:examples/app");
+        assert_eq!(project_tree(top).unwrap(), "HEAD^{tree}");
+        let archive = Command::new("git")
+            .arg("-C")
+            .arg(top)
+            .args(["archive", "--format=tar", &project_tree(&project).unwrap()])
+            .output()
+            .unwrap();
+        assert!(archive.status.success());
+        let listing = String::from_utf8_lossy(&archive.stdout);
+        assert!(listing.contains(".system/sandbox.Dockerfile") && listing.contains("Cargo.lock"));
+        assert!(!listing.contains("outside.txt"));
+        // The fingerprint string is not something git can archive.
+        let source = source_id(&project, Some(&["Cargo.lock".to_owned()]), false).unwrap();
+        let rejected = Command::new("git")
+            .arg("-C")
+            .arg(top)
+            .args(["archive", "--format=tar", &source])
+            .output()
+            .unwrap();
+        assert!(!rejected.status.success());
     }
 
     #[test]

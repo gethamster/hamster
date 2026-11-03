@@ -48,29 +48,49 @@ is reserved for the external bootstrap stage. Neither is a deployment hook.
 ## Project snapshot recipe
 
 A project can commit `.system/sandbox.Dockerfile`. It builds that project's
-sandbox snapshot: the thread image plus the toolchain and dependencies the
-project needs. See `notes/.system/sandbox.Dockerfile` (Rust) and
+sandbox snapshot: the thread image plus the toolchain and the dependency caches
+the project needs. The snapshot prepares the environment, not the source: a
+project with linked GitHub repositories gets their source when the thread clones
+them into `/sandbox/repos`. See `notes/.system/sandbox.Dockerfile` (Rust) and
 `hello-node/.system/sandbox.Dockerfile` (Node).
 
 Rules:
 
 - Start with `ARG BASE` and `FROM ${BASE}`. The builder supplies the thread image.
-- The build context is the committed project tree (`git archive`), so ignored files such as `target/` and `node_modules/` are never sent. With `--allow-dirty` it is the working directory. Use `COPY` paths relative to the project root.
-- Put the project at `/usr/local/share/system-minion/app/`. Do not change the
-  base image's entrypoint (`/usr/local/bin/system-minion-entry`).
+- The build context is the committed project tree (`git archive`), so ignored files
+  such as `target/` and `node_modules/` are never sent. With `--allow-dirty` it is the
+  working directory. Use `COPY` paths relative to the project root. For a project with
+  a linked repository, build from a checkout of its default branch, so the caches
+  match the lockfiles threads clone.
 - Install every tool the project needs. The thread image has `node` but not `npm`;
   Hello Node installs the `npm` of that exact Node release.
-- Keep dependencies inside the app tree (Notes uses `cargo vendor` and
-  `.cargo/config.toml`; Hello Node runs `npm ci` and sets `offline=true` in its
-  `.npmrc`). Thread sandboxes are offline.
+- Fill the dependency caches under `/sandbox` from the lockfiles, owned by
+  `1000:1000`, and add configuration that keeps the package manager offline and
+  that applies whatever `HOME` is (the agent runs with `HOME=/sandbox`, coding
+  sessions with another `HOME`). Thread sandboxes are offline, and the image's
+  `/sandbox` content is in each new thread environment.
+  - Rust: `cargo vendor --locked /sandbox/.cargo/vendor` and its source
+    replacement plus `[net] offline = true` in `/sandbox/.cargo/config.toml`.
+    Cargo reads that file in every directory under `/sandbox`.
+  - npm: `npm ci --cache /sandbox/.npm`, then `cache=/sandbox/.npm` and
+    `offline=true` in npm's global config (`npm config get globalconfig`).
+
+  A thread that adds a dependency the cache does not hold gets the package
+  manager's offline error (cargo "no matching package", npm `ENOTCACHED`).
+  Rebuild the snapshot from the new lockfile.
+- Copy the lockfiles and manifests and fill the caches first. Copy only the files
+  that step needs: the builder fingerprints the base image, the recipe and the
+  files the recipe copies, so a code-only commit needs no rebuild while a
+  lockfile change does.
+- Only a project without a linked repository puts its source at
+  `/usr/local/share/system-minion/app/`, after the cache step. The thread copies it
+  to `/sandbox/app`, a local git repository, on first boot. Copy the project's
+  `.gitignore` with it, so the commit holds no build output or `node_modules`.
+  This source is a build input, so a change to it rebuilds the snapshot.
+- Do not change the base image's entrypoint (`/usr/local/bin/system-minion-entry`).
 - Do not assume an architecture. The builder builds for the platform of the
   thread image (`linux/arm64` locally, `linux/amd64` in release), so download
   tools for `uname -m`.
-- Copy the project's `.gitignore` and add the generated dependencies to it. The
-  thread commits the app tree to a local git repository on first boot, so
-  without it the commit holds build output and vendored dependencies.
-- Copy the lockfile and manifests first and install dependencies in that layer.
-  Copy source last. The dependency layer is then reused until the lockfile changes.
 - End with `WORKDIR /sandbox`, and do not set `USER`, `ENTRYPOINT`, `CMD` or `ENV`.
   The sandbox policy makes the image's working directory writable, so a different
   `WORKDIR` makes `/sandbox` read-only and the thread cannot start. Sandboxes keep
@@ -85,8 +105,10 @@ cargo dev snapshot <project-uuid> examples/local-projects/notes
 ```
 
 This uses the stack's thread image and writes `snapshots.json` in the dev state
-directory. The repository must be committed (or pass `--allow-dirty`). If the base
-image, recipe and source are unchanged, the command prints "snapshot up to date".
+directory. The files the recipe copies must be committed (or pass `--allow-dirty`).
+If the base image, the recipe and those files are unchanged, the command prints
+"snapshot up to date". A recipe that copies `.`, uses a wildcard or bind-mounts
+the build context is fingerprinted on the whole repository.
 Restart `cargo dev up` to apply the snapshot; there is no hot reload.
 
 Each registry entry records its base image ID and repository path. When

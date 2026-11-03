@@ -1,7 +1,7 @@
 # Project snapshot recipe. `system snapshot build` passes BASE (the pinned
 # thread-minion image) and uses the committed project tree as the build context.
-# Thread sandboxes have no package-registry access, so everything a thread needs
-# to test this project is installed here.
+# Thread sandboxes have no package-registry access, so the toolchain and a cache
+# of every dependency in the lockfile are installed here.
 ARG BASE
 FROM ${BASE}
 
@@ -18,22 +18,27 @@ RUN version=$(node --version) \
  && ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
+# Dependency cache: npm's cache under /sandbox, filled by `npm ci` from the
+# lockfile, and npm's global config (/usr/local/etc/npmrc) that points every user
+# at it and keeps npm offline. A global config applies whatever HOME is (coding
+# sessions use another HOME), so `npm ci` in any clone of the project installs
+# offline. This layer is reused while the lockfile is unchanged.
+COPY package.json package-lock.json /tmp/deps/
+RUN cd /tmp/deps && npm ci --no-audit --no-fund --cache /sandbox/.npm \
+ && printf 'cache=/sandbox/.npm\noffline=true\naudit=false\nfund=false\nupdate-notifier=false\n' \
+    > "$(npm config get globalconfig)" \
+ && chown -R 1000:1000 /sandbox/.npm && rm -rf /tmp/deps
+
+# The example application, for threads of a project without a linked repository.
+# A project with a linked repository stops here: threads clone its source.
 ARG APP=/usr/local/share/system-minion/app
 WORKDIR ${APP}
 RUN rm -rf ${APP} && mkdir -p ${APP}
-
-# Dependencies first: this layer is reused while package-lock.json is unchanged.
-# The .npmrc then keeps npm offline in the thread. The thread commits the app tree
-# to git, so git ignores the generated files.
-COPY package.json package-lock.json .gitignore ./
-RUN npm ci --no-audit --no-fund --cache /tmp/npm-cache && rm -rf /tmp/npm-cache \
- && printf 'offline=true\naudit=false\nfund=false\nupdate-notifier=false\n' > .npmrc \
- && printf '/.npmrc\n' >> .gitignore
-
-# Source last.
-COPY index.js ./
+# The thread commits the app tree to git, so git ignores node_modules (.gitignore).
+COPY package.json package-lock.json .gitignore index.js ./
 COPY test ./test
-RUN chown -R 1000:1000 ${APP}
+# Installed from the cache, offline, so `npm test` works at once.
+RUN npm ci && rm -rf /sandbox/.npm/_logs && chown -R 1000:1000 ${APP}
 
 # The sandbox policy makes the image's working directory writable; keep the base's.
 WORKDIR /sandbox
