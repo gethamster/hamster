@@ -99,7 +99,7 @@
 .workspace-nav .nav-content-compact .nav-title-row { min-width: 0; }
 .workspace-nav[data-collapsed="true"] .desktop-navigation { gap: var(--space-4); align-items: center; }
 .workspace-nav[data-collapsed="true"] .account-menu-anchor { align-self: center; }
-.workspace-nav[data-collapsed="true"] .nav-expand,
+.workspace-nav[data-collapsed="true"] .nav-brand-compact,
 .workspace-nav .nav-content-compact .system-navigation > button,
 .workspace-nav .nav-content-compact .nav-title-row > button {
   flex: 0 0 auto;
@@ -110,15 +110,13 @@
   justify-content: center;
   align-self: center;
 }
-.nav-expand {
-  position: relative;
-  flex-shrink: 0;
-}
-.nav-expand .nav-open-icon { display: none; }
-.nav-expand:hover .nav-logo-icon,
-.nav-expand:focus-visible .nav-logo-icon { display: none; }
-.nav-expand:hover .nav-open-icon,
-.nav-expand:focus-visible .nav-open-icon { display: block; }
+.nav-brand-compact { display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.nav-project { display: grid; gap: var(--space-1); margin-bottom: var(--space-4); min-width: 0; }
+.nav-project-label { padding-inline: var(--space-1_5); color: var(--text-muted); font-size: var(--text-meta); }
+.nav-project .pill-picker-trigger { width: 100%; min-width: 0; justify-content: space-between; }
+.nav-project .pill-picker-trigger > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-project-compact { margin: 0; }
+.nav-project-compact .pill-picker-trigger { width: var(--height-control); padding: 0; justify-content: center; }
 .workspace-nav .nav-resize-handle {
   position: absolute;
   top: 50%;

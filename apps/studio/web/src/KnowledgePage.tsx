@@ -104,9 +104,6 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
         search={<SearchInput label="Search knowledge" value={query} onChange={setQuery} />}
         filters={[{ ariaLabel: "Filter knowledge status", singularLabel: "Status", pluralLabel: "Statuses", values: standing, onChange: setStanding,
           options: standings.filter(([value]) => value).map(([value, label]) => ({ value, label })) }]}
-        pickers={projects.length ? [{ ariaLabel: "Project", value: route.project || "",
-          onChange: project => { setCreating(false); selectProject(project); window.location.hash = knowledgeHash({ project }); },
-          options: projects.map(p => ({ value: p.id, label: p.name })) }] : []}
         toolbarActions={<ListDisplay view={layout === "table" ? "table" : "grid"} onView={value => setLayout(value === "table" ? "table" : "grid")}
           viewLabel="Knowledge view" views={[{ value: "grid", label: "Grid", icon: Grid2X2 }, { value: "table", label: "Table", icon: Table2 }]} />}>
         {error && <p role="alert">{error}</p>}

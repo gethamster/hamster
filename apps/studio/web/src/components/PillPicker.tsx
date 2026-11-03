@@ -1,4 +1,4 @@
-import { useState, type RefObject } from "react";
+import { useState, type RefObject, type ReactNode } from "react";
 import { Select } from "@base-ui/react/select";
 import { Combobox } from "@base-ui/react/combobox";
 import { Check, ChevronDown } from "lucide-react";
@@ -22,21 +22,22 @@ export type PillPickerProps = {
   placeholder?: string;
   variant?: "compact" | "field";
   searchable?: boolean;
+  compactIcon?: ReactNode;
   portalContainer?: HTMLElement | RefObject<HTMLElement | null> | null;
 };
 
 export function PillPicker({ value, defaultValue, onChange, options, ariaLabel, disabled = false, autoFocus, portalContainer,
-  name, form, id, required, placeholder, variant = "compact", searchable = false }: PillPickerProps) {
+  name, form, id, required, placeholder, variant = "compact", searchable = false, compactIcon }: PillPickerProps) {
   const field = variant === "field";
   if (searchable) return <SearchablePillPicker {...{value,defaultValue,onChange,options,ariaLabel,disabled,autoFocus,portalContainer,name,form,id,required,placeholder,variant}} />;
   return (
     <Select.Root value={value} defaultValue={defaultValue} items={options} disabled={disabled}
       name={name} form={form} id={id} required={required}
       onValueChange={(next) => { if (next !== null) onChange?.(next); }}>
-      <Select.Trigger className={`pill-picker-trigger${field ? " pill-picker-field" : ""}`} aria-label={ariaLabel} autoFocus={autoFocus}
+      <Select.Trigger className={`pill-picker-trigger${field ? " pill-picker-field" : ""}${compactIcon ? " pill-picker-icon" : ""}`} aria-label={ariaLabel} title={compactIcon ? ariaLabel : undefined} autoFocus={autoFocus}
         render={<Button size="sm" variant={field ? "outline" : "secondary"} />}>
-        <Select.Value placeholder={placeholder} />
-        <Select.Icon><ChevronDown size={14} /></Select.Icon>
+        <Select.Value placeholder={placeholder} className={compactIcon ? "sr-only" : undefined} />
+        <Select.Icon>{compactIcon || <ChevronDown size={14} />}</Select.Icon>
       </Select.Trigger>
       <Select.Portal container={portalContainer}>
         <Select.Positioner alignItemWithTrigger={false} align="start" sideOffset={4} collisionPadding={16} className={`pill-picker-positioner${field ? " pill-picker-field-positioner" : ""}`}>

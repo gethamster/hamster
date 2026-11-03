@@ -2,6 +2,7 @@ import { HamsterLogo } from "./HamsterLogo";
 import { AccountMenu } from "./AccountMenu";
 import { PinnedNavigationItem } from "./PinnedNavigationItem";
 import { ResizeHandle } from "./ResizeHandle";
+import { ProjectPicker } from "./ProjectPicker";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
   Library,
@@ -9,7 +10,6 @@ import {
   X,
   MessagesSquare,
   MessageCircle,
-  PanelLeftOpen,
   Plus,
 } from "lucide-react";
 import { Dialog } from "@base-ui/react/dialog";
@@ -43,6 +43,9 @@ export function WorkspaceNavigation({
   onKnowledge,
   orgId,
   onOrganizationChange,
+  projects,
+  projectId,
+  onProjectChange,
 }: {
   creating: boolean;
   systemActive: boolean;
@@ -58,6 +61,9 @@ export function WorkspaceNavigation({
   onKnowledge?: () => void;
   orgId: string;
   onOrganizationChange: (id: string) => void;
+  projects: { id: string; name: string }[];
+  projectId: string;
+  onProjectChange: (id: string) => void;
   onNewThread: () => void;
   onSystem: () => void;
   onThreads: () => void;
@@ -200,6 +206,7 @@ export function WorkspaceNavigation({
   const accountMenu = <AccountMenu orgId={orgId}
     onOrganizationChange={id => navigate(() => onOrganizationChange(id))}
     onSettings={() => navigate(onSettings)} />;
+  const projectPicker = (compact = false) => <ProjectPicker projects={projects} value={projectId} onChange={onProjectChange} compact={compact} />;
   return (
     <aside
       ref={navigation}
@@ -223,6 +230,7 @@ export function WorkspaceNavigation({
         <div className="nav-brand" role="img" aria-label="Hamster">
           <HamsterLogo className="nav-logo-icon size-5" size={20} aria-hidden="true" />
         </div>
+        {projectPicker(true)}
         <Button
           variant={creating ? "secondary" : "ghost"}
           size="icon"
@@ -250,6 +258,7 @@ export function WorkspaceNavigation({
                 <X size={20} />
               </Dialog.Close>
             </div>
+            {projectPicker()}
             {navigationContent()}
             {accountMenu}
           </Dialog.Popup>
@@ -257,28 +266,15 @@ export function WorkspaceNavigation({
       </Dialog.Root>
       <div className="desktop-navigation">
         {!showContent ? (
-          <div className="nav-brand-compact">
-          <Button
-            className="nav-expand"
-            variant="ghost"
-            size="icon"
-            aria-label="Open menu"
-            title="Open menu"
-            onClick={() => changeCollapsed(false)}
-          >
+          <div className="nav-brand-compact" role="img" aria-label="Hamster">
             <HamsterLogo className="nav-logo-icon size-5" size={20} aria-hidden="true" />
-            <PanelLeftOpen
-              className="nav-open-icon size-5"
-              size={20}
-              aria-hidden="true"
-            />
-          </Button>
           </div>
         ) : (
           <div className="nav-brand" role="img" aria-label="Hamster">
             <HamsterLogo className="nav-logo-icon size-5" size={20} aria-hidden="true" />
           </div>
         )}
+        {projectPicker(!showContent)}
         {navigationContent(!showContent)}
         {accountMenu}
       </div>

@@ -200,6 +200,9 @@ function WorkspaceApp() {
       <SettingsPanel orgId={orgId} open={settingsOpen} onOpenChange={open => { setSettingsOpen(open); if (!open) setSettingsInitialPage(undefined); }} initialPage={settingsInitialPage} />
       <WorkspaceNavigation
         orgId={orgId}
+        projects={availableProjects}
+        projectId={projectId}
+        onProjectChange={id => { setProjectId(id); if (section === "Knowledge") window.location.hash = `knowledge&project=${encodeURIComponent(id)}`; }}
         onOrganizationChange={id => {
           if (!session.organizations.some(org => org.id === id) || id === orgId) return;
           organizationGeneration.current += 1;
@@ -340,9 +343,6 @@ function WorkspaceApp() {
           <section className="detail-pane">
             {creating ? (
               <NewThreadPage
-                projects={session.projects.filter(project=>project.orgId===orgId)}
-                projectId={projectId}
-                onProjectChange={setProjectId}
                 value={idea}
                 onChange={setIdea}
                 onSubmit={() => void create()}
