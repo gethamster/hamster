@@ -281,7 +281,7 @@ Build it as cargo dev does after PR #437 (sandboxes/native-agent/Dockerfile), th
     fail E2 "no thread was created in the project (Chief did not delegate; see request_thread notes)"
   fi
 
-  header "E3: cargo test --locked and cargo build --release --locked inside /sandbox/app (offline)"
+  header "E3: cargo test and release build in /sandbox/app, and cargo test in a clean clone (offline)"
   if [ -n "$sb" ]; then
     local t0 out bout rc=0 brc=0 test_s build_s
     t0=$SECONDS
@@ -292,10 +292,21 @@ Build it as cargo dev does after PR #437 (sandboxes/native-agent/Dockerfile), th
     printf '%s\n' "$bout" | tail -3
     build_s=$((SECONDS - t0))
     record_time e3_test_seconds "$test_s"; record_time e3_build_seconds "$build_s"
-    if [ "$rc" -eq 0 ] && [ "$brc" -eq 0 ] && grep -q 'test result: ok. 4 passed' <<<"$out"; then
-      pass E3 "test result: ok. 4 passed; cargo test ${test_s}s, release build ${build_s}s"
+    # A clone has only the tracked files, like a GitHub repository a thread clones into
+    # /sandbox/repos: no target/ and no dependencies. It must build from the snapshot's
+    # caches with a coding session's HOME. It is cloned beside /sandbox/repos, not into
+    # it, so later coding sessions of this thread still start where they would.
+    local cout crc=0
+    # shellcheck disable=SC2016 # $rc expands inside the sandbox.
+    cout="$(sbx "$sb" 'rm -rf /sandbox/.eval-clone && git clone -q /sandbox/app /sandbox/.eval-clone/app \
+      && cd /sandbox/.eval-clone/app && mkdir -p /sandbox/.coding/home \
+      && HOME=/sandbox/.coding/home cargo test --locked 2>&1; rc=$?; rm -rf /sandbox/.eval-clone; exit $rc')" || crc=$?
+    printf '%s\n' "$cout" | grep -E '^(test result|error)' | head -2
+    if [ "$rc" -eq 0 ] && [ "$brc" -eq 0 ] && [ "$crc" -eq 0 ] \
+      && grep -q 'test result: ok. 4 passed' <<<"$out" && grep -q 'test result: ok. 4 passed' <<<"$cout"; then
+      pass E3 "test result: ok. 4 passed in /sandbox/app and in a clean clone; cargo test ${test_s}s, release build ${build_s}s"
     else
-      fail E3 "cargo test exit=$rc, release build exit=$brc, '4 passed' lines=$(grep -c '4 passed' <<<"$out" || true)"
+      fail E3 "cargo test exit=$rc, release build exit=$brc, clone cargo test exit=$crc"
     fi
   else
     fail E3 "no usable E2 sandbox"
