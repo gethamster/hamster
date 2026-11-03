@@ -70,9 +70,11 @@ export function useThreadViewState<T extends string>(
   });
   useEffect(() => {
     const save = () => {
-      sessions.set(scopedId, { ...latest.current });
+      // Until a clamped restore lands, the saved offset is the one still to restore.
+      const state = { ...latest.current, scroll: pendingScroll.current ?? latest.current.scroll };
+      sessions.set(scopedId, state);
       try {
-        sessionStorage.setItem(key, JSON.stringify(latest.current));
+        sessionStorage.setItem(key, JSON.stringify(state));
       } catch {
         /* Retain in memory when storage is unavailable. */
       }
