@@ -5,8 +5,10 @@
 .detail-row-body { margin-top: var(--space-2); display: grid; gap: var(--space-3); }
 .detail-row-body p { margin: 0; overflow-wrap: anywhere; }
 .evidence-disclosure { font-size: var(--text-body); line-height: var(--text-body--line-height); color: var(--text-secondary); }
-.evidence-disclosure summary { display: inline-flex; align-items: center; gap: var(--space-1_5); list-style: none; border-radius: var(--radius-pill); padding: var(--space-1_5) var(--space-3); background: var(--hover-solid); }
+.evidence-disclosure summary { display: inline-flex; align-items: center; gap: var(--space-1_5); min-width: 0; max-width: 100%; list-style: none; border-radius: var(--radius-pill); padding: var(--space-1_5) var(--space-3); background: var(--hover-solid); }
 .evidence-disclosure summary svg { flex-shrink: 0; }
+/* One line: long labels (file names) end in an ellipsis; the full text is the summary's tooltip and, where it matters, in the body. */
+.evidence-disclosure-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .evidence-disclosure summary:is(:hover, :focus-visible) { background: var(--hover-secondary); }
 .evidence-disclosure summary::-webkit-details-marker { display: none; }
 .evidence-disclosure[open] summary svg { transform: rotate(90deg); }
