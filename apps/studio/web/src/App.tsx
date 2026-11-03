@@ -80,6 +80,7 @@ function WorkspaceApp() {
   const [items,setItems] = useState<Thread[]>([]);
   const itemsRef = useRef(items); itemsRef.current = items;
   const [loading,setLoading] = useState(true);
+  const [loaded,setLoaded] = useState(false);
   const [pending,setPending] = useState(false);
   const [notice,setNotice] = useState("");
   const [navigationKey,setNavigationKey] = useState(0);
@@ -106,12 +107,12 @@ function WorkspaceApp() {
   }
   useEffect(()=>{
     let disposed=false;
-    setItems([]);setLoading(true);
+    setItems([]);setLoading(true);setLoaded(false);
     const refresh=async()=>{
       if(!orgId){setLoading(false);return;}
       try {
         const response=await request(`/api/v1/threads?orgId=${encodeURIComponent(orgId)}`);
-        if(!disposed){setItems(previous=>{const incoming=Array.isArray(response)?response:response.threads||[];const next=incoming.map((item:any)=>{const current=previous.find(value=>value.id===item.id);return current&&current.version>item.version?current:item;});return next.length===previous.length&&next.every((item:any,index:number)=>item.id===previous[index].id&&item.version===previous[index].version)?previous:next;});setLoading(false);}
+        if(!disposed){setItems(previous=>{const incoming=Array.isArray(response)?response:response.threads||[];const next=incoming.map((item:any)=>{const current=previous.find(value=>value.id===item.id);return current&&current.version>item.version?current:item;});return next.length===previous.length&&next.every((item:any,index:number)=>item.id===previous[index].id&&item.version===previous[index].version)?previous:next;});setLoading(false);setLoaded(true);}
       } catch(error){if(!disposed){setNotice((error as Error).message);setLoading(false);}}
     };
     void refresh();
@@ -329,7 +330,8 @@ function WorkspaceApp() {
               </section>}
               {intelligence.error&&<p role="alert">{intelligence.error}</p>}
               {loading && <p role="status">Loading threads…</p>}
-              {!loading && !visible.length && !visibleNativeRecords.length && (listItems.length || intelligence.records.length
+              {/* Empty states describe a list that loaded; a failed load shows its error in the notice and keeps retrying. */}
+              {loaded && !visible.length && !visibleNativeRecords.length && (listItems.length || intelligence.records.length
                 ? <EmptyList message="No matching threads." action={{ label: "Reset filters", onClick: () => { setQuery(""); setFilter("All"); setGroup("None"); changeListPreference({type: "all"}); } }} />
                 : <EmptyList message="No threads yet." action={{ label: "New thread", disabled: !orgId, onClick: () => startThread() }} />)}
             </div>
