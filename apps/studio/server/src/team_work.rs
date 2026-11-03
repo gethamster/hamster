@@ -565,7 +565,8 @@ pub(crate) async fn native(
 }
 /// `team.delegate`: Chief starts thread work for its member, bound at one exact
 /// revision to an accepted scope, every applicable accepted decision and the
-/// accepted method (ADR 0007). Replays return the same thread.
+/// accepted method (ADR 0007). Without scopeId the request becomes the scope.
+/// Replays return the same thread.
 pub(crate) async fn delegate(
     state: &AppState,
     context: &ExecutionContext,
@@ -576,9 +577,16 @@ pub(crate) async fn delegate(
     crate::integrations::operations::validate_operation(op)?;
     let title = text(args, "title", 200)?;
     let message = text(args, "message", 12000)?;
-    let scope: Uuid = serde_json::from_value(args["scopeId"].clone()).map_err(|_| {
-        AppError::Invalid("Provide scopeId, the accepted scope document's stable ID.".into())
-    })?;
+    // Without scopeId, System drafts the scope from this request (see below).
+    let scope: Option<Uuid> = match args.get("scopeId").filter(|v| !v.is_null()) {
+        Some(value) => Some(serde_json::from_value(value.clone()).map_err(|_| {
+            AppError::Invalid(
+                "scopeId must be the accepted scope document's stable ID; omit it to scope this request."
+                    .into(),
+            )
+        })?),
+        None => None,
+    };
     let references = knowledge_bundle::requested(args)?;
     // The member's own live grant: the session's, or their single active grant in
     // this project. Ambiguity is refused rather than choosing another authority.
@@ -639,9 +647,26 @@ pub(crate) async fn delegate(
         }
         return receipt(state, row.get("thread_id"), true).await;
     }
-    let mut binding =
-        crate::knowledge_files::context::bind(state, &grant, scope, &format!("{title}\n{message}"))
-            .await?;
+    // A small, clear request is its own scope: System publishes it as the
+    // member's proposal and accepts it with their approve authority, keeping the
+    // accepted-scope record delivery binds to. Replays reuse the same document.
+    let (scope, request) = match scope {
+        Some(scope) => (scope, format!("{title}\n{message}")),
+        None => (
+            crate::knowledge_files::request_scope::accepted(
+                state,
+                &grant,
+                context.automation_grant_id.is_some(),
+                &format!("{conversation}:{op}"),
+                title,
+                message,
+            )
+            .await?,
+            // The scope document already carries the message.
+            title.to_owned(),
+        ),
+    };
+    let mut binding = crate::knowledge_files::context::bind(state, &grant, scope, &request).await?;
     let revision: Uuid = serde_json::from_value(binding["revision"].clone())
         .map_err(|_| AppError::Unavailable("The knowledge binding has no revision.".into()))?;
     binding["references"] =
@@ -978,6 +1003,8 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod delegation_tests;
 #[cfg(test)]
 mod delivery_tests;
 pub(crate) mod knowledge_bundle;

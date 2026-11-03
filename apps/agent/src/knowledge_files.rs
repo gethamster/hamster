@@ -927,7 +927,10 @@ pub struct Delegate {
     pub message: String,
     /// Stable ID of the accepted scope document the thread must deliver. System
     /// binds every applicable accepted decision and the method at that revision.
-    pub scope_id: String,
+    /// Omit it for a small, clear request: System drafts the scope from title and
+    /// message and accepts it when the requesting member may approve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_id: Option<String>,
     /// Optional published knowledge file IDs the minion should have on hand. System pins
     /// them at the bound revision and places them, with the scope, decisions and method,
     /// read-only at /sandbox/knowledge in the minion's sandbox.

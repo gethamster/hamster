@@ -25,6 +25,7 @@ const EXCERPT: usize = 1200;
 /// records themselves are never dropped (ADR 0010).
 const REQUIRED_EXCERPTS: usize = 24_000;
 const MAX_SEEDS: usize = 20;
+const REQUEST_LIMIT: usize = 8000;
 /// A hit is relevant when it scores near the best match and above a floor, so an
 /// unrelated accepted decision is not swept in by a stray shared word.
 const RELATIVE: f64 = 0.35;
@@ -113,7 +114,7 @@ pub(super) async fn prepare(
     let input: Prepare = serde_json::from_value(args.clone()).map_err(|_| {
         invalid("Provide the feature request text, an optional revision and optional seed document IDs.")
     })?;
-    if input.request.trim().is_empty() || input.request.len() > 8000 {
+    if input.request.trim().is_empty() || input.request.len() > REQUEST_LIMIT {
         return Err(invalid("Provide a feature request up to 8000 characters."));
     }
     if input.seeds.len() > MAX_SEEDS {
@@ -357,10 +358,20 @@ pub(crate) async fn bind(
         .concept
         .as_ref()
         .map_or(node.content.clone(), |c| format!("{} {}", c.title, c.body));
+    // The text only ranks supporting material; the seeded scope fixes the
+    // required guidance, so a long scope is cut to the request limit.
+    let mut text = format!("{request}\n{scope_text}");
+    if text.len() > REQUEST_LIMIT {
+        let mut end = REQUEST_LIMIT;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
     let package = prepare(
         state,
         &authority,
-        &json!({"request":format!("{request}\n{scope_text}"),"revision":graph.revision,"seeds":[scope]}),
+        &json!({"request":text,"revision":graph.revision,"seeds":[scope]}),
         &storage,
     )
     .await?;
