@@ -228,6 +228,51 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         external(&state, &grant, "team.retry", &retry2).await,
         Err(AppError::Conflict(_))
     ));
+    // Failed work: only its latest delivery is retried, on a new session.
+    sqlx::query("UPDATE team_deliveries SET state='delivered' WHERE thread_id=$1")
+        .bind(threads[0])
+        .execute(pool)
+        .await?;
+    let conversation: Uuid = sqlx::query_scalar(
+        "UPDATE team_work SET state='failed' WHERE thread_id=$1 RETURNING conversation_id",
+    )
+    .bind(threads[0])
+    .fetch_one(pool)
+    .await?;
+    sqlx::query("UPDATE agent_conversations SET harness_session_id='failed-session' WHERE id=$1")
+        .bind(conversation)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO conversation_sessions(conversation_id,generation,harness_session_id) VALUES($1,1,'failed-session')")
+        .bind(conversation)
+        .execute(pool)
+        .await?;
+    let earlier = json!({"threadId":threads[0],"deliveryId":first,"operationId":"retry-3"});
+    assert!(matches!(
+        external(&state, &grant, "team.retry", &earlier).await,
+        Err(AppError::Conflict(_))
+    ));
+    let latest = json!({"threadId":threads[0],"deliveryId":second,"operationId":"retry-4"});
+    external(&state, &grant, "team.retry", &latest).await?;
+    let (delivery_state, work_state, session_state, harness): (String, String, String, Option<String>) = sqlx::query_as(
+        "SELECT d.state,w.state,s.state,c.harness_session_id FROM team_deliveries d JOIN team_work w ON w.thread_id=d.thread_id JOIN agent_conversations c ON c.id=w.conversation_id JOIN conversation_sessions s ON s.conversation_id=c.id WHERE d.id=$1",
+    )
+    .bind(second)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(
+        (
+            delivery_state.as_str(),
+            work_state.as_str(),
+            session_state.as_str(),
+            harness
+        ),
+        ("queued", "queued", "ended", None)
+    );
+    sqlx::query("UPDATE team_deliveries SET state='blocked' WHERE id=$1")
+        .bind(first)
+        .execute(pool)
+        .await?;
     sqlx::query("UPDATE agent_connections SET revoked_at=now() WHERE id=$1")
         .bind(grant.id)
         .execute(pool)
