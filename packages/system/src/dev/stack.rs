@@ -173,6 +173,9 @@ fn compile_chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> R
 fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command {
     let mut studio = command(&artifacts.studio);
     for name in [
+        "STUDIO_BACKEND_CREDENTIALS_JSON",
+        "STUDIO_SIGNALS_URL",
+        "STUDIO_SIGNALS_DIAGNOSIS_BINDINGS_JSON",
         "STUDIO_ZITADEL_API_URL",
         "STUDIO_OIDC_ISSUER",
         "STUDIO_ZITADEL_SERVICE_KEY_FILE",
