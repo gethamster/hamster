@@ -331,6 +331,7 @@ impl Owner {
     async fn recover(&mut self, env: &Value) -> Result<()> {
         let thread = text(env, "threadId")?;
         let generation = env["generation"].as_i64().context("generation")? + 1;
+        self.reconcile_thread_launch(thread).await?;
         if let Some(prior) = self.store.records.get(thread).cloned()
             && let Some(sandbox) = prior.sandbox_id.clone()
         {
@@ -433,6 +434,45 @@ impl Owner {
                 "lostSandboxId": lost, "sandboxId": sandbox, "generation": generation}));
         }
         self.start_thread(thread, &sandbox, generation).await
+    }
+
+    /// ADR 0010: a launch that failed or went unanswered leaves its journaled name
+    /// without a sandbox ID, and the provider may still hold a sandbox under it
+    /// (for example one that failed readiness). Recording that sandbox lets
+    /// `recover` treat it like any recorded one: adopt it, restart it in place,
+    /// or replace it, instead of re-creating a name that already exists.
+    async fn reconcile_thread_launch(&mut self, thread: &str) -> Result<()> {
+        let Some(record) = self
+            .store
+            .records
+            .get(thread)
+            .filter(|record| record.sandbox_id.is_none())
+            .cloned()
+        else {
+            return Ok(());
+        };
+        let lookup = self
+            .placement
+            .sandbox(&self.authority(thread)?, &record.name)
+            .await
+            .map_err(|error| format!("{error:#}"));
+        let found = match presence::classify(None, lookup.clone()) {
+            Presence::Missing(_) => return Ok(()),
+            Presence::Unknown(error) => bail!("cannot reconcile the earlier launch: {error}"),
+            _ => lookup
+                .map_err(anyhow::Error::msg)?
+                .context("reconciled sandbox vanished")?,
+        };
+        self.store.update(thread, |r| Record {
+            sandbox_id: Some(found.id.clone()),
+            ..r
+        })?;
+        self.store.record(
+            json!({"event": "thread_launch_reconciled", "threadId": thread,
+            "sandboxName": record.name, "sandboxId": found.id,
+            "phase": format!("{:?}", found.phase)}),
+        );
+        Ok(())
     }
 
     fn selected_model_providers(&self, work: &Value) -> Vec<String> {

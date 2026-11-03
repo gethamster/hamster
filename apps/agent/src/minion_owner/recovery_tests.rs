@@ -27,6 +27,8 @@ struct Scripted {
     start_fails: Mutex<bool>,
     /// A failing start also leaves access unreachable, as under a 429 burst.
     start_fails_unanswered: Mutex<bool>,
+    /// A create leaves its sandbox failed, as when the workload never serves.
+    create_fails: Mutex<bool>,
 }
 
 impl Scripted {
@@ -62,10 +64,17 @@ impl Placement for Scripted {
     async fn create(&self, _: &Authority, spec: &Create<'_>) -> Result<Sandbox> {
         self.log(format!("create {}", spec.name));
         let id = format!("{}-id", spec.name);
-        self.sandboxes
-            .lock()
-            .unwrap()
-            .insert(spec.name.to_owned(), (id.clone(), Phase::Ready));
+        let mut sandboxes = self.sandboxes.lock().unwrap();
+        ensure!(
+            !sandboxes.contains_key(spec.name),
+            "sandbox '{}' already exists",
+            spec.name
+        );
+        if *self.create_fails.lock().unwrap() {
+            sandboxes.insert(spec.name.to_owned(), (id, Phase::Failed));
+            bail!("OpenShell sandbox failed readiness");
+        }
+        sandboxes.insert(spec.name.to_owned(), (id.clone(), Phase::Ready));
         Ok(Sandbox {
             id,
             phase: Phase::Ready,
@@ -440,6 +449,58 @@ async fn a_lost_thread_without_a_record_is_rebuilt_under_a_new_name() {
         "never the first name a leftover may hold"
     );
     assert_eq!(h.owner.store.records[THREAD].name, "tm-thread1-4");
+}
+
+/// A first launch whose sandbox failed readiness, then the paced retry.
+async fn retried_failed_first_launch(restarts: bool) -> Harness {
+    let mut h = Harness::holding(Held::Nothing, None, vec![lifecycle("activate", 409)]).await;
+    let mut first = desired("run", "requested");
+    first["generation"] = json!(0);
+    *h.placement.create_fails.lock().unwrap() = true;
+    assert!(h.owner.converge(&first).await.is_err());
+    *h.placement.create_fails.lock().unwrap() = false;
+    *h.placement.start_fails.lock().unwrap() = !restarts;
+    let _ = h.owner.converge(&first).await;
+    h
+}
+
+#[tokio::test]
+async fn a_failed_first_launch_is_restarted_under_its_name() {
+    let h = retried_failed_first_launch(true).await;
+    assert_eq!(
+        h.placement.calls(),
+        [
+            format!("create {NAME}"),
+            format!("stop {NAME}"),
+            format!("start {NAME}")
+        ],
+        "the leftover is reconciled, never created again"
+    );
+    let record = &h.owner.store.records[THREAD];
+    assert_eq!(record.name, NAME);
+    assert_eq!(record.sandbox_id.as_deref(), Some("tm-thread1-id"));
+}
+
+#[tokio::test]
+async fn a_failed_first_launch_that_will_not_restart_is_replaced() {
+    let h = retried_failed_first_launch(false).await;
+    assert_eq!(
+        h.placement.calls(),
+        [
+            format!("create {NAME}"),
+            format!("stop {NAME}"),
+            format!("start {NAME}"),
+            format!("delete {NAME}"),
+            "create tm-thread1-1".into()
+        ]
+    );
+    let record = &h.owner.store.records[THREAD];
+    assert_eq!(record.sandbox_id.as_deref(), Some("tm-thread1-1-id"));
+    assert_eq!(
+        record.replaced.len(),
+        1,
+        "the failed launch is kept as replaced"
+    );
 }
 
 // Planned stops.
