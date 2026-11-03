@@ -162,7 +162,7 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
     {!catalog.length&&<p>No conversations.</p>}{error&&<p role="alert">{error}</p>}
   </ListPanel>;
   return <ReorderablePanels scope="chief-panes" className="workspace-panes" hidden={!active}>
-    <Panel id="chat" label="Chief" contentWidth="conversation" surface="page">
+    <Panel id="chat" label="Chief" contentWidth="wide" surface="page">
       <PageHeader title="Chief" titleAccessory={titleActions} actions={actions}/>
       <ConnectionRequests key={conversationId||"new"} conversationId={conversationId||undefined} active={active&&!historyOpen}/>
       <section className="conversation" aria-label="Chief conversation" data-empty={messages.length===0&&!outbox||undefined}>
