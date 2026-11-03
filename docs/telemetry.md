@@ -119,3 +119,9 @@ own authorization.
 image requests a successor through the normal lifecycle owner. The previous
 workspace is stopped and retained, including its filesystem, after the successor
 serves; the development owner does not delete it during qualification.
+
+The development dispatcher routes queued work through Studio to the project's
+current workspace (`SYSTEM_AGENT_WORKSPACE_WORK=1`). Studio validates the original
+invocation and lease, signs the request for the active workspace binding, and
+accepts only matching bind/fence callbacks. A missing workspace holds dispatch;
+it does not start an alternate host execution.

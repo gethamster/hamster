@@ -282,6 +282,7 @@ async fn native_context(
             || claims.parent_session_id.as_deref() != Some(root)
             || ![
                 "researcher",
+                "signals-investigator",
                 "product-author",
                 "architect",
                 "planner",
@@ -677,6 +678,24 @@ async fn native_operation(
     let (claims, minion) = native_claims(&state, &headers, id).await?;
     if minion.is_some() && !minion_permits(&input.capability) {
         return Err(AppError::Forbidden);
+    }
+    if input.capability == "runtime.work" {
+        if crate::team_work::minion::requested_binding(&headers)?.is_none()
+            || claims.specialist.is_some()
+        {
+            return Err(AppError::Forbidden);
+        }
+        return Ok(Json(
+            broker::work_callback(
+                &state,
+                claims.organization_id,
+                claims.actor_id,
+                claims.conversation_id,
+                &claims.session_id,
+                input.arguments,
+            )
+            .await?,
+        ));
     }
     let guard = match claims.external_grant_id {
         Some(grant) => Some(crate::agent_access::operation_guard(&state, grant).await?),

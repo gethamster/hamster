@@ -380,6 +380,7 @@ impl StudioClient {
                     | "notification.complete"
                     | "notification.lookup"
                     | "notification.reply"
+                    | "invocation.transport"
                     | "invocation.claim"
                     | "invocation.bind"
                     | "invocation.recover"

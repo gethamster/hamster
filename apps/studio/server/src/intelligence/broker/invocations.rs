@@ -842,3 +842,86 @@ pub(super) async fn execute(state: &AppState, operation: &str, args: Value) -> A
         _ => Err(AppError::Forbidden),
     }
 }
+
+/// Host dispatch reaches the conversation's current owned workspace through Studio.
+pub(super) async fn transport(state: &AppState, mut args: Value) -> AppResult<Value> {
+    let id = c::id(&args, "operationId")?;
+    crate::intelligence::runtime_affinity::require_invocation(state, &args, id).await?;
+    let action = c::text(&args, "action", 16)?;
+    if !["prewarm", "dispatch", "observe", "cancel"].contains(&action) || args["channel"] != "work"
+    {
+        return Err(AppError::Forbidden);
+    }
+    let (scoped, ctx, row) =
+        context_mode(state, id, !matches!(action, "observe" | "cancel")).await?;
+    let conversation = ctx.conversation_id.ok_or(AppError::Forbidden)?;
+    if args["address"] != conversation.to_string() {
+        return Err(AppError::Forbidden);
+    }
+    if matches!(action, "prewarm" | "dispatch") {
+        dispatchable(&row)?;
+        super::valid_lease(&row, ctx.actor_id, c::id(&args["binding"], "leaseId")?)?;
+        if args["binding"]["invocationId"] != id.to_string() {
+            return Err(AppError::Forbidden);
+        }
+    }
+    if let Some(session) = args["sessionId"].as_str()
+        && row.get::<Value, _>("work_ref")["sessionId"] != session
+    {
+        return Err(AppError::Forbidden);
+    }
+    let conversation =
+        crate::integrations::conversations::load(&scoped, ctx.actor_id, conversation, "read")
+            .await?;
+    if conversation.minion.is_none() {
+        return Err(AppError::Unavailable(
+            "The project workspace is not ready.".into(),
+        ));
+    }
+    args.as_object_mut()
+        .ok_or(AppError::Forbidden)?
+        .remove("_runtimeOwner");
+    args["auth"] = channels::auth(&scoped, &ctx, conversation.id).await?;
+    let attributes = json!({"automationGrantId":row.get::<Uuid,_>("grant_id"),"invocationId":id,"initiatingActorId":ctx.initiating_actor_id});
+    let request = crate::integrations::clients::Clients::configured(ctx.organization_id)?
+        .conversation_request_with_attributes(
+            reqwest::Method::POST,
+            &["internal", "channels", "work", "session", "transport"],
+            &conversation,
+            ctx.actor_id,
+            ctx.external_grant_id,
+            Some(&attributes),
+        )?;
+    crate::integrations::clients::json_response(request.json(&args).send().await).await
+}
+
+/// A generation-bound runtime may bind/fence only its own recorded invocation.
+pub(super) async fn callback(
+    state: &AppState,
+    org: Uuid,
+    actor: Uuid,
+    conversation: Uuid,
+    session: &str,
+    args: Value,
+) -> AppResult<Value> {
+    let operation = c::text(&args, "operation", 64)?;
+    if !["invocation.bind", "invocation.dispatching", "routine.bind"].contains(&operation) {
+        return Err(AppError::Forbidden);
+    }
+    let mut input = args["arguments"].clone();
+    let id = c::id(&input, "invocationId")?;
+    let (_, ctx, row) = context(state, id).await?;
+    if ctx.organization_id != org
+        || ctx.actor_id != actor
+        || ctx.conversation_id != Some(conversation)
+        || input["sessionId"] != session
+        || input["conversationId"] != conversation.to_string()
+    {
+        return Err(AppError::Forbidden);
+    }
+    dispatchable(&row)?;
+    super::valid_lease(&row, actor, c::id(&input, "leaseId")?)?;
+    let profile = crate::intelligence::runtime_affinity::invocation(state, id).await?;
+    input["_runtimeOwner"] = serde_json::to_value(profile.owner()?).map_err(anyhow::Error::from)?;
+    super::execute(state, operation, input).await
+}
