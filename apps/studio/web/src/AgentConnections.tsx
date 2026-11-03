@@ -103,8 +103,8 @@ export function AgentConnections({ orgId }: { orgId: string }) {
         </div>}
       </div>}
       <DividedList>{data.connections.filter(connection => connection.orgId === orgId).map(connection => <DetailRow key={connection.id} icon={<Plug size={16} />} title={connection.label} meta={`${statuses[connection.status]} · ${connection.projectName}`} actions={connection.status !== 'revoked' && <>
-        {connection.clientId === 'other' && <Button variant="ghost" size="sm" disabled={busy || !data.mcpUrl} onClick={() => { setAccess(null); setConfirm({ connection, action: 'reconnect' }); }}>Reconnect</Button>}
-        <Button variant="ghost" size="sm" disabled={busy} onClick={() => { setAccess(null); setConfirm({ connection, action: 'revoke' }); }}>Revoke</Button>
+        {connection.clientId === 'other' && <Button variant="secondary" size="sm" disabled={busy || !data.mcpUrl} onClick={() => { setAccess(null); setConfirm({ connection, action: 'reconnect' }); }}>Reconnect</Button>}
+        <Button variant="secondary" size="sm" disabled={busy} onClick={() => { setAccess(null); setConfirm({ connection, action: 'revoke' }); }}>Revoke</Button>
       </>}>
         {connection.lastUsedAt && <p className="text-sm text-muted-foreground">Last used {new Date(connection.lastUsedAt).toLocaleString()}</p>}
         {confirm?.connection.id === connection.id && <div className="grid gap-3 text-sm">

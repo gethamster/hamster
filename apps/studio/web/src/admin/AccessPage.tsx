@@ -139,7 +139,7 @@ export function AccessPage({ data, base, busy, mutate }: PageProps) {
         const scope = grant.scopeName || resources.find(resource => resource.id === grant.resource_id)?.name || 'Parent resource';
         return <DetailRow key={grant.id} icon={<Shield size={16} />} title={<>{subject} · {roleLabel(grant.roleName)}</>}
           meta={<>{grant.effect === 'deny' ? 'Denied' : 'Allowed'}{grant.depth > 0 ? ` · Inherited from ${scope}` : ' · Direct access'}{grant.delegable && ' · May share'}{grant.expires_at && ` · ${new Date(grant.expires_at).getTime() <= Date.now() ? 'Expired' : 'Expires'} ${new Date(grant.expires_at).toLocaleString()}`}</>}
-          actions={grant.depth === 0 && <Button size="sm" variant="ghost" disabled={busy} aria-label={`Revoke ${roleLabel(grant.roleName)} for ${subject}`} onClick={async () => { if (await mutate(`${base}/grants/${grant.id}`, {}, 'DELETE') && alive.current) await reload(); }}>Revoke</Button>} />;
+          actions={grant.depth === 0 && <Button size="sm" variant="secondary" disabled={busy} aria-label={`Revoke ${roleLabel(grant.roleName)} for ${subject}`} onClick={async () => { if (await mutate(`${base}/grants/${grant.id}`, {}, 'DELETE') && alive.current) await reload(); }}>Revoke</Button>} />;
       })}</DividedList>
     </>}
   </>;

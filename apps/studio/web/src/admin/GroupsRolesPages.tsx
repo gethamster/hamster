@@ -38,7 +38,7 @@ export function GroupsPage({ data, base, busy, mutate }: PageProps) {
       <PanelContentHeader title={group.name} actions={<PanelAddAction label="Add person" open={addingMember} disabled={busy || (!addingMember && !available.length)} onToggle={() => setAddingMember(!addingMember)} />} />
       {addingMember && <form onSubmit={addMember} className={formClass}><fieldset disabled={busy} className="grid gap-4"><Choice label="Person" name="person" items={available.map(person => ({ id: person.id, name: personLabel(person) }))} disabled={busy} /><FormActions busy={busy} label="Add to group" /></fieldset></form>}
       {!members.length && <Empty>No people in this group.</Empty>}
-      <DividedList card>{members.map(person => <DetailRow key={person.id} icon={<UserRound size={16} />} title={person.name} meta={<>{person.email}{!person.active && ' · Suspended'}</>} actions={<Button size="sm" variant="ghost" disabled={busy} aria-label={`Remove ${person.name} from ${group.name}`} onClick={() => void mutate(`${base}/groups/${group.id}/members`, { userId: person.id, remove: true })}>Remove</Button>} />)}</DividedList>
+      <DividedList card>{members.map(person => <DetailRow key={person.id} icon={<UserRound size={16} />} title={person.name} meta={<>{person.email}{!person.active && ' · Suspended'}</>} actions={<Button size="sm" variant="secondary" disabled={busy} aria-label={`Remove ${person.name} from ${group.name}`} onClick={() => void mutate(`${base}/groups/${group.id}/members`, { userId: person.id, remove: true })}>Remove</Button>} />)}</DividedList>
     </section>}
   </>;
 }
@@ -68,6 +68,6 @@ export function RolesPage({ data, base, busy, mutate }: PageProps) {
       </fieldset>
     </form>}
     {!data.roles.length && <Empty>No roles yet.</Empty>}
-    <DividedList card>{data.roles.map(item => <DetailRow key={item.id} icon={<Shield size={16} />} title={item.name} meta={permissions(item.actions)} actions={item.builtin ? <span className="text-xs text-muted-foreground">Built-in</span> : <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setEditing(item); setValidation(''); }}>Edit</Button>} />)}</DividedList>
+    <DividedList card>{data.roles.map(item => <DetailRow key={item.id} icon={<Shield size={16} />} title={item.name} meta={permissions(item.actions)} actions={item.builtin ? <span className="text-xs text-muted-foreground">Built-in</span> : <Button size="sm" variant="secondary" disabled={busy} onClick={() => { setEditing(item); setValidation(''); }}>Edit</Button>} />)}</DividedList>
   </>;
 }
