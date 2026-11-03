@@ -74,13 +74,40 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     let view = crate::workspace::project_thread(&state, actor, thread).await?;
     assert_eq!(view["stage"], "Connect a coding subscription", "{view}");
 
+    // A subscription connected in Settings → Providers counts, without the legacy row.
+    // This database test runs alone in the repository's existing test runner.
+    unsafe { std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "attention-contract") };
+    let connection = "INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,created_by,label,provider_name,profile_name,state,selected) VALUES($1,'attention-contract','claude-code','subscription','claude-code','personal',$2,$2,'Claude',$3,'claude-subscription','active',true)";
+    // Another member's personal connection does not count for this starter.
+    let member = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Other member')")
+        .bind(member)
+        .execute(&pool)
+        .await?;
+    sqlx::query(connection)
+        .bind(Uuid::new_v4())
+        .bind(member)
+        .bind("other-claude")
+        .execute(&pool)
+        .await?;
+    let status = super::status(&state, actor, org, thread).await?;
+    assert_eq!(
+        status["attention"]["waitingFor"]["kind"],
+        "coding_subscription"
+    );
+    sqlx::query(connection)
+        .bind(Uuid::new_v4())
+        .bind(actor)
+        .bind("my-claude")
+        .execute(&pool)
+        .await?;
+    let status = super::status(&state, actor, org, thread).await?;
+    assert_ne!(
+        status["attention"]["waitingFor"]["kind"], "coding_subscription",
+        "{status}"
+    );
+
     // Queued work waiting on its environment is in progress, not "Needs you".
-    sqlx::query(
-        "INSERT INTO member_coding_subscriptions(user_id,claude_saved_at) VALUES($1,now())",
-    )
-    .bind(actor)
-    .execute(&pool)
-    .await?;
     let view = crate::workspace::project_thread(&state, actor, thread).await?;
     assert_eq!(view["state"], "Working", "{view}");
     assert_eq!(view["stage"], "Execution in progress");

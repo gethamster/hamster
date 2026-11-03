@@ -67,6 +67,22 @@ pub(crate) async fn authorize_credential(
         _ => Err(AppError::Forbidden),
     }
 }
+/// Connections a thread sandbox of `$2` (organization) and `$3` (actor) receives.
+const SANDBOX_CONNECTIONS: &str = "tenant_id=$1 AND state='active' AND selected AND (scope='instance' OR (scope='organization' AND org_id=$2) OR (scope='personal' AND owner_user_id=$3))";
+
+/// Whether a thread sandbox for `actor` receives an active coding subscription.
+/// Uses the same rule as [`selected`], so attention matches the sandbox.
+pub(crate) async fn has_coding_subscription(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    actor: Uuid,
+) -> AppResult<bool> {
+    let Ok(tenant) = tenant() else {
+        return Ok(false);
+    };
+    Ok(sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM provider_connections WHERE {SANDBOX_CONNECTIONS} AND method='subscription' AND library_id IN ('claude-code','codex'))"))
+        .bind(tenant).bind(org).bind(actor).fetch_one(pool).await?)
+}
 /// Personal credentials override the same slot only in that person's private thread.
 pub(crate) async fn selected(
     pool: &sqlx::PgPool,
@@ -79,7 +95,7 @@ pub(crate) async fn selected(
     if let Some(actor) = actor {
         import_legacy(pool, actor).await?;
     }
-    let rows=sqlx::query("SELECT slot,provider_name,scope,owner_user_id FROM provider_connections WHERE tenant_id=$1 AND state='active' AND selected AND (scope='instance' OR (scope='organization' AND org_id=$2) OR (scope='personal' AND owner_user_id=$3)) ORDER BY CASE scope WHEN 'instance' THEN 0 WHEN 'organization' THEN 1 ELSE 2 END,id")
+    let rows=sqlx::query(&format!("SELECT slot,provider_name,scope,owner_user_id FROM provider_connections WHERE {SANDBOX_CONNECTIONS} ORDER BY CASE scope WHEN 'instance' THEN 0 WHEN 'organization' THEN 1 ELSE 2 END,id"))
         .bind(tenant).bind(org).bind(actor).fetch_all(pool).await?;
     let mut by_slot = std::collections::BTreeMap::new();
     for row in rows {
