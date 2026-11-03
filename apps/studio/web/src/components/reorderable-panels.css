@@ -190,8 +190,10 @@
 }
 .page-shell:has(.workspace-panes) {
   max-width: none;
-  height: calc(100dvh - var(--navigation-top));
+  height: calc(100dvh - var(--navigation-top) - 2 * var(--shell-inset));
   min-height: 0;
+}
+.page-shell:has(.workspace-panes.is-split) {
   padding: var(--space-3) var(--space-4) var(--space-4);
 }
 .page-shell:has(.workspace-panes) > .detail-pane,
@@ -242,12 +244,8 @@
   .pane-content {
     --pane-content-inset: var(--space-4);
   }
-  .page-shell:has(.workspace-panes) {
+  .page-shell:has(.workspace-panes.is-split) {
     padding: var(--space-2);
-  }
-  .workspace-panes [data-panel-id="chat"] .page-heading h1 {
-    font-size: var(--text-heading);
-    line-height: var(--text-heading--line-height);
   }
 }
 @media (hover: none) {
@@ -266,6 +264,18 @@
 }
 .workspace-panes [data-panel-id="chat"] .page-header {
   margin-inline: 0;
+}
+
+/* A single thread uses the page shell's normal title and content gutters. */
+.workspace-panes:not(.is-split) > [data-panel-id="chat"] {
+  border: 0;
+}
+.workspace-panes:not(.is-split) [data-panel-id="chat"] > .pane-content {
+  --chat-content-inset: 0px;
+  padding: 0;
+}
+.workspace-panes:not(.is-split) [data-panel-id="chat"] .page-header {
+  margin: 0 0 var(--space-4);
 }
 
 .panel-toolbar-actions {
