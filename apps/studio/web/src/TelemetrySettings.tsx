@@ -5,6 +5,9 @@ import { useAuth } from './auth/AuthBoundary';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
+import { PageHeader } from './components/PageHeader';
+import { PageTabs } from './components/PageTabs';
+import { useProjectSelection } from './components/useProjectSelection';
 import { EmptyList } from './components/EmptyList';
 import './telemetry.css';
 import { Choice, Field } from './admin/AdminControls';
@@ -12,10 +15,12 @@ import { Choice, Field } from './admin/AdminControls';
 type RecordRow = { id?: string; name?: string; scope?: string; affected_id?: string; environment?: string; revoked_at?: string; last_received_at?: string; status?: string; service?: string; kind?: string; issue_id?: string; trace_id?: string; model?: string; provider?: string; outcome?: string; first_token_ms?: number | null; first_byte_ms?: number | null; admission_ms?: number | null; credentials_ms?: number | null; upstream_headers_ms?: number | null; downstream_wait_ms?: number | null; duration_ms?: number | null; max_chunk_gap_ms?: number | null; opened_at?: string; recovered_at?: string; summary?: string; closed_at?: string; closure_reason?: string };
 type IssueDetail = { resolutions: { id: string; verified_at: string; release_id: string; commit_sha: string; summary: string }[]; finding: { source_ref: string; summary: string }; occurrences: { observed_at: string; failed: boolean; source_ref: string }[]; incidents: RecordRow[]; investigations: (RecordRow & { hypotheses?: string[]; limitations?: string[]; evidence?: string[] })[] };
 type Data = { items: RecordRow[]; endpoint: string; grpc_endpoint: string };
-export function TelemetrySettings({ orgId, signals = false }: { orgId: string; signals?: boolean }) {
+export function TelemetrySettings({ orgId, signals = false, page = false }: { orgId: string; signals?: boolean; page?: boolean }) {
   const { session } = useAuth();
-  const projects = session.projects.filter(project => project.orgId === orgId && project.backendProjectId);
-  const [project, setProject] = useState('');
+  const projects = session.projects.filter(project => project.orgId === orgId);
+  const [project, setProject] = useProjectSelection(orgId, projects);
+  const selectedProject = projects.find(item => item.id === project);
+  const configured = !!selectedProject?.backendProjectId;
   const [view, setView] = useState(signals ? 'issues' : 'credentials');
   const [data, setData] = useState<Data | null>(null);
   const [error, setError] = useState('');
@@ -35,13 +40,12 @@ export function TelemetrySettings({ orgId, signals = false }: { orgId: string; s
   const operation = useRef(crypto.randomUUID());
   const generation = useRef(0);
   const base = `/api/v1/organizations/${encodeURIComponent(orgId)}/projects/${encodeURIComponent(project)}/telemetry`;
-  useEffect(() => { setProject(projects[0]?.id ?? ''); }, [orgId]);
   useEffect(() => {
     const abort = new AbortController();
     ++generation.current; setDetail(null); setSelectedIssue(''); setData(null); setToken(''); setError(''); setAdding(false); setBusy(false);
-    if (project) void refresh(abort.signal).catch(failure => { if (!abort.signal.aborted) setError(failure.message); });
+    if (project && configured) void refresh(abort.signal).catch(failure => { if (!abort.signal.aborted) setError(failure.message); });
     return () => { ++generation.current; abort.abort(); };
-  }, [base, view]);
+  }, [base, view, configured]);
   async function refresh(signal?: AbortSignal) {
     const current = generation.current;
     const result = await request<Data>(`${base}?view=${view}`, { signal });
@@ -62,17 +66,16 @@ export function TelemetrySettings({ orgId, signals = false }: { orgId: string; s
     await act(async () => { const result = await request<IssueDetail>(`${base}/issues/${id}`); if (current === generation.current) setDetail(result); });
   }
   const milliseconds = (value: number | null | undefined) => value == null ? 'Not observed' : `${(value / 1000).toFixed(2)} s`;
-  if (projects.length === 0) return <section className="telemetry-empty" aria-label={signals ? 'Signals' : 'Telemetry'}>
-    <PanelContentHeader title={signals ? 'Signals' : 'Telemetry'} />
-    <EmptyList message="Connect a project to enable telemetry." />
-  </section>;
-  return <section className="grid gap-5" aria-label={signals ? 'Signals' : 'Telemetry'} aria-busy={busy}>
-    <PanelContentHeader title={signals ? 'Signals' : 'Telemetry'} />
-    <Choice label="Project" items={projects} value={project} onValueChange={setProject} />
-    {signals && <div className="flex flex-wrap gap-2" role="group" aria-label="Signals view">{['issues', 'incidents', 'inference'].map(item => <Button key={item} size="sm" variant={view === item ? 'secondary' : 'ghost'} aria-pressed={view === item} onClick={() => setView(item)}>{item[0].toUpperCase() + item.slice(1)}</Button>)}</div>}
+  const emptyMessage = !project ? 'Select a project to view telemetry.' : !configured ? 'Telemetry isn’t configured for this project.' : data && visible.length === 0 ? (signals ? `No ${view} in this project yet.` : 'No application credentials yet.') : '';
+  return <section className="telemetry-view grid gap-5" data-empty={!!emptyMessage || undefined} aria-label={signals ? 'Signals' : 'Telemetry'} aria-busy={busy}>
+    {page ? <PageHeader title="Signals" /> : <PanelContentHeader title={signals ? 'Signals' : 'Telemetry'} />}
+    {!signals && projects.length > 0 && <Choice label="Project" items={projects} value={project} onValueChange={setProject} />}
+    {signals && <PageTabs ariaLabel="Signals view" value={view} onChange={setView} items={[
+      { value: 'issues', label: 'Issues' }, { value: 'incidents', label: 'Incidents' }, { value: 'inference', label: 'Inference' },
+    ]} />}
     {data && <div className="flex flex-wrap gap-3"><Choice label="Environment filter" value={filterEnvironment} onValueChange={setFilterEnvironment} items={[{id:'*',name:'All environments'},...environments.map(id => ({id,name:id}))]} />{signals && <Choice label="Scope" value={filterScope} onValueChange={setFilterScope} items={[{id:'*',name:'All scopes'},...['system','delivery','product'].map(id => ({id,name:id}))]} />}</div>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-    {project && !data && !error && <p role="status" className="text-sm">Loading telemetry…</p>}
+    {project && configured && !data && !error && <p role="status" className="text-sm">Loading telemetry…</p>}
     {!signals && data && <>
       <Choice label="Protocol" items={[{id:"http/protobuf",name:"OTLP HTTP"},{id:"grpc",name:"OTLP gRPC"}]} value={protocol} onValueChange={setProtocol} /><Field label="OTLP endpoint"><Input value={protocol === "grpc" ? data.grpc_endpoint : data.endpoint} readOnly /></Field>
       {!adding && <Button className="justify-self-start" disabled={busy} onClick={() => { setAdding(true); operation.current = crypto.randomUUID(); setToken(''); }}>Add application</Button>}
@@ -88,8 +91,8 @@ export function TelemetrySettings({ orgId, signals = false }: { orgId: string; s
       </form>}
       {token && <div className="grid gap-2"><p className="text-sm">Save this configuration now. The token is shown once.</p><pre className="overflow-x-auto rounded-lg border p-3 text-xs">{snippet}</pre><div className="flex gap-2"><Button size="sm" variant="secondary" onClick={() => void act(async () => { await navigator.clipboard.writeText(snippet); setCopied(true); })}><Copy size={14} />{copied ? 'Copied' : 'Copy configuration'}</Button><Button size="sm" variant="ghost" onClick={() => setToken('')}>Dismiss token</Button></div></div>}
     </>}
-    {data && visible.length === 0 && <p className="text-sm text-muted-foreground">{signals ? `No ${view} in this project.` : 'No application credentials yet.'}</p>}
-    <div className="divide-y divide-border">{visible.map((item, index) => <article key={item.id ?? item.trace_id ?? index} className="grid gap-2 py-3 text-sm">
+    {emptyMessage && <EmptyList message={emptyMessage} />}
+    {visible.length > 0 && <div className="divide-y divide-border">{visible.map((item, index) => <article key={item.id ?? item.trace_id ?? index} className="grid gap-2 py-3 text-sm">
       <div className="flex items-start justify-between gap-3"><div><p className="font-medium">{item.name ?? item.service ?? item.model ?? item.kind}</p><p className="text-muted-foreground">{[item.environment, item.affected_id, item.kind, item.status ?? item.outcome].filter(Boolean).join(' · ')}</p></div>
         {!signals && !item.revoked_at && <Button size="sm" variant="ghost" disabled={busy || item.scope !== 'product'} onClick={() => void act(async () => { await post(`${base}/${item.id}/revoke`, { operationId: crypto.randomUUID() }); await refresh(); })}>Revoke</Button>}
       </div>
@@ -101,7 +104,7 @@ export function TelemetrySettings({ orgId, signals = false }: { orgId: string; s
       {item.closed_at && <p>Operator closed {new Date(item.closed_at).toLocaleString()}: {item.closure_reason}</p>}
       {view==='incidents' && item.status==='open' && closing!==item.id && <Button className="justify-self-start" size="sm" variant="ghost" onClick={() => {setClosing(item.id!);setReason('');}}>Close incident</Button>}
       {closing===item.id && <form className="grid gap-2" onSubmit={event=>{event.preventDefault();void act(async()=>{await post(`${base}/incidents/${item.id}/close`,{operationId:crypto.randomUUID(),reason});setClosing('');await refresh();});}}><Field label="Closure reason"><Input required maxLength={2048} value={reason} onChange={event=>setReason(event.target.value)} /></Field><p className="text-xs text-muted-foreground">Closing records your decision. It does not claim the service recovered.</p><div className="flex gap-2"><Button size="sm" disabled={busy} type="submit">Record closure</Button><Button size="sm" variant="ghost" type="button" onClick={()=>setClosing('')}>Cancel</Button></div></form>}
-    </article>)}</div>
+    </article>)}</div>}
     {selectedIssue && <section aria-label="Issue history" className="grid gap-4 rounded-lg border p-4">
       <div className="flex justify-between"><h2 className="font-medium">Issue history</h2><Button variant="ghost" size="sm" onClick={() => { setSelectedIssue(''); setDetail(null); }}>Close history</Button></div>
       {!detail ? <p role="status">Loading history…</p> : <>

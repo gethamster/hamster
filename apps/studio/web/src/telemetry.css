@@ -4,7 +4,7 @@
   flex-direction: column;
 }
 .signals-page > section { flex: 1; }
-.telemetry-empty { display: flex; flex-direction: column; min-height: 16rem; }
-.telemetry-empty > .panel-content-header { margin-bottom: 0; }
-.telemetry-empty > .empty-list { flex: 1; display: grid; place-content: center; }
-.telemetry-empty > .empty-list p { margin: 0; }
+.telemetry-view[data-empty] { display: flex; flex-direction: column; min-height: 16rem; }
+.telemetry-view[data-empty] > :is(.panel-content-header, .page-header) { margin-bottom: 0; }
+.telemetry-view[data-empty] > .empty-list { flex: 1; display: grid; place-content: center; }
+.telemetry-view[data-empty] > .empty-list p { margin: 0; }

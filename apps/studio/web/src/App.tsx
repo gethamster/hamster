@@ -290,7 +290,7 @@ function WorkspaceApp() {
       <PageShell
         screenKey={`${section}:${creating ? "new" : nativeRecordId || selected || "list"}:${recordTarget?.id || ""}`}
       >
-        {section === "Signals" && <PageContent className="signals-page"><TelemetrySettings orgId={orgId} signals /></PageContent>}
+        {section === "Signals" && <PageContent className="signals-page"><TelemetrySettings orgId={orgId} signals page /></PageContent>}
 
         <SystemConversation key={orgId} active={section === "System"} orgId={orgId} threads={items} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} />
         {section === "Knowledge" && <KnowledgePage key={orgId} orgId={orgId} />}
