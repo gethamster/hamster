@@ -251,7 +251,11 @@ obtain_thread() { # project preset-thread label -> sets THREAD
 # ---------------------------------------------------------------- live phase
 phase_live() {
   [ -n "$PROJECT" ] || die "PROJECT is required"
-  need jq; need curl; need node
+  need jq; need curl; need node; need docker
+  # Chief starts its sandbox sessions from this image; without it no thread is delegated.
+  docker image inspect adam-sandbox-base:latest >/dev/null 2>&1 \
+    || die "adam-sandbox-base:latest is missing, so Chief cannot run and no thread starts. \
+Build it as cargo dev does after PR #437 (sandboxes/native-agent/Dockerfile), then restart the stack"
   [ -x "$OPENSHELL" ] || die "openshell not found at $OPENSHELL"
   [ -f "$JOURNAL" ] || die "no owner journal at $JOURNAL (is the stack up?)"
   studio_login
