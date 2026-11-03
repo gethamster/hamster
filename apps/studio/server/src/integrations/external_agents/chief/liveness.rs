@@ -56,12 +56,28 @@ impl Deliveries {
     }
 
     /// Deliveries made after `ask`, whose turns end its turn.
-    pub fn later(&self, ask: &Delivery) -> Vec<&str> {
+    pub fn later(&self, ask: &Delivery) -> Vec<&Delivery> {
         self.accepted
             .iter()
             .take_while(|d| d.operation != ask.operation)
-            .map(|d| d.eve.as_str())
             .collect()
+    }
+
+    /// The ID the transcript records for `delivery`, or `None` before the agent receives it.
+    /// Eve stamps the ID Studio derives (`eve`). Adam echoes that ID in its 202 but stamps
+    /// events with one it mints for each accepted message, so there Studio's n-th delivery is
+    /// the n-th ID received (`received`, from `received_ids`): every delivery, including one
+    /// that starts a new session with a seed, is exactly one received message.
+    pub fn recorded(&self, delivery: &Delivery, received: &[&str]) -> Option<String> {
+        if received.contains(&delivery.eve.as_str()) {
+            return Some(delivery.eve.clone());
+        }
+        let oldest_first = self
+            .accepted
+            .iter()
+            .rev()
+            .position(|d| d.operation == delivery.operation)?;
+        received.get(oldest_first).map(|id| (*id).to_owned())
     }
 
     /// Deliveries Studio has not confirmed, which block a follow-up.

@@ -124,6 +124,22 @@ fn turn_range(
     }
 }
 
+/// The delivery IDs the agent recorded receiving, each once, in the order received.
+fn received_ids(events: &[Value]) -> Vec<&str> {
+    let mut ids = Vec::new();
+    for id in events
+        .iter()
+        .filter(|e| e["type"] == "message.received")
+        .flat_map(|e| e["meta"]["deliveryIds"].as_array().into_iter().flatten())
+        .filter_map(Value::as_str)
+    {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
 /// The conversation a follow-up continues: the caller's own earlier ask, which must have
 /// finished unless this key already sent the follow-up (a retry delivers it at most once).
 async fn continuation(
@@ -249,13 +265,24 @@ async fn invocation(
     let all = history["events"].as_array().cloned().unwrap_or_default();
     let deliveries = liveness::deliveries(state, id).await?;
     let ask = deliveries.ask(operation);
-    let later = ask.map(|a| deliveries.later(a)).unwrap_or_default();
-    let range = turn_range(
-        &all,
-        ask.map(|d| d.eve.as_str()),
-        &later,
-        deliveries.accepted.len(),
-    );
+    let received = received_ids(&all);
+    let later: Vec<String> = ask
+        .map(|a| deliveries.later(a))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|d| deliveries.recorded(d, &received))
+        .collect();
+    let later: Vec<&str> = later.iter().map(String::as_str).collect();
+    let range = match ask.map(|a| deliveries.recorded(a, &received)) {
+        // The transcript names its deliveries and this one is not among them yet.
+        Some(None) if !received.is_empty() => None,
+        recorded => turn_range(
+            &all,
+            recorded.flatten().as_deref(),
+            &later,
+            deliveries.accepted.len(),
+        ),
+    };
     // The ask's turn; empty until the agent records receiving it.
     let events = range.map_or(&[][..], |(start, end)| &all[start..end]);
     let requests =
@@ -603,6 +630,60 @@ mod tests {
         ];
         assert_eq!(turn_range(&plain, Some("d2"), &[], 2), None);
         assert_eq!(turn_range(&plain, Some("d1"), &[], 1), Some((0, 3)));
+    }
+
+    /// Adam stamps events with delivery IDs it mints, not the one Studio sent (seen on the
+    /// local stack): Studio's deliveries are matched to them in the order received.
+    #[test]
+    fn asks_find_their_turn_by_order_when_the_agent_mints_delivery_ids() {
+        let delivery = |operation: &str| liveness::Delivery {
+            operation: operation.into(),
+            state: "complete".into(),
+            at: chrono::Utc::now(),
+            eve: format!("eve:browser:eve:op:{operation}"),
+        };
+        let mut deliveries = liveness::Deliveries {
+            accepted: vec![delivery("first")],
+            refused: false,
+        };
+        let failed = vec![
+            json!({"type":"turn.started","meta":{"deliveryIds":["u1"]}}),
+            json!({"type":"message.received","meta":{"deliveryIds":["u1"]}}),
+            json!({"type":"turn.failed","data":{"message":"model call failed"},"meta":{"deliveryIds":["u1"]}}),
+            json!({"type":"session.waiting","data":{"wait":"next-user-message"},"meta":{"deliveryIds":["u1"]}}),
+        ];
+        let received = received_ids(&failed);
+        assert_eq!(received, ["u1"]);
+        let first = deliveries.recorded(&deliveries.accepted[0], &received);
+        assert_eq!(first.as_deref(), Some("u1"));
+        let (a, b) = turn_range(&failed, first.as_deref(), &[], 1).unwrap();
+        assert_eq!(status(&failed[a..b], &[]).0, "failed");
+        // A follow-up the agent has not received yet has no ID, so it is not the old turn.
+        deliveries.accepted.insert(0, delivery("second"));
+        assert_eq!(
+            deliveries.recorded(&deliveries.accepted[0], &received),
+            None
+        );
+        // Once received (here steered into one turn with the first), each keeps its own ID.
+        let steered = [
+            &failed[..],
+            &[json!({"type":"message.received","meta":{"deliveryIds":["u1","u2"]}})],
+        ]
+        .concat();
+        let received = received_ids(&steered);
+        assert_eq!(received, ["u1", "u2"]);
+        let ids: Vec<_> = deliveries
+            .accepted
+            .iter()
+            .map(|d| deliveries.recorded(d, &received))
+            .collect();
+        assert_eq!(ids, [Some("u2".into()), Some("u1".into())]);
+        // Eve's own stamping, the ID Studio derived, is matched exactly.
+        let eve = deliveries.accepted[1].eve.clone();
+        assert_eq!(
+            deliveries.recorded(&deliveries.accepted[1], &["other", &eve]),
+            Some(eve)
+        );
     }
 
     #[test]

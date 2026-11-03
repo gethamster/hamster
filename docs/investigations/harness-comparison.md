@@ -35,7 +35,10 @@ what still needs a deployed tenant.
 - **The brief's hang hypothesis is mostly refuted.** With `includeTailIndex=1` Adam closes the read
   at the tail (immediately when nothing is new), so the transcript copy does not sit on the 60 s
   lease. The likelier hang causes were the 600 s progress-token wait and the unbounded final
-  re-read past the 50 s deadline (§2.9).
+  re-read past the 50 s deadline (§2.9). On the local `cargo dev` stack a third cause showed up and
+  was the decisive one: Adam stamps events with a delivery ID it mints, not the one Studio sent, so
+  PR #457's turn matching never found the ask's turn and every ask stayed `working` until the
+  one-hour verdict, even after the turn had failed (§5, fixed here).
 - **Keep the Postgres copy, but write it in flight.** It is the history of record because the
   sandbox is not: a woken or lost workspace can come back as a different sandbox, the UI must show
   history while the workspace sleeps, and the agent can write to its own sandbox. It no longer has
@@ -378,6 +381,7 @@ workspace sleeps), now on its own task instead of inside team dispatch.
 | Held `discovery_ask` waits on `Live` instead of re-reading every second: re-reads (fresh guard, grant and authorization) only on events that can settle the ask, on loss, or every 10 s while quiet; reports the running tool as progress. | `external_agents.rs` `call`; `external_agents/chief.rs` `settle`, `signal` |
 | Catch-up copy (`sync_due`) runs on its own task, not inside the team dispatch loop. | `apps/studio/server/src/main.rs` |
 | (Landed on main separately while this branch was open: history returns `streamCursor` and the chat UI merges its live stream by `meta.id`; this branch dropped its own `streamIndex` for it.) | `conversations.rs` `history_with`; `web/src/useAgentConversation.ts` |
+| An ask finds its turn when the agent mints its own delivery IDs: an exact match on the ID Studio derives first, otherwise Studio's n-th delivery is the n-th ID the agent recorded receiving. | `external_agents/chief.rs` `received_ids`; `chief/liveness.rs` `Deliveries::recorded` |
 | Protocol doc: live progress, and that status copies before reading. | `apps/studio/docs/agent-workflow-protocol.md` |
 
 No migration. The MCP tool names, arguments and result shapes are unchanged; progress messages
@@ -392,8 +396,12 @@ and `error.reason` are additive.
   (`seen_delivery_ids`), so an uncertain operation can be re-POSTed with the same body instead of
   blocking the conversation ("Reconcile the previous agent message..."). The `message.received` on
   the live read confirms it. Keep the refusal across a generation change.
-- **Use the 202's `deliveryId`.** It replaces PR #457's re-derivation of Adam's private hash
-  (`presentation::eve_delivery`) for matching a turn to its ask.
+- **One delivery ID end to end (Adam).** Adam's 202 echoes the `deliveryId` Studio sent, dedupes on
+  `eve:browser:<hash>` of it, and stamps events with a third ID it mints per inbound message
+  (`adam-channel/src/delivery_metadata.rs`). Stamping the derived ID, or returning the minted one in
+  the 202, lets Studio drop both `eve_delivery` and the order-based match added here. The same
+  mismatch makes `presentation::native_respondent` unable to attribute a native question to its
+  asker by delivery ID; it fails closed ("no exact human delivery binding").
 - **`discovery_status` can read briefly in flight too**, from the stored cursor, instead of one
   bounded catch-up per call.
 - **Delivery.** The work channel's `/stream` is a bounded snapshot built in `apps/agent`
@@ -456,19 +464,46 @@ Events sweep's harness reads.
 - Studio `cargo fmt`, `clippy -D warnings`, workspace tests, the full `check.sh --database` suite
   (68 passed on the rebased branch), and the web tests (258) and build.
 
+**Verified on the local stack (`cargo dev` from this branch: Studio, Chief in an OpenShell team
+workspace sandbox, Adam at the pinned revision; MCP calls as the fixture's `client-a` grant):**
+
+- **The delivery-ID assumption was wrong.** The first `discovery_ask` (with a progress token) sent
+  `deliveryId` `<actor>:mcp-invocation-…-start`; Adam's 202 echoed it, but every event carried
+  `meta.deliveryIds: ["c28d697c-…"]`, a UUID Adam minted. The turn failed after 2 s
+  (`turn.failed`, `session.waiting`, both stored by the live read within a second), yet the held ask
+  kept reporting "working" for over two minutes until stopped: `turn_range` never found the ask's
+  turn. The same holds on main, where status would have stayed `working` until `not_delivered`
+  after an hour.
+- **After the fix** a new ask returned `failed` with the turn's error 2.1 s after it was sent.
+  Studio recorded each event 50 to 650 ms after Adam emitted it (`meta.at` vs `recorded_at`).
+- **Sandbox replacement.** Restarting the stack left the workspace's sandbox `Failed`; the owner
+  replaced it (generation 6) and Studio ended the first conversation's session as
+  `sandbox_replaced`. While the workspace was down, `discovery_status` returned `unavailable`
+  ("Agent history could not be read", from the required sync) and a new ask returned a retryable
+  `unavailable`; once it was back, the same-key retry delivered, and `discovery_status` on the first
+  ask answered from Studio's stored copy although its sandbox was gone.
+- **Chief chat.** A new personal conversation in Studio returned all seven events with
+  `streamIndex: 7` (the stored count plus one, since the session is the conversation's first; main's `streamCursor` now replaces it).
+  The chat shows no error for that turn: it failed before the page opened its stream, and the hook
+  only surfaces `turn.failed` from the live stream, as on main.
+- **Not reached locally:** a turn that completes or runs tools, so live tool progress was verified
+  only against the mock. On current main the local stack configures no Studio Vertex access, so
+  `budget.policy` returns `{"kind":"unmetered"}` (`intelligence/budgets.rs`) and Chief's Vertex guard
+  refuses every model call ("Vertex requires a finite current native model reservation",
+  `apps/agent/src/budgets.rs`). Earlier turns on the same stack completed under an older build. This
+  is a `cargo dev` model-access gap, separate from this branch.
+
 **Inferred:**
 
 - The ranking of hang causes in the deployed system (§2.9).
-- That `meta.deliveryIds` on events equals the 202's echoed `deliveryId` (PR #457 relies on the
-  namespaced form, which suggests it does).
-- No ingress or OpenShell hop rewriting stream query parameters or buffering the live read.
+- No ingress or OpenShell hop on a deployed tenant buffering the live read (locally it was not).
 - Line counts.
 
 ## 6. Still to confirm on a deployed tenant
 
 1. **Hang:** `discovery_ask` with and without `_meta.progressToken`, awake and asleep workspace,
    after this branch ships.
-2. **Live read through the real route:** the leased read reaches Studio unbuffered through the
-   workspace route (heartbeats every 10 s).
-3. **Delivery-ID mapping:** `meta.deliveryIds` on `message.received` and `session.waiting` equals
-   the 202's `deliveryId`.
+2. **Live read through the deployed route:** the leased read reaches Studio unbuffered through the
+   tenant's ingress (heartbeats every 10 s). Verified through the local workspace route only.
+3. **A completed turn with tools**, once model access works: progress names each tool and the ask
+   returns `completed` at `session.waiting`.
