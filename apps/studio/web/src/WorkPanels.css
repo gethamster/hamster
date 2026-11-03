@@ -47,6 +47,7 @@
 }
 .wp-link-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
 }
 .wp-empty {
   color: var(--muted-foreground);
@@ -292,7 +293,7 @@
   z-index: 100;
 }
 /* Surface and option rows come from components/overlay.css; options are select-like (v1 rounded-md rows). */
-.artifact-approver-option { border-radius: var(--radius-control); }
+.artifact-approver-option { border-radius: var(--radius-control); white-space: normal; height: auto; }
 
 .artifact-approval-toolbar { flex-wrap: wrap; justify-content: flex-end; }
 .artifact-reviewer-badge {

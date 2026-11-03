@@ -37,7 +37,7 @@ export function ArtifactApprovalAction({
                   <Button key={member.id} type="button" variant="ghost"
                     className="artifact-approver-option"
                     onClick={() => { setOpen(false); onRequest(member.id); }}>
-                    <span>{member.name}</span>
+                    <span className="overlay-item-label">{member.name}</span>
                   </Button>
                 ))}
               </div>

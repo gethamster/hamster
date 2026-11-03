@@ -61,7 +61,8 @@ export function TeamWorkSummary({ work, decisions = [], proposals = [], members 
           ? <MarkdownView compact content={`${member(question.answeredBy)} answered: ${question.answer}`} />
           : <p>Waiting for {member(question.respondentId)}</p>}
       </div>)}
-      {proposals.map(proposal => <EvidenceDisclosure key={`${proposal.fileId}:${proposal.revision}`} label={`Review decision: ${proposal.file.path}`}>
+      {proposals.map(proposal => <EvidenceDisclosure key={`${proposal.fileId}:${proposal.revision}`} label={`Review decision: ${proposal.file.path.split("/").pop()}`}>
+        <p>Path: {proposal.file.path}</p>
         <p>Revision {proposal.revision}.{proposal.applicability ? ` Applies to ${proposal.applicability}.` : ""}</p>
         <MarkdownView compact content={proposal.file.content} />
         <p>Publishing this proposal has not changed accepted guidance.</p>
