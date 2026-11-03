@@ -129,7 +129,7 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
           {messages.length===0&&<p className="conversation-empty">What’s on your mind?</p>}
           {messages.map((message,index)=><MessageBubble key={message.id||index} author={message.role==="user"?"You":message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<MarkdownView compact showFrontmatter={false} content={message.text||message.content||""}/>:message.text||message.content}</MessageBubble>)}
           <IntelligenceInbox orgId={orgId} conversationId={conversationId||undefined} decisions={intelligence.decisions} inputs={intelligence.inputs} automation={intelligence.automation} onReplied={intelligence.refresh}/>
-          {intelligence.error&&<p role="alert">{intelligence.error}</p>}
+          {intelligence.error&&intelligence.error!==(error||loadError)&&<p role="alert">{intelligence.error}</p>}
         </div>
         <ChatComposer label="Message Chief" value={draft} error={error||loadError||deliveryError} disabled={pending||(!conversationId&&!creationRecovery)||(sessionEnded&&!recoveryScope)} submitLabel={pendingOperation(`chief-message:${conversationId}`)?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",readOnly:!!pendingOperation(`chief-message:${conversationId}`),onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} onSubmit={()=>void send()}/>
       </section>

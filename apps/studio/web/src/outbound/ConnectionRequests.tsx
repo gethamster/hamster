@@ -25,8 +25,8 @@ export function ConnectionRequests({ conversationId, active }: { conversationId?
       try {
         const value = await request<{ requests: Connection[] }>(`/api/v1/conversations/${encodeURIComponent(conversationId)}/outbound-connections`, { signal: abort.signal });
         if (!abort.signal.aborted) { setConnections(value.requests.filter(item => owningChallenge(item))); setError(""); }
-      } catch (cause) {
-        if (!abort.signal.aborted) { setConnections([]); setError((cause as Error).message); }
+      } catch {
+        // A failed poll keeps the last good list and the next poll retries; only revoke reports errors.
       }
     };
     void load(); const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 3000);
