@@ -15,4 +15,3 @@ export type DocumentView = {
   history: HistoryEntry[];
   receipts: Receipt[];
 };
-
