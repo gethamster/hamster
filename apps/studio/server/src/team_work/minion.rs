@@ -492,7 +492,9 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
         .filter(|g| *g > 0)
         .ok_or_else(|| AppError::Invalid("Provide the provider generation.".into()))?;
     let mut tx = state.pool.begin().await?;
-    let env = sqlx::query("SELECT e.phase,e.generation,e.sandbox_id,e.wake_requested_at IS NOT NULL AS wake_requested,e.lost_reason,w.conversation_id,w.org_id,w.actor_id,w.workspace_id,w.progress FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.thread_id=$1 FOR UPDATE OF e")
+    // A lost environment's updated_at is when the loss was accepted (nothing else
+    // touches it until the next activation); a suspended one stopped at its suspension.
+    let env = sqlx::query("SELECT e.phase,e.generation,e.sandbox_id,e.wake_requested_at IS NOT NULL AS wake_requested,e.lost_reason,CASE WHEN e.phase='lost' THEN e.updated_at ELSE COALESCE((SELECT max(s.stopped_at) FROM team_delivery_suspensions s WHERE s.thread_id=e.thread_id AND s.generation=e.generation),e.updated_at) END AS lost_at,w.conversation_id,w.org_id,w.actor_id,w.workspace_id,w.progress FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.thread_id=$1 FOR UPDATE OF e")
         .bind(thread).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
     let phase: String = env.get("phase");
     let current: i64 = env.get("generation");
@@ -555,7 +557,8 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                 sqlx::query("UPDATE team_delivery_environments SET phase='starting',generation=$2,sandbox_id=$3,sandbox_name=$4,route_url=$5,wake_requested_at=NULL,updated_at=now() WHERE thread_id=$1")
                     .bind(thread).bind(generation).bind(sandbox).bind(name).bind(route).execute(&mut *tx).await?;
                 if replacing {
-                    replacement_continuation(&mut tx, thread, &env, current, sandbox).await?;
+                    replacement_continuation(&mut tx, thread, &env, current, generation, sandbox)
+                        .await?;
                 }
                 binding
             };
@@ -659,12 +662,14 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
 
 /// Replacement generations start with a bounded continuation: the durable thread
 /// history and bound baseline remain in System, but files never checkpointed out
-/// of the lost sandbox are gone, and the new generation is told so explicitly.
+/// of the lost sandbox are gone, and the new generation is told so explicitly,
+/// with the measured capture window it recovers under.
 async fn replacement_continuation(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
     env: &sqlx::postgres::PgRow,
     lost_generation: i64,
+    generation: i64,
     sandbox: &str,
 ) -> AppResult<()> {
     let progress: String = env.get("progress");
@@ -689,6 +694,22 @@ async fn replacement_continuation(
     // The same sandbox means it still existed and restarted in place.
     let restarted = lost_sandbox == sandbox;
     let checkpoint = super::code_checkpoint::for_sandbox(tx, thread, sandbox).await?;
+    let lost_reason = env.get::<Option<String>, _>("lost_reason");
+    let recovery = super::recovery::record(
+        tx,
+        &super::recovery::Replacement {
+            thread,
+            lost_generation,
+            generation,
+            lost_sandbox: &lost_sandbox,
+            sandbox,
+            restarted,
+            lost_reason: lost_reason.as_deref(),
+            lost_at: env.get("lost_at"),
+            checkpoint: &checkpoint,
+        },
+    )
+    .await?;
     let files = if restarted {
         "The sandbox restarted in place, so its files are kept, but the turn in progress when it stopped was interrupted: check the state of your work on disk and rerun validation before completing.".to_owned()
     } else if checkpoint.is_null() {
@@ -701,10 +722,10 @@ async fn replacement_continuation(
         )
     };
     let text = format!(
-        "System {} this thread's environment after generation {lost_generation} ({lost_sandbox}) stopped serving: {}. Continue the same accepted scope from the bound knowledge baseline on disk and this conversation's history. {files} Open shared questions still awaiting an answer (do not ask them again; answers arrive as messages): {questions}. Last recorded progress: {}",
+        "System {} this thread's environment after generation {lost_generation} ({lost_sandbox}) stopped serving: {}. Continue the same accepted scope from the bound knowledge baseline on disk and this conversation's history. {files} {} Completion must cite a passing validation run recorded in this generation or later; earlier runs remain evidence of what was validated before. Open shared questions still awaiting an answer (do not ask them again; answers arrive as messages): {questions}. Last recorded progress: {}",
         if restarted { "restarted" } else { "replaced" },
-        env.get::<Option<String>, _>("lost_reason")
-            .unwrap_or_default(),
+        lost_reason.unwrap_or_default(),
+        recovery.describe(),
         if progress.is_empty() {
             "none"
         } else {
@@ -729,8 +750,10 @@ async fn replacement_continuation(
         .bind(thread)
         .bind(if restarted {
             format!("Environment restarted in place after generation {lost_generation} stopped serving; sandbox files were kept.")
+        } else if checkpoint.is_null() {
+            format!("Environment replaced after provider-confirmed loss of generation {lost_generation}; no code checkpoint existed, so sandbox files were not recovered. {}", recovery.describe())
         } else {
-            format!("Environment replaced after provider-confirmed loss of generation {lost_generation}; uncheckpointed sandbox files were not recovered.")
+            format!("Environment replaced after provider-confirmed loss of generation {lost_generation}; repositories were restored from the code checkpoint saved at {}, and work after it was not recovered. {}", checkpoint["savedAt"].as_str().unwrap_or("an earlier time"), recovery.describe())
         })
         .execute(&mut **tx)
         .await?;

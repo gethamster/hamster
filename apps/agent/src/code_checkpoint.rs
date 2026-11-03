@@ -656,10 +656,13 @@ struct Saved {
     checkpoint_id: Value,
     #[serde(default)]
     saved_at: u64,
+    /// Archive digest System committed; unchanged work re-commits it by digest.
+    #[serde(default)]
+    digest: String,
 }
 
 /// While a session is still writing, save at most this often.
-const RUNNING_INTERVAL_SECS: u64 = 60;
+pub(crate) const RUNNING_INTERVAL_SECS: u64 = 60;
 
 fn now() -> u64 {
     std::time::SystemTime::now()
@@ -675,6 +678,7 @@ fn saved(path: &Path) -> Option<Saved> {
 /// one. Parts are content-addressed and System keys the commit by archive digest,
 /// so an interrupted or repeated save converges on one checkpoint per digest. `settled` work
 /// (no session writing) is always saved; running work at most once a minute.
+/// [`crate::coding`] calls this every minute while a supervised session runs.
 pub async fn save(client: &crate::client::StudioClient, settled: bool) -> anyhow::Result<Value> {
     static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _held = LOCK.lock().await;
@@ -693,20 +697,41 @@ pub async fn save(client: &crate::client::StudioClient, settled: bool) -> anyhow
     let Some(archive) = tokio::task::spawn_blocking(|| capture(Path::new(SANDBOX))).await?? else {
         return Ok(json!({"saved":false,"reason":"no repositories"}));
     };
-    if last.is_some_and(|s| s.state_digest == archive.state_digest) {
+    let unchanged = last
+        .as_ref()
+        .is_some_and(|s| s.state_digest == archive.state_digest);
+    // Unchanged work is confirmed to System at most once a minute, so the time of
+    // its latest checkpoint is when this state was last captured, which is what
+    // a replacement measures its capture window from.
+    if unchanged
+        && last
+            .as_ref()
+            .is_none_or(|s| now().saturating_sub(s.saved_at) < RUNNING_INTERVAL_SECS)
+    {
         return Ok(json!({"saved":false,"unchanged":true}));
     }
-    let receipt = upload(client, binding.generation, &archive).await?;
+    let receipt = if unchanged && last.as_ref().is_some_and(|s| s.digest == archive.digest) {
+        // System already holds every part of this digest: commit it again.
+        let commit = requests(binding.generation, &archive)
+            .pop()
+            .context("checkpoint commit request")?;
+        client.execute("team.code_checkpoint", commit).await?
+    } else {
+        upload(client, binding.generation, &archive).await?
+    };
     let record = Saved {
         state_digest: archive.state_digest.clone(),
         checkpoint_id: receipt["checkpointId"].clone(),
         saved_at: now(),
+        digest: archive.digest.clone(),
     };
     if let Some(parent) = state.parent() {
         std::fs::create_dir_all(parent)?;
     }
     std::fs::write(state, serde_json::to_vec(&record)?)?;
-    Ok(json!({"saved":true,"checkpointId":receipt["checkpointId"],"bytes":archive.bytes.len()}))
+    Ok(
+        json!({"saved":true,"unchanged":unchanged,"checkpointId":receipt["checkpointId"],"bytes":archive.bytes.len()}),
+    )
 }
 
 /// The tool-facing request bodies, separate from transport for testing.
