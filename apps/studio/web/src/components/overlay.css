@@ -4,9 +4,10 @@
    :where() keeps it at zero specificity so each popup's own layout rules
    (width, padding for form popovers) win without ordering games. */
 :where(.overlay-surface) {
+  --overlay-max-width: calc(100vw - var(--space-8));
   box-sizing: border-box;
-  min-width: min(max(8rem, var(--anchor-width, 0px)), calc(100vw - var(--space-8)));
-  max-width: calc(100vw - var(--space-8));
+  min-width: min(max(8rem, var(--anchor-width, 0px)), var(--overlay-max-width));
+  max-width: var(--overlay-max-width);
   max-height: var(--available-height);
   overflow-y: auto;
   padding: var(--overlay-padding);
