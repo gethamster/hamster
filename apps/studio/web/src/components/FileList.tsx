@@ -34,7 +34,7 @@ export function FileList({
       {files.map((file) => (
         <li key={file.id}>
           <ListRow
-            icon={<FileText size={20} strokeWidth={view === "grid" ? 1 : 1.5} aria-hidden="true" />}
+            icon={<FileText size={20} strokeWidth={1.5} aria-hidden="true" />}
             title={displayTitle(file)}
             subtitle={file.subtitle}
             trailing={view === "grid" ? undefined : file.status}
