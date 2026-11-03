@@ -1,18 +1,17 @@
-.panel-actions-muted {
+.panel-actions-muted > button {
   color: var(--text-muted);
   opacity: 0.45;
   transition: opacity var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard);
 }
-.panel-actions-muted:hover,
-.panel-actions-muted:focus-within,
-.panel-actions-muted:has([aria-pressed="true"]),
-.page-heading:hover .panel-actions-muted {
+.panel-actions-muted > button:hover,
+.panel-actions-muted > button:focus-visible,
+.panel-actions-muted > button[aria-pressed="true"] {
   color: var(--text-primary);
   opacity: 1;
 }
 @media (hover: none) {
-  .panel-actions-muted { opacity: 1; }
+  .panel-actions-muted > button { opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .panel-actions-muted { transition: none; }
+  .panel-actions-muted > button { transition: none; }
 }
