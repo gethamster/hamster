@@ -91,7 +91,7 @@ async fn schedule(state: &AppState, binding: &Binding) -> AppResult<()> {
     let items = records["items"].as_array().ok_or(AppError::Forbidden)?;
     for job in items
         .iter()
-        .filter(|job| job["status"] == "queued")
+        .filter(|job| job["status"] == "queued" || job["status"] == "running")
         .take(20)
     {
         if job["tenant_id"] != tenant || job["project_id"] != backend {
@@ -101,12 +101,27 @@ async fn schedule(state: &AppState, binding: &Binding) -> AppResult<()> {
             .as_str()
             .and_then(|s| Uuid::parse_str(s).ok())
             .ok_or(AppError::Forbidden)?;
-        let operation = format!("signals-diagnosis:{id}");
-        let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intelligence_invocations WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3)")
-   .bind(binding.organization_id).bind(binding.actor_id).bind(&operation).fetch_one(&state.pool).await?;
-        if exists {
-            continue;
+        let mut operation = None;
+        for attempt in 0..3 {
+            let key = if attempt == 0 {
+                format!("signals-diagnosis:{id}")
+            } else {
+                format!("signals-diagnosis:{id}:retry:{attempt}")
+            };
+            let prior:Option<String>=sqlx::query_scalar("SELECT state FROM intelligence_invocations WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3")
+                .bind(binding.organization_id).bind(binding.actor_id).bind(&key).fetch_optional(&state.pool).await?;
+            match prior.as_deref() {
+                None => {
+                    operation = Some(key);
+                    break;
+                }
+                Some(state) if retryable(state) => continue,
+                _ => break,
+            }
         }
+        let Some(operation) = operation else {
+            continue;
+        };
         let evidence_end: DateTime<Utc> =
             serde_json::from_value(job["end_time"].clone()).map_err(|_| AppError::Forbidden)?;
         let deadline = (evidence_end + chrono::Duration::days(1)).min(grant.get("expires_at"));
@@ -120,7 +135,7 @@ async fn schedule(state: &AppState, binding: &Binding) -> AppResult<()> {
                 .fetch_one(&state.pool)
                 .await?;
         let prompt = format!(
-            "Investigate Signals investigation {id} with the signals-investigator specialist. Claim exactly this investigation using payload investigation_id={id} and preserve the claim operation ID across retries. Use scoped telemetry tools and record evidence, hypotheses and limitations. Do not dispatch repairs, shell commands or releases. Finish this invocation after the investigation result has been recorded."
+            "Investigate Signals investigation {id} with the signals-investigator specialist. Claim exactly this investigation using payload investigation_id={id} and use operationId=signals-claim:{id} for the claim and preserve it across retries. Use scoped telemetry tools and record evidence, hypotheses and limitations. Do not dispatch repairs, shell commands or releases. Finish this invocation after the investigation result has been recorded."
         );
         coordination::execute(state,&context,"invocation.create",json!({
    "grantId":binding.grant_id,"targetId":binding.target_id,"targetVersion":version,"action":"agent.invoke",
@@ -130,4 +145,20 @@ async fn schedule(state: &AppState, binding: &Binding) -> AppResult<()> {
   })).await?;
     }
     Ok(())
+}
+
+fn retryable(state: &str) -> bool {
+    matches!(state, "failed" | "cancelled")
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn uncertain_or_active_work_never_buys_another_attempt() {
+        for state in ["queued", "running", "waiting", "unknown", "complete"] {
+            assert!(!super::retryable(state));
+        }
+        for state in ["failed", "cancelled"] {
+            assert!(super::retryable(state));
+        }
+    }
 }
