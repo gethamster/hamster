@@ -7,6 +7,7 @@ import { ChatComposer } from "./components/ChatComposer";
 import { lifecycleFor } from "./lifecycle.mjs";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { PageContent } from "./components/PageContent";
+import { EmptyList } from "./components/EmptyList";
 import { useState } from "react";
 import { ChevronRight, FileCode2, RotateCw, ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -37,7 +38,7 @@ export function PrototypePanel({thread,command,currentUserId}:{thread:any;comman
   const activePreview=currentExecution&&exactPreview&&thread.backend?.preview?.state==="ready"&&thread.backend?.preview?.validation_id===version?.id&&thread.backend?.preview?.commit_sha===version?.commit&&thread.backend?.preview?.preview_id===version?.previewId&&thread.backend?.preview?.artifact_digest===version?.artifactDigest&&isolatedPreviewUrl(thread.backend?.preview?.url)===validUrl;
   const activeUrl=activePreview?validUrl:null;
   const acceptedPreview=thread.backend?.acceptanceEligible===true&&thread.backend?.acceptance?.payload?.validation_id===version?.id&&thread.backend?.acceptance?.payload?.commit_sha===version?.commit&&thread.backend?.acceptance?.payload?.preview_id===version?.previewId&&thread.backend?.acceptance?.payload?.artifact_digest===version?.artifactDigest;
-  if(!version)return <PageContent spacing="responsive"><PanelContentHeader title="Prototype"/><p role="status">No preview is available.</p></PageContent>;
+  if(!version)return <PageContent spacing="responsive"><PanelContentHeader title="Prototype"/><EmptyList message="No preview is available."/></PageContent>;
   return <PageContent spacing="responsive" className="prototype-panel" aria-label="Prototype workspace">
     <PanelContentHeader title="Prototype" titleAccessory={<VersionPicker value={version.id} onChange={setSelectedVersion} versions={lifecycle.versions.map((v:any)=>({value:v.id,label:`v${v.number}${v.id===lifecycle.currentVersionId&&executionReady?" · Current":""}`}))}/>} actions={command&&<Button size="sm" variant="ghost" disabled={!currentExecution} onClick={()=>setRevising(!revising)}>{revising?"Cancel":"Revise"}</Button>}/>
     {revising&&<ChatComposer value={revisionText} label="Describe the revision" submitLabel="Revise prototype" error={error} disabled={pending} textareaProps={{placeholder:"What should change?",onChange:event=>setRevisionText(event.target.value),maxLength:4000}} onSubmit={async()=>{

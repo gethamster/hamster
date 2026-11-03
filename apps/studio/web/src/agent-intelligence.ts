@@ -21,23 +21,25 @@ const empty = ():IntelligencePresentation=>({decisions:[],inputs:[],records:[],r
 export function useIntelligence(orgId:string,resourceId?:string,conversationId?:string,active=true) {
   const [value,setValue]=useState<IntelligencePresentation>(empty);
   const [error,setError]=useState("");
+  // Empty states describe a presentation that loaded; a failed load reports `error` instead.
+  const [loaded,setLoaded]=useState(false);
   const [revision,setRevision]=useState(0);
   const refresh=useCallback(()=>setRevision(current=>current+1),[]);
   useEffect(()=>{
-    setValue(empty());setError("");
+    setValue(empty());setError("");setLoaded(false);
     if(!orgId||!active)return;
     const abort=new AbortController();
     const params=new URLSearchParams({orgId});
     if(resourceId)params.set("resourceId",resourceId);
     if(conversationId)params.set("conversationId",conversationId);
     const load=async()=>{
-      try {const result=await request<IntelligencePresentation>(`/api/v1/intelligence/presentation?${params}`,{signal:abort.signal});if(!abort.signal.aborted){const next={...empty(),...result};setValue(previous=>JSON.stringify(previous)===JSON.stringify(next)?previous:next);setError("");}}
-      catch(cause){if(!abort.signal.aborted){setValue(empty());setError((cause as Error).message);}}
+      try {const result=await request<IntelligencePresentation>(`/api/v1/intelligence/presentation?${params}`,{signal:abort.signal});if(!abort.signal.aborted){const next={...empty(),...result};setValue(previous=>JSON.stringify(previous)===JSON.stringify(next)?previous:next);setError("");setLoaded(true);}}
+      catch(cause){if(!abort.signal.aborted){setValue(empty());setError((cause as Error).message);setLoaded(false);}}
     };
     void load();const timer=window.setInterval(()=>{if(!document.hidden)void load();},3000);
     return()=>{abort.abort();window.clearInterval(timer);};
   },[orgId,resourceId,conversationId,active,revision]);
-  return {...value,error,refresh};
+  return {...value,error,loaded,refresh};
 }
 export type PendingOperation<T=unknown>={operationId:string;value:T};
 const pendingOperations=new Map<string,PendingOperation<any>>();
