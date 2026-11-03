@@ -67,10 +67,10 @@ export function Models({onOpenProviders}: {onOpenProviders:()=>void}) {
     {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
     {loading&&<p role="status" className="text-sm text-muted-foreground">Loading models…</p>}
     {settings&&<>
-      <SettingsSection><DividedList as="div" card><SettingsRow label="Access" description={scope==='personal'?'Personal choices apply to private work. Shared work uses instance defaults.':undefined} control={<PageTabs ariaLabel="Model defaults access" value={scope} onChange={value=>{setScope(value);setError('');}} items={[
-        {value:'personal',label:'Just me',disabled:!!busy},
-        {value:'instance',label:'Entire instance',disabled:!!busy},
-      ]}/>}/></DividedList></SettingsSection>
+      <PageTabs variant="tabs" ariaLabel="Model settings scope" value={scope} onChange={value=>{setScope(value);setError('');}} items={[
+        {value:'personal',label:'Personal',disabled:!!busy},
+        {value:'instance',label:'Instance',disabled:!!busy},
+      ]}>
       {scope==='instance'&&!settings.canManageInstance&&<p className="text-sm text-muted-foreground">An instance administrator can change these defaults.</p>}
       {scope==='instance'&&settings.canManageInstance&&!settings.connections.some(item=>item.scope==='instance'&&item.state==='active'&&item.selected)&&<div className="flex flex-wrap items-center gap-3 text-sm"><span>Connect a provider with Entire instance access.</span><Button variant="secondary" size="sm" onClick={onOpenProviders}>Open Providers</Button></div>}
       <div className="grid gap-6">
@@ -83,6 +83,7 @@ export function Models({onOpenProviders}: {onOpenProviders:()=>void}) {
             onApply={value=>void apply(role.id,value)}/>;
         })}
       </div>
+      </PageTabs>
     </>}
   </section>;
 }

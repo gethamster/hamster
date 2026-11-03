@@ -446,6 +446,30 @@
   background: transparent;
   color: var(--text-primary);
 }
+.page-view-tabs {
+  display: flex;
+  gap: var(--space-5);
+  border-bottom: 1px solid var(--stroke-default);
+}
+.page-view-tabs button {
+  min-height: var(--target-min);
+  padding: var(--space-2) 0;
+  border-bottom: 2px solid transparent;
+  color: var(--text-muted);
+  font-size: var(--text-body);
+  font-weight: var(--weight-medium);
+}
+.page-view-tabs button[data-active] {
+  border-bottom-color: var(--text-primary);
+  color: var(--text-primary);
+}
+.page-view-tabs button:hover,
+.page-view-tabs button:focus-visible {
+  color: var(--text-primary);
+  background: var(--surface-hover);
+  outline: none;
+}
+.page-view-tabs button:disabled { opacity: 0.5; }
 .search-input {
   position: relative;
   width: 280px;
