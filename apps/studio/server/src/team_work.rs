@@ -535,11 +535,12 @@ pub(crate) async fn native(
                 .fetch_one(&mut *tx)
                 .await?;
         if let Some(prior) = prior {
-            if prior["sessionId"] != session
-                || prior["sandboxId"] != sandbox
-                || prior["provider"] != provider
-                || prior["generation"].as_u64().is_none_or(|g| g > generation)
-            {
+            // The session is the conversation's current one and a thread sandbox matches
+            // its active owner binding (both checked above). So a newer generation (a
+            // replaced sandbox) or a new session in the same sandbox (a retried thread)
+            // supersedes the prior observation; an older generation, or a different
+            // sandbox under the same generation, is stale or contradictory.
+            if !observation_supersedes(&prior, sandbox, provider, generation) {
                 return Err(AppError::Conflict(
                     "Workspace identity changed; reconcile through its owning runtime.".into(),
                 ));
@@ -1003,6 +1004,18 @@ pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
     Ok(true)
 }
 
+/// Whether a thread's workspace observation may replace `prior`: a newer generation,
+/// or the same generation in the same sandbox and provider (a new session there).
+fn observation_supersedes(prior: &Value, sandbox: &str, provider: &str, generation: u64) -> bool {
+    match prior["generation"].as_u64() {
+        Some(g) if g < generation => true,
+        Some(g) if g == generation => {
+            prior["sandboxId"] == sandbox && prior["provider"] == provider
+        }
+        _ => false,
+    }
+}
+
 fn observed_lifecycle(history: &Value, delivered: usize) -> &'static str {
     let received = history["events"].as_array().map_or(0, |events| {
         events
@@ -1034,6 +1047,20 @@ fn observed_lifecycle(history: &Value, delivered: usize) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn workspace_observations_follow_replacements_and_new_sessions() {
+        let prior =
+            json!({"sessionId":"s1","provider":"openshell","sandboxId":"sb1","generation":1});
+        // A replaced sandbox reports a newer generation.
+        assert!(observation_supersedes(&prior, "sb2", "openshell", 2));
+        // A retried thread reports from a new session in the same sandbox.
+        assert!(observation_supersedes(&prior, "sb1", "openshell", 1));
+        // Stale or contradictory reports stay refused.
+        assert!(!observation_supersedes(&prior, "sb0", "openshell", 0));
+        assert!(!observation_supersedes(&prior, "sb2", "openshell", 1));
+        assert!(!observation_supersedes(&prior, "sb1", "docker", 1));
+        assert!(!observation_supersedes(&json!({}), "sb1", "openshell", 1));
+    }
     #[test]
     fn accepted_delivery_cannot_reuse_previous_waiting_event() {
         let history = json!({"events":[{"type":"message.received"},{"type":"session.waiting"}]});
