@@ -2,13 +2,12 @@ import { agentStreamStart, type AgentStreamCursor, agentMessages, appendAgentEve
 import { agentDeliveryError } from "./agent-delivery.mjs";
 import { ApiError,apiSession,consumeNdjson,post,request } from "./api";
 import { useEffect,useLayoutEffect,useRef,useState } from "react";
-import { History,Plus,MessageCircle,Users,Lock,Bot } from "lucide-react";
+import { History,Plus,MessageCircle,Bot } from "lucide-react";
 import { ChatComposer } from "./components/ChatComposer";
 import { MessageBubble } from "./components/MessageBubble";
 import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { PanelActions } from "./components/PanelActions";
-import { PanelActionMenu } from "./components/PanelActionMenu";
 import { ListPanel } from "./components/ListPanel";
 import { ListRow } from "./components/ListRow";
 import { useLocalDraft } from "./components/useLocalDraft";
@@ -17,7 +16,7 @@ import { IntelligenceInbox } from "./IntelligenceInbox";
 import { ConnectionRequests } from "./outbound/ConnectionRequests";
 import "./system-conversation.css";
 
-type ConversationScope="organization"|"personal";
+type ConversationScope="personal";
 type Conversation={id:string;orgId?:string;scope?:ConversationScope;agentSessionId?:string;title?:string;createdAt?:string;events?:any[]};
 type Message={id?:string;role?:string;author?:string;text?:string;content?:string;model?:AgentModel};
 export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean;orgId:string;threads:any[];onOpenThread:(id:string)=>void;onConnectAgent:()=>void}) {
@@ -32,7 +31,6 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
   const [responseStage,setResponseStage]=useState('Working on it...');
   const [outbox,setOutbox]=useState<PendingMessage|null>(null);
   const [sessionEnded,setSessionEnded]=useState(false);
-  const [organizationCreationDenied,setOrganizationCreationDenied]=useState(false);
   const [error,setError]=useState("");const [deliveryError,setDeliveryError]=useState("");
   const container=useRef<HTMLDivElement>(null);const stream=useRef<AbortController|null>(null);
   const events=useRef<any[]>([]);
@@ -50,19 +48,17 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
     setResponding(waiting);if(!waiting)awaitingDelivery.current=undefined;
     setDeliveryError(agentDeliveryError(next,apiSession()?.user.id));
   }
-  function select(id:string){stream.current?.abort();generation.current++;setPending(false);setResponding(false);setOutbox(null);awaitingDelivery.current=undefined;followLatest.current=true;setMessages([]);events.current=[];streamCursor.current=null;setError("");setDeliveryError("");setSessionEnded(false);setOrganizationCreationDenied(false);setConversationId(id);setHistoryOpen(false);try{sessionStorage.setItem(storageKey,id);}catch{}}
-  async function create(scope:ConversationScope="organization",transferDraft=false){
+  function select(id:string){stream.current?.abort();generation.current++;setPending(false);setResponding(false);setOutbox(null);awaitingDelivery.current=undefined;followLatest.current=true;setMessages([]);events.current=[];streamCursor.current=null;setError("");setDeliveryError("");setSessionEnded(false);setConversationId(id);setHistoryOpen(false);try{sessionStorage.setItem(storageKey,id);}catch{}}
+  async function create(transferDraft=false){
     if(pending)return;const current=++generation.current;setPending(true);setError("");
     try {
-      const conversation=await durableAction(`chief-create:${orgId}:${scope}`,{orgId,scope},operation=>post<Conversation>("/api/v1/conversations",{...operation.value,operationId:operation.operationId}));
+      const conversation=await durableAction(`chief-create:${orgId}:personal`,{orgId,scope:"personal"},operation=>post<Conversation>("/api/v1/conversations",{...operation.value,operationId:operation.operationId}));
       if(generation.current!==current)return;
       if(transferDraft)copyDraftTo([orgId,"chief",conversation.id,"composer"]);
       setCatalog(previous=>[conversation,...previous.filter(item=>item.id!==conversation.id)]);select(conversation.id);
     }
     catch(cause){if(generation.current===current){
-      const denied=scope==="organization"&&cause instanceof ApiError&&cause.status===403;
-      if(scope==="organization")setOrganizationCreationDenied(denied);
-      setError(denied?"You don’t have permission to start an organization conversation.":(cause as Error).message);
+      setError((cause as Error).message);
     }}
     finally{if(generation.current===current)setPending(false);}
   }
@@ -75,7 +71,7 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
         try {
           const saved=await request<Conversation>(`/api/v1/conversations/${conversationId}`);
           if(disposed||generation.current!==current)return;
-          if(saved.orgId===orgId&&(saved.scope==="personal"||saved.scope==="organization")){setCatalog([{id:saved.id,orgId:saved.orgId,scope:saved.scope},...rows]);return;}
+          if(saved.orgId===orgId&&saved.scope==="personal"){setCatalog([{id:saved.id,orgId:saved.orgId,scope:saved.scope},...rows]);return;}
         } catch(cause){if(!(cause instanceof ApiError)||![403,404].includes(cause.status))throw cause;}
       }
       if(disposed||generation.current!==current)return;setCatalog(rows);
@@ -137,19 +133,19 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
     }}
     finally{if(ownsDelivery())setPending(false);}
   }
-  const selected=catalog.find(item=>item.id===conversationId);
-  const recoveryScope=selected?.scope==="personal"||selected?.scope==="organization"?selected.scope:undefined;
-  function recover(){if(recoveryScope)void create(recoveryScope,true);}
-  const creationRecovery=!conversationId&&organizationCreationDenied;
-  const recoveryAction=creationRecovery?{label:"Start personal conversation",onSelect:()=>void create("personal",true)}:sessionEnded&&recoveryScope?{label:"Start new conversation",onSelect:recover}:undefined;
-  const scopeLabel=(scope?:ConversationScope)=>scope==="organization"?"Organization":scope==="personal"?"Personal":undefined;
-  const actions=<div className="flex items-center gap-2"><div className="flex items-center gap-0.5"><PanelActions ariaLabel="Chief conversations" items={[{label:"Conversation history",icon:History,active:historyOpen,onClick:()=>setHistoryOpen(value=>!value)}]}/><PanelActionMenu label="New conversation" icon={Plus} disabled={pending} items={[{label:"New organization conversation",icon:Users,onSelect:()=>void create("organization")},{label:"New personal conversation",icon:Lock,onSelect:()=>void create("personal")}]}/></div><PanelActions ariaLabel="Agent connections" items={[{label:"Connect your agent",icon:Bot,onClick:onConnectAgent}]}/></div>;
+  function recover(){void create(true);}
+  const recoveryAction=sessionEnded?{label:"Start new conversation",onSelect:recover}:!conversationId?{label:"Start new conversation",onSelect:()=>void create(true)}:undefined;
+  const actions=<PanelActions ariaLabel="Chief conversations" items={[
+    {label:"Conversation history",icon:History,active:historyOpen,onClick:()=>setHistoryOpen(value=>!value)},
+    {label:"New conversation",icon:Plus,disabled:pending,onClick:()=>void create()},
+    {label:"Connect your agent",icon:Bot,onClick:onConnectAgent},
+  ]}/>;
   if(historyOpen&&active)return <ListPanel title="Chief" actions={actions}>
-    {catalog.map(item=><ListRow key={item.id} icon={<MessageCircle size={20}/>} title={item.title||`Chief conversation ${item.id.slice(0,8)}`} subtitle={[scopeLabel(item.scope),item.createdAt?new Date(item.createdAt).toLocaleString():undefined].filter(Boolean).join(" · ")} onClick={()=>select(item.id)}/>)}
+    {catalog.map(item=><ListRow key={item.id} icon={<MessageCircle size={20}/>} title={item.title||`Chief conversation ${item.id.slice(0,8)}`} subtitle={item.createdAt?new Date(item.createdAt).toLocaleString():undefined} onClick={()=>select(item.id)}/>)}
     {!catalog.length&&<p>No conversations.</p>}{error&&<p role="alert">{error}</p>}
   </ListPanel>;
   return <PageContent width="conversation" className="system-conversation" hidden={!active} aria-label="Chief conversation">
-    <PanelContentHeader title="Chief" titleAccessory={scopeLabel(selected?.scope)&&<span className="text-sm text-muted-foreground">{scopeLabel(selected?.scope)}</span>} actions={actions}/>
+    <PanelContentHeader title="Chief" actions={actions}/>
     <ConnectionRequests key={conversationId||"new"} conversationId={conversationId||undefined} active={active&&!historyOpen}/>
     <div className="system-messages" ref={container} role="log" aria-label="Conversation" aria-live="polite" aria-busy={responding} onScroll={event=>{const target=event.currentTarget;followLatest.current=target.scrollHeight-target.scrollTop-target.clientHeight<64;}}>
       {messages.length===0&&!outbox&&<p className="system-empty">What’s on your mind?</p>}
@@ -159,6 +155,6 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
       <IntelligenceInbox orgId={orgId} conversationId={conversationId||undefined} decisions={intelligence.decisions} inputs={intelligence.inputs} automation={intelligence.automation} onReplied={intelligence.refresh}/>
       {intelligence.error&&<p role="alert">{intelligence.error}</p>}
     </div>
-    <ChatComposer sticky label="Message Chief" value={draft} error={error||deliveryError} disabled={pending||(!conversationId&&!creationRecovery)||(sessionEnded&&!recoveryScope)} submitDisabled={responding} submitLabel={responding?"Waiting for Chief":pendingOperation(`chief-message:${conversationId}`)?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",readOnly:!!pendingOperation(`chief-message:${conversationId}`),onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} onSubmit={()=>void send()}/>
+    <ChatComposer sticky label="Message Chief" value={draft} error={error||deliveryError} disabled={pending||(!conversationId&&!recoveryAction)} submitDisabled={responding} submitLabel={responding?"Waiting for Chief":pendingOperation(`chief-message:${conversationId}`)?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",readOnly:!!pendingOperation(`chief-message:${conversationId}`),onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} onSubmit={()=>void send()}/>
   </PageContent>;
 }

@@ -14,7 +14,7 @@ const draftKey = id => `studio:draft:${JSON.stringify(['recovery-user','org','ch
 const operationKey = 'studio:recovery-user:operation:chief-message:old';
 const selectedKey = 'studio:recovery-user:org:chief';
 
-async function fixture({ scope = 'organization', status = 410, code = 'agent_session_ended', failCreate = false } = {}) {
+async function fixture({ scope = 'personal', status = 410, code = 'agent_session_ended', failCreate = false } = {}) {
   const context = await browser.newContext();
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
@@ -73,20 +73,19 @@ try {
       if (path === '/api/v1/conversations' && request.method() === 'POST') {
         const body = request.postDataJSON();
         created.push(body);
-        if (body.scope === 'personal' && created.filter(item => item.scope === 'personal').length === 1)
+        if (body.scope === 'personal' && created.filter(item => item.scope === 'personal').length <= 2)
           return json({ error: 'Creation temporarily unavailable' }, 503);
-        return body.scope === 'organization'
-          ? json({ error: 'Forbidden' }, 403)
-          : json({ id: 'personal', orgId: 'org', scope: 'personal' });
+        return json({ id: 'personal', orgId: 'org', scope: 'personal' });
       }
       if (path === '/api/v1/conversations/personal') return json({ id: 'personal', orgId: 'org', scope: 'personal', messages: [] });
       if (path.endsWith('/messages')) { sent.push(request.postDataJSON()); return json({}); }
       return json({ error: `Unexpected test request: ${path}` }, 404);
     });
     await page.goto(`${origin}tests/conversation-recovery.html`);
-    const recovery = page.getByRole('button', { name: 'Start personal conversation', exact: true });
+    await page.getByText('Creation temporarily unavailable', { exact: true }).waitFor();
+    const recovery = page.getByRole('button', { name: 'Start new conversation', exact: true });
     await recovery.waitFor();
-    assert.deepEqual(created.map(item => item.scope), ['organization'], 'Denied shared creation never silently changes visibility.');
+    assert.deepEqual(created.map(item => item.scope), ['personal'], 'Chief creates a private conversation without a scope choice.');
     const composer = page.getByRole('textbox', { name: 'Message Chief', exact: true });
     await composer.fill('Keep this personal draft');
     await composer.press('Enter');
@@ -97,15 +96,15 @@ try {
     assert.equal(await composer.inputValue(), 'Keep this personal draft');
     await recovery.click();
     await page.waitForFunction(key => sessionStorage.getItem(key) === 'personal', selectedKey);
-    assert.deepEqual(created.map(item => item.scope), ['organization', 'personal', 'personal']);
+    assert.deepEqual(created.map(item => item.scope), ['personal', 'personal', 'personal']);
     assert.deepEqual(created[1], created[2], 'Recovery retries the same uncertain personal creation.');
     assert.equal(await composer.inputValue(), 'Keep this personal draft');
     assert.equal(sent.length, 0, 'Choosing personal scope does not send the draft.');
-    await page.getByText('Personal', { exact: true }).waitFor();
+    assert.equal(await page.getByText('Personal', { exact: true }).count(), 0);
     assert.equal(await recovery.count(), 0);
-    console.log('PASS denied shared creation offers explicit personal recovery without sending or changing scope silently');
+    console.log('PASS private creation recovery preserves its unsent draft and operation identity');
   } finally { await context.close(); }
-  for (const scope of ['organization', 'personal']) {
+  for (const scope of ['personal']) {
     const f = await fixture({ scope, failCreate: true });
     try {
       const recovery = f.page.getByRole('button', { name: 'Start new conversation', exact: true });
@@ -165,8 +164,8 @@ try {
   const unknown = await fixture({ scope: null });
   try {
     await unknown.page.getByRole('alert').waitFor();
-    assert.equal(await unknown.page.getByRole('button', { name: 'Start new conversation', exact: true }).count(), 0);
-    assert.equal(await unknown.page.getByRole('button', { name: 'Send message', exact: true }).isDisabled(), true, 'Unknown scope cannot default a personal draft into an organization conversation.');
+    assert.equal(await unknown.page.getByRole('button', { name: 'Start new conversation', exact: true }).count(), 1);
+    assert.equal(await unknown.page.getByRole('button', { name: 'Start new conversation', exact: true }).isEnabled(), true, 'Recovery starts a private chat without inheriting an unknown scope.');
     assert.equal(unknown.created.length, 0);
   } finally { await unknown.context.close(); }
   const f = await fixture({ code: '' });

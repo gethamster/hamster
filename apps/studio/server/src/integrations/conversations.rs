@@ -36,7 +36,6 @@ pub fn router() -> Router<AppState> {
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum ChiefScope {
-    Organization,
     Personal,
 }
 
@@ -82,7 +81,6 @@ pub struct Conversation {
 impl Conversation {
     fn projection(&self) -> Value {
         let scope = match self.thread {
-            Some(id) if id == self.org && self.project.is_none() => Some("organization"),
             None => Some("personal"),
             _ => None,
         };
@@ -95,8 +93,14 @@ pub async fn load(
     id: Uuid,
     action: &str,
 ) -> AppResult<Conversation> {
-    let row=sqlx::query("SELECT c.id,c.org_id,c.thread_id,c.project_id,c.harness_session_id,c.application_id,c.runtime_url,c.application_revision,c.execution_tenant,c.execution_project,p.backend_tenant_id,p.backend_project_id,b.external_grant_id AS native_external_grant,b.root_session_id AS native_external_root,b.actor_id AS native_external_actor FROM agent_conversations c LEFT JOIN projects p ON p.id=c.project_id AND p.org_id=c.org_id LEFT JOIN intelligence_external_native_sessions b ON b.conversation_id=c.id WHERE c.id=$1").bind(id).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
+    let row=sqlx::query("SELECT c.id,c.org_id,c.creator_id,c.thread_id,c.project_id,c.harness_session_id,c.application_id,c.runtime_url,c.application_revision,c.execution_tenant,c.execution_project,p.backend_tenant_id,p.backend_project_id,b.external_grant_id AS native_external_grant,b.root_session_id AS native_external_root,b.actor_id AS native_external_actor FROM agent_conversations c LEFT JOIN projects p ON p.id=c.project_id AND p.org_id=c.org_id LEFT JOIN intelligence_external_native_sessions b ON b.conversation_id=c.id WHERE c.id=$1").bind(id).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
     let org = row.get("org_id");
+    let creator: Uuid = row.get("creator_id");
+    let thread: Option<Uuid> = row.get("thread_id");
+    // Chief belongs to its user. Team participation belongs to thread conversations.
+    if (thread.is_none() || thread == Some(org)) && creator != actor {
+        return Err(AppError::Forbidden);
+    }
     // Shared participation never grants access to the coordinating transcript.
     if let Some(owner) =
         sqlx::query_scalar::<_, Uuid>("SELECT actor_id FROM team_work WHERE conversation_id=$1")
@@ -108,6 +112,9 @@ pub async fn load(
         return Err(AppError::Forbidden);
     }
     state.authz.check(actor, org, id, action).await?;
+    if thread == Some(org) {
+        make_chief_private(state, actor, org, id).await?;
+    }
     let native_external_grant: Option<Uuid> = row.get("native_external_grant");
     if let Some(grant) = native_external_grant {
         if row.get::<Uuid, _>("native_external_actor") != actor
@@ -166,7 +173,7 @@ pub async fn load(
     Ok(Conversation {
         id,
         org,
-        thread: row.get("thread_id"),
+        thread: thread.filter(|thread| *thread != org),
         project: row.get("project_id"),
         session: row.get("harness_session_id"),
         tenant,
@@ -181,6 +188,43 @@ pub async fn load(
         },
     })
 }
+/// Convert the former organization-level Chief chat on first authorized use. Its
+/// transcript and runtime identity stay intact; the normal owner grants retain
+/// their parent-policy lineage and shared access is removed atomically.
+async fn make_chief_private(state: &AppState, actor: Uuid, org: Uuid, id: Uuid) -> AppResult<()> {
+    let mut tx = state.pool.begin().await?;
+    let thread: Option<Uuid> =
+        sqlx::query_scalar("SELECT thread_id FROM agent_conversations WHERE id=$1 FOR UPDATE")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if thread == Some(org) {
+        state
+            .authz
+            .grant_owner_in_tx(&mut tx, org, id, actor)
+            .await?;
+        sqlx::query("UPDATE authz_grants SET expires_at=LEAST(coalesce(expires_at,now()),now()) WHERE org_id=$1 AND resource_id=$2 AND (subject_type<>'user' OR subject_id<>$3)")
+            .bind(org).bind(id).bind(actor).execute(&mut *tx).await?;
+        sqlx::query("UPDATE resources SET private=true,updated_at=now(),version=version+1 WHERE org_id=$1 AND id=$2")
+            .bind(org).bind(id).execute(&mut *tx).await?;
+        sqlx::query("UPDATE agent_conversations SET thread_id=NULL WHERE id=$1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        crate::authz::Authorization::bump_in_tx(
+            &mut tx,
+            org,
+            actor,
+            id,
+            "conversation.private",
+            json!({}),
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ListQuery {
@@ -219,6 +263,11 @@ async fn create(
     user: CurrentUser,
     Json(input): Json<Create>,
 ) -> AppResult<Json<Value>> {
+    if input.thread_id == Some(input.org_id) {
+        return Err(AppError::Invalid(
+            "Chief conversations are private; use a thread for team work.".into(),
+        ));
+    }
     let id = match input.scope {
         Some(scope) => create_chief(&state, user.user_id, &input, scope).await?,
         None => {
@@ -249,10 +298,8 @@ async fn create_chief(
         ));
     }
     operations::validate_operation(&input.operation_id)?;
-    let thread = match scope {
-        ChiefScope::Organization => Some(input.org_id),
-        ChiefScope::Personal => None,
-    };
+    let ChiefScope::Personal = scope;
+    let thread = None;
     let project = team_workspace_project(state, input.org_id).await?;
     let previous:Option<Uuid>=sqlx::query_scalar("SELECT id FROM agent_conversations WHERE org_id=$1 AND creator_id=$2 AND creation_operation=$3").bind(input.org_id).bind(actor).bind(&input.operation_id).fetch_optional(&state.pool).await?;
     if let Some(id) = previous {
@@ -264,30 +311,15 @@ async fn create_chief(
         }
         return Ok(id);
     }
-    match scope {
-        ChiefScope::Organization => {
-            ensure_isolated(
-                state,
-                actor,
-                input.org_id,
-                thread,
-                project,
-                &input.operation_id,
-            )
-            .await
-        }
-        ChiefScope::Personal => {
-            ensure(
-                state,
-                actor,
-                input.org_id,
-                None,
-                project,
-                &input.operation_id,
-            )
-            .await
-        }
-    }
+    ensure(
+        state,
+        actor,
+        input.org_id,
+        None,
+        project,
+        &input.operation_id,
+    )
+    .await
 }
 /// Chief serves members from a project's team workspace (ADR 0006). When the
 /// organization has exactly one, Chief panel conversations belong to that project
