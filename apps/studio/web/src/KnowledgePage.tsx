@@ -138,6 +138,8 @@ export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: Use
   }
   async function decide(action: "accept" | "reject" | "retire") {
     if (!view || !project) return;
+    // The server limits the note to 4,000 UTF-8 bytes; maxLength only counts characters.
+    if (new TextEncoder().encode(rationale).length > 4000) { setError("Keep the note under 4,000 bytes."); return; }
     setPending(true); setError("");
     try {
       await post(`/api/v1/projects/${project}/knowledge/decisions`, { operationId: operationId(), fileId: view.document.id, revision: view.revision, action, rationale });
