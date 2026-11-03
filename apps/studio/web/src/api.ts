@@ -13,15 +13,22 @@ export function apiSession() { return session; }
 export class ApiError extends Error {
   constructor(message: string, public status: number, public code?: string) { super(message); }
 }
+/** `fetch` rejects with a TypeError when the network or server is unreachable; say so in words.
+ * This stays a plain Error, not an ApiError: the outcome is unknown, so pending operations keep their identity for a retry. */
+async function studioFetch(path: string, options: RequestInit) {
+  try { return await fetch(path, options); }
+  catch (cause) { throw cause instanceof TypeError ? new Error("You're offline or Studio can't be reached.") : cause; }
+}
 export async function request<T = any>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers);
   if (options.body) headers.set('Content-Type', 'application/json');
   if (options.method && options.method !== 'GET') headers.set('X-Studio-CSRF', session?.csrfToken || '');
-  const response = await fetch(path, { ...options, headers, credentials: 'same-origin' });
+  const response = await studioFetch(path, { ...options, headers, credentials: 'same-origin' });
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
     if (response.status === 401) window.dispatchEvent(new Event('studio-session-expired'));
-    throw new ApiError(error.error || `Request failed (${response.status})`, response.status, typeof error.code === "string" ? error.code : undefined);
+    const fallback = response.status >= 500 ? "Studio can't reach the server right now. It will retry." : `Request failed (${response.status})`;
+    throw new ApiError(error.error || fallback, response.status, typeof error.code === "string" ? error.code : undefined);
   }
   if (response.status === 204) return undefined as T;
   return response.json();
@@ -48,7 +55,7 @@ export async function command(id: string, version: number | undefined, action: s
   }
 }
 export async function consumeNdjson(path: string, onEvent: (event: any) => void, signal: AbortSignal) {
-  const response = await fetch(path, { credentials: 'same-origin', signal });
+  const response = await studioFetch(path, { credentials: 'same-origin', signal });
   if (!response.ok) throw new ApiError(`Agent stream unavailable (${response.status})`, response.status);
   const reader = response.body?.getReader();
   if (!reader) return;

@@ -29,7 +29,7 @@ export function MessageBubble({
         {name}
         {actions}
       </div>}
-      <p>{children}</p>
+      <div className="chat-message-body">{children}</div>
     </article>
   );
 }

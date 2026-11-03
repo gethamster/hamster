@@ -4,6 +4,7 @@ import { ApiError,apiSession,consumeNdjson,post,request } from "./api";
 import { useEffect,useRef,useState } from "react";
 import { History,Plus,MessageCircle,Users,Lock,Plug } from "lucide-react";
 import { ChatComposer } from "./components/ChatComposer";
+import { MarkdownView } from "./MarkdownView";
 import { MessageBubble } from "./components/MessageBubble";
 import { PageHeader } from "./components/PageHeader";
 import { Panel,ReorderablePanels } from "./components/ReorderablePanels";
@@ -30,12 +31,14 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
   const [pending,setPending]=useState(false);
   const [sessionEnded,setSessionEnded]=useState(false);
   const [organizationCreationDenied,setOrganizationCreationDenied]=useState(false);
-  const [error,setError]=useState("");const [deliveryError,setDeliveryError]=useState("");
+  const [error,setError]=useState("");const [loadError,setLoadError]=useState("");const [deliveryError,setDeliveryError]=useState("");
   const container=useRef<HTMLDivElement>(null);const stream=useRef<AbortController|null>(null);
+  // Follow new messages only while the reader is at the bottom; polling must not pull them back down.
+  const pinned=useRef(true);
   const cursor=useRef(0);const events=useRef<any[]>([]);
   const generation=useRef(0);
   const intelligence=useIntelligence(orgId,undefined,conversationId||undefined,active&&!historyOpen);
-  function select(id:string){stream.current?.abort();generation.current++;setPending(false);setMessages([]);events.current=[];cursor.current=0;setError("");setDeliveryError("");setSessionEnded(false);setOrganizationCreationDenied(false);setConversationId(id);setHistoryOpen(false);try{sessionStorage.setItem(storageKey,id);}catch{}}
+  function select(id:string){stream.current?.abort();generation.current++;pinned.current=true;setPending(false);setMessages([]);events.current=[];cursor.current=0;setError("");setLoadError("");setDeliveryError("");setSessionEnded(false);setOrganizationCreationDenied(false);setConversationId(id);setHistoryOpen(false);try{sessionStorage.setItem(storageKey,id);}catch{}}
   async function create(scope:ConversationScope="organization",transferDraft=false){
     if(pending)return;const current=++generation.current;setPending(true);setError("");
     try {
@@ -73,14 +76,14 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
     const identity=pendingOperation<{text:string}>(`chief-message:${conversationId}`);if(identity)setDraft(identity.value.text);
     const load=async()=>{try{
       const conversation=await request(`/api/v1/conversations/${conversationId}`,{signal:abort.signal});
-      if(!abort.signal.aborted){events.current=conversation.events||[];cursor.current=events.current.length;setMessages(transcript(conversation));setDeliveryError(agentDeliveryError(events.current,apiSession()?.user.id));}
-    }catch(cause){if(!abort.signal.aborted){setMessages([]);setError((cause as Error).message);}}};
+      if(!abort.signal.aborted){events.current=conversation.events||[];cursor.current=events.current.length;setMessages(transcript(conversation));setDeliveryError(agentDeliveryError(events.current,apiSession()?.user.id));setLoadError("");}
+    }catch(cause){if(!abort.signal.aborted)setLoadError((cause as Error).message);}};
     void load();const timer=window.setInterval(()=>{if(!document.hidden)void load();},3000);
     return()=>{abort.abort();window.clearInterval(timer);stream.current?.abort();};
   },[active,conversationId,historyOpen]);
-  useEffect(()=>{if(active&&container.current)container.current.scrollTop=container.current.scrollHeight;},[active,messages]);
+  useEffect(()=>{if(active&&container.current&&pinned.current)container.current.scrollTop=container.current.scrollHeight;},[active,messages]);
   async function send(){
-    if(!conversationId||pending||sessionEnded||!draft.trim())return;setPending(true);setError("");setDeliveryError("");
+    if(!conversationId||pending||sessionEnded||!draft.trim())return;pinned.current=true;setPending(true);setError("");setDeliveryError("");
     const current=generation.current;stream.current?.abort();const controller=new AbortController();stream.current=controller;
     const ownsDelivery=()=>generation.current===current&&stream.current===controller;
     const isCurrent=()=>!controller.signal.aborted&&ownsDelivery();
@@ -122,13 +125,13 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
       <PageHeader title="Chief" subtitle={scopeLabel(selected?.scope)} actions={actions}/>
       <ConnectionRequests key={conversationId||"new"} conversationId={conversationId||undefined} active={active&&!historyOpen}/>
       <section className="conversation" aria-label="Chief conversation" data-empty={messages.length===0||undefined}>
-        <div className="messages" ref={container} role="log" aria-label="Conversation" aria-live="polite">
+        <div className="messages" ref={container} role="log" aria-label="Conversation" aria-live="polite" onScroll={event=>{const el=event.currentTarget;pinned.current=el.scrollHeight-el.scrollTop-el.clientHeight<48;}}>
           {messages.length===0&&<p className="conversation-empty">What’s on your mind?</p>}
-          {messages.map((message,index)=><MessageBubble key={message.id||index} author={message.role==="user"?"You":message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.text||message.content}</MessageBubble>)}
+          {messages.map((message,index)=><MessageBubble key={message.id||index} author={message.role==="user"?"You":message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<MarkdownView compact showFrontmatter={false} content={message.text||message.content||""}/>:message.text||message.content}</MessageBubble>)}
           <IntelligenceInbox orgId={orgId} conversationId={conversationId||undefined} decisions={intelligence.decisions} inputs={intelligence.inputs} automation={intelligence.automation} onReplied={intelligence.refresh}/>
-          {intelligence.error&&<p role="alert">{intelligence.error}</p>}
+          {intelligence.error&&intelligence.error!==(error||loadError)&&<p role="alert">{intelligence.error}</p>}
         </div>
-        <ChatComposer label="Message Chief" value={draft} error={error||deliveryError} disabled={pending||(!conversationId&&!creationRecovery)||(sessionEnded&&!recoveryScope)} submitLabel={pendingOperation(`chief-message:${conversationId}`)?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",readOnly:!!pendingOperation(`chief-message:${conversationId}`),onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} onSubmit={()=>void send()}/>
+        <ChatComposer label="Message Chief" value={draft} error={error||loadError||deliveryError} disabled={pending||(!conversationId&&!creationRecovery)||(sessionEnded&&!recoveryScope)} submitLabel={pendingOperation(`chief-message:${conversationId}`)?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",readOnly:!!pendingOperation(`chief-message:${conversationId}`),onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} onSubmit={()=>void send()}/>
       </section>
     </Panel>
   </ReorderablePanels>;
