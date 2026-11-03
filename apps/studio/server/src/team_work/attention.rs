@@ -31,7 +31,7 @@ struct Delivery {
 }
 
 const SIGNALS: &str = "SELECT w.state,w.progress,w.actor_id,\
- (s.claude_saved_at IS NOT NULL OR s.codex_saved_at IS NOT NULL) AS subscribed,\
+ (s.claude_saved_at IS NOT NULL OR s.codex_saved_at IS NOT NULL) AS legacy_subscribed,w.org_id,\
  (SELECT count(*) FROM knowledge_file_proposals p WHERE p.thread_id=w.thread_id) AS proposals,\
  e.phase,e.lost_reason,e.wake_requested_at IS NOT NULL AS wake_requested,\
  q.id AS question_id,q.question,q.respondent_id,\
@@ -75,11 +75,19 @@ async fn signals(state: &AppState, thread: Uuid) -> AppResult<Option<Signals>> {
         }),
         _ => None,
     };
+    // Settings → Providers connections count; the legacy columns stay a fallback.
+    let subscribed = r.get::<bool, _>("legacy_subscribed")
+        || crate::providers::has_coding_subscription(
+            &state.pool,
+            r.get("org_id"),
+            r.get("actor_id"),
+        )
+        .await?;
     Ok(Some(Signals {
         state: r.get("state"),
         progress: r.get("progress"),
         starter: r.get("actor_id"),
-        subscribed: r.get("subscribed"),
+        subscribed,
         proposals: r.get("proposals"),
         environment: r.get("phase"),
         lost_reason: r.get("lost_reason"),
@@ -149,7 +157,7 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
             Some(s.starter),
             "Connect a coding subscription",
             "Waiting for a coding subscription",
-            json!({"kind":"coding_subscription","message":"The member who started this thread must connect Claude Code or Codex in Settings → Coding subscriptions; coding sessions run on their own subscription."}),
+            json!({"kind":"coding_subscription","message":"The member who started this thread must connect Claude Code or Codex in Settings → Providers; coding sessions run on their own subscription."}),
         );
     }
     if s.state == "failed" {
