@@ -134,7 +134,7 @@
   /* App shell (Studio v1 inset layout). */
   --shell-inset: var(--space-2);
   --page-gutter: var(--space-4);
-  --page-header-top: var(--space-12);
+  --page-header-top: var(--page-gutter);
 
   /* Overlay surfaces (v1 popover: shadow-md, 1px border, ~4px inset). */
   --shadow-overlay: 0 4px 6px -1px rgb(0 0 0 / 10%), 0 2px 4px -2px rgb(0 0 0 / 10%);
@@ -143,9 +143,6 @@
 }
 @media (pointer: coarse) {
   :root { --target-min: 44px; }
-}
-@media (max-width: 1023px) {
-  :root { --page-header-top: var(--space-4); }
 }
 @media (max-width: 600px) {
   :root { --page-gutter: var(--space-3); }
