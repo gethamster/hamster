@@ -400,10 +400,10 @@ async fn document(
     let mut contributors = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for entry in found["history"].as_array().into_iter().flatten() {
-        if let Some(actor) = entry["actorId"].as_str() {
-            if seen.insert(actor.to_owned()) {
-                contributors.push(json!({"id":actor,"name":entry["actor"]}));
-            }
+        if let Some(actor) = entry["actorId"].as_str()
+            && seen.insert(actor.to_owned())
+        {
+            contributors.push(json!({"id":actor,"name":entry["actor"]}));
         }
     }
     found["contributors"] = json!(contributors);

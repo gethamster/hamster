@@ -187,14 +187,23 @@ impl SandboxAccess {
             Err(error) => return Err(error),
         }
         let unmanaged_expiry = material.is_empty().then_some(expires_at).flatten();
-        if unmanaged_expiry.is_some() {
-            if let Some(refresh) = &resolved.refresh {
-                match self.provider_rpc("DeleteProviderRefresh", "DeleteProviderRefreshRequest",
-                    "DeleteProviderRefreshResponse", json!({"provider":name,"credentialKey":refresh.credential,"allowMissing":true}),
-                    &nonce, member, organization).await {
-                    Ok(_) | Err(Error::Status(tonic::Code::NotFound)) => {},
-                    Err(error) => return Err(error),
-                }
+        if unmanaged_expiry.is_some()
+            && let Some(refresh) = &resolved.refresh
+        {
+            match self
+                .provider_rpc(
+                    "DeleteProviderRefresh",
+                    "DeleteProviderRefreshRequest",
+                    "DeleteProviderRefreshResponse",
+                    json!({"provider":name,"credentialKey":refresh.credential,"allowMissing":true}),
+                    &nonce,
+                    member,
+                    organization,
+                )
+                .await
+            {
+                Ok(_) | Err(Error::Status(tonic::Code::NotFound)) => {}
+                Err(error) => return Err(error),
             }
         }
         let expirations = unmanaged_expiry

@@ -30,10 +30,12 @@ const MAX_AUTH: usize = 65_536;
 
 /// The completion future owns its client process and private authentication files.
 /// Dropping it cancels the entire owned process group without logging credentials.
+type LoginCompletion = Pin<Box<dyn Future<Output = AppResult<BTreeMap<String, String>>> + Send>>;
+
 pub(super) struct NativeLogin {
     pub authorization_url: String,
     pub user_code: Option<String>,
-    pub completion: Pin<Box<dyn Future<Output = AppResult<BTreeMap<String, String>>> + Send>>,
+    pub completion: LoginCompletion,
 }
 
 /// Start a browser login without reading or changing the user's existing CLI login.
@@ -494,7 +496,7 @@ async fn capture_terminal(master: File) -> AppResult<Vec<u8>> {
             .readable()
             .await
             .map_err(|_| unavailable("Could not read Claude sign-in progress."))?;
-        match ready.try_io(|fd| (&*fd.get_ref()).read(&mut buffer)) {
+        match ready.try_io(|fd| fd.get_ref().read(&mut buffer)) {
             Ok(Ok(0)) => return Ok(bytes),
             // Linux PTYs report EIO after the last slave closes.
             Ok(Err(error)) if error.raw_os_error() == Some(libc::EIO) => return Ok(bytes),
@@ -527,13 +529,13 @@ async fn claude() -> AppResult<NativeLogin> {
     let (mut process, master) = spawn_terminal(command, directory)?;
     let mut output = PrivateOutput(tokio::spawn(capture_terminal(master)));
     let authorization_url = loop {
-        if let Ok(value) = tokio::fs::read_to_string(&url_path).await {
-            if !value.is_empty() {
-                break authorization_url(
-                    &value,
-                    &["claude.ai", "console.anthropic.com", "platform.claude.com"],
-                )?;
-            }
+        if let Ok(value) = tokio::fs::read_to_string(&url_path).await
+            && !value.is_empty()
+        {
+            break authorization_url(
+                &value,
+                &["claude.ai", "console.anthropic.com", "platform.claude.com"],
+            )?;
         }
         if output.0.is_finished() {
             return Err(unavailable(

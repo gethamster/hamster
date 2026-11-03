@@ -4,13 +4,14 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::Mutex;
-static CACHE: OnceLock<Mutex<Option<(Instant, Vec<Value>)>>> = OnceLock::new();
+type CachedModels = Option<(Instant, Vec<Value>)>;
+static CACHE: OnceLock<Mutex<CachedModels>> = OnceLock::new();
 pub(super) async fn openrouter() -> AppResult<Vec<Value>> {
     let mut cache = CACHE.get_or_init(|| Mutex::new(None)).lock().await;
-    if let Some((at, models)) = &*cache {
-        if at.elapsed() < Duration::from_secs(300) {
-            return Ok(models.clone());
-        }
+    if let Some((at, models)) = &*cache
+        && at.elapsed() < Duration::from_secs(300)
+    {
+        return Ok(models.clone());
     }
     let unavailable = || {
         AppError::Unavailable(

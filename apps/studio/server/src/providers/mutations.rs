@@ -132,11 +132,11 @@ async fn create_with_source(
     }
     let new = row.get::<String, _>("state") != "active";
     if new {
-        connect(&state, user.user_id, &row, prepared).await?;
+        connect(state, user.user_id, &row, prepared).await?;
     }
     tx.commit().await?;
     if new {
-        activate(&state, id, false).await?;
+        activate(state, id, false).await?;
     }
     let row = sqlx::query("SELECT * FROM provider_connections WHERE id=$1")
         .bind(id)
@@ -299,7 +299,7 @@ async fn replace_with_source(
         .fetch_optional(&state.pool)
         .await?
         .ok_or(AppError::NotFound)?;
-    if !repository::can_manage(&state, &user, &before).await? {
+    if !repository::can_manage(state, user, &before).await? {
         return Err(AppError::Forbidden);
     }
     if before.get::<i64, _>("revision") != args.revision
@@ -312,7 +312,7 @@ async fn replace_with_source(
     }
     let old_scope = before.get::<String, _>("scope");
     let scope = args.scope.as_deref().unwrap_or(&old_scope);
-    authorize_scope(&state, &user, scope).await?;
+    authorize_scope(state, user, scope).await?;
     let prepared = source.prepare(
         &before.get::<String, _>("library_id"),
         &before.get::<String, _>("method"),
@@ -328,15 +328,15 @@ async fn replace_with_source(
         ));
     }
     if legacy {
-        let draining = begin_drain(&state, &before, "pending").await?;
+        let draining = begin_drain(state, &before, "pending").await?;
         drop(_guard);
-        if !delete_drained(&state, &user, &draining).await? {
+        if !delete_drained(state, user, &draining).await? {
             return Ok(routes::response(repository::projection(&draining, true)));
         }
         let _guard = guard().await?;
-        return save_replacement(&state, &user, &draining, prepared, scope).await;
+        return save_replacement(state, user, &draining, prepared, scope).await;
     }
-    save_replacement(&state, &user, &before, prepared, scope).await
+    save_replacement(state, user, &before, prepared, scope).await
 }
 
 async fn save_replacement(

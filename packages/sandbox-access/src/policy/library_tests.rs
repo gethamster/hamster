@@ -236,7 +236,7 @@ fn codex_profile_upgrade_is_versioned_and_cannot_widen_permissions() {
         ID,
         &[("accountId".into(), "account-example".into())].into(),
     )
-    .unwrap()
+    .expect("Codex fixture profile resolves")
     .profile;
     let update = |profile: Json, version: u64| {
         request(
