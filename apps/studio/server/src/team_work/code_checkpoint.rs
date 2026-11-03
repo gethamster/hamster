@@ -138,11 +138,7 @@ async fn commit(
             .iter()
             .enumerate()
             .all(|(i, row)| row.get::<i64, _>("part") as usize == i)
-        && parts
-            .iter()
-            .map(|r| r.get::<i64, _>("size"))
-            .sum::<i64>()
-            == size;
+        && parts.iter().map(|r| r.get::<i64, _>("size")).sum::<i64>() == size;
     if !complete {
         return Err(AppError::Conflict(
             "Checkpoint parts are missing; upload every part before committing.".into(),
