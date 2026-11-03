@@ -640,6 +640,18 @@ async fn provider_revisions_converge_only_after_serving_and_retry_until_acknowle
             "acknowledged revision is idle"
         );
         assert_eq!(h.sent(action).await.len(), 1);
+        // A new owner must repair references even when the prior process
+        // acknowledged attachment before the supervisor installed it.
+        h.owner.checked_provider_bindings.clear();
+        h.owner.next_check.clear();
+        h.owner.converge(&env).await.unwrap();
+        assert_eq!(h.placement.calls().len(), 3);
+        h.owner.converge(&env).await.unwrap();
+        assert_eq!(
+            h.placement.calls().len(),
+            3,
+            "verified generation stays idle"
+        );
     }
 }
 

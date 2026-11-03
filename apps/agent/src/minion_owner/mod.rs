@@ -61,6 +61,8 @@ struct Owner {
     ingress: Arc<ingress::Ingress>,
     routes: route::Routes,
     model_broker: bool,
+    /// Provider references verified by this owner process, per sandbox generation.
+    checked_provider_bindings: HashMap<String, (i64, i64)>,
     /// When each serving environment is next checked against the provider.
     next_check: HashMap<String, Instant>,
     /// When each environment was first seen not serving (starting, or its agent
@@ -205,6 +207,7 @@ impl Owner {
                 .no_proxy()
                 .timeout(Duration::from_secs(30))
                 .build()?,
+            checked_provider_bindings: HashMap::new(),
             tunnels: HashMap::new(),
             relays: HashMap::new(),
             routes,
@@ -346,9 +349,18 @@ impl Owner {
             (Want::Run, true, "suspended") => self.wake_workspace(env).await,
             (Want::Run, _, _) => {
                 let generation = env["generation"].as_i64().context("generation")?;
-                let providers_changed = providers::bindings_changed(env);
+                let revision = env["providerRevision"]
+                    .as_i64()
+                    .map(|revision| (generation, revision));
+                let providers_changed = providers::bindings_changed(env)
+                    || revision.is_some_and(|revision| {
+                        self.checked_provider_bindings.get(&key) != Some(&revision)
+                    });
                 if self.check(&key, generation).await && providers_changed {
                     self.refresh_provider_bindings(env).await?;
+                    if let Some(revision) = revision {
+                        self.checked_provider_bindings.insert(key, revision);
+                    }
                 }
                 Ok(())
             }
