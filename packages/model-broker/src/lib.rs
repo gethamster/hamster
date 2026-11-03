@@ -7,6 +7,7 @@ mod identity;
 mod policy;
 mod proxy;
 mod stream;
+mod telemetry;
 
 pub use config::Config;
 pub use proxy::Broker;

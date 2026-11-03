@@ -16,8 +16,8 @@ export function ListRow({ icon, title, subtitle, trailing, onClick, href, single
       {...(href ? { render: <a href={href} target="_blank" rel="noreferrer" />, nativeButton: false } : {})}>
       <span className="list-row-icon">{icon}</span>
       <span className="list-row-content">
-        <span className="list-row-title">{title}</span>
-        {subtitle && <span className="list-row-subtitle">{subtitle}</span>}
+        <span className="list-row-title" dir="auto">{title}</span>
+        {subtitle && <span className="list-row-subtitle" dir="auto" title={typeof subtitle === "string" ? subtitle : undefined}>{subtitle}</span>}
       </span>
       {trailing && <span className="list-row-trailing">{trailing}</span>}
     </Button>

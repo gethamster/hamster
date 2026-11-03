@@ -1,4 +1,5 @@
 import { useListLayout } from "./useListLayout";
+import { displayTitle } from "../display-title.mjs";
 import { DividedList } from "./DividedList";
 import { FileText } from "lucide-react";
 import { ListRow } from "./ListRow";
@@ -16,7 +17,7 @@ export function FileList({
   view?: "list" | "grid" | "cloud" | "table";
   label?: string;
   selectedId?: string;
-  files: { id: string; title: string; subtitle?: string; type?: string; status?: string }[];
+  files: { id: string; title: string; path?: string; subtitle?: string; type?: string; status?: string }[];
   onOpen: (id: string) => void;
 }) {
   const [preferredView] = useListLayout();
@@ -24,7 +25,7 @@ export function FileList({
   if (view === "table") return <Table aria-label={label} className="file-table">
     <TableHeader><TableRow><TableHead>Name</TableHead><TableHead>Type</TableHead><TableHead>Status</TableHead></TableRow></TableHeader>
     <TableBody>{files.map(file => <TableRow key={file.id} data-state={file.id === selectedId ? "selected" : undefined} onClick={() => onOpen(file.id)}>
-      <TableCell><Button variant="ghost" className="file-table-title" title={file.title} onClick={event => { event.stopPropagation(); onOpen(file.id); }}><FileText size={16} aria-hidden="true" /><span>{file.title}</span></Button></TableCell>
+      <TableCell><Button variant="ghost" className="file-table-title" title={displayTitle(file)} onClick={event => { event.stopPropagation(); onOpen(file.id); }}><FileText size={16} aria-hidden="true" /><span>{displayTitle(file)}</span></Button></TableCell>
       <TableCell title={file.type}>{file.type}</TableCell><TableCell title={file.status}>{file.status}</TableCell>
     </TableRow>)}</TableBody>
   </Table>;
@@ -34,7 +35,7 @@ export function FileList({
         <li key={file.id}>
           <ListRow
             icon={<FileText size={20} strokeWidth={view === "grid" ? 1 : 1.5} aria-hidden="true" />}
-            title={file.title}
+            title={displayTitle(file)}
             subtitle={file.subtitle}
             trailing={view === "grid" ? undefined : file.status}
             onClick={() => onOpen(file.id)}

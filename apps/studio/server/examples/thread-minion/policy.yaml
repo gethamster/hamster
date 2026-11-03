@@ -72,3 +72,23 @@ network_policies:
         protocol: rest
         access: read-write
         enforcement: enforce
+  # Project repositories. git clones and fetches with the project's installation
+  # token and pushes with the member's user token; Delivery opens pull requests
+  # through the API as that member. Both credentials are placeholders here.
+  github:
+    name: github
+    binaries:
+      - path: /usr/bin/git
+      - path: /usr/bin/gh
+      - path: /usr/local/bin/system-agent
+    endpoints:
+      - host: github.com
+        port: 443
+        protocol: rest
+        access: read-write
+        enforcement: enforce
+      - host: api.github.com
+        port: 443
+        protocol: rest
+        access: read-write
+        enforcement: enforce

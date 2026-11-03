@@ -6,7 +6,7 @@ SET statement_timeout = 0;
 SET lock_timeout = 0;
 SET idle_in_transaction_session_timeout = 0;
 SET transaction_timeout = 0;
-SET client_encoding = 'UTF8';
+SET client_encoding = 'SQL_ASCII';
 SET standard_conforming_strings = on;
 SELECT pg_catalog.set_config('search_path', '', false);
 SET check_function_bodies = false;
@@ -1027,6 +1027,35 @@ CREATE TABLE public.federation_tenants (
 );
 
 --
+-- Name: github_flows; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.github_flows (
+    state_hash text NOT NULL,
+    user_id uuid NOT NULL,
+    org_id uuid,
+    purpose text NOT NULL,
+    installation_id bigint,
+    return_to text DEFAULT 'github'::text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    CONSTRAINT github_flows_check CHECK (((purpose = 'install'::text) = (org_id IS NOT NULL))),
+    CONSTRAINT github_flows_purpose_check CHECK ((purpose = ANY (ARRAY['link'::text, 'install'::text])))
+);
+
+--
+-- Name: github_installations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.github_installations (
+    org_id uuid NOT NULL,
+    installation_id bigint NOT NULL,
+    account_login text NOT NULL,
+    account_type text NOT NULL,
+    connected_by uuid,
+    connected_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
 -- Name: identity_administrators; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1778,7 +1807,6 @@ CREATE TABLE public.intelligence_specialists (
     specialist text NOT NULL,
     state text DEFAULT 'active'::text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT intelligence_specialists_specialist_check CHECK ((specialist = ANY (ARRAY['researcher'::text, 'product-author'::text, 'architect'::text, 'planner'::text, 'delivery-steward'::text, 'knowledge-curator'::text]))),
     CONSTRAINT intelligence_specialists_state_check CHECK ((state = ANY (ARRAY['active'::text, 'cancelled'::text, 'retired'::text])))
 );
 
@@ -1940,6 +1968,17 @@ CREATE TABLE public.member_coding_subscriptions (
 );
 
 --
+-- Name: member_github_accounts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.member_github_accounts (
+    user_id uuid NOT NULL,
+    github_user_id bigint NOT NULL,
+    login text NOT NULL,
+    linked_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
 -- Name: memberships; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2082,6 +2121,23 @@ CREATE TABLE public.organizations (
 );
 
 --
+-- Name: project_repositories; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.project_repositories (
+    project_id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    installation_id bigint NOT NULL,
+    repository_id bigint NOT NULL,
+    full_name text NOT NULL,
+    default_branch text NOT NULL,
+    added_by uuid,
+    added_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT project_repositories_default_branch_check CHECK (((length(default_branch) >= 1) AND (length(default_branch) <= 255))),
+    CONSTRAINT project_repositories_full_name_check CHECK ((full_name ~ '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'::text))
+);
+
+--
 -- Name: projects; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2212,6 +2268,44 @@ CREATE TABLE public.sandbox_access_bindings (
     conversation_id uuid NOT NULL,
     resource_id uuid NOT NULL,
     creation_operation uuid NOT NULL
+);
+
+--
+-- Name: team_code_checkpoint_parts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.team_code_checkpoint_parts (
+    thread_id uuid NOT NULL,
+    digest text NOT NULL,
+    part bigint NOT NULL,
+    sha256 text NOT NULL,
+    size bigint NOT NULL,
+    object jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT team_code_checkpoint_parts_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT team_code_checkpoint_parts_part_check CHECK (((part >= 0) AND (part < 16))),
+    CONSTRAINT team_code_checkpoint_parts_sha256_check CHECK ((sha256 ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT team_code_checkpoint_parts_size_check CHECK (((size > 0) AND (size <= 1048576)))
+);
+
+--
+-- Name: team_code_checkpoints; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.team_code_checkpoints (
+    id uuid NOT NULL,
+    thread_id uuid NOT NULL,
+    digest text NOT NULL,
+    size bigint NOT NULL,
+    parts bigint NOT NULL,
+    generation bigint NOT NULL,
+    sandbox_id text NOT NULL,
+    repositories jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT team_code_checkpoints_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT team_code_checkpoints_generation_check CHECK ((generation > 0)),
+    CONSTRAINT team_code_checkpoints_parts_check CHECK (((parts >= 1) AND (parts <= 16))),
+    CONSTRAINT team_code_checkpoints_size_check CHECK (((size > 0) AND (size <= 16777216)))
 );
 
 --
@@ -3010,6 +3104,20 @@ ALTER TABLE ONLY public.federation_tenants
     ADD CONSTRAINT federation_tenants_token_hash_key UNIQUE (token_hash);
 
 --
+-- Name: github_flows github_flows_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.github_flows
+    ADD CONSTRAINT github_flows_pkey PRIMARY KEY (state_hash);
+
+--
+-- Name: github_installations github_installations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.github_installations
+    ADD CONSTRAINT github_installations_pkey PRIMARY KEY (org_id, installation_id);
+
+--
 -- Name: identity_administrators identity_administrators_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3360,6 +3468,13 @@ ALTER TABLE ONLY public.intelligence_specialists
     ADD CONSTRAINT intelligence_specialists_pkey PRIMARY KEY (conversation_id, session_id);
 
 --
+-- Name: intelligence_specialists intelligence_specialists_specialist_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.intelligence_specialists
+    ADD CONSTRAINT intelligence_specialists_specialist_check CHECK ((specialist = ANY (ARRAY['researcher'::text, 'product-author'::text, 'architect'::text, 'planner'::text, 'delivery-steward'::text, 'knowledge-curator'::text, 'signals-investigator'::text]))) NOT VALID;
+
+--
 -- Name: knowledge_draft_checkpoints knowledge_draft_checkpoints_conversation_id_operation_id_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3472,6 +3587,13 @@ ALTER TABLE ONLY public.member_coding_subscriptions
     ADD CONSTRAINT member_coding_subscriptions_pkey PRIMARY KEY (user_id);
 
 --
+-- Name: member_github_accounts member_github_accounts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.member_github_accounts
+    ADD CONSTRAINT member_github_accounts_pkey PRIMARY KEY (user_id);
+
+--
 -- Name: memberships memberships_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3546,13 +3668,6 @@ ALTER TABLE public.model_connections
     ADD CONSTRAINT model_connections_provider_check CHECK ((provider = ANY (ARRAY['openai.responses'::text, 'anthropic.messages'::text, 'google.vertex.chat'::text, 'openrouter.chat'::text, 'tuara.chat'::text]))) NOT VALID;
 
 --
--- Name: model_interactive_budgets model_interactive_budgets_org_id_conversation_id_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.model_interactive_budgets
-    ADD CONSTRAINT model_interactive_budgets_org_id_conversation_id_key UNIQUE (org_id, conversation_id);
-
---
 -- Name: model_interactive_budgets model_interactive_budgets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3579,6 +3694,13 @@ ALTER TABLE ONLY public.organizations
 
 ALTER TABLE ONLY public.intelligence_outbound_connections
     ADD CONSTRAINT outbound_organization_identity UNIQUE (org_id, id);
+
+--
+-- Name: project_repositories project_repositories_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_repositories
+    ADD CONSTRAINT project_repositories_pkey PRIMARY KEY (project_id, repository_id);
 
 --
 -- Name: projects projects_org_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
@@ -3663,6 +3785,27 @@ ALTER TABLE ONLY public.sandbox_access_bindings
 
 ALTER TABLE ONLY public.sandbox_access_bindings
     ADD CONSTRAINT sandbox_access_bindings_pkey PRIMARY KEY (tenant_id, sandbox_ref);
+
+--
+-- Name: team_code_checkpoint_parts team_code_checkpoint_parts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_code_checkpoint_parts
+    ADD CONSTRAINT team_code_checkpoint_parts_pkey PRIMARY KEY (thread_id, digest, part);
+
+--
+-- Name: team_code_checkpoints team_code_checkpoints_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_code_checkpoints
+    ADD CONSTRAINT team_code_checkpoints_pkey PRIMARY KEY (id);
+
+--
+-- Name: team_code_checkpoints team_code_checkpoints_thread_id_digest_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_code_checkpoints
+    ADD CONSTRAINT team_code_checkpoints_thread_id_digest_key UNIQUE (thread_id, digest);
 
 --
 -- Name: team_coding_attempts team_coding_attempts_harness_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
@@ -4125,6 +4268,12 @@ CREATE UNIQUE INDEX model_connection_default ON public.model_connections USING b
 CREATE UNIQUE INDEX model_customer_subject ON public.model_connections USING btree (org_id, google_subject, provider) WHERE ((ownership = 'customer'::text) AND (state = 'active'::text));
 
 --
+-- Name: model_interactive_budgets_window; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX model_interactive_budgets_window ON public.model_interactive_budgets USING btree (org_id, conversation_id, deadline);
+
+--
 -- Name: model_permit_interactive_budget; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4135,6 +4284,12 @@ CREATE INDEX model_permit_interactive_budget ON public.model_call_permits USING 
 --
 
 CREATE INDEX organization_outbound_provider ON public.intelligence_organization_outbound_connections USING btree (org_id, provider_id, state);
+
+--
+-- Name: project_repositories_installation; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX project_repositories_installation ON public.project_repositories USING btree (org_id, installation_id);
 
 --
 -- Name: provider_instance_default; Type: INDEX; Schema: public; Owner: -
@@ -4189,6 +4344,12 @@ CREATE INDEX resources_project_kind ON public.resources USING btree (org_id, pro
 --
 
 CREATE UNIQUE INDEX routine_source_event_identity ON public.intelligence_routine_occurrences USING btree (routine_id, source_event_id) WHERE (source_event_id IS NOT NULL);
+
+--
+-- Name: team_code_checkpoints_latest; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX team_code_checkpoints_latest ON public.team_code_checkpoints USING btree (thread_id, created_at DESC);
 
 --
 -- Name: team_delivery_one_active; Type: INDEX; Schema: public; Owner: -
@@ -4833,6 +4994,34 @@ ALTER TABLE ONLY public.federation_tenant_sessions
 
 ALTER TABLE ONLY public.federation_tenants
     ADD CONSTRAINT federation_tenants_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: github_flows github_flows_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.github_flows
+    ADD CONSTRAINT github_flows_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: github_flows github_flows_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.github_flows
+    ADD CONSTRAINT github_flows_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: github_installations github_installations_connected_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.github_installations
+    ADD CONSTRAINT github_installations_connected_by_fkey FOREIGN KEY (connected_by) REFERENCES public.users(id) ON DELETE SET NULL;
+
+--
+-- Name: github_installations github_installations_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.github_installations
+    ADD CONSTRAINT github_installations_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
 
 --
 -- Name: identity_administrators identity_administrators_identity_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -5724,6 +5913,13 @@ ALTER TABLE ONLY public.member_coding_subscriptions
     ADD CONSTRAINT member_coding_subscriptions_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 --
+-- Name: member_github_accounts member_github_accounts_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.member_github_accounts
+    ADD CONSTRAINT member_github_accounts_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
 -- Name: memberships memberships_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5827,6 +6023,27 @@ ALTER TABLE ONLY public.model_interactive_budgets
 
 ALTER TABLE ONLY public.intelligence_outbound_connections
     ADD CONSTRAINT outbound_organization_connection FOREIGN KEY (org_id, organization_connection_id) REFERENCES public.intelligence_organization_outbound_connections(org_id, id) DEFERRABLE INITIALLY DEFERRED;
+
+--
+-- Name: project_repositories project_repositories_added_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_repositories
+    ADD CONSTRAINT project_repositories_added_by_fkey FOREIGN KEY (added_by) REFERENCES public.users(id) ON DELETE SET NULL;
+
+--
+-- Name: project_repositories project_repositories_org_id_installation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_repositories
+    ADD CONSTRAINT project_repositories_org_id_installation_id_fkey FOREIGN KEY (org_id, installation_id) REFERENCES public.github_installations(org_id, installation_id) ON DELETE CASCADE;
+
+--
+-- Name: project_repositories project_repositories_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_repositories
+    ADD CONSTRAINT project_repositories_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
 
 --
 -- Name: projects projects_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -5974,6 +6191,20 @@ ALTER TABLE ONLY public.sandbox_access_bindings
 
 ALTER TABLE ONLY public.sandbox_access_bindings
     ADD CONSTRAINT sandbox_access_bindings_org_id_resource_id_fkey FOREIGN KEY (org_id, resource_id) REFERENCES public.resources(org_id, id);
+
+--
+-- Name: team_code_checkpoint_parts team_code_checkpoint_parts_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_code_checkpoint_parts
+    ADD CONSTRAINT team_code_checkpoint_parts_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.team_delivery_environments(thread_id) ON DELETE CASCADE;
+
+--
+-- Name: team_code_checkpoints team_code_checkpoints_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_code_checkpoints
+    ADD CONSTRAINT team_code_checkpoints_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.team_delivery_environments(thread_id) ON DELETE CASCADE;
 
 --
 -- Name: team_coding_attempts team_coding_attempts_member_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

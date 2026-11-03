@@ -41,6 +41,7 @@ pub(crate) fn relay(
     cancel: CancellationToken,
     watchdog: JoinHandle<()>,
     capacity: OwnedSemaphorePermit,
+    mut timing: crate::telemetry::RequestTrace,
 ) -> impl Stream<Item = Result<Bytes, io::Error>> + Send + 'static {
     let (send, mut receive) = mpsc::channel(2);
     tokio::spawn(async move {
@@ -65,10 +66,13 @@ pub(crate) fn relay(
             if bytes > lease.max_output_bytes || usage.push(&chunk, &lease.provider).is_err() {
                 break Outcome::Failed;
             }
+            timing.chunk(usage.first_content);
+            let downstream_started = std::time::Instant::now();
             if tokio::select! {biased;_=cancel.cancelled()=>true,result=send.send(Ok(chunk))=>result.is_err(),}
             {
                 break Outcome::Cancelled;
             }
+            timing.downstream(downstream_started.elapsed());
         };
         cancel.cancel();
         watchdog.abort();
@@ -77,6 +81,18 @@ pub(crate) fn relay(
         if !matches!(outcome, Outcome::Completed) {
             let _ = send.try_send(Err(io::Error::other("Model stream interrupted.")));
         }
+        timing.finish(
+            match outcome {
+                Outcome::Completed => "completed",
+                Outcome::Cancelled if proxy::now_ms() >= lease.deadline_unix_ms => "timed_out",
+                Outcome::Cancelled => "cancelled",
+                Outcome::Failed => "failed",
+                Outcome::Unknown => "unknown",
+            },
+            bytes,
+            usage.receipt(),
+        );
+        drop(timing);
         complete(&tenant, &lease, outcome, bytes, usage.receipt()).await;
     });
     async_stream::stream! {while let Some(chunk)=receive.recv().await {yield chunk;}}
@@ -110,6 +126,7 @@ pub(crate) async fn complete(
 pub(crate) struct Usage {
     pending: Vec<u8>,
     pub terminal: bool,
+    pub first_content: bool,
     input: Option<u64>,
     output: Option<u64>,
 }
@@ -135,6 +152,33 @@ impl Usage {
                     continue;
                 }
                 let value: Value = serde_json::from_str(&data)?;
+                self.first_content |= match value["type"].as_str() {
+                    Some(
+                        "response.output_text.delta" | "response.function_call_arguments.delta",
+                    ) => value["delta"].as_str().is_some_and(|v| !v.is_empty()),
+                    Some("content_block_delta") => match value["delta"]["type"].as_str() {
+                        Some("text_delta") => value["delta"]["text"]
+                            .as_str()
+                            .is_some_and(|s| !s.is_empty()),
+                        Some("input_json_delta") => value["delta"]["partial_json"]
+                            .as_str()
+                            .is_some_and(|s| !s.is_empty()),
+                        _ => false,
+                    },
+                    _ => value["candidates"].as_array().is_some_and(|items| {
+                        items.iter().any(|item| {
+                            item["content"]["parts"].as_array().is_some_and(|parts| {
+                                parts.iter().any(|part| {
+                                    part["thought"] != true
+                                        && (part["text"]
+                                            .as_str()
+                                            .is_some_and(|text| !text.is_empty())
+                                            || part["functionCall"].is_object())
+                                })
+                            })
+                        })
+                    }),
+                };
                 if provider == crate::google::ROUTE {
                     anyhow::ensure!(value.get("error").is_none(), "Google inference failed");
                     if let Some(usage) = value.get("usageMetadata") {
@@ -194,5 +238,28 @@ impl Usage {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod content_tests {
+    use super::Usage;
+    #[test]
+    fn reasoning_and_empty_deltas_do_not_start_visible_content() {
+        let mut usage = Usage::default();
+        for event in [
+            r#"{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"private"}}"#,
+            r#"{"type":"content_block_delta","delta":{"type":"text_delta","text":""}}"#,
+        ] {
+            usage
+                .push(
+                    format!("data: {event}\n\n").as_bytes(),
+                    "anthropic.messages",
+                )
+                .unwrap();
+            assert!(!usage.first_content);
+        }
+        usage.push(b"data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}\n\n","anthropic.messages").unwrap();
+        assert!(usage.first_content);
     }
 }

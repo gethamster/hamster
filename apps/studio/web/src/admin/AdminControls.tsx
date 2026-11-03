@@ -23,5 +23,5 @@ export function FormActions({ busy, label = 'Save' }: { busy: boolean; label?: s
 export function Empty({ children }: { children: ReactNode }) {
   return <p className="py-5 text-sm text-muted-foreground">{children}</p>;
 }
-export const formClass = 'settings-form-card grid gap-4';
+export const formClass = 'card-surface settings-form-card grid gap-4';
 export const formValue = (form: FormData, key: string) => String(form.get(key) || '').trim();

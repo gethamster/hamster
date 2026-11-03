@@ -4,6 +4,7 @@ import { Combobox } from "@base-ui/react/combobox";
 import { Check, ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SearchInput } from "./SearchInput";
+import { overlayPositioning } from "./overlay";
 import "./overlay.css";
 import "./pill-picker.css";
 
@@ -34,19 +35,19 @@ export function PillPicker({ value, defaultValue, onChange, options, ariaLabel, 
     <Select.Root value={value} defaultValue={defaultValue} items={options} disabled={disabled}
       name={name} form={form} id={id} required={required}
       onValueChange={(next) => { if (next !== null) onChange?.(next); }}>
-      <Select.Trigger className={`pill-picker-trigger${field ? " pill-picker-field" : ""}${compactIcon ? " pill-picker-icon" : ""}`} aria-label={ariaLabel} title={compactIcon ? ariaLabel : undefined} autoFocus={autoFocus}
+      <Select.Trigger className={`pill-picker-trigger${field ? " pill-picker-field" : ""}${compactIcon ? " pill-picker-icon-only" : ""}`} aria-label={ariaLabel} title={compactIcon ? ariaLabel : options.find(option => option.value === value)?.label} autoFocus={autoFocus}
         render={<Button size="sm" variant={field ? "outline" : variant === "ghost" ? "ghost" : "secondary"} />}>
-        <Select.Value placeholder={placeholder} className={compactIcon ? "sr-only" : undefined} />
-        <Select.Icon>{compactIcon || <ChevronDown size={14} />}</Select.Icon>
+        <Select.Value placeholder={placeholder} className={compactIcon ? "sr-only" : "pill-picker-value"} />
+        <Select.Icon className="pill-picker-icon">{compactIcon || <ChevronDown size={14} />}</Select.Icon>
       </Select.Trigger>
       <Select.Portal container={portalContainer}>
-        <Select.Positioner alignItemWithTrigger={false} align="start" sideOffset={4} collisionPadding={16} className={`pill-picker-positioner${field ? " pill-picker-field-positioner" : ""}`}>
-          <Select.Popup className={`pill-picker-popup${field ? " pill-picker-field-popup" : ""}`} aria-label={ariaLabel}>
+        <Select.Positioner alignItemWithTrigger={false} align="start" {...overlayPositioning} className={`pill-picker-positioner${field ? " pill-picker-field-positioner" : ""}`}>
+          <Select.Popup className={`overlay-surface pill-picker-popup${field ? " pill-picker-field-popup" : ""}`} aria-label={ariaLabel}>
             <Select.List className="pill-picker-list">
               {options.map((option) => (
                 <Select.Item key={option.value} value={option.value} disabled={option.disabled} className="overlay-item pill-picker-option">
-                  <Select.ItemText>{option.label}</Select.ItemText>
-                  <Select.ItemIndicator><Check size={14} /></Select.ItemIndicator>
+                  <span className="overlay-item-check"><Select.ItemIndicator><Check size={16} aria-hidden="true" /></Select.ItemIndicator></span>
+                  <Select.ItemText className="overlay-item-label">{option.label}</Select.ItemText>
                 </Select.Item>
               ))}
             </Select.List>
@@ -66,15 +67,15 @@ function SearchablePillPicker({value,defaultValue,onChange,options,ariaLabel,dis
     onValueChange={next=>{if(next!==null)onChange?.(next);}}>
     <Combobox.Trigger className={`pill-picker-trigger${field ? " pill-picker-field" : ""}`} aria-label={ariaLabel} autoFocus={autoFocus}
       render={<Button type="button" size="sm" variant={field ? "outline" : "secondary"} />}>
-      <Combobox.Value placeholder={placeholder}/><Combobox.Icon><ChevronDown size={14}/></Combobox.Icon>
+      <span className="pill-picker-value"><Combobox.Value placeholder={placeholder}/></span><Combobox.Icon className="pill-picker-icon"><ChevronDown size={14}/></Combobox.Icon>
     </Combobox.Trigger>
     <Combobox.Portal container={portalContainer}>
-      <Combobox.Positioner align="start" sideOffset={4} collisionPadding={16} className={`pill-picker-positioner${field ? " pill-picker-field-positioner" : ""}`}>
-        <Combobox.Popup className="pill-picker-popup" aria-label={ariaLabel}>
+      <Combobox.Positioner align="start" {...overlayPositioning} className={`pill-picker-positioner${field ? " pill-picker-field-positioner" : ""}`}>
+        <Combobox.Popup className="overlay-surface pill-picker-popup" aria-label={ariaLabel}>
           <SearchInput label={`Search ${ariaLabel.toLowerCase()}`} value={search} onChange={setSearch} renderInput={props => <Combobox.Input {...props} />} />
           <Combobox.Empty className="pill-picker-empty">No matching models</Combobox.Empty>
           <Combobox.List className="pill-picker-list">
-            {(item: string)=><Combobox.Item key={item} value={item} disabled={options.find(option=>option.value===item)?.disabled} className="overlay-item pill-picker-option">{label(item)}<Combobox.ItemIndicator><Check size={14}/></Combobox.ItemIndicator></Combobox.Item>}
+            {(item: string)=><Combobox.Item key={item} value={item} disabled={options.find(option=>option.value===item)?.disabled} className="overlay-item pill-picker-option"><span className="overlay-item-check"><Combobox.ItemIndicator><Check size={16} aria-hidden="true"/></Combobox.ItemIndicator></span><span className="overlay-item-label">{label(item)}</span></Combobox.Item>}
           </Combobox.List>
         </Combobox.Popup>
       </Combobox.Positioner>

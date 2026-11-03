@@ -1,3 +1,5 @@
+import { displayTitle } from "./display-title.mjs";
+import { memberName } from "./member-name.mjs";
 const discoveryKinds = new Set(['brief', 'criteria', 'plan']);
 const deliveryKinds = new Set(['implementation', 'evidence']);
 function createdBy(event, file) {
@@ -18,7 +20,7 @@ export function historyTimeline(events, artifacts, customArtifacts = [], { appro
     const verbs = {approved: "approved", changes_requested: "requested changes to", cancelled: "cancelled review of", withdrawn: "withdrew review of", requested: "was asked to review"};
     return reviews.map(review => ({
       id: `artifact-review:${file.id}:${version.version || 1}:${review.id || `${review.reviewerId}:${review.status}`}`,
-      title: `${members.find(member => member.id === review.reviewerId)?.name || review.reviewerId} ${verbs[review.status]} ${version.title} v${version.version || 1}`,
+      title: `${memberName(members, review.reviewerId)} ${verbs[review.status]} ${displayTitle({ title: version.title, path: file.path })} v${version.version || 1}`,
       at: review.id ? review.at : review.decidedAt || review.approvedAt || review.cancelledAt,
       comment: review.comment || "",
       files: [{...version, id: file.id}],
@@ -38,7 +40,7 @@ export function historyTimeline(events, artifacts, customArtifacts = [], { appro
     [`${signoff.revision}:${signoff.actor}:${signoff.at}`, signoff])).values()];
   const approvalRows = uniqueSignoffs.filter(signoff => signoff.actor && Number.isFinite(Date.parse(signoff.at))).map(signoff => ({
     id: `approval:${signoff.revision}:${signoff.actor}:${signoff.at}`,
-    title: `${members.find(member => member.id === signoff.actor)?.name || signoff.actor} approved release v${signoff.revision}`,
+    title: `${memberName(members, signoff.actor)} approved release v${signoff.revision}`,
     at: signoff.at,
     files: [],
   }));
@@ -47,7 +49,7 @@ export function historyTimeline(events, artifacts, customArtifacts = [], { appro
     .map(event => ({id: `lifecycle:${event.id}`, title: event.text, at: event.at, versionId: event.versionId, files: []}));
   return [...rows, ...artifactReviewRows, ...approvalRows, ...lifecycleRows, ...unlinked.map(file => ({
     id: `artifact:${file.id}`,
-    title: `${file.title} created`,
+    title: `${displayTitle(file)} created`,
     at: file.at,
     files: [file],
   }))]

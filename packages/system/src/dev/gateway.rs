@@ -111,7 +111,7 @@ pub fn write_config(layout: &Layout) -> Result<()> {
         .context("the Docker context must use a local unix socket")?;
     let tls = layout.path("tls");
     let tls = tls.display();
-    let config = format!(
+    let mut config = format!(
         r#"[openshell]
 version = 2
 [openshell.gateway]
@@ -156,6 +156,14 @@ enable_bind_mounts = false
         issuer = serde_json::to_string(identity.principal().issuer())?,
         audience = serde_json::to_string(identity.audience())?,
     );
+    if let Some(endpoint) = crate::telemetry::environment(&layout.state, "openshell")?
+        .get("OTEL_EXPORTER_OTLP_ENDPOINT")
+    {
+        config.push_str(&format!(
+            "\n[openshell.gateway.otlp]\nendpoint = {}\nservice_name = \"openshell-gateway\"\n",
+            serde_json::to_string(endpoint)?
+        ));
+    }
     private_file(&layout.path("gateway.toml"), config.as_bytes())?;
     // Register the gateway for the CLI in the stack's own XDG config.
     let registration = layout.path("config/openshell/gateways").join(GATEWAY);
@@ -226,6 +234,8 @@ pub fn ensure_profiles(layout: &Layout) -> Result<()> {
         ("claude-subscription", "claude-subscription.profile.yaml"),
         ("openrouter", "openrouter.profile.yaml"),
         ("tuara", "tuara.profile.yaml"),
+        ("github-user", "github-user.profile.yaml"),
+        ("github-installation", "github-installation.profile.yaml"),
     ] {
         if !profiles
             .lines()
@@ -255,6 +265,55 @@ pub fn has_provider(layout: &Layout, name: &str) -> Result<bool> {
 }
 
 /// Local model credentials stay in OpenShell, which refreshes the authorized-user ADC grant.
+fn gcloud_config() -> Result<(String, String)> {
+    let home = env::var("HOME").context("HOME is required for Google ADC")?;
+    let config = env::var("CLOUDSDK_CONFIG").unwrap_or_else(|_| format!("{home}/.config/gcloud"));
+    Ok((home, config))
+}
+
+/// Replace the gateway's ADC refresh material with the developer's current ADC.
+fn reseed_vertex(layout: &Layout) -> Result<()> {
+    let (_, config) = gcloud_config()?;
+    let adc: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::path::Path::new(&config).join("application_default_credentials.json"))
+            .context("Google ADC is missing; run `gcloud auth application-default login`")?,
+    )?;
+    let field = |name: &str| {
+        adc[name].as_str().map(str::to_owned).with_context(|| {
+            format!("Google ADC has no {name}; run `gcloud auth application-default login`")
+        })
+    };
+    let (client_id, client_secret, refresh_token) = (
+        field("client_id")?,
+        field("client_secret")?,
+        field("refresh_token")?,
+    );
+    cli_with(
+        layout,
+        &[
+            "provider",
+            "refresh",
+            "configure",
+            "vertex-local",
+            "--credential-key",
+            "GOOGLE_VERTEX_AI_TOKEN",
+            "--strategy",
+            "oauth2-refresh-token",
+            "--material",
+            &format!("client_id={client_id}"),
+            "--secret-material-env",
+            "client_secret=SUPABUILD_ADC_CLIENT_SECRET",
+            "--secret-material-env",
+            "refresh_token=SUPABUILD_ADC_REFRESH_TOKEN",
+        ],
+        &[
+            ("SUPABUILD_ADC_CLIENT_SECRET", &client_secret),
+            ("SUPABUILD_ADC_REFRESH_TOKEN", &refresh_token),
+        ],
+    )?;
+    Ok(())
+}
+
 pub fn ensure_vertex(layout: &Layout) -> Result<bool> {
     let project =
         env::var("GOOGLE_CLOUD_PROJECT").unwrap_or_else(|_| "oss-tenant-team-systems".into());
@@ -271,28 +330,33 @@ pub fn ensure_vertex(layout: &Layout) -> Result<bool> {
                 "VERTEX_AI_REGION=global",
             ],
         )?;
-        cli(
-            layout,
-            &[
-                "provider",
-                "refresh",
-                "rotate",
-                "vertex-local",
-                "--credential-key",
-                "GOOGLE_VERTEX_AI_TOKEN",
-            ],
-        )?;
-        return Ok(true);
+        let rotate = [
+            "provider",
+            "refresh",
+            "rotate",
+            "vertex-local",
+            "--credential-key",
+            "GOOGLE_VERTEX_AI_TOKEN",
+        ];
+        let refreshed = cli(layout, &rotate).or_else(|_| {
+            reseed_vertex(layout)?;
+            cli(layout, &rotate)
+        });
+        if refreshed.is_err() {
+            eprintln!(
+                "[dev] Vertex credential refresh failed; Studio remains available for setup, but model access is not ready."
+            );
+        }
+        return Ok(refreshed.is_ok());
     }
-    let home = env::var("HOME").context("HOME is required for Google ADC")?;
-    let config = env::var("CLOUDSDK_CONFIG").unwrap_or_else(|_| format!("{home}/.config/gcloud"));
+    let (home, config) = gcloud_config()?;
     if !std::path::Path::new(&config)
         .join("application_default_credentials.json")
         .is_file()
     {
         return Ok(false);
     }
-    cli_with(
+    let created = cli_with(
         layout,
         &[
             "provider",
@@ -308,6 +372,11 @@ pub fn ensure_vertex(layout: &Layout) -> Result<bool> {
             "VERTEX_AI_REGION=global",
         ],
         &[("HOME", &home), ("CLOUDSDK_CONFIG", &config)],
-    )?;
-    Ok(true)
+    );
+    if created.is_err() {
+        eprintln!(
+            "[dev] Vertex authorization failed; Studio remains available for setup, but model access is not ready."
+        );
+    }
+    Ok(created.is_ok())
 }

@@ -8,11 +8,13 @@ import { knowledgeRoute, knowledgeHash, standingLabel, knowledgeListPaths, merge
 import { Grid2X2, Plus, Table2, X } from "lucide-react";
 import { ListDisplay } from "./components/ListDisplay";
 import { FileList } from "./components/FileList";
-import { Panel, ReorderablePanels } from "./components/ReorderablePanels";
+import { Panel, ReorderablePanels, useStackedPanes } from "./components/ReorderablePanels";
 import { useListLayout } from "./components/useListLayout";
 import { KnowledgeDocument } from "./KnowledgeDocument";
 import { KnowledgeEditor } from "./KnowledgeEditor";
 import type { Summary, DocumentView } from "./knowledge-types";
+import { displayTitle } from "./display-title.mjs";
+import { withinTextLimit } from "./text-limit.mjs";
 import "./knowledge.css";
 
 
@@ -23,6 +25,7 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
   const [route, setRoute] = useState(() => knowledgeRoute(window.location.hash));
   const [projects, setProjects] = useState<{ id: string; name: string }[]>([]);
   const [selectedProject, selectProject] = useProjectSelection(orgId || "", projects);
+  const stacked = useStackedPanes();
   const lastRouteProject = useRef<string | null>(null);
   const [query, setQuery] = useState("");
   const [standing, setStanding] = useState<string[]>([]);
@@ -86,6 +89,7 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
   const open = (doc: string, revision?: string) => { window.location.hash = knowledgeHash({ project: route.project, doc, revision }); };
   async function decide(action: "accept" | "reject" | "retire") {
     if (!view || !route.project) return;
+    if (!withinTextLimit(rationale)) { setError("Keep the reason to 4,000 bytes or fewer."); return; }
     setPending(true); setError("");
     try {
       await post(`/api/v1/projects/${route.project}/knowledge/decisions`, { operationId: operationId(), fileId: view.document.id, revision: view.revision, action, rationale });
@@ -98,7 +102,7 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
 
   const close = () => { setCreating(false); window.location.hash = knowledgeHash({ project: route.project }); };
   return <ReorderablePanels scope={`knowledge:${orgId || "personal"}`} className="knowledge-panels">
-    <Panel id="library" label="Knowledge" surface="plain" contentWidth="standard" minWidth={320}>
+    <Panel id="library" label="Knowledge" hidden={stacked && (creating || !!route.doc)} surface="plain" contentWidth="standard" minWidth={320}>
       <ListPanel className="knowledge-page" title="Knowledge"
         actions={<Button variant="ghost" size="icon" aria-label="Add knowledge" disabled={!route.project} onClick={() => { setCreating(true); window.location.hash = knowledgeHash({ project: route.project }); }}><Plus size={18} /></Button>}
         search={<SearchInput label="Search knowledge" value={query} onChange={setQuery} />}
@@ -108,7 +112,7 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
           viewLabel="Knowledge view" views={[{ value: "grid", label: "Grid", icon: Grid2X2 }, { value: "table", label: "Table", icon: Table2 }]} />}>
         {error && <p role="alert">{error}</p>}
         <FileList label="Knowledge items" view={layout === "table" ? "table" : "grid"} selectedId={route.doc || undefined}
-          files={results.map(item => ({ id: item.id, title: item.title || item.path, type: item.type || "", status: standingLabel(item.standing) }))}
+          files={results.map(item => ({ id: item.id, title: displayTitle(item), type: item.type || "", status: standingLabel(item.standing) }))}
           onOpen={id => { setCreating(false); open(id); }} />
       </ListPanel>
     </Panel>

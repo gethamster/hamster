@@ -171,9 +171,10 @@ fn minion_permits(capability: &str) -> bool {
         capability,
         "context"
             | "model.selection"
+            | "telemetry.inference"
+            | "budget.reserve"
             | "budget.policy"
             | "budget.settle"
-            | "budget.reserve"
             | "knowledge.read"
             | "knowledge.accepted"
             | "knowledge.get"
@@ -184,6 +185,7 @@ fn minion_permits(capability: &str) -> bool {
             | "team.workspace"
             | "team.suspend"
             | "team.coding"
+            | "team.code_checkpoint"
     )
 }
 
@@ -192,6 +194,9 @@ fn minion_permits(capability: &str) -> bool {
 fn minion_authority_excludes_chief_operations() {
     for allowed in [
         "context",
+        "budget.policy",
+        "budget.reserve",
+        "budget.settle",
         "knowledge.read",
         "knowledge.accepted",
         "team.get",
@@ -279,6 +284,7 @@ async fn native_context(
             || claims.parent_session_id.as_deref() != Some(root)
             || ![
                 "researcher",
+                "signals-investigator",
                 "product-author",
                 "architect",
                 "planner",
@@ -347,6 +353,9 @@ async fn native_context(
 }
 
 fn specialist_permits(name: &str, capability: &str) -> bool {
+    if name == "signals-investigator" {
+        return capability == "signals.investigate";
+    }
     let read = matches!(
         capability,
         "workspace.orient"
@@ -435,22 +444,23 @@ fn automation_permits(action: &str, capability: &str) -> bool {
             read || capability == "workspace.command" || capability == "decision.create"
         }
         "agent.invoke" | "agent.continue" => {
-            read || matches!(
-                capability,
-                "workspace.create_thread"
-                    | "workspace.command"
-                    | "knowledge.publish"
-                    | "decision.create"
-                    | "invocation.finish"
-                    | "outreach.prepare"
-                    | "outreach.cancel"
-                    | "outbound.list"
-                    | "outbound.prepare"
-                    | "outbound.resume"
-                    | "outbound.guard"
-                    | "outbound.challenge"
-                    | "outbound.verified"
-            )
+            read || capability == "signals.investigate"
+                || matches!(
+                    capability,
+                    "workspace.create_thread"
+                        | "workspace.command"
+                        | "knowledge.publish"
+                        | "decision.create"
+                        | "invocation.finish"
+                        | "outreach.prepare"
+                        | "outreach.cancel"
+                        | "outbound.list"
+                        | "outbound.prepare"
+                        | "outbound.resume"
+                        | "outbound.guard"
+                        | "outbound.challenge"
+                        | "outbound.verified"
+                )
         }
         _ => read,
     }
@@ -579,6 +589,7 @@ fn capability_catalog() -> Vec<String> {
         "team.workspace",
         "team.suspend",
         "team.coding",
+        "team.code_checkpoint",
         "knowledge.draft",
         "team.delegate",
         "knowledge.read",
@@ -590,6 +601,7 @@ fn capability_catalog() -> Vec<String> {
         "workspace.command",
         "workspace.read_document",
         "signals.inspect",
+        "signals.investigate",
         "goals.list",
         "goals.get",
         "organization.list",
@@ -670,6 +682,24 @@ async fn native_operation(
     if minion.is_some() && !minion_permits(&input.capability) {
         return Err(AppError::Forbidden);
     }
+    if input.capability == "runtime.work" {
+        if crate::team_work::minion::requested_binding(&headers)?.is_none()
+            || claims.specialist.is_some()
+        {
+            return Err(AppError::Forbidden);
+        }
+        return Ok(Json(
+            broker::work_callback(
+                &state,
+                claims.organization_id,
+                claims.actor_id,
+                claims.conversation_id,
+                &claims.session_id,
+                input.arguments,
+            )
+            .await?,
+        ));
+    }
     let guard = match claims.external_grant_id {
         Some(grant) => Some(crate::agent_access::operation_guard(&state, grant).await?),
         None => None,
@@ -737,32 +767,30 @@ async fn native_operation(
             serde_json::to_value(context).map_err(anyhow::Error::from)?,
         ));
     }
-    if matches!(
-        input.capability.as_str(),
-        "budget.policy" | "budget.reserve" | "budget.settle"
-    ) && input.arguments["hostedBroker"] != true
-    {
-        if crate::team_work::minion::requested_binding(&headers)?.is_none()
-            || input.arguments["scope"] != model_budget_scope(&claims)
-        {
-            return Err(AppError::Forbidden);
-        }
-        let mut arguments = input.arguments;
-        arguments["scope"]["sandboxBindingId"] = serde_json::json!(
-            crate::team_work::minion::requested_binding(&headers)?.ok_or(AppError::Forbidden)?
-        );
-        let result = budgets::execute(&state, &input.capability, arguments).await?;
+    if input.capability == "telemetry.inference" {
+        let invocation = budgets::active(&state, &context)
+            .await?
+            .map(|row| row.get::<Uuid, _>("id"));
+        crate::telemetry_http::native_inference(
+            &context,
+            &claims.session_id,
+            invocation,
+            crate::team_work::minion::requested_binding(&headers)?,
+            input.arguments,
+        )?;
         if let Some(guard) = guard {
             guard.commit().await?;
         }
-        return Ok(Json(result));
+        return Ok(Json(serde_json::json!({"accepted":true})));
     }
-    if input.capability == "budget.reserve" {
+    if matches!(
+        input.capability.as_str(),
+        "budget.policy" | "budget.reserve" | "budget.settle"
+    ) {
         // Budget admission is runtime plumbing, never an advertised model tool.
         // Require the same current sandbox principal and signed conversation as
         // callbacks, and refuse a caller-selected funding or actor scope.
         if crate::team_work::minion::requested_binding(&headers)?.is_none()
-            || input.arguments["hostedBroker"] != true
             || input.arguments["scope"] != model_budget_scope(&claims)
         {
             return Err(AppError::Forbidden);
@@ -771,7 +799,12 @@ async fn native_operation(
         arguments["scope"]["sandboxBindingId"] = serde_json::json!(
             crate::team_work::minion::requested_binding(&headers)?.ok_or(AppError::Forbidden)?
         );
-        let result = crate::model_access::reserve(&state, &arguments).await?;
+        let result = if input.capability == "budget.reserve" && arguments["hostedBroker"] == true {
+            crate::model_access::reserve(&state, &arguments).await?
+        } else {
+            // Direct development providers use the same signed scope and durable budgets.
+            budgets::execute(&state, &input.capability, arguments).await?
+        };
         if let Some(guard) = guard {
             guard.commit().await?;
         }
@@ -867,6 +900,17 @@ pub async fn execute(
     {
         return Err(AppError::Forbidden);
     }
+    if context
+        .capabilities
+        .iter()
+        .any(|cap| cap == read_only::DIAGNOSIS_MARKER)
+        && !matches!(
+            capability,
+            "context" | "signals.investigate" | "invocation.finish" | "invocation.get"
+        )
+    {
+        return Err(AppError::Forbidden);
+    }
     if capability.starts_with("workspace.action.") {
         return Err(AppError::Forbidden);
     }
@@ -912,6 +956,9 @@ pub async fn execute(
                 coordination::signal_closure::record(state, context, &intent).await?;
             }
             Ok(result)
+        }
+        "signals" if capability == "signals.investigate" => {
+            crate::telemetry_investigation::execute(state, context, args).await
         }
         "signals" if capability == "signals.inspect" => {
             #[derive(Deserialize)]

@@ -1,5 +1,6 @@
 import { lifecycleFor } from "./lifecycle.mjs";
 import { lifecycleAttention } from "./lifecycle-attention.mjs";
+import { displayTitle } from "./display-title.mjs";
 /** Conversation ancestry is independent of workflow ownership and approvals. */
 export const conversationsStorageKey = "studio-conversations-v1";
 const text = (value, limit = 20000) =>
@@ -48,9 +49,9 @@ export function decodeConversations(raw) {
         )
           throw Error("Invalid message");
         const result = { author: message.author, text: message.text };
-        for (const key of ["sourceId", "destinationId", "deliveryId"]) {
+        for (const key of ["id", "authorId", "at", "sourceId", "destinationId", "deliveryId"]) {
           if (message[key] !== undefined) {
-            if (!identifier(message[key])) throw Error("Invalid address");
+            if (!identifier(message[key])) throw Error("Invalid message field");
             result[key] = message[key];
           }
         }
@@ -187,6 +188,18 @@ function resourceSpecs(item) {
     (left, right) => (left.record.revision ?? 0) - (right.record.revision ?? 0),
   );
 }
+/** A server thread message keeps its identity, author id and time (for keys,
+ * alignment and order) and its forwarding address (for the "From …" link). */
+function workflowMessage({ id, authorId, author, text, at, sourceId, destinationId, deliveryId }) {
+  return {
+    ...(id ? { id } : {}),
+    ...(authorId ? { authorId } : {}),
+    author,
+    text,
+    ...(at ? { at } : {}),
+    ...(sourceId && destinationId && deliveryId ? { sourceId, destinationId, deliveryId } : {}),
+  };
+}
 /** @param {string | null} [parentId] */
 export function reconcileConversations(
   existingGraph,
@@ -205,10 +218,7 @@ export function reconcileConversations(
           parentId: null,
           title: item.title,
           object: null,
-          messages: (item.messages ?? []).map((message) => ({
-            author: message.author,
-            text: message.text,
-          })),
+          messages: (item.messages ?? []).map(workflowMessage),
           workflowMessageCount: (item.messages ?? []).length,
           handoff: "",
           recordIds: [],
@@ -223,20 +233,14 @@ export function reconcileConversations(
               messages:
                 node.workflowMessageCount === undefined
                   ? [
-                      ...(item.messages ?? []).map((message) => ({
-                        author: message.author,
-                        text: message.text,
-                      })),
+                      ...(item.messages ?? []).map(workflowMessage),
                       ...node.messages,
                     ]
                   : [
                       ...node.messages,
                       ...(item.messages ?? [])
                         .slice(node.workflowMessageCount)
-                        .map((message) => ({
-                          author: message.author,
-                          text: message.text,
-                        })),
+                        .map(workflowMessage),
                     ],
               workflowMessageCount: (item.messages ?? []).length,
             }
@@ -259,7 +263,7 @@ export function reconcileConversations(
               ? {
                   ...node,
                   object,
-                  title: (spec.title || spec.kind).replace(
+                  title: displayTitle({ title: spec.title, path: spec.record.path }, spec.kind).replace(
                     /\s*·\s*v\d+\s*$/i,
                     "",
                   ),
@@ -273,7 +277,7 @@ export function reconcileConversations(
               id,
               ownerId: item.id,
               parentId: validParent?.id ?? item.id,
-              title: (spec.title || spec.kind).replace(/\s*·\s*v\d+\s*$/i, ""),
+              title: displayTitle({ title: spec.title, path: spec.record.path }, spec.kind).replace(/\s*·\s*v\d+\s*$/i, ""),
               object,
               messages: [],
               handoff: spec.handoff.slice(0, 20000),
@@ -411,7 +415,7 @@ export function conversationRows(graph, items, actorId) {
             ...(owner.jobs?.artifacts ?? []),
           ].find((item) => item.id === node.object.recordId)
         : null;
-    const title = (artifact?.title ?? node.title).replace(
+    const title = (artifact ? displayTitle(artifact, node.title) : node.title).replace(
       /\s*·\s*v\d+\s*$/i,
       "",
     );

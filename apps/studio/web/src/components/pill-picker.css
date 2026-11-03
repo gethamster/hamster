@@ -1,10 +1,10 @@
-.pill-picker-trigger { height: var(--height-control); padding-inline: var(--space-3) var(--space-2); gap: var(--space-1_5); border-radius: var(--radius-pill); font-size: var(--text-meta); line-height: var(--text-meta--line-height); font-weight: var(--weight-medium); }
-.pill-picker-trigger > span:last-child { display: inline-flex; color: var(--text-secondary); }
+.pill-picker-trigger { height: var(--height-control); padding-inline: var(--space-3) var(--space-2); gap: var(--space-1_5); border-radius: var(--radius-pill); font-size: var(--text-meta); line-height: var(--text-meta--line-height); font-weight: var(--weight-medium); min-width: 0; max-width: 100%; flex-shrink: 1; }
+/* Long names (projects allow 200 bytes) end in an ellipsis; the chevron always stays. */
+.pill-picker-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pill-picker-icon { display: inline-flex; flex-shrink: 0; color: var(--text-secondary); }
 .pill-picker-positioner { z-index: 110; }
-/* The popup and its rows come from overlay.css. The check sits in a fixed leading
-   slot so labels line up whether or not the row is selected. */
-.pill-picker-option { position: relative; padding-inline-start: calc(var(--space-2) * 2 + var(--space-4)); border-radius: var(--radius-control); }
-.pill-picker-option > span { position: absolute; inset-inline-start: var(--space-2); display: inline-flex; width: var(--space-4); justify-content: center; }
+/* Popup rows use the shared leading check slot from overlay.css. */
+.pill-picker-option { border-radius: var(--radius-control); }
 .pill-picker-field { width: 100%; justify-content: space-between; min-width: 0; font-size: var(--text-body); font-weight: var(--weight-normal); }
 .pill-picker-field > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pill-picker-field-positioner { min-width: var(--anchor-width); }

@@ -10,10 +10,6 @@
   padding: var(--space-1_5) var(--space-2);
   font-weight: var(--weight-medium);
 }
-.thread-navigation-children {
-  max-height: 220px;
-  overflow-y: auto;
-}
 .thread-navigation-empty {
   padding: var(--space-2);
   color: var(--text-muted);
@@ -25,44 +21,42 @@
   margin-left: var(--space-1);
   vertical-align: middle;
   opacity: 0;
-  transition: opacity 120ms ease;
+  transition: opacity var(--duration-fast) var(--ease-standard);
 }
 .chat-message:hover .thread-message-action,
 .chat-message:focus-within .thread-message-action,
 .thread-message-action:hover,
-.thread-message-action:focus-within {
+.thread-message-action:focus-within,
+.thread-message-action:has([data-popup-open]) {
   opacity: 1;
 }
-.thread-message-dialog {
-  margin: auto;
-  padding: var(--space-5);
-  width: min(440px, calc(100vw - var(--space-8)));
-  max-height: calc(100dvh - var(--space-8));
-  overflow-y: auto;
-  border: 1px solid var(--stroke-default);
-  border-radius: var(--radius-panel);
-  background: var(--surface-control);
-  color: var(--text-primary);
-}
-.thread-message-dialog::backdrop {
-  background: #0006;
-}
-.thread-message-dialog-content {
-  display: grid;
-  gap: var(--space-3);
-}
-.thread-message-dialog-heading {
+/* Surface and rows come from overlay.css. The error and search stay put; only the targets scroll. */
+.action-menu.thread-send-menu {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
+  flex-direction: column;
+  gap: var(--space-1);
+  overflow: hidden;
+  width: min(320px, calc(100vw - var(--space-8)));
+  max-width: min(320px, calc(100vw - var(--space-8)));
 }
-.thread-message-dialog-heading h2 {
-  margin: 0;
-  font-family: var(--font-heading);
-  font-size: var(--text-heading);
-  line-height: var(--text-heading--line-height);
-  font-weight: var(--weight-semibold);
+.thread-send-menu .search-input { flex-shrink: 0; }
+.thread-send-list { min-height: 0; overflow-y: auto; }
+/* The keyboard's active option (the search keeps focus), as in the composer suggestions. */
+.thread-send-list .overlay-item[aria-selected="true"] { background: var(--hover); }
+.thread-send-title,
+.thread-send-detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Both truncate. The title keeps at least 60% of the row, so the parent thread (or "Sending…"), capped at 40%, gives way first. */
+.thread-send-title { flex: 1 1 auto; }
+.thread-send-title:has(+ .thread-send-detail) { min-width: 60%; }
+.thread-send-detail {
+  flex: 0 1 auto;
+  max-width: 40%;
+  color: var(--text-muted);
 }
 @media (hover: none) {
   .thread-message-action {

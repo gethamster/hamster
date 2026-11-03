@@ -12,8 +12,9 @@ export function mentionQuery(text, cursor) {
   };
 }
 export function matchingMembers(members, query) {
+  // Names may carry stray spaces ("  Sam   Lee "); match what a person would type.
   return members.filter((member) =>
-    member.name.toLocaleLowerCase().startsWith(query.toLocaleLowerCase()),
+    member.name.trim().replace(/\s+/g, " ").toLocaleLowerCase().startsWith(query.toLocaleLowerCase()),
   );
 }
 export function insertMention(text, query, name) {

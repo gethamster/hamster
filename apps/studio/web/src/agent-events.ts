@@ -1,6 +1,6 @@
 /** Project only Adam's authoritative message events; ignore tool/control envelopes. */
 export type AgentModel = {provider?:string;modelId:string};
-export type AgentMessage = {id:string;role:string;author?:string;text:string;model?:AgentModel};
+export type AgentMessage = {id:string;role:string;author?:string;text:string;model?:AgentModel;at?:string};
 
 const eventKey=(event:any)=>event.meta?.id||JSON.stringify(event);
 /** History is ordered by the server; retain streamed events it has not copied yet. */
@@ -78,13 +78,13 @@ export function agentMessages(events:any[]):AgentMessage[]{
     }
     if(event.type === "message.received" && !data.kind){
       const id=`${event.meta?.id||`${data.turnId}:${data.sequence}`}:user`;
-      messages.set(id,{id,role:"user",author:data.authorName,text:data.message||""});
+      messages.set(id,{id,role:"user",author:data.authorName,text:data.message||"",at:event.meta?.at});
     }
     if(event.type === "message.appended" || event.type === "message.completed"){
       const id=assistantId;
       const previous=messages.get(id);
       const text=event.type === "message.completed" ? data.message || previous?.text || "" : `${previous?.text||""}${data.messageDelta||""}`;
-      if(text)messages.set(id,{id,role:"assistant",text,model:models.get(id)});
+      if(text)messages.set(id,{id,role:"assistant",text,model:models.get(id),at:previous?.at??event.meta?.at});
     }
   }
   return [...messages.values()];

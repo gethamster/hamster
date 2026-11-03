@@ -66,6 +66,44 @@ struct DeleteProvider {
     #[prost(string, tag = "5")]
     request_id: String,
 }
+#[derive(Clone, PartialEq, Message)]
+struct Timestamp {
+    #[prost(int64, tag = "1")]
+    seconds: i64,
+    #[prost(int32, tag = "2")]
+    nanos: i32,
+}
+/// Hands a provider credential's refresh to the gateway (OAuth2 refresh token).
+#[derive(Clone, PartialEq, Message)]
+struct ConfigureProviderRefresh {
+    #[prost(string, tag = "1")]
+    provider: String,
+    #[prost(string, tag = "2")]
+    credential_key: String,
+    #[prost(int32, tag = "3")]
+    strategy: i32,
+    #[prost(btree_map = "string, string", tag = "4")]
+    material: std::collections::BTreeMap<String, String>,
+    #[prost(string, repeated, tag = "5")]
+    secret_material_keys: Vec<String>,
+    #[prost(message, optional, tag = "7")]
+    workspace_scope: Option<WorkspaceSelector>,
+    #[prost(string, tag = "8")]
+    request_id: String,
+    #[prost(message, optional, tag = "106")]
+    expiration_time: Option<Timestamp>,
+}
+/// `PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_REFRESH_TOKEN`.
+const OAUTH2_REFRESH_TOKEN: i32 = 3;
+
+/// OAuth refresh material the gateway keeps to renew a member's token itself.
+pub struct OAuthRefresh<'a> {
+    pub client_id: &'a str,
+    pub client_secret: &'a str,
+    pub refresh_token: &'a str,
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+}
+
 /// Responses carry nothing Studio needs; unknown fields are discarded.
 #[derive(Clone, PartialEq, Message)]
 struct Ignored {}
@@ -293,6 +331,44 @@ impl SandboxAccess {
             }
             other => other,
         }
+    }
+
+    /// Let the gateway renew `credential` of `provider` with an OAuth refresh token,
+    /// so the rotating refresh token never leaves the gateway after this call.
+    pub async fn configure_refresh(
+        &self,
+        provider: &str,
+        credential: &str,
+        refresh: OAuthRefresh<'_>,
+        member: Uuid,
+        organization: Uuid,
+    ) -> Result<(), Error> {
+        let operation = Uuid::new_v4();
+        self.call(
+            "/openshell.v1.OpenShell/ConfigureProviderRefresh",
+            ConfigureProviderRefresh {
+                provider: provider.into(),
+                credential_key: credential.into(),
+                strategy: OAUTH2_REFRESH_TOKEN,
+                material: [
+                    ("client_id".to_owned(), refresh.client_id.to_owned()),
+                    ("client_secret".to_owned(), refresh.client_secret.to_owned()),
+                    ("refresh_token".to_owned(), refresh.refresh_token.to_owned()),
+                ]
+                .into(),
+                secret_material_keys: vec!["client_secret".into(), "refresh_token".into()],
+                workspace_scope: self.scope(),
+                request_id: operation.to_string(),
+                expiration_time: Some(Timestamp {
+                    seconds: refresh.expires_at.timestamp(),
+                    nanos: 0,
+                }),
+            },
+            operation,
+            member,
+            organization,
+        )
+        .await
     }
 
     pub async fn delete(

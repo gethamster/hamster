@@ -204,6 +204,22 @@ pub struct SignalsInspect {
     pub thread_id: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SignalsInvestigation {
+    pub operation_id: String,
+    pub action: SignalsInvestigationAction,
+    pub investigation_id: Option<String>,
+    pub payload: serde_json::Value,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SignalsInvestigationAction {
+    Claim,
+    Query,
+    Complete,
+}
+
 #[cfg(test)]
 mod signals_contract_tests {
     use super::*;

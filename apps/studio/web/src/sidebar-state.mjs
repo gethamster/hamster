@@ -18,7 +18,8 @@ export function saveSidebarCollapsed(storage, collapsed) {
 }
 
 export const SIDEBAR_COLLAPSED_WIDTH = 64;
-// Studio v1 sidebar width (13.6rem).
+// Studio v1 sidebar width (13.6rem). The first-paint CSS default is .has-navigation's
+// --sidebar-width in components/workspace-navigation.css; change both together.
 export const SIDEBAR_EXPANDED_WIDTH = 218;
 
 export function sidebarWidth(collapsed) {

@@ -15,13 +15,14 @@ use serde_json::Value;
 
 /// Sent in the handshake: what System offers and how to use it.
 pub const INSTRUCTIONS: &str = concat!(
-    "Your team's System. Ask the Discovery agent with discovery_ask: it researches, drafts and publishes team knowledge and starts delivery threads. ",
-    "discovery_ask waits for the answer and usually returns it directly as completed, failed or input_required. ",
-    "Only if it returns status working (a long turn), keep the invocationId and poll discovery_status, waiting pollAfterMs, until the status changes. ",
-    "If status is input_required, answer every request with discovery_reply. ",
-    "Reuse the same idempotencyKey to recover a lost response without asking twice. ",
-    "Read published knowledge directly with knowledge_search, knowledge_list, knowledge_get, knowledge_links and knowledge_context. ",
-    "Follow and steer delivery threads with threads_list and thread_status, thread_steer, thread_answer and thread_retry.",
+    "Your team's System for one project. Orient with knowledge_list (standing accepted is current guidance; an empty list with revision null means nothing is published yet) and threads_list. ",
+    "To get anything done, ask the Discovery agent with discovery_ask: it researches, drafts and publishes proposed knowledge, and starts delivery threads (there is no separate tool to create a thread). ",
+    "To follow up on an earlier answer, pass its invocationId as continueInvocationId so Discovery keeps that conversation's context. ",
+    "discovery_ask usually returns completed, failed or input_required directly. If it returns working, poll discovery_status with the invocationId after pollAfterMs; progress shows lastActivityAt and, when an ask is stalled, what to do. Answer input_required with discovery_reply. ",
+    "Read knowledge directly with knowledge_search, knowledge_list, knowledge_get, knowledge_links and knowledge_context. ",
+    "Follow and steer delivery threads with thread_status (attention.waitingFor says what a thread needs and whether a person must act), thread_steer, thread_answer and thread_retry. ",
+    "Accepting or rejecting a proposal is a person's decision in Studio; no agent or connector can make it for them. Give the person the studioUrl from the result. ",
+    "A failed call returns error.code, error.retryable and error.recovery: follow recovery. Retry an uncertain change with the same idempotencyKey or operationId so it applies at most once; a new key is a new request.",
 );
 
 /// The first protocol revision that allows any JSON value as structured tool content.
@@ -72,7 +73,7 @@ impl ServerHandler for SystemMcp {
             .ok_or_else(|| ErrorData::internal_error("Verified agent grant unavailable", None))?;
         let arguments = Value::Object(request.arguments.unwrap_or_default());
         let result = match tool.validate(&arguments) {
-            Err(issues) => tools::invalid_arguments(tool.name, &issues),
+            Err(issues) => tools::invalid_arguments(tool, &issues),
             Ok(()) => {
                 // Reuse the guard taken while authenticating: a second guard for the same
                 // grant could queue behind a waiting revocation and deadlock on itself.
@@ -82,6 +83,12 @@ impl ServerHandler for SystemMcp {
                 // A held Discovery ask reports progress on the request's stream when the
                 // client asked for it; the SDK then answers over SSE instead of JSON.
                 let token = context.meta.get_progress_token();
+                // Progress keeps the stream alive, so a client receiving it waits for the answer.
+                let wait = if token.is_some() {
+                    external_agents::ASK_WAIT_WITH_PROGRESS
+                } else {
+                    external_agents::ASK_WAIT
+                };
                 let peer = context.peer.clone();
                 let report = |elapsed: std::time::Duration| {
                     let (token, peer) = (token.clone(), peer.clone());
@@ -96,17 +103,26 @@ impl ServerHandler for SystemMcp {
                         }
                     }
                 };
-                tools::outcome(
-                    external_agents::call(
-                        &self.state,
-                        guard,
-                        &access.grant,
-                        tool.operation,
-                        &arguments,
-                        report,
-                    )
-                    .await,
+                let outcome = external_agents::call(
+                    &self.state,
+                    guard,
+                    &access.grant,
+                    tool.operation,
+                    &arguments,
+                    wait,
+                    report,
                 )
+                .await
+                .map(|mut value| {
+                    super::links::annotate(
+                        tool.name,
+                        &mut value,
+                        &self.state.config.public_origin,
+                        access.grant.project_id,
+                    );
+                    value
+                });
+                tools::outcome(tool, outcome)
             }
         };
         let modern = context

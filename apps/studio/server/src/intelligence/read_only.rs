@@ -8,9 +8,19 @@ use serde_json::Value;
 use sqlx::Row;
 use uuid::Uuid;
 
+pub(crate) const DIAGNOSIS_MARKER: &str = "execution.signals_diagnosis";
 pub(super) const MARKER: &str = "execution.read_only";
 
 pub(crate) fn validate(action: &str, arguments: &Value) -> AppResult<bool> {
+    if let Some(id) = arguments.get("signalsDiagnosis")
+        && (action != "agent.invoke"
+            || arguments["readOnly"] != true
+            || id.as_str().and_then(|v| Uuid::parse_str(v).ok()).is_none())
+    {
+        return Err(AppError::Invalid(
+            "Signals diagnosis requires a fixed investigation and read-only invocation.".into(),
+        ));
+    }
     let Some(value) = arguments.get("readOnly") else {
         return Ok(false);
     };
@@ -58,6 +68,7 @@ pub(super) async fn apply(
         .bind(context.conversation_id.ok_or(AppError::Forbidden)?.to_string()).bind(root)
         .fetch_all(&state.pool).await?;
     let mut restricted = false;
+    let mut diagnosis = false;
     for row in &rows {
         let action: String = row.get("action");
         let arguments: Value = row.get("arguments");
@@ -106,6 +117,7 @@ pub(super) async fn apply(
                 .await?;
             tx.commit().await?;
             restricted = true;
+            diagnosis = arguments.get("signalsDiagnosis").is_some();
         }
     }
     // An approved read-only grant cannot be borrowed by an unbound replacement root.
@@ -127,11 +139,24 @@ pub(super) async fn apply(
         }
     }
     if restricted {
-        narrow(context);
+        if diagnosis {
+            narrow_diagnosis(context);
+        } else {
+            narrow(context);
+        }
     }
     Ok(())
 }
 
+pub(crate) fn narrow_diagnosis(context: &mut ExecutionContext) {
+    context.capabilities.retain(|cap| {
+        matches!(
+            cap.as_str(),
+            "signals.investigate" | "invocation.finish" | "invocation.get"
+        )
+    });
+    context.capabilities.push(DIAGNOSIS_MARKER.into());
+}
 pub(crate) fn narrow(context: &mut ExecutionContext) {
     context.capabilities.retain(|cap| permits(cap));
     context.capabilities.push(MARKER.into());
@@ -143,7 +168,12 @@ pub(super) async fn own_lifecycle(
     capability: &str,
     arguments: &Value,
 ) -> AppResult<()> {
-    if !context.capabilities.iter().any(|cap| cap == MARKER) || capability != "invocation.get" {
+    if !context
+        .capabilities
+        .iter()
+        .any(|cap| cap == MARKER || cap == DIAGNOSIS_MARKER)
+        || capability != "invocation.get"
+    {
         return Ok(());
     }
     let id = coordination::id(arguments, "id")?;
@@ -165,6 +195,31 @@ pub(super) fn permits(capability: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn diagnosis_is_bound_to_a_read_only_invocation_and_fixed_job() {
+        let id = Uuid::new_v4();
+        assert!(
+            validate(
+                "agent.invoke",
+                &serde_json::json!({"readOnly":true,"signalsDiagnosis":id})
+            )
+            .unwrap()
+        );
+        for input in [
+            serde_json::json!({"signalsDiagnosis":id}),
+            serde_json::json!({"readOnly":false,"signalsDiagnosis":id}),
+            serde_json::json!({"readOnly":true,"signalsDiagnosis":"arbitrary"}),
+        ] {
+            assert!(validate("agent.invoke", &input).is_err());
+        }
+        assert!(
+            validate(
+                "work.submit",
+                &serde_json::json!({"readOnly":true,"signalsDiagnosis":id})
+            )
+            .is_err()
+        );
+    }
     #[test]
     fn validates_narrowing_argument_before_authorization() {
         assert!(!validate("agent.invoke", &serde_json::json!({})).unwrap());

@@ -512,6 +512,11 @@ pub async fn execute(
                 .await
                 .map_err(|e| anyhow::anyhow!(e.to_string()))?
                 .context("Draft checkpoint missing; suspension refused")?;
+            // The stopped sandbox keeps its files; the checkpoint covers it being
+            // deleted while asleep. Suspension is not refused when it fails.
+            let code = crate::code_checkpoint::save(&client, true)
+                .await
+                .unwrap_or_else(|error| json!({"saved":false,"error":format!("{error:#}")}));
             let receipt = client
                 .execute(
                     "team.suspend",
@@ -521,7 +526,7 @@ pub async fn execute(
                 )
                 .await?;
             return Ok(
-                json!({"suspensionRequested":true,"draftPublished":false,"receipt":receipt,"sandboxId":binding.sandbox_id}),
+                json!({"suspensionRequested":true,"draftPublished":false,"receipt":receipt,"sandboxId":binding.sandbox_id,"codeCheckpoint":code}),
             );
         }
         drop(ownership);
@@ -927,7 +932,10 @@ pub struct Delegate {
     pub message: String,
     /// Stable ID of the accepted scope document the thread must deliver. System
     /// binds every applicable accepted decision and the method at that revision.
-    pub scope_id: String,
+    /// Omit it for a small, clear request: System drafts the scope from title and
+    /// message and accepts it when the requesting member may approve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_id: Option<String>,
     /// Optional published knowledge file IDs the minion should have on hand. System pins
     /// them at the bound revision and places them, with the scope, decisions and method,
     /// read-only at /sandbox/knowledge in the minion's sandbox.

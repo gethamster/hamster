@@ -61,7 +61,7 @@ export function KnowledgeEditor({ projectId, onCreated, onClose }: { projectId: 
     <input ref={file} type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" hidden aria-label="Import knowledge document"
       onChange={event => { const selected = event.target.files?.[0]; if (selected) void importFile(selected); event.target.value = ""; }} />
     <InlineDocumentField title autoFocus value={pending?.value.title ?? title} onChange={setTitle} label="Document title" placeholder="Untitled" readOnly={locked} />
-    <InlineDocumentField value={pending ? splitFrontmatter(pending.value.content).body : content} onChange={setContent} label="Document content" placeholder="Start writing" readOnly={locked} renderValue={value => <MarkdownView content={value} showFrontmatter={false} />} />
+    <InlineDocumentField value={pending ? splitFrontmatter(pending.value.content).body : content} onChange={setContent} label="Document content" placeholder="Start writing" readOnly={locked} renderValue={value => <MarkdownView content={splitFrontmatter(value).body} frontmatter={false} />} />
     {error && <p role="alert">{error}</p>}
     <div><Button type="submit" disabled={busy || !(pending?.value.title ?? title).trim() || !(pending?.value.content ?? content).trim()}>{busy ? "Adding…" : pending ? "Retry" : "Add"}</Button></div>
   </form>;

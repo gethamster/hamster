@@ -1,6 +1,6 @@
 .markdown-view { color: var(--foreground); font-size: var(--text-prose); line-height: var(--text-prose--line-height); overflow-wrap: anywhere; }
 .markdown-view :is(h1, h2, h3, h4, h5, h6) { margin: var(--space-6) 0 var(--space-2); font-weight: var(--weight-semibold); }
-.markdown-view :is(h1, h2) { font-family: var(--font-heading); font-size: var(--text-heading); line-height: var(--text-heading--line-height); }
+.markdown-view :is(h1, h2) { font: var(--font-section-heading); }
 .markdown-view :is(h3, h4, h5, h6) { font-size: var(--text-body); line-height: var(--text-body--line-height); }
 .markdown-view p, .markdown-view ul, .markdown-view ol, .markdown-view blockquote, .markdown-view pre { margin: 0 0 var(--space-3); }
 .markdown-view ul { list-style: disc; padding-left: var(--space-6); }

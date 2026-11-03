@@ -40,8 +40,9 @@ type PanelProps = {
   label: string;
   children: ReactNode;
   hidden?: boolean;
-  surface?: "panel" | "plain";
   contentWidth?: "standard" | "wide" | "full" | "conversation";
+  /** "page" blends the pane into the page (no fill or border at rest), for a workspace's main pane. */
+  surface?: "panel" | "page" | "plain";
   /** Pixel constraints; defaults are 240px wide, 180px tall, and no maximum. */
   minWidth?: number;
   maxWidth?: number;
@@ -67,6 +68,17 @@ function persist(scope: string, layout: Layout) {
 }
 /** Panes stack vertically at this width; reorderable-panels.css uses the same breakpoint. */
 export const STACKED_PANES_QUERY = "(max-width: 700px)";
+/** True while panes stack (≤700px); pages use it to show one pane at a time. */
+export function useStackedPanes(): boolean {
+  const [stacked, setStacked] = useState(() => window.matchMedia(STACKED_PANES_QUERY).matches);
+  useEffect(() => {
+    const media = window.matchMedia(STACKED_PANES_QUERY);
+    const update = () => setStacked(media.matches);
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+  return stacked;
+}
 
 const arrowSide: Record<string, Side> = {
   ArrowLeft: "left",
@@ -79,10 +91,13 @@ export function ReorderablePanels({
   scope,
   children,
   className = "",
+  hidden,
 }: {
   scope: string;
   children: ReactNode;
   className?: string;
+  /** Keeps a mounted view (Chief) out of the layout while another page shows. */
+  hidden?: boolean;
 }) {
   const panels = Children.toArray(children).filter(
     (child): child is ReactElement<PanelProps> =>
@@ -102,9 +117,7 @@ export function ReorderablePanels({
     (id) => !panels.find((p) => p.props.id === id)?.props.hidden,
   );
   const multiple = visible.length > 1;
-  const [narrow, setNarrow] = useState(
-    () => window.matchMedia(STACKED_PANES_QUERY).matches,
-  );
+  const narrow = useStackedPanes();
   const orientation = narrow ? "vertical" : requested.orientation;
   const container = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -170,12 +183,6 @@ export function ReorderablePanels({
     setTarget(null);
     setResizing(false);
   }
-  useEffect(() => {
-    const media = window.matchMedia(STACKED_PANES_QUERY);
-    const update = () => setNarrow(media.matches);
-    media.addEventListener("change", update);
-    return () => media.removeEventListener("change", update);
-  }, []);
   useEffect(() => {
     cancel();
   }, [scope, orientation]);
@@ -300,7 +307,8 @@ export function ReorderablePanels({
   return (
     <div
       ref={container}
-      className={`reorderable-panels ${className}${multiple ? " is-split" : ""}${resizing ? " is-resizing" : ""}`}
+      hidden={hidden}
+      className={`reorderable-panels ${className}${multiple ? " is-split" : ""}${resizing ? " is-resizing" : ""}${activeId ? " is-docking" : ""}`}
       data-orientation={orientation}
       style={
         {
@@ -341,6 +349,7 @@ export function ReorderablePanels({
                         keyboard.current = { id, side };
                         setActiveId(id);
                         setTarget(side);
+                        setAnnouncement(`Press Enter to dock ${panel.props.label} ${side}.`);
                       }
                       return;
                     }
@@ -359,6 +368,8 @@ export function ReorderablePanels({
                       : null;
                     setActiveId(next.active ? id : null);
                     setTarget(next.side as Side | null);
+                    if (next.active && next.side)
+                      setAnnouncement(`Press Enter to dock ${panel.props.label} ${next.side}.`);
                     if (!next.active) {
                       setTarget(null);
                       if (!next.commit)
@@ -400,13 +411,16 @@ export function ReorderablePanels({
                     )
                       return;
                     state.started = true;
-                    state.side = dockTarget(
+                    const side = dockTarget(
                       box,
                       event.clientX,
                       event.clientY,
                     ) as Side | null;
+                    if (side && side !== state.side)
+                      setAnnouncement(`Release to dock ${panel.props.label} ${side}.`);
+                    state.side = side;
                     setActiveId(id);
-                    setTarget(state.side);
+                    setTarget(side);
                   }}
                   onPointerUp={(event) => {
                     const state = drag.current;
@@ -431,14 +445,9 @@ export function ReorderablePanels({
           </Fragment>
         );
       })}
+      {/* Where the pane will land: a neutral zone, no label over the content. */}
       {activeId && target && (
-        <div
-          className="pane-drop-preview"
-          data-side={target}
-          aria-hidden="true"
-        >
-          <span>Move {target} ↵</span>
-        </div>
+        <div className="pane-drop-preview" data-side={target} aria-hidden="true" />
       )}
       <span id={instructions} className="sr-only">
         Drag to a workspace edge to dock. Arrow keys move along the current

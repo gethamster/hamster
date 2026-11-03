@@ -9,9 +9,10 @@
 }
 .page-content[data-width="wide"] { --page-content-limit: 80rem; }
 .page-content[data-width="full"] { --page-content-limit: 100cqi; max-width: none; }
-.page-content[data-width="conversation"] { --page-content-limit: 65rem; }
+/* One conversation column (v1 max-w-2xl) for a thread, Chief and the new-thread page. */
+.page-content[data-width="conversation"] { --page-content-limit: 42rem; }
 .page-content[data-centered="true"] {
-  min-height: calc(100dvh - var(--navigation-top) - var(--page-top) - var(--page-bottom) - 2 * var(--shell-inset));
+  min-height: calc(var(--page-shell-height) - var(--page-top) - var(--page-bottom) - 2 * var(--page-shell-border));
   display: flex;
   flex-direction: column;
   justify-content: center;

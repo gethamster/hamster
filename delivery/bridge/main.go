@@ -362,7 +362,7 @@ func main() {
 	}
 	server := &http.Server{
 		Addr:              listen,
-		Handler:           &bridge{grants: cfg.Projects, git: gitProjects, bin: binary, dataDir: dataDir, timeout: timeout, run: execute},
+		Handler:           instrumentTelemetry(&bridge{grants: cfg.Projects, git: gitProjects, bin: binary, dataDir: dataDir, timeout: timeout, run: execute}),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       30 * time.Second,
 	}

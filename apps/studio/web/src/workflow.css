@@ -52,10 +52,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  font-family: var(--font-heading);
-  font-size: var(--text-heading);
-  line-height: var(--text-heading--line-height);
-  font-weight: var(--weight-semibold);
+  font: var(--font-section-heading);
 }
 .participant {
   display: flex;
@@ -157,7 +154,7 @@ textarea {
   color: var(--text-muted);
 }
 .revision-note {
-  background: var(--surface-hover);
+  background: var(--hover-solid);
   margin-top: var(--space-3);
   padding: var(--space-3);
   font-size: var(--text-meta);
@@ -185,10 +182,7 @@ textarea {
   padding: var(--space-2) 0;
 }
 .handoff-card h3 {
-  font-family: var(--font-heading);
-  font-size: var(--text-heading);
-  line-height: var(--text-heading--line-height);
-  font-weight: var(--weight-semibold);
+  font: var(--font-section-heading);
   margin: var(--space-3) 0;
 }
 .handoff-card > p {
@@ -212,7 +206,7 @@ textarea {
   padding: var(--space-2) var(--space-6);
   font-size: var(--text-meta);
   line-height: var(--text-meta--line-height);
-  background: var(--surface-hover);
+  background: var(--hover-solid);
 }
 .form-error {
   font-size: var(--text-meta);
@@ -273,13 +267,10 @@ textarea {
 }
 .member-mention {
   border-radius: var(--radius-xs);
-  background: var(--surface-hover);
+  background: var(--hover-solid);
   color: var(--text-primary);
   padding: 1px var(--space-1);
   font-weight: var(--weight-medium);
-}
-.mention-picker button[aria-selected="true"] {
-  background: var(--surface-hover);
 }
 .mention-picker small,
 .mention-picker p {
@@ -288,7 +279,8 @@ textarea {
   line-height: var(--text-meta--line-height);
 }
 .mention-picker p {
-  padding: var(--space-2) var(--space-3);
+  margin: 0;
+  padding: var(--space-1_5) var(--space-2);
 }
 /* Thread work stays on one focused surface at a time. */
 
@@ -398,7 +390,7 @@ textarea {
 }
 .technical-changes pre {
   overflow: auto;
-  background: var(--surface-hover);
+  background: var(--hover-solid);
   padding: var(--space-4);
   font-size: var(--text-meta);
   line-height: var(--text-meta--line-height);
@@ -420,25 +412,7 @@ textarea {
   }
 }
 
+/* Surface and rows come from overlay.css (.overlay-surface, .overlay-item). */
 .mention-picker {
-  background: var(--surface-control);
-  display: block;
-  border: 1px solid var(--stroke-default);
-  border-radius: var(--radius-panel);
-  padding: var(--space-1);
-  margin-bottom: var(--space-3);
   max-height: 220px;
-  overflow-y: auto;
-}
-.mention-picker button {
-  display: flex;
-  width: 100%;
-  height: auto;
-  min-height: var(--target-min);
-  justify-content: space-between;
-  text-align: left;
-  border-radius: var(--radius-control);
-  padding: var(--space-2) var(--space-3);
-  font-size: var(--text-meta);
-  line-height: var(--text-meta--line-height);
 }

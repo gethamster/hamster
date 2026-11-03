@@ -97,6 +97,19 @@ Choose **Just me** for private threads or **Entire instance** for shared access
 and owns subscription refresh. `cargo dev help`
 lists the other commands (`login`, `status`, `reset`).
 
+Threads work on code in their own sandbox. Without any setup, each thread gets
+the example application as a local git repository at `/sandbox/app` and delivers
+on a branch there. To work on real repositories, give the stack a GitHub App:
+`cargo dev github-app` creates one with a single click on GitHub (add
+`--org <org>` to own it there, and `--origin https://<studio host>` for each
+hosted Studio that shares it) and writes its settings to `.env`. A team can
+instead share one App's settings through its secret store. Then, in Studio
+Settings, an organization manager installs the App and chooses each project's
+repositories under GitHub, and each member connects their own GitHub account so
+the branches and pull requests their threads open are authored by them. Threads
+clone the project's repositories into `/sandbox/repos`; sandboxes only ever hold
+credential placeholders.
+
 Private state lives in `~/.local/share/supabuild/dev` (override with
 `SUPABUILD_DEV_HOME`), never in the checkout. Ports are loopback-only in the
 28xxx range, away from the 18xxx qualification candidates. `cargo dev` is a

@@ -11,5 +11,6 @@ pub struct Credentials {
     pub horde_token: Option<String>,
     pub releases_token: Option<String>,
     pub signals_token: Option<String>,
+    pub signals_diagnosis_token: Option<String>,
     pub repo: Option<String>,
 }

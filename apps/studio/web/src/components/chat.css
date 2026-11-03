@@ -19,6 +19,7 @@
   font-weight: var(--weight-medium);
   color: var(--text-muted);
   margin: 0;
+  overflow-wrap: anywhere;
 }
 /* Repeated authors keep per-message actions beside the bubble without an empty label row. */
 .chat-message-actions-only {
@@ -30,7 +31,7 @@
   inset-inline-start: auto;
   inset-inline-end: 100%;
 }
-.chat-message p {
+.chat-message-body {
   margin: 0;
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-bubble);
@@ -63,7 +64,7 @@
 .chat-message-assistant .chat-message-author {
   margin-inline: 0;
 }
-.chat-message-assistant p {
+.chat-message-assistant .chat-message-body {
   padding: 0;
   border-radius: 0;
   background: none;
@@ -79,22 +80,28 @@
   position: relative;
   margin-top: var(--space-4);
 }
-.chat-composer-sticky {
-  position: sticky;
-  bottom: var(--space-4);
+/* An empty conversation holds its prompt and composer at the optical centre,
+   the same lift as the new-thread page; the first message docks it to the bottom. */
+.conversation[data-empty] {
+  justify-content: center;
+  padding-bottom: var(--space-16);
+}
+.conversation[data-empty] > .messages {
+  flex: none;
+}
+.conversation-empty {
+  margin: 0;
+  color: var(--text-muted);
+  text-align: center;
 }
 .chat-composer .chat-composer-bar {
   --field-inset: var(--space-2);
   align-items: center;
-  border-radius: calc(var(--field-control-size) / 2 + var(--field-inset) + 1px);
 }
 /* Body line-height with equal padding fills the 32px control height, so the
    text sits on the buttons' centre line (the JS auto-size keeps the padding). */
 .chat-composer .chat-composer-bar > textarea {
   padding-block: calc((var(--field-control-size) - var(--text-body--line-height)) / 2);
-}
-.chat-composer .chat-composer-bar > button {
-  border-radius: 50%;
 }
 .chat-composer .chat-composer-bar button:is(.chat-composer-add, .field-submit) svg {
   width: var(--space-4);
@@ -103,12 +110,12 @@
 .chat-composer .chat-composer-add {
   border: 0;
   border-radius: 50%;
-  background: var(--surface-hover);
+  background: var(--hover-solid);
   color: var(--text-primary);
 }
-.chat-composer .chat-composer-add:hover,
+.chat-composer .chat-composer-add:is(:hover, :focus-visible),
 .chat-composer .chat-composer-add[data-popup-open] {
-  background: var(--surface-selected);
+  background: var(--hover-secondary);
 }
 
 .chat-composer-controls {
@@ -134,46 +141,25 @@
     margin-left: auto;
   }
 }
-.chat-composer-controls .pill-picker-trigger {
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
-}
-
 .chat-composer-suggestions {
   position: absolute;
   inset: auto 0 calc(100% + var(--space-2));
   z-index: 25;
 }
-.chat-composer-suggestions .mention-picker {
-  margin-bottom: 0;
+/* Thread commands and mentions: the overlay surface and rows (overlay.css). The
+   textarea keeps focus, so the active option is marked by aria-selected. */
+.chat-composer-suggestions .overlay-item[aria-selected="true"] {
+  background: var(--hover);
 }
-.chat-composer-error {
-  color: var(--destructive);
-  font-size: var(--text-meta);
-  line-height: var(--text-meta--line-height);
-  margin-top: var(--space-3);
-}
+.chat-composer-error { margin-top: var(--space-3); }
 
-/* New thread: v1 home chat column (max-w-2xl). The empty view holds the
-   composer at the optical centre: the bottom padding lifts it a fixed
-   amount above true centre at any height. */
+/* New thread: the conversation column. The empty view holds the composer at
+   the optical centre: the bottom padding lifts it a fixed amount above true
+   centre at any height. */
 .page-content.new-thread-page[data-centered] {
-  --page-content-limit: 42rem;
   justify-content: center;
   padding-bottom: var(--space-16);
 }
 .new-thread-commands {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-0_5);
   width: min(20rem, 100%);
-  padding: var(--space-2);
-  border: 1px solid var(--stroke-default);
-  border-radius: var(--radius-panel);
-  background: var(--surface-control);
-  box-shadow: 0 4px 20px rgb(0 0 0 / 10%);
-}
-.new-thread-commands > button {
-  justify-content: flex-start;
 }

@@ -1,5 +1,10 @@
 .reorderable-panels {
-  --dock-active: var(--info);
+  /* Drag standard, neutral like v1 (dimmed source, dashed muted drop zone): the moving
+     pane lifts, the landing area is a tinted zone at the panel radius, no colour, no label. */
+  --drag-source-opacity: 0.9;
+  --drag-source-shadow: var(--shadow-overlay);
+  --drop-zone-fill: color-mix(in oklab, var(--muted) 50%, transparent);
+  --drop-zone-stroke: color-mix(in oklab, var(--muted-foreground) 50%, transparent);
   display: grid;
   grid-template-areas: "first";
   grid-template-columns: minmax(0, 1fr);
@@ -7,6 +12,9 @@
   min-width: 0;
   min-height: 0;
   position: relative;
+}
+.reorderable-panels[hidden] {
+  display: none;
 }
 .reorderable-panels.is-split[data-orientation="horizontal"] {
   grid-template-areas: "first splitter second";
@@ -47,37 +55,46 @@
   border-color: transparent;
 }
 .reorderable-panel.is-dragging {
-  border-color: var(--dock-active);
+  opacity: var(--drag-source-opacity);
+  box-shadow: var(--drag-source-shadow);
+  transition:
+    opacity var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
+}
+.reorderable-panels.is-docking,
+.reorderable-panels.is-docking * {
+  cursor: grabbing;
 }
 /* Keyboard focus on the drag handle: a stroke-strong border, never the blue drag colour. */
 .reorderable-panel:has(> .panel-drag-handle:focus-visible) {
   border-color: var(--stroke-strong);
 }
-.workspace-panes > .reorderable-panel[data-panel-id="chat"] {
+/* A workspace's main pane (Panel surface="page") reads as the page until it is moved. */
+.workspace-panes > .reorderable-panel[data-surface="page"] {
   background: var(--surface-page);
   border-color: var(--surface-page);
   transition:
     background-color 160ms ease,
     border-color 160ms ease;
 }
-.workspace-panes > .reorderable-panel[data-panel-id="chat"].is-dragging {
+.workspace-panes > .reorderable-panel[data-surface="page"].is-dragging {
   background: var(--surface-panel);
-  border-color: var(--dock-active);
+  border-color: var(--stroke-default);
 }
-.workspace-panes > .reorderable-panel[data-panel-id="chat"]:has(> .panel-drag-handle:focus-visible) {
+.workspace-panes > .reorderable-panel[data-surface="page"]:has(> .panel-drag-handle:focus-visible) {
   background: var(--surface-panel);
   border-color: var(--stroke-strong);
 }
 @media (hover: hover) {
   .workspace-panes
-    > [data-panel-id="chat"]:not(:hover):not(.is-dragging)
+    > [data-surface="page"]:not(:hover):not(.is-dragging)
     > .panel-drag-handle:not(:focus-visible)
     span {
     background: var(--surface-page);
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .workspace-panes > .reorderable-panel[data-panel-id="chat"] {
+  .workspace-panes > .reorderable-panel[data-surface="page"] {
     transition: none;
   }
 }
@@ -142,65 +159,34 @@
 }
 .pane-drop-preview {
   position: absolute;
-  background: var(--dock-active);
+  background: var(--drop-zone-fill);
+  border: 1px dashed var(--drop-zone-stroke);
+  border-radius: var(--radius-panel);
   pointer-events: none;
   z-index: 4;
-  border-radius: var(--radius-pill);
+  animation: pane-drop-in var(--duration-fast) var(--ease-out);
 }
-.pane-drop-preview[data-side="left"] {
-  inset: 0 auto 0 0;
-  width: 3px;
+/* The zone covers the half the pane will take, less half the splitter. */
+.pane-drop-preview[data-side="left"] { inset: 0 calc(50% + 5px) 0 0; }
+.pane-drop-preview[data-side="right"] { inset: 0 0 0 calc(50% + 5px); }
+.pane-drop-preview[data-side="top"] { inset: 0 0 calc(50% + 5px) 0; }
+.pane-drop-preview[data-side="bottom"] { inset: calc(50% + 5px) 0 0 0; }
+@keyframes pane-drop-in {
+  from { opacity: 0; }
 }
-.pane-drop-preview[data-side="right"] {
-  inset: 0 0 0 auto;
-  width: 3px;
+@media (prefers-reduced-motion: reduce) {
+  .pane-drop-preview { animation: none; }
+  .reorderable-panel.is-dragging { transition: none; }
 }
-.pane-drop-preview[data-side="top"] {
-  inset: 0 0 auto;
-  height: 3px;
-}
-.pane-drop-preview[data-side="bottom"] {
-  inset: auto 0 0;
-  height: 3px;
-}
-.pane-drop-preview span {
-  position: absolute;
-  background: var(--surface-control);
-  border: 1px solid var(--dock-active);
-  color: var(--text-primary);
-  border-radius: var(--radius-control);
-  padding: var(--space-1) var(--space-2);
-  font-size: var(--text-meta);
-  line-height: var(--text-meta--line-height);
-  white-space: nowrap;
-}
-.pane-drop-preview[data-side="left"] span {
-  left: var(--space-2);
-  top: 50%;
-}
-.pane-drop-preview[data-side="right"] span {
-  right: var(--space-2);
-  top: 50%;
-}
-.pane-drop-preview[data-side="top"] span {
-  top: var(--space-2);
-  left: 50%;
-  transform: translateX(-50%);
-}
-.pane-drop-preview[data-side="bottom"] span {
-  bottom: var(--space-2);
-  left: 50%;
-  transform: translateX(-50%);
-}
-.page-shell:has(.reorderable-panels) {
+.page-shell:has(.reorderable-panels:not([hidden])) {
   max-width: none;
-  height: calc(100dvh - var(--navigation-top) - 2 * var(--shell-inset));
+  height: var(--page-shell-height);
   min-height: 0;
 }
 .page-shell:has(.reorderable-panels.is-split) {
   padding: var(--space-3) var(--space-4) var(--space-4);
 }
-.page-shell:has(.workspace-panes) > .detail-pane,
+.page-shell:has(.workspace-panes:not([hidden])) > .detail-pane,
 .thread-detail:has(> .workspace-panes),
 .workspace-panes {
   height: 100%;
@@ -214,9 +200,10 @@
   display: flex;
   flex-direction: column;
   flex: 1;
-  min-height: 150px;
+  min-height: 0;
 }
 .workspace-panes .messages {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -294,7 +281,7 @@
 .reorderable-panel .page-actions,
 .reorderable-panel .panel-muted-actions {
   opacity: 0.4;
-  transition: opacity 150ms ease;
+  transition: opacity var(--duration-fast) var(--ease-standard);
 }
 .reorderable-panel:hover .docked-page-heading,
 .reorderable-panel:hover .page-actions,

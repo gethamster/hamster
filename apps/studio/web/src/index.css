@@ -72,6 +72,13 @@
   --text-body--line-height: 1.25rem;
   --text-meta: 0.75rem;
   --text-meta--line-height: 1rem;
+  /* TSX writes text-sm / text-xs: the `cn` merger only knows Tailwind's default size
+     names and drops text-body / text-meta beside a colour class. So those two names
+     read the role tokens here, and a change to --text-body or --text-meta reaches them. */
+  --text-sm: var(--text-body);
+  --text-sm--line-height: var(--text-body--line-height);
+  --text-xs: var(--text-meta);
+  --text-xs--line-height: var(--text-meta--line-height);
   --text-label: 0.6875rem;
   --text-label--line-height: 1rem;
   --text-label--letter-spacing: 0.05em;
@@ -85,13 +92,16 @@
   --height-control-sm: 1.75rem;
   --height-control: 2rem;
   --height-control-lg: 2.25rem;
+  /* Settings cards (.card-surface): rows and forms inset by one edge and share a row height. */
+  --card-inset: var(--space-4);
+  --card-row-min: var(--space-12);
 
   /* Shapes (interface-design rule): buttons, pickers, chips, badges, compact
      controls, segmented tabs and the composer are pills (--radius-pill);
      nav rows, list rows, menu rows and code blocks use --radius-control;
      cards, panels and popover surfaces use --radius-panel. */
-  --radius-control: calc(var(--radius) - 2px);
-  --radius-panel: calc(var(--radius) + 2px);
+  --radius-control: var(--radius-md);
+  --radius-panel: var(--radius-xl);
   --radius-pill: 9999px;
   --radius-bubble: 20px;
 
@@ -136,10 +146,15 @@
   --page-gutter: var(--space-4);
   --page-header-top: var(--page-gutter);
 
-  /* Overlay surfaces (v1 popover: shadow-md, 1px border, ~4px inset). */
+  /* Overlay surfaces (v1 popover: shadow-md, 1px border, ~4px inset). The trigger
+     offset is a React prop, so it lives in components/overlay.ts. */
   --shadow-overlay: 0 4px 6px -1px rgb(0 0 0 / 10%), 0 2px 4px -2px rgb(0 0 0 / 10%);
   --overlay-padding: var(--space-1);
-  --overlay-offset: var(--space-1);
+
+  /* The section-heading recipe (18/28 semibold, heading family) as one `font`
+     value; CSS rules use `font: var(--font-section-heading)`, markup uses
+     .panel-title-typography or the text-heading utility. */
+  --font-section-heading: var(--weight-semibold) var(--text-heading) / var(--text-heading--line-height) var(--font-heading);
 }
 @media (pointer: coarse) {
   :root { --target-min: 44px; }
@@ -221,10 +236,8 @@
   --surface-page: var(--background);
   --surface-panel: var(--card);
   --surface-control: var(--popover);
-  --surface-hover: var(--hover-solid);
-  --surface-subtle: color-mix(in oklch, var(--surface-panel) 65%, var(--surface-hover));
+  --surface-subtle: color-mix(in oklch, var(--surface-panel) 65%, var(--hover-solid));
   --surface-selected: var(--secondary);
-  --control-hover: var(--hover-solid);
   --text-primary: var(--foreground);
   --text-secondary: var(--secondary-foreground);
   --text-muted: var(--muted-foreground);
@@ -234,8 +247,10 @@
   --action-primary: var(--primary);
   --action-foreground: var(--primary-foreground);
   --destructive-surface: var(--secondary);
-  --destructive-hover: var(--hover-solid);
   --action-hover: var(--stone-900);
+  /* One modal scrim for the settings dialog, the mobile drawer and the message dialog:
+     the page behind drops to half so the modal is plainly the foreground. */
+  --scrim: oklch(0 0 0 / 50%);
 }
 
 .dark {
@@ -286,10 +301,8 @@
   --surface-page: var(--background);
   --surface-panel: var(--card);
   --surface-control: var(--popover);
-  --surface-hover: var(--hover-solid);
-  --surface-subtle: color-mix(in oklch, var(--surface-panel) 65%, var(--surface-hover));
+  --surface-subtle: color-mix(in oklch, var(--surface-panel) 65%, var(--hover-solid));
   --surface-selected: var(--secondary);
-  --control-hover: var(--hover-solid);
   --text-primary: var(--foreground);
   --text-secondary: var(--secondary-foreground);
   --text-muted: var(--muted-foreground);
@@ -299,7 +312,6 @@
   --action-primary: var(--primary);
   --action-foreground: var(--primary-foreground);
   --destructive-surface: var(--secondary);
-  --destructive-hover: var(--hover-solid);
   --action-hover: var(--foreground);
 }
 
@@ -351,26 +363,19 @@
    `translate` properties so each popup keeps its own positioning transform.
    Modal dialogs (Settings, the mobile drawer, the thread-message dialog) and
    their backdrops have no motion: they appear and disappear instantly. */
-:is(.list-display-popup, .pill-picker-popup, .editor-choice-menu, .artifact-approver-popup,
-  .artifact-review-details, .thread-navigation-popover, .action-menu),
+.overlay-surface,
 .action-feedback {
   transition-property: opacity, scale, translate;
   transition-duration: var(--duration-base);
   transition-timing-function: var(--ease-out);
 }
-:is(.list-display-popup, .pill-picker-popup, .editor-choice-menu, .artifact-approver-popup,
-  .artifact-review-details, .thread-navigation-popover, .action-menu, .action-feedback)[data-ending-style] {
+:is(.overlay-surface, .action-feedback)[data-ending-style] {
   transition-duration: var(--duration-fast);
   transition-timing-function: var(--ease-standard);
 }
-/* Popovers and menus fade and slide 4px away from their anchor side. */
-:is(.list-display-popup, .pill-picker-popup, .editor-choice-menu, .artifact-approver-popup,
-  .artifact-review-details, .thread-navigation-popover, .action-menu):is([data-starting-style], [data-ending-style]) {
+/* Popovers, menus and selects fade and slide 4px away from their anchor side. */
+.overlay-surface:is([data-starting-style], [data-ending-style]) {
   opacity: 0;
-}
-/* PillPicker opens beside its trigger now (alignItemWithTrigger off), so it slides too. */
-:is(.list-display-popup, .pill-picker-popup, .editor-choice-menu, .artifact-approver-popup, .artifact-review-details,
-  .thread-navigation-popover, .action-menu):is([data-starting-style], [data-ending-style]) {
   &[data-side="bottom"] { translate: 0 calc(var(--space-1) * -1); }
   &[data-side="top"] { translate: 0 var(--space-1); }
   &[data-side="left"], &[data-side="inline-start"] { translate: var(--space-1) 0; }
@@ -400,6 +405,8 @@
 }
 
 .app-shell {
+  /* Holds the page card's inset margin inside, so it can't collapse through and scroll the window. */
+  display: flow-root;
   min-height: 100svh;
   background: var(--surface-canvas);
   color: var(--text-primary);
@@ -478,8 +485,9 @@
   .search-input {
     width: 100%;
   }
-  /* Phones: a tighter pill keeps the thread filters on one row at 390px. */
+  /* Phones: a tighter pill keeps the thread filters on one row at 390px; narrower screens scroll the row. */
   .page-tabs { margin-inline-start: calc(var(--space-2) * -1); }
+  .list-panel-toolbar .page-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   .page-tabs button { padding: 0 var(--space-2); }
 }
 

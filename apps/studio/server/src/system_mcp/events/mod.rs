@@ -378,4 +378,6 @@ pub async fn handle(
 }
 
 #[cfg(test)]
+mod liveness_tests;
+#[cfg(test)]
 mod tests;

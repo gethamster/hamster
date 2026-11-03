@@ -72,6 +72,7 @@ async fn backfill() -> anyhow::Result<()> {
 async fn serve() -> anyhow::Result<()> {
     let config = Arc::new(Config::from_env()?);
     studio_identity::sandbox_access::require()?;
+    studio::github::require()?;
     let mode = match std::env::var("STUDIO_MIGRATE") {
         Ok(value) => value.parse()?,
         Err(_) => MigrateMode::default(),
@@ -116,8 +117,25 @@ async fn serve() -> anyhow::Result<()> {
             }
         }
     });
+    // Idle conversations move to the organization's current Agent so retained owners drain.
+    let owner_state = state.clone();
+    let owner_move = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(
+            studio::integrations::current_owner::INTERVAL_SECONDS,
+        ));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            if let Err(error) = studio::integrations::current_owner::move_idle(&owner_state).await {
+                tracing::warn!(%error, "Moving conversations to the current Agent pending");
+            }
+        }
+    });
     // MCP Events: deliver stored Discovery and delivery-thread changes to subscribers.
     let event_sweep = tokio::spawn(studio::system_mcp::events::run(state.clone()));
+    // Installation tokens for project repositories, renewed before they expire.
+    let github_rotation = tokio::spawn(studio::github::tokens::run(state.clone()));
+    let diagnosis = studio::telemetry_scheduler::start(state.clone());
     let update_poller = studio::system_updates::start_poller();
     let shutdown = shutdown()?;
     let listener = tokio::net::TcpListener::bind(config.bind).await?;
@@ -128,9 +146,14 @@ async fn serve() -> anyhow::Result<()> {
     )
     .with_graceful_shutdown(shutdown)
     .await?;
+    if let Some(worker) = diagnosis {
+        worker.abort();
+    }
     team_dispatch.abort();
     workspace_sweep.abort();
+    owner_move.abort();
     event_sweep.abort();
+    github_rotation.abort();
     if let Some(poller) = update_poller {
         poller.abort();
     }

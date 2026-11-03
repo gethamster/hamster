@@ -121,6 +121,11 @@ FROM environment AS team-workspace
 COPY --from=builder --chown=1000:1000 /out/discovery/.adam/ /sandbox/.adam/
 
 FROM environment AS thread-minion
+# git clones and pushes the project's GitHub repositories; gh opens pull requests.
+# Both reach GitHub only with credential placeholders the gateway substitutes.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates git gh \
+ && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /out/adam-openshell-file /usr/local/bin/adam-openshell-file
 COPY --from=builder --chown=1000:1000 /out/delivery/.adam/ /sandbox/.adam/
 COPY --from=tools /tools/claude /tools/codex /tools/codex-code-mode-host /tools/node /usr/local/bin/

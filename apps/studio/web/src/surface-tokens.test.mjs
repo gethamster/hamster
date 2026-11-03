@@ -56,9 +56,8 @@ for (const [name, theme] of [
       "surface-page",
       "surface-panel",
       "surface-control",
-      "surface-hover",
+      "hover-solid",
       "surface-selected",
-      "control-hover",
       "stroke-default",
       "stroke-strong",
     ]) {

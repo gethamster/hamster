@@ -5,7 +5,7 @@
   transition: background-color var(--duration-fast) var(--ease-standard);
 }
 .pinned-nav-item:hover,
-.pinned-nav-item:has(:focus-visible) { background: var(--surface-hover); }
+.pinned-nav-item:has(:focus-visible) { background: var(--hover-solid); }
 .pinned-nav-item[data-active="true"] { background: var(--surface-selected); }
 .workspace-nav nav .pinned-nav-open { width: 100%; }
 .workspace-nav nav .pinned-nav-open,
@@ -38,7 +38,7 @@
   transform: translateY(-50%);
   opacity: 0;
   pointer-events: none;
-  transition: opacity 120ms ease;
+  transition: opacity var(--duration-fast) var(--ease-standard);
 }
 .pinned-nav-item:hover .pinned-nav-unpin,
 .pinned-nav-item:has(:focus-visible) .pinned-nav-unpin {
@@ -50,7 +50,4 @@
 @media (hover: none), (pointer: coarse) {
   .workspace-nav .pinned-nav-unpin { opacity: 1; pointer-events: auto; }
   .workspace-nav nav .pinned-nav-open { padding-right: var(--space-12); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .workspace-nav .pinned-nav-unpin { transition: none; }
 }

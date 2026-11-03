@@ -166,6 +166,7 @@ async fn run_model(
         auth(),
         serde_json::from_value(policy).unwrap(),
         timing,
+        crate::telemetry::inference::Observation::new("fixture", "fixture", &json!({})),
     )
     .await
     .unwrap();
@@ -292,6 +293,7 @@ async fn native_byte_receipts_bound_streams_and_reconcile_lost_replies() -> anyh
         auth(),
         serde_json::from_value(original.clone())?,
         timing,
+        crate::telemetry::inference::Observation::new("fixture", "fixture", &json!({})),
     )
     .await?;
     assert!(stream.next().await.unwrap().is_ok());
@@ -309,6 +311,7 @@ async fn native_byte_receipts_bound_streams_and_reconcile_lost_replies() -> anyh
         auth(),
         serde_json::from_value(original)?,
         abort.clone(),
+        None,
     );
     tokio::time::timeout(Duration::from_secs(2), abort.cancelled()).await?;
     assert!(settlements(&peer).is_empty());

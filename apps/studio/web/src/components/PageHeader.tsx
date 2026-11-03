@@ -27,7 +27,7 @@ export function PageHeader({
       <div className="page-header-row">
         <div className="page-heading">
           {leading}
-          <h1 ref={titleRef} tabIndex={titleRef ? -1 : undefined}>
+          <h1 ref={titleRef} tabIndex={titleRef ? -1 : undefined} title={typeof title === "string" ? title : undefined}>
             {title}
           </h1>
           {count !== undefined && <span className="page-count">{count}</span>}

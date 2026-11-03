@@ -37,12 +37,14 @@ pub(super) async fn policy(state: &AppState, cfg: &Config, scope: &Value) -> App
             row.get::<DateTime<Utc>, _>("deadline"),
         )
     } else {
-        let id = Uuid::new_v4();
-        let p = &cfg.admission.policy;
-        sqlx::query("INSERT INTO model_interactive_budgets(id,org_id,conversation_id,max_calls,max_input_bytes,max_output_bytes,max_output_tokens,deadline) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(org_id,conversation_id) DO NOTHING")
-            .bind(id).bind(context.organization_id).bind(conversation).bind(p.max_calls).bind(p.max_input_bytes).bind(p.max_output_bytes).bind(p.max_output_tokens).bind(Utc::now()+Duration::seconds(p.duration_seconds)).execute(&mut *tx).await?;
-        let row=sqlx::query("SELECT * FROM model_interactive_budgets WHERE org_id=$1 AND conversation_id=$2 FOR SHARE")
-            .bind(context.organization_id).bind(conversation).fetch_one(&mut *tx).await?;
+        let row = permits::interactive_window(
+            &mut tx,
+            &cfg.admission,
+            context.organization_id,
+            conversation,
+            "FOR SHARE",
+        )
+        .await?;
         (
             None,
             row.get("id"),

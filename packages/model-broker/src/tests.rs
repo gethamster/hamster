@@ -82,6 +82,7 @@ impl Fixture {
         };
         Self {
             broker: Broker {
+                telemetry: Default::default(),
                 tenants: Arc::new(vec![Arc::new(tenant)]),
                 client: reqwest::Client::builder()
                     .redirect(reqwest::redirect::Policy::none())

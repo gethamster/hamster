@@ -1,7 +1,7 @@
 //! Existing invocation limits and bounded interactive admission for direct OpenShell calls.
 use super::*;
 use crate::intelligence::budgets as legacy;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 
 fn id(value: &Value, key: &str) -> AppResult<Uuid> {
     value[key]
@@ -78,16 +78,17 @@ async fn interactive(
     cfg: &studio_core::model_access_config::Config,
 ) -> AppResult<PgRow> {
     let conversation = ctx.conversation_id.ok_or(AppError::Forbidden)?;
-    let p = &cfg.policy;
-    sqlx::query("INSERT INTO model_interactive_budgets(id,org_id,conversation_id,max_calls,max_input_bytes,max_output_bytes,max_output_tokens,deadline) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(org_id,conversation_id) DO NOTHING")
-        .bind(Uuid::new_v4()).bind(ctx.organization_id).bind(conversation).bind(p.max_calls).bind(p.max_input_bytes).bind(p.max_output_bytes).bind(p.max_output_tokens).bind(Utc::now()+Duration::seconds(p.duration_seconds)).execute(&state.pool).await?;
-    Ok(sqlx::query(
-        "SELECT * FROM model_interactive_budgets WHERE org_id=$1 AND conversation_id=$2",
+    let mut tx = state.pool.begin().await?;
+    let row = crate::model_access::interactive_window(
+        &mut tx,
+        cfg,
+        ctx.organization_id,
+        conversation,
+        "FOR UPDATE",
     )
-    .bind(ctx.organization_id)
-    .bind(conversation)
-    .fetch_one(&state.pool)
-    .await?)
+    .await?;
+    tx.commit().await?;
+    Ok(row)
 }
 fn projection(
     row: &PgRow,
@@ -187,6 +188,7 @@ async fn reserve(
         .filter(|v| *v > 0)
         .unwrap_or(max_tokens)
         .min(max_tokens);
+    let output = crate::model_access::reserve_output(output, requested);
     sqlx::query("INSERT INTO provider_model_calls(id,tenant_id,org_id,actor_id,conversation_id,session_id,scope,connection_id,connection_revision,budget_id,aggregate_budget_id,provider,model_id,request_hash,input_bytes,output_reserved,max_output_tokens) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)")
         .bind(call).bind(tenant()?).bind(ctx.organization_id).bind(ctx.actor_id).bind(ctx.conversation_id).bind(session).bind(&args["scope"]).bind(selection.connection_id).bind(selection.connection_revision).bind(row.get::<Uuid,_>("id")).bind(aggregate.get::<Uuid,_>("id")).bind(selection.wire_provider()).bind(&selection.model_id).bind(hash).bind(input).bind(output).bind(requested).execute(&mut *tx).await?;
     tx.commit().await?;

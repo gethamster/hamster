@@ -402,3 +402,5 @@ pub mod storage_canary;
 
 #[path = "../../../apps/studio/server/src/system_updates/wire.rs"]
 pub mod update_settings;
+
+mod telemetry;

@@ -2,6 +2,8 @@ import { lifecycleFor } from "./lifecycle.mjs";
 import { FileText, MessageCircle, CheckCheck, Rocket, AppWindow, Activity } from "lucide-react";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { ArtifactMessageLinks } from "./components/ArtifactMessageLinks";
+import { memberName } from "./member-name.mjs";
+import { EmptyList } from "./components/EmptyList";
 import { historyTimeline, formatHistoryDate } from "./history-timeline.mjs";
 import { ListPanel } from "./components/ListPanel";
 import { usePageScrollReset } from "./components/PageShell";
@@ -242,11 +244,7 @@ export function RecordsView({
             {item.status === "approved" && (
               <p>
                 Approved by{" "}
-                {thread.members.find(
-                  (m: { id: string; name: string }) =>
-                    m.id ===
-                    (item.customArtifact ? item.approverId : item.approvedBy),
-                )?.name || item.approvedBy}
+                {memberName(thread.members, item.customArtifact ? item.approverId : item.approvedBy, "an authorized teammate")}
                 .
               </p>
             )}
@@ -354,13 +352,7 @@ export function RecordsView({
             </button>
           );
         })}
-        {!visible.length && (
-          <div className="empty-list">
-            {rows.length
-              ? "No matching records."
-              : `No ${section.toLowerCase()} yet.`}
-          </div>
-        )}
+        {!visible.length && <EmptyList message={rows.length ? "No matching records." : `No ${section.toLowerCase()} yet.`} />}
       </div>
     </ListPanel>
   );

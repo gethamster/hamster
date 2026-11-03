@@ -2,13 +2,14 @@
 
 .divided-list > .list-row { border-radius: 0; }
 
-/* Card variant: rows sit inside a rounded, subtly filled card and inset their content. */
-.divided-list-card {
+/* One Settings card surface: the DividedList card and inline forms (AdminControls formClass). */
+.card-surface {
   border: 1px solid var(--stroke-default);
   border-radius: var(--radius-panel);
   background: var(--surface-subtle);
-  overflow: hidden;
 }
+/* Card variant: rows sit inside the card and inset their content by --card-inset. */
+.divided-list-card { overflow: hidden; }
 .divided-list-card:empty { display: none; }
-.divided-list-card > .detail-row { min-height: var(--space-12); padding: var(--space-3) var(--space-4); }
-.divided-list-card > .list-row { width: 100%; margin-inline: 0; padding-inline: var(--space-4); }
+.divided-list-card > .detail-row { min-height: var(--card-row-min); padding: var(--space-3) var(--card-inset); }
+.divided-list-card > .list-row { width: 100%; margin-inline: 0; padding-inline: var(--card-inset); }

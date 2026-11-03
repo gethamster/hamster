@@ -577,6 +577,7 @@ pub async fn execute(
         _ => return Err(AppError::Invalid("Unknown coordination capability.".into())),
     };
     tx.commit().await?;
+    crate::telemetry_http::operation(operation, context);
     Ok(result)
 }
 fn operation_id(args: &Value) -> AppResult<&str> {

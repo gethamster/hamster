@@ -38,7 +38,9 @@ async fn recall(
     {
         return Ok(None);
     }
-    let search = !query.trim().is_empty()
+    // Automation receives explicitly scoped evidence in the invocation.
+    let search = authority.automation_grant_id.is_none()
+        && !query.trim().is_empty()
         && authority
             .capabilities
             .iter()

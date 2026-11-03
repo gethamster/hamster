@@ -47,6 +47,7 @@
 }
 .wp-link-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
 }
 .wp-empty {
   color: var(--muted-foreground);
@@ -95,10 +96,7 @@
   padding: var(--space-5) 0;
 }
 .wp-release-section h4 {
-  font-family: var(--font-heading);
-  font-size: var(--text-heading);
-  line-height: var(--text-heading--line-height);
-  font-weight: var(--weight-semibold);
+  font: var(--font-section-heading);
   margin: 0 0 var(--space-4);
   display: flex;
   gap: var(--space-2);
@@ -291,13 +289,10 @@
   font-size: var(--text-meta);
   line-height: var(--text-meta--line-height);
 }
-.artifact-approval-action > button {
-  border-radius: var(--radius-pill);
-}
 .artifact-approver-positioner {
   z-index: 100;
 }
-/* Surface and option rows come from components/overlay.css; options are select-like (v1 rounded-md rows). */
+/* Option rows are overlay-item buttons (components/overlay.css); select-like rounding, as on pill picker options. */
 .artifact-approver-option { border-radius: var(--radius-control); }
 
 .artifact-approval-toolbar { flex-wrap: wrap; justify-content: flex-end; }
@@ -323,6 +318,5 @@
 .artifact-review-decision { font-size: var(--text-body); line-height: var(--text-body--line-height); color: var(--muted-foreground); }
 .artifact-review-details p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .artifact-review-actions { display: flex; gap: var(--space-1_5); flex-wrap: wrap; }
-.artifact-review-details button { border-radius: var(--radius-pill); }
 
 .artifact-reviewer-static { height: var(--height-control); font-size: var(--text-meta); font-weight: var(--weight-medium); line-height: var(--text-meta--line-height); }

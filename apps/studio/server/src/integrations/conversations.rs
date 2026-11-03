@@ -452,7 +452,9 @@ async fn ensure_internal(
         }
         (None, None) => None,
     };
-    if let Some(project) = project {
+    // An isolated child inherits its already-authorized parent. A resource-scoped
+    // automation grant deliberately cannot read the containing project itself.
+    if let Some(project) = project.filter(|_| !isolated || thread.is_none()) {
         state
             .authz
             .check_in_tx(&mut tx, actor, org, project, "read")

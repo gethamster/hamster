@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Check, createLucideIcon, FileCheck2, History, Link, Users } from "lucide-react";
 import { MarkdownView } from "./MarkdownView";
+import { splitFrontmatter } from "./markdown.mjs";
 import { DocumentToolbar } from "./components/DocumentToolbar";
 import { InlineDocumentField } from "./components/InlineDocumentField";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -47,7 +48,7 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
         label="Document title" placeholder="Untitled" readOnly={draft.locked} />} />
       {!atHead && <div className="document-history-notice"><span>Historical version</span><Button variant="ghost" size="sm" onClick={() => open(view.document.id)}>View current</Button></div>}
       <InlineDocumentField value={draft.content} onChange={draft.setContent} onCommit={() => void draft.save()} label="Document content" placeholder="Start writing"
-        readOnly={draft.locked} renderValue={content => <MarkdownView content={content} showFrontmatter={false} />} />
+        readOnly={draft.locked} renderValue={content => <MarkdownView content={splitFrontmatter(content).body} frontmatter={false} />} />
     </>}
     {draft.error && <div className="document-save-error" role="alert"><p>{draft.error}</p><Button size="sm" variant="secondary" onClick={() => void draft.save()}>Retry</Button><Button size="sm" variant="ghost" onClick={() => void draft.discard()}>Discard my changes</Button></div>}
     {section === "people" && <><PanelContentHeader title="People" /><PeopleList people={contributors.map(person => ({ ...person, detail: "Contributor" }))} /></>}
@@ -66,7 +67,7 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
     </ul></>}
     {section === "review" && <>
       <PanelContentHeader title={view.document.title || (decidable ? "Review proposal" : "Agent guidance")} />
-      <MarkdownView content={view.document.content} showFrontmatter={false} />
+      <MarkdownView content={splitFrontmatter(view.document.content).body} frontmatter={false} />
       <p className="document-review-prompt">{decidable
         ? "Use this version as guidance for agents working on this project?"
         : "Agents follow this version as project guidance. You can stop using it while keeping its history."}</p>

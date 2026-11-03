@@ -27,7 +27,8 @@ struct AuthorizationRequest {
 }
 
 /// System's own actor for a project's team workspace placement (matches the owner).
-const SYSTEM_PLACEMENT_ACTOR: Uuid = Uuid::from_u128(0x00000000_0000_4000_8000_000000000001);
+pub(crate) const SYSTEM_PLACEMENT_ACTOR: Uuid =
+    Uuid::from_u128(0x00000000_0000_4000_8000_000000000001);
 
 pub(super) fn router() -> Router<AppState> {
     Router::new().route("/internal/sandbox/authorize", post(authorize))
@@ -105,13 +106,15 @@ async fn authorize_placement(
             .await?
             .into_values()
             .collect::<Vec<_>>();
+        let github =
+            crate::team_work::minion::github_providers_in(pool, thread, input.actor_id).await?;
         if !environment_name(rest, thread)
             || (input.action == "create" && state == "completed")
             || (input.action != "detach_provider"
                 && input
                     .providers
                     .iter()
-                    .any(|provider| !models.contains(provider)))
+                    .any(|provider| !models.contains(provider) && !github.contains(provider)))
         {
             return Err(AppError::Forbidden);
         }
@@ -120,7 +123,12 @@ async fn authorize_placement(
                 pool,
                 input.organization_id,
                 Some(input.actor_id),
-                &input.providers,
+                &input
+                    .providers
+                    .iter()
+                    .filter(|provider| !github.contains(provider))
+                    .cloned()
+                    .collect::<Vec<_>>(),
             )
             .await?
         {
@@ -170,6 +178,9 @@ async fn authorize_credential(
     tenant: &str,
     input: AuthorizationRequest,
 ) -> AppResult<Value> {
+    if input.sandbox_ref.starts_with("github-repo-") {
+        return authorize_repository_credential(pool, tenant, input).await;
+    }
     if system_provider_library::connection_id(&input.sandbox_ref).is_some()
         || system_provider_library::profile_id(&input.sandbox_ref).is_some()
     {
@@ -195,7 +206,9 @@ async fn authorize_credential(
     {
         return Err(AppError::Forbidden);
     }
-    if input.sandbox_ref != crate::coding_subscriptions::claude_provider(input.actor_id) {
+    if input.sandbox_ref != crate::coding_subscriptions::claude_provider(input.actor_id)
+        && input.sandbox_ref != crate::github::tokens::user_provider(input.actor_id)
+    {
         crate::model_access::router_providers::authorize_credential(
             pool,
             tenant,
@@ -204,6 +217,35 @@ async fn authorize_credential(
             &input.sandbox_ref,
         )
         .await?;
+    }
+    Ok(json!({"authorized":true}))
+}
+
+/// Studio's rotation writes a project's installation token only while that
+/// project has GitHub repositories, or removes it after they are gone.
+async fn authorize_repository_credential(
+    pool: &sqlx::PgPool,
+    tenant: &str,
+    input: AuthorizationRequest,
+) -> AppResult<Value> {
+    if input.tenant_id != tenant
+        || input.action != "credential"
+        || input.actor_id != SYSTEM_PLACEMENT_ACTOR
+        || input.conversation_id != input.organization_id
+        || input.external_grant_id.is_some()
+        || !input.providers.is_empty()
+    {
+        return Err(AppError::Forbidden);
+    }
+    let projects: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM projects WHERE org_id=$1")
+        .bind(input.organization_id)
+        .fetch_all(pool)
+        .await?;
+    if !projects
+        .iter()
+        .any(|project| crate::github::tokens::repo_provider(*project) == input.sandbox_ref)
+    {
+        return Err(AppError::Forbidden);
     }
     Ok(json!({"authorized":true}))
 }
@@ -472,6 +514,92 @@ mod tests {
             "membership revocation must affect next operation"
         );
         server.abort();
+        Ok(())
+    }
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; uses an isolated PostgreSQL schema"]
+    async fn postgres_github_credentials_bind_member_and_project() -> anyhow::Result<()> {
+        let scratch = studio_db::test_util::TestSchema::create("sandbox_github", 5).await?;
+        let pool = scratch.pool();
+        let result = github_credentials(pool.clone()).await;
+        scratch.drop().await?;
+        result
+    }
+    async fn github_credentials(pool: sqlx::PgPool) -> anyhow::Result<()> {
+        studio_db::migrate(&pool).await?;
+        let (member, other) = (Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Member'),($2,'Other')")
+            .bind(member)
+            .bind(other)
+            .execute(&pool)
+            .await?;
+        let authz = crate::authz::Authorization::new(pool.clone()).await?;
+        let org = authz.bootstrap_org(member).await?;
+        let project = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Repo project','repo-project')",
+        )
+        .bind(project)
+        .bind(org)
+        .execute(&pool)
+        .await?;
+        let request = |actor: Uuid, provider: String| -> anyhow::Result<AuthorizationRequest> {
+            Ok(serde_json::from_value(
+                json!({"tenant_id":"tenant-a","actor_id":actor,"organization_id":org,"conversation_id":org,"operation_id":Uuid::new_v4(),"action":"credential","sandbox_ref":provider}),
+            )?)
+        };
+        let user = crate::github::tokens::user_provider;
+        let repo = crate::github::tokens::repo_provider;
+        // A member writes only their own GitHub user provider.
+        assert!(
+            authorize_credential(&pool, "tenant-a", request(member, user(member))?)
+                .await
+                .is_ok()
+        );
+        assert!(
+            authorize_credential(&pool, "tenant-a", request(member, user(other))?)
+                .await
+                .is_err()
+        );
+        assert!(
+            authorize_credential(&pool, "tenant-a", request(other, user(other))?)
+                .await
+                .is_err(),
+            "non-members write nothing"
+        );
+        // Only System's rotation writes a project's installation token, and only in its organization.
+        assert!(
+            authorize_credential(
+                &pool,
+                "tenant-a",
+                request(SYSTEM_PLACEMENT_ACTOR, repo(project))?
+            )
+            .await
+            .is_ok()
+        );
+        assert!(
+            authorize_credential(&pool, "tenant-a", request(member, repo(project))?)
+                .await
+                .is_err()
+        );
+        assert!(
+            authorize_credential(
+                &pool,
+                "tenant-a",
+                request(SYSTEM_PLACEMENT_ACTOR, repo(Uuid::new_v4()))?
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            authorize_credential(
+                &pool,
+                "tenant-b",
+                request(SYSTEM_PLACEMENT_ACTOR, repo(project))?
+            )
+            .await
+            .is_err()
+        );
         Ok(())
     }
 }

@@ -1,7 +1,8 @@
 import { OrganizationAdmin, type OrganizationPage } from "./admin/OrganizationAdmin";
+import { isOrganizationPage } from "./admin/admin-types";
 import { useEffect, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
-import { BadgeCheck, Building2, Clock, CloudDownload, Cpu, Fingerprint, Folder, History, Monitor, Moon, Plug, Shield, SlidersHorizontal, Sun, SunMoon, UserRound, Users, X, type LucideIcon } from "lucide-react";
+import { Activity, Radio, BadgeCheck, Building2, Clock, CloudDownload, Cpu, SlidersHorizontal, Fingerprint, Folder, GitBranch, History, Monitor, Moon, Plug, Shield, Sun, SunMoon, UserRound, Users, X, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -14,18 +15,21 @@ import { Providers } from "./Providers";
 import { Models } from "./Models";
 import { PillPicker } from "./components/PillPicker";
 import { AgentConnections } from "./AgentConnections";
+import { GitHubAccount, GitHubOrganization } from "./GitHubSettings";
 import { IntelligenceRoutines } from "./IntelligenceRecords";
 import { IdentitySettings } from "./admin/IdentitySettings";
 import { AccountSecurity } from "./AccountSecurity";
 
+import { TelemetrySettings } from "./TelemetrySettings";
 import { SystemUpdates } from "./SystemUpdates";
 
-export type SettingsPage = "updates" | "appearance" | "security" | "identity" | "agents" | "routines" | "providers" | "models" | OrganizationPage;
+export type SettingsPage = "telemetry" | "signals" | "github" | "github-organization" | "updates" | "appearance" | "security" | "identity" | "agents" | "routines" | "providers" | "models" | OrganizationPage;
 type SettingsNavItem = { id: SettingsPage; label: string; icon: LucideIcon };
 const personalPages: SettingsNavItem[] = [
   { id: "appearance", label: "Appearance", icon: SunMoon },
   { id: "security", label: "Security", icon: Shield },
   { id: "agents", label: "Agents", icon: Plug },
+  { id: "github", label: "GitHub", icon: GitBranch },
   { id: "routines", label: "Routines", icon: Clock },
 ];
 const organizationPages: SettingsNavItem[] = [
@@ -36,6 +40,9 @@ const organizationPages: SettingsNavItem[] = [
   { id: "groups", label: "Groups", icon: Users },
   { id: "roles", label: "Roles", icon: BadgeCheck },
   { id: "activity", label: "Activity", icon: History },
+  { id: "github-organization", label: "GitHub", icon: GitBranch },
+  { id: "telemetry", label: "Telemetry", icon: Radio },
+  { id: "signals", label: "Signals", icon: Activity },
 ];
 const installationPages: SettingsNavItem[] = [{ id: "updates", label: "Updates", icon: CloudDownload }];
 
@@ -57,7 +64,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
     return () => window.removeEventListener(APPEARANCE_EVENT, change);
   }, []);
   const navItem = ({ id, label, icon: Icon }: SettingsNavItem) => <Button key={id} variant="ghost" className="nav-row"
-    aria-current={page === id ? "page" : undefined} onClick={() => setPage(id)}><Icon size={16} aria-hidden="true" />{label}</Button>;
+    aria-current={page === id ? "page" : undefined} onClick={() => setPage(id)}><Icon size={16} aria-hidden="true" /><span className="min-w-0 truncate" title={label}>{label}</span></Button>;
 
   return <Dialog.Root open={open} onOpenChange={onOpenChange}>
     <Dialog.Portal>
@@ -90,13 +97,17 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
         </aside>
         <div className="settings-content" key={`${orgId}:${page}`}>
           <PageContent spacing="responsive" align="start">
-            {page !== "updates" && page !== "appearance" && page !== "security" && page !== "identity" && page !== "agents" && page !== "routines" && page !== "providers" && page !== "models" && orgId && <OrganizationAdmin orgId={orgId} page={page} />}
+            {isOrganizationPage(page) && orgId && <OrganizationAdmin orgId={orgId} page={page} />}
+            {open && page === "telemetry" && orgId && <TelemetrySettings orgId={orgId} />}
+            {open && page === "signals" && orgId && <TelemetrySettings orgId={orgId} signals />}
             {open && page === "updates" && <SystemUpdates />}
             {open && page === "security" && <AccountSecurity />}
             {open && page === "identity" && orgId && <IdentitySettings orgId={orgId} />}
             {open && page === "providers" && <Providers />}
             {open && page === "models" && <Models onOpenProviders={()=>setPage("providers")} />}
             {open && page === "agents" && <AgentConnections orgId={orgId} />}
+            {open && page === "github" && <GitHubAccount />}
+            {open && page === "github-organization" && orgId && <GitHubOrganization orgId={orgId} />}
             {open && page === "routines" && <IntelligenceRoutines orgId={orgId}/>}
             {page === "appearance" && <>
               <PanelContentHeader title="Appearance" />
@@ -118,7 +129,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
             </>}
           </PageContent>
         </div>
-        <Dialog.Close render={<Button variant="ghost" size="icon-sm" className="settings-close" aria-label="Close settings" />}>
+        <Dialog.Close render={<Button variant="ghost" size="icon" className="settings-close" aria-label="Close settings" />}>
           <X size={18} />
         </Dialog.Close>
       </Dialog.Popup>

@@ -4,6 +4,7 @@ import { Check, LogOut, Settings } from "lucide-react";
 import { useAuth } from "../auth/AuthBoundary";
 import { Button } from "./ui/button";
 import { ActionMenuContent } from "./ActionMenuContent";
+import { initials as initialsOf } from "../initials.mjs";
 import "./account-menu.css";
 
 export function AccountMenu({ orgId, onOrganizationChange, onSettings }: {
@@ -16,7 +17,7 @@ export function AccountMenu({ orgId, onOrganizationChange, onSettings }: {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const name = session.user.name || session.user.email || "Account";
-  const initials = name.trim().split(/\s+/).map(part => Array.from(part)[0]).slice(0, 2).join("").toUpperCase();
+  const initials = initialsOf(name);
 
   async function signOut() {
     setPending(true);
@@ -34,7 +35,7 @@ export function AccountMenu({ orgId, onOrganizationChange, onSettings }: {
         aria-label={`Account menu for ${name}`} title={name}>
         <span className="account-avatar" aria-hidden="true">{initials}</span>
       </Menu.Trigger>
-      <ActionMenuContent label="Account" className="account-menu">
+      <ActionMenuContent label="Account" className="account-menu" error={error}>
         <div className="account-menu-identity">
           <strong>{name}</strong>
           {session.user.email && <span>{session.user.email}</span>}
@@ -59,7 +60,6 @@ export function AccountMenu({ orgId, onOrganizationChange, onSettings }: {
         <Menu.Item className="action-menu-item" disabled={pending} closeOnClick={false} onClick={() => void signOut()}>
           <LogOut size={16} aria-hidden="true" />{pending ? "Signing out…" : "Sign out"}
         </Menu.Item>
-        {error && <p className="account-menu-error" role="alert">{error}</p>}
       </ActionMenuContent>
     </Menu.Root>
   </div>;

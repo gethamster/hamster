@@ -23,26 +23,68 @@ if [ -d "$state/current/knowledge" ]; then
   find /sandbox/knowledge -type f -exec chmod 444 {} +
 fi
 find "$state/current" -maxdepth 1 -type f -exec chmod 600 {} +
-# Application source persists in the thread environment after first preparation.
-if [ -d /usr/local/share/system-minion/app ] && [ ! -d /sandbox/app ]; then
-  cp -R /usr/local/share/system-minion/app /sandbox/app
-fi
 # Coding credentials are gateway references. Client wrappers prepare any
 # nonsecret client files at launch; no sign-in blob is uploaded by the owner.
 mkdir -p /sandbox/.coding/codex-home && chmod 700 /sandbox/.coding /sandbox/.coding/codex-home
 set -a
 . "$state/current/minion.env"
 set +a
+# The project's GitHub repositories persist in the thread environment: cloned on
+# the first boot, fetched on later ones. git only ever sees credential
+# placeholders; the gateway substitutes the member's token (to push as them) or
+# the project's installation token (clone and fetch only).
+if [ -n "${SYSTEM_REPOSITORIES:-}" ]; then
+  GIT_CONFIG_GLOBAL=/sandbox/.coding/gitconfig
+  export GIT_CONFIG_GLOBAL
+  mkdir -p /sandbox/.coding /sandbox/repos
+  git config --global credential.helper \
+    '!f() { test "$1" = get || exit 0; echo username=x-access-token; echo "password=${GITHUB_USER_TOKEN:-$GITHUB_INSTALLATION_TOKEN}"; }; f'
+  git config --global init.defaultBranch main
+  if [ -n "${SYSTEM_GIT_AUTHOR_NAME:-}" ]; then
+    git config --global user.name "$SYSTEM_GIT_AUTHOR_NAME"
+    git config --global user.email "$SYSTEM_GIT_AUTHOR_EMAIL"
+  fi
+  for entry in $SYSTEM_REPOSITORIES; do
+    name=${entry%%:*}
+    branch=${entry#*:}
+    dir=/sandbox/repos/${name#*/}
+    if [ -d "$dir/.git" ]; then
+      git -C "$dir" fetch --quiet origin || echo "fetching $name failed" >&2
+    else
+      git clone --quiet --branch "$branch" "https://github.com/$name.git" "$dir" \
+        || echo "cloning $name failed" >&2
+    fi
+  done
+fi
+# A replacement sandbox continues from the thread's last code checkpoint, which
+# the owner placed in this boot. Restore only writes into pristine clones and an
+# absent application, and reports to /sandbox/.coding/restore.json; a failed
+# restore is reported there, never fatal.
+if [ -d "$state/current/code" ]; then
+  "$agent" code-restore "$state/current/code" || echo "code checkpoint restore failed" >&2
+fi
+# The example application persists in the thread environment after first
+# preparation (or its restore). It is a local git repository, so a project without GitHub
+# repositories still delivers on a branch with reviewable commits.
+if [ -d /usr/local/share/system-minion/app ] && [ ! -d /sandbox/app ]; then
+  cp -R /usr/local/share/system-minion/app /sandbox/app
+  git -C /sandbox/app init --quiet --initial-branch=main
+  git -C /sandbox/app add -A
+  git -C /sandbox/app -c user.name=System -c user.email=system@localhost \
+    commit --quiet -m "Example application"
+fi
 SYSTEM_MINION_CONFIG="$state/current/binding.json"
 SYSTEM_AGENT_INTERNAL_SECRET=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
 SYSTEM_AGENT_PROFILE=${SYSTEM_AGENT_PROFILE:-local}
+# Native calls retain Studio invocation budgets for local providers too.
+SYSTEM_AGENT_NATIVE_BUDGETS=${SYSTEM_AGENT_NATIVE_BUDGETS:-1}
 # The model profile this image was compiled for (build arguments MODEL_PROVIDER/MODEL_ID).
 . /usr/local/share/system-minion/model.env
 SYSTEM_AGENT_SANDBOX_BACKEND=process
 SYSTEM_OBSERVATION_SPOOL="$state/observations"
 ADAM_FROZEN_ARTIFACTS=1
 ADAM_COMPATIBLE_DEPLOYMENTS_JSON='[]'
-export SYSTEM_MINION_CONFIG SYSTEM_AGENT_INTERNAL_SECRET SYSTEM_AGENT_PROFILE \
+export SYSTEM_MINION_CONFIG SYSTEM_AGENT_INTERNAL_SECRET SYSTEM_AGENT_PROFILE SYSTEM_AGENT_NATIVE_BUDGETS \
   SYSTEM_AGENT_MODEL_PROVIDER SYSTEM_AGENT_MODEL_ID SYSTEM_AGENT_SANDBOX_BACKEND \
   SYSTEM_OBSERVATION_SPOOL ADAM_FROZEN_ARTIFACTS ADAM_COMPATIBLE_DEPLOYMENTS_JSON
 "$agent" system-relay &

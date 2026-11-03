@@ -7,6 +7,7 @@
   margin-inline: calc(var(--space-2) * -1);
   padding: var(--space-3) var(--space-2);
   justify-content: flex-start;
+  align-items: flex-start;
   gap: var(--space-3);
   border-radius: var(--radius-control);
   font-size: var(--text-body);
@@ -14,12 +15,19 @@
   font-weight: var(--weight-regular);
   text-align: left;
 }
-.list-row-icon { display: flex; flex: 0 0 var(--space-5); justify-content: center; color: var(--text-muted); }
+/* The icon slot is one title line tall, so any icon size centres on the first line of a wrapped title. */
+.list-row-icon { display: flex; flex: 0 0 var(--space-5); height: var(--text-body--line-height); align-items: center; justify-content: center; color: var(--text-muted); }
 .list-row-content { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--space-0_5); }
 .list-row-title { font-weight: var(--weight-medium); white-space: normal; overflow-wrap: anywhere; }
 .list-row-subtitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-meta); line-height: var(--text-meta--line-height); color: var(--text-muted); }
 .list-row-trailing { flex: 0 0 auto; max-width: 35%; white-space: normal; text-align: right; font-size: var(--text-meta); line-height: var(--text-meta--line-height); color: var(--text-muted); }
 
 .list-row-single-line .list-row-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* v1 list rows hover on the opaque soft fill, not the translucent ghost hover. */
-.list-row:hover { background: var(--hover-solid); }
+/* v1 list rows hover on the opaque soft fill, not the translucent ghost hover; keyboard focus matches it (no ring). */
+.list-row:is(:hover, :focus-visible) { background: var(--hover-solid); }
+/* Phones: the status stacks under the content instead of squeezing the title into a narrow column. */
+@media (max-width: 600px) {
+  .list-row { flex-wrap: wrap; row-gap: var(--space-0_5); }
+  .list-row-content { flex-basis: calc(100% - var(--space-5) - var(--space-3)); }
+  .list-row-trailing { max-width: none; margin-inline-start: calc(var(--space-5) + var(--space-3)); text-align: start; }
+}

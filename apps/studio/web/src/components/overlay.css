@@ -1,12 +1,13 @@
-/* One surface for every select, menu and popover: v1 popover.tsx:16-17 (rounded-xl
-   border bg-card shadow-lg), :35 (p-1, max-w 100vw-32px), select.tsx:82 (min-w 8rem,
-   min-w trigger width). :where() keeps it at zero specificity so each popup's own
-   layout rules (width, padding for form popovers) win without ordering games. */
-:where(.pill-picker-popup, .list-display-popup, .action-menu, .editor-choice-menu,
-  .artifact-approver-popup, .artifact-review-details, .thread-navigation-popover, .filter-pill-popup) {
+/* One surface for every select, menu and popover (each popup carries
+   .overlay-surface): v1 popover.tsx:16-17 (rounded-xl border bg-card shadow-lg),
+   :35 (p-1, max-w 100vw-32px), select.tsx:82 (min-w 8rem, min-w trigger width).
+   :where() keeps it at zero specificity so each popup's own layout rules
+   (width, padding for form popovers) win without ordering games. */
+:where(.overlay-surface, .filter-pill-popup) {
+  --overlay-max-width: calc(100vw - var(--space-8));
   box-sizing: border-box;
-  min-width: max(8rem, var(--anchor-width, 0px));
-  max-width: calc(100vw - var(--space-8));
+  min-width: min(max(8rem, var(--anchor-width, 0px)), var(--overlay-max-width));
+  max-width: var(--overlay-max-width);
   max-height: var(--available-height);
   overflow-y: auto;
   padding: var(--overlay-padding);
@@ -21,7 +22,7 @@
 /* Full-width option rows: v1 dropdown-menu.tsx:89 / select.tsx:130 (px-2 py-1.5
    text-sm, rounded-xs, highlight bg-hover). Select-like lists use rounded-md like
    v1 command.tsx:103 (the status filter). */
-:where(.overlay-item, .action-menu-item, .artifact-approver-option) {
+:where(.overlay-item, .action-menu-item) {
   box-sizing: border-box;
   display: flex;
   align-items: center;
@@ -44,12 +45,12 @@
   outline: none;
   transition: background-color var(--duration-fast) var(--ease-standard);
 }
-:where(.overlay-item, .action-menu-item, .artifact-approver-option) > svg { flex-shrink: 0; }
+:where(.overlay-item, .action-menu-item) > svg { flex-shrink: 0; }
 /* Pointer hover, the active highlight and keyboard focus share the v1 hover fill; no ring. */
-:is(.overlay-item, .action-menu-item, .artifact-approver-option):is([data-highlighted], :hover, :focus-visible):not([data-disabled], :disabled) {
+:is(.overlay-item, .action-menu-item):is([data-highlighted], :hover, :focus-visible):not([data-disabled], :disabled) {
   background: var(--hover);
 }
-:is(.overlay-item, .action-menu-item, .artifact-approver-option):is([data-disabled], :disabled) {
+:is(.overlay-item, .action-menu-item):is([data-disabled], :disabled) {
   opacity: 0.5;
   pointer-events: none;
 }

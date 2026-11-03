@@ -30,8 +30,10 @@ import {
 import { Panel, ReorderablePanels } from "./components/ReorderablePanels";
 import { usePageScrollReset } from "./components/PageShell";
 import { ChatComposer } from "./components/ChatComposer";
+import { handleListboxKey } from "./components/listbox-keys";
 import { MessageBubble } from "./components/MessageBubble";
 import { sameMessageAuthor } from "./message-author.mjs";
+import { MarkdownView } from "./MarkdownView";
 import { PanelAddAction } from "./components/PanelAddAction";
 import { PanelActions } from "./components/PanelActions";
 import { PageHeader } from "./components/PageHeader";
@@ -45,7 +47,7 @@ import {
 } from "./ThreadJobs";
 import { jobsFor, handoffContext } from "./jobs.mjs";
 import { normalizeThreadView } from "./thread-view.mjs";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { createThread } from "./workflow.mjs";
 import { PrototypePanel } from "./PrototypePanel";
@@ -95,10 +97,14 @@ export function Detail({
     parentId: string | null;
     object: { kind: string; recordId: string } | null;
     messages: {
+      id?: string;
+      authorId?: string;
       author: string;
       text: string;
+      at?: string;
       sourceId?: string;
       destinationId?: string;
+      deliveryId?: string;
     }[];
     handoff: string;
   };
@@ -117,7 +123,17 @@ export function Detail({
 }) {
   const agentId=(conversation.id===thread.id || (conversation.object && conversation.object.kind!=="artifact"))?(thread as any).conversationId:(thread as any).records.artifacts.find((record:any)=>record.id===conversation.object?.recordId)?.conversationId||(thread as any).discussions?.find((discussion:any)=>discussion.id===conversation.id)?.conversationId;
   const {messages:agentMessages,error:agentError}=useAgentConversation(agentId);
-  const displayedConversation:{messages:(typeof conversation.messages[number]&{assistant?:boolean})[]}={messages:[...conversation.messages,...agentMessages.filter(message=>message.role==="assistant").map(message=>({author:"Chief",text:message.text,assistant:true}))]};
+  const messageArtifacts =
+    conversation.id === thread.id
+      ? artifactTimeline(conversation.messages, thread.records?.artifacts || [])
+      : [];
+  const merged:(typeof conversation.messages[number]&{assistant?:boolean;files?:typeof messageArtifacts[number]})[]=[
+    ...conversation.messages.map((message,index)=>({...message,files:messageArtifacts[index]})),
+    ...agentMessages.filter(message=>message.role==="assistant").map(message=>({id:message.id,author:"Chief",text:message.text,at:message.at,assistant:true})),
+  ];
+  // Interleave people and Chief by time when every message has one; otherwise people first, then Chief.
+  const timed=merged.every(message=>message.at&&!Number.isNaN(Date.parse(message.at)));
+  const displayedConversation={messages:timed?merged.sort((a,b)=>Date.parse(a.at!)-Date.parse(b.at!)):merged};
   const currentPrototype = thread.records.prototypes.find(
     (p: { revision: number }) => p.revision === thread.revision,
   );
@@ -165,6 +181,10 @@ export function Detail({
   const matches = query ? matchingMembers(thread.members, query.query) : [];
   const mentionOpen = !!query && !mentionDismissed;
   const activeMention = Math.min(mentionIndex, matches.length);
+  // Arrow keys move the active option past the picker's scroll edge; keep it in view.
+  useLayoutEffect(() => {
+    if (mentionOpen) document.getElementById(`mention-option-${activeMention}`)?.scrollIntoView({ block: "nearest" });
+  }, [mentionOpen, activeMention]);
   function chooseMention(index: number) {
     if (index === matches.length) {
       pendingMention.current = query;
@@ -174,7 +194,7 @@ export function Detail({
       return;
     }
     if (!query) return;
-    const next = insertMention(draft, query, matches[index].name);
+    const next = insertMention(draft, query, matches[index].name.trim().replace(/\s+/g, " "));
     if (next.text.length > 4000) {
       setError("The message is too long to add this mention.");
       return;
@@ -243,10 +263,6 @@ export function Detail({
       setError("");if(next)setView(next);
     } catch(error){setError((error as Error).message);}finally{setPending(false);}
   }
-  const messageArtifacts =
-    conversation.id === thread.id
-      ? artifactTimeline(conversation.messages, thread.records?.artifacts || [])
-      : [];
   const transcript = displayedConversation.messages
     .map((m) => {
       const source = m.sourceId
@@ -301,7 +317,7 @@ export function Detail({
         scope={`thread-panes:${thread.id}`}
         className="workspace-panes"
       >
-        <Panel id="chat" label="Chat" minWidth={320} contentWidth="standard">
+        <Panel id="chat" label="Chat" minWidth={320} contentWidth="conversation" surface="page">
           <PageHeader
             title={conversation.title}
             titleRef={heading}
@@ -336,16 +352,7 @@ export function Detail({
                 <p className="thread-handoff">{conversation.handoff}</p>
               )}
               {displayedConversation.messages.map(
-                (
-                  m: {
-                    author: string;
-                    text: string;
-                    sourceId?: string;
-                    destinationId?: string;
-                    assistant?: boolean;
-                  },
-                  index: number,
-                ) => (
+                (m, index) => (
                   <MessageBubble
                     showAuthor={!sameMessageAuthor(displayedConversation.messages[index - 1], m)}
                     assistant={m.assistant}
@@ -358,9 +365,11 @@ export function Detail({
                     outgoing={
                       m.sourceId
                         ? m.sourceId === conversation.id
-                        : m.author === "You"
+                        : m.authorId
+                          ? m.authorId === currentUserId
+                          : m.author === "You"
                     }
-                    key={index}
+                    key={m.id ?? m.deliveryId ?? index}
                     actions={
                       <ThreadMessageAction
                         currentId={conversation.id}
@@ -393,21 +402,25 @@ export function Detail({
                         }
                       </button>
                     )}
-                    {mentionSegments(m.text, thread.members).map(
-                      (
-                        part: { text: string; mention: boolean },
-                        partIndex: number,
-                      ) =>
-                        part.mention ? (
-                          <span className="member-mention" key={partIndex}>
-                            {part.text}
-                          </span>
-                        ) : (
-                          part.text
-                        ),
+                    {m.assistant ? (
+                      <MarkdownView compact frontmatter={false} content={m.text} />
+                    ) : (
+                      mentionSegments(m.text, thread.members).map(
+                        (
+                          part: { text: string; mention: boolean },
+                          partIndex: number,
+                        ) =>
+                          part.mention ? (
+                            <span className="member-mention" key={partIndex}>
+                              {part.text}
+                            </span>
+                          ) : (
+                            part.text
+                          ),
+                      )
                     )}
                     <ArtifactMessageLinks
-                      files={messageArtifacts[index] || []}
+                      files={m.files || []}
                       onOpen={(id) => onOpenRecord("artifact", id)}
                     />
                   </MessageBubble>
@@ -465,32 +478,20 @@ export function Detail({
                 onSelect: (event) =>
                   setCursor(event.currentTarget.selectionStart),
                 onKeyDown: (event) => {
-                  if (
-                    !mentionOpen ||
-                    event.nativeEvent.isComposing ||
-                    event.nativeEvent.keyCode === 229
-                  )
-                    return;
-                  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                    event.preventDefault();
-                    setMentionIndex(
-                      (activeMention +
-                        (event.key === "ArrowDown" ? 1 : matches.length)) %
-                        (matches.length + 1),
-                    );
-                  } else if (event.key === "Enter" && !event.shiftKey) {
-                    event.preventDefault();
-                    chooseMention(activeMention);
-                  } else if (event.key === "Escape") {
-                    event.preventDefault();
-                    setMentionDismissed(true);
-                  }
+                  if (!mentionOpen) return;
+                  handleListboxKey(event, {
+                    count: matches.length + 1,
+                    active: activeMention,
+                    onActive: setMentionIndex,
+                    onChoose: chooseMention,
+                    onDismiss: () => setMentionDismissed(true),
+                  });
                 },
               }}
               suggestions={
                 mentionOpen && (
                   <div
-                    className="mention-picker"
+                    className="overlay-surface mention-picker"
                     id="mention-options"
                     role="listbox"
                     aria-label="Mention a person"
@@ -503,21 +504,23 @@ export function Detail({
                         <button
                           type="button"
                           role="option"
+                          className="overlay-item"
                           aria-selected={activeMention === index}
                           id={`mention-option-${index}`}
                           key={member.id}
                           onMouseDown={(event) => event.preventDefault()}
                           onClick={() => chooseMention(index)}
                         >
-                          <span>{member.name}</span>
+                          <span className="overlay-item-label">{member.name}</span>
                           <small>{member.role}</small>
                         </button>
                       ),
                     )}
-                    {!matches.length && <p>No matching people</p>}
+                    {!matches.length && <div role="option" aria-disabled="true" aria-selected={false} className="overlay-item">No matching people</div>}
                     <button
                       type="button"
                       role="option"
+                      className="overlay-item"
                       aria-selected={activeMention === matches.length}
                       id={`mention-option-${matches.length}`}
                       onMouseDown={(event) => event.preventDefault()}
@@ -535,6 +538,7 @@ export function Detail({
           id="page"
           label={pageTitle}
           minWidth={320}
+          minHeight={240}
           hidden={view === "conversation"}
         >
           <div className="docked-page-heading">

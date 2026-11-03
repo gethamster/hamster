@@ -43,9 +43,12 @@ pub mod organization;
 pub mod external_native;
 pub mod outbound_connections;
 
+pub mod code_checkpoint;
 pub mod coding;
 pub mod coding_auth;
 pub mod knowledge_files;
 pub mod minion;
 pub mod minion_owner;
 pub mod system_relay;
+
+pub mod telemetry;

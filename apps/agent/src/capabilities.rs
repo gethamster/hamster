@@ -349,7 +349,7 @@ pub async fn native_tools(
             "system_team_delegate",
             "team.delegate",
             Collaboration,
-            "Start a new thread of delivery work for the requesting member. Pass scopeId, the stable ID of an accepted scope document; System binds it, every required accepted decision (including those linked through constrained_by/depends_on) and every applicable method at one exact revision, and refuses when required guidance is unreadable or unresolved, and a thread minion delivers against that baseline. Use a stable operationId; a retry returns the same thread. Fails unless the scope is accepted: acceptance is a human Studio action."
+            "Start a new thread of delivery work for the requesting member. For a small, clear request, omit scopeId: System drafts a scope in scopes/ from title and message and accepts it automatically when the requesting member may approve; otherwise it stays proposed and the call fails naming the file, which awaits acceptance in Studio. For larger or ambiguous work, author a scope first and pass scopeId, the stable ID of an accepted scope document. System binds the scope, every required accepted decision (including those linked through constrained_by/depends_on) and every applicable method at one exact revision, refuses when required guidance is unreadable or unresolved, and a thread minion delivers against that baseline. Use a stable operationId; a retry returns the same thread and scope."
         );
         tool!(
             crate::knowledge_files::ContextRequest,
@@ -373,7 +373,7 @@ pub async fn native_tools(
             "system_coding_session",
             "team.coding",
             Collaboration,
-            "Supervise this thread's one primary Claude Code or Codex session against /sandbox/app: start, steer the same native session, inspect state and heartbeat, or cancel. Use stable operation IDs and retry uncertain results with identical arguments. A finished or heartbeating process is not validation or delivery."
+            "Supervise this thread's one primary Claude Code or Codex session against /sandbox/app: start, steer the same native session, inspect state and heartbeat, or cancel. Use stable operation IDs and retry uncertain results with identical arguments. A finished or heartbeating process is not validation or delivery. Each result reports codeCheckpoint: the repositories saved to System for recovery, or why they were not."
         );
     }
     tool!(
@@ -396,6 +396,13 @@ pub async fn native_tools(
         "workspace.context",
         Orientation,
         "Read an authorized project, thread, document, revision or event page. Do not infer completion from missing evidence."
+    );
+    tool!(
+        SignalsInvestigation,
+        "system_signals_investigate",
+        "signals.investigate",
+        Signals,
+        "Claim one scoped investigation, query read-only ClickStack tools, or record an evidence-backed result. Preserve operation IDs across retries. This capability cannot initiate repairs or releases."
     );
     tool!(
         SignalsInspect,

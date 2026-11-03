@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { MarkdownView } from "./MarkdownView";
 import { request } from "./api";
+import { displayTitle } from "./display-title.mjs";
 import { PageShell } from "./components/PageShell";
 import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -45,9 +46,9 @@ export function SharedDocument({ documentId }: { documentId: string }) {
     <PageShell screenKey={`document:${documentId}`}>
       <PageContent className="artifact-document" spacing="responsive">
         {error ? <><p role="alert">{error}</p><Button variant="outline" onClick={() => setAttempt(value => value + 1)}>Try again</Button></> : document ? <div className="artifact-document-scroll">
-          <PanelContentHeader title={document.title || document.path} />
+          <PanelContentHeader title={displayTitle(document)} />
           <p className="artifact-source">{document.path} · revision {document.knowledgeRevision.slice(0, 8)}</p>
-          <MarkdownView content={document.content} />
+          <MarkdownView content={document.content} omitTitle={document.title ?? undefined} />
         </div> : <p role="status">Opening document…</p>}
       </PageContent>
     </PageShell>

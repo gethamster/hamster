@@ -1,0 +1,347 @@
+//! Project-authorized Signals management and standard public OTLP forwarding.
+use crate::{
+    AppState,
+    auth::CurrentUser,
+    error::{AppError, AppResult},
+    integrations::clients::Clients,
+};
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::Row;
+use std::time::Duration;
+use uuid::Uuid;
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .merge(crate::telemetry_grpc::router())
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}/telemetry",
+            get(list).post(create),
+        )
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}/telemetry/{credential}/revoke",
+            post(revoke),
+        )
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}/telemetry/issues/{issue}",
+            get(issue_detail),
+        )
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}/telemetry/incidents/{incident}/close",
+            post(close_incident),
+        )
+        .route("/otlp/v1/{signal}", post(ingest))
+}
+async fn scope(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    manage: bool,
+) -> AppResult<(String, String)> {
+    state
+        .authz
+        .check(
+            actor,
+            org,
+            project,
+            if manage { "manage_access" } else { "read" },
+        )
+        .await?;
+    let row = sqlx::query(
+        "SELECT backend_tenant_id,backend_project_id FROM projects WHERE id=$1 AND org_id=$2",
+    )
+    .bind(project)
+    .bind(org)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    crate::integrations::required_project_binding(
+        row.get("backend_tenant_id"),
+        row.get("backend_project_id"),
+    )
+}
+fn private(value: Value) -> Response {
+    ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
+}
+#[derive(Deserialize)]
+struct Selection {
+    view: Option<String>,
+}
+async fn list(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+    Query(selection): Query<Selection>,
+) -> AppResult<Response> {
+    let (tenant, backend) = scope(&state, user.user_id, org, project, false).await?;
+    let client = Clients::configured(org)?;
+    let name = match selection.view.as_deref() {
+        None | Some("credentials") => "telemetry/credentials",
+        Some("issues") => "issues",
+        Some("incidents") => "incidents",
+        Some("inference") => "inference",
+        _ => return Err(AppError::Invalid("Choose a supported Signals view.".into())),
+    };
+    let data = client
+        .signals_read(
+            &backend,
+            &tenant,
+            &std::iter::once("v1")
+                .chain(name.split('/'))
+                .collect::<Vec<_>>(),
+        )
+        .await?;
+    let items = data["items"]
+        .as_array()
+        .ok_or_else(|| AppError::Unavailable("Signals returned invalid records.".into()))?
+        .iter()
+        .filter(|item| item["project_id"] == backend && item["tenant_id"] == tenant)
+        .cloned()
+        .collect::<Vec<_>>();
+    let endpoint = format!("{}/otlp", state.config.public_origin.trim_end_matches('/'));
+    Ok(private(
+        json!({"items":items,"endpoint":endpoint,"grpc_endpoint":grpc_endpoint(&state.config.public_origin, studio_core::env::var("STUDIO_OTLP_GRPC_ORIGIN").ok().as_deref())?}),
+    ))
+}
+fn grpc_endpoint(default: &str, configured: Option<&str>) -> AppResult<String> {
+    let Some(origin) = configured else {
+        return Ok(default.to_owned());
+    };
+    let url = url::Url::parse(origin)
+        .map_err(|_| AppError::Unavailable("Invalid OTLP gRPC origin.".into()))?;
+    if url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !(url.scheme() == "https"
+            || (url.scheme() == "http"
+                && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))))
+    {
+        return Err(AppError::Unavailable("Invalid OTLP gRPC origin.".into()));
+    }
+    Ok(origin.trim_end_matches('/').to_owned())
+}
+#[cfg(test)]
+mod endpoint_tests {
+    use super::grpc_endpoint;
+    #[test]
+    fn split_local_grpc_origin_excludes_credentials_and_remote_plaintext() {
+        assert_eq!(
+            grpc_endpoint("https://studio.example", None).unwrap(),
+            "https://studio.example"
+        );
+        assert_eq!(
+            grpc_endpoint("http://localhost:28765", Some("http://127.0.0.1:28800")).unwrap(),
+            "http://127.0.0.1:28800"
+        );
+        for origin in [
+            "http://remote.example",
+            "https://secret@studio.example",
+            "https://studio.example/?token=secret",
+            "https://studio.example/otlp",
+        ] {
+            assert!(grpc_endpoint("unused", Some(origin)).is_err());
+        }
+    }
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Create {
+    operation_id: Uuid,
+    environment: String,
+    name: String,
+}
+async fn create(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+    Json(input): Json<Create>,
+) -> AppResult<Response> {
+    let (tenant, backend) = scope(&state, user.user_id, org, project, true).await?;
+    let client = Clients::configured(org)?;
+    let thread = crate::workspace::create_thread_as(
+        &state,
+        user.user_id,
+        crate::workspace::CreateThread {
+            org_id: org,
+            project_id: Some(project),
+            idea: "Telemetry investigations".into(),
+            thread_kind: "work".into(),
+            parent_thread_ids: vec![],
+            operation_id: format!("telemetry-diagnostics:{project}"),
+        },
+    )
+    .await?;
+    let thread_id = thread["id"]
+        .as_str()
+        .ok_or_else(|| AppError::Unavailable("Diagnostic thread was not created.".into()))?;
+    client.signals(&backend,&tenant,&["v1","telemetry","sources"],&input.operation_id.to_string(),&json!({"project_id":backend,"scope":"product","environment":input.environment,"thread_id":thread_id})).await?;
+    let result=client.signals(&backend,&tenant,&["v1","telemetry","credentials"],&input.operation_id.to_string(),&json!({"project_id":backend,"scope":"product","environment":input.environment,"name":input.name})).await?;
+    Ok(private(result))
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Revoke {
+    operation_id: Uuid,
+}
+async fn revoke(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project, credential)): Path<(Uuid, Uuid, Uuid)>,
+    Json(input): Json<Revoke>,
+) -> AppResult<Response> {
+    let (tenant, backend) = scope(&state, user.user_id, org, project, true).await?;
+    let client = Clients::configured(org)?;
+    let id = credential.to_string();
+    let record = client
+        .signals_read(&backend, &tenant, &["v1", "telemetry", "credentials", &id])
+        .await?;
+    if record["project_id"] != backend
+        || record["tenant_id"] != tenant
+        || record["scope"] != "product"
+    {
+        return Err(AppError::Forbidden);
+    }
+    Ok(private(
+        client
+            .signals(
+                &backend,
+                &tenant,
+                &["v1", "telemetry", "credentials", &id, "revoke"],
+                &input.operation_id.to_string(),
+                &json!({}),
+            )
+            .await?,
+    ))
+}
+async fn ingest(
+    State(_state): State<AppState>,
+    Path(signal): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<Response> {
+    if !["logs", "traces", "metrics"].contains(&signal.as_str()) {
+        return Err(AppError::NotFound);
+    }
+    if headers.get_all(header::AUTHORIZATION).iter().count() != 1 {
+        return Err(AppError::Forbidden);
+    }
+    let authorization = headers
+        .get(header::AUTHORIZATION)
+        .ok_or(AppError::Forbidden)?;
+    let base = studio_core::env::var("STUDIO_SIGNALS_URL")
+        .map_err(|_| AppError::Unavailable("Telemetry ingestion is not configured.".into()))?;
+    let url = url::Url::parse(&base)
+        .map_err(|_| AppError::Unavailable("Telemetry ingestion is not configured.".into()))?;
+    if !["http", "https"].contains(&url.scheme())
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(AppError::Unavailable(
+            "Invalid telemetry service origin.".into(),
+        ));
+    }
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(anyhow::Error::from)?;
+    let mut request = client
+        .post(format!("{}/otlp/v1/{signal}", base.trim_end_matches('/')))
+        .header(header::AUTHORIZATION, authorization);
+    for key in [header::CONTENT_TYPE, header::CONTENT_ENCODING] {
+        if let Some(value) = headers.get(&key) {
+            request = request.header(key, value)
+        }
+    }
+    let upstream = request
+        .body(body)
+        .send()
+        .await
+        .map_err(|_| AppError::Unavailable("Telemetry collector is unavailable.".into()))?;
+    let status = StatusCode::from_u16(upstream.status().as_u16()).map_err(anyhow::Error::from)?;
+    let content_type = upstream.headers().get(header::CONTENT_TYPE).cloned();
+    let mut upstream = upstream;
+    let mut body = Vec::new();
+    while let Some(chunk) = upstream
+        .chunk()
+        .await
+        .map_err(|_| AppError::Unavailable("Telemetry response interrupted.".into()))?
+    {
+        if body.len() + chunk.len() > 4 * 1024 * 1024 {
+            return Err(AppError::Unavailable(
+                "Telemetry response exceeded its bound.".into(),
+            ));
+        }
+        body.extend_from_slice(&chunk)
+    }
+    let mut response = (status, body).into_response();
+    if let Some(value) = content_type {
+        response.headers_mut().insert(header::CONTENT_TYPE, value);
+    }
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    Ok(response)
+}
+
+async fn issue_detail(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project, issue)): Path<(Uuid, Uuid, Uuid)>,
+) -> AppResult<Response> {
+    let (tenant, backend) = scope(&state, user.user_id, org, project, false).await?;
+    let data = Clients::configured(org)?
+        .signals_read(&backend, &tenant, &["v1", "issues", &issue.to_string()])
+        .await?;
+    if data["issue"]["tenant_id"] != tenant || data["issue"]["project_id"] != backend {
+        return Err(AppError::Forbidden);
+    }
+    Ok(private(data))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CloseIncident {
+    operation_id: Uuid,
+    reason: String,
+}
+async fn close_incident(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project, incident)): Path<(Uuid, Uuid, Uuid)>,
+    Json(input): Json<CloseIncident>,
+) -> AppResult<Response> {
+    let (tenant, backend) = scope(&state, user.user_id, org, project, true).await?;
+    let client = Clients::configured(org)?;
+    let id = incident.to_string();
+    let record = client
+        .signals_read(&backend, &tenant, &["v1", "incidents", &id])
+        .await?;
+    if record["tenant_id"] != tenant || record["project_id"] != backend {
+        return Err(AppError::Forbidden);
+    }
+    Ok(private(
+        client
+            .signals(
+                &backend,
+                &tenant,
+                &["v1", "incidents", &id, "close"],
+                &input.operation_id.to_string(),
+                &json!({"reason":input.reason}),
+            )
+            .await?,
+    ))
+}

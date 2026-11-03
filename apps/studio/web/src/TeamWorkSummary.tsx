@@ -3,9 +3,17 @@ import { Button } from "@/components/ui/button";
 import type { ThreadCommand } from "./api";
 import { MarkdownView } from "./MarkdownView";
 import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
+import { displayTitle } from "./display-title.mjs";
+import { memberName } from "./member-name.mjs";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import "./lifecycle-panel.css";
+/** Why the work is waiting, derived by Studio from stored state. */
+type WaitingFor = { kind: string; message: string; actionRequired: boolean; exhausted?: boolean };
+// Questions, proposals, blocked progress and exhausted deliveries already render below.
+const shownElsewhere = (waiting: WaitingFor) =>
+  ["question", "knowledge_acceptance", "blocked", "failed"].includes(waiting.kind) || Boolean(waiting.exhausted);
 type SharedWork = {
+  attention?: { stage: string; state: string; waitingFor: WaitingFor | null } | null;
   state?: string | null;
   progress?: string | null;
   workspace?: { phase: string; generation: number; draftCheckpoint?: string | null; hydratedRevision?: string | null } | null;
@@ -36,25 +44,27 @@ export function TeamWorkSummary({ work, decisions = [], proposals = [], members 
     finally { setPending(false); }
   }
   if (!work?.state && decisions.length === 0 && proposals.length === 0) return null;
-  const member = (id?: string | null) => members.find(m => m.id === id)?.name || "Authorized teammate";
   return <section className="lifecycle-section" aria-label="Shared team work">
     <PanelContentHeader title="Shared work" />
     <div className="detail-row-body">
       {work?.workspace && <p>{work.workspace.phase === "suspended" ? "Workspace paused · private draft saved" : work.workspace.phase === "suspending" ? "Saving draft and pausing workspace" : "Workspace available"}</p>}
-      {work?.state && <MarkdownView compact content={`${work.state}${work.progress ? ` · ${work.progress}` : ""}`} />}
+      {/* The server words the state as attention.stage ("Execution complete"); the raw enum is never shown. */}
+      {work?.state && (work.attention?.stage || work.progress) && <MarkdownView compact content={[work.attention?.stage, work.progress].filter(Boolean).join(" · ")} />}
+      {work?.attention?.waitingFor && !shownElsewhere(work.attention.waitingFor) && <p>{work.attention.waitingFor.message}</p>}
       {work?.scopeBinding && <EvidenceDisclosure label={`Delivery baseline · revision ${work.scopeBinding.revision.slice(0, 8)}`}>
-        <p>Scope: {work.scopeBinding.scope.title || work.scopeBinding.scope.path}</p>
-        {work.scopeBinding.decisions.map(d => <p key={d.path}>Decision: {d.title || d.path}</p>)}
-        {work.scopeBinding.method.map(d => <p key={d.path}>Method: {d.title || d.path}</p>)}
+        <p>Scope: {displayTitle(work.scopeBinding.scope)}</p>
+        {work.scopeBinding.decisions.map(d => <p key={d.path}>Decision: {displayTitle(d)}</p>)}
+        {work.scopeBinding.method.map(d => <p key={d.path}>Method: {displayTitle(d)}</p>)}
       </EvidenceDisclosure>}
-      {work?.deliveries?.filter(delivery => delivery.state === "exhausted").map(delivery => <p key={delivery.id}>Message delivery paused after {delivery.attempts} attempts. An authorized teammate can retry this delivery through their connected agent.</p>)}
+      {work?.deliveries?.filter(delivery => delivery.state === "exhausted").map(delivery => <p key={delivery.id}>Message delivery paused after {delivery.attempts} {delivery.attempts === 1 ? "attempt" : "attempts"}. An authorized teammate can retry this delivery through their connected agent.</p>)}
       {work?.questions.map(question => <div key={question.id} className="grid gap-1">
         <MarkdownView compact content={question.question} />
         {question.answer
-          ? <MarkdownView compact content={`${member(question.answeredBy)} answered: ${question.answer}`} />
-          : <p>Waiting for {member(question.respondentId)}</p>}
+          ? <MarkdownView compact content={`${memberName(members, question.answeredBy)} answered: ${question.answer}`} />
+          : <p>Waiting for {memberName(members, question.respondentId, "an authorized teammate")}</p>}
       </div>)}
-      {proposals.map(proposal => <EvidenceDisclosure key={`${proposal.fileId}:${proposal.revision}`} label={`Review decision: ${proposal.file.path}`}>
+      {proposals.map(proposal => <EvidenceDisclosure key={`${proposal.fileId}:${proposal.revision}`} label={`Review decision: ${proposal.file.path.split("/").pop()}`}>
+        <p>Path: {proposal.file.path}</p>
         <p>Revision {proposal.revision}.{proposal.applicability ? ` Applies to ${proposal.applicability}.` : ""}</p>
         <MarkdownView compact content={proposal.file.content} />
         <p>Publishing this proposal has not changed accepted guidance.</p>
@@ -66,7 +76,7 @@ export function TeamWorkSummary({ work, decisions = [], proposals = [], members 
       {error && <p role="alert">{error}</p>}
       {decisions.length > 0 && <EvidenceDisclosure label={`Accepted guidance (${decisions.length})`}>
         {decisions.map(decision => <dl key={decision.fileId}>
-          <dt>Record</dt><dd>{decision.title || decision.path}</dd>
+          <dt>Record</dt><dd>{displayTitle(decision)}</dd>
           <dt>Path</dt><dd>{decision.path}</dd>
           {decision.appliesTo?.length ? <><dt>Applies to</dt><dd>{decision.appliesTo.join(", ")}</dd></> : null}
           <dt>At revision</dt><dd>{decision.revision}</dd>
