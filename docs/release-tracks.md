@@ -59,6 +59,12 @@ OpenShell, Access, preview, and identity services remain unchanged.
 For an isolated dependency cohort, supply these fields together in the existing
 private qualification configuration:
 
+Operators may instead set the JSON repository variable `SYSTEM_RELEASE_TEST_COHORT`
+to exactly these four public fields. The protected workflow overlays them on
+`SYSTEM_RELEASE_TEST_CONFIG` while preserving its private test identities, manager
+origin, and protected installations. Leave the variable unset to use the existing
+private configuration unchanged. Cohort ownership and expiry checks still apply.
+
 - `preview_host_prefix`: `pv-r` followed by the first 12 hexadecimal characters of
   the frozen release digest, without a trailing hyphen. The preview host adds
   `-` and its 32-character identifier. Ordinary previews retain the `pv` default.

@@ -33,6 +33,19 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def configuration_payload(private_config, cohort_config=''):
+    """Replace only public cohort settings, preserving the private test identities."""
+    value = json.loads(private_config)
+    require(isinstance(value, dict), 'Release test configuration must be an object')
+    if cohort_config:
+        cohort = json.loads(cohort_config)
+        fields = {'preview_host_prefix', 'release_cohort', 'release_test_services', 'dependency_images'}
+        require(isinstance(cohort, dict) and set(cohort) == fields,
+                'Cohort settings must contain only the four public cohort fields')
+        value.update(cohort)
+    return value
+
+
 def retry_busy(busy_error, operation, *args, **kwargs):
     """Wait only for a confirmed busy fence, never an uncertain mutation."""
     deadline = time.monotonic() + 120
