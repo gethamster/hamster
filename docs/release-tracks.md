@@ -616,10 +616,20 @@ or changing repository visibility. Repositories and artifacts remain private;
 this workflow makes no licensing decision.
 
 After qualified GCS publication, a private-only GitHub mirror carries the same
-verified payload for authenticated portable clients. Its immutable
-`tracks-<source-commit>` release does not replace the binary release's Latest
-designation. Mirror publication refuses a public repository and verifies the
-downloaded signed payload before reporting success.
+verified payload for authenticated portable clients. The mirror is an immutable
+GitHub release. It does not replace the binary release's Latest designation
+and it does not promote a track. Promotion stays on the qualified GCS
+publication cycle.
+
+The mirror tag is `tracks-<source-commit>` when that release is absent or its
+verified manifest is byte-identical or digest-equal to the accepted manifest.
+A different manifest already stored at that tag is left unchanged. Publication
+then uses `tracks-<source-commit>-<manifest-digest>`, where the suffix is the
+first 12 hexadecimal characters of the canonical manifest digest (sha256 of
+the verified payload's sorted compact JSON). A later retry of that same
+manifest reuses the digest-tagged release instead of creating another one.
+Mirror publication refuses a public repository and verifies the downloaded
+signed payload before reporting success.
 
 Manual workflow dispatch defaults to `validate_only=true`. That preflight uses
 the built-in read-only System token, shared CI app's read-only SRE token, and

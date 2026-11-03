@@ -170,8 +170,10 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
   </ListPanel>;
   return <ReorderablePanels scope="chief-panes" className="workspace-panes" hidden={!active}>
     <Panel id="chat" label="Chief" contentWidth="wide" surface="page">
-      <PageHeader title="Chief" titleAccessory={titleActions} actions={actions}/>
-      <ConnectionRequests key={conversationId||"new"} conversationId={conversationId||undefined} active={active&&!historyOpen}/>
+      <PageContent width="conversation" className="conversation-header">
+        <PageHeader title="Chief" titleAccessory={titleActions} actions={actions}/>
+        <ConnectionRequests key={conversationId||"new"} conversationId={conversationId||undefined} active={active&&!historyOpen}/>
+      </PageContent>
       <section className="conversation" aria-label="Chief conversation" data-empty={messages.length===0&&!outbox||undefined}>
         <div className="messages" ref={container} role="log" aria-label="Conversation" aria-live="polite" aria-busy={responding} onScroll={event=>{followLatest.current=isNearBottom(event.currentTarget);}}><PageContent width="conversation">
           {messages.length===0&&!outbox&&<p className="conversation-empty">What’s on your mind?</p>}

@@ -564,6 +564,69 @@ class AutomationTests(unittest.TestCase):
             self.assertEqual(commands.call_count, 1)
             effects.assert_not_called()
 
+    def test_private_mirror_retry_reuses_same_manifest_and_keeps_a_different_one(self):
+        import subprocess
+        commit = 'a' * 40
+        raw = b'{"accepted":true}'
+        canonical = 'tracks-' + commit
+        distinct = automation.mirror_conflict_tag(commit, json.loads(raw))
+        self.assertEqual(distinct, canonical + '-' + automation.mirror_manifest_digest(json.loads(raw))[:12])
+        verifier = types.SimpleNamespace(verify=lambda data, key: json.loads(data))
+
+        def metadata(body):
+            return subprocess.CompletedProcess([], 0, stdout=json.dumps(
+                {'draft': False, 'assets': [{'name': 'tracks.json', 'size': len(body)}]}), stderr='')
+
+        missing = subprocess.CompletedProcess([], 1, stdout='', stderr='gh: Not Found (HTTP 404)')
+
+        def publish(present, bodies):
+            created = []
+            mutations = []
+
+            def gh_api(args, **kwargs):
+                tag = args[2].rsplit('/', 1)[-1]
+                if tag not in present:
+                    return missing
+                return metadata(bodies[tag])
+
+            def run(*args):
+                if args[:2] == ('gh', 'api'):
+                    return 'true'
+                if args[:2] == ('gh', 'release'):
+                    mutations.append(args[2])
+                if args[:3] == ('gh', 'release', 'create'):
+                    created.append(args[3])
+                    self.assertIn('--latest=false', args)
+                    self.assertEqual(Path(args[-1]).read_bytes(), raw)
+                    present.add(args[3])
+                    bodies[args[3]] = raw
+                if args[:3] == ('gh', 'release', 'download'):
+                    (Path(args[-1]) / 'tracks.json').write_bytes(bodies[args[3]])
+                return ''
+
+            with mock.patch.object(automation, 'run', side_effect=run), mock.patch.object(
+                    automation.subprocess, 'run', side_effect=gh_api), mock.patch.object(
+                    automation.importlib, 'import_module', return_value=verifier):
+                tag = automation.publish_private_mirror(
+                    envelope, commit, 'gethamster/oss-system', Path('/tools'), Path('/key'))
+            self.assertFalse(any(command in ('edit', 'delete', 'upload') for command in mutations))
+            return tag, created
+
+        with tempfile.TemporaryDirectory() as temporary:
+            envelope = Path(temporary) / 'tracks.json'
+            envelope.write_bytes(raw)
+            self.assertEqual(automation.mirror_manifest_digest(manifest_fixture()), tracks.digest(manifest_fixture()))
+            different = b'{"accepted":true,"extra":1}'
+            # Same verified manifest, different bytes: reuse the commit tag.
+            tag, created = publish({canonical}, {canonical: b'{\n  "accepted": true\n}\n'})
+            self.assertEqual((tag, created), (canonical, []))
+            # A different manifest stays immutable; the accepted one is recorded once.
+            tag, created = publish({canonical}, {canonical: different})
+            self.assertEqual((tag, created), (distinct, [distinct]))
+            self.assertNotIn(canonical, created)
+            tag, created = publish({canonical, distinct}, {canonical: different, distinct: raw})
+            self.assertEqual((tag, created), (distinct, []))
+
     def test_private_mirror_conflict_or_access_failure_never_creates_release(self):
         import subprocess
         verifier = types.SimpleNamespace(verify=lambda data, key: json.loads(data),
