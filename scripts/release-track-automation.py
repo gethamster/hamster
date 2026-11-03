@@ -282,17 +282,43 @@ def smoke_candidate(payload, result, key, tools, directory, commit, repository):
     storage.immutable(signed, rollout.track_smoke.uri(digest))
 
 
+def mirror_manifest_digest(payload):
+    """Canonical sha256 of a verified track manifest.
+
+    Matches the release tooling manifest digest: sorted compact JSON of the
+    verified payload, not the signed envelope. Envelope signatures change
+    across retries of the same manifest.
+    """
+    encoded = json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def mirror_conflict_tag(commit, payload):
+    """Immutable tag for an accepted manifest that differs from ``tracks-<commit>``."""
+    return 'tracks-' + commit + '-' + mirror_manifest_digest(payload)[:12]
+
+
 def publish_private_mirror(path, commit, repository, tools, key):
-    """Mirror verified bytes privately without changing the binary Latest release."""
+    """Mirror verified bytes privately without changing the binary Latest release.
+
+    A retry reuses ``tracks-<commit>`` when that release is byte-identical or
+    digest-equal to the accepted manifest. A different manifest stays where it
+    is. This publication records the accepted manifest under its digest tag
+    instead, and a later retry of that same manifest reuses the digest tag.
+    Creating either release does not promote a track.
+    """
     if run('gh', 'api', f'repos/{repository}', '--jq', '.private') != 'true':
         raise RuntimeError('Private release mirror requires a private repository')
     sys.path.insert(0, str(tools))
     rollout = importlib.import_module('track_rollout')
     expected = path.read_bytes()
     expected_payload = rollout.verify(expected, key)
-    tag = 'tracks-' + commit
+    digest = mirror_manifest_digest(expected_payload)
+    # The commit tag remains the stable name. The digest tag is only used when
+    # that immutable release already holds a different verified manifest.
+    tags = ('tracks-' + commit, mirror_conflict_tag(commit, expected_payload))
 
-    def lookup():
+    def lookup(tag):
         result = subprocess.run(['gh', 'api', f'repos/{repository}/releases/tags/{tag}'],
                                 capture_output=True, text=True)
         if result.returncode:
@@ -305,7 +331,17 @@ def publish_private_mirror(path, commit, repository, tools, key):
             raise RuntimeError('Private release mirror has invalid metadata')
         return metadata
 
-    if lookup() is None:
+    def matches(tag):
+        with tempfile.TemporaryDirectory(prefix='system-tracks-readback-') as temporary:
+            run('gh', 'release', 'download', tag, '--repo', repository, '--pattern', 'tracks.json', '--dir', temporary)
+            downloaded = Path(temporary) / 'tracks.json'
+            if not 0 < downloaded.stat().st_size <= 2 * 1024**2:
+                raise RuntimeError('Private release mirror exceeds the metadata bound')
+            observed = downloaded.read_bytes()
+            observed_payload = rollout.verify(observed, key)
+            return observed == expected or mirror_manifest_digest(observed_payload) == digest
+
+    def create(tag):
         # gh's # suffix changes the display label, not the immutable asset name.
         with tempfile.TemporaryDirectory(prefix='system-tracks-upload-') as temporary:
             asset = Path(temporary) / 'tracks.json'
@@ -313,18 +349,18 @@ def publish_private_mirror(path, commit, repository, tools, key):
             run('gh', 'release', 'create', tag, '--repo', repository, '--target', commit,
                 '--latest=false', '--title', 'System release tracks ' + commit[:12],
                 '--notes', 'Signed release-track manifest for the exact linked source commit.', str(asset))
-        if lookup() is None:
-            raise RuntimeError('Private release mirror publication is unconfirmed')
-    with tempfile.TemporaryDirectory(prefix='system-tracks-readback-') as temporary:
-        run('gh', 'release', 'download', tag, '--repo', repository, '--pattern', 'tracks.json', '--dir', temporary)
-        downloaded = Path(temporary) / 'tracks.json'
-        if not 0 < downloaded.stat().st_size <= 2 * 1024**2:
-            raise RuntimeError('Private release mirror exceeds the metadata bound')
-        observed = downloaded.read_bytes()
-        observed_payload = rollout.verify(observed, key)
-        if observed_payload != expected_payload:
-            raise RuntimeError('Immutable private release conflicts with accepted manifest')
-    return tag
+
+    for tag in tags:
+        if lookup(tag) is None:
+            create(tag)
+            if lookup(tag) is None:
+                raise RuntimeError('Private release mirror publication is unconfirmed')
+            if not matches(tag):
+                raise RuntimeError('Immutable private release conflicts with accepted manifest')
+            return tag
+        if matches(tag):
+            return tag
+    raise RuntimeError('Immutable private release conflicts with accepted manifest')
 
 
 def main():
