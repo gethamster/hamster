@@ -95,9 +95,9 @@
   background: var(--hover-solid);
   color: var(--text-primary);
 }
-.chat-composer .chat-composer-add:hover,
+.chat-composer .chat-composer-add:is(:hover, :focus-visible),
 .chat-composer .chat-composer-add[data-popup-open] {
-  background: var(--surface-selected);
+  background: var(--hover-secondary);
 }
 
 .chat-composer-controls {

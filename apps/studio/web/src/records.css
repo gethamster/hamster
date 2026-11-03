@@ -10,7 +10,7 @@
   padding: var(--space-5) 0;
   background: var(--surface-page);
 }
-.resource-row:hover {
+.resource-row:is(:hover, :focus-visible) {
   background: var(--hover-solid);
 }
 .resource-main {
