@@ -15,7 +15,7 @@ use axum::{
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
 
@@ -25,11 +25,18 @@ struct Harness {
     sessions: Arc<Mutex<HashMap<String, Vec<Value>>>>,
     created: Arc<Mutex<Vec<Value>>>,
     messages: Arc<Mutex<Vec<Value>>>,
+    ended: Arc<Mutex<HashSet<String>>>,
 }
 
 impl Harness {
     fn replace_sandbox(&self) {
         self.sessions.lock().unwrap().clear();
+    }
+    fn end_sessions(&self) {
+        self.ended
+            .lock()
+            .unwrap()
+            .extend(self.sessions.lock().unwrap().keys().cloned());
     }
 }
 
@@ -50,6 +57,13 @@ async fn message(
     Path(session): Path<String>,
     Json(body): Json<Value>,
 ) -> Response {
+    if harness.ended.lock().unwrap().contains(&session) {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({"code":"session_not_active"})),
+        )
+            .into_response();
+    }
     let mut sessions = harness.sessions.lock().unwrap();
     let Some(events) = sessions.get_mut(&session) else {
         return (
@@ -125,10 +139,16 @@ impl Drop for Environment {
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; real owning commands/Pg, mocked harness; no model calls"]
 async fn postgres_history_and_continuation_survive_workspace_replacement() -> anyhow::Result<()> {
-    studio_db::test_util::isolated("transcripts", exercise).await
+    studio_db::test_util::isolated("transcripts", |pool| exercise(pool, false)).await
 }
 
-async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real owning commands/Pg, mocked harness; no model calls"]
+async fn postgres_history_and_continuation_survive_ended_session() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("transcripts_ended", |pool| exercise(pool, true)).await
+}
+
+async fn exercise(pool: sqlx::PgPool, ended: bool) -> anyhow::Result<()> {
     let _identity = crate::identity_fixture::Fixture::start().await?;
     let _environment = Environment::capture();
     let actor = Uuid::new_v4();
@@ -213,7 +233,11 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(history["events"].as_array().unwrap().len(), 2);
 
     // The workspace is replaced: the new sandbox's harness knows no session.
-    harness.replace_sandbox();
+    if ended {
+        harness.end_sessions();
+    } else {
+        harness.replace_sandbox();
+    }
     let history = history_as(&state, actor, conversation).await?;
     let events = history["events"].as_array().unwrap();
     assert_eq!(
@@ -230,7 +254,11 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .await?;
     assert_eq!(
         (state_1.as_str(), reason.as_deref()),
-        ("ended", Some(SESSION_MISSING))
+        if ended {
+            ("active", None)
+        } else {
+            ("ended", Some(SESSION_MISSING))
+        }
     );
 
     // Person A continues the same conversation.

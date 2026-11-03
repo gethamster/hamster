@@ -113,6 +113,20 @@ impl Owner {
                 self.config.model_provider.as_deref(),
             )
             .await?;
+        // OpenShell injects updated references into new processes, not the
+        // already-running agent. Publish its current references before acking.
+        self.placement
+            .exec(
+                authority,
+                &record.name,
+                sandbox,
+                vec![
+                    "/usr/local/bin/system-agent".into(),
+                    "provider-environment".into(),
+                ],
+                Vec::new(),
+            )
+            .await?;
         if !workspace && work["providerSlots"]["codex"].is_string() {
             self.placement
                 .exec(

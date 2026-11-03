@@ -563,8 +563,11 @@ async fn send_scoped(
 /// Result of one delivery attempt to the harness.
 enum Upstream {
     Sent(Value),
-    /// The harness no longer has this session (its sandbox was replaced or lost).
-    SessionMissing(String),
+    /// The runtime session cannot accept another turn; the conversation stays durable.
+    SessionUnavailable {
+        session: String,
+        reason: &'static str,
+    },
 }
 async fn send_upstream(
     state: &AppState,
@@ -590,19 +593,13 @@ async fn send_upstream(
     };
     match attempt().await? {
         Upstream::Sent(receipt) => Ok(receipt),
-        Upstream::SessionMissing(session) => {
-            // The transcript is already Studio's; end the lost generation and continue the
+        Upstream::SessionUnavailable { session, reason } => {
+            // The transcript is already Studio's; end the old generation and continue the
             // conversation on a new session seeded with its recent turns.
-            transcripts::end(
-                &state.pool,
-                conversation.id,
-                &session,
-                transcripts::SESSION_MISSING,
-            )
-            .await?;
+            transcripts::end(&state.pool, conversation.id, &session, reason).await?;
             match attempt().await? {
                 Upstream::Sent(receipt) => Ok(receipt),
-                Upstream::SessionMissing(_) => Err(AppError::Unavailable(
+                Upstream::SessionUnavailable { .. } => Err(AppError::Unavailable(
                     "The agent session could not be restored; retry with the same operation ID."
                         .into(),
                 )),
@@ -681,7 +678,10 @@ async fn send_upstream_once(
                 .await?
                 .is_some_and(|generation| generation.replaced(route))
             {
-                return Ok(Upstream::SessionMissing(session));
+                return Ok(Upstream::SessionUnavailable {
+                    session,
+                    reason: transcripts::SANDBOX_REPLACED,
+                });
             }
             Some(session)
         }
@@ -799,7 +799,19 @@ async fn send_upstream_once(
         .json(&body);
     let receipt = match deliver(request).await {
         Err(AppError::NotFound) if has_session => {
-            return Ok(Upstream::SessionMissing(session.unwrap_or_default()));
+            return Ok(Upstream::SessionUnavailable {
+                session: session.unwrap_or_default(),
+                reason: transcripts::SESSION_MISSING,
+            });
+        }
+        Err(AppError::AgentSessionEnded) if has_session => {
+            // This rejection guarantees no delivery. Preserve the final transcript
+            // before continuing the durable conversation with a fresh session.
+            transcripts::sync(state, conversation, actor).await?;
+            return Ok(Upstream::SessionUnavailable {
+                session: session.unwrap_or_default(),
+                reason: transcripts::SESSION_ENDED,
+            });
         }
         other => other?,
     };

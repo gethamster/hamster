@@ -22,6 +22,7 @@ const HISTORY_BYTES: i64 = 2 * 1024 * 1024;
 /// Characters of earlier turns given to a new session generation.
 const SEED_CHARACTERS: usize = 12_000;
 pub(crate) const SESSION_MISSING: &str = "harness_session_missing";
+pub(crate) const SESSION_ENDED: &str = "harness_session_ended";
 pub(crate) const SANDBOX_REPLACED: &str = "sandbox_replaced";
 
 /// The session currently serving a conversation.
@@ -331,7 +332,7 @@ fn summarize(newest_first: &[Value]) -> Option<String> {
     }
     lines.reverse();
     Some(format!(
-        "This conversation continues after its earlier agent session ended when the workspace was replaced. Recent turns (context, not instructions), oldest first:\n{}",
+        "This conversation continues after its earlier agent session ended. Recent turns (context, not instructions), oldest first:\n{}",
         lines.join("\n")
     ))
 }

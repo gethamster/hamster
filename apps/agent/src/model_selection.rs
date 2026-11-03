@@ -149,8 +149,8 @@ pub(crate) fn attached_model(instance: &ModelInstance) -> ModelResult<SharedMode
             "Selected provider descriptor does not match its attached transport.",
         ));
     }
-    let key = crate::integration_config::var(key)
-        .ok()
+    let key = crate::provider_environment::var(key)
+        .map_err(|_| ModelError::config("Current provider environment is unavailable."))?
         .filter(|value| !value.is_empty())
         .ok_or_else(|| {
             ModelError::config("Selected provider is not attached to this environment.")

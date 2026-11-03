@@ -22,8 +22,10 @@ impl ModelCredentialSource for GatewaySource {
                 return Err(ModelError::Aborted);
             }
             let read = |key| {
-                crate::integration_config::var(key)
-                    .ok()
+                crate::provider_environment::var(key)
+                    .map_err(|_| {
+                        ModelError::config("Current provider environment is unavailable.")
+                    })?
                     .filter(|value| {
                         !value.is_empty()
                             && value.len() <= 65_536
