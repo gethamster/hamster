@@ -29,8 +29,8 @@ export function PillPicker({ value, onChange, options, ariaLabel, disabled = fal
             <Select.List className="pill-picker-list">
               {options.map((option) => (
                 <Select.Item key={option.value} value={option.value} className="overlay-item pill-picker-option">
-                  <Select.ItemText>{option.label}</Select.ItemText>
-                  <Select.ItemIndicator><Check size={14} /></Select.ItemIndicator>
+                  <span className="overlay-item-check"><Select.ItemIndicator><Check size={16} aria-hidden="true" /></Select.ItemIndicator></span>
+                  <Select.ItemText className="overlay-item-label">{option.label}</Select.ItemText>
                 </Select.Item>
               ))}
             </Select.List>

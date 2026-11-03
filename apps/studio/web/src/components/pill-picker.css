@@ -1,7 +1,5 @@
 .pill-picker-trigger { height: var(--height-control); padding-inline: var(--space-3) var(--space-2); gap: var(--space-1_5); border-radius: var(--radius-pill); font-size: var(--text-meta); line-height: var(--text-meta--line-height); font-weight: var(--weight-medium); }
 .pill-picker-trigger > span:last-child { display: inline-flex; color: var(--text-secondary); }
 .pill-picker-positioner { z-index: 110; }
-/* The popup and its rows come from overlay.css. The check sits in a fixed leading
-   slot so labels line up whether or not the row is selected. */
-.pill-picker-option { position: relative; padding-inline-start: calc(var(--space-2) * 2 + var(--space-4)); border-radius: var(--radius-control); }
-.pill-picker-option > span { position: absolute; inset-inline-start: var(--space-2); display: inline-flex; width: var(--space-4); justify-content: center; }
+/* The popup and its rows, including the leading check slot, come from overlay.css. */
+.pill-picker-option { border-radius: var(--radius-control); }
