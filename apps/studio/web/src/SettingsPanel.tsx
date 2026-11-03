@@ -2,7 +2,7 @@ import { OrganizationAdmin, type OrganizationPage } from "./admin/OrganizationAd
 import { isOrganizationPage, pageTitles } from "./admin/admin-types";
 import { useEffect, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
-import { Activity, Radio, BadgeCheck, Building2, Clock, CloudDownload, Cpu, Fingerprint, Folder, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, Terminal, UserRound, Users, X, type LucideIcon } from "lucide-react";
+import { Activity, Radio, BadgeCheck, Building2, Clock, CloudDownload, Cpu, Fingerprint, Folder, GitBranch, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, Terminal, UserRound, Users, X, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -29,6 +29,7 @@ const personalPages: SettingsNavItem[] = [
   { id: "security", label: "Security", icon: Shield },
   { id: "agents", label: "Agents", icon: Plug },
   { id: "coding", label: "Coding subscriptions", icon: Terminal },
+  { id: "github", label: "GitHub", icon: GitBranch },
   { id: "routines", label: "Routines", icon: Clock },
 ];
 const adminIcons: Record<OrganizationPage, LucideIcon> = {
@@ -37,6 +38,7 @@ const adminIcons: Record<OrganizationPage, LucideIcon> = {
 const organizationPages: SettingsNavItem[] = [
   { id: "identity", label: "Identity", icon: Fingerprint },
   { id: "models", label: "Models", icon: Cpu },
+  { id: "github-organization", label: "GitHub", icon: GitBranch },
   { id: "telemetry", label: "Telemetry", icon: Radio },
   { id: "signals", label: "Signals", icon: Activity },
   // Admin pages and their labels come from admin-types.ts, which OrganizationAdmin also titles from.
