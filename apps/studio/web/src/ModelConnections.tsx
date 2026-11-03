@@ -6,12 +6,13 @@ import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
-import { Choice, Field } from './admin/AdminControls';
+import { Choice, Empty, Field } from './admin/AdminControls';
 type Connection = { id: string; provider: 'openai.responses' | 'anthropic.messages' | 'google.vertex.chat' | 'openrouter.chat' | 'tuara.chat'; ownership: 'platform' | 'customer'; label: string; revision: number; state: 'pending' | 'active' | 'revoked'; selected: boolean };
 const providerNames = { 'openai.responses': 'OpenAI API', 'anthropic.messages': 'Claude API', 'google.vertex.chat': 'Vertex AI', 'openrouter.chat': 'OpenRouter', 'tuara.chat': 'Tuara' };
 export function ModelConnections({ orgId }: { orgId: string }) {
   const [connections, setConnections] = useState<Connection[]>([]);
   const [configured, setConfigured] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const [providers, setProviders] = useState<{ id: Connection['provider']; name: string }[]>([]);
   const [adding, setAdding] = useState(false);
   const [provider, setProvider] = useState('');
@@ -25,7 +26,7 @@ export function ModelConnections({ orgId }: { orgId: string }) {
   const base = `/api/v1/organizations/${encodeURIComponent(orgId)}/model-connections`;
   useEffect(() => {
     const controller = new AbortController();
-    ++generation.current; setConnections([]); setError(''); setAdding(false); setApiKey(''); operation.current = null;
+    ++generation.current; setConnections([]); setLoaded(false); setError(''); setAdding(false); setApiKey(''); operation.current = null;
     void refresh(controller.signal).catch(failure => { if (!controller.signal.aborted) setError((failure as Error).message); });
     return () => { ++generation.current; controller.abort(); };
   }, [orgId]);
@@ -34,7 +35,7 @@ export function ModelConnections({ orgId }: { orgId: string }) {
     const data = await request<{ connections: Connection[]; configured: boolean; providers: Connection['provider'][] }>(base, { signal });
     if (current === generation.current && !signal?.aborted) {
       const choices = data.providers.map(id => ({ id, name: providerNames[id] }));
-      setConnections(data.connections); setConfigured(data.configured); setProviders(choices);
+      setConnections(data.connections); setConfigured(data.configured); setProviders(choices); setLoaded(true);
       setProvider(selected => choices.some(choice => choice.id === selected) ? selected : choices[0]?.id ?? '');
     }
   }
@@ -57,6 +58,7 @@ export function ModelConnections({ orgId }: { orgId: string }) {
       {needsKey && <Field label="API key"><Input type="password" autoComplete="off" value={apiKey} maxLength={4096} disabled={busy} onChange={event => setApiKey(event.target.value)} required /></Field>}
       <div className="flex gap-2"><Button size="sm" type="submit" disabled={busy || !label.trim() || (needsKey && !apiKey.trim())}>Add</Button><Button size="sm" variant="ghost" type="button" disabled={busy} onClick={() => { setAdding(false); setApiKey(''); }}>Cancel</Button></div>
     </form>}
+    {loaded && !connections.length && <Empty>{configured ? 'No model connections yet.' : 'Model connections are not configured for this instance.'}</Empty>}
     <DividedList card>{connections.map(connection => <DetailRow key={connection.id} icon={<Plug size={16} />} title={connection.label} meta={<>{providerNames[connection.provider]} · {connection.ownership === 'platform' ? 'Platform' : 'Customer'} · <span>{connection.state === 'pending' ? 'Setup required' : connection.state === 'revoked' ? 'Revoked' : connection.selected ? 'Selected' : 'Available'}</span></>} actions={<>
       {connection.state === 'active' && !connection.selected && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void act(async () => { await post(`${base}/${connection.id}`, { action: 'select', revision: connection.revision }); await refresh(); })}>Use connection</Button>}
       {connection.state !== 'revoked' && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void act(async () => { await post(`${base}/${connection.id}`, { action: 'revoke', revision: connection.revision }); await refresh(); })}>Revoke</Button>}
