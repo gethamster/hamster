@@ -679,7 +679,7 @@ async fn replacement_continuation(
     let files = if restarted {
         "The sandbox restarted in place, so its files are kept, but the turn in progress when it stopped was interrupted: check the state of your work on disk and rerun validation before completing."
     } else {
-        "Files that were not committed, pushed or published from the lost sandbox are not recovered: re-establish them, rerun validation, and record any loss with system_team_progress before completing."
+        "Files that were not committed, pushed or published from the lost sandbox are not recovered: re-establish them, rerun validation, and record any loss with team_progress before completing."
     };
     let text = format!(
         "System {} this thread's environment after generation {lost_generation} ({lost_sandbox}) stopped serving: {}. Continue the same accepted scope from the bound knowledge baseline on disk and this conversation's history. {files} Open shared questions still awaiting an answer (do not ask them again; answers arrive as messages): {questions}. Last recorded progress: {}",

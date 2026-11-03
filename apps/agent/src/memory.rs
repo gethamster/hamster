@@ -159,7 +159,7 @@ fn recall_messages(memory: &Value, mut budget: usize) -> (Vec<MemoryRecallMessag
     let total = memory["total"].as_u64().unwrap_or(shown as u64);
     if memory["complete"] != true && total > shown as u64 {
         let note = format!(
-            "Private memory shown above is partial: {shown} of {total} facts. Use system_memory_search to find the rest; do not treat absence here as absence from memory."
+            "Private memory shown above is partial: {shown} of {total} facts. Use memory_search to find the rest; do not treat absence here as absence from memory."
         );
         budget = budget.saturating_sub(note.len());
         messages.push(MemoryRecallMessage {

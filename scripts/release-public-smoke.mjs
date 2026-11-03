@@ -150,7 +150,7 @@ export function sandboxProof(events, marker) {
     for (const action of event.type === 'actions.requested' ? event.data?.actions ?? [] : []) if (action.kind === 'tool-call') requests.set(`${event.data?.sequence}:${action.callId}`, action);
     const result = event.data?.result; const request = requests.get(`${event.data?.sequence}:${result?.callId}`);
     if (event.type !== 'action.result' || event.data?.status !== 'completed' || result?.kind !== 'tool-result' || result.isError || !request) continue;
-    if (result.toolName !== request.toolName || request.toolName !== 'system_knowledge_files' || request.input?.action !== 'list') continue;
+    if (result.toolName !== request.toolName || request.toolName !== 'knowledge_files' || request.input?.action !== 'list') continue;
     let output = result.output;
     if (typeof output === 'string') { try { output = JSON.parse(output); } catch { continue; } }
     if (typeof output?.sandboxId === 'string' && output.sandboxId.length > 0 && Array.isArray(output.files)) proof = {call_id: result.callId, sandbox_id: output.sandboxId, event_id: event.meta?.id};
@@ -431,7 +431,7 @@ async function agentOperation(page, context, config, session, state) {
   let conversation = await json(await context.request.get(`/api/v1/conversations/${state.conversation_id}`));
   const alreadySent = (conversation.events ?? []).some(event => event.type === 'message.received' && event.data?.message?.includes(marker));
   await page.goto(`${config.public_url}/#system`);
-  const text = `Release qualification ${marker}. Perform exactly one bounded read: call system_knowledge_files with action list to refresh the current team's knowledge in your OpenShell workspace, then report completion and this marker. Do not create, edit, publish, delegate, or start any other work.`;
+  const text = `Release qualification ${marker}. Perform exactly one bounded read: call knowledge_files with action list to refresh the current team's knowledge in your OpenShell workspace, then report completion and this marker. Do not create, edit, publish, delegate, or start any other work.`;
   await page.evaluate(({key, id, pendingKey, pending}) => {
     sessionStorage.setItem(key, id);
     if (pending) sessionStorage.setItem(pendingKey, JSON.stringify(pending));

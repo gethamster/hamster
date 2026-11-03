@@ -1,10 +1,10 @@
 # Native delivery evidence
 
-Use `system_team_status` for the current delivery state, bound baseline, coding
+Use `team_status` for the current delivery state, bound baseline, coding
 attempts, and pending questions. Preserve the exact artifact and review references
 returned by owning operations. When checking whether
 an execution checkpoint matches a reviewed checkpoint, use
-`system_checkpoint_evidence` for the exact document and both checkpoint IDs and
+`checkpoint_evidence` for the exact document and both checkpoint IDs and
 compare `contentDigest`. Equal digests establish content equivalence; they do not
 approve an unreviewed version. Keep the owning review's version and checkpoint
 reference.

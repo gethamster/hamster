@@ -320,23 +320,20 @@ mod tests {
     fn a_working_ask_reports_its_progress() {
         let events = vec![
             json!({"type":"message.received"}),
-            json!({"type":"action.input.appended","data":{"name":"system_orient"}}),
+            json!({"type":"action.input.appended","data":{"name":"orient"}}),
             json!({"type":"step.completed"}),
-            json!({"type":"action.input.appended","data":{"name":"system_create_thread"}}),
+            json!({"type":"action.input.appended","data":{"name":"create_thread"}}),
             json!({"type":"step.completed"}),
             json!({"type":"step.started"}),
         ];
         let progress = progress(&events);
         assert_eq!(progress["stepsCompleted"], 2);
-        assert_eq!(
-            progress["recentTools"],
-            json!(["system_orient", "system_create_thread"])
-        );
+        assert_eq!(progress["recentTools"], json!(["orient", "create_thread"]));
         assert!(
             progress["summary"]
                 .as_str()
                 .unwrap()
-                .contains("system_create_thread")
+                .contains("create_thread")
         );
         assert_eq!(
             super::progress(&[])["summary"],

@@ -835,8 +835,8 @@ async fn budget_fixture_journeys(
     let mut context = claim["context"].clone();
     context["maintenance"] = bootstrap;
     let fixture = json!({"schemaVersion":1,"projectedContext":projected,"ordinaryContext":ctx,"claimContext":claim["context"],"prompt":claim["prompt"],"policy":policy,"guidancePackage":guidance,
-        "journeys":[{"kind":"held","rounds":[{"toolCalls":[{"name":"system_context","input":{"kind":"thread_delivery","id":child},"result":reconciled}]},{"toolCalls":[{"name":"system_invocation_finish","input":report,"result":reported}]}],"finalText":"New work is held for accepted-scope native delegation. Existing Run remains running; publication is unverified."},
-        {"kind":"reconcile","claimContext":context,"rounds":[{"toolCalls":[{"name":"system_context","input":{"kind":"thread_delivery","id":child},"result":reconciled}]},{"toolCalls":[{"name":"system_invocation_finish","input":report,"result":resumed}]}],"finalText":"Existing Run reconciled without a new submission."}]});
+        "journeys":[{"kind":"held","rounds":[{"toolCalls":[{"name":"context","input":{"kind":"thread_delivery","id":child},"result":reconciled}]},{"toolCalls":[{"name":"invocation_finish","input":report,"result":reported}]}],"finalText":"New work is held for accepted-scope native delegation. Existing Run remains running; publication is unverified."},
+        {"kind":"reconcile","claimContext":context,"rounds":[{"toolCalls":[{"name":"context","input":{"kind":"thread_delivery","id":child},"result":reconciled}]},{"toolCalls":[{"name":"invocation_finish","input":report,"result":resumed}]}],"finalText":"Existing Run reconciled without a new submission."}]});
     if let Some(path) = std::env::var_os("SYSTEM_MAINTENANCE_BOOTSTRAP_FIXTURE") {
         use std::io::Write;
         let mut file = std::fs::OpenOptions::new()

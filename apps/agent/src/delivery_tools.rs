@@ -34,22 +34,22 @@ pub struct WorkAnswerQuestion {
 
 pub(crate) fn marker(name: &str) -> Option<&'static str> {
     match name {
-        "system_work_start" => Some("workspace.action.build"),
-        "system_work_answer_question" => Some("workspace.action.answer_question"),
+        "work_start" => Some("workspace.action.build"),
+        "work_answer_question" => Some("workspace.action.answer_question"),
         _ => None,
     }
 }
 
 pub(crate) fn effect(name: &str) -> Option<Effect> {
     match name {
-        "system_work_start" | "system_work_answer_question" => Some(Effect::Execute),
-        "system_work_inspect" | "system_checkpoint_evidence" => Some(Effect::Read),
+        "work_start" | "work_answer_question" => Some(Effect::Execute),
+        "work_inspect" | "checkpoint_evidence" => Some(Effect::Read),
         _ => None,
     }
 }
 
 pub(crate) fn admitted(name: &str, capabilities: &[String]) -> bool {
-    if name == "system_work_start" {
+    if name == "work_start" {
         return false;
     }
     marker(name).is_none_or(|marker| {
@@ -65,7 +65,7 @@ pub(crate) fn catalog_admitted(
     capabilities: Option<&[String]>,
     auth: &SessionAuthContext,
 ) -> bool {
-    if name == "system_work_start" {
+    if name == "work_start" {
         return false;
     }
     if marker(name).is_none() {
@@ -85,21 +85,21 @@ pub(crate) fn catalog_admitted(
 
 pub(crate) fn arguments(name: &str, input: Value) -> anyhow::Result<Value> {
     let command = match name {
-        "system_work_inspect" => {
+        "work_inspect" => {
             let input: WorkInspect = serde_json::from_value(input)?;
             return Ok(serde_json::to_value(ContextQuery::ThreadDelivery {
                 id: input.thread_id,
             })?);
         }
-        "system_checkpoint_evidence" => {
+        "checkpoint_evidence" => {
             let input: CheckpointEvidence = serde_json::from_value(input)?;
             return Ok(serde_json::to_value(ContextQuery::DocumentRevision {
                 id: input.document_id,
                 checkpoint_id: input.checkpoint_id,
             })?);
         }
-        "system_work_start" => anyhow::bail!("Start delivery from an accepted scope."),
-        "system_work_answer_question" => {
+        "work_start" => anyhow::bail!("Start delivery from an accepted scope."),
+        "work_answer_question" => {
             let input: WorkAnswerQuestion = serde_json::from_value(input)?;
             WorkspaceCommand {
                 thread_id: input.thread_id,
@@ -119,7 +119,7 @@ pub(crate) fn arguments(name: &str, input: Value) -> anyhow::Result<Value> {
 }
 
 pub(crate) fn command_result(name: &str, result: Value) -> Value {
-    if matches!(name, "system_workspace_command" | "system_work_inspect") {
+    if matches!(name, "workspace_command" | "work_inspect") {
         return compact_workspace_result(&result);
     }
     if marker(name).is_none() {
@@ -131,7 +131,7 @@ pub(crate) fn command_result(name: &str, result: Value) -> Value {
 }
 
 pub(crate) fn tool_result(name: &str, result: Value) -> anyhow::Result<Value> {
-    if name == "system_checkpoint_evidence" {
+    if name == "checkpoint_evidence" {
         checkpoint_evidence(&result)
     } else {
         Ok(command_result(name, result))
@@ -510,7 +510,7 @@ mod tests {
             "records":{"artifacts":[{"id":"artifact","documentId":"doc","version":2,"body":"c".repeat(120000)}]},
             "backend":{"status":"uncertain","error":"Keep this failure","feedback":{"id":"mail","task":"original-run"},
                 "summary":{"status":"blocked","run":{"run_id":"original-run"},"steps":[{"text":"d".repeat(120000)}]}}});
-        let compact = command_result("system_workspace_command", result.clone());
+        let compact = command_result("workspace_command", result.clone());
         assert!(serde_json::to_vec(&compact).unwrap().len() < 4096);
         for field in [
             "id",
@@ -552,7 +552,7 @@ mod tests {
                     "questions":[{"id":"backend-question","status":"open"}],"run":{"run_id":"run","pipeline":"pinned"}},
                 "preview":{"preview_id":"preview"},"checkpoint":{"payload":{"validation_id":"validation"}},
                 "acceptance":{"operationId":"accept"},"release":{"release_id":"release"}}});
-        for name in ["system_work_inspect", "system_workspace_command"] {
+        for name in ["work_inspect", "workspace_command"] {
             let compact = command_result(name, result.clone());
             assert!(serde_json::to_vec(&compact).unwrap().len() < 4096);
             assert_eq!(compact["questions"][0]["receipt"], receipt);
@@ -584,56 +584,50 @@ mod tests {
             );
         }
         let denied = json!({"id":"work","version":13,"success":false,"error":"Denied","message":"Reconcile op","operationId":"op"});
-        assert_eq!(
-            command_result("system_workspace_command", denied.clone()),
-            denied
-        );
+        assert_eq!(command_result("workspace_command", denied.clone()), denied);
     }
 
     #[test]
     fn wrappers_keep_exact_owning_commands_and_reconciliation_identity() {
         assert_eq!(
             arguments(
-                "system_checkpoint_evidence",
+                "checkpoint_evidence",
                 json!({"documentId":"doc","checkpointId":"checkpoint"})
             )
             .unwrap(),
             json!({"kind":"document_revision","id":"doc","checkpointId":"checkpoint"})
         );
         let start = json!({"threadId":"owning-thread","operationId":"lost-start-reply","expectedVersion":9});
-        assert!(arguments("system_work_start", start).is_err());
+        assert!(arguments("work_start", start).is_err());
         assert!(
             serde_json::from_value::<WorkspaceAction>(json!({"action":"build","payload":{}}))
                 .is_err()
         );
-        assert_eq!(arguments("system_work_answer_question", json!({"threadId":"thread","operationId":"answer-op","expectedVersion":10,"questionId":"owning-question","answer":"Exact worker answer"})).unwrap(),
+        assert_eq!(arguments("work_answer_question", json!({"threadId":"thread","operationId":"answer-op","expectedVersion":10,"questionId":"owning-question","answer":"Exact worker answer"})).unwrap(),
             json!({"threadId":"thread","operationId":"answer-op","expectedVersion":10,"action":"answer_question","payload":{"questionId":"owning-question","answer":"Exact worker answer"}}));
         assert_eq!(
-            arguments("system_work_inspect", json!({"threadId":"thread"})).unwrap(),
+            arguments("work_inspect", json!({"threadId":"thread"})).unwrap(),
             json!({"kind":"thread_delivery","id":"thread"})
         );
         for key in ["actorId", "human", "runId", "approved"] {
             let mut forged = json!({"threadId":"thread","operationId":"op","expectedVersion":1,"questionId":"q","answer":"yes"});
             forged[key] = json!(true);
-            assert!(arguments("system_work_answer_question", forged).is_err());
+            assert!(arguments("work_answer_question", forged).is_err());
         }
     }
 
     #[test]
     fn exact_server_action_markers_are_required_for_execute_wrappers() {
         let broad = vec!["workspace.command".into()];
-        assert!(!admitted("system_work_start", &broad));
-        assert!(!admitted("system_work_answer_question", &broad));
+        assert!(!admitted("work_start", &broad));
+        assert!(!admitted("work_answer_question", &broad));
         let build = vec!["workspace.command".into(), "workspace.action.build".into()];
-        assert!(!admitted("system_work_start", &build));
-        assert!(!admitted("system_work_answer_question", &build));
-        assert!(!admitted(
-            "system_work_start",
-            &["workspace.action.build".into()]
-        ));
-        assert_eq!(effect("system_work_start"), Some(Effect::Execute));
-        assert_eq!(effect("system_work_inspect"), Some(Effect::Read));
-        assert_eq!(effect("system_checkpoint_evidence"), Some(Effect::Read));
+        assert!(!admitted("work_start", &build));
+        assert!(!admitted("work_answer_question", &build));
+        assert!(!admitted("work_start", &["workspace.action.build".into()]));
+        assert_eq!(effect("work_start"), Some(Effect::Execute));
+        assert_eq!(effect("work_inspect"), Some(Effect::Read));
+        assert_eq!(effect("checkpoint_evidence"), Some(Effect::Read));
         let mut auth = SessionAuthContext {
             authenticator: "studio-service".into(),
             principal_type: "service".into(),
@@ -642,13 +636,13 @@ mod tests {
             issuer: None,
             subject: None,
         };
-        assert!(!catalog_admitted("system_work_start", None, &auth));
+        assert!(!catalog_admitted("work_start", None, &auth));
         auth.attributes.insert(
             "studio_automation_grant_id".into(),
             AuthAttributeValue::One("grant".into()),
         );
-        assert!(!catalog_admitted("system_work_start", None, &auth));
-        assert!(catalog_admitted("system_work_inspect", None, &auth));
-        assert!(!catalog_admitted("system_work_start", Some(&build), &auth));
+        assert!(!catalog_admitted("work_start", None, &auth));
+        assert!(catalog_admitted("work_inspect", None, &auth));
+        assert!(!catalog_admitted("work_start", Some(&build), &auth));
     }
 }

@@ -3,6 +3,15 @@ use serde_json::Value;
 use std::collections::HashSet;
 use uuid::Uuid;
 
+/// Stored transcripts recorded before native tools dropped their `system_` prefix
+/// name the finish tool `system_invocation_finish`; both identify the same call.
+fn finish_tool(name: &Value) -> bool {
+    matches!(
+        name.as_str(),
+        Some("invocation_finish" | "system_invocation_finish")
+    )
+}
+
 pub(super) fn closed(
     history: &Value,
     invocation: Uuid,
@@ -55,7 +64,7 @@ pub(super) fn closed(
                 }
                 for action in data["actions"].as_array().into_iter().flatten() {
                     if action["kind"] == "tool-call"
-                        && action["toolName"] == "system_invocation_finish"
+                        && finish_tool(&action["toolName"])
                         && action["input"]["invocationId"] == invocation.to_string()
                         && action["input"]["operationId"] == operation
                     {
@@ -80,7 +89,7 @@ pub(super) fn closed(
                     if output["callId"] == *call {
                         result = data["status"] == "completed"
                             && output["kind"] == "tool-result"
-                            && output["toolName"] == "system_invocation_finish"
+                            && finish_tool(&output["toolName"])
                             && output["isError"] != true
                             && data["turnId"] == *id
                             && data["sequence"] == *sequence
@@ -111,8 +120,8 @@ mod tests {
     pub(super) fn history(id: Uuid) -> Value {
         json!({"events":[
             {"type":"turn.started","data":{"turnId":"turn_0","sequence":0}},
-            {"type":"actions.requested","data":{"turnId":"turn_0","sequence":0,"actions":[{"kind":"tool-call","callId":"finish-call","toolName":"system_invocation_finish","input":{"invocationId":id,"operationId":"finish-op"}}]}},
-            {"type":"action.result","data":{"turnId":"turn_0","sequence":0,"status":"completed","result":{"kind":"tool-result","callId":"finish-call","toolName":"system_invocation_finish","output":{"state":"completion_pending","invocationId":id,"operationId":"finish-op"}}}},
+            {"type":"actions.requested","data":{"turnId":"turn_0","sequence":0,"actions":[{"kind":"tool-call","callId":"finish-call","toolName":"invocation_finish","input":{"invocationId":id,"operationId":"finish-op"}}]}},
+            {"type":"action.result","data":{"turnId":"turn_0","sequence":0,"status":"completed","result":{"kind":"tool-result","callId":"finish-call","toolName":"invocation_finish","output":{"state":"completion_pending","invocationId":id,"operationId":"finish-op"}}}},
             {"type":"turn.completed","data":{"turnId":"turn_0","sequence":0}},
             {"type":"session.waiting","data":{"wait":"next-user-message"}}
         ]})
@@ -122,11 +131,19 @@ mod tests {
         let id = Uuid::new_v4();
         let good = history(id);
         assert!(closed(&good, id, "finish-op", &[]));
+        let mut recorded = good.clone();
+        for path in [
+            "/events/1/data/actions/0/toolName",
+            "/events/2/data/result/toolName",
+        ] {
+            *recorded.pointer_mut(path).unwrap() = json!("system_invocation_finish");
+        }
+        assert!(
+            closed(&recorded, id, "finish-op", &[]),
+            "transcripts stored under the former tool name still close"
+        );
         for (path, value) in [
-            (
-                "/events/1/data/actions/0/toolName",
-                json!("system_invocation_get"),
-            ),
+            ("/events/1/data/actions/0/toolName", json!("invocation_get")),
             (
                 "/events/1/data/actions/0/input/operationId",
                 json!("other-op"),

@@ -10,8 +10,8 @@ function report() { return {status: {installed_track: config.stage, manifest_dig
 const features = {track: config.stage, manifest_digest: hash, flags: config.feature_flags};
 const events = [
   {type: 'message.received', data: {message: 'marker-1', turnId: 't1'}},
-  {type: 'actions.requested', data: {turnId: 't1', sequence: 0, actions: [{kind: 'tool-call', callId: 'c1', toolName: 'system_knowledge_files', input: {action: 'list'}}]}},
-  {type: 'action.result', meta: {id: 'event-1'}, data: {turnId: 't1', sequence: 0, status: 'completed', result: {kind: 'tool-result', callId: 'c1', toolName: 'system_knowledge_files', output: {files: [], sandboxId: 'sandbox-1'}}}},
+  {type: 'actions.requested', data: {turnId: 't1', sequence: 0, actions: [{kind: 'tool-call', callId: 'c1', toolName: 'knowledge_files', input: {action: 'list'}}]}},
+  {type: 'action.result', meta: {id: 'event-1'}, data: {turnId: 't1', sequence: 0, status: 'completed', result: {kind: 'tool-result', callId: 'c1', toolName: 'knowledge_files', output: {files: [], sandboxId: 'sandbox-1'}}}},
   {type: 'turn.completed', data: {turnId: 't1'}},
 ];
 test('accepts only exact public origin and production stage inputs', () => {

@@ -9,13 +9,13 @@ holds heads, receipts, deletion controls, evidence and dreaming jobs.
 
 | Operation | Studio browser API | System MCP tool | Native agent tool |
 |---|---|---|---|
-| Remember or correct | `memory.remember` | `memory_remember` | `system_memory_remember` |
-| Forget exact fact | `memory.forget` | `memory_forget` | `system_memory_forget` |
-| Search / page | `memory.search` | `memory_search` | `system_memory_search` |
+| Remember or correct | `memory.remember` | `memory_remember` | `memory_remember` |
+| Forget exact fact | `memory.forget` | `memory_forget` | `memory_forget` |
+| Search / page | `memory.search` | `memory_search` | `memory_search` |
 | Recall within budget | `memory.recall` | `memory_recall` | automatic each turn and after compaction |
-| Dreaming status/consent/run | `memory.dreaming` | `memory_dreaming` | `system_memory_dreaming` (status, run) |
+| Dreaming status/consent/run | `memory.dreaming` | `memory_dreaming` | `memory_dreaming` (status, run) |
 | Share or decline a lesson | `memory.lesson_share` | `memory_lesson_share` | not available |
-| Dreaming snapshot/proposal | — | — | `system_memory_dream_snapshot`, `system_memory_dream_propose` (run conversation only) |
+| Dreaming snapshot/proposal | — | — | `memory_dream_snapshot`, `memory_dream_propose` (run conversation only) |
 
 Browser calls use `POST /api/v1/intelligence/operations` with
 `{"orgId","capability","arguments"}`. Every write takes a stable `operationId`;
