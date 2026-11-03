@@ -21,7 +21,7 @@ export function FileBrowser({ files, onOpen }: {
   return <PageContent spacing="responsive">
     <PanelContentHeader title="Artifacts" />
     <ListToolbar
-      filters={{ ariaLabel: "Filter artifacts", value: filter, onChange: setFilter,
+      tabs={{ ariaLabel: "Filter artifacts", value: filter, onChange: setFilter,
         items: ["All", ...groups].map(value => ({ value, label: value })) }}
       search={<SearchInput label="Search artifacts" value={query} onChange={setQuery} />}
       actions={<ListDisplay label="" ariaLabel="Artifact view" group={view}

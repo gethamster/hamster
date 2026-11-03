@@ -9,6 +9,7 @@ export const threads = [
 ];
 export function filterThreads(items, filter, query) {
  const search = query.trim().toLowerCase();
- return items.filter(item => (filter === 'All' || (filter === 'Pinned' ? item.pinned : item.state === filter)) && [item.title,item.project,item.summary,item.description,item.id,item.stage].join(' ').toLowerCase().includes(search));
+ const filters = Array.isArray(filter) ? filter : filter === 'All' ? [] : [filter];
+ return items.filter(item => (!filters.length || filters.some(value => value === 'Pinned' ? item.pinned : item.state === value)) && [item.title,item.project,item.summary,item.description,item.id,item.stage].join(' ').toLowerCase().includes(search));
 }
 export function selectedThread(items, id) { return items.find(item => item.id === id) ?? items[0] ?? null; }

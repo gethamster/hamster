@@ -32,3 +32,13 @@ test('denied browser localStorage getter falls back without throwing',()=>{
  assert.deepEqual(readThreadListPreference(()=>browser.localStorage),{view:'list',type:'all'});
  assert.equal(saveThreadListPreference(()=>browser.localStorage,{view:'tree',type:'all'}),false);
 });
+test('multiple types persist and keep matching descendants reachable in tree view',()=>{
+ const rows=[{id:'g',ownerId:'g',threadKind:'goal',parentThreadIds:[]},{id:'i',ownerId:'i',threadKind:'initiative',parentThreadIds:['g']},{id:'b',ownerId:'b',threadKind:'work',parentThreadIds:['i']}];
+ assert.deepEqual(projectThreadList(rows,'list',['goal','work']).map(entry=>entry.row.id),['g','b']);
+ assert.deepEqual(projectThreadList(rows,'tree',['work']).map(entry=>entry.row.id),['g','i','b']);
+ const data=new Map(); const storage={getItem:key=>data.get(key),setItem:(key,value)=>data.set(key,value)};
+ const preference={view:'list',type:['goal','work']};
+ assert.equal(saveThreadListPreference(storage,preference),true);
+ assert.deepEqual(readThreadListPreference(storage),preference);
+ assert.equal(saveThreadListPreference(storage,{view:'list',type:['unknown']}),false);
+});

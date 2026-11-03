@@ -3,7 +3,7 @@ import { request, post, operationId } from "./api";
 import { ListPanel } from "./components/ListPanel";
 import { SearchInput } from "./components/SearchInput";
 import { Button } from "./components/ui/button";
-import { knowledgeRoute, knowledgeHash, standingLabel } from "./knowledge.mjs";
+import { knowledgeRoute, knowledgeHash, standingLabel, knowledgeListPaths, mergeKnowledgeResults } from "./knowledge.mjs";
 import { Grid2X2, Plus, Table2, X } from "lucide-react";
 import { ListDisplay } from "./components/ListDisplay";
 import { FileList } from "./components/FileList";
@@ -22,7 +22,7 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
   const [route, setRoute] = useState(() => knowledgeRoute(window.location.hash));
   const [projects, setProjects] = useState<{ id: string; name: string }[]>([]);
   const [query, setQuery] = useState("");
-  const [standing, setStanding] = useState("");
+  const [standing, setStanding] = useState<string[]>([]);
   const [results, setResults] = useState<Summary[]>([]);
   const [creating, setCreating] = useState(false);
   const [layout, setLayout] = useListLayout("studio.knowledge-layout", "grid");
@@ -48,13 +48,10 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
   useEffect(() => {
     if (!route.project) return;
     const controller = new AbortController();
-    const base = `/api/v1/projects/${route.project}/knowledge`;
-    const path = query.trim()
-      ? `${base}/search?q=${encodeURIComponent(query)}${standing ? `&standing=${standing}` : ""}`
-      : `${base}/documents${standing ? `?standing=${standing}` : ""}`;
+    const paths = knowledgeListPaths(route.project, query, standing);
     const timer = setTimeout(() => {
-      void request<{ revision: string | null; results?: Summary[]; documents?: Summary[] }>(path, { signal: controller.signal })
-        .then(value => { setResults(value.results ?? value.documents ?? []); setError(""); })
+      void Promise.all(paths.map(path => request<{ results?: Summary[]; documents?: Summary[] }>(path, { signal: controller.signal })))
+        .then(values => { if (!controller.signal.aborted) { setResults(mergeKnowledgeResults(values, !!query.trim())); setError(""); } })
         .catch(failure => { if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Search failed."); });
     }, 200);
     return () => { clearTimeout(timer); controller.abort(); };
@@ -90,8 +87,8 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
       <ListPanel className="knowledge-page" title="Knowledge"
         actions={<Button variant="ghost" size="icon" aria-label="Add knowledge" disabled={!route.project} onClick={() => { setCreating(true); window.location.hash = knowledgeHash({ project: route.project }); }}><Plus size={18} /></Button>}
         search={<SearchInput label="Search knowledge" value={query} onChange={setQuery} />}
-        filters={{ ariaLabel: "Filter knowledge", value: standing, onChange: setStanding,
-          items: standings.map(([value, label]) => ({ value, label })) }}
+        filters={[{ ariaLabel: "Filter knowledge status", singularLabel: "Status", pluralLabel: "Statuses", values: standing, onChange: setStanding,
+          options: standings.filter(([value]) => value).map(([value, label]) => ({ value, label })) }]}
         pickers={projects.length ? [{ ariaLabel: "Project", value: route.project || "",
           onChange: project => { setCreating(false); window.location.hash = knowledgeHash({ project }); },
           options: projects.map(p => ({ value: p.id, label: p.name })) }] : []}
@@ -108,7 +105,7 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
         <div />
         <div className="panel-toolbar-actions"><Button variant="ghost" size="icon-sm" aria-label="Close knowledge" onClick={close}><X size={16} /></Button></div>
       </div>
-      {creating && route.project ? <KnowledgeEditor key={route.project} projectId={route.project} onCreated={id => { setCreating(false); setStanding(""); setQuery(""); setReload(value => value + 1); open(id); }} />
+      {creating && route.project ? <KnowledgeEditor key={route.project} projectId={route.project} onCreated={id => { setCreating(false); setStanding([]); setQuery(""); setReload(value => value + 1); open(id); }} />
         : view && view.document.id === route.doc ? <KnowledgeDocument view={view} rationale={rationale} setRationale={setRationale} pending={pending} open={open} decide={decide} />
         : route.doc && !error ? <p role="status">Loading…</p> : null}
     </Panel>

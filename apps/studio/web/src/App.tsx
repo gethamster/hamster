@@ -80,7 +80,7 @@ function WorkspaceApp() {
   const [notice,setNotice] = useState("");
   const [navigationKey,setNavigationKey] = useState(0);
   const [query,setQuery] = useState("");
-  const [filter,setFilter] = useState("All");
+  const [filter,setFilter] = useState<string[]>([]);
   const [group,setGroup] = useState("None");
   const [selected,setSelected] = useState<string|null>(()=>new URLSearchParams(window.location.hash.slice(1)).get("thread"));
   const [creating,setCreating] = useState(false);
@@ -95,7 +95,7 @@ function WorkspaceApp() {
   const userStorage={getItem:(key:string)=>localStorage.getItem(`studio:${session!.user.id}:${key}`),setItem:(key:string,value:string)=>localStorage.setItem(`studio:${session!.user.id}:${key}`,value)};
   const [listPreference,setListPreference] = useState(()=>readThreadListPreference(()=>userStorage));
 
-  function changeListPreference(patch:{view?:string;type?:string}) {
+  function changeListPreference(patch:{view?:string;type?:string | string[]}) {
     const next={...listPreference,...patch};setListPreference(next);
     if(!saveThreadListPreference(()=>userStorage,next)) hierarchyFeedback("Display preferences could not be saved.");
   }
@@ -133,12 +133,12 @@ function WorkspaceApp() {
   const contextResource=conversation?conversationResource(conversation):undefined;
   const workIntelligence=useIntelligence(orgId,contextResource,actualConversationId,section==="Threads"&&!!thread);
   const visibleNativeRecords=intelligence.records.filter(record=>{
-    const type=listPreference.type;
-    if(type!=="all"&&!(type==="goal"&&["goal","measure"].includes(record.kind))&&!(type==="initiative"&&record.kind==="initiative"))return false;
-    if(filter==="Pinned")return false;
-    if(filter==="Needs you"&&!intelligence.decisions.some(decision=>decision.targetId===record.id&&decision.respondentId===session.user.id&&decision.state==="pending"))return false;
-    if(filter==="Working"&&record.data?.state!=="active")return false;
-    if(filter==="Done"&&!["achieved","abandoned"].includes(record.data?.state))return false;
+    const types = Array.isArray(listPreference.type) ? listPreference.type : listPreference.type === "all" ? [] : [listPreference.type];
+    if(types.length && !types.some((type: string) => type === "goal" ? ["goal","measure"].includes(record.kind) : type === "initiative" && record.kind === "initiative")) return false;
+    const state = record.data?.state;
+    if(filter.length && !filter.some(value => value === "Needs you"
+      ? intelligence.decisions.some(decision=>decision.targetId===record.id&&decision.respondentId===session.user.id&&decision.state==="pending")
+      : value === "Working" ? state === "active" : value === "Done" && ["achieved","abandoned"].includes(state))) return false;
     return `${record.title} ${record.body||""}`.toLowerCase().includes(query.toLowerCase());
   });
   function openNativeRecord(id:string){setNativeRecordId(id);setSelected(null);setCreating(false);setSection("Threads");window.location.hash=new URLSearchParams({record:id}).toString();}
@@ -190,7 +190,7 @@ function WorkspaceApp() {
   async function create(){
     if(pending)return;setPending(true);
     const generation = organizationGeneration.current;
-    try{const parsed=parseThreadCommand(idea);const next=await post("/api/v1/threads",{orgId,projectId:projectId||undefined,idea:parsed.idea,threadKind:parsed.threadKind,parentThreadIds:newParent?[newParent]:[],operationId:operationId()});if(generation !== organizationGeneration.current)return;setItems(previous=>[next,...previous]);openThread(next.id);setQuery("");setFilter("All");setIdea("");}
+    try{const parsed=parseThreadCommand(idea);const next=await post("/api/v1/threads",{orgId,projectId:projectId||undefined,idea:parsed.idea,threadKind:parsed.threadKind,parentThreadIds:newParent?[newParent]:[],operationId:operationId()});if(generation !== organizationGeneration.current)return;setItems(previous=>[next,...previous]);openThread(next.id);setQuery("");setFilter([]);setIdea("");}
     catch(error){if(generation === organizationGeneration.current)hierarchyFeedback((error as Error).message);}finally{if(generation === organizationGeneration.current)setPending(false);}
   }
   return (
@@ -279,9 +279,13 @@ function WorkspaceApp() {
                 onChange={setQuery}
               />
             }
-            filters={{ ariaLabel: "Filter threads", value: filter, onChange: setFilter,
-              items: ["Needs you", "All", "Pinned", "Working", "Done"].map(value => ({ value, label: value })) }}
-            pickers={[{ ariaLabel: "Filter thread type", value: listPreference.type, onChange: type => changeListPreference({type}), options: [{value:"all",label:"All types"},{value:"goal",label:"Goals"},{value:"initiative",label:"Initiatives"},{value:"work",label:"Briefs"}] }]}
+            filters={[
+              { ariaLabel: "Filter thread status", singularLabel: "Status", pluralLabel: "Statuses", values: filter, onChange: setFilter,
+                options: ["Needs you", "Pinned", "Working", "Done"].map(value => ({ value, label: value })) },
+              { ariaLabel: "Filter thread type", singularLabel: "Type", pluralLabel: "Types",
+                values: Array.isArray(listPreference.type) ? listPreference.type : listPreference.type === "all" ? [] : [listPreference.type],
+                onChange: type => changeListPreference({type}), options: [{value:"goal",label:"Goals"},{value:"initiative",label:"Initiatives"},{value:"work",label:"Briefs"}] }
+            ]}
             toolbarActions={
               <ListDisplay view={listPreference.view} onView={view => changeListPreference({view})} group={group} onGroup={setGroup}
                 groups={["None", "Status", "Type"].map(value => ({ value, label: value }))} />
@@ -314,7 +318,7 @@ function WorkspaceApp() {
                     variant="outline"
                     onClick={() => {
                       setQuery("");
-                      setFilter("All");
+                      setFilter([]);
                       setGroup("None");
                       changeListPreference({type: "all"});
                     }}

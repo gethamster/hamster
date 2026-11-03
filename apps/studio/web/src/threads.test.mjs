@@ -30,3 +30,9 @@ test('Pinned filter includes pinned work regardless of status and respects searc
   assert.deepEqual(filterThreads(items, 'Pinned', '').map(item => item.id), ['1']);
   assert.equal(filterThreads(items, 'Pinned', 'brief').length, 0);
 });
+test('multiple status selections are combined and intersect with search', () => {
+  const items = [{id:'1',title:'First',state:'Working'}, {id:'2',title:'Second',state:'Done'}, {id:'3',title:'Third',state:'Needs you',pinned:true}];
+  assert.deepEqual(filterThreads(items,['Working','Done'],'').map(item=>item.id),['1','2']);
+  assert.deepEqual(filterThreads(items,['Working','Pinned'],'third').map(item=>item.id),['3']);
+  assert.equal(filterThreads(items,[],'').length,3);
+});
