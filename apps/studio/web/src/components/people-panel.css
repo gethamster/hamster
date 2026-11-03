@@ -6,5 +6,5 @@
 .person-details strong { font-weight: var(--weight-medium); }
 .person-details > span { color: var(--text-muted); font-size: var(--text-meta); line-height: var(--text-meta--line-height); }
 .people-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
-.people-heading h2 { margin: 0; font-family: var(--font-heading); font-size: var(--text-heading); line-height: var(--text-heading--line-height); font-weight: var(--weight-semibold); }
+.people-heading h2 { margin: 0; font: var(--font-section-heading); }
 .people-heading .panel-add-action { margin: 0; }

@@ -52,10 +52,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  font-family: var(--font-heading);
-  font-size: var(--text-heading);
-  line-height: var(--text-heading--line-height);
-  font-weight: var(--weight-semibold);
+  font: var(--font-section-heading);
 }
 .participant {
   display: flex;
@@ -185,10 +182,7 @@ textarea {
   padding: var(--space-2) 0;
 }
 .handoff-card h3 {
-  font-family: var(--font-heading);
-  font-size: var(--text-heading);
-  line-height: var(--text-heading--line-height);
-  font-weight: var(--weight-semibold);
+  font: var(--font-section-heading);
   margin: var(--space-3) 0;
 }
 .handoff-card > p {

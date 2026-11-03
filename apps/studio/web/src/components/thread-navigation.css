@@ -59,10 +59,7 @@
 }
 .thread-message-dialog-heading h2 {
   margin: 0;
-  font-family: var(--font-heading);
-  font-size: var(--text-heading);
-  line-height: var(--text-heading--line-height);
-  font-weight: var(--weight-semibold);
+  font: var(--font-section-heading);
 }
 @media (hover: none) {
   .thread-message-action {

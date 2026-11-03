@@ -95,10 +95,7 @@
   padding: var(--space-5) 0;
 }
 .wp-release-section h4 {
-  font-family: var(--font-heading);
-  font-size: var(--text-heading);
-  line-height: var(--text-heading--line-height);
-  font-weight: var(--weight-semibold);
+  font: var(--font-section-heading);
   margin: 0 0 var(--space-4);
   display: flex;
   gap: var(--space-2);

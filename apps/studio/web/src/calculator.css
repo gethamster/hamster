@@ -66,10 +66,7 @@
   gap: var(--space-3);
 }
 .calculator-header h2 {
-  font-family: var(--font-heading);
-  font-size: var(--text-heading);
-  line-height: var(--text-heading--line-height);
-  font-weight: var(--weight-semibold);
+  font: var(--font-section-heading);
   margin: 0;
 }
 .calculator-display {
