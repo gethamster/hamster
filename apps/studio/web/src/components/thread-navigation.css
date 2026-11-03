@@ -30,36 +30,26 @@
 .chat-message:hover .thread-message-action,
 .chat-message:focus-within .thread-message-action,
 .thread-message-action:hover,
-.thread-message-action:focus-within {
+.thread-message-action:focus-within,
+.thread-message-action:has([data-popup-open]) {
   opacity: 1;
 }
-.thread-message-dialog {
-  margin: auto;
-  padding: var(--space-5);
-  width: min(440px, calc(100vw - var(--space-8)));
-  max-height: calc(100dvh - var(--space-8));
-  overflow-y: auto;
-  border: 1px solid var(--stroke-default);
-  border-radius: var(--radius-panel);
-  background: var(--surface-control);
-  color: var(--text-primary);
+/* Surface and rows come from overlay.css. */
+.action-menu.thread-send-menu {
+  max-width: min(320px, calc(100vw - var(--space-8)));
 }
-.thread-message-dialog::backdrop {
-  background: var(--scrim);
+.thread-send-title,
+.thread-send-detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.thread-message-dialog-content {
-  display: grid;
-  gap: var(--space-3);
-}
-.thread-message-dialog-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-}
-.thread-message-dialog-heading h2 {
-  margin: 0;
-  font: var(--font-section-heading);
+/* The parent thread (or "Sending…") keeps up to 40% so a long title truncates first. */
+.thread-send-detail {
+  flex: none;
+  max-width: 40%;
+  color: var(--text-muted);
 }
 @media (hover: none) {
   .thread-message-action {
