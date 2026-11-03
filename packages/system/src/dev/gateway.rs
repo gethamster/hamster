@@ -338,13 +338,15 @@ pub fn ensure_vertex(layout: &Layout) -> Result<bool> {
             "--credential-key",
             "GOOGLE_VERTEX_AI_TOKEN",
         ];
-        if cli(layout, &rotate).is_err() {
-            // The stored grant expired (for example after `gcloud auth
-            // application-default login` again): re-seed it from the current ADC.
+        let refreshed = cli(layout, &rotate).or_else(|_| {
             reseed_vertex(layout)?;
-            cli(layout, &rotate)?;
+            cli(layout, &rotate)
+        });
+        if refreshed.is_err() {
+            eprintln!("[dev] Vertex credential refresh failed; Studio remains available for setup, but model access is not ready.");
         }
-        return Ok(true);
+        return Ok(refreshed.is_ok());
+
     }
     let (home, config) = gcloud_config()?;
     if !std::path::Path::new(&config)
