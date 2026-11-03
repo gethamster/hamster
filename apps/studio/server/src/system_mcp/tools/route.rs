@@ -1,0 +1,767 @@
+//! The router: the path grammar, every route a tool serves, and how a tool call becomes one
+//! Studio operation with its arguments.
+
+use super::*;
+
+/// Calls an agent is likely to guess on a path another verb serves, with the call that serves
+/// it. Checked before routing.
+pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 5] = [
+    (
+        Verb::Create,
+        &[Seg::Lit("threads"), THREAD, Seg::Lit("messages")],
+        None,
+        "message with path threads/<threadId>?key=<key> and the guidance as body",
+    ),
+    (
+        Verb::Create,
+        &[Seg::Lit("discovery"), INVOCATION, Seg::Lit("messages")],
+        None,
+        "message with path discovery/<invocationId>?key=<key> and the follow-up as body",
+    ),
+    (
+        Verb::Read,
+        &[Seg::Lit("knowledge")],
+        Some("q"),
+        "search with path knowledge?q=<words>",
+    ),
+    (
+        Verb::Read,
+        &[Seg::Lit("knowledge"), Seg::Lit("context")],
+        None,
+        "search with path knowledge/context and the feature request as body",
+    ),
+    (
+        Verb::Update,
+        &[Seg::Lit("discovery"), INVOCATION],
+        Some("state"),
+        "delete with path discovery/<invocationId> to cancel the ask",
+    ),
+];
+
+/// One segment of a route's path.
+pub(super) enum Seg {
+    /// This exact word.
+    Lit(&'static str),
+    /// A UUID, shown as `<name>` and passed as the argument `arg`.
+    Id {
+        name: &'static str,
+        arg: &'static str,
+    },
+    /// Any one segment, shown as `<name>` and passed as `arg`.
+    Name {
+        name: &'static str,
+        arg: &'static str,
+    },
+    /// The rest of the path, one or more segments, passed as `arg`.
+    Rest {
+        name: &'static str,
+        arg: &'static str,
+    },
+}
+
+/// A query name and the argument it sets.
+pub(super) enum Query {
+    Text(&'static str, &'static str),
+    Int(&'static str, &'static str),
+    /// Comma-joined values, passed as an array.
+    List(&'static str, &'static str),
+}
+
+impl Query {
+    pub(super) fn name(&self) -> &'static str {
+        match self {
+            Query::Text(name, _) | Query::Int(name, _) | Query::List(name, _) => name,
+        }
+    }
+
+    /// The operation argument this query sets.
+    pub(super) fn arg(&self) -> &'static str {
+        match self {
+            Query::Text(_, arg) | Query::Int(_, arg) | Query::List(_, arg) => arg,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Body {
+    None,
+    /// Passed as this argument; the call is refused without it.
+    Required(&'static str),
+    Optional(&'static str),
+}
+
+/// How a client safely retries a route after an uncertain or failed call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Retry {
+    /// A read changes nothing; it can simply run again.
+    Read,
+    /// A change keyed by `?key=` applies at most once per key.
+    Key,
+    /// Repeating the same call has no further effect.
+    Replay,
+}
+
+/// What a projected read returns when the parent result has no such field.
+#[derive(Clone, Copy)]
+pub(super) enum Empty {
+    List,
+    Map,
+}
+
+/// One verb on one path: the Studio operation it runs and how its arguments are built.
+pub(super) struct Route {
+    pub(super) verb: Verb,
+    /// Starts with the entity: `discovery`, `threads` or `knowledge`.
+    pub(super) path: &'static [Seg],
+    pub(super) operation: &'static str,
+    /// The argument `?key=` sets; required when present.
+    pub(super) key: Option<&'static str>,
+    pub(super) body: Body,
+    pub(super) query: &'static [Query],
+    /// A query name this route needs; a path's other routes take the call without it.
+    pub(super) requires: Option<&'static str>,
+    /// Return only this field of the operation's result.
+    pub(super) project: Option<(&'static str, Empty)>,
+}
+
+const THREAD: Seg = Seg::Id {
+    name: "threadId",
+    arg: "threadId",
+};
+const INVOCATION: Seg = Seg::Id {
+    name: "invocationId",
+    arg: "invocationId",
+};
+const DOCUMENT: Seg = Seg::Id {
+    name: "documentId",
+    arg: "id",
+};
+const LIMIT: Query = Query::Int("limit", "limit");
+const REVISION: Query = Query::Text("revision", "revision");
+const STANDING: Query = Query::Text("standing", "standing");
+
+/// A `read` route with no key, body or query: the base every route overrides.
+const fn base(path: &'static [Seg], operation: &'static str) -> Route {
+    Route {
+        verb: Verb::Read,
+        path,
+        operation,
+        key: None,
+        body: Body::None,
+        query: &[],
+        requires: None,
+        project: None,
+    }
+}
+
+pub(super) static ROUTES: [Route; 19] = [
+    base(&[Seg::Lit("threads")], "threads.list"),
+    base(&[Seg::Lit("threads"), THREAD], "team.get"),
+    Route {
+        project: Some(("questions", Empty::List)),
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("questions")],
+            "team.get",
+        )
+    },
+    Route {
+        project: Some(("deliveries", Empty::List)),
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("deliveries")],
+            "team.get",
+        )
+    },
+    Route {
+        verb: Verb::Message,
+        key: Some("operationId"),
+        body: Body::Required("message"),
+        ..base(&[Seg::Lit("threads"), THREAD], "team.message")
+    },
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        body: Body::Required("answer"),
+        ..base(
+            &[
+                Seg::Lit("threads"),
+                THREAD,
+                Seg::Lit("questions"),
+                Seg::Id {
+                    name: "questionId",
+                    arg: "questionId",
+                },
+            ],
+            "team.answer",
+        )
+    },
+    // A retry is a new keyed record (`team_delivery_retries`), and for failed work a new
+    // delivery; the retried delivery itself is not always the one that changes.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        ..base(
+            &[
+                Seg::Lit("threads"),
+                THREAD,
+                Seg::Lit("deliveries"),
+                Seg::Id {
+                    name: "deliveryId",
+                    arg: "deliveryId",
+                },
+                Seg::Lit("retries"),
+            ],
+            "team.retry",
+        )
+    },
+    Route {
+        verb: Verb::Create,
+        key: Some("idempotencyKey"),
+        body: Body::Required("message"),
+        ..base(&[Seg::Lit("discovery")], "chief.start")
+    },
+    Route {
+        verb: Verb::Message,
+        key: Some("idempotencyKey"),
+        body: Body::Required("message"),
+        ..base(
+            &[
+                Seg::Lit("discovery"),
+                Seg::Id {
+                    name: "invocationId",
+                    arg: "continueInvocationId",
+                },
+            ],
+            "chief.start",
+        )
+    },
+    base(&[Seg::Lit("discovery"), INVOCATION], "chief.get"),
+    Route {
+        project: Some(("inputRequests", Empty::Map)),
+        ..base(
+            &[Seg::Lit("discovery"), INVOCATION, Seg::Lit("requests")],
+            "chief.get",
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        body: Body::Optional("text"),
+        query: &[Query::Text("option", "optionId")],
+        ..base(
+            &[
+                Seg::Lit("discovery"),
+                INVOCATION,
+                Seg::Lit("requests"),
+                Seg::Name {
+                    name: "requestId",
+                    arg: "requestId",
+                },
+            ],
+            "chief.update",
+        )
+    },
+    Route {
+        verb: Verb::Delete,
+        ..base(&[Seg::Lit("discovery"), INVOCATION], "chief.cancel")
+    },
+    Route {
+        verb: Verb::Search,
+        query: &[Query::Text("q", "query"), STANDING, LIMIT, REVISION],
+        requires: Some("q"),
+        ..base(&[Seg::Lit("knowledge")], "knowledge.search")
+    },
+    Route {
+        query: &[Query::List("type", "types"), STANDING, LIMIT, REVISION],
+        ..base(&[Seg::Lit("knowledge")], "knowledge.list")
+    },
+    Route {
+        verb: Verb::Search,
+        body: Body::Required("request"),
+        query: &[Query::List("seed", "seeds"), REVISION],
+        ..base(
+            &[Seg::Lit("knowledge"), Seg::Lit("context")],
+            "knowledge.context",
+        )
+    },
+    Route {
+        query: &[
+            Query::Int("depth", "depth"),
+            Query::List("rel", "rels"),
+            Query::Text("direction", "direction"),
+            LIMIT,
+            REVISION,
+        ],
+        ..base(
+            &[Seg::Lit("knowledge"), DOCUMENT, Seg::Lit("links")],
+            "knowledge.neighbors",
+        )
+    },
+    Route {
+        query: &[REVISION],
+        ..base(&[Seg::Lit("knowledge"), DOCUMENT], "knowledge.get")
+    },
+    Route {
+        query: &[REVISION],
+        ..base(
+            &[
+                Seg::Lit("knowledge"),
+                Seg::Rest {
+                    name: "document path",
+                    arg: "path",
+                },
+            ],
+            "knowledge.get",
+        )
+    },
+];
+
+impl Route {
+    /// `message threads/<threadId>`, as every message names a route.
+    pub(super) fn label(&self) -> String {
+        let path: Vec<String> = self
+            .path
+            .iter()
+            .map(|seg| match seg {
+                Seg::Lit(word) => (*word).to_owned(),
+                Seg::Id { name, .. } | Seg::Name { name, .. } | Seg::Rest { name, .. } => {
+                    format!("<{name}>")
+                }
+            })
+            .collect();
+        format!("{} {}", self.verb.name(), path.join("/"))
+    }
+
+    /// The ontology section this route belongs to: its path's first word.
+    pub(super) fn entity(&self) -> &'static str {
+        match self.path.first() {
+            Some(Seg::Lit(word)) => word,
+            _ => unreachable!("every route's path starts with its entity"),
+        }
+    }
+
+    /// How a client retries it: a read runs again, a keyed change replays by its key, and
+    /// the remaining changes replay by their content.
+    pub(super) fn retry(&self) -> Retry {
+        match (self.key, self.verb) {
+            (Some(_), _) => Retry::Key,
+            (None, Verb::Read | Verb::Search) => Retry::Read,
+            (None, _) => Retry::Replay,
+        }
+    }
+
+    /// A placeholder whose segment is not the UUID it names.
+    fn malformed<'c>(captured: &'c [(&'static Seg, String)]) -> Option<(&'static str, &'c str)> {
+        captured.iter().find_map(|(seg, value)| match seg {
+            Seg::Id { name, .. } if uuid::Uuid::parse_str(value).is_err() => {
+                Some((*name, value.as_str()))
+            }
+            _ => None,
+        })
+    }
+}
+
+/// The segments a path's placeholders captured, when the path has this shape.
+pub(super) fn shape(
+    path: &'static [Seg],
+    segments: &[&str],
+) -> Option<Vec<(&'static Seg, String)>> {
+    let mut captured = Vec::new();
+    let mut rest = segments;
+    for seg in path {
+        match seg {
+            Seg::Lit(word) => {
+                let (first, tail) = rest.split_first()?;
+                if first != word {
+                    return None;
+                }
+                rest = tail;
+            }
+            Seg::Id { .. } | Seg::Name { .. } => {
+                let (first, tail) = rest.split_first()?;
+                captured.push((seg, (*first).to_owned()));
+                rest = tail;
+            }
+            Seg::Rest { .. } => {
+                if rest.is_empty() {
+                    return None;
+                }
+                captured.push((seg, rest.join("/")));
+                rest = &[];
+            }
+        }
+    }
+    rest.is_empty().then_some(captured)
+}
+
+/// The route a tool call names, with the operation's arguments. A tool error when the path,
+/// verb, key, body or query does not fit any route.
+pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
+    static INPUTS: LazyLock<Vec<jsonschema::Validator>> = LazyLock::new(|| {
+        Verb::ALL
+            .iter()
+            .map(|verb| {
+                jsonschema::validator_for(&verb.input_schema()).expect("static tool schema")
+            })
+            .collect()
+    });
+    if verb == Verb::Search && arguments.get("query").is_some() {
+        return Err(invalid(
+            "search takes a path, not {query}.",
+            r#"Call search with path knowledge?q=<words> (for example {"path": "knowledge?q=checkout"}), or knowledge/context with the feature request as body."#,
+            section("knowledge"),
+        ));
+    }
+    // read's and delete's schemas take no body, but a call with one is checked after the path,
+    // so a call that moved (read knowledge/context with the request) is told where it went.
+    let without_body;
+    let checked = if matches!(verb, Verb::Read | Verb::Delete) && arguments.get("body").is_some() {
+        let mut fields = arguments.clone();
+        if let Some(fields) = fields.as_object_mut() {
+            fields.remove("body");
+        }
+        without_body = fields;
+        &without_body
+    } else {
+        arguments
+    };
+    let issues: Vec<String> = INPUTS[verb as usize]
+        .iter_errors(checked)
+        .map(|e| e.to_string())
+        .collect();
+    if !issues.is_empty() {
+        return Err(invalid(
+            &format!(
+                "Invalid arguments for {}: {}",
+                verb.name(),
+                issues.join("; ")
+            ),
+            r#"Pass path, and body where the ontology says a path takes one. Read path "/" for every path."#,
+            section("How to call"),
+        ));
+    }
+    let raw = arguments["path"].as_str().unwrap_or_default();
+    let body = arguments["body"]
+        .as_str()
+        .filter(|body| !body.trim().is_empty());
+    if raw.contains('#') {
+        return Err(invalid(
+            &format!("{raw} contains #, which a path can't hold."),
+            "Percent-encode it as %23 (for example knowledge/notes%23draft.md) and call again.",
+            section("How to call"),
+        ));
+    }
+    let (path, query) = raw.split_once('?').unwrap_or((raw, ""));
+    let Some(decoded) = path
+        .trim_matches('/')
+        .split('/')
+        .map(percent_decode)
+        .collect::<Option<Vec<String>>>()
+    else {
+        return Err(invalid(
+            &format!("{path} has a malformed percent escape."),
+            "Write each escape as % and two hex digits of UTF-8 (%3F for ?, %23 for #, %25 for %) and call again.",
+            section("How to call"),
+        ));
+    };
+    let segments: Vec<&str> = decoded.iter().map(String::as_str).collect();
+    if segments == [""] {
+        return if verb == Verb::Read && body.is_none() {
+            Ok(Resolved::Ontology)
+        } else if verb == Verb::Read {
+            Err(invalid(
+                "read / takes no body.",
+                r#"Call read with path "/" and no body."#,
+                section("How to call"),
+            ))
+        } else {
+            Err(misrouted(
+                "method_not_allowed",
+                405,
+                &format!(r#"{} / is not allowed; "/" takes read."#, verb.name()),
+                r#"Read path "/" for every path, then call a verb on one of them."#,
+                &[Verb::Read],
+                section("How to call"),
+            ))
+        };
+    }
+    // The query decodes like the path: `%XX` escapes only, so `+` stays a plus.
+    let Some(pairs) = query
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+            Some((percent_decode(name)?, percent_decode(value)?))
+        })
+        .collect::<Option<Vec<(String, String)>>>()
+    else {
+        return Err(invalid(
+            &format!("?{query} has a malformed percent escape."),
+            "Write each escape as % and two hex digits of UTF-8 (%26 for &, %23 for #, %25 for %) and call again.",
+            section("How to call"),
+        ));
+    };
+    if let Some((repeated, _)) = pairs
+        .iter()
+        .enumerate()
+        .find(|(at, (name, _))| pairs[..*at].iter().any(|(given, _)| given == name))
+        .map(|(_, pair)| pair)
+    {
+        return Err(invalid(
+            &format!("?{repeated} is given more than once in {path}."),
+            &format!("Pass ?{repeated} once and call again."),
+            section("How to call"),
+        ));
+    }
+    let has = |name: &str| pairs.iter().any(|(given, _)| given == name);
+    if let Some((moved, _, _, to)) = MOVED.iter().find(|(moved, path, needs, _)| {
+        *moved == verb && shape(path, &segments).is_some() && needs.is_none_or(has)
+    }) {
+        let allow = Verb::parse(to.split(' ').next().unwrap_or_default());
+        return Err(misrouted(
+            "method_not_allowed",
+            405,
+            &format!("{} {path} moved: {to}.", moved.name()),
+            &format!("Use {to}. Read path \"/\" for every path."),
+            allow.as_slice(),
+            section(segments[0]),
+        ));
+    }
+    let shaped: Vec<(&'static Route, Vec<(&'static Seg, String)>)> = ROUTES
+        .iter()
+        .filter_map(|route| Some((route, shape(route.path, &segments)?)))
+        .collect();
+    let entity = ROUTES
+        .iter()
+        .map(Route::entity)
+        .find(|entity| segments[0] == *entity);
+    let Some(entity) = entity else {
+        return Err(misrouted(
+            "not_found",
+            404,
+            &format!("No path {path} exists. Paths start with discovery, threads or knowledge."),
+            r#"Read path "/" for every path. If the person asked for new work no path offers, create discovery?key=<key> with it in body."#,
+            &[],
+            section("How to call"),
+        ));
+    };
+    if shaped.is_empty() {
+        return Err(misrouted(
+            "not_found",
+            404,
+            &format!("No path {path} exists under {entity}."),
+            &format!(
+                "Use one of the {entity} paths in ontology, or read path \"/\" for every path."
+            ),
+            &[],
+            section(entity),
+        ));
+    }
+    let verbed: Vec<&(&'static Route, Vec<(&'static Seg, String)>)> = shaped
+        .iter()
+        .filter(|(route, _)| route.verb == verb)
+        .collect();
+    if verbed.is_empty() {
+        let allow: Vec<Verb> = Verb::ALL
+            .into_iter()
+            .filter(|verb| shaped.iter().any(|(route, _)| route.verb == *verb))
+            .collect();
+        let names: Vec<&str> = allow.iter().map(|verb| verb.name()).collect();
+        let recovery = match (entity, verb) {
+            ("threads", Verb::Create) => "Threads start through the Discovery agent: create discovery?key=<key> with the request in body.".to_owned(),
+            ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => "Knowledge changes go through the Discovery agent: create discovery?key=<key> with the change in body. Accepting a proposal is a person's decision in Studio; give them the studioUrl.".to_owned(),
+            _ => format!("Use {} on this path, or another path from ontology.", names.join(" or ")),
+        };
+        return Err(misrouted(
+            "method_not_allowed",
+            405,
+            &format!(
+                "{} {path} is not allowed; {path} takes {}.",
+                verb.name(),
+                names.join(" or ")
+            ),
+            &recovery,
+            &allow,
+            section(entity),
+        ));
+    }
+    // A path's routes for one verb differ only in placeholder kind (a document ID or a
+    // document path), so the first whose IDs parse wins.
+    let fits = verbed
+        .iter()
+        .find(|(_, captured)| Route::malformed(captured).is_none())
+        .copied()
+        .unwrap_or(verbed[0]);
+    let (route, captured) = (fits.0, &fits.1);
+    let label = route.label();
+    let ontology = section(route.entity());
+    if let Some(name) = route.requires
+        && !has(name)
+    {
+        return Err(invalid(
+            &format!("{label} needs ?{name}=<…>."),
+            &format!("Add ?{name}=<…> to the path and call again."),
+            ontology,
+        ));
+    }
+    if let Some((name, value)) = Route::malformed(captured) {
+        return Err(invalid(
+            &format!("{value} is not a {name} in {label}."),
+            &format!("Use the {name} a result gave you."),
+            ontology,
+        ));
+    }
+    let mut args = serde_json::Map::new();
+    for (seg, value) in captured {
+        if let Seg::Id { arg, .. } | Seg::Name { arg, .. } | Seg::Rest { arg, .. } = seg {
+            args.insert((*arg).into(), json!(value));
+        }
+    }
+    for (name, value) in &pairs {
+        if name == "key" && route.key.is_some() {
+            args.insert(route.key.unwrap_or_default().into(), json!(value));
+            continue;
+        }
+        let Some(query) = route.query.iter().find(|query| query.name() == name) else {
+            let mut names: Vec<&str> = route.query.iter().map(Query::name).collect();
+            if route.key.is_some() {
+                names.insert(0, "key");
+            }
+            let takes = if names.is_empty() {
+                "no query".to_owned()
+            } else {
+                format!("only {}", names.join(", "))
+            };
+            return Err(invalid(
+                &format!("{label} takes {takes}; ?{name} is not one of them."),
+                "Remove it, or correct its name, and call again.",
+                ontology,
+            ));
+        };
+        let value = match query {
+            Query::Text(_, _) => json!(value),
+            Query::Int(_, _) => match value.parse::<i64>() {
+                Ok(number) => json!(number),
+                Err(_) => {
+                    return Err(invalid(
+                        &format!("?{name} must be a whole number in {label}."),
+                        "Correct it and call again.",
+                        ontology,
+                    ));
+                }
+            },
+            Query::List(_, _) => json!(
+                value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|item| !item.is_empty())
+                    .collect::<Vec<_>>()
+            ),
+        };
+        args.insert(query.arg().into(), value);
+    }
+    if let Some(key) = route.key
+        && !args.contains_key(key)
+    {
+        return Err(invalid(
+            &format!("{label} needs ?key=<key>."),
+            KEY_RECOVERY,
+            ontology,
+        ));
+    }
+    match (route.body, body) {
+        (Body::None, Some(_)) => {
+            return Err(invalid(
+                &format!("{label} takes no body."),
+                "Call again without body; this path takes everything it needs from the path.",
+                ontology,
+            ));
+        }
+        (Body::Required(_), None) => {
+            return Err(invalid(
+                &format!("{label} needs a body."),
+                "Write what you want in body, in plain Markdown, and call again.",
+                ontology,
+            ));
+        }
+        (Body::Required(arg) | Body::Optional(arg), Some(body)) => {
+            args.insert(arg.into(), json!(body));
+        }
+        _ => {}
+    }
+    let mut arguments = Value::Object(args);
+    if route.operation == "chief.update" {
+        // One answer per call: the request named by the path, answered by option or text.
+        let mut response = json!({"requestId": arguments["requestId"].take()});
+        for field in ["optionId", "text"] {
+            if let Some(value) = arguments.as_object_mut().and_then(|a| a.remove(field)) {
+                response[field] = value;
+            }
+        }
+        if response.get("optionId").is_none() && response.get("text").is_none() {
+            return Err(invalid(
+                &format!("{label} needs your answer in body, or ?option=<optionId>."),
+                "Pass the answer as body, or the chosen option's id as ?option=, and call again.",
+                ontology,
+            ));
+        }
+        arguments = json!({"invocationId": arguments["invocationId"], "responses": [response]});
+    }
+    let issues: Vec<String> = validator(route.operation)
+        .iter_errors(&arguments)
+        .map(|error| {
+            let at = error
+                .instance_path()
+                .as_str()
+                .trim_start_matches('/')
+                .to_owned();
+            let term = term(route, at.split('/').next().unwrap_or_default());
+            if at.is_empty() {
+                error.to_string()
+            } else {
+                format!("{term}: {error}")
+            }
+        })
+        .collect();
+    if !issues.is_empty() {
+        return Err(invalid(
+            &format!("Invalid input for {label}: {}", issues.join("; ")),
+            "Correct what the message names and call again.",
+            ontology,
+        ));
+    }
+    Ok(Resolved::Call(Call { route, arguments }))
+}
+
+/// Text escaped for a path or query, the inverse of `percent_decode`: every byte but ASCII
+/// letters, digits and `-._~` becomes `%XX`.
+pub(super) fn percent_encode(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                char::from(byte).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
+/// A path segment or query part with its `%XX` escapes decoded, so a document named with `?`,
+/// `#` or `%` is reachable by path. `None` for a malformed escape or a result that is not UTF-8.
+fn percent_decode(segment: &str) -> Option<String> {
+    let bytes = segment.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%' {
+            let hex = bytes.get(at + 1..at + 3)?;
+            if !hex.iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
+            decoded.push(u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?);
+            at += 3;
+        } else {
+            decoded.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
+}

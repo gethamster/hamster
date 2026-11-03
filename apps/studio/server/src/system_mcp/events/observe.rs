@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::system_mcp::tools::{DISCOVERY_UNTRUSTED, THREAD_UNTRUSTED};
+
 /// Longest piece of agent-written text a payload carries, in characters.
 pub const TEXT_LIMIT: usize = 4000;
 
@@ -84,7 +86,6 @@ pub fn invocation_payload(change: &str, status: &Value) -> Value {
     };
     object.remove("pollAfterMs");
     object.insert("change".into(), json!(change));
-    let mut untrusted = Vec::new();
     if let Some(result) = object.get_mut("result") {
         let text_only = result
             .as_object()
@@ -98,11 +99,9 @@ pub fn invocation_payload(change: &str, status: &Value) -> Value {
                 *result = json!({"text": kept, "truncated": true});
             }
         }
-        untrusted.push("result");
     }
     if let Some(error) = object.get_mut("error") {
         truncate_field(error, "message");
-        untrusted.push("error");
     }
     if let Some(requests) = object
         .get_mut("inputRequests")
@@ -111,10 +110,13 @@ pub fn invocation_payload(change: &str, status: &Value) -> Value {
         for request in requests.values_mut() {
             truncate_field(request, "prompt");
         }
-        untrusted.push("inputRequests");
     }
-    if !untrusted.is_empty() {
-        object.insert("untrusted".into(), json!(untrusted));
+    let carried: Vec<&str> = DISCOVERY_UNTRUSTED
+        .into_iter()
+        .filter(|field| object.contains_key(*field))
+        .collect();
+    if !carried.is_empty() {
+        object.insert("untrusted".into(), json!(carried));
     }
     data
 }
@@ -215,8 +217,12 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
         "questions": questions,
         "results": results,
         "deliveries": deliveries,
-        "untrusted": ["progress", "questions"],
     });
+    let carried: Vec<&str> = THREAD_UNTRUSTED
+        .into_iter()
+        .filter(|field| data.get(field).is_some())
+        .collect();
+    data["untrusted"] = json!(carried);
     if cut {
         data["progressTruncated"] = json!(true);
     }
@@ -338,6 +344,9 @@ mod tests {
             json!({"fileId":"f","title":"Delivery result","path":"x.md","revision":"r"})
         );
         assert_eq!(data["deliveries"], json!([{"id":"e","state":"exhausted"}]));
-        assert_eq!(data["untrusted"], json!(["progress", "questions"]));
+        assert_eq!(
+            data["untrusted"],
+            json!(["results", "progress", "questions"])
+        );
     }
 }

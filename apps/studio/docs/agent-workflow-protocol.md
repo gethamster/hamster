@@ -13,19 +13,20 @@ the `?query`, with `?`, `#` and `%` percent-encoded and each query name given on
 agent that receives it (required for `message`); `read` and `delete` take none, and a path
 that takes no body refuses one. `create` makes something new (an ask, a delivery retry);
 `read` reads one thing or lists a collection; `update` changes something that exists (an
-answer); `delete` removes or ends something (cancelling an ask); `search` finds knowledge by
-words or by a feature request; `message` sends a message to an agent conversation (a thread
-or an ask).
+answer); `delete` removes or ends something (its one path is the cancel call for an ask);
+`search` finds knowledge by words or by a feature request; `message` sends a message to an
+agent conversation (a thread or an ask).
 
 Each tool has a `title`, explicit hints for the worst effect of any path it serves, and
 `_meta["anthropic/alwaysLoad"]: true` so clients that defer tool definitions behind a
 tool search still load it. `search` and `read` are read-only and closed-world;
 `create`, `update` and `message` are destructive and open-world, because they start or
 resume agent turns (an ask, a follow-up, steering, a retry, an answer) that can fetch from
-the web and write knowledge checkpoints. `delete` is destructive and closed-world: it
-cancels an ask inside Studio. Every tool is idempotent: each change is keyed by
-the `?key=` in its path or replays by its content, so the same arguments have no further
-effect. A unit test classifies every route's effect and fails when a route exceeds its
+the web and write knowledge checkpoints. `delete` is destructive and closed-world: it is the
+cancel call for an ask, inside Studio, though today it stops nothing. Every tool is
+idempotent: each change is keyed by the `?key=` in its path or replays by its content, so
+the same arguments have no further effect. A unit test classifies every route's effect and
+fails when a route exceeds its
 tool's hints. Clients differ in how they use hints: VS Code, Codex and ChatGPT skip the
 approval prompt for read-only tools; Claude Code uses `readOnlyHint` and
 `idempotentHint` only to run calls in parallel and to repeat a call that was pending when
@@ -48,26 +49,8 @@ returned and says the types couldn't be read.
 
 ## Paths
 
-| Entity | Verb | Path | Body |
-| --- | --- | --- | --- |
-| discovery | create | `discovery?key=<key>` | the ask |
-| | message | `discovery/<invocationId>?key=<key>` | the follow-up |
-| | read | `discovery/<invocationId>` | |
-| | read | `discovery/<invocationId>/requests` | |
-| | update | `discovery/<invocationId>/requests/<requestId>[?option=<optionId>]` | the answer, unless `?option` is given |
-| | delete | `discovery/<invocationId>` | |
-| threads | read | `threads` | |
-| | read | `threads/<threadId>` | |
-| | read | `threads/<threadId>/questions` | |
-| | read | `threads/<threadId>/deliveries` | |
-| | message | `threads/<threadId>?key=<key>` | guidance for the thread's agent |
-| | update | `threads/<threadId>/questions/<questionId>?key=<key>` | the answer |
-| | create | `threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>` | |
-| knowledge | search | `knowledge?q=<words>[&standing=…][&limit=1-50][&revision=<revision>]` | |
-| | search | `knowledge/context[?seed=<documentId>,<documentId>][&revision=<revision>]` | the feature request |
-| | read | `knowledge[?type=<type>,<type>][&standing=accepted][&limit=1-500][&revision=<revision>]` | |
-| | read | `knowledge/<documentId>` or `knowledge/<document path>`, e.g. `knowledge/notes/checkout.md` | |
-| | read | `knowledge/<documentId>/links[?depth=1-4][&rel=…][&direction=in\|out\|both][&limit=1-100]` | |
+[`ontology.md`](../server/src/system_mcp/ontology.md) lists every path, with its body and
+query names; a test checks that it and the router's routes match exactly.
 
 A retry is a `create`: each call records a new keyed retry, and for failed work sends the
 latest message again as a new delivery, so the retried delivery is not always the record
@@ -143,8 +126,9 @@ copies the session's latest events into Studio first.
 
 `update discovery/<invocationId>/requests/<requestId>` answers one of the agent's
 questions, with the answer as `body` or `?option=<optionId>`; use one call per request.
-The same ask continues. `delete discovery/<invocationId>` cancels the ask: a finished ask
-is returned unchanged, and cancelling a running turn is not supported yet (`conflict`).
+The same ask continues. `delete discovery/<invocationId>` is the cancel call, and today it
+stops nothing: a finished ask comes back unchanged, and an ask still working or waiting for
+input is refused with `conflict`, because stopping a running turn isn't supported yet.
 
 An ask does not stay `working` forever. It fails with `error.reason` and
 `error.recovery` when its session ends before answering (`session_ended`), when

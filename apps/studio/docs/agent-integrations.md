@@ -58,7 +58,7 @@ Public installation routing must preserve the authenticated Adam ingress and kee
 
 ## Shared workflow
 
-System's MCP tools (see [agent-workflow-protocol.md](agent-workflow-protocol.md)) call Studio's owning operations under the member's grant: `discovery_*` asks the Discovery agent, which runs in the team workspace sandbox; `knowledge_*` reads published knowledge; `thread_*` follows and steers delivery threads. Studio never runs an agent itself.
+System's MCP tools (see [agent-workflow-protocol.md](agent-workflow-protocol.md)) call Studio's owning operations under the member's grant: `create`, `read`, `update`, `delete`, `search` and `message`, each over a `discovery`, `threads` or `knowledge` path from [`ontology.md`](../server/src/system_mcp/ontology.md). Asks go to the Discovery agent, which runs in the team workspace sandbox; knowledge is read-only; delivery threads are followed and steered. Studio never runs an agent itself.
 
 The branch-agent example qualifies the adapter locally while the native System agent owns the application runtime. Its model tool set disables ambient shell, filesystem, web, and subagent tools. Connector discovery also rejects; document operations and delegated workflow calls use the existing Studio authorization boundary. Publish reusable Adam transport/protocol changes and Studio integration changes through their owning repositories, then coordinate native-agent adoption before changing an installed runtime.
 

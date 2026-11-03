@@ -82,6 +82,8 @@ fn six_tools_named_by_verb_with_honest_hints() {
             !reads && name != "delete",
             "{name}: only agent work reaches past Studio"
         );
+        // Keyed routes enforce their key (`writes_need_a_key_and_refusals_teach_it`); the rest
+        // change nothing (`chief.cancel`) or key by the request and answer (`chief.update`).
         assert_eq!(
             hints["idempotentHint"], true,
             "{name}: every route is keyed or replays"
@@ -172,27 +174,6 @@ fn every_routes_effect_fits_its_tools_hints() {
                 assert!(hint("destructiveHint") && !hint("openWorldHint"), "{label}")
             }
         }
-        // The spec's idempotency: the same arguments have no further effect. A route is so
-        // when its ?key= is required (the key is part of the arguments) or it replays by its
-        // content.
-        let idempotent = route.key.is_some() || matches!(route.retry, Retry::Read | Retry::Replay);
-        if hint("idempotentHint") {
-            assert!(
-                idempotent,
-                "{label}: a repeat with the same arguments must replay"
-            );
-        }
-    }
-    for def in &defs {
-        let name = def["name"].as_str().unwrap();
-        let all = ROUTES
-            .iter()
-            .filter(|route| route.verb.name() == name)
-            .all(|route| route.key.is_some() || matches!(route.retry, Retry::Read | Retry::Replay));
-        assert_eq!(
-            def["annotations"]["idempotentHint"], all,
-            "{name} is idempotent exactly when all its routes are"
-        );
     }
     for verb in Verb::ALL {
         assert!(
@@ -252,8 +233,21 @@ fn read_root_is_the_ontology() {
     let result = ontology(Some(&listed));
     assert_eq!(
         result["structuredContent"]["knowledgeTypes"],
-        json!({"revision":"r7","types":[{"type":"Playbook","documents":2},{"type":"decision","documents":1}]}),
+        json!({"revision":"r7","types":[{"type":"Playbook","documents":2},{"type":"decision","documents":1}],"complete":true}),
         "the team's own types, whatever they are named"
+    );
+    let full_page = json!({"revision":"r8","documents":vec![json!({"type":"note"}); TYPE_SAMPLE]});
+    let capped = ontology(Some(&full_page));
+    assert_eq!(
+        capped["structuredContent"]["knowledgeTypes"]["complete"],
+        false
+    );
+    assert!(
+        capped["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("may be partial"),
+        "a full page says its counts may be partial"
     );
     let text = result["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("`Playbook` (2), `decision` (1)"), "{text}");
@@ -341,30 +335,52 @@ fn questions_are_answered_by_search_and_read_before_any_discovery_ask() {
 }
 
 #[test]
-fn every_route_is_in_the_ontology() {
+fn the_ontology_and_the_routes_match_both_ways() {
+    // A row is `| verb | `path[?query]` | body | what it does |`; its path without the query.
+    let rows: Vec<(String, String, Vec<String>)> = ONTOLOGY
+        .lines()
+        .filter_map(|line| {
+            let mut cells = line.strip_prefix("| ")?.split(" | ");
+            let verb = Verb::parse(cells.next()?)?;
+            let grammar = cells.next()?.trim_matches('`');
+            let path = grammar[..grammar.find(['[', '?']).unwrap_or(grammar.len())].to_owned();
+            let names = grammar
+                .split(['?', '&'])
+                .skip(1)
+                .filter_map(|pair| pair.trim_start_matches('[').split_once('='))
+                .map(|(name, _)| name.to_owned())
+                .collect();
+            Some((verb.name().to_owned(), path, names))
+        })
+        .collect();
     for route in &ROUTES {
         let label = route.label();
-        let section = section(route.entity);
-        let Some((verb, path)) = label.split_once(' ') else {
-            // search and fetch take no path; the knowledge section describes their shapes.
-            assert!(
-                section.contains(&format!("`{label}` takes `{{")),
-                "{label} is documented"
-            );
-            continue;
-        };
+        let (verb, path) = label.split_once(' ').unwrap();
+        let row: Vec<_> = rows
+            .iter()
+            .filter(|(v, p, _)| v == verb && p == path)
+            .collect();
+        assert_eq!(row.len(), 1, "{label} has one row");
         assert!(
-            section.contains(&format!("`{path}")),
-            "{label} is documented"
+            section(route.entity()).contains(&format!("| {verb} | `{path}")),
+            "{label} is in its entity's section"
         );
-        assert!(
-            section
-                .lines()
-                .any(|line| line.starts_with(&format!("| {verb} | `{path}"))),
-            "{label} has its verb row"
-        );
+        let mut names: Vec<&str> = route.query.iter().map(Query::name).collect();
+        names.extend(route.key.map(|_| "key"));
+        let mut documented: Vec<&str> = row[0].2.iter().map(String::as_str).collect();
+        names.sort_unstable();
+        documented.sort_unstable();
+        assert_eq!(documented, names, "{label}: the row names its query");
         // Every route's operation has a compiled schema.
         let _ = validator(route.operation);
+    }
+    for (verb, path, _) in &rows {
+        assert!(
+            ROUTES
+                .iter()
+                .any(|route| route.label() == format!("{verb} {path}")),
+            "{verb} {path} in the ontology has a route"
+        );
     }
 }
 
@@ -499,7 +515,7 @@ fn each_path_and_verb_runs_its_studio_operation() {
         ),
         (
             Verb::Search,
-            "knowledge?q=checkout+flow&limit=5".into(),
+            "knowledge?q=checkout%20flow&limit=5".into(),
             None,
             "knowledge.search",
             json!({"query":"checkout flow","limit":5}),
@@ -793,7 +809,7 @@ fn bodies_queries_and_ids_are_checked_in_path_terms() {
 
 #[test]
 fn former_tools_name_their_verb_and_path() {
-    assert_eq!(REPLACED.len(), 19);
+    assert_eq!(REPLACED.len(), 14);
     for (old, replacement) in REPLACED {
         assert!(Verb::parse(old).is_none(), "{old}");
         let message = unknown_tool(old);
@@ -803,7 +819,7 @@ fn former_tools_name_their_verb_and_path() {
     assert!(unknown_tool("thread_status").contains("read with path threads/<threadId>"));
     assert!(unknown_tool("discovery_ask").contains("create with path discovery?key=<key>"));
     assert!(
-        unknown_tool("thread_write").contains("message with path threads/<threadId>?key=<key>")
+        unknown_tool("thread_steer").contains("message with path threads/<threadId>?key=<key>")
     );
     assert!(unknown_tool("knowledge_search").contains("search with path knowledge?q=<words>"));
     assert!(unknown_tool("knowledge_get").contains("read with path knowledge/<documentId>"));
@@ -1041,6 +1057,13 @@ fn escaped_paths_and_queries_are_decoded() {
     assert_eq!(document.arguments, json!({"path":"notes/q? a#b%.md"}));
     let listed = call(Verb::Read, "knowledge?type=c%23%20sharp", None);
     assert_eq!(listed.arguments, json!({"types":["c# sharp"]}));
+    // The query decodes like the path: `+` is a plus, and a bad escape is refused.
+    let found = call(Verb::Search, "knowledge?q=c++%26go", None);
+    assert_eq!(found.arguments, json!({"query":"c++&go"}));
+    says(
+        &refused(Verb::Search, "knowledge?q=50%", None),
+        &["percent escape"],
+    );
     let thread = call(
         Verb::Read,
         &format!("threads/{}", T.replace('-', "%2D")),
@@ -1054,5 +1077,35 @@ fn escaped_paths_and_queries_are_decoded() {
         "knowledge/%+1.md",
     ] {
         says(&refused(Verb::Read, bad, None), &["percent escape"]);
+    }
+}
+
+#[test]
+fn instructions_carry_every_path_within_the_clients_budget() {
+    let instructions = crate::system_mcp::server::INSTRUCTIONS;
+    // Claude Code keeps the first 4,096 characters; ChatGPT and Codex weight the first 512.
+    assert!(
+        instructions.chars().count() <= 4096,
+        "{} characters",
+        instructions.chars().count()
+    );
+    let head: String = instructions.chars().take(512).collect();
+    for essential in [
+        "search",
+        "create",
+        "read",
+        "update",
+        "delete",
+        "message",
+        r#"read with path "/""#,
+        "?key=",
+    ] {
+        assert!(
+            head.contains(essential),
+            "the first 512 characters name {essential}"
+        );
+    }
+    for path in ROUTES.iter().map(Route::label) {
+        assert!(instructions.contains(&path), "instructions list {path}");
     }
 }

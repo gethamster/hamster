@@ -38,11 +38,7 @@ const DECISIVE: [&str; 9] = [
 
 /// Stable operation IDs derived from the client's key; retries reuse the same run.
 fn operations(key: &str) -> AppResult<(String, String)> {
-    if key.is_empty() || key.len() > 128 || key.chars().any(char::is_control) {
-        return Err(AppError::Invalid(
-            "Provide an idempotencyKey of at most 128 characters.".into(),
-        ));
-    }
+    crate::integrations::operations::validate_operation(key)?;
     let digest = format!("{:x}", Sha256::digest(key.as_bytes()));
     let base = format!("mcp-invocation-{}", &digest[..32]);
     Ok((base.clone(), format!("{base}-start")))

@@ -10,7 +10,7 @@ own. `read` with path `/` returns this file again at any time.
 - `create` makes something new: a Discovery ask, or a retry of a delivery.
 - `read` reads one thing or lists a collection. It changes nothing.
 - `update` changes something that exists: answers a question.
-- `delete` removes or ends something: cancels a Discovery ask.
+- `delete` removes or ends something: its one path is the cancel call for a Discovery ask.
 - `search` finds published knowledge by words or by a feature request. It changes nothing.
 - `message` sends a message to an agent conversation: a delivery thread or a Discovery ask.
 
@@ -21,8 +21,8 @@ own. `read` with path `/` returns this file again at any time.
 - `body` is Markdown for the agent that receives it. Say what you want in plain words;
   nothing in it is read as settings. A path that takes no body refuses one; `read` and
   `delete` take none.
-- A path or query that holds `?`, `#` or `%` as text percent-encodes it (`%3F`, `%23`,
-  `%25`). Give each query name once.
+- A path or query that holds `?`, `#`, `&` or `%` as text percent-encodes it (`%3F`, `%23`,
+  `%26`, `%25`); `+` is a plus sign, not a space. Give each query name once.
 - Every `create` and `message`, and `update` on a thread question, needs `?key=<id>`: a stable
   ID you make up for that one change, 1 to 128 letters, digits, `.`, `:`, `_` or `-`. After an
   uncertain result, call again with the **same** path, key and body: the change applies at
@@ -60,7 +60,7 @@ own, named by its `invocationId`.
 | read | `discovery/<invocationId>` | none | The ask's state. Reads stored state; call it as often as you need. |
 | read | `discovery/<invocationId>/requests` | none | Only the ask's open `inputRequests`. |
 | update | `discovery/<invocationId>/requests/<requestId>[?option=<optionId>]` | your answer, unless you pass `?option` | Answers one question the agent asked; the ask then continues. |
-| delete | `discovery/<invocationId>` | none | Cancels the ask. A finished ask is returned unchanged; cancelling a running turn is not supported yet (`conflict`). |
+| delete | `discovery/<invocationId>` | none | The cancel call for the ask. Today it stops nothing: a finished ask comes back unchanged, and an ask still working or waiting for input is refused (`conflict`), because stopping a running turn isn't supported yet. |
 
 An ask is a Studio record, returned as the tool result's content:
 `{invocationId, createdAt, status, result?, error?, inputRequests?, progress?, pollAfterMs?}`.
@@ -97,8 +97,8 @@ Threads can't be created here. To start one, `create discovery`.
 ## knowledge
 
 The team's published knowledge: Markdown documents in the knowledge graph, in OKF form. Each
-document's `type` is whatever your team uses; the tools don't define types, and `read
-knowledge` shows the ones in use. Each document has a `standing`: `accepted` is current
+document's `type` is whatever your team uses; the tools don't define types, and `read /`
+lists the ones in use. Each document has a `standing`: `accepted` is current
 guidance, `proposed` awaits a person's decision, `historical` is rejected or superseded, and
 `reference` is background. Every read is at one published `revision`; omit `?revision=` for
 the current one. Knowledge can't be changed here: change it with `create discovery`;
@@ -108,7 +108,7 @@ accepting a proposal is a person's decision in Studio.
 |---|---|---|---|
 | search | `knowledge?q=<words>[&standing=…][&limit=1-50][&revision=<revision>]` | none | Searches documents by words; each result has its id, path, type, standing, score and snippet. |
 | search | `knowledge/context[?seed=<documentId>,<documentId>][&revision=<revision>]` | required: the feature request | The guidance a feature must follow: `applicableDecisions` and `method` are the complete required guidance, each with why it applies; `selection` reports completeness, gaps and omitted items. Also pending replacements, open proposals, relevant documents, open questions and related work. |
-| read | `knowledge[?type=<type>,<type>][&standing=accepted][&limit=1-500][&revision=<revision>]` | none | Lists documents, each with its `type`. To list one kind, filter by its type instead of listing everything: a team that writes `decision` documents lists its accepted decisions with `knowledge?type=decision&standing=accepted`. `read /` lists the types your team uses. An empty list with `revision` null means nothing is published yet. |
+| read | `knowledge[?type=<type>,<type>][&standing=<standing>][&limit=1-500][&revision=<revision>]` | none | Lists documents, each with its `type`. To list one kind, filter by its type instead of listing everything: a team that writes `decision` documents lists its accepted decisions with `knowledge?type=decision&standing=accepted`. `read /` lists the types your team uses. An empty list with `revision` null means nothing is published yet. |
 | read | `knowledge/<documentId>[?revision=<revision>]` | none | One document: Markdown content, standing, rationale, links, backlinks and `studioUrl`. |
 | read | `knowledge/<document path>[?revision=<revision>]` | none | The same, by path, for example `knowledge/notes/checkout.md`. |
 | read | `knowledge/<documentId>/links[?depth=1-4][&rel=constrained_by,supersedes][&direction=in\|out\|both][&limit=1-100][&revision=<revision>]` | none | Follows typed links from the document. |
