@@ -57,7 +57,6 @@ try {
   await dialog.getByRole('button', { name: 'Security', exact: true }).click();
   await dialog.getByRole('tab', { name: 'Passkeys', exact: true }).click();
   await dialog.getByRole('button', { name: 'Add a passkey', exact: true }).click();
-  await dialog.getByText('Passkey registered.', { exact: true }).waitFor();
   await dialog.getByRole('list', { name: 'Passkeys', exact: true }).getByText('Studio passkey', { exact: true }).waitFor();
   const registered = await credentials();
   assert.equal(registered.length, 1);

@@ -111,8 +111,9 @@ export function AccountSecurity() {
       if (Date.now() >= expiresAt) throw new Error('Passkey registration expired. Start registration again.');
       await request(`/api/v1/identity/me/passkeys/${encodeURIComponent(value.passkeyId)}`, { method: 'POST', body: JSON.stringify({ flowId: value.flowId, publicKeyCredential: credentialJson(credential), passkeyName: passkeyName.trim() || 'Studio passkey' }) });
       if (!alive.current) return;
-      setNotice('Passkey registered.'); setPasskeyName('');
-      await loadPasskeys().then(value => { if (alive.current) { setPasskeys(value); setPasskeysError(''); } }, () => { if (alive.current) { setPasskeys(null); setPasskeysError('Passkeys are unavailable. Try reopening Security.'); } });
+      setPasskeyName('');
+      // The refreshed list confirms the new passkey; the notice is only for when it cannot be shown.
+      await loadPasskeys().then(value => { if (alive.current) { setPasskeys(value); setPasskeysError(''); } }, () => { if (alive.current) { setNotice('Passkey registered.'); setPasskeys(null); setPasskeysError('Passkeys are unavailable. Try reopening Security.'); } });
     });
     passkeyAbort.current = null; if (alive.current) setPasskeyPending(false);
   }
@@ -159,7 +160,7 @@ export function AccountSecurity() {
           if (Date.now() >= totp.expiresAt) { clearEnrollment(); throw new Error('Authenticator setup expired. Start setup again.'); }
           try { await request('/api/v1/identity/me/totp/verify', { method: 'POST', body: JSON.stringify({ code, flowId: totp.flowId }) }); }
           finally { if (alive.current) clearEnrollment(); }
-          if (alive.current) { clearEnrollment(); setTotpConfigured(true); setNotice('Authenticator registered.'); }
+          if (alive.current) { clearEnrollment(); setTotpConfigured(true); }
         });
       }}>
         <p className="text-sm">Add this secret to your authenticator, then enter its code. Setup expires after five minutes.</p>
