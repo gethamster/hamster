@@ -1,53 +1,58 @@
 # Harness comparison: Studio ↔ Adam vs `~/dev/studio`
 
-Investigation only; nothing here changes code or services.
+The investigation, and the first change it recommends, implemented in the same branch (§4.3).
 
 | Source | Revision examined |
 | --- | --- |
 | oss-system (this repo) | `4e9716d9` (branch `maxtuzz/harness-comparison`, = `main` at start) |
-| PR #457 (`maxtuzz/mcp-client-guidance`) | fetched head, read for context |
+| PR #457 (`maxtuzz/mcp-client-guidance`) | read before merge; merged into `main` (`fa4f8fb2`) while this branch was open, and the implementation (§4.3) is rebased onto it |
 | Adam (`gethamster/adam`) | `0ea9cbb` (`~/.cargo/git/checkouts/adam-c9f7bafe1e81d11a/0ea9cbb`, the rev `apps/agent` pins) |
 | `~/dev/studio` | `f2dd19c565` (branch `dev`) |
 
 Legend: **[V]** verified by reading the code at those revisions; **[I]** inferred (code shape, docs,
-or reasoning) and not exercised. No local runtime test was run; see §6 for why and for the
-experiments that would settle the open points.
+or reasoning) and not exercised. §5 lists what was also verified by running isolated tests, and §6
+what still needs a deployed tenant.
 
 ## TL;DR
 
-- **Max is right about the shape, wrong about the premise.** `~/dev/studio` does *not* return
-  verbatim streamed responses and does not use the AI SDK UI/stream layer at all; its MCP
-  `ask_hamster` also holds the call (20 s) and then returns `pending` for polling, exactly like
-  `discovery_ask`. What it does differently is structural: **the process that runs the model
-  writes the history and the turn's state itself, once.** Nothing re-derives "is it done?" from a
-  copied event log.
-- **oss-system's problems come from Studio inferring turn state by re-reading a copy of a log
-  that a remote harness owns.** Adam already provides what a harness should: an append-only
-  per-session event log with stable indices, turn boundaries tagged with the message's delivery
-  ID, idempotent delivery IDs, durable turns that survive a process restart, and a bounded
-  catch-up read. Studio uses almost none of that directly. It copies the log on every read
-  (`Freshness::Required`), re-reads the *whole* stored transcript every second per held ask,
-  every 5 s per MCP Events subscription, and every 3 s per open chat tab, then reduces it to a
-  status with heuristics. PR #457 adds more heuristics (stalled after 10 min, lost after 60 min).
-- **The brief's hang hypothesis is mostly refuted.** With `includeTailIndex=1`, Adam bounds the
-  response at the tail it observed and closes it immediately when nothing is new
-  (`serialize_as_ndjson`: `if event_limit == Some(0) { return; }`). The transcript copy does not
-  sit on the 60 s lease. The more likely hang sources are below (§2.9), chiefly the 600 s
-  progress-token wait and an unbounded final re-read past the 50 s deadline.
-- **Recommendation:** borrow `~/dev/studio`'s *explicit turn record written by whoever knows*, and
-  Adam's own client technique (*send → follow the session stream from the pre-send cursor → stop
-  at this delivery's turn boundary*). One cluster-safe follower per active session appends events
-  and maintains a `conversation_turns` row per delivery. Asks, status, Events and the chat UI read
-  or wait on that row (Postgres `LISTEN/NOTIFY`), never the harness. This deletes the per-read
-  sync, the 1 s/3 s/5 s re-read loops, the transcript reducers, and most of PR #457's liveness
-  guesses. Keep Studio-owned transcripts (ADR 0008); they are required by sandbox generations.
+- **The diagnosis holds.** Studio sends a message to Adam (202), then *infers* the turn's state by
+  re-copying Adam's event log and re-reducing the whole stored transcript: every second per held
+  `discovery_ask`, every 5 s per MCP Events subscription, every 3 s per open chat tab, and on every
+  status read. PR #457 adds time-based guesses ("stalled" after 10 min, "lost" after 60 min) on
+  top. None of that is needed to get a reply.
+- **`~/dev/studio` reads the model's stream in flight.** Its worker consumes the AI SDK
+  `ToolLoopAgent` stream on the backend part by part (`createStreamConsumption`) and acts on each
+  part as it arrives: rows, progress, tool chips, the final text. Nobody re-reads anything to learn
+  that the turn ended. (It does not pass the stream verbatim to clients and does not use the AI SDK
+  UI layer; its MCP `ask_hamster` still holds 20 s and returns `pending`, the same client shape as
+  `discovery_ask`.)
+- **Adam already gives Studio the same thing.** Its session stream is an append-only, indexed log
+  of exactly those parts (`message.appended`, `action.input.appended`, `input.requested`,
+  `turn.failed`, `session.waiting`...), with a leased live read that heartbeats every 10 s. Adam's
+  own client gets a reply by *send, then read the session stream from the cursor until the turn
+  boundary*. Studio should do the same inside the request that is waiting, with no separate
+  process.
+- **The brief's hang hypothesis is mostly refuted.** With `includeTailIndex=1` Adam closes the read
+  at the tail (immediately when nothing is new), so the transcript copy does not sit on the 60 s
+  lease. The likelier hang causes were the 600 s progress-token wait and the unbounded final
+  re-read past the 50 s deadline (§2.9).
+- **Keep the Postgres copy, but write it in flight.** It is the history of record because the
+  sandbox is not: a woken or lost workspace can come back as a different sandbox, the UI must show
+  history while the workspace sleeps, and the agent can write to its own sandbox. It no longer has
+  to be re-read to learn anything.
+- **Implemented in this branch (§4.3):** `discovery_ask` reads its turn live and stores events as
+  they arrive. It answers the moment the turn settles, reports the running tool as progress, bounds
+  every harness call by its deadline, and fails at once when the session is lost (using #457's
+  `session_ended` verdict, now reached the moment the read sees the loss). The background copy left
+  the team dispatch loop, and the chat UI stops polling while its live stream is open.
 
 ---
 
 ## 1. How `~/dev/studio`'s harness works
 
 The conversational agent is a NestJS service (`apps/ai`). The HTTP send enqueues a BullMQ job. A
-worker runs an AI SDK `ToolLoopAgent` (`ai@7.0.148`) and writes everything to Supabase Postgres.
+worker runs an AI SDK `ToolLoopAgent` (`ai@7.0.148`), consumes its stream on the backend as parts
+arrive, and writes everything to Supabase Postgres while the turn runs.
 Delivery uses separate runtimes (Horde v2 on E2B, and hosted coding agents including Claude
 Managed Agents).
 
@@ -133,7 +138,8 @@ pending → dispatching with an 80 s lease) → `send_upstream_once`:
 `operations::finish` then marks the row `complete`, `unknown` (on `Unavailable`) or `rejected`.
 The receipt, including Adam's echoed `deliveryId`, is stored in the operation's result. Studio sends
 no `turnPolicy`, and the agent's Eve channel sets none (`apps/agent/agent/channels/eve.rs`), so
-**Chief chat messages sent mid-turn steer the running turn** [V by composition].
+Chief chat messages sent mid-turn steer the running turn [V by composition]. That is the intended
+behavior for chat.
 
 ### 2.3 History and its ownership [V]
 
@@ -276,7 +282,7 @@ Findings:
 | Waiting | Poll rows (500 ms) for 20 s, then `pending` | Re-sync from harness and re-reduce the full transcript every 1 s for 50/600 s | Polling a remote system instead of a local projection |
 | Liveness | Job stall detection (lock expiry) → redeliver or fail explicitly | Time-based guesses (PR #457), `last_activity_at`, "idle" = 15 min quiet (`current_owner.rs`) | Studio does not observe the harness continuously |
 | Duplicate sends | Not idempotent (weakness) | Idempotent at two layers: `backend_operations` *and* Adam `deliveryId` | Studio re-implements uncertainty Adam already resolves |
-| Mid-turn message | Queue (or supersede in rooms) | Chief: Adam default *steer*; Delivery: refused unless idle | Unset policy |
+| Mid-turn message | Queue (or supersede in rooms) | Chief: Adam default *steer* (intended); Delivery: refused unless idle | Delivery channel admits only at a boundary |
 | Cancel | Abort signal | None (Discovery) | Adam `/cancel` unused |
 
 Mechanisms that exist **only because Studio infers state by re-reading**, and could go:
@@ -285,8 +291,10 @@ Mechanisms that exist **only because Studio infers state by re-reading**, and co
    is a harness HTTP call.
 2. **The held-ask poll loop** (`chief::settle`, `ASK_RECHECK`, a guard and a new PG connection per
    second) and the full-transcript reload per tick.
-3. **Transcript reducers** `chief::status`, `chief::progress`, `team_work::observed_lifecycle`, and
-   PR #457's `liveness.rs` (`Facts`, `Verdict`, `STALLED_AFTER`, `LOST_AFTER`, `Deliveries::ask/later`).
+3. **Transcript re-reduction and time-based liveness**: `team_work::observed_lifecycle` re-reducing
+   the whole transcript, and the silence thresholds in PR #457's `liveness.rs` (`STALLED_AFTER`,
+   `LOST_AFTER`). Reducing *one turn's* events to a status stays useful; re-doing it every second
+   against a fresh copy does not.
 4. **The MCP Events sweep** re-running `chief.get` (another harness sync) for every changed invocation
    every 5 s, holding a grant guard across the batch.
 5. **`presentation::eve_delivery`**, re-deriving Adam's private delivery-ID hash.
@@ -307,127 +315,111 @@ Things that are **not** compensation and must stay:
 
 ## 4. Recommendation
 
-### 4.1 Techniques to borrow
+### 4.1 Read the turn in flight, in the request that waits
 
-1. **One follower per active session, writing a projection** (from `~/dev/studio`'s Managed Agents
-   consumer and Adam's own client).
-   - A Studio task holds a Postgres-leased claim per active `conversation_sessions` generation
-     (`FOR UPDATE SKIP LOCKED` + lease column, like `sync_due`, so any replica can take it).
-   - It follows `…/stream?startIndex={synced+1}&streamControlVersion=1` live, reconnecting
-     from the cursor on lease end, exactly like `adam-client`'s `follow_stream_iterable`.
-   - It appends each event to `conversation_events` as it arrives (redacted, as today).
-   - **Every read serves Postgres only.** The follower is the only thing that talks to the harness
-     for history.
-2. **An explicit turn record, keyed by the delivery** (from `~/dev/studio`'s item status).
-   - New `conversation_turns(conversation_id, delivery_id, operation_id, state, result_event,
-     error, input_request_ids, accepted_at, settled_at)`.
-   - The send inserts it as `accepted`, using the 202's `deliveryId` rather than a re-derived hash.
-   - The follower advances it from events carrying that ID in `meta.deliveryIds`:
-     - `turn.started` → `running`;
-     - `input.requested` → `input_required`;
-     - boundary `session.waiting` after `message.completed` → `completed`;
-     - `turn.failed`/`session.failed` → `failed`;
-     - `turn.cancelled` → `cancelled`.
-   - Lifecycle facts close it **when they happen**:
-     - generation ended (`transcripts::end`) → `failed(session_ended)`;
-     - operation `rejected` → `failed(not_delivered)`.
+The request that is waiting for a reply reads the session's stream itself, from Studio's cursor,
+and acts on each event as it arrives. This is what `~/dev/studio`'s worker does with the AI SDK
+stream and what Adam's own client does with the session stream. No follower service, no
+notification bus and no turn table are needed:
 
-     This is event-driven, not timer-driven.
-3. **Wait on the record, not the harness.**
-   - The follower issues `NOTIFY conversation_turn, '<conversation>'` when a turn row changes.
-   - `discovery_ask` does `LISTEN` + one indexed `SELECT` with a hard `tokio::time::timeout`
-     around the *whole* wait, including the send. That makes the 50 s budget real.
-   - MCP Events and the web chat use the same notification instead of 5 s and 3 s polling.
-4. **Resolve uncertain sends by resending, not refusing.** Adam dedupes `deliveryId` within the
-   session, so a `dispatching`/`unknown` operation is reconciled by re-POSTing the same body. The
-   resend gets a 202 either way. Keep the refusal only across a generation change, where the old
-   session's dedupe set is gone.
-5. **Set the turn policy explicitly.** Use `Queue` for MCP asks (an ask is a unit of work), and decide
-   `Steer` vs `Queue` deliberately for Chief chat. Use Adam's `/cancel {turnId}` to implement
-   `discovery_cancel` (see §4.2).
-6. **Keep the client-facing shape `~/dev/studio` uses**: hold briefly, return `working` with a poll
-   hint, and offer an optional push (MCP Events). That shape is right for MCP clients. Only the
-   server side changes.
+1. Send (202), as today.
+2. Open Adam's leased live read from the conversation's cursor (`synced_index + 1`).
+3. For each batch of events: store it in `conversation_events` (advancing the cursor), then
+   - a tool starting → a progress notification naming it;
+   - an event that can settle the ask (`message.completed`, `session.waiting`, `input.requested`,
+     `turn.failed`, `session.failed`, `turn.cancelled`, ...) → evaluate the ask once;
+   - a heartbeat → keep-alive progress; every 10 s re-check the grant;
+   - a 404 → the session is gone: end its generation and fail the ask now.
+4. On lease end, reopen from the cursor. Stop at the turn's end or the deadline. Every harness call
+   is bounded by the deadline, which makes the 50 s budget real.
 
-Do **not** borrow:
+The same pattern serves the chat UI. Its live stream already passes Adam's events through as they
+arrive; it only needed the right cursor and to stop polling history while it is open.
 
-- the AI SDK UI stream / verbatim passthrough idea (`~/dev/studio` does not do it either, and MCP
-  tool results are not streams);
-- BullMQ redelivery or in-process checkpoints (Adam already gives durable turns);
-- non-idempotent sends;
-- Redis locks (Postgres leases are already the pattern here).
+What reading in flight makes possible that re-reading could not:
 
-### 4.2 Discovery (`discovery_ask` / `discovery_status`, Chief chat)
+- **Instant outcomes.** Failure and input requests return the moment they are emitted.
+- **Real liveness instead of guesses.** An open read that heartbeats every 10 s *is* proof the
+  session is alive; a 404 is proof it is gone. PR #457's `STALLED_AFTER`/`LOST_AFTER` thresholds
+  answer a question the stream already answers.
+- **Delivery confirmation for free.** The ask's `message.received` arriving on the read confirms
+  the send landed (a follow-on for `unknown` operations; see §4.4).
+- **Useful progress.** Tool names as they start instead of "The Discovery agent is working."
+- **Structured results.** Adam accepts `outputSchema` and emits `result.completed`; passing the
+  schema through would replace prompt-appended JSON instructions and fence parsing (not verified on
+  the agent; follow-on).
 
-- **`discovery_ask`:**
-  - `begin` the operation and send with the existing `deliveryId`;
-  - insert the `accepted` turn and wake the follower;
-  - `LISTEN` until the turn leaves `accepted|running`, or until `min(client budget − margin, 45 s)`
-    measured from request start.
-- **`discovery_status`:** one indexed read of `conversation_turns` (+ `progress` from the last few
-  stored events of that turn).
-- **`discovery_reply`:** unchanged (proofs stay), but the turn goes back to `running` from the
-  follower's `input.resolved`.
-- **`discovery_cancel`:** `POST …/cancel {turnId}`, using the `turnId` the follower recorded from
-  `turn.started`.
-- **Progress-token path:** keep it, but cap it, for example at 120 s, and document that progress
-  needs unbuffered SSE through ingress.
-- **Chief chat UI:** serve history from Postgres and stream new events from the follower's
-  notifications (or keep the proxied live stream, but start it from a *per-generation* cursor that
-  the API returns). Drop the 3 s history poll.
+### 4.2 Keep the Postgres copy, written as events pass
 
-### 4.3 Delivery (thread minions)
+Studio's copy (ADR 0008) stays as the history of record. It is not needed to *get* a reply; it is
+needed because the sandbox is not durable, and a volume for `.adam/adam.db` would not fix that:
 
-- Keep explicit result callbacks (`team.complete`, attempts, questions); they are already the
-  `~/dev/studio`-style "runner writes the record".
-- Run the same follower over the minion's session. This needs a **live** work stream: either expose
-  Adam's leased stream on the work channel (with the same signed scope check once per connection,
-  not per read) or let the minion push events to Studio.
-- Replace `observed_lifecycle` with the turn record. Quiescence = no turn in `accepted|running`.
-- Steering (`thread_steer`) already queues at the idle boundary. With turn records, the "not
-  waiting for continuation" refusal can become "queued; will deliver at the boundary".
+- **The sandbox is replaced, not resumed.** Waking a suspended or lost workspace accepts a
+  *different* sandbox and records the old one in `replaced_sandbox_ids`
+  (`team_work/workspace.rs` `workspace_activate`) [V]. A lost sandbox may never return.
+- **History must be readable while the workspace sleeps.** Postgres serves it without waking
+  compute.
+- **The agent can write to its own sandbox.** A transcript outside it is the trustworthy record,
+  and Studio redacts it before storing.
+- **A volume would buy nothing we need.** The one thing it adds is resuming a turn cut off by
+  sleep, but a workspace only sleeps after a quiet period during which every callback counts as
+  activity (`idle_one`), so no turn is running then. Conversation continuity across a replacement
+  already works through generations and seeding.
 
-### 4.4 What this deletes
+What changes is *how* the copy is written: the in-flight reader stores events as they pass.
+A low-rate catch-up remains for turns nobody is reading (a client that left; the copy before a
+workspace sleeps), now on its own task instead of inside team dispatch.
 
-`Freshness`, sync-on-read in `history_with`, `chief::settle`/`ASK_RECHECK`, `chief::status` and the
-reducer half of `chief::invocation`, `team_work::observed_lifecycle`, all of PR #457's
-`chief/liveness.rs` (and its Events triggers on silence deadlines), `presentation::eve_delivery`,
-`transcripts::sync_due`/`adopt` in the dispatch loop, the `uncertain` refusal for same-generation
-sends, the web 3 s history poll, and the Events sweep's per-invocation harness reads. Roughly
-1,000+ lines including PR #457 [I, estimated from file sizes].
+### 4.3 Implemented in this branch
 
-### 4.5 Constraints that make a straight copy wrong
+| Change | Where |
+| --- | --- |
+| `transcripts::Live`: leased live read from the cursor; stores each batch as it arrives; reopens on lease end; reports `Lost` on 404 and ends the generation; every harness call bounded by the caller's deadline. `stream_request`/`store` shared with the bounded `sync`. | `apps/studio/server/src/integrations/conversations/transcripts.rs` |
+| Held `discovery_ask` waits on `Live` instead of re-reading every second: re-reads (fresh guard, grant and authorization) only on events that can settle the ask, on loss, or every 10 s while quiet; reports the running tool as progress. | `external_agents.rs` `call`; `external_agents/chief.rs` `settle`, `signal` |
+| Catch-up copy (`sync_due`) runs on its own task, not inside the team dispatch loop. | `apps/studio/server/src/main.rs` |
+| (Landed on main separately while this branch was open: history returns `streamCursor` and the chat UI merges its live stream by `meta.id`; this branch dropped its own `streamIndex` for it.) | `conversations.rs` `history_with`; `web/src/useAgentConversation.ts` |
+| Protocol doc: live progress, and that status copies before reading. | `apps/studio/docs/agent-workflow-protocol.md` |
 
-- **Adam is the history writer, inside the sandbox.** Studio cannot write history "in the runner"
-  as `~/dev/studio` does. The follower is the closest equivalent, and the copy (ADR 0008) remains
-  mandatory because `adam.db` dies with the sandbox.
-- **OpenShell sandboxes and sleep.** A follower must not keep a workspace awake. Follow only
-  generations with an open turn, plus a short grace period after the boundary. Before sleep, keep
-  `sync_project`'s final catch-up (a bounded `includeTailIndex` read).
-- **Sandbox generations.** Turn records belong to a generation. Ending a generation must close its
-  open turns. Dedupe by `deliveryId` does not survive a new session, so a resend across
-  generations is a *new* delivery (keep the current re-send-with-seed path).
-- **Authorization proofs.** Every send and stream open carries a signed `x-studio-assertion` scoped
-  to an actor. The follower runs as the conversation owner (as `sync_conversation` does today) and
-  must stop on revocation. Readers still re-check access on every read. Input-request proofs stay
-  as they are.
-- **Replicas with no server sessions.** MCP is stateless (`rmcp`, no server sessions), and a held ask
-  can land on any replica. Follower ownership must be a Postgres lease, not process memory.
-  `LISTEN/NOTIFY` works across replicas because they share one database.
-- **Connection budget.** The pool is 12 connections, plus dedicated guard connections capped at 8.
-  Use one `LISTEN` connection per replica, fanned out in-process, not one per waiting ask.
-- **The work channel is not Adam's stream.** Delivery needs a channel change in `apps/agent` before
-  it can be followed live.
+No migration. The MCP tool names, arguments and result shapes are unchanged; progress messages
+and `error.reason` are additive.
 
-### 4.6 Phased plan
+### 4.4 Follow-ons (not in this branch)
 
-| Phase | Change | Deletes | Risks / checks |
-| --- | --- | --- | --- |
-| 0 — stop the bleeding (small PR) | Wrap the whole held ask in `tokio::time::timeout` from request start; cap progress-token waits; log per-phase timings (send, first read, each re-read). Use the 202 `deliveryId` instead of `eve_delivery`. | `eve_delivery` | Confirms or refutes §2.9 causes in staging. No schema change. |
-| 1 — turn records | Migration: `conversation_turns`. Send inserts `accepted`; `transcripts::end` and `operations::finish(rejected)` close turns; the existing `sync` updates turn state from copied events. `discovery_status` reads the record. | `chief::status`, PR #457 liveness (do not merge its heuristics) | One migration per PR. Backfill open MCP asks as `accepted`. Event ↔ delivery mapping must use `meta.deliveryIds` (verify on a live Adam that it carries the 202's ID, §6). |
-| 2 — follower + notify | Leased per-generation follower in its own task (not the dispatch loop). `NOTIFY` on turn change; `discovery_ask`, Events and the web chat `LISTEN`. History reads become Postgres-only. | `Freshness`, `settle`, `sync_due`/`adopt`, Events per-invocation harness reads, the web 3 s poll | Workspace sleep interplay; lease takeover on replica death; backpressure on the 16 MiB bound; reconnect storms after a deploy (jitter). |
-| 3 — Delivery | Live work-channel stream (in `apps/agent`) or minion push; follower over minion sessions; turn records drive quiescence and `thread_status`. | `observed_lifecycle` | Cross-repo change in `apps/agent`; signed scope per connection; minion generation revocation must stop the follower. |
-| 4 — policy and cancel | Explicit `turnPolicy`; `discovery_cancel` via Adam `/cancel {turnId}`; resend-same-`deliveryId` reconciliation for `unknown` operations. | The `uncertain` refusal (same generation) | Product decision for Chief chat steer vs queue. |
+- **Status reads still copy twice.** `chief::invocation` syncs the transcript, and
+  `presentation::capture_native_inputs` syncs it again [V: measured as two bounded reads per status
+  read in the held-ask smoke]. Pass the events already read.
+- **Resolve `unknown` sends by resending.** Adam deduplicates `deliveryId` within a session
+  (`seen_delivery_ids`), so an uncertain operation can be re-POSTed with the same body instead of
+  blocking the conversation ("Reconcile the previous agent message..."). The `message.received` on
+  the live read confirms it. Keep the refusal across a generation change.
+- **Use the 202's `deliveryId`.** It replaces PR #457's re-derivation of Adam's private hash
+  (`presentation::eve_delivery`) for matching a turn to its ask.
+- **`discovery_status` can read briefly in flight too**, from the stored cursor, instead of one
+  bounded catch-up per call.
+- **Delivery.** The work channel's `/stream` is a bounded snapshot built in `apps/agent`
+  (`work_continuation.rs`) with two signed callbacks per read. Expose Adam's leased live read there
+  (scope checked once per connection), then replace `team_work::observed_lifecycle` and the
+  quiescence re-reads with the same in-flight reader. Explicit result callbacks
+  (`team.complete`, attempts, questions) stay.
+- **MCP Events** can stop re-running `chief.get` for every changed invocation; the stored status a
+  held ask or catch-up writes is enough.
+- **PR #457's heuristics (merged).** Keep its error shapes, `continueInvocationId`, Studio links
+  and the fact-based verdicts (`session_ended`, `not_delivered` on refusal). The time-based ones
+  (`STALLED_AFTER`, `LOST_AFTER`, and the Events silence deadline) can go once uncertain sends are
+  resolved by resending and turns nobody reads are caught up promptly; a held ask no longer
+  depends on them.
+- **`discovery_cancel`** via Adam's `POST .../cancel {turnId}` (the read sees `turn.started`).
+- **Progress-token wait.** 600 s is safe now that progress names real work every step and at least
+  every heartbeat, but it still depends on ingress not buffering SSE; verify on a deployed tenant.
+
+### 4.5 What this deletes, now and after the follow-ons
+
+Now: the one-second `ASK_RECHECK` re-read loop and its per-second guard connection, the coupling of
+transcript copies to team dispatch, and the chat's history polling while streaming.
+
+After the follow-ons: the duplicate sync in native inputs, the `uncertain` refusal for
+same-generation sends, `eve_delivery`, PR #457's liveness heuristics, `observed_lifecycle`, and the
+Events sweep's harness reads.
 
 ## 5. Verified vs inferred
 
@@ -437,6 +429,7 @@ sends, the web 3 s history poll, and the Events sweep's per-invocation harness r
 - Adam's stream bounding, lease, heartbeat, default `Steer`, `seen_delivery_ids` dedupe, and 202
   semantics (in the Adam checkout, with my own reads of `request.rs` and `session.rs` plus a
   sub-agent's survey).
+- That a woken or lost workspace can be activated as a different sandbox (`workspace.rs`).
 - The `~/dev/studio` claims spot-checked directly:
   - `ToolLoopAgent` (`agent.ts:3`);
   - `askHamsterWaitBudget = 20 * time.Second` and the duplicate-turn warning (`chat.go:81,351`);
@@ -446,24 +439,36 @@ sends, the web 3 s history poll, and the Events sweep's per-invocation harness r
 - The other `~/dev/studio` rows come from a sub-agent's read with file citations, and are
   consistent with the spot checks.
 
+**Verified by running (isolated Postgres 17 and RustFS containers, mock Adam):**
+
+- `postgres_held_ask_reads_the_turn_as_it_runs` (new): a held ask whose answer arrives after a
+  live lease ended returns `completed` in well under the old cadence, reports
+  "running system_orient", stores all six events as they arrived, adds no harness reads during a
+  2.5 s quiet turn, returns `working` at its deadline, and returns `failed`/`session_ended` within a
+  second of the sandbox being replaced.
+- `postgres_history_and_continuation_survive_workspace_replacement` (extended): the live reader
+  stores events in order across a lease end with no repeats, returns at its deadline, reports a
+  lost session and ends its generation; history returns the live cursor.
+- #457's `postgres_lost_and_ended_asks_fail_with_recovery` and the Events smoke still pass on the
+  rebased branch.
+- `settle` unit tests: only decisive events re-read; the deadline bounds a silent read and a
+  hanging re-read; a lost session re-reads once and stops.
+- Studio `cargo fmt`, `clippy -D warnings`, workspace tests, the full `check.sh --database` suite
+  (68 passed on the rebased branch), and the web tests (258) and build.
+
 **Inferred:**
 
-- The ranking of hang causes.
+- The ranking of hang causes in the deployed system (§2.9).
 - That `meta.deliveryIds` on events equals the 202's echoed `deliveryId` (PR #457 relies on the
   namespaced form, which suggests it does).
-- No intermediary rewriting stream query parameters.
-- The web cursor bug.
+- No ingress or OpenShell hop rewriting stream query parameters or buffering the live read.
 - Line counts.
 
-## 6. Not run, and what would settle it
+## 6. Still to confirm on a deployed tenant
 
-No local runtime test was run. A meaningful reproduction needs a running Adam sandbox plus Studio
-and an MCP client, and the brief forbids touching shared stacks. Unit-level reproductions would
-only restate what the code reading shows. To settle the open points on a disposable stack:
-
-1. **Hang:** call `discovery_ask` twice, with and without `_meta.progressToken`, with phase timings
-   from step 0. Then repeat with the workspace asleep.
-2. **Delivery-ID mapping:** send with a known `deliveryId` and check that `meta.deliveryIds` on
-   `message.received` and `session.waiting` equals the 202's `deliveryId`.
-3. **Stream bound through the real route:** `curl` the workspace route with `includeTailIndex=1` at
-   the tail and confirm it closes in milliseconds, not 60 s.
+1. **Hang:** `discovery_ask` with and without `_meta.progressToken`, awake and asleep workspace,
+   after this branch ships.
+2. **Live read through the real route:** the leased read reaches Studio unbuffered through the
+   workspace route (heartbeats every 10 s).
+3. **Delivery-ID mapping:** `meta.deliveryIds` on `message.received` and `session.waiting` equals
+   the 202's `deliveryId`.

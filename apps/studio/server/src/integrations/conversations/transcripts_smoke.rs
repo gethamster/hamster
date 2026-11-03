@@ -2,139 +2,19 @@
 //! the sandbox whose harness served it. Owning browser commands and Postgres are real; the
 //! harness is a mock session server that loses every session when "replaced".
 
+use super::super::fake_harness::{Environment, Harness, LEASE};
 use super::super::history_as;
 use super::*;
 use crate::config::Config;
 use axum::{
-    Json, Router,
+    Router,
     body::Body,
-    extract::{Path, Query, State},
     http::{Request, StatusCode},
-    response::{IntoResponse, Response},
-    routing::{get, post},
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use tower::ServiceExt;
-
-/// A harness whose sessions live in memory, like a sandbox's SQLite journal.
-#[derive(Clone, Default)]
-struct Harness {
-    sessions: Arc<Mutex<HashMap<String, Vec<Value>>>>,
-    created: Arc<Mutex<Vec<Value>>>,
-    messages: Arc<Mutex<Vec<Value>>>,
-    ended: Arc<Mutex<HashSet<String>>>,
-}
-
-impl Harness {
-    fn replace_sandbox(&self) {
-        self.sessions.lock().unwrap().clear();
-    }
-    fn end_sessions(&self) {
-        self.ended
-            .lock()
-            .unwrap()
-            .extend(self.sessions.lock().unwrap().keys().cloned());
-    }
-}
-
-async fn prewarm(State(harness): State<Harness>, Json(body): Json<Value>) -> Json<Value> {
-    let mut created = harness.created.lock().unwrap();
-    let session = format!("session-{}", created.len() + 1);
-    created.push(body);
-    harness
-        .sessions
-        .lock()
-        .unwrap()
-        .insert(session.clone(), vec![]);
-    Json(json!({"sessionId":session}))
-}
-
-async fn message(
-    State(harness): State<Harness>,
-    Path(session): Path<String>,
-    Json(body): Json<Value>,
-) -> Response {
-    if harness.ended.lock().unwrap().contains(&session) {
-        return (
-            StatusCode::CONFLICT,
-            Json(json!({"code":"session_not_active"})),
-        )
-            .into_response();
-    }
-    let mut sessions = harness.sessions.lock().unwrap();
-    let Some(events) = sessions.get_mut(&session) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({"error":"Session not found."})),
-        )
-            .into_response();
-    };
-    let text = body["message"].as_str().unwrap_or_default().to_owned();
-    let turn = events.len();
-    events.push(json!({"type":"message.received","data":{"message":text,"turnId":turn}}));
-    events.push(json!({"type":"message.completed","data":{"message":format!("Echo: {text}"),"turnId":turn}}));
-    harness.messages.lock().unwrap().push(body);
-    Json(json!({"sessionId":session,"accepted":true})).into_response()
-}
-
-async fn stream(
-    State(harness): State<Harness>,
-    Path(session): Path<String>,
-    Query(query): Query<HashMap<String, String>>,
-) -> Response {
-    let sessions = harness.sessions.lock().unwrap();
-    let Some(events) = sessions.get(&session) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({"error":"Session not found."})),
-        )
-            .into_response();
-    };
-    let start: usize = query
-        .get("startIndex")
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
-    let mut body = String::from("\n");
-    for event in events.iter().skip(start) {
-        body.push_str(&event.to_string());
-        body.push('\n');
-    }
-    let tail = events.len() as i64 - 1;
-    ([("x-eve-stream-tail-index", tail.to_string())], body).into_response()
-}
-
-struct Environment(Vec<(&'static str, Option<String>)>);
-impl Environment {
-    fn capture() -> Self {
-        Self(
-            [
-                "STUDIO_ORGANIZATION_EXECUTION_JSON",
-                "STUDIO_HARNESS_SERVICE_SECRET",
-                "STUDIO_HARNESS_URL",
-                "STUDIO_BACKEND_CREDENTIALS_JSON",
-            ]
-            .into_iter()
-            .map(|key| (key, std::env::var(key).ok()))
-            .collect(),
-        )
-    }
-}
-impl Drop for Environment {
-    fn drop(&mut self) {
-        for (key, value) in &self.0 {
-            // SAFETY: database smokes run one at a time.
-            unsafe {
-                match value {
-                    Some(value) => std::env::set_var(key, value),
-                    None => std::env::remove_var(key),
-                }
-            }
-        }
-    }
-}
 
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; real owning commands/Pg, mocked harness; no model calls"]
@@ -196,14 +76,7 @@ async fn exercise(pool: sqlx::PgPool, ended: bool) -> anyhow::Result<()> {
     tx.commit().await?;
 
     let harness = Harness::default();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let runtime = format!("http://{}", listener.local_addr()?);
-    let router = Router::new()
-        .route("/eve/v1/session", post(prewarm))
-        .route("/eve/v1/session/{id}", post(message))
-        .route("/eve/v1/session/{id}/stream", get(stream))
-        .with_state(harness.clone());
-    let server = tokio::spawn(async move { axum::serve(listener, router).await });
+    let (runtime, server) = harness.serve().await?;
     // SAFETY: database smokes run one at a time; Environment restores these on drop.
     unsafe {
         std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", json!({org.to_string():{"tenantId":"tenant","projectId":"profile","runtimeUrl":runtime,"applicationId":"system-agent","revision":"rev"}}).to_string());
@@ -496,7 +369,140 @@ async fn exercise(pool: sqlx::PgPool, ended: bool) -> anyhow::Result<()> {
         2,
         "what was copied before the loss stays readable"
     );
+
+    live_read(&state, &pool, &harness, &app, &token, org, actor).await?;
     server.abort();
+    Ok(())
+}
+
+/// A live read stores events the moment the agent emits them, follows the session across lease
+/// ends without repeating or skipping events, returns at its deadline, and reports a lost session.
+async fn live_read(
+    state: &AppState,
+    pool: &sqlx::PgPool,
+    harness: &Harness,
+    app: &Router,
+    token: &str,
+    org: Uuid,
+    actor: Uuid,
+) -> anyhow::Result<()> {
+    use std::sync::atomic::Ordering;
+    use tokio::time::{Duration, Instant};
+    let thread = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$2,NULL,'thread',$3)")
+        .bind(thread)
+        .bind(org)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await?;
+    state
+        .authz
+        .grant_owner_in_tx(&mut tx, org, thread, actor)
+        .await?;
+    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Live question','Read as it runs')")
+        .bind(thread)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let (status, view) = command(app, pool, thread, token, "Plan the next release").await?;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    let conversation: Uuid = view["conversationId"].as_str().unwrap().parse()?;
+    let session: String =
+        sqlx::query_scalar("SELECT harness_session_id FROM agent_conversations WHERE id=$1")
+            .bind(conversation)
+            .fetch_one(pool)
+            .await?;
+    let loaded = super::super::load(state, actor, conversation, "read").await?;
+    let mut reader = Live::open(state, &loaded, actor)
+        .await?
+        .expect("the conversation has a session");
+    let opened_before = harness.live_reads.load(Ordering::SeqCst);
+
+    // The agent works on: a tool step now, and its answer after the first read's lease ended.
+    let agent = harness.clone();
+    let emitting = session.clone();
+    let turn = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        agent.emit(
+            &emitting,
+            json!({"type":"step.started","meta":{"id":"evt-step"}}),
+        );
+        agent.emit(&emitting, json!({"type":"action.input.appended","data":{"toolName":"system_orient"},"meta":{"id":"evt-tool"}}));
+        tokio::time::sleep(LEASE + Duration::from_millis(200)).await;
+        agent.emit(&emitting, json!({"type":"message.completed","data":{"message":"Ship on Friday."},"meta":{"id":"evt-answer"}}));
+        agent.emit(&emitting, json!({"type":"session.waiting","data":{"wait":"next-user-message"},"meta":{"id":"evt-wait"}}));
+    });
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(5);
+    let mut seen: Vec<Value> = Vec::new();
+    while seen.last().is_none_or(|e| e["type"] != "session.waiting") {
+        match reader.next(deadline).await? {
+            Read::Events(events) => seen.extend(events),
+            Read::Quiet => anyhow::ensure!(Instant::now() < deadline, "the turn never settled"),
+            Read::Lost => anyhow::bail!("the session was reported lost"),
+        }
+    }
+    turn.await?;
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "the answer arrives as it is emitted, not on a poll: {:?}",
+        started.elapsed()
+    );
+    let types: Vec<&str> = seen.iter().filter_map(|e| e["type"].as_str()).collect();
+    assert_eq!(
+        types,
+        [
+            "message.received",
+            "message.completed",
+            "step.started",
+            "action.input.appended",
+            "message.completed",
+            "session.waiting"
+        ],
+        "every event once, in order, across the lease end"
+    );
+    assert!(
+        harness.live_reads.load(Ordering::SeqCst) - opened_before >= 2,
+        "the read continued from its cursor after the lease ended"
+    );
+    let (stored, synced): (i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM conversation_events WHERE conversation_id=$1),(SELECT synced_index FROM conversation_sessions WHERE conversation_id=$1 AND state='active')")
+        .bind(conversation)
+        .fetch_one(pool)
+        .await?;
+    assert_eq!((stored, synced), (6, 5), "stored as they arrived");
+    let history = history_as(state, actor, conversation).await?;
+    assert_eq!(history["events"].as_array().unwrap().len(), 6);
+    assert_eq!(
+        history["streamCursor"]["nextIndex"], 6,
+        "a live view continues after the stored history"
+    );
+
+    // Nothing new: the read returns at its deadline instead of holding the lease.
+    let quiet = Instant::now();
+    assert!(matches!(
+        reader.next(quiet + Duration::from_millis(150)).await?,
+        Read::Quiet
+    ));
+    assert!(quiet.elapsed() < Duration::from_secs(1));
+
+    // The sandbox is replaced: the read reports the loss and ends the generation.
+    harness.replace_sandbox();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match reader.next(deadline).await? {
+            Read::Lost => break,
+            Read::Events(events) => anyhow::bail!("unexpected events {events:?}"),
+            Read::Quiet => anyhow::ensure!(Instant::now() < deadline, "the loss was not seen"),
+        }
+    }
+    let reason: Option<String> = sqlx::query_scalar(
+        "SELECT ended_reason FROM conversation_sessions WHERE conversation_id=$1 AND state='ended'",
+    )
+    .bind(conversation)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(reason.as_deref(), Some(SESSION_MISSING));
     Ok(())
 }
 

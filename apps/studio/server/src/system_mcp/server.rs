@@ -90,13 +90,15 @@ impl ServerHandler for SystemMcp {
                     external_agents::ASK_WAIT
                 };
                 let peer = context.peer.clone();
-                let report = |elapsed: std::time::Duration| {
+                let report = |elapsed: std::time::Duration, activity: Option<String>| {
                     let (token, peer) = (token.clone(), peer.clone());
                     async move {
                         if let Some(token) = token {
+                            let message = activity
+                                .unwrap_or_else(|| "The Discovery agent is working.".to_owned());
                             let progress =
                                 ProgressNotificationParam::new(token, elapsed.as_secs_f64())
-                                    .with_message("The Discovery agent is working.");
+                                    .with_message(message);
                             if let Err(error) = peer.notify_progress(progress).await {
                                 tracing::debug!(%error, "System MCP progress notification not sent");
                             }
