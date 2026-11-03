@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { History, Link, X } from "lucide-react";
 import { request, post, operationId } from "./api";
 import { MarkdownView } from "./MarkdownView";
@@ -16,6 +16,7 @@ import { EmptyList } from "./components/EmptyList";
 import { displayTitle } from "./display-title.mjs";
 import { TEXT_LIMIT_BYTES, withinTextLimit } from "./text-limit.mjs";
 import { knowledgeRoute, knowledgeHash, moveIndex, readKnowledgeView, saveKnowledgeView, standingLabel, type KnowledgeView, type Standing } from "./knowledge.mjs";
+import "./components/field-shell.css";
 import "./knowledge.css";
 
 type Summary = { id: string; path: string; revision: string; type?: string | null; title?: string | null; status?: string | null; standing: Standing; appliesTo?: string[]; snippet?: string; score?: number };
@@ -51,6 +52,8 @@ export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: Use
   const [corpusRevision, setCorpusRevision] = useState<string | null>(null);
   const [view, setView] = useState<DocumentView | null>(null);
   const [rationale, setRationale] = useState("");
+  const [noteError, setNoteError] = useState("");
+  const noteErrorId = useId();
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const [reload, setReload] = useState(0);
@@ -143,8 +146,8 @@ export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: Use
   }
   async function decide(action: "accept" | "reject" | "retire") {
     if (!view || !project) return;
-    if (!withinTextLimit(rationale)) { setError("Keep the note to 4,000 bytes or fewer."); return; }
-    setPending(true); setError("");
+    if (!withinTextLimit(rationale)) { setNoteError("Keep the note to 4,000 bytes or fewer."); return; }
+    setPending(true); setError(""); setNoteError("");
     try {
       await post(`/api/v1/projects/${project}/knowledge/decisions`, { operationId: operationId(), fileId: view.document.id, revision: view.revision, action, rationale });
       setRationale("");
@@ -233,13 +236,15 @@ export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: Use
               {reading.document.rationale && <p className="knowledge-rationale"><strong>Rationale:</strong> {reading.document.rationale}</p>}
               <MarkdownView content={reading.document.content} omitTitle={reading.document.title ?? undefined} />
               {decidable && <div className="knowledge-decision" aria-label="Decision">
-                <label>Decision note<textarea value={rationale} maxLength={TEXT_LIMIT_BYTES} onChange={event => setRationale(event.target.value)} /></label>
+                <label>Decision note<textarea value={rationale} maxLength={TEXT_LIMIT_BYTES} aria-invalid={!!noteError || undefined} aria-describedby={noteError ? noteErrorId : undefined} onChange={event => { setRationale(event.target.value); setNoteError(""); }} /></label>
+                {noteError && <p id={noteErrorId} className="field-error" role="alert">{noteError}</p>}
                 <p>Deciding records your choice on revision {reading.revision.slice(0, 8)} exactly. Accepting supersedes any accepted record this proposal names.</p>
                 <Button disabled={pending} onClick={() => void decide("accept")}>Accept this revision</Button>{" "}
                 <Button variant="outline" disabled={pending} onClick={() => void decide("reject")}>Reject</Button>
               </div>}
               {retirable && <div className="knowledge-decision" aria-label="Retirement">
-                <label>Retirement note<textarea value={rationale} maxLength={TEXT_LIMIT_BYTES} onChange={event => setRationale(event.target.value)} /></label>
+                <label>Retirement note<textarea value={rationale} maxLength={TEXT_LIMIT_BYTES} aria-invalid={!!noteError || undefined} aria-describedby={noteError ? noteErrorId : undefined} onChange={event => { setRationale(event.target.value); setNoteError(""); }} /></label>
+                {noteError && <p id={noteErrorId} className="field-error" role="alert">{noteError}</p>}
                 <p>Retiring withdraws this accepted revision {reading.revision.slice(0, 8)} from future guidance. Its text and decisions stay in history.</p>
                 <Button variant="outline" disabled={pending} onClick={() => void decide("retire")}>Retire this revision</Button>
               </div>}

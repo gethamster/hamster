@@ -134,12 +134,7 @@
 .chat-composer-suggestions .overlay-item[aria-selected="true"] {
   background: var(--hover);
 }
-.chat-composer-error {
-  color: var(--destructive);
-  font-size: var(--text-meta);
-  line-height: var(--text-meta--line-height);
-  margin-top: var(--space-3);
-}
+.chat-composer-error { margin-top: var(--space-3); }
 
 /* New thread: the conversation column. The empty view holds the composer at
    the optical centre: the bottom padding lifts it a fixed amount above true

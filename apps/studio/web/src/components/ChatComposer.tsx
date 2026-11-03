@@ -215,7 +215,7 @@ export function ChatComposer({
         </span>
       )}
       {error && (
-        <p id={errorId} className="chat-composer-error" role="alert">
+        <p id={errorId} className="field-error chat-composer-error" role="alert">
           {error}
         </p>
       )}
