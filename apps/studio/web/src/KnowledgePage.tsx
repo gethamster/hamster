@@ -164,15 +164,16 @@ export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: Use
         search={<SearchInput label="Search knowledge" value={query} onChange={setQuery} />}
         actions={<ListDisplay view={display} onView={changeDisplay} views={cardViews} viewLabel="Knowledge view" />}
       />
-      {error && !route.doc && <p role="alert">{error}</p>}
-      <p className="knowledge-meta">{corpusRevision ? `Published revision ${corpusRevision.slice(0, 8)}` : "No published knowledge yet"}</p>
+      {error && !route.doc
+        ? <p role="alert">{error}</p>
+        : <p className="knowledge-meta">{corpusRevision ? `Published revision ${corpusRevision.slice(0, 8)}` : "No published knowledge yet"}</p>}
       <ul className="knowledge-collection" data-view={display} aria-label="Knowledge documents" onKeyDown={rove}>
         {results.map(item => <li key={item.id}>
           <button type="button" className="knowledge-result" aria-current={route.doc === item.id || undefined}
             tabIndex={item.id === tabId ? 0 : -1}
             ref={button => { if (button) items.current.set(item.id, button); else items.current.delete(item.id); }}
             onFocus={() => setFocusId(item.id)} onClick={() => open(item.id)}>
-            <span className="knowledge-title">{item.title || item.path}</span>
+            <span className="knowledge-title" dir="auto" title={display === "cards" ? item.title?.trim() || item.path : undefined}>{item.title?.trim() || item.path}</span>
             <span className={`knowledge-standing standing-${item.standing}`}>{standingLabel(item.standing)}</span>
             {display === "cards" && item.snippet
               ? <span className="knowledge-snippet">{item.snippet}</span>
@@ -212,7 +213,7 @@ export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: Use
         <section aria-label="Knowledge document" className="knowledge-document">
           {error && <p role="alert">{error}</p>}
           {reading && <>
-            <PanelContentHeader title={showingHistory ? "History" : reading.document.title || reading.document.path} />
+            <PanelContentHeader title={showingHistory ? "History" : reading.document.title?.trim() || reading.document.path} />
             {showingHistory ? <>
               <h3>Revisions</h3>
               <ul className="knowledge-history">
@@ -240,8 +241,8 @@ export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: Use
               </div>}
               <h3>Links</h3>
               <ul className="knowledge-links">
-                {reading.links.outgoing.map(link => <li key={`o-${link.rel}-${link.document.id}`}>{link.rel} → <button type="button" onClick={() => open(link.document.id)}>{link.document.title || link.document.path}</button> <em>{standingLabel(link.document.standing)}</em></li>)}
-                {reading.links.backlinks.map(link => <li key={`b-${link.rel}-${link.document.id}`}><button type="button" onClick={() => open(link.document.id)}>{link.document.title || link.document.path}</button> {link.rel} → this <em>{standingLabel(link.document.standing)}</em></li>)}
+                {reading.links.outgoing.map(link => <li key={`o-${link.rel}-${link.document.id}`}>{link.rel} → <button type="button" onClick={() => open(link.document.id)}>{link.document.title?.trim() || link.document.path}</button> <em>{standingLabel(link.document.standing)}</em></li>)}
+                {reading.links.backlinks.map(link => <li key={`b-${link.rel}-${link.document.id}`}><button type="button" onClick={() => open(link.document.id)}>{link.document.title?.trim() || link.document.path}</button> {link.rel} → this <em>{standingLabel(link.document.standing)}</em></li>)}
                 {reading.links.unresolved.map(link => <li key={`u-${link.rel}-${link.target}`}>{link.rel} → {link.target} <em>unresolved</em></li>)}
                 {reading.links.outgoing.length + reading.links.backlinks.length + reading.links.unresolved.length === 0 && <li>No links.</li>}
               </ul>
