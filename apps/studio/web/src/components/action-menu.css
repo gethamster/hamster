@@ -1,5 +1,5 @@
 /* Surface and row styles come from overlay.css. */
 .action-menu-positioner { z-index: 100; }
 .action-menu-separator { height: 1px; margin: var(--space-1) calc(var(--overlay-padding) * -1); background: var(--stroke-default); }
-/* Inline failure under the rows; shares their inline padding so the left edges line up. */
-.action-menu-error { padding: var(--space-1_5) var(--space-2); color: var(--destructive); font-size: var(--text-body); line-height: var(--text-body--line-height); }
+/* Inline failure; shares the rows' inline padding so the left edges line up. */
+.action-menu-error { padding: var(--space-1_5) var(--space-2); color: var(--destructive); font-size: var(--text-body); line-height: var(--text-body--line-height); overflow-wrap: anywhere; }
