@@ -8,14 +8,17 @@ mod model;
 
 const SECRET: &str = "contract-service-secret-only-for-this-isolated-schema-0123456789";
 
-/// One environment's desired state, by thread or project ID.
+/// One environment's desired state, by thread ID or a workspace's project ID.
 async fn environment(state: &AppState, id: Uuid) -> AppResult<Option<Value>> {
     let all = lifecycle_action(state, &json!({"action":"desired"})).await?;
     let mut matching = all["environments"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|e| e["threadId"] == json!(id) || e["projectId"] == json!(id));
+        // Thread entries also carry their projectId; a project ID names its workspace.
+        .filter(|e| {
+            e["threadId"] == json!(id) || (e["kind"] == "workspace" && e["projectId"] == json!(id))
+        });
     let found = matching.next().cloned();
     assert!(matching.next().is_none(), "one entry per environment");
     Ok(found)
@@ -163,6 +166,11 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     assert!(admission_ready(&mut tx, unplaced).await?);
     tx.commit().await?;
     assert_eq!(desired_of(&state, thread).await?, wants("run", "requested"));
+    // The owner picks a project's snapshot template from its project.
+    assert_eq!(
+        environment(&state, thread).await?.unwrap()["projectId"],
+        json!(project)
+    );
     assert!(
         environment(&state, thread).await?.unwrap()["modelProviders"].is_array(),
         "the owner places with the organization's selected model providers"
