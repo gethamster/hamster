@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { Copy, RefreshCw } from 'lucide-react';
+import { Copy } from 'lucide-react';
 import { post, request } from './api';
 import { useAuth } from './auth/AuthBoundary';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
+import { EmptyList } from './components/EmptyList';
+import './telemetry.css';
 import { Choice, Field } from './admin/AdminControls';
 
 type RecordRow = { id?: string; name?: string; scope?: string; affected_id?: string; environment?: string; revoked_at?: string; last_received_at?: string; status?: string; service?: string; kind?: string; issue_id?: string; trace_id?: string; model?: string; provider?: string; outcome?: string; first_token_ms?: number | null; first_byte_ms?: number | null; admission_ms?: number | null; credentials_ms?: number | null; upstream_headers_ms?: number | null; downstream_wait_ms?: number | null; duration_ms?: number | null; max_chunk_gap_ms?: number | null; opened_at?: string; recovered_at?: string; summary?: string; closed_at?: string; closure_reason?: string };
@@ -60,9 +62,13 @@ export function TelemetrySettings({ orgId, signals = false }: { orgId: string; s
     await act(async () => { const result = await request<IssueDetail>(`${base}/issues/${id}`); if (current === generation.current) setDetail(result); });
   }
   const milliseconds = (value: number | null | undefined) => value == null ? 'Not observed' : `${(value / 1000).toFixed(2)} s`;
+  if (projects.length === 0) return <section className="telemetry-empty" aria-label={signals ? 'Signals' : 'Telemetry'}>
+    <PanelContentHeader title={signals ? 'Signals' : 'Telemetry'} />
+    <EmptyList message="Connect a project to enable telemetry." />
+  </section>;
   return <section className="grid gap-5" aria-label={signals ? 'Signals' : 'Telemetry'} aria-busy={busy}>
-    <PanelContentHeader title={signals ? 'Signals' : 'Telemetry'} actions={<Button variant="ghost" size="icon-sm" aria-label="Refresh telemetry" disabled={!project || busy} onClick={() => void act(refresh)}><RefreshCw size={16} /></Button>} />
-    {projects.length === 0 ? <p className="text-sm text-muted-foreground">Connect a project to enable telemetry.</p> : <Choice label="Project" items={projects} value={project} onValueChange={setProject} />}
+    <PanelContentHeader title={signals ? 'Signals' : 'Telemetry'} />
+    <Choice label="Project" items={projects} value={project} onValueChange={setProject} />
     {signals && <div className="flex flex-wrap gap-2" role="group" aria-label="Signals view">{['issues', 'incidents', 'inference'].map(item => <Button key={item} size="sm" variant={view === item ? 'secondary' : 'ghost'} aria-pressed={view === item} onClick={() => setView(item)}>{item[0].toUpperCase() + item.slice(1)}</Button>)}</div>}
     {data && <div className="flex flex-wrap gap-3"><Choice label="Environment filter" value={filterEnvironment} onValueChange={setFilterEnvironment} items={[{id:'*',name:'All environments'},...environments.map(id => ({id,name:id}))]} />{signals && <Choice label="Scope" value={filterScope} onValueChange={setFilterScope} items={[{id:'*',name:'All scopes'},...['system','delivery','product'].map(id => ({id,name:id}))]} />}</div>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

@@ -1,0 +1,10 @@
+.signals-page {
+  min-height: calc(var(--page-shell-height) - var(--page-top) - var(--page-bottom) - 2 * var(--page-shell-border));
+  display: flex;
+  flex-direction: column;
+}
+.signals-page > section { flex: 1; }
+.telemetry-empty { display: flex; flex-direction: column; min-height: 16rem; }
+.telemetry-empty > .panel-content-header { margin-bottom: 0; }
+.telemetry-empty > .empty-list { flex: 1; display: grid; place-content: center; }
+.telemetry-empty > .empty-list p { margin: 0; }
