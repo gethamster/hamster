@@ -1,4 +1,4 @@
-import { hierarchyNavigation, threadTypeGroup } from "./thread-hierarchy-navigation.mjs";
+import { compareTypeGroups, hierarchyNavigation, recordTypeGroup, threadTypeGroup } from "./thread-hierarchy-navigation.mjs";
 import { gitHubCallbackPending } from './github';
 import { useActionFeedback } from "./components/ActionFeedback";
 import { threadKind, threadParents, threadChildren, hierarchyChildCandidates } from "./thread-hierarchy.mjs";
@@ -8,7 +8,7 @@ import { PillPicker } from "./components/PillPicker";
 import { SettingsPanel, type SettingsPage } from "./SettingsPanel";
 import { pendingProviderConnectionKey } from "./auth/identity-client";
 import { conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
-import { compareThreadGroups, descriptionLine, recordStateLabels, recordTypeGroup, threadListPresentation } from "./thread-list-presentation.mjs";
+import { descriptionLine, recordStateLabels, statusGroupOrder, threadListPresentation } from "./thread-list-presentation.mjs";
 import { ListRow } from "./components/ListRow";
 import { EmptyList } from "./components/EmptyList";
 import { ListPanel } from "./components/ListPanel";
@@ -193,7 +193,7 @@ function WorkspaceApp() {
   const grouped:Map<string,any[]>=visible.reduce((result:Map<string,any[]>,item:any)=>{const label=group==="Status"?item.status:group==="Type"?threadTypeGroup(item):"";result.set(label,[...(result.get(label)||[]),item]);return result;},new Map());
   // Under Type, goals and initiatives join their type groups; otherwise they follow the threads.
   const recordsInTypeGroups=group==="Type"&&listPreference.view!=="tree";
-  const groupLabels=[...new Set([...grouped.keys(),...(recordsInTypeGroups?visibleNativeRecords.map(recordTypeGroup):[])])].sort(compareThreadGroups);
+  const groupLabels=group==="Status"?statusGroupOrder(grouped):group==="Type"?[...new Set([...grouped.keys(),...(recordsInTypeGroups?visibleNativeRecords.map(recordTypeGroup):[])])].sort(compareTypeGroups):[...grouped.keys()];
   const nativeRow=(record:any)=><ListRow key={record.id} icon={intelligenceRecordIcon(record.kind)} title={record.title} subtitle={descriptionLine(record.body,record.title)} trailing={recordStateLabels[record.data?.state as keyof typeof recordStateLabels]??""} onClick={()=>openNativeRecord(record.id)}/>;
   function startThread(kind:ThreadKind="work",parent:string|null=null){setNativeRecordId(null);setIdea(kind==="work"&&!parent?"":`/${kind==="work"?"brief":kind} `);setCreateError("");setNewParent(parent);history.replaceState(null,"",window.location.pathname);setSection("Threads");setCreating(true);setSelected(null);setRecordTarget(null);}
   async function create(){

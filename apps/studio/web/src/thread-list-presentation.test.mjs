@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compareThreadGroups, recordTypeGroup, threadListPresentation } from './thread-list-presentation.mjs';
+import { statusGroupOrder, threadListPresentation } from './thread-list-presentation.mjs';
+import { compareTypeGroups, recordTypeGroup } from './thread-hierarchy-navigation.mjs';
 const owner = { title: 'Calculator', brief: 'Calculate everyday sums.', phase: 'discovery' };
 const row = { title: 'Calculator', parentId: null, state: 'Needs you' };
 test('root description uses grounded brief and discovery requests input', () => {
@@ -30,9 +31,20 @@ test('description skips section headings in favor of document prose', () => {
   const child = { ...row, title: 'Brief', parentId: 'root', object: {kind:'artifact'} };
   assert.equal(threadListPresentation(child, {handoff:'# Brief\n\n## Scope\n\nSupport keyboard input.'}, owner).description, 'Support keyboard input.');
 });
-test('list groups follow one order: needs you, progress, then types; unknown last', () => {
-  assert.deepEqual(['No action needed', 'Unknown', 'Question for you', 'In progress'].sort(compareThreadGroups), ['Question for you', 'In progress', 'No action needed', 'Unknown']);
-  assert.deepEqual(['Threads', 'Initiatives', 'Goals'].sort(compareThreadGroups), ['Goals', 'Initiatives', 'Threads']);
+test('status groups follow the attention states every emitted stage maps to', () => {
+  const row = (stage, state) => ({ stage, state });
+  const grouped = new Map([
+    ['No action needed', [row('Done', 'Done'), row('Verified', 'Done')]],
+    ['In progress', [row('Deploying', 'Working')]],
+    ['Ready to release', [row('Ready to release', 'Needs you')]],
+    ['Release held', [row('Release held', 'Needs you')]],
+    ['Unknown', [row('?', undefined)]],
+    ['Question for you', [row('Question for you', 'Needs you')]],
+  ]);
+  assert.deepEqual(statusGroupOrder(grouped), ['Ready to release', 'Release held', 'Question for you', 'In progress', 'No action needed', 'Unknown']);
+});
+test('type groups follow the type table; records join goals and initiatives', () => {
+  assert.deepEqual(['Threads', 'Briefs', 'Initiatives', 'Goals'].sort(compareTypeGroups), ['Goals', 'Initiatives', 'Briefs', 'Threads']);
   assert.equal(recordTypeGroup({ kind: 'measure' }), 'Goals');
   assert.equal(recordTypeGroup({ kind: 'initiative' }), 'Initiatives');
 });
