@@ -49,7 +49,9 @@ struct Policy {
     deadline_unix_ms: u64,
 }
 fn error(value: impl std::fmt::Display) -> ModelError {
-    ModelError::config(value.to_string())
+    // Adam labels Config as a missing provider key. Admission and accounting
+    // failures must retain their own actionable message and remain terminal.
+    ModelError::other(value.to_string())
 }
 fn now_ms() -> u64 {
     SystemTime::now()

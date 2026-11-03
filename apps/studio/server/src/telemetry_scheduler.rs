@@ -124,7 +124,9 @@ async fn schedule(state: &AppState, binding: &Binding) -> AppResult<()> {
         };
         let evidence_end: DateTime<Utc> =
             serde_json::from_value(job["end_time"].clone()).map_err(|_| AppError::Forbidden)?;
-        let deadline = (evidence_end + chrono::Duration::days(1)).min(grant.get("expires_at"));
+        let deadline = (evidence_end + chrono::Duration::days(1))
+            .min(grant.get("expires_at"))
+            .min(Utc::now() + chrono::Duration::minutes(30));
         if deadline <= Utc::now() {
             continue;
         }
