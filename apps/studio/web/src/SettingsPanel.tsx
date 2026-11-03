@@ -120,7 +120,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
             </>}
           </PageContent>
         </div>
-        <Dialog.Close render={<Button variant="ghost" size="icon-sm" className="settings-close" aria-label="Close settings" />}>
+        <Dialog.Close render={<Button variant="ghost" size="icon" className="settings-close" aria-label="Close settings" />}>
           <X size={18} />
         </Dialog.Close>
       </Dialog.Popup>

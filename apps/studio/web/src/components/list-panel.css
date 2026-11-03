@@ -9,7 +9,6 @@
 /* v1 display-settings.tsx:73-158: outline trigger, p-3 panel at least 16rem wide,
    space-y-4 groups, text-sm medium labels (mb-2), gap-1 chip rows; View chips h-7 px-3
    with icons, option chips h-6 px-2; selected = secondary fill, others outline. */
-.list-display-trigger { border-radius: var(--radius-pill); }
 .list-display-positioner { z-index: 100; }
 .list-display-popup { display: flex; flex-direction: column; gap: var(--space-4); width: max-content; min-width: 16rem; padding: var(--space-3); }
 .list-display-label { margin-bottom: var(--space-2); font-size: var(--text-body); line-height: var(--text-body--line-height); font-weight: var(--weight-medium); color: var(--text-primary); }

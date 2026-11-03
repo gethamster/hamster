@@ -291,9 +291,6 @@
   font-size: var(--text-meta);
   line-height: var(--text-meta--line-height);
 }
-.artifact-approval-action > button {
-  border-radius: var(--radius-pill);
-}
 .artifact-approver-positioner {
   z-index: 100;
 }
@@ -323,6 +320,5 @@
 .artifact-review-decision { font-size: var(--text-body); line-height: var(--text-body--line-height); color: var(--muted-foreground); }
 .artifact-review-details p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .artifact-review-actions { display: flex; gap: var(--space-1_5); flex-wrap: wrap; }
-.artifact-review-details button { border-radius: var(--radius-pill); }
 
 .artifact-reviewer-static { height: var(--height-control); font-size: var(--text-meta); font-weight: var(--weight-medium); line-height: var(--text-meta--line-height); }
