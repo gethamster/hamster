@@ -11,4 +11,4 @@ export function splitFrontmatter(content: string): { meta: [string, string][]; b
 export function safeHref(href: string): string | null;
 export function parseInline(text: string): Inline[];
 export function markdownBlocks(body: string): Block[];
-export function markdownDocument(content: string, options?: { frontmatter?: boolean }): { meta: [string, string][]; blocks: Block[] };
+export function markdownDocument(content: string, options?: { frontmatter?: boolean; omitTitle?: string }): { meta: [string, string][]; blocks: Block[] };

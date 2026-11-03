@@ -177,7 +177,7 @@ function ArtifactDocument({
           {record.path} · revision {String(historical?.revision || record.knowledgeRevision || "").slice(0, 8)}
           {record.deleted ? " · removed from published knowledge" : ""}
         </p>
-        <MarkdownView content={displayed.content || displayed.body || ""} />
+        <MarkdownView content={displayed.content || displayed.body || ""} omitTitle={displayed.title ?? undefined} />
       </div>
       {toolbar && createPortal(
         <div className="artifact-approval-toolbar">

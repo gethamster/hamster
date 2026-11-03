@@ -55,3 +55,12 @@ test("chat text keeps a leading --- block; files still parse frontmatter", () =>
   assert.deepEqual(file.meta, [["title", "A"]]);
   assert.deepEqual(file.blocks.map(b => b.kind), ["paragraph"]);
 });
+
+test("omitTitle drops only a leading H1 that exactly repeats the title", () => {
+  const kinds = (content, options) => markdownDocument(content, options).blocks.map(b => b.kind);
+  assert.deepEqual(kinds("# Use Postgres\n\nBody", { omitTitle: " Use Postgres " }), ["paragraph"]);
+  assert.deepEqual(kinds("## Use Postgres\n\nBody", { omitTitle: "Use Postgres" }), ["heading", "paragraph"]);
+  assert.deepEqual(kinds("# Something else\n\nBody", { omitTitle: "Use Postgres" }), ["heading", "paragraph"]);
+  assert.deepEqual(kinds("---\ntitle: Use Postgres\n---\n# Use Postgres\nBody", { omitTitle: "Use Postgres" }), ["paragraph"]);
+  assert.deepEqual(kinds("# Use Postgres", { omitTitle: "  " }), ["heading"]);
+});

@@ -20,10 +20,7 @@ function inline(parts: Inline[]): ReactNode[] {
  * `frontmatter={false}` is for chat text: a leading `---` block stays in the body instead of being parsed.
  * `omitTitle` drops a leading H1 that repeats the title the surrounding header already shows. */
 export function MarkdownView({ content, frontmatter = true, compact = false, omitTitle }: { content: string; frontmatter?: boolean; compact?: boolean; omitTitle?: string }) {
-  const { meta, blocks: parsed } = markdownDocument(content, { frontmatter });
-  const first = parsed[0];
-  const repeatsTitle = !!omitTitle?.trim() && first?.kind === "heading" && first.level === 1 && first.inline.map(part => part.text).join("").trim() === omitTitle.trim();
-  const blocks = repeatsTitle ? parsed.slice(1) : parsed;
+  const { meta, blocks } = markdownDocument(content, { frontmatter, omitTitle });
   const Root = compact ? "div" : "article";
   return <Root className={compact ? "markdown-view markdown-view-compact" : "markdown-view"}>
     {meta.length > 0 && <dl className="markdown-frontmatter">
