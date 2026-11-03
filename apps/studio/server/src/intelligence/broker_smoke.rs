@@ -423,6 +423,21 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         .await
         .is_err()
     );
+    assert!(matches!(
+        super::invocations::callback(
+            &state,
+            context.organization_id,
+            context.actor_id,
+            c::id(generic, "conversationId")?,
+            "native-generic-smoke",
+            json!({"operation":"conversation.work","arguments":{
+                "mode":"history","organizationId":context.organization_id,
+                "actorId":Uuid::new_v4(),"conversationId":generic["conversationId"],
+                "sessionId":"native-generic-smoke"}}),
+        )
+        .await,
+        Err(AppError::Forbidden)
+    ));
 
     let mut changed = generic_binding.clone();
     changed["sessionId"] = json!("replacement-session");

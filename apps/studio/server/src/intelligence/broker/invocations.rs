@@ -912,6 +912,17 @@ pub(super) async fn callback(
     args: Value,
 ) -> AppResult<Value> {
     let operation = c::text(&args, "operation", 64)?;
+    if operation == "conversation.work" {
+        let input = args["arguments"].clone();
+        if input["organizationId"] != org.to_string()
+            || input["actorId"] != actor.to_string()
+            || input["conversationId"] != conversation.to_string()
+            || input["sessionId"] != session
+        {
+            return Err(AppError::Forbidden);
+        }
+        return crate::integrations::conversations::work::broker(state, input).await;
+    }
     if !["invocation.bind", "invocation.dispatching", "routine.bind"].contains(&operation) {
         return Err(AppError::Forbidden);
     }
