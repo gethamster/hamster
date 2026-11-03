@@ -236,8 +236,9 @@
   --action-foreground: var(--primary-foreground);
   --destructive-surface: var(--secondary);
   --action-hover: var(--stone-900);
-  /* One modal scrim for the settings dialog, the mobile drawer and the message dialog. */
-  --scrim: oklch(0 0 0 / 22%);
+  /* One modal scrim for the settings dialog, the mobile drawer and the message dialog:
+     the page behind drops to half so the modal is plainly the foreground. */
+  --scrim: oklch(0 0 0 / 50%);
 }
 
 .dark {
