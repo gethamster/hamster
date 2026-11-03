@@ -24,15 +24,28 @@ const RECIPE: &str = ".system/sandbox.Dockerfile";
 const BASE_TAG: &str = "system-snapshot-base";
 
 pub const USAGE: &str = "\
-  system snapshot build --project <uuid> --repo <path> --base <image> --registry <snapshots.json> [--allow-dirty]
+  system snapshot build --project <uuid> --repo <path> --base <image> --registry <snapshots.json>
+                        [--allow-dirty] [--push <registry/repository>]
 ";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     pub project: Uuid,
     pub template: String,
+    /// A local image ID, or `<repository>@sha256:<digest>` after `--push`.
     pub image: String,
     pub fingerprint: String,
+    /// The ID of the base image the snapshot was built on. An entry without it is stale.
+    #[serde(default)]
+    pub base: String,
+    /// The absolute repository path, so the snapshot can be rebuilt on a new base.
+    #[serde(default)]
+    pub repo: Option<PathBuf>,
+    #[serde(default)]
+    pub allow_dirty: bool,
+    /// The repository the snapshot is pushed to, when it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,17 +140,18 @@ pub struct Request {
     pub base: String,
     pub registry: PathBuf,
     pub allow_dirty: bool,
+    pub push: Option<String>,
 }
 
 pub fn run(args: &[String]) -> Result<()> {
     match args.first().map(String::as_str) {
-        Some("build") => build(&parse(&args[1..])?),
+        Some("build") => build(&parse(&args[1..])?).map(drop),
         _ => bail!("usage:\n{USAGE}"),
     }
 }
 
 fn parse(args: &[String]) -> Result<Request> {
-    let (mut project, mut repo, mut base, mut registry) = (None, None, None, None);
+    let (mut project, mut repo, mut base, mut registry, mut push) = (None, None, None, None, None);
     let mut allow_dirty = false;
     let mut args = args.iter();
     while let Some(flag) = args.next() {
@@ -155,6 +169,7 @@ fn parse(args: &[String]) -> Result<Request> {
             "--repo" => repo = Some(PathBuf::from(value)),
             "--base" => base = Some(value.clone()),
             "--registry" => registry = Some(PathBuf::from(value)),
+            "--push" => push = Some(value.clone()),
             other => bail!("unknown option `{other}`\n{USAGE}"),
         }
     }
@@ -164,6 +179,7 @@ fn parse(args: &[String]) -> Result<Request> {
         base: base.context("--base is required")?,
         registry: registry.context("--registry is required")?,
         allow_dirty,
+        push,
     })
 }
 
@@ -212,7 +228,10 @@ fn source_id(repo: &Path, allow_dirty: bool) -> Result<String> {
     } else {
         format!("HEAD:{prefix}")
     };
-    let tree = git(repo, &["rev-parse", &rev])?.trim().to_owned();
+    // A directory that is not committed yet has no tree; only --allow-dirty accepts it.
+    let tree = git(repo, &["rev-parse", "--verify", "--quiet", &rev])
+        .map(|tree| tree.trim().to_owned())
+        .unwrap_or_default();
     let changed = git(
         repo,
         &[
@@ -226,7 +245,7 @@ fn source_id(repo: &Path, allow_dirty: bool) -> Result<String> {
         ],
     )?;
     let staged = git(repo, &["diff", "--cached", "--name-only", "--", "."])?;
-    if changed.is_empty() && staged.trim().is_empty() {
+    if !tree.is_empty() && changed.is_empty() && staged.trim().is_empty() {
         return Ok(tree);
     }
     if !allow_dirty {
@@ -303,13 +322,26 @@ fn runtime_unchanged(base: &str, snapshot: &str) -> Result<()> {
     Ok(())
 }
 
-fn verify(id: &str, base_id: &str) -> Result<()> {
+/// The base image's platform (`os/arch[/variant]`). The snapshot is built for it, so
+/// a snapshot cannot run on a different architecture than its base.
+fn platform(base_id: &str) -> Result<String> {
+    docker(&[
+        "image",
+        "inspect",
+        "--format",
+        "{{.Os}}/{{.Architecture}}{{with .Variant}}/{{.}}{{end}}",
+        base_id,
+    ])
+}
+
+fn verify(id: &str, base_id: &str, platform: &str) -> Result<()> {
     for (flag, path, what) in [
         ("-d", APP_DIR, "a directory"),
         ("-e", ENTRYPOINT, "present"),
     ] {
         let status = Command::new("docker")
-            .args(["run", "--rm", "--entrypoint", "test", id, flag, path])
+            .args(["run", "--rm", "--platform", platform])
+            .args(["--entrypoint", "test", id, flag, path])
             .status()
             .context("docker is required")?;
         if !status.success() {
@@ -325,8 +357,41 @@ fn verify(id: &str, base_id: &str) -> Result<()> {
     runtime_unchanged(&runtime(base_id)?, &runtime(id)?)
 }
 
-pub fn build(request: &Request) -> Result<()> {
-    let recipe_path = request.repo.join(RECIPE);
+/// A repository for `--push`: a registry host and path, without a tag or digest.
+fn validate_repository(repository: &str) -> Result<()> {
+    let last = repository.rsplit('/').next().unwrap_or_default();
+    if !repository.contains('/') || repository.contains('@') || last.contains(':') {
+        bail!(
+            "--push needs a repository such as registry.example/team/snapshots (no tag or digest)"
+        );
+    }
+    Ok(())
+}
+
+/// Pushes the image as `<repository>:<template>` and returns its pinned reference,
+/// `<repository>@sha256:<digest>`, from the registry's answer.
+fn push(id: &str, repository: &str, template: &str) -> Result<String> {
+    let tag = format!("{repository}:{template}");
+    docker(&["tag", id, &tag])?;
+    eprintln!("==> Pushing snapshot {tag}");
+    docker(&["push", "--quiet", &tag])?;
+    let json = docker(&["image", "inspect", "--format", "{{json .RepoDigests}}", id])?;
+    let digests: Vec<String> = serde_json::from_str(&json).context("repo digests")?;
+    let prefix = format!("{repository}@sha256:");
+    digests
+        .into_iter()
+        .find(|digest| digest.starts_with(&prefix))
+        .with_context(|| format!("docker push recorded no digest for {repository}"))
+}
+
+/// Builds the snapshot unless the registry already has it, and returns its entry.
+pub fn build(request: &Request) -> Result<Entry> {
+    if let Some(repository) = &request.push {
+        validate_repository(repository)?;
+    }
+    let repo = fs::canonicalize(&request.repo)
+        .with_context(|| format!("repository {}", request.repo.display()))?;
+    let recipe_path = repo.join(RECIPE);
     let recipe = fs::read(&recipe_path).with_context(|| {
         format!(
             "{} not found; the project has no snapshot recipe",
@@ -335,29 +400,47 @@ pub fn build(request: &Request) -> Result<()> {
     })?;
     let base_id = docker(&["image", "inspect", "--format", "{{.Id}}", &request.base])
         .with_context(|| format!("base image {} is not available locally", request.base))?;
-    let source = source_id(&request.repo, request.allow_dirty)?;
-    let print = fingerprint(&base_id, &recipe, &source);
+    let source = source_id(&repo, request.allow_dirty)?;
+    let wanted = Entry {
+        project: request.project,
+        template: template_name(request.project),
+        image: String::new(),
+        fingerprint: fingerprint(&base_id, &recipe, &source),
+        base: base_id.clone(),
+        repo: Some(repo.clone()),
+        allow_dirty: request.allow_dirty,
+        push: request.push.clone(),
+    };
 
     let registry = Registry::load(&request.registry)?;
-    // An entry recorded under an older template name is rewritten (a cache-hit rebuild).
+    // An entry with other recorded inputs (template, repository, push target) is rewritten.
     if let Some(entry) = registry.entry(request.project)
-        && entry.fingerprint == print
-        && entry.template == template_name(request.project)
+        && *entry
+            == (Entry {
+                image: entry.image.clone(),
+                ..wanted.clone()
+            })
         && image_exists(&entry.image)
     {
         println!("snapshot up to date: {} ({})", entry.template, entry.image);
-        return Ok(());
+        return Ok(entry.clone());
     }
 
     // BuildKit cannot use a bare `sha256:` id in FROM, so the base gets a tag.
     let hex = base_id.strip_prefix("sha256:").unwrap_or(&base_id);
     let tag = format!("{BASE_TAG}:{}", &hex[..12.min(hex.len())]);
     docker(&["tag", &base_id, &tag])?;
-    eprintln!("==> Building snapshot for project {}", request.project);
+    let platform = platform(&base_id)?;
+    eprintln!(
+        "==> Building snapshot for project {} ({platform})",
+        request.project
+    );
     let recipe_arg = recipe_path.to_string_lossy();
-    let repo_arg = request.repo.to_string_lossy();
+    let repo_arg = repo.to_string_lossy();
     let id = docker(&[
         "build",
+        "--platform",
+        &platform,
         "-f",
         &recipe_arg,
         "--build-arg",
@@ -368,16 +451,52 @@ pub fn build(request: &Request) -> Result<()> {
     if !id.starts_with("sha256:") || id.len() != 71 {
         bail!("docker build returned no image id (got `{id}`)");
     }
-    verify(&id, &base_id)?;
-
-    let entry = Entry {
-        project: request.project,
-        template: template_name(request.project),
-        image: id,
-        fingerprint: print,
+    verify(&id, &base_id, &platform)?;
+    let image = match &request.push {
+        Some(repository) => push(&id, repository, &wanted.template)?,
+        None => id,
     };
+    let entry = Entry { image, ..wanted };
     registry.with_entry(entry.clone()).save(&request.registry)?;
     println!("snapshot built: {} ({})", entry.template, entry.image);
+    Ok(entry)
+}
+
+/// Rebuilds each registered snapshot that is not built on `base`, so no thread runs
+/// on an old base image. It fails when a stale snapshot cannot be rebuilt.
+pub fn rebuild_stale(registry: &Path, base: &str) -> Result<()> {
+    let base_id = docker(&["image", "inspect", "--format", "{{.Id}}", base])
+        .with_context(|| format!("base image {base} is not available locally"))?;
+    for entry in Registry::load(registry)?.snapshots {
+        if entry.base == base_id {
+            continue;
+        }
+        let stale = format!(
+            "snapshot {} (project {}) is built on an old thread image",
+            entry.template, entry.project
+        );
+        let fix = format!(
+            "Run `cargo dev snapshot {} <repo-path>`, or remove its entry from {}",
+            entry.project,
+            registry.display()
+        );
+        let repo = entry
+            .repo
+            .with_context(|| format!("{stale} and has no recorded repository. {fix}"))?;
+        eprintln!(
+            "==> Rebuild snapshot {}: base image changed",
+            entry.template
+        );
+        build(&Request {
+            project: entry.project,
+            repo,
+            base: base_id.clone(),
+            registry: registry.to_path_buf(),
+            allow_dirty: entry.allow_dirty,
+            push: entry.push,
+        })
+        .with_context(|| format!("{stale} and could not be rebuilt. {fix}"))?;
+    }
     Ok(())
 }
 
@@ -391,6 +510,10 @@ mod tests {
             template: template_name(project),
             image: image.into(),
             fingerprint: "f".repeat(64),
+            base: "sha256:base".into(),
+            repo: Some("/repo".into()),
+            allow_dirty: false,
+            push: None,
         }
     }
 
@@ -460,6 +583,15 @@ mod tests {
         // The second live failure: a rustup proxy put first on PATH by ENV.
         let path = r#""/sandbox" "" null ["/bin/sleep","infinity"] ["PATH=/usr/local/cargo/bin:/usr/bin"]"#;
         assert!(runtime_unchanged(base, path).is_err());
+    }
+
+    #[test]
+    fn push_needs_a_repository_without_tag_or_digest() {
+        assert!(validate_repository("127.0.0.1:5005/snapshots").is_ok());
+        assert!(validate_repository("registry.example/team/snapshots").is_ok());
+        assert!(validate_repository("snapshots").is_err());
+        assert!(validate_repository("registry.example/snapshots:v1").is_err());
+        assert!(validate_repository("registry.example/snapshots@sha256:00").is_err());
     }
 
     #[test]

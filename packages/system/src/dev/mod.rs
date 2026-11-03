@@ -16,7 +16,7 @@ mod stack;
 mod supervise;
 mod tools;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use std::io::{self, BufRead, IsTerminal, Write};
 
 pub const USAGE: &str = "\
@@ -25,7 +25,7 @@ set SUPABUILD_ADAM_DIR to build against a local Adam checkout instead.
 Credentials come from a gitignored .env there; see .env.example.
   cargo dev [up] [--no-open]   Build and run everything; Ctrl-C stops it
   cargo dev login [--teammate] Print how to sign in (seeded account or a two-minute link)
-  cargo dev snapshot <project-uuid> <repo-path> [--allow-dirty]
+  cargo dev snapshot <project-uuid> <repo-path> [--allow-dirty] [--push <registry/repository>]
                                Build the project's sandbox snapshot (.system/sandbox.Dockerfile)
   cargo dev status             Show ports and sandboxes
   cargo dev reset              Delete all local data (asks first)
@@ -50,12 +50,7 @@ pub fn run(args: &[String]) -> Result<()> {
             println!("{}", login::sign_in(&layout, &secrets, who).0);
             Ok(())
         }
-        Some("snapshot") => {
-            let [_, project, repo, ..] = args.as_slice() else {
-                bail!("usage: cargo dev snapshot <project-uuid> <repo-path> [--allow-dirty]");
-            };
-            snapshot(project, repo, args.contains(&"--allow-dirty"))
-        }
+        Some("snapshot") => snapshot(&args[1..]),
         Some("status") => stack::status(&layout::Layout::discover()?),
         Some("reset") => {
             let layout = layout::Layout::discover()?;
@@ -72,9 +67,24 @@ pub fn run(args: &[String]) -> Result<()> {
     }
 }
 
+const SNAPSHOT_USAGE: &str = "usage: cargo dev snapshot <project-uuid> <repo-path> [--allow-dirty] [--push <registry/repository>]";
+
 /// Builds a project snapshot on the stack's thread minion image. The running stack
 /// reads the registry at start, so it must be restarted to apply it.
-fn snapshot(project: &str, repo: &str, allow_dirty: bool) -> Result<()> {
+fn snapshot(args: &[&str]) -> Result<()> {
+    let (mut positional, mut allow_dirty, mut push) = (Vec::new(), false, None);
+    let mut args = args.iter();
+    while let Some(&arg) = args.next() {
+        match arg {
+            "--allow-dirty" => allow_dirty = true,
+            "--push" => push = Some(args.next().context(SNAPSHOT_USAGE)?.to_string()),
+            flag if flag.starts_with("--") => bail!("unknown option `{flag}`\n{SNAPSHOT_USAGE}"),
+            value => positional.push(value),
+        }
+    }
+    let [project, repo] = positional.as_slice() else {
+        bail!(SNAPSHOT_USAGE);
+    };
     let layout = layout::Layout::discover()?;
     let base = build::minion_image(&layout)?;
     crate::snapshot::build(&crate::snapshot::Request {
@@ -83,6 +93,7 @@ fn snapshot(project: &str, repo: &str, allow_dirty: bool) -> Result<()> {
         base,
         registry: layout.path("snapshots.json"),
         allow_dirty,
+        push,
     })?;
     println!("Restart `cargo dev up` to apply the snapshot.");
     Ok(())

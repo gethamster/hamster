@@ -193,6 +193,10 @@ mod tests {
                 template: crate::snapshot::template_name(project),
                 image: "sha256:abc".into(),
                 fingerprint: "0".repeat(64),
+                base: "sha256:base".into(),
+                repo: None,
+                allow_dirty: false,
+                push: None,
             })
             .save(&layout.path("snapshots.json"))
             .unwrap();
