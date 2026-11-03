@@ -121,17 +121,14 @@ export function AccountSecurity() {
       { value: 'authenticator', label: 'Authenticator' }, { value: 'accounts', label: 'Connected accounts' },
     ]}>
     {tab === 'accounts' && providers.length > 0 && <section className="grid gap-3" aria-label="Connected accounts">
-      <h3 className="text-sm font-medium">Connected accounts</h3>
       {providers.map(provider => <Button key={provider.id} variant="secondary" className="justify-self-start" disabled={busy || provider.connected} onClick={() => void connectProvider(provider)}>{provider.connected ? `${provider.name} connected` : `Connect ${provider.name}`}</Button>)}
     </section>}
-    {tab === 'passkeys' && <section className="grid gap-3" aria-labelledby={`${id}-passkey-heading`}>
-      <h3 id={`${id}-passkey-heading`} className="text-sm font-medium">Passkeys</h3>
+    {tab === 'passkeys' && <section className="grid gap-3" aria-label="Passkeys">
       <Field label="Passkey name"><Input value={passkeyName} onChange={e => setPasskeyName(e.target.value)} maxLength={100} disabled={busy} /></Field>
       <Button variant="secondary" className="justify-self-start" disabled={busy} onClick={() => void addPasskey()}>Register a passkey</Button>
       {passkeyPending && <><p role="status" className="text-sm">Complete the passkey prompt in your browser. Registration expires after five minutes.</p><Button variant="ghost" className="justify-self-start" onClick={() => passkeyAbort.current?.abort()}>Cancel passkey registration</Button></>}
     </section>}
-    {tab === 'authenticator' && <section className="grid gap-3" aria-labelledby={`${id}-authenticator-heading`}>
-      <h3 id={`${id}-authenticator-heading`} className="text-sm font-medium">Authenticator</h3>
+    {tab === 'authenticator' && <section className="grid gap-3" aria-label="Authenticator">
       {!totp && <Button variant="secondary" className="justify-self-start" disabled={busy} onClick={() => void act(async () => {
         const value = await request('/api/v1/identity/me/totp', { method: 'POST', body: '{}' });
         if (!value.flowId || !value.secret) throw new Error('Authenticator setup could not start. Try again.');
@@ -156,7 +153,6 @@ export function AccountSecurity() {
     {(tab === 'passkeys' || tab === 'authenticator') && <p className="text-sm text-muted-foreground">To remove a passkey or authenticator, contact your administrator.</p>}
     {tab === 'password' && passwordConfigured === null && <p role={passwordError ? 'alert' : 'status'} className="text-sm">{passwordError || 'Loading password settings…'}</p>}
     {tab === 'password' && passwordConfigured !== null && <form className="grid gap-3" aria-label={passwordConfigured ? 'Change password' : 'Add password'} onSubmit={changePassword}>
-      <h3 className="text-sm font-medium">Password</h3>
       <fieldset disabled={busy} className="grid min-w-0 gap-3">
         {passwordConfigured && <Field label="Current password"><Input type="password" autoComplete="current-password" value={current} onChange={e => setCurrent(e.target.value)} maxLength={1024} aria-invalid={Boolean(passwordError)} aria-describedby={passwordError ? `${id}-password-error` : undefined} required /></Field>}
         <Field label={passwordConfigured ? 'New password' : 'Password'}><Input type="password" autoComplete="new-password" value={next} onChange={e => setNext(e.target.value)} minLength={policy?.minLength} maxLength={1024} aria-invalid={Boolean(passwordError)} aria-describedby={`${id}-password-policy${passwordError ? ` ${id}-password-error` : ''}`} required /></Field>
