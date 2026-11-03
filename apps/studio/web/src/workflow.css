@@ -73,6 +73,11 @@ textarea {
   font: inherit;
   resize: vertical;
 }
+/* 16px (--text-prose) keeps iOS Safari from zooming the page when the field gains focus. */
+@media (pointer: coarse) {
+  select,
+  textarea { font-size: var(--text-prose); }
+}
 .brief-copy {
   color: var(--text-secondary);
   font-size: var(--text-meta);
