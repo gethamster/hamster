@@ -197,6 +197,7 @@
   min-height: 0;
 }
 .workspace-panes .messages {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
