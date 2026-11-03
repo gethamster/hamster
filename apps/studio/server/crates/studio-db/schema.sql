@@ -2429,6 +2429,33 @@ CREATE TABLE public.team_delivery_environments (
 );
 
 --
+-- Name: team_delivery_recoveries; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.team_delivery_recoveries (
+    thread_id uuid NOT NULL,
+    generation bigint NOT NULL,
+    lost_generation bigint NOT NULL,
+    lost_sandbox_id text,
+    sandbox_id text NOT NULL,
+    restarted boolean NOT NULL,
+    lost_reason text,
+    lost_at timestamp with time zone NOT NULL,
+    recovered_at timestamp with time zone DEFAULT now() NOT NULL,
+    checkpoint_id uuid,
+    checkpoint_saved_at timestamp with time zone,
+    capture_window_seconds bigint,
+    capture_bound_seconds bigint NOT NULL,
+    within_bound boolean NOT NULL,
+    reconciled_at timestamp with time zone,
+    CONSTRAINT team_delivery_recoveries_capture_bound_seconds_check CHECK ((capture_bound_seconds > 0)),
+    CONSTRAINT team_delivery_recoveries_capture_window_seconds_check CHECK ((capture_window_seconds >= 0)),
+    CONSTRAINT team_delivery_recoveries_check CHECK ((within_bound = ((capture_window_seconds IS NOT NULL) AND (capture_window_seconds <= capture_bound_seconds)))),
+    CONSTRAINT team_delivery_recoveries_generation_check CHECK ((generation > 0)),
+    CONSTRAINT team_delivery_recoveries_lost_generation_check CHECK ((lost_generation >= 0))
+);
+
+--
 -- Name: team_delivery_retries; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3913,6 +3940,13 @@ ALTER TABLE public.team_delivery_environments
 
 ALTER TABLE ONLY public.team_delivery_environments
     ADD CONSTRAINT team_delivery_environments_pkey PRIMARY KEY (thread_id);
+
+--
+-- Name: team_delivery_recoveries team_delivery_recoveries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_delivery_recoveries
+    ADD CONSTRAINT team_delivery_recoveries_pkey PRIMARY KEY (thread_id, generation);
 
 --
 -- Name: team_delivery_retries team_delivery_retries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -6312,6 +6346,13 @@ ALTER TABLE ONLY public.team_delivery_bindings
 
 ALTER TABLE ONLY public.team_delivery_environments
     ADD CONSTRAINT team_delivery_environments_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.team_work(thread_id);
+
+--
+-- Name: team_delivery_recoveries team_delivery_recoveries_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_delivery_recoveries
+    ADD CONSTRAINT team_delivery_recoveries_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.team_delivery_environments(thread_id) ON DELETE CASCADE;
 
 --
 -- Name: team_delivery_retries team_delivery_retries_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

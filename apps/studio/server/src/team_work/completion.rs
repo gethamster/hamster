@@ -47,6 +47,7 @@ pub(super) async fn complete(
         ));
     }
     let runs = validation::cited(tx, binding.thread, args).await?;
+    recovery::reconcile(tx, binding.thread, &runs).await?;
     let cited: Vec<&Value> = runs.iter().map(|run| &run["operationId"]).collect();
     let fingerprint = hex::encode(Sha256::digest(
         serde_json::to_vec(&json!([op, summary, cited, binding.generation, &scope]))
