@@ -322,18 +322,23 @@ function WorkspaceApp() {
               {loading && <p role="status">Loading threads…</p>}
               {!loading && !visible.length && !visibleNativeRecords.length && (
                 <div className="empty-list">
-                  <p>No matching threads.</p>
-                  <Button
-                    variant="outline"
-                    onClick={() => {
-                      setQuery("");
-                      setFilter("All");
-                      setGroup("None");
-                      changeListPreference({type: "all"});
-                    }}
-                  >
-                    Reset filters
-                  </Button>
+                  {listItems.length || intelligence.records.length ? <>
+                    <p>No matching threads.</p>
+                    <Button
+                      variant="outline"
+                      onClick={() => {
+                        setQuery("");
+                        setFilter("All");
+                        setGroup("None");
+                        changeListPreference({type: "all"});
+                      }}
+                    >
+                      Reset filters
+                    </Button>
+                  </> : <>
+                    <p>No threads yet.</p>
+                    <Button variant="outline" disabled={!orgId} onClick={() => startThread()}>New thread</Button>
+                  </>}
                 </div>
               )}
             </div>
