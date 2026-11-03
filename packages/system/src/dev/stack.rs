@@ -182,13 +182,17 @@ fn compile_chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> R
     Ok(())
 }
 
+/// Finite local budget. A Delivery thread spends one model call per tool step,
+/// so a coding task needs far more than a chat turn: 20 calls an hour ran out
+/// within about three minutes of real work. Per-call limits stay unchanged.
+// ponytail: fixed dev numbers; read them from .env if someone needs to tune them.
 fn local_model_policy() -> String {
     serde_json::json!({
-        "max_calls": 20, "max_input_bytes": 4_194_304,
+        "max_calls": 200, "max_input_bytes": 4_194_304,
         "max_output_bytes": 1_048_576, "max_output_tokens": 4096,
         "duration_seconds": 3600,
-        "aggregate": { "max_calls": 200, "max_input_bytes": 67_108_864,
-            "max_output_bytes": 16_777_216, "window_seconds": 3600 }
+        "aggregate": { "max_calls": 1000, "max_input_bytes": 536_870_912,
+            "max_output_bytes": 134_217_728, "window_seconds": 3600 }
     })
     .to_string()
 }
