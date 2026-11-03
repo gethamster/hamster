@@ -171,6 +171,8 @@ fn minion_permits(capability: &str) -> bool {
         capability,
         "context"
             | "budget.reserve"
+            | "budget.policy"
+            | "budget.settle"
             | "knowledge.read"
             | "knowledge.accepted"
             | "knowledge.get"
@@ -189,6 +191,9 @@ fn minion_permits(capability: &str) -> bool {
 fn minion_authority_excludes_chief_operations() {
     for allowed in [
         "context",
+        "budget.policy",
+        "budget.reserve",
+        "budget.settle",
         "knowledge.read",
         "knowledge.accepted",
         "team.get",
@@ -728,12 +733,11 @@ async fn native_operation(
             serde_json::to_value(context).map_err(anyhow::Error::from)?,
         ));
     }
-    if input.capability == "budget.reserve" {
+    if matches!(input.capability.as_str(), "budget.policy" | "budget.reserve" | "budget.settle") {
         // Budget admission is runtime plumbing, never an advertised model tool.
         // Require the same current sandbox principal and signed conversation as
         // callbacks, and refuse a caller-selected funding or actor scope.
         if crate::team_work::minion::requested_binding(&headers)?.is_none()
-            || input.arguments["hostedBroker"] != true
             || input.arguments["scope"] != model_budget_scope(&claims)
         {
             return Err(AppError::Forbidden);
@@ -742,7 +746,12 @@ async fn native_operation(
         arguments["scope"]["sandboxBindingId"] = serde_json::json!(
             crate::team_work::minion::requested_binding(&headers)?.ok_or(AppError::Forbidden)?
         );
-        let result = crate::model_access::reserve(&state, &arguments).await?;
+        let result = if input.capability == "budget.reserve" && arguments["hostedBroker"] == true {
+            crate::model_access::reserve(&state, &arguments).await?
+        } else {
+            // Direct development providers use the same signed scope and durable budgets.
+            budgets::execute(&state, &input.capability, arguments).await?
+        };
         if let Some(guard) = guard {
             guard.commit().await?;
         }

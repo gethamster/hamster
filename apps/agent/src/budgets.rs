@@ -133,7 +133,7 @@ fn scope() -> ModelResult<(StudioClient, adam_protocol::SessionAuthContext)> {
 /// Bound sandboxes use their signed callback; host runtimes retain broker authority.
 pub(crate) async fn execute(capability: &str, args: Value) -> anyhow::Result<Value> {
     anyhow::ensure!(
-        capability == "budget.reserve",
+        matches!(capability, "budget.policy" | "budget.reserve" | "budget.settle"),
         "unsupported budget operation"
     );
     if crate::minion::active() {
@@ -150,7 +150,7 @@ pub(crate) async fn execute(capability: &str, args: Value) -> anyhow::Result<Val
 
 async fn policy(scope: &Value) -> ModelResult<Policy> {
     serde_json::from_value(
-        StudioClient::broker_execute("budget.policy", json!({"scope":scope}))
+        execute("budget.policy", json!({"scope":scope}))
             .await
             .map_err(error)?,
     )
@@ -411,7 +411,7 @@ async fn metered_stream(
     };
     let call_id = uuid::Uuid::new_v4().to_string();
     let request_hash = format!("{:x}", Sha256::digest(&bytes));
-    let receipt=StudioClient::broker_execute("budget.reserve",json!({"scope":scope,"callId":call_id,"requestHash":request_hash,"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":input,"requestedOutputTokens":request.max_output_tokens.unwrap_or(original.max_tokens).min(original.max_tokens)})).await.map_err(error)?;
+    let receipt=execute("budget.reserve",json!({"scope":scope,"callId":call_id,"requestHash":request_hash,"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":input,"requestedOutputTokens":request.max_output_tokens.unwrap_or(original.max_tokens).min(original.max_tokens)})).await.map_err(error)?;
     let max_bytes = reserved_output_bytes(&receipt, &call_id, &original)?;
     observation.admitted(&call_id);
     if model.provider() == "google.vertex.chat" {
@@ -575,9 +575,9 @@ fn reserved_output_bytes(receipt: &Value, call_id: &str, original: &Policy) -> M
 async fn settle_receipt(receipt: Value) -> anyhow::Result<Value> {
     // This retries only the identical accounting receipt, never the provider send.
     // The server compares both accounting dimensions before applying any change.
-    match StudioClient::broker_execute("budget.settle", receipt.clone()).await {
+    match execute("budget.settle", receipt.clone()).await {
         Ok(value) => Ok(value),
-        Err(_) => StudioClient::broker_execute("budget.settle", receipt).await,
+        Err(_) => execute("budget.settle", receipt).await,
     }
 }
 
