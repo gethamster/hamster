@@ -445,29 +445,28 @@
 }
 .page-view-tabs {
   display: flex;
-  gap: var(--space-5);
-  border-bottom: 1px solid var(--stroke-default);
+  flex-wrap: wrap;
+  gap: var(--space-1);
 }
 .page-view-tabs button {
   height: var(--height-control);
   min-height: var(--height-control);
   padding: 0 var(--space-3);
-  border-bottom: 2px solid transparent;
+  border-radius: var(--radius-pill);
   color: var(--text-muted);
   font-size: var(--text-meta);
   line-height: var(--text-meta--line-height);
   font-weight: var(--weight-medium);
 }
 .page-view-tabs button[data-active] {
-  border-bottom-color: var(--text-primary);
+  background: var(--surface-selected);
   color: var(--text-primary);
 }
-.page-view-tabs button:hover,
-.page-view-tabs button:focus-visible {
+.page-view-tabs button:hover {
   color: var(--text-primary);
-  background: var(--surface-hover);
-  outline: none;
 }
+.page-view-tabs button[data-active]:hover { background: var(--hover-secondary); }
+.page-view-tabs button:focus-visible { outline: 2px solid var(--stroke-strong); outline-offset: -2px; }
 .page-view-tabs button:disabled { opacity: 0.5; }
 .search-input {
   position: relative;
