@@ -11,7 +11,7 @@ use super::{
     supervise::{self, Supervisor, stopping},
 };
 use anyhow::{Context, Result, bail};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     env,
     ffi::OsString,
@@ -193,6 +193,18 @@ fn local_model_policy() -> String {
     .to_string()
 }
 
+/// Studio's native Vertex binding. The service account is the binding's public identity
+/// only: the local agent authenticates with the developer's Google ADC through the
+/// `vertex-local` provider.
+fn vertex_binding() -> Value {
+    let project = gateway::vertex_project();
+    let account = env::var("SYSTEM_VERTEX_SERVICE_ACCOUNT")
+        .unwrap_or_else(|_| format!("supabuild-dev-models@{project}.iam.gserviceaccount.com"));
+    json!({"tenant_id": TENANT, "binding": {
+        "project_id": project, "location": "global", "model_id": MODEL, "service_account": account,
+    }})
+}
+
 fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command {
     let mut studio = command(&artifacts.studio);
     let model_settings = [
@@ -207,10 +219,17 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         .iter()
         .any(|name| env::var_os(name).is_some())
     {
-        studio.env(
-            "STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON",
-            local_model_policy(),
-        );
+        // A Chief conversation with no provider default set in Settings > Providers still
+        // calls `vertex-local`, and the agent rejects an unmetered policy for Vertex. Native
+        // Vertex lets Studio grant that conversation a bounded budget.
+        studio.envs([
+            (
+                "STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON",
+                local_model_policy(),
+            ),
+            ("STUDIO_VERTEX_BINDING_JSON", vertex_binding().to_string()),
+            ("STUDIO_VERTEX_POLICY_JSON", local_model_policy()),
+        ]);
     }
     for name in model_settings.into_iter().chain([
         "STUDIO_BACKEND_CREDENTIALS_JSON",

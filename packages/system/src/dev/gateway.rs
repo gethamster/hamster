@@ -315,9 +315,13 @@ fn reseed_vertex(layout: &Layout) -> Result<()> {
     Ok(())
 }
 
+/// The Google Cloud project the local stack calls Vertex in.
+pub fn vertex_project() -> String {
+    env::var("GOOGLE_CLOUD_PROJECT").unwrap_or_else(|_| "oss-tenant-team-systems".into())
+}
+
 pub fn ensure_vertex(layout: &Layout) -> Result<bool> {
-    let project =
-        env::var("GOOGLE_CLOUD_PROJECT").unwrap_or_else(|_| "oss-tenant-team-systems".into());
+    let project = vertex_project();
     if has_provider(layout, "vertex-local")? {
         cli(
             layout,
