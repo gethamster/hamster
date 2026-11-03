@@ -27,7 +27,8 @@ find "$state/current" -maxdepth 1 -type f -exec chmod 600 {} +
 # preparation. It is a local git repository, so a project without GitHub
 # repositories still delivers on a branch with reviewable commits.
 if [ -d /usr/local/share/system-minion/app ] && [ ! -d /sandbox/app ]; then
-  cp -R /usr/local/share/system-minion/app /sandbox/app
+  # Keep file times: a prepared build (a warm target/) looks stale to cargo after a plain copy.
+  cp -R --preserve=mode,timestamps /usr/local/share/system-minion/app /sandbox/app
   git -C /sandbox/app init --quiet --initial-branch=main
   git -C /sandbox/app add -A
   git -C /sandbox/app -c user.name=System -c user.email=system@localhost \
