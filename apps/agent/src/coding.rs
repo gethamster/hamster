@@ -729,10 +729,11 @@ fn summarize(path: &Path) -> anyhow::Result<Summary> {
     Ok(summary)
 }
 
-/// How often the capture watcher looks; saves while running stay throttled to
-/// [`crate::code_checkpoint::RUNNING_INTERVAL_SECS`], so captures are at most
-/// about 1.5 intervals apart, inside the agreed 120 s capture window.
-const CAPTURE_TICK_SECS: u64 = crate::code_checkpoint::RUNNING_INTERVAL_SECS / 2;
+/// How often the capture watcher looks. Saves while running stay throttled to
+/// [`crate::code_checkpoint::RUNNING_INTERVAL_SECS`] and a throttled look returns
+/// before capturing, so ticks are cheap and captures are at most about 70 s
+/// apart, leaving room for loss detection inside the agreed 120 s window.
+const CAPTURE_TICK_SECS: u64 = 10;
 
 /// Attempts running at the previous look that are no longer running.
 fn finished(before: &[String], now: &[String]) -> Vec<String> {
@@ -860,7 +861,7 @@ mod tests {
         assert_eq!(finished(&ids(&["a", "b"]), &ids(&["b"])), ids(&["a"]));
         const {
             assert!(
-                CAPTURE_TICK_SECS * 3 <= 120,
+                crate::code_checkpoint::RUNNING_INTERVAL_SECS + CAPTURE_TICK_SECS <= 70,
                 "captures stay inside the bound"
             )
         };

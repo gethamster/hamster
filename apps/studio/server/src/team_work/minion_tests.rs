@@ -587,11 +587,23 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     );
     let (code, saved) = checkpoint(commit.clone()).await;
     assert_eq!(code, axum::http::StatusCode::OK, "{saved}");
-    let (_, again) = checkpoint(commit.clone()).await;
+    // A re-commit of a committed digest only records the capture time: it does not
+    // list or read the parts again (a corrupted part receipt would refuse a first commit).
+    sqlx::query("UPDATE team_code_checkpoints SET created_at=now()-interval '1 hour' WHERE thread_id=$1 AND digest=$2")
+        .bind(thread).bind(&digest).execute(pool).await?;
+    sqlx::query("UPDATE team_code_checkpoint_parts SET size=size-1 WHERE thread_id=$1 AND digest=$2 AND part=0")
+        .bind(thread).bind(&digest).execute(pool).await?;
+    let (code, again) = checkpoint(commit.clone()).await;
+    assert_eq!(code, axum::http::StatusCode::OK, "{again}");
+    sqlx::query("UPDATE team_code_checkpoint_parts SET size=size+1 WHERE thread_id=$1 AND digest=$2 AND part=0")
+        .bind(thread).bind(&digest).execute(pool).await?;
     assert_eq!(
         again["checkpointId"], saved["checkpointId"],
         "one checkpoint per digest"
     );
+    let recaptured: bool = sqlx::query_scalar("SELECT created_at>now()-interval '1 minute' FROM team_code_checkpoints WHERE thread_id=$1 AND digest=$2")
+        .bind(thread).bind(&digest).fetch_one(pool).await?;
+    assert!(recaptured, "a re-commit advances the capture time");
     // The same sandbox, booting again, keeps its newer files: nothing to restore.
     let mut tx = pool.begin().await?;
     assert!(
