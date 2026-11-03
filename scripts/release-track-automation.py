@@ -289,7 +289,7 @@ def publish_private_mirror(path, commit, repository, tools, key):
     sys.path.insert(0, str(tools))
     rollout = importlib.import_module('track_rollout')
     expected = path.read_bytes()
-    rollout.verify(expected, key)
+    expected_payload = rollout.verify(expected, key)
     tag = 'tracks-' + commit
 
     def lookup():
@@ -321,8 +321,8 @@ def publish_private_mirror(path, commit, repository, tools, key):
         if not 0 < downloaded.stat().st_size <= 2 * 1024**2:
             raise RuntimeError('Private release mirror exceeds the metadata bound')
         observed = downloaded.read_bytes()
-        rollout.verify(observed, key)
-        if rollout.release.decode(observed)[1] != rollout.release.decode(expected)[1]:
+        observed_payload = rollout.verify(observed, key)
+        if observed_payload != expected_payload:
             raise RuntimeError('Immutable private release conflicts with accepted manifest')
     return tag
 
