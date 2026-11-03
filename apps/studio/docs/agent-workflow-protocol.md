@@ -75,7 +75,11 @@ that changes.
 
 Work starts through Discovery: there is no way to create a thread, and knowledge is
 read-only here. Knowledge changes (drafting, publishing, proposing decisions) go
-through the Discovery agent; accepting a proposal is a person's decision in Studio.
+through the Discovery agent; accepting a proposal is a person's decision in Studio. A
+question about what already exists is answered with `search` and `read`; the contract and
+the handshake instructions tell agents to `create discovery` only when the person asks for
+new research, a knowledge change or new delivery, because each ask is an agent turn that
+can reach the web and write knowledge.
 
 ## Keys, retries and refusals
 
@@ -152,7 +156,10 @@ recorded activity (`stalled`). If a stalled ask later finishes,
 ## Knowledge: published OKF Markdown
 
 Knowledge is Markdown in the knowledge graph. Each document's `type` is the team's own:
-the MCP surface defines no types, and `?type=` matches any type case-insensitively. Every
+the MCP surface defines no types, and `?type=` matches any type case-insensitively. The
+contract shows the filter with a framed example (a team that writes `decision` documents
+uses `?type=decision`), and `read /` suggests a filter with one of the team's real types,
+so agents filter a list instead of reading every document. Every
 read is at one published `revision`; omit `?revision=` for the current one, and
 every result names its exact revision. `read knowledge` lists documents; an empty list
 with `revision` null means nothing is published yet. `search knowledge?q=` is a lexical

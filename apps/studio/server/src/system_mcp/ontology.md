@@ -33,9 +33,14 @@ own. `read` with path `/` returns this file again at any time.
 
 ## Rules
 
-- **Work starts through Discovery.** There is no way to create a thread. To start delivery,
-  draft or change knowledge, research, or do anything not listed here, `create discovery`
-  with the request in `body`.
+- **Answer from what exists first.** A question about what the team has (decisions,
+  knowledge, threads, earlier asks) is answered with `search` and `read`, which change
+  nothing. To move existing work along, read the thread, then `message` it or answer its
+  question.
+- **Ask Discovery only for new work the person asks for.** `create discovery` starts an
+  agent turn that can use the web and write knowledge, so use it only when the person asks
+  for new research, a knowledge change or new delivery. There is no way to create a thread;
+  to start delivery, `create discovery` with the request in `body`.
 - **People decide.** Accepting or rejecting proposed knowledge, and other approvals, are a
   person's decision in Studio; no tool makes it. Give the person the `studioUrl` from the
   result.
@@ -50,7 +55,7 @@ own, named by its `invocationId`.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| create | `discovery?key=<key>` | required: what you want done or answered, with the context it needs | Starts an ask and waits for it, usually returning its answer. |
+| create | `discovery?key=<key>` | required: what you want done or answered, with the context it needs | Starts an ask and waits for it, usually returning its answer. Use it for new research, a knowledge change or new delivery the person asked for, not to look something up. |
 | message | `discovery/<invocationId>?key=<key>` | required: the follow-up | Follows up a finished ask in the same conversation, so the agent keeps its context. |
 | read | `discovery/<invocationId>` | none | The ask's state. Reads stored state; call it as often as you need. |
 | read | `discovery/<invocationId>/requests` | none | Only the ask's open `inputRequests`. |
@@ -103,7 +108,7 @@ accepting a proposal is a person's decision in Studio.
 |---|---|---|---|
 | search | `knowledge?q=<words>[&standing=…][&limit=1-50][&revision=<revision>]` | none | Searches documents by words; each result has its id, path, type, standing, score and snippet. |
 | search | `knowledge/context[?seed=<documentId>,<documentId>][&revision=<revision>]` | required: the feature request | The guidance a feature must follow: `applicableDecisions` and `method` are the complete required guidance, each with why it applies; `selection` reports completeness, gaps and omitted items. Also pending replacements, open proposals, relevant documents, open questions and related work. |
-| read | `knowledge[?type=<type>,<type>][&standing=accepted][&limit=1-500][&revision=<revision>]` | none | Lists documents, each with its `type`; `?type=` takes any of your team's types. An empty list with `revision` null means nothing is published yet. |
+| read | `knowledge[?type=<type>,<type>][&standing=accepted][&limit=1-500][&revision=<revision>]` | none | Lists documents, each with its `type`. To list one kind, filter by its type instead of listing everything: a team that writes `decision` documents lists its accepted decisions with `knowledge?type=decision&standing=accepted`. `read /` lists the types your team uses. An empty list with `revision` null means nothing is published yet. |
 | read | `knowledge/<documentId>[?revision=<revision>]` | none | One document: Markdown content, standing, rationale, links, backlinks and `studioUrl`. |
 | read | `knowledge/<document path>[?revision=<revision>]` | none | The same, by path, for example `knowledge/notes/checkout.md`. |
 | read | `knowledge/<documentId>/links[?depth=1-4][&rel=constrained_by,supersedes][&direction=in\|out\|both][&limit=1-100][&revision=<revision>]` | none | Follows typed links from the document. |

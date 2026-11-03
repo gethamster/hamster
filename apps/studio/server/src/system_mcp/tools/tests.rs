@@ -255,9 +255,39 @@ fn read_root_is_the_ontology() {
         json!({"revision":"r7","types":[{"type":"Playbook","documents":2},{"type":"decision","documents":1}]}),
         "the team's own types, whatever they are named"
     );
-    assert!(result["content"][0]["text"].as_str().unwrap().contains(
-        "At revision r7, the documents you can read use: `Playbook` (2), `decision` (1)."
+    let text = result["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("`Playbook` (2), `decision` (1)"), "{text}");
+    // The filter it suggests uses one of the team's real types, and routes as a type filter.
+    let example = |text: &str| -> String {
+        let start = text
+            .find("`read knowledge?type=")
+            .expect("a type filter example")
+            + 6;
+        text[start..][..text[start..].find('`').unwrap()].to_owned()
+    };
+    let suggested = call(Verb::Read, &example(text), None);
+    assert_eq!(suggested.operation(), "knowledge.list");
+    assert_eq!(suggested.arguments["types"], json!(["Playbook"]));
+    let spaced = ontology(Some(
+        &json!({"revision":"r8","documents":[{"type":"Customer interview"}]}),
     ));
+    let suggested = call(
+        Verb::Read,
+        &example(spaced["content"][0]["text"].as_str().unwrap()),
+        None,
+    );
+    assert_eq!(suggested.arguments["types"], json!(["Customer interview"]));
+    let unreadable = ontology(Some(&json!({"revision":"r9","documents":[]})));
+    let types_section = unreadable["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .rsplit("## Your team's knowledge types")
+        .next()
+        .unwrap();
+    assert!(
+        !types_section.contains("?type="),
+        "no example without a type to show: {types_section}"
+    );
     assert!(
         !ONTOLOGY.contains("decisions, scopes, methods"),
         "the contract names operations, not document types"
@@ -284,6 +314,28 @@ fn read_root_is_the_ontology() {
         assert!(
             !section(title)[3..].contains("\n## "),
             "{title} is one section"
+        );
+    }
+}
+
+/// A question about what exists goes to search and read, which change nothing; a Discovery
+/// ask starts an agent turn with web and knowledge-write reach, so it is for new work only.
+#[test]
+fn questions_are_answered_by_search_and_read_before_any_discovery_ask() {
+    let rules = section("Rules");
+    let first_rule = rules.split("\n- ").nth(1).unwrap();
+    assert!(
+        first_rule.contains("`search`") && first_rule.contains("`read`"),
+        "{first_rule}"
+    );
+    assert!(!first_rule.contains("create discovery"), "{first_rule}");
+    for text in [crate::system_mcp::server::INSTRUCTIONS, rules] {
+        let asks = text.find("create discovery").unwrap();
+        let sentence_start = text[..asks].rfind(['.', '\n']).map_or(0, |at| at + 1);
+        let sentence = &text[sentence_start..asks];
+        assert!(
+            sentence.contains("search") || text[..asks].contains("search` and `read`"),
+            "the first Discovery ask in {sentence:?} is framed against search and read"
         );
     }
 }

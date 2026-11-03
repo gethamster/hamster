@@ -57,7 +57,7 @@ impl Verb {
                 r#"Read one thing or list a collection in your team's System by path: delivery threads, Discovery agent asks, published knowledge. Read path "/" first: it returns the ontology, every path and what each verb does on it."#
             }
             Verb::Create => {
-                r#"Create something new in your team's System by path: ask the Discovery agent (create discovery, with the request as body) or retry a delivery. Read path "/" for the ontology."#
+                r#"Create something new in your team's System by path: ask the Discovery agent for new research, a knowledge change or new delivery the person asked for (create discovery, with the request as body), or retry a delivery. To look something up, use search or read. Read path "/" for the ontology."#
             }
             Verb::Update => {
                 r#"Update something that exists in your team's System by path: answer a delivery thread's question or a Discovery agent's request, with the answer as body. Read path "/" for the ontology."#
@@ -963,7 +963,7 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
             "not_found",
             404,
             &format!("No path {path} exists. Paths start with discovery, threads or knowledge."),
-            r#"Read path "/" for every path. To do something no path offers, create discovery?key=<key> with what you want in body."#,
+            r#"Read path "/" for every path. If the person asked for new work no path offers, create discovery?key=<key> with it in body."#,
             &[],
             section("How to call"),
         ));
@@ -1242,12 +1242,17 @@ pub fn ontology(knowledge: Option<&Value>) -> Value {
                 .iter()
                 .map(|(kind, count)| json!({"type": kind, "documents": count}))
                 .collect();
-            (
-                format!(
-                    "At revision {}, the documents you can read use: {}. `read knowledge?type=<type>` lists one type.",
-                    listed["revision"].as_str().unwrap_or_default(),
-                    named.join(", ")
+            let revision = listed["revision"].as_str().unwrap_or_default();
+            let summary = match counts.keys().next() {
+                Some(first) => format!(
+                    "At revision {revision}, the documents you can read use: {}. To list one kind, filter by its type instead of listing everything, for example `read knowledge?type={}`.",
+                    named.join(", "),
+                    url::form_urlencoded::byte_serialize(first.as_bytes()).collect::<String>()
                 ),
+                None => format!("At revision {revision}, there are no documents you can read."),
+            };
+            (
+                summary,
                 json!({"revision": listed["revision"], "types": types}),
             )
         }
