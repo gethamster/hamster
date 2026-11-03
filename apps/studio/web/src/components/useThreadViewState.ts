@@ -46,7 +46,8 @@ export function useThreadViewState<T extends string>(
     const element = scrollRef.current;
     if (element) element.scrollTop = initial.scroll;
     // A thread's inbox renders into the scroller after this first restore, so a short
-    // thread clamps it; the effect below re-applies it until it lands or the reader scrolls.
+    // thread clamps it; the effect below re-applies it until it lands, the reader scrolls,
+    // or the inbox's first load has had time to arrive (after that, renders leave it alone).
     pendingScroll.current =
       element && element.scrollTop < initial.scroll - 1 ? initial.scroll : null;
     const remember = () => {
@@ -55,9 +56,11 @@ export function useThreadViewState<T extends string>(
     const cancel = () => {
       pendingScroll.current = null;
     };
+    const settle = window.setTimeout(cancel, 3000);
     element?.addEventListener("scroll", remember);
     for (const type of userScrollIntents) element?.addEventListener(type, cancel, { passive: true });
     return () => {
+      window.clearTimeout(settle);
       element?.removeEventListener("scroll", remember);
       for (const type of userScrollIntents) element?.removeEventListener(type, cancel);
     };
