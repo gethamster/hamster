@@ -9,6 +9,7 @@ import { SettingsPanel, type SettingsPage } from "./SettingsPanel";
 import { pendingProviderConnectionKey } from "./auth/identity-client";
 import { conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
 import { descriptionLine, recordStateLabels, statusGroupOrder, threadListPresentation } from "./thread-list-presentation.mjs";
+import { withinTextLimit } from "./text-limit.mjs";
 import { ListRow } from "./components/ListRow";
 import { EmptyList } from "./components/EmptyList";
 import { ListPanel } from "./components/ListPanel";
@@ -202,8 +203,7 @@ function WorkspaceApp() {
     const generation = organizationGeneration.current;
     try{
       const parsed=parseThreadCommand(idea);
-      // The server limits the idea to 4,000 UTF-8 bytes; maxLength only counts characters.
-      if(new TextEncoder().encode(parsed.idea).length>4000)throw new Error("Keep the idea under 4,000 bytes.");
+      if(!withinTextLimit(parsed.idea))throw new Error("Keep the idea to 4,000 bytes or fewer.");
       setPending(true);setCreateError("");
       const next=await post("/api/v1/threads",{orgId,projectId:projectId||undefined,idea:parsed.idea,threadKind:parsed.threadKind,parentThreadIds:newParent?[newParent]:[],operationId:operationId()});if(generation !== organizationGeneration.current)return;setItems(previous=>[next,...previous]);openThread(next.id);setQuery("");setFilter("All");setIdea("");
     }

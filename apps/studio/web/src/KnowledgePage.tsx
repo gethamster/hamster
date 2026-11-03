@@ -14,6 +14,7 @@ import { SearchInput } from "./components/SearchInput";
 import { Button } from "./components/ui/button";
 import { EmptyList } from "./components/EmptyList";
 import { displayTitle } from "./display-title.mjs";
+import { TEXT_LIMIT_BYTES, withinTextLimit } from "./text-limit.mjs";
 import { knowledgeRoute, knowledgeHash, moveIndex, readKnowledgeView, saveKnowledgeView, standingLabel, type KnowledgeView, type Standing } from "./knowledge.mjs";
 import "./knowledge.css";
 
@@ -140,8 +141,7 @@ export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: Use
   }
   async function decide(action: "accept" | "reject" | "retire") {
     if (!view || !project) return;
-    // The server limits the note to 4,000 UTF-8 bytes; maxLength only counts characters.
-    if (new TextEncoder().encode(rationale).length > 4000) { setError("Keep the note under 4,000 bytes."); return; }
+    if (!withinTextLimit(rationale)) { setError("Keep the note to 4,000 bytes or fewer."); return; }
     setPending(true); setError("");
     try {
       await post(`/api/v1/projects/${project}/knowledge/decisions`, { operationId: operationId(), fileId: view.document.id, revision: view.revision, action, rationale });
@@ -231,13 +231,13 @@ export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: Use
               {reading.document.rationale && <p className="knowledge-rationale"><strong>Rationale:</strong> {reading.document.rationale}</p>}
               <MarkdownView content={reading.document.content} omitTitle={reading.document.title ?? undefined} />
               {decidable && <div className="knowledge-decision" aria-label="Decision">
-                <label>Decision note<textarea value={rationale} maxLength={4000} onChange={event => setRationale(event.target.value)} /></label>
+                <label>Decision note<textarea value={rationale} maxLength={TEXT_LIMIT_BYTES} onChange={event => setRationale(event.target.value)} /></label>
                 <p>Deciding records your choice on revision {reading.revision.slice(0, 8)} exactly. Accepting supersedes any accepted record this proposal names.</p>
                 <Button disabled={pending} onClick={() => void decide("accept")}>Accept this revision</Button>{" "}
                 <Button variant="outline" disabled={pending} onClick={() => void decide("reject")}>Reject</Button>
               </div>}
               {retirable && <div className="knowledge-decision" aria-label="Retirement">
-                <label>Retirement note<textarea value={rationale} maxLength={4000} onChange={event => setRationale(event.target.value)} /></label>
+                <label>Retirement note<textarea value={rationale} maxLength={TEXT_LIMIT_BYTES} onChange={event => setRationale(event.target.value)} /></label>
                 <p>Retiring withdraws this accepted revision {reading.revision.slice(0, 8)} from future guidance. Its text and decisions stay in history.</p>
                 <Button variant="outline" disabled={pending} onClick={() => void decide("retire")}>Retire this revision</Button>
               </div>}
