@@ -33,6 +33,7 @@
     "runtime/observe-openshell.py": "087bb28e81dd951a1845535915f506375ce679167d874cb693cac10440f358ca"
   },
   "repository": "https://github.com/gethamster/oss-signals",
-  "revision": "29e4f81aaa160228f5549a3e9d56cd1b89991055",
+  "image_ref": "us-central1-docker.pkg.dev/horde-fleet/hamster-system/signals@sha256:d97c93b5e3091b737844462a3f136e8416f710cafc5c849ea01ff27c5453b659",
+  "revision": "070281e1f4e5467ed51aed1b8ea41415178a16b6",
   "version": "0.2.0"
 }
