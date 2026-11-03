@@ -1,4 +1,5 @@
 import { TeamWorkSummary } from "./TeamWorkSummary";
+import { recoveryDividerIndex, recoveryDividerText } from "./recovery-notice.mjs";
 import { useAgentConversation } from "./useAgentConversation";
 import type { ThreadCommand, Session } from "./api";
 import type { ThreadHierarchyControl } from "./components/ThreadNavigation";
@@ -47,7 +48,7 @@ import {
 } from "./ThreadJobs";
 import { jobsFor, handoffContext } from "./jobs.mjs";
 import { normalizeThreadView } from "./thread-view.mjs";
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { createThread } from "./workflow.mjs";
 import { PrototypePanel } from "./PrototypePanel";
@@ -136,6 +137,7 @@ export function Detail({
   // Interleave people and Chief by time when every message has one; otherwise people first, then Chief.
   const timed=merged.every(message=>message.at&&!Number.isNaN(Date.parse(message.at)));
   const displayedConversation={messages:timed?merged.sort((a,b)=>Date.parse(a.at!)-Date.parse(b.at!)):merged};
+  const recoveryDivider = timed ? recoveryDividerIndex(displayedConversation.messages, thread.teamWork?.recovery) : -1;
   const currentPrototype = thread.records.prototypes.find(
     (p: { revision: number }) => p.revision === thread.revision,
   );
@@ -358,6 +360,8 @@ export function Detail({
               )}
               {displayedConversation.messages.map(
                 (m, index) => (
+                  <Fragment key={m.id ?? m.deliveryId ?? index}>
+                  {index === recoveryDivider && <p className="recovery-divider" role="separator">{recoveryDividerText}</p>}
                   <MessageBubble
                     showAuthor={!sameMessageAuthor(displayedConversation.messages[index - 1], m)}
                     assistant={m.assistant}
@@ -374,7 +378,6 @@ export function Detail({
                           ? m.authorId === currentUserId
                           : m.author === "You"
                     }
-                    key={m.id ?? m.deliveryId ?? index}
                     actions={
                       <ThreadMessageAction
                         currentId={conversation.id}
@@ -429,6 +432,7 @@ export function Detail({
                       onOpen={(id) => onOpenRecord("artifact", id)}
                     />
                   </MessageBubble>
+                  </Fragment>
                 ),
               )}
               <TeamWorkSummary work={thread.teamWork} decisions={thread.acceptedKnowledge} proposals={thread.knowledgeProposals} members={thread.members} command={command} />

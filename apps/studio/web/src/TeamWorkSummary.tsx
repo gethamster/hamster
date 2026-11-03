@@ -6,6 +6,7 @@ import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
 import { displayTitle } from "./display-title.mjs";
 import { memberName } from "./member-name.mjs";
 import { PanelContentHeader } from "./components/PanelContentHeader";
+import { recoveryNotice } from "./recovery-notice.mjs";
 import "./lifecycle-panel.css";
 /** Why the work is waiting, derived by Studio from stored state. */
 type WaitingFor = { kind: string; message: string; actionRequired: boolean; exhausted?: boolean };
@@ -19,6 +20,7 @@ type SharedWork = {
   workspace?: { phase: string; generation: number; draftCheckpoint?: string | null; hydratedRevision?: string | null } | null;
   deliveries?: { id: string; state: string; attempts: number }[];
   questions: { id: string; question: string; respondentId: string; answer?: string | null; answeredBy?: string | null }[];
+  recovery?: { restarted: boolean; captureWindowSeconds: number | null; captureBoundSeconds: number; withinBound: boolean; reconciledAt: string | null; checkpointSavedAt: string | null; lostAt: string } | null;
   scopeBinding?: { revision: string; scope: { title: string; path: string }; decisions: { title: string; path: string }[]; method: { title: string; path: string }[] } | null;
 };
 /** An accepted record derived from the published files at the current head. */
@@ -43,10 +45,12 @@ export function TeamWorkSummary({ work, decisions = [], proposals = [], members 
     } catch (error) { setError(error instanceof Error ? error.message : "The decision could not be recorded."); }
     finally { setPending(false); }
   }
-  if (!work?.state && decisions.length === 0 && proposals.length === 0) return null;
+  const notice = recoveryNotice(work?.recovery);
+  if (!work?.state && !notice && decisions.length === 0 && proposals.length === 0) return null;
   return <section className="lifecycle-section" aria-label="Shared team work">
     <PanelContentHeader title="Shared work" />
     <div className="detail-row-body">
+      {notice && <p role="status" className={notice.quiet ? "recovery-notice recovery-notice-quiet" : "recovery-notice"}><strong>{notice.title}.</strong> {notice.detail}</p>}
       {work?.workspace && <p>{work.workspace.phase === "suspended" ? "Workspace paused · private draft saved" : work.workspace.phase === "suspending" ? "Saving draft and pausing workspace" : "Workspace available"}</p>}
       {/* The server words the state as attention.stage ("Execution complete"); the raw enum is never shown. */}
       {work?.state && (work.attention?.stage || work.progress) && <MarkdownView compact content={[work.attention?.stage, work.progress].filter(Boolean).join(" · ")} />}

@@ -1,0 +1,44 @@
+// What people are told after a thread's environment was recovered (RECOVER-01).
+// `recovery` is `teamWork.recovery` from thread status; the server owns every measurement.
+
+const seconds = n => `${n} ${n === 1 ? 'second' : 'seconds'}`;
+
+/** Plain notice lines for the latest recovery, or null when there is none. */
+export function recoveryNotice(recovery) {
+  if (!recovery) return null;
+  if (recovery.reconciledAt) {
+    return { quiet: true, title: 'Environment recovered', detail: 'Validation was rerun in the recovered environment.' };
+  }
+  const title = recovery.restarted ? 'Environment restarted' : 'Environment replaced';
+  const window = recovery.captureWindowSeconds;
+  let detail;
+  if (recovery.restarted) {
+    detail = 'Files were kept; the step in progress was interrupted. The agent is continuing from there.';
+  } else if (window == null) {
+    detail = 'How much work was lost could not be measured, so some work may need redoing. The agent is checking what the restored code contains.';
+  } else if (recovery.withinBound) {
+    detail = `Code was restored to a checkpoint from about ${seconds(window)} before the loss. The agent is redoing the work after that.`;
+  } else {
+    detail = `Code was restored to a checkpoint from about ${seconds(window)} before the loss, longer than the ${seconds(recovery.captureBoundSeconds)} we aim for. The agent is redoing the work after that.`;
+  }
+  return { quiet: false, title, detail };
+}
+
+export const recoveryDividerText = 'Work after this point was lost with the old environment and is being redone.';
+
+/**
+ * Index of the first message newer than the restored code and not newer than the loss,
+ * where the divider goes; -1 when nothing can be placed. Messages carry `at`, not the
+ * environment generation (conversation and environment generations are numbered apart),
+ * so placement is by time. Nothing is marked for an in-place restart or an unmeasured window.
+ */
+export function recoveryDividerIndex(messages, recovery) {
+  if (!recovery || recovery.restarted || !recovery.checkpointSavedAt) return -1;
+  const saved = Date.parse(recovery.checkpointSavedAt);
+  const lost = Date.parse(recovery.lostAt);
+  if (Number.isNaN(saved) || Number.isNaN(lost)) return -1;
+  return messages.findIndex(m => {
+    const at = Date.parse(m.at);
+    return at > saved && at <= lost;
+  });
+}
