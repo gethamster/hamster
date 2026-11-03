@@ -62,20 +62,12 @@
   line-height: var(--text-meta--line-height);
   color: var(--text-muted);
 }
-select {
-  border: 1px solid var(--stroke-default);
-  border-radius: var(--radius-pill);
-  padding: var(--space-2);
-  background: var(--surface-control);
-  color: var(--text-secondary);
-}
 textarea {
   font: inherit;
   resize: vertical;
 }
 /* 16px (--text-prose) keeps iOS Safari from zooming the page when the field gains focus. */
 @media (pointer: coarse) {
-  select,
   textarea { font-size: var(--text-prose); }
 }
 .brief-copy {
@@ -308,7 +300,6 @@ textarea {
   line-height: var(--text-body--line-height);
 }
 .job-form input,
-.job-form select,
 .job-form textarea {
   width: 100%;
   font: inherit;

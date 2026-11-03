@@ -28,7 +28,6 @@
 .wp-form > button {
   justify-self: start;
 }
-.work-panel-ui select,
 .work-panel-ui textarea:not(.field-shell *) {
   width: 100%;
   min-width: 0;
@@ -40,9 +39,6 @@
   font: inherit;
   font-size: var(--text-body);
   line-height: var(--text-body--line-height);
-}
-.work-panel-ui select { border-radius: var(--radius-pill); }
-.work-panel-ui textarea:not(.field-shell *) {
   resize: vertical;
 }
 .wp-link-list {
@@ -147,10 +143,6 @@
   line-height: var(--text-meta--line-height);
   margin-bottom: var(--space-3);
 }
-.wp-policy select {
-  width: auto;
-  max-width: 65%;
-}
 .wp-approvers > div {
   display: flex;
   align-items: center;
@@ -200,10 +192,6 @@
     align-items: stretch;
     flex-direction: column;
     gap: var(--space-1_5);
-  }
-  .wp-policy select {
-    max-width: none;
-    width: 100%;
   }
   .wp-evidence summary {
     flex-wrap: wrap;
