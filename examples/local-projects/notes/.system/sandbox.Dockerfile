@@ -42,8 +42,8 @@ RUN rm -rf ${APP} && mkdir -p ${APP}
 COPY Cargo.toml Cargo.lock rust-toolchain.toml .gitignore ./
 COPY src ./src
 # A warm build from the cache, so the first thread build is incremental.
-RUN CARGO_HOME=/sandbox/.cargo cargo build --locked --all-targets \
- && chown -R 1000:1000 ${APP}
+RUN CARGO_HOME=/tmp/cargo cargo --config /sandbox/.cargo/config.toml build --locked --all-targets \
+ && rm -rf /tmp/cargo && chown -R 1000:1000 ${APP}
 
 # The sandbox policy makes the image's working directory writable; keep the base's.
 WORKDIR /sandbox

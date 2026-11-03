@@ -38,7 +38,7 @@ RUN rm -rf ${APP} && mkdir -p ${APP}
 COPY package.json package-lock.json .gitignore index.js ./
 COPY test ./test
 # Installed from the cache, offline, so `npm test` works at once.
-RUN npm ci && chown -R 1000:1000 ${APP}
+RUN npm ci && rm -rf /sandbox/.npm/_logs && chown -R 1000:1000 ${APP}
 
 # The sandbox policy makes the image's working directory writable; keep the base's.
 WORKDIR /sandbox
