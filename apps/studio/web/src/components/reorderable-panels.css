@@ -238,8 +238,12 @@
   padding-inline: var(--chat-content-inset);
   padding-bottom: 0;
 }
-.workspace-panes [data-panel-id="chat"] .conversation > .chat-composer {
-  margin-inline: calc(-1 * var(--chat-content-inset));
+/* The composer column reaches the pane edges once the pane is narrower than
+   the conversation measure; wider panes centre it like the messages. */
+.workspace-panes [data-panel-id="chat"] .conversation > .conversation-composer {
+  width: calc(100% + 2 * var(--chat-content-inset));
+  margin-inline: 0;
+  align-self: center;
 }
 .workspace-panes [data-panel-id="chat"] .page-header {
   margin-inline: 0;

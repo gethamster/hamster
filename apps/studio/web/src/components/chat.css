@@ -42,6 +42,8 @@
   color: var(--text-primary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  /* Code blocks scroll inside the message instead of widening the column. */
+  max-width: 100%;
 }
 .chat-message-metadata {
   text-transform: none;
@@ -79,6 +81,11 @@
 .chat-composer {
   position: relative;
   margin-top: var(--space-4);
+}
+/* Thread and Chief wrap their messages and composer in one conversation
+   column (PageContent width="conversation"); the scroller stays full width. */
+.conversation > .conversation-composer {
+  flex-shrink: 0;
 }
 /* An empty conversation holds its prompt and composer at the optical centre,
    the same lift as the new-thread page; the first message docks it to the bottom. */

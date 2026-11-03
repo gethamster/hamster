@@ -354,6 +354,7 @@ export function Detail({
           />
           <section className="conversation" aria-label="Conversation">
             <div ref={scrollRef} className="messages">
+              <PageContent width="conversation">
               {inbox}
               {conversation.handoff && (
                 <p className="thread-handoff">{conversation.handoff}</p>
@@ -435,7 +436,9 @@ export function Detail({
               )}
               <TeamWorkSummary work={thread.teamWork} decisions={thread.acceptedKnowledge} proposals={thread.knowledgeProposals} members={thread.members} command={command} />
               {(conversation.parentId === null || conversation.object?.kind === "prototype") && <LifecycleQuestions thread={thread} command={command} currentUserId={currentUserId} />}
+              </PageContent>
             </div>
+            <PageContent width="conversation" className="conversation-composer">
             {agentError && <p role="alert">{agentError}</p>}
             <ChatComposer
               actions={[
@@ -539,6 +542,7 @@ export function Detail({
                 )
               }
             />
+            </PageContent>
           </section>
         </Panel>
         <Panel
