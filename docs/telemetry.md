@@ -24,7 +24,7 @@ its fixed, scoped ClickHouse views. Database filtering enforces isolation even
 when a query contains a different filter.
 
 Keep collector, database, ClickStack, and administrative listeners private.
-Production ingress must preserve HTTP/2 for gRPC. The local bundle binds its
+Production ingress must preserve HTTP/2 for gRPC. If browser and gRPC ingress use separate origins, set `STUDIO_OTLP_GRPC_ORIGIN` to the HTTPS gRPC origin (HTTP loopback is also accepted). `system dev` forwards HTTP ingestion through Vite and advertises the direct Studio listener for gRPC. The local bundle binds its
 operator listeners to loopback and does not configure production ingress.
 
 ## Studio setup

@@ -109,8 +109,51 @@ async fn list(
         .collect::<Vec<_>>();
     let endpoint = format!("{}/otlp", state.config.public_origin.trim_end_matches('/'));
     Ok(private(
-        json!({"items":items,"endpoint":endpoint,"grpc_endpoint":state.config.public_origin}),
+        json!({"items":items,"endpoint":endpoint,"grpc_endpoint":grpc_endpoint(&state.config.public_origin, studio_core::env::var("STUDIO_OTLP_GRPC_ORIGIN").ok().as_deref())?}),
     ))
+}
+fn grpc_endpoint(default: &str, configured: Option<&str>) -> AppResult<String> {
+    let Some(origin) = configured else {
+        return Ok(default.to_owned());
+    };
+    let url = url::Url::parse(origin)
+        .map_err(|_| AppError::Unavailable("Invalid OTLP gRPC origin.".into()))?;
+    if url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !(url.scheme() == "https"
+            || (url.scheme() == "http"
+                && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))))
+    {
+        return Err(AppError::Unavailable("Invalid OTLP gRPC origin.".into()));
+    }
+    Ok(origin.trim_end_matches('/').to_owned())
+}
+#[cfg(test)]
+mod endpoint_tests {
+    use super::grpc_endpoint;
+    #[test]
+    fn split_local_grpc_origin_excludes_credentials_and_remote_plaintext() {
+        assert_eq!(
+            grpc_endpoint("https://studio.example", None).unwrap(),
+            "https://studio.example"
+        );
+        assert_eq!(
+            grpc_endpoint("http://localhost:28765", Some("http://127.0.0.1:28800")).unwrap(),
+            "http://127.0.0.1:28800"
+        );
+        for origin in [
+            "http://remote.example",
+            "https://secret@studio.example",
+            "https://studio.example/?token=secret",
+            "https://studio.example/otlp",
+        ] {
+            assert!(grpc_endpoint("unused", Some(origin)).is_err());
+        }
+    }
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

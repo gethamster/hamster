@@ -226,6 +226,10 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         ),
         ("STUDIO_HARNESS_URL", agent.clone()),
         ("SYSTEM_TEAM_BIND", format!("127.0.0.1:{}", ports::STUDIO)),
+        (
+            "STUDIO_OTLP_GRPC_ORIGIN",
+            format!("http://127.0.0.1:{}", ports::STUDIO),
+        ),
         ("SYSTEM_TEAM_PUBLIC_ORIGIN", login::origin()),
         (
             "STUDIO_BOOTSTRAP_ORGANIZATION_ID",
