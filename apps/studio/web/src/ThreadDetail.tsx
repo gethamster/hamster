@@ -31,6 +31,7 @@ import {
 import { Panel, ReorderablePanels } from "./components/ReorderablePanels";
 import { usePageScrollReset } from "./components/PageShell";
 import { ChatComposer } from "./components/ChatComposer";
+import { handleListboxKey } from "./components/listbox-keys";
 import { MessageBubble } from "./components/MessageBubble";
 import { PanelAddAction } from "./components/PanelAddAction";
 import { PanelActions } from "./components/PanelActions";
@@ -471,32 +472,20 @@ export function Detail({
                 onSelect: (event) =>
                   setCursor(event.currentTarget.selectionStart),
                 onKeyDown: (event) => {
-                  if (
-                    !mentionOpen ||
-                    event.nativeEvent.isComposing ||
-                    event.nativeEvent.keyCode === 229
-                  )
-                    return;
-                  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                    event.preventDefault();
-                    setMentionIndex(
-                      (activeMention +
-                        (event.key === "ArrowDown" ? 1 : matches.length)) %
-                        (matches.length + 1),
-                    );
-                  } else if (event.key === "Enter" && !event.shiftKey) {
-                    event.preventDefault();
-                    chooseMention(activeMention);
-                  } else if (event.key === "Escape") {
-                    event.preventDefault();
-                    setMentionDismissed(true);
-                  }
+                  if (!mentionOpen) return;
+                  handleListboxKey(event, {
+                    count: matches.length + 1,
+                    active: activeMention,
+                    onActive: setMentionIndex,
+                    onChoose: chooseMention,
+                    onDismiss: () => setMentionDismissed(true),
+                  });
                 },
               }}
               suggestions={
                 mentionOpen && (
                   <div
-                    className="mention-picker"
+                    className="overlay-surface mention-picker"
                     id="mention-options"
                     role="listbox"
                     aria-label="Mention a person"
@@ -509,13 +498,14 @@ export function Detail({
                         <button
                           type="button"
                           role="option"
+                          className="overlay-item"
                           aria-selected={activeMention === index}
                           id={`mention-option-${index}`}
                           key={member.id}
                           onMouseDown={(event) => event.preventDefault()}
                           onClick={() => chooseMention(index)}
                         >
-                          <span>{member.name}</span>
+                          <span className="overlay-item-label">{member.name}</span>
                           <small>{member.role}</small>
                         </button>
                       ),
@@ -524,6 +514,7 @@ export function Detail({
                     <button
                       type="button"
                       role="option"
+                      className="overlay-item"
                       aria-selected={activeMention === matches.length}
                       id={`mention-option-${matches.length}`}
                       onMouseDown={(event) => event.preventDefault()}

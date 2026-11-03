@@ -134,8 +134,10 @@
   inset: auto 0 calc(100% + var(--space-2));
   z-index: 25;
 }
-.chat-composer-suggestions .mention-picker {
-  margin-bottom: 0;
+/* Thread commands and mentions: the overlay surface and rows (overlay.css). The
+   textarea keeps focus, so the active option is marked by aria-selected. */
+.chat-composer-suggestions .overlay-item[aria-selected="true"] {
+  background: var(--hover);
 }
 .chat-composer-error {
   color: var(--destructive);
@@ -152,16 +154,5 @@
   padding-bottom: var(--space-16);
 }
 .new-thread-commands {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-0_5);
   width: min(20rem, 100%);
-  padding: var(--space-2);
-  border: 1px solid var(--stroke-default);
-  border-radius: var(--radius-panel);
-  background: var(--surface-control);
-  box-shadow: var(--shadow-overlay);
-}
-.new-thread-commands > button {
-  justify-content: flex-start;
 }

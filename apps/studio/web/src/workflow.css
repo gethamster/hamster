@@ -278,9 +278,6 @@ textarea {
   padding: 1px var(--space-1);
   font-weight: var(--weight-medium);
 }
-.mention-picker button[aria-selected="true"] {
-  background: var(--hover-solid);
-}
 .mention-picker small,
 .mention-picker p {
   color: var(--text-muted);
@@ -288,7 +285,8 @@ textarea {
   line-height: var(--text-meta--line-height);
 }
 .mention-picker p {
-  padding: var(--space-2) var(--space-3);
+  margin: 0;
+  padding: var(--space-1_5) var(--space-2);
 }
 /* Thread work stays on one focused surface at a time. */
 
@@ -420,25 +418,7 @@ textarea {
   }
 }
 
+/* Surface and rows come from overlay.css (.overlay-surface, .overlay-item). */
 .mention-picker {
-  background: var(--surface-control);
-  display: block;
-  border: 1px solid var(--stroke-default);
-  border-radius: var(--radius-panel);
-  padding: var(--space-1);
-  margin-bottom: var(--space-3);
   max-height: 220px;
-  overflow-y: auto;
-}
-.mention-picker button {
-  display: flex;
-  width: 100%;
-  height: auto;
-  min-height: var(--target-min);
-  justify-content: space-between;
-  text-align: left;
-  border-radius: var(--radius-control);
-  padding: var(--space-2) var(--space-3);
-  font-size: var(--text-meta);
-  line-height: var(--text-meta--line-height);
 }
