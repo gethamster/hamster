@@ -37,11 +37,11 @@ export function agentResponsePending(events:any[],pending?:PendingMessage):boole
 
 /** Progress only: reasoning content stays out of the visible conversation. */
 export function agentResponseStage(events:any[],pending?:PendingMessage):string {
-  if(pending&&!receivedPendingMessage(events,pending))return 'Received. Preparing a reply…';
-  let stage='Received. Preparing a reply…';
+  if(pending&&!receivedPendingMessage(events,pending))return 'Working on it...';
+  let stage='Working on it...';
   for(const event of events){
     if(event.$eve)continue;
-    if(['session.started','turn.started','message.received','step.started'].includes(event.type))stage='Preparing a reply…';
+    if(['session.started','turn.started','message.received','step.started'].includes(event.type))stage='Working on it...';
     if(['reasoning.appended','reasoning.completed'].includes(event.type))stage='Thinking…';
     if(['message.appended','message.completed'].includes(event.type)&&(event.data?.messageDelta||event.data?.message))stage='Replying…';
   }

@@ -30,7 +30,7 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
   const [draft,setDraft,clearDraft,copyDraftTo]=useLocalDraft([orgId,"chief",conversationId||"new","composer"]);
   const [pending,setPending]=useState(false);
   const [responding,setResponding]=useState(false);
-  const [responseStage,setResponseStage]=useState('Preparing a reply…');
+  const [responseStage,setResponseStage]=useState('Working on it...');
   const [outbox,setOutbox]=useState<PendingMessage|null>(null);
   const [sessionEnded,setSessionEnded]=useState(false);
   const [organizationCreationDenied,setOrganizationCreationDenied]=useState(false);
@@ -156,7 +156,7 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
       {messages.length===0&&!outbox&&<p className="system-empty">What’s on your mind?</p>}
       {messages.map((message,index)=><MessageBubble key={message.id||index} author={message.role==="user"?"You":message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"} metadata={message.role==="assistant"&&message.model?[message.model.provider,message.model.modelId].filter(Boolean).join(" · "):undefined}>{message.text||message.content}</MessageBubble>)}
       {outbox&&<MessageBubble author="You" outgoing>{outbox.text}</MessageBubble>}
-      {responding&&<div role="status" className="text-sm text-muted-foreground">{pending?'Sending…':responseStage}</div>}
+      {responding&&<div role="status" className="text-sm text-muted-foreground">{pending?'Working on it...':responseStage}</div>}
       <IntelligenceInbox orgId={orgId} conversationId={conversationId||undefined} decisions={intelligence.decisions} inputs={intelligence.inputs} automation={intelligence.automation} onReplied={intelligence.refresh}/>
       {intelligence.error&&<p role="alert">{intelligence.error}</p>}
     </div>
