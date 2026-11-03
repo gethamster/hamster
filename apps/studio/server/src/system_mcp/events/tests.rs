@@ -25,7 +25,7 @@ fn config() -> crate::config::Config {
     }
 }
 
-pub(super) async fn state_for(pool: PgPool) -> anyhow::Result<AppState> {
+pub(in crate::system_mcp) async fn state_for(pool: PgPool) -> anyhow::Result<AppState> {
     Ok(AppState {
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
         pool,
@@ -338,7 +338,7 @@ async fn initialize_advertises_events_and_lists_them() -> anyhow::Result<()> {
 }
 
 /// Org, project and agent connection for one member, as the delivery contract tests build them.
-pub(super) async fn member(state: &AppState, name: &str) -> anyhow::Result<Grant> {
+pub(in crate::system_mcp) async fn member(state: &AppState, name: &str) -> anyhow::Result<Grant> {
     let pool = &state.pool;
     let actor = Uuid::new_v4();
     let mut tx = pool.begin().await?;
@@ -369,8 +369,11 @@ pub(super) async fn member(state: &AppState, name: &str) -> anyhow::Result<Grant
     Ok(grant)
 }
 
-/// A delivery thread with team work, and a `discovery_ask` invocation, both of `grant`.
-pub(super) async fn work(pool: &PgPool, grant: &Grant) -> anyhow::Result<(Uuid, Uuid)> {
+/// A delivery thread with team work, and a `create discovery` ask invocation, both of `grant`.
+pub(in crate::system_mcp) async fn work(
+    pool: &PgPool,
+    grant: &Grant,
+) -> anyhow::Result<(Uuid, Uuid)> {
     let (thread, conversation, invocation) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     let mut tx = pool.begin().await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4),($6,$2,$3,$3,'conversation',$4)")

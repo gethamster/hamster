@@ -1,4 +1,4 @@
-//! A held `discovery_ask` against a mock Adam over real PostgreSQL: the call reads the session
+//! A held `create discovery` ask against a mock Adam over real PostgreSQL: the call reads the session
 //! as it runs and answers when the turn settles, not on a poll; the deadline bounds a turn that
 //! never settles; a session lost mid-ask fails the ask at once.
 use super::*;

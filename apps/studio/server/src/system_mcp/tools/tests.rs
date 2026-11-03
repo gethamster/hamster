@@ -1,0 +1,1006 @@
+use super::*;
+
+const T: &str = "11111111-1111-4111-8111-111111111111";
+const Q: &str = "22222222-2222-4222-8222-222222222222";
+const D: &str = "33333333-3333-4333-8333-333333333333";
+const I: &str = "44444444-4444-4444-8444-444444444444";
+
+fn args(path: &str, body: Option<&str>) -> Value {
+    match body {
+        Some(body) => json!({"path": path, "body": body}),
+        None => json!({"path": path}),
+    }
+}
+
+fn call(verb: Verb, path: &str, body: Option<&str>) -> Call {
+    match route(verb, &args(path, body)) {
+        Ok(Resolved::Call(call)) => call,
+        Ok(Resolved::Ontology) => panic!("{path} is the ontology"),
+        Err(refused) => panic!("{} {path} refused: {refused}", verb.name()),
+    }
+}
+
+fn refused(verb: Verb, path: &str, body: Option<&str>) -> Value {
+    match route(verb, &args(path, body)) {
+        Err(refused) => {
+            assert_eq!(refused["isError"], true);
+            refused["structuredContent"]["error"].clone()
+        }
+        Ok(_) => panic!("{} {path} was routed", verb.name()),
+    }
+}
+
+#[test]
+fn six_tools_named_by_verb_with_honest_hints() {
+    let defs = definitions();
+    let names: Vec<_> = defs.iter().map(|d| d["name"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        ["create", "read", "update", "delete", "search", "message"]
+    );
+    for def in &defs {
+        let name = def["name"].as_str().unwrap();
+        let schema = &def["inputSchema"];
+        assert_eq!(schema["type"], "object");
+        assert_eq!(schema["additionalProperties"], false);
+        let required = if name == "message" {
+            json!(["path", "body"])
+        } else {
+            json!(["path"])
+        };
+        assert_eq!(schema["required"], required, "{name}");
+        for composition in ["oneOf", "anyOf", "allOf", "if", "not"] {
+            assert!(schema.get(composition).is_none(), "{composition}");
+        }
+        let properties: Vec<_> = schema["properties"].as_object().unwrap().keys().collect();
+        if matches!(name, "read" | "delete") {
+            assert_eq!(properties, ["path"], "{name} takes no body");
+        } else {
+            assert_eq!(properties, ["body", "path"]);
+        }
+        assert!(
+            def["description"].as_str().unwrap().contains(r#"path "/""#),
+            "{name} points at the ontology"
+        );
+        assert!(def.get("outputSchema").is_none(), "{name}");
+        let hints = &def["annotations"];
+        assert!(def["title"].is_string(), "{name} has a title");
+        assert_eq!(hints["title"], def["title"], "one title for {name}");
+        for hint in [
+            "readOnlyHint",
+            "destructiveHint",
+            "idempotentHint",
+            "openWorldHint",
+        ] {
+            assert!(hints[hint].is_boolean(), "{name} states {hint} explicitly");
+        }
+        let reads = matches!(name, "search" | "read");
+        assert_eq!(hints["readOnlyHint"], reads, "{name}");
+        assert_eq!(hints["destructiveHint"], !reads, "{name}");
+        assert_eq!(
+            hints["openWorldHint"],
+            !reads && name != "delete",
+            "{name}: only agent work reaches past Studio"
+        );
+        assert_eq!(
+            hints["idempotentHint"], true,
+            "{name}: every route is keyed or replays"
+        );
+        assert_eq!(
+            def["_meta"]["anthropic/alwaysLoad"], true,
+            "{name} loads without a tool search"
+        );
+    }
+}
+
+#[test]
+fn search_takes_a_path_not_a_query_object() {
+    for arguments in [
+        json!({"query":"checkout"}),
+        json!({"query":"checkout","path":"knowledge?q=checkout"}),
+    ] {
+        let error = route(Verb::Search, &arguments).err().unwrap();
+        let error = &error["structuredContent"]["error"];
+        assert_eq!(error["code"], "invalid_input", "{arguments}");
+        says(error, &["search", "path", "{query}"]);
+        assert!(
+            error["recovery"]
+                .as_str()
+                .unwrap()
+                .contains("knowledge?q=<words>"),
+            "{error}"
+        );
+    }
+    let search = call(Verb::Search, "knowledge?q=checkout", None);
+    assert_eq!(search.operation(), "knowledge.search");
+    assert!(unknown_tool("fetch").contains("read with path knowledge/<documentId>"));
+}
+
+/// What a route can do, from the Studio operation it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Effect {
+    /// Changes nothing.
+    Read,
+    /// Starts or restarts an agent turn, which can reach the web and write knowledge.
+    StartsAgentWork,
+    /// Records an answer that resumes a waiting agent turn, with the same reach.
+    ResumesAgentWork,
+    /// Stops or cancels existing work inside Studio.
+    Cancels,
+}
+
+/// Every operation a route may run, classified. A new operation fails here until it is.
+fn effect(operation: &str) -> Effect {
+    match operation {
+        "threads.list"
+        | "team.get"
+        | "chief.get"
+        | "knowledge.list"
+        | "knowledge.search"
+        | "knowledge.get"
+        | "knowledge.neighbors"
+        | "knowledge.context" => Effect::Read,
+        "chief.start" | "team.message" | "team.retry" => Effect::StartsAgentWork,
+        "team.answer" | "chief.update" => Effect::ResumesAgentWork,
+        "chief.cancel" => Effect::Cancels,
+        other => panic!("classify {other} before routing to it"),
+    }
+}
+
+#[test]
+fn every_routes_effect_fits_its_tools_hints() {
+    let defs = definitions();
+    for route in &ROUTES {
+        let effect = effect(route.operation);
+        let def = defs
+            .iter()
+            .find(|def| def["name"] == route.verb.name())
+            .unwrap();
+        let hint = |name: &str| def["annotations"][name].as_bool().unwrap();
+        let label = route.label();
+        assert_eq!(
+            hint("readOnlyHint"),
+            effect == Effect::Read,
+            "{label}: only reads are read-only, and read-only tools only read"
+        );
+        match effect {
+            Effect::Read => assert!(!hint("openWorldHint"), "{label}"),
+            Effect::StartsAgentWork | Effect::ResumesAgentWork => {
+                assert!(hint("destructiveHint") && hint("openWorldHint"), "{label}")
+            }
+            Effect::Cancels => {
+                assert!(hint("destructiveHint") && !hint("openWorldHint"), "{label}")
+            }
+        }
+        // The spec's idempotency: the same arguments have no further effect. A route is so
+        // when its ?key= is required (the key is part of the arguments) or it replays by its
+        // content.
+        let idempotent = route.key.is_some() || matches!(route.retry, Retry::Read | Retry::Replay);
+        if hint("idempotentHint") {
+            assert!(
+                idempotent,
+                "{label}: a repeat with the same arguments must replay"
+            );
+        }
+    }
+    for def in &defs {
+        let name = def["name"].as_str().unwrap();
+        let all = ROUTES
+            .iter()
+            .filter(|route| route.verb.name() == name)
+            .all(|route| route.key.is_some() || matches!(route.retry, Retry::Read | Retry::Replay));
+        assert_eq!(
+            def["annotations"]["idempotentHint"], all,
+            "{name} is idempotent exactly when all its routes are"
+        );
+    }
+    for verb in Verb::ALL {
+        assert!(
+            ROUTES.iter().any(|route| route.verb == verb),
+            "{} serves at least one route",
+            verb.name()
+        );
+    }
+}
+
+#[test]
+fn search_and_read_split_queries_from_lookups() {
+    let routes = |verb: Verb| -> Vec<&str> {
+        ROUTES
+            .iter()
+            .filter(|route| route.verb == verb)
+            .map(|route| route.operation)
+            .collect()
+    };
+    assert_eq!(
+        routes(Verb::Search),
+        ["knowledge.search", "knowledge.context"]
+    );
+    assert!(
+        ROUTES
+            .iter()
+            .filter(|route| route.verb == Verb::Read)
+            .all(|route| route.body == Body::None && route.requires.is_none()),
+        "read takes no body and needs no query"
+    );
+    assert_eq!(routes(Verb::Message), ["team.message", "chief.start"]);
+    assert_eq!(routes(Verb::Create), ["team.retry", "chief.start"]);
+    assert_eq!(routes(Verb::Update), ["team.answer", "chief.update"]);
+    assert_eq!(routes(Verb::Delete), ["chief.cancel"]);
+}
+
+#[test]
+fn read_root_is_the_ontology() {
+    for path in ["/", ""] {
+        assert!(matches!(
+            route(Verb::Read, &args(path, None)),
+            Ok(Resolved::Ontology)
+        ));
+    }
+    for knowledge in [None, Some(&json!({"revision":null,"documents":[]}))] {
+        let result = ontology(knowledge);
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(text.starts_with(ONTOLOGY), "the contract comes first");
+        assert!(text.contains("## Your team's knowledge types"));
+        assert_eq!(result["structuredContent"]["uri"], ONTOLOGY_URI);
+        assert_eq!(
+            result["structuredContent"]["untrusted"],
+            json!(["knowledgeTypes"])
+        );
+    }
+    let listed = json!({"revision":"r7","documents":[{"type":"Playbook"},{"type":"decision"},{"type":"Playbook"},{"type":null}]});
+    let result = ontology(Some(&listed));
+    assert_eq!(
+        result["structuredContent"]["knowledgeTypes"],
+        json!({"revision":"r7","types":[{"type":"Playbook","documents":2},{"type":"decision","documents":1}]}),
+        "the team's own types, whatever they are named"
+    );
+    assert!(result["content"][0]["text"].as_str().unwrap().contains(
+        "At revision r7, the documents you can read use: `Playbook` (2), `decision` (1)."
+    ));
+    assert!(
+        !ONTOLOGY.contains("decisions, scopes, methods"),
+        "the contract names operations, not document types"
+    );
+    let create = refused(Verb::Create, "/", Some("hi"));
+    assert_eq!(create["code"], "method_not_allowed");
+    assert_eq!(create["allow"], json!(["read"]));
+    assert_eq!(
+        refused(Verb::Read, "/", Some("hi"))["code"],
+        "invalid_input"
+    );
+    for title in [
+        "How to call",
+        "Rules",
+        "discovery",
+        "threads",
+        "knowledge",
+        "Errors",
+    ] {
+        assert!(
+            section(title).starts_with(&format!("## {title}\n")),
+            "{title}"
+        );
+        assert!(
+            !section(title)[3..].contains("\n## "),
+            "{title} is one section"
+        );
+    }
+}
+
+#[test]
+fn every_route_is_in_the_ontology() {
+    for route in &ROUTES {
+        let label = route.label();
+        let section = section(route.entity);
+        let Some((verb, path)) = label.split_once(' ') else {
+            // search and fetch take no path; the knowledge section describes their shapes.
+            assert!(
+                section.contains(&format!("`{label}` takes `{{")),
+                "{label} is documented"
+            );
+            continue;
+        };
+        assert!(
+            section.contains(&format!("`{path}")),
+            "{label} is documented"
+        );
+        assert!(
+            section
+                .lines()
+                .any(|line| line.starts_with(&format!("| {verb} | `{path}"))),
+            "{label} has its verb row"
+        );
+        // Every route's operation has a compiled schema.
+        let _ = validator(route.operation);
+    }
+}
+
+#[test]
+fn each_path_and_verb_runs_its_studio_operation() {
+    let cases: Vec<(Verb, String, Option<&str>, &str, Value)> = vec![
+        (
+            Verb::Read,
+            "threads".into(),
+            None,
+            "threads.list",
+            json!({}),
+        ),
+        (
+            Verb::Read,
+            format!("threads/{T}"),
+            None,
+            "team.get",
+            json!({"threadId":T}),
+        ),
+        (
+            Verb::Read,
+            format!("/threads/{T}/questions"),
+            None,
+            "team.get",
+            json!({"threadId":T}),
+        ),
+        (
+            Verb::Read,
+            format!("threads/{T}/deliveries/"),
+            None,
+            "team.get",
+            json!({"threadId":T}),
+        ),
+        (
+            Verb::Message,
+            format!("threads/{T}?key=steer-1"),
+            Some("Add a test for the empty cart."),
+            "team.message",
+            json!({"threadId":T,"operationId":"steer-1","message":"Add a test for the empty cart."}),
+        ),
+        (
+            Verb::Update,
+            format!("threads/{T}/questions/{Q}?key=answer-1"),
+            Some("Use the staging bucket."),
+            "team.answer",
+            json!({"threadId":T,"questionId":Q,"operationId":"answer-1","answer":"Use the staging bucket."}),
+        ),
+        (
+            Verb::Create,
+            format!("threads/{T}/deliveries/{D}/retries?key=retry-1"),
+            None,
+            "team.retry",
+            json!({"threadId":T,"deliveryId":D,"operationId":"retry-1"}),
+        ),
+        (
+            Verb::Create,
+            "discovery?key=ask-1".into(),
+            Some("What is blocking checkout?"),
+            "chief.start",
+            json!({"message":"What is blocking checkout?","idempotencyKey":"ask-1"}),
+        ),
+        (
+            Verb::Message,
+            format!("discovery/{I}?key=ask-2"),
+            Some("And for payments?"),
+            "chief.start",
+            json!({"message":"And for payments?","idempotencyKey":"ask-2","continueInvocationId":I}),
+        ),
+        (
+            Verb::Read,
+            format!("discovery/{I}"),
+            None,
+            "chief.get",
+            json!({"invocationId":I}),
+        ),
+        (
+            Verb::Read,
+            format!("discovery/{I}/requests"),
+            None,
+            "chief.get",
+            json!({"invocationId":I}),
+        ),
+        (
+            Verb::Update,
+            format!("discovery/{I}/requests/scope-choice"),
+            Some("The smaller scope."),
+            "chief.update",
+            json!({"invocationId":I,"responses":[{"requestId":"scope-choice","text":"The smaller scope."}]}),
+        ),
+        (
+            Verb::Update,
+            format!("discovery/{I}/requests/scope-choice?option=small"),
+            None,
+            "chief.update",
+            json!({"invocationId":I,"responses":[{"requestId":"scope-choice","optionId":"small"}]}),
+        ),
+        (
+            Verb::Delete,
+            format!("discovery/{I}"),
+            None,
+            "chief.cancel",
+            json!({"invocationId":I}),
+        ),
+        (
+            Verb::Read,
+            "knowledge?type=Playbook,%20customer-interview&standing=accepted&limit=20".into(),
+            None,
+            "knowledge.list",
+            json!({"types":["Playbook","customer-interview"],"standing":"accepted","limit":20}),
+        ),
+        (
+            Verb::Read,
+            format!("knowledge/{D}?revision={Q}"),
+            None,
+            "knowledge.get",
+            json!({"id":D,"revision":Q}),
+        ),
+        (
+            Verb::Read,
+            "knowledge/scopes/checkout.md".into(),
+            None,
+            "knowledge.get",
+            json!({"path":"scopes/checkout.md"}),
+        ),
+        (
+            Verb::Read,
+            format!("knowledge/{D}/links?depth=2&rel=constrained_by,supersedes&direction=out"),
+            None,
+            "knowledge.neighbors",
+            json!({"id":D,"depth":2,"rels":["constrained_by","supersedes"],"direction":"out"}),
+        ),
+        (
+            Verb::Search,
+            "knowledge?q=checkout+flow&limit=5".into(),
+            None,
+            "knowledge.search",
+            json!({"query":"checkout flow","limit":5}),
+        ),
+        (
+            Verb::Search,
+            format!("knowledge/context?seed={D}"),
+            Some("Add saved carts."),
+            "knowledge.context",
+            json!({"request":"Add saved carts.","seeds":[D]}),
+        ),
+    ];
+    let mut operations: Vec<&str> = Vec::new();
+    for (verb, path, body, operation, expected) in cases {
+        let call = call(verb, &path, body);
+        assert_eq!(call.operation(), operation, "{} {path}", verb.name());
+        assert_eq!(call.arguments, expected, "{} {path}", verb.name());
+        operations.push(operation);
+    }
+    for route in &ROUTES {
+        assert!(
+            operations.contains(&route.operation),
+            "{} is exercised",
+            route.label()
+        );
+    }
+    assert!(
+        ROUTES
+            .iter()
+            .all(|route| !route.operation.starts_with("knowledge.publish")
+                && route.operation != "threads.create"
+                && route.operation != "projects.list"),
+        "work starts through Discovery; publishing and projects stay out"
+    );
+}
+
+#[test]
+fn cancelling_an_ask_is_a_delete() {
+    let cancel = call(Verb::Delete, &format!("discovery/{I}"), None);
+    assert_eq!(cancel.operation(), "chief.cancel");
+    says(
+        &refused(Verb::Delete, &format!("discovery/{I}"), Some("stop")),
+        &["delete discovery/<invocationId>", "no body"],
+    );
+    for path in [format!("threads/{T}"), format!("knowledge/{D}")] {
+        let error = refused(Verb::Delete, &path, None);
+        assert_eq!(error["code"], "method_not_allowed", "{path}");
+    }
+    for (verb, path) in [
+        (Verb::Update, format!("threads/{T}")),
+        (Verb::Update, "threads/x".to_owned()),
+        (Verb::Update, format!("knowledge/{D}")),
+        (Verb::Message, "knowledge".to_owned()),
+        (Verb::Create, format!("threads/{T}/questions")),
+    ] {
+        let error = refused(verb, &path, Some("x"));
+        assert_eq!(error["code"], "method_not_allowed", "{path}");
+        assert_eq!(error["status"], 405);
+        assert!(
+            error["allow"].as_array().unwrap().contains(&json!("read")),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn calls_that_moved_to_another_verb_name_it() {
+    for (verb, path, body, to, new) in [
+        (
+            Verb::Create,
+            format!("threads/{T}/messages?key=s-1"),
+            Some("Go"),
+            "message",
+            "message with path threads/<threadId>?key=<key>",
+        ),
+        (
+            Verb::Create,
+            format!("discovery/{I}/messages?key=a-2"),
+            Some("More"),
+            "message",
+            "message with path discovery/<invocationId>?key=<key>",
+        ),
+        (
+            Verb::Read,
+            "knowledge?q=checkout".to_owned(),
+            None,
+            "search",
+            "search with path knowledge?q=<words>",
+        ),
+        (
+            Verb::Read,
+            "knowledge/context".to_owned(),
+            Some("Add saved carts."),
+            "search",
+            "search with path knowledge/context",
+        ),
+        (
+            Verb::Update,
+            format!("discovery/{I}?state=cancelled"),
+            None,
+            "delete",
+            "delete with path discovery/<invocationId>",
+        ),
+    ] {
+        let error = refused(verb, &path, body);
+        assert_eq!(error["code"], "method_not_allowed", "{path}");
+        assert_eq!(error["allow"], json!([to]), "{path}");
+        assert!(error["recovery"].as_str().unwrap().contains(new), "{error}");
+        assert!(error["ontology"].as_str().unwrap().starts_with("## "));
+    }
+    says(
+        &refused(Verb::Message, &format!("threads/{T}"), Some("Go")),
+        &["message threads/<threadId>", "?key=<key>"],
+    );
+    let collection = refused(Verb::Message, "threads", Some("Hi all"));
+    assert_eq!(collection["allow"], json!(["read"]));
+}
+
+#[test]
+fn wrong_paths_and_verbs_return_the_ontology_section() {
+    let thread_update = refused(Verb::Update, "threads/x", Some("x"));
+    assert_eq!(thread_update["ontology"], section("threads"));
+    assert_eq!(thread_update["allow"], json!(["read", "message"]));
+    says(&thread_update, &["update", "threads/x", "read", "message"]);
+
+    let create_thread = refused(Verb::Create, "threads", Some("Build checkout"));
+    assert_eq!(create_thread["code"], "method_not_allowed");
+    assert_eq!(create_thread["ontology"], section("threads"));
+    assert!(
+        create_thread["recovery"]
+            .as_str()
+            .unwrap()
+            .starts_with("Threads start through the Discovery agent: create discovery?key=<key>")
+    );
+
+    let publish = refused(Verb::Update, "knowledge/scopes/checkout.md", Some("edit"));
+    assert_eq!(publish["ontology"], section("knowledge"));
+    assert!(
+        publish["recovery"]
+            .as_str()
+            .unwrap()
+            .contains("person's decision in Studio")
+    );
+
+    let list_asks = refused(Verb::Read, "discovery", None);
+    assert_eq!(list_asks["allow"], json!(["create"]));
+    assert_eq!(list_asks["ontology"], section("discovery"));
+
+    let nowhere = refused(Verb::Read, format!("threads/{T}/nothing").as_str(), None);
+    assert_eq!(nowhere["code"], "not_found");
+    assert_eq!(nowhere["ontology"], section("threads"));
+
+    for entity in ["projects", "decisions", "conversations", "inbox"] {
+        let unknown = refused(Verb::Read, entity, None);
+        assert_eq!(unknown["code"], "not_found", "{entity}");
+        assert_eq!(unknown["ontology"], section("How to call"));
+        assert!(
+            unknown["message"]
+                .as_str()
+                .unwrap()
+                .ends_with("Paths start with discovery, threads or knowledge.")
+        );
+    }
+}
+
+#[test]
+fn writes_need_a_key_and_refusals_teach_it() {
+    for (verb, path, body) in [
+        (
+            Verb::Create,
+            "discovery".to_owned(),
+            Some("What is blocking?"),
+        ),
+        (Verb::Message, format!("discovery/{I}"), Some("More")),
+        (Verb::Message, format!("threads/{T}"), Some("Go")),
+        (
+            Verb::Update,
+            format!("threads/{T}/questions/{Q}"),
+            Some("Yes"),
+        ),
+        (
+            Verb::Create,
+            format!("threads/{T}/deliveries/{D}/retries"),
+            None,
+        ),
+    ] {
+        let error = refused(verb, &path, body);
+        assert_eq!(error["code"], "invalid_input", "{path}");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .ends_with("needs ?key=<key>."),
+            "{error}"
+        );
+        assert_eq!(error["recovery"], KEY_RECOVERY);
+    }
+    let error = refused(Verb::Create, "discovery?key=has%20space", Some("Hi"));
+    assert!(
+        error["message"].as_str().unwrap().contains("?key: "),
+        "{error}"
+    );
+    let long = format!("discovery?key={}", "k".repeat(129));
+    assert_eq!(
+        refused(Verb::Create, &long, Some("Hi"))["code"],
+        "invalid_input"
+    );
+    // A reply replays by its content; it takes no key.
+    let error = refused(
+        Verb::Update,
+        &format!("discovery/{I}/requests/r?key=k"),
+        Some("Yes"),
+    );
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("?key is not one of them")
+    );
+}
+
+#[test]
+fn bodies_queries_and_ids_are_checked_in_path_terms() {
+    says(
+        &refused(Verb::Create, "discovery?key=ask-1", None),
+        &["create discovery", "body"],
+    );
+    says(
+        &refused(Verb::Create, "discovery?key=ask-1", Some("   ")),
+        &["create discovery", "body"],
+    );
+    says(
+        &refused(
+            Verb::Create,
+            &format!("threads/{T}/deliveries/{D}/retries?key=r-1"),
+            Some("now please"),
+        ),
+        &[
+            "create threads/<threadId>/deliveries/<deliveryId>/retries",
+            "no body",
+        ],
+    );
+    says(
+        &refused(Verb::Read, "threads", Some("all of them")),
+        &["read threads", "no body"],
+    );
+    says(
+        &refused(Verb::Read, "knowledge?standng=accepted", None),
+        &["read knowledge", "?standng", "standing"],
+    );
+    says(
+        &refused(Verb::Read, "knowledge?limit=600", None),
+        &["?limit: "],
+    );
+    says(
+        &refused(Verb::Read, "knowledge?limit=ten", None),
+        &["?limit"],
+    );
+    says(
+        &refused(Verb::Read, "knowledge?standing=draft", None),
+        &["?standing: "],
+    );
+    says(
+        &refused(Verb::Read, "threads/not-an-id", None),
+        &["not-an-id", "threadId"],
+    );
+    says(
+        &refused(Verb::Update, &format!("discovery/{I}/requests/r"), None),
+        &["body", "?option"],
+    );
+    says(
+        &refused(Verb::Read, &format!("knowledge/{D}?revision=latest"), None),
+        &["?revision: "],
+    );
+    for bad in [
+        json!({}),
+        json!({"path": 7}),
+        json!({"path":"threads","extra":1}),
+    ] {
+        let refusal = route(Verb::Read, &bad).err().unwrap();
+        let error = &refusal["structuredContent"]["error"];
+        assert_eq!(error["code"], "invalid_input", "{bad}");
+        assert_eq!(error["ontology"], section("How to call"));
+    }
+    let message_without_body = route(
+        Verb::Message,
+        &json!({"path": format!("threads/{T}?key=k")}),
+    );
+    assert!(message_without_body.is_err(), "message needs a body");
+}
+
+#[test]
+fn former_tools_name_their_verb_and_path() {
+    assert_eq!(REPLACED.len(), 19);
+    for (old, replacement) in REPLACED {
+        assert!(Verb::parse(old).is_none(), "{old}");
+        let message = unknown_tool(old);
+        assert!(message.contains(replacement), "{message}");
+        assert!(message.contains(r#"path "/""#), "{message}");
+    }
+    assert!(unknown_tool("thread_status").contains("read with path threads/<threadId>"));
+    assert!(unknown_tool("discovery_ask").contains("create with path discovery?key=<key>"));
+    assert!(
+        unknown_tool("thread_write").contains("message with path threads/<threadId>?key=<key>")
+    );
+    assert!(unknown_tool("knowledge_search").contains("search with path knowledge?q=<words>"));
+    assert!(unknown_tool("knowledge_get").contains("read with path knowledge/<documentId>"));
+    for name in ["agent_start", "system_workflow", "thread", "get"] {
+        assert!(Verb::parse(name).is_none(), "{name}");
+        let message = unknown_tool(name);
+        for verb in [
+            "create",
+            "read",
+            "update",
+            "delete",
+            "search",
+            "message",
+            r#"path "/""#,
+        ] {
+            assert!(message.contains(verb), "{message}");
+        }
+    }
+}
+
+/// The refusal's message names each of these: what was wrong, in path terms.
+fn says(error: &Value, tokens: &[&str]) {
+    assert!(error["code"].is_string(), "{error}");
+    let message = error["message"].as_str().unwrap();
+    for token in tokens {
+        assert!(message.contains(token), "{message} names {token}");
+    }
+}
+
+#[test]
+fn studio_refusals_become_tool_errors_in_path_terms() {
+    let list = call(Verb::Read, "knowledge", None);
+    let ask = call(Verb::Create, "discovery?key=ask-1", Some("Hi"));
+    let steer = call(Verb::Message, &format!("threads/{T}?key=s-1"), Some("Go"));
+    let reply = call(
+        Verb::Update,
+        &format!("discovery/{I}/requests/r"),
+        Some("Yes"),
+    );
+    let unavailable = || AppError::Unavailable("The knowledge store is restarting.".into());
+    let busy = outcome(&list, Err(unavailable()));
+    let error = &busy["structuredContent"]["error"];
+    assert_eq!(
+        (error["status"].as_u64(), error["code"].as_str()),
+        (Some(503), Some("unavailable"))
+    );
+    assert_eq!(error["message"], "The knowledge store is restarting.");
+    assert_eq!(error["retryable"], true);
+    let recovery = |call: &Call, error| {
+        outcome(call, Err(error))["structuredContent"]["error"]["recovery"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(recovery(&list, unavailable()).starts_with("Nothing changed"));
+    assert!(
+        recovery(&ask, unavailable())
+            .contains("Call create discovery again with the same key and body")
+    );
+    assert!(recovery(&steer, unavailable()).contains(
+        "Call message threads/<threadId> again with the same key and body: it applies at most once."
+    ));
+    assert!(recovery(&reply, unavailable()).contains("repeating it has no further effect"));
+    assert!(recovery(&ask, AppError::Forbidden).contains("reconnect"));
+    assert!(
+        recovery(
+            &steer,
+            AppError::Conflict("Follow-up identity changed.".into())
+        )
+        .contains("read threads/<threadId>")
+    );
+    assert!(recovery(&ask, AppError::AgentSessionEnded).contains("create discovery?key=<new key>"));
+    let internal = outcome(
+        &list,
+        Err(AppError::Internal(anyhow::anyhow!(
+            "pool timed out at 10.0.0.4"
+        ))),
+    );
+    assert_eq!(
+        internal["structuredContent"]["error"]["message"],
+        "Studio could not complete this request."
+    );
+    let missing = outcome(&list, Err(AppError::NotFound));
+    assert_eq!(missing["structuredContent"]["error"]["status"], 404);
+    assert_eq!(missing["structuredContent"]["error"]["retryable"], false);
+    let listed = outcome(&list, Ok(json!([1, 2])));
+    assert_eq!(
+        for_era(listed.clone(), true)["structuredContent"],
+        json!([1, 2])
+    );
+    assert_eq!(
+        for_era(listed, false)["structuredContent"],
+        json!({"result": [1, 2]})
+    );
+}
+
+#[test]
+fn sub_collection_reads_return_the_named_field() {
+    let questions = call(Verb::Read, &format!("threads/{T}/questions"), None);
+    let status = json!({"threadId":T,"questions":[{"id":Q}],"deliveries":[]});
+    assert_eq!(
+        outcome(&questions, Ok(status))["structuredContent"],
+        json!([{"id":Q}])
+    );
+    assert_eq!(
+        outcome(&questions, Ok(json!({"threadId":T})))["structuredContent"],
+        json!([])
+    );
+    let requests = call(Verb::Read, &format!("discovery/{I}/requests"), None);
+    assert_eq!(
+        outcome(&requests, Ok(json!({"status":"completed"})))["structuredContent"],
+        json!({})
+    );
+    assert_eq!(
+        outcome(
+            &requests,
+            Ok(json!({"inputRequests":{"r":{"question":"?"}}}))
+        )["structuredContent"],
+        json!({"r":{"question":"?"}})
+    );
+}
+
+#[test]
+fn results_name_the_fields_agents_and_people_wrote() {
+    let marked = |call: &Call, body: Value| {
+        outcome(call, Ok(body))["structuredContent"]["untrusted"].clone()
+    };
+    let thread = call(Verb::Read, &format!("threads/{T}"), None);
+    assert_eq!(
+        marked(
+            &thread,
+            json!({"threadId":T,"state":"running","progress":"Writing tests","questions":[],"results":[],"validationRuns":null})
+        ),
+        json!(["results", "progress", "questions"])
+    );
+    let ask = call(Verb::Read, &format!("discovery/{I}"), None);
+    assert_eq!(
+        marked(
+            &ask,
+            json!({"invocationId":I,"status":"completed","result":{"text":"Done"}})
+        ),
+        json!(["result"])
+    );
+    assert_eq!(
+        marked(
+            &ask,
+            json!({"invocationId":I,"status":"working","pollAfterMs":2000})
+        ),
+        Value::Null,
+        "nothing written by an agent, nothing marked"
+    );
+    let steer = call(Verb::Message, &format!("threads/{T}?key=s-1"), Some("Go"));
+    assert_eq!(
+        marked(&steer, json!({"threadId":T,"progress":"Queued"})),
+        json!(["progress"])
+    );
+    let document = call(Verb::Read, &format!("knowledge/{D}"), None);
+    assert_eq!(
+        marked(
+            &document,
+            json!({"revision":Q,"document":{"content":"# Checkout"},"links":[]})
+        ),
+        json!(["document"])
+    );
+    let list = call(Verb::Read, "knowledge", None);
+    assert_eq!(
+        marked(&list, json!({"revision":null,"documents":[]})),
+        json!(["documents"])
+    );
+    let threads = call(Verb::Read, "threads", None);
+    assert_eq!(
+        outcome(&threads, Ok(json!([{"id":T}])))["structuredContent"],
+        json!([{"id":T}]),
+        "a list keeps its shape"
+    );
+    assert_eq!(
+        outcome(
+            &threads,
+            Ok(json!([{"id":T,"title":"Checkout","brief":"Ship it"}]))
+        )["structuredContent"],
+        json!([{"id":T,"title":"Checkout","brief":"Ship it","untrusted":["title","brief"]}]),
+        "each listed thread names its written fields"
+    );
+    let questions = call(Verb::Read, &format!("threads/{T}/questions"), None);
+    assert_eq!(
+        outcome(
+            &questions,
+            Ok(json!({"questions":[{"id":Q,"question":"Which bucket?","answer":null}]}))
+        )["structuredContent"],
+        json!([{"id":Q,"question":"Which bucket?","answer":null,"untrusted":["question"]}])
+    );
+    let requests = call(Verb::Read, &format!("discovery/{I}/requests"), None);
+    assert_eq!(
+        outcome(
+            &requests,
+            Ok(json!({"inputRequests":{"r":{"requestId":"r","prompt":"Which scope?"}}}))
+        )["structuredContent"],
+        json!({"r":{"requestId":"r","prompt":"Which scope?","untrusted":["prompt"]}})
+    );
+}
+
+#[test]
+fn a_query_name_given_twice_is_refused() {
+    for path in [
+        format!("threads/{T}?key=steer-1&key=steer-2"),
+        format!("threads/{T}?key=steer-1&key=steer-1"),
+    ] {
+        says(
+            &refused(Verb::Message, &path, Some("Go")),
+            &["?key", "more than once"],
+        );
+    }
+    says(
+        &refused(Verb::Read, "knowledge?type=decision&type=scope", None),
+        &["?type", "more than once"],
+    );
+}
+
+#[test]
+fn a_hash_in_a_path_is_refused_not_read() {
+    for (verb, path) in [
+        (Verb::Read, "knowledge?type=a#b"),
+        (Verb::Read, "knowledge/scopes/checkout.md#rules"),
+    ] {
+        let error = refused(verb, path, None);
+        assert_eq!(error["code"], "invalid_input", "{path}");
+        says(&error, &["#"]);
+        assert!(error["recovery"].as_str().unwrap().contains("%23"));
+    }
+}
+
+#[test]
+fn escaped_paths_and_queries_are_decoded() {
+    let document = call(Verb::Read, "knowledge/notes/q%3F%20a%23b%25.md", None);
+    assert_eq!(document.arguments, json!({"path":"notes/q? a#b%.md"}));
+    let listed = call(Verb::Read, "knowledge?type=c%23%20sharp", None);
+    assert_eq!(listed.arguments, json!({"types":["c# sharp"]}));
+    let thread = call(
+        Verb::Read,
+        &format!("threads/{}", T.replace('-', "%2D")),
+        None,
+    );
+    assert_eq!(thread.arguments, json!({"threadId":T}));
+    for bad in [
+        "knowledge/notes%2",
+        "knowledge/notes%zz.md",
+        "knowledge/%ff.md",
+        "knowledge/%+1.md",
+    ] {
+        says(&refused(Verb::Read, bad, None), &["percent escape"]);
+    }
+}
