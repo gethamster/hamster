@@ -90,6 +90,7 @@ function WorkspaceApp() {
   const [nativeRecordId,setNativeRecordId]=useState<string|null>(()=>new URLSearchParams(window.location.hash.slice(1)).get("record"));
   const intelligence=useIntelligence(orgId);
   const [idea,setIdea] = useState("");
+  const [createError,setCreateError] = useState("");
   const [projectId,setProjectId]=useState(session.projects.find(project=>project.orgId===orgId)?.id||"");
   useEffect(()=>setProjectId(session.projects.find(project=>project.orgId===orgId)?.id||""),[orgId,session.projects]);
   const [newParent,setNewParent] = useState<string|null>(null);
@@ -189,12 +190,18 @@ function WorkspaceApp() {
   const matchingIds=new Set<string>(filterThreads(listItems,filter,query).map((row:any)=>row.id));
   const visible:any[]=projectThreadList(listItems,"list",listPreference.type,matchingIds).map((entry:any)=>entry.row);
   const grouped:Map<string,any[]>=visible.reduce((result:Map<string,any[]>,item:any)=>{const label=group==="Status"?item.status:group==="Type"?threadTypeGroup(item):"";result.set(label,[...(result.get(label)||[]),item]);return result;},new Map());
-  function startThread(kind:ThreadKind="work",parent:string|null=null){setNativeRecordId(null);setIdea(kind==="work"&&!parent?"":`/${kind==="work"?"brief":kind} `);setNewParent(parent);history.replaceState(null,"",window.location.pathname);setSection("Threads");setCreating(true);setSelected(null);setRecordTarget(null);}
+  function startThread(kind:ThreadKind="work",parent:string|null=null){setNativeRecordId(null);setIdea(kind==="work"&&!parent?"":`/${kind==="work"?"brief":kind} `);setCreateError("");setNewParent(parent);history.replaceState(null,"",window.location.pathname);setSection("Threads");setCreating(true);setSelected(null);setRecordTarget(null);}
   async function create(){
-    if(pending)return;setPending(true);
+    if(pending)return;
     const generation = organizationGeneration.current;
-    try{const parsed=parseThreadCommand(idea);const next=await post("/api/v1/threads",{orgId,projectId:projectId||undefined,idea:parsed.idea,threadKind:parsed.threadKind,parentThreadIds:newParent?[newParent]:[],operationId:operationId()});if(generation !== organizationGeneration.current)return;setItems(previous=>[next,...previous]);openThread(next.id);setQuery("");setFilter("All");setIdea("");}
-    catch(error){if(generation === organizationGeneration.current)hierarchyFeedback((error as Error).message);}finally{if(generation === organizationGeneration.current)setPending(false);}
+    try{
+      const parsed=parseThreadCommand(idea);
+      // The server limits the idea to 4,000 UTF-8 bytes; maxLength only counts characters.
+      if(new TextEncoder().encode(parsed.idea).length>4000)throw new Error("Keep the idea under 4,000 bytes.");
+      setPending(true);setCreateError("");
+      const next=await post("/api/v1/threads",{orgId,projectId:projectId||undefined,idea:parsed.idea,threadKind:parsed.threadKind,parentThreadIds:newParent?[newParent]:[],operationId:operationId()});if(generation !== organizationGeneration.current)return;setItems(previous=>[next,...previous]);openThread(next.id);setQuery("");setFilter("All");setIdea("");
+    }
+    catch(error){if(generation === organizationGeneration.current)setCreateError((error as Error).message);}finally{if(generation === organizationGeneration.current)setPending(false);}
   }
   return (
     <div className="app-shell has-navigation">
@@ -344,7 +351,8 @@ function WorkspaceApp() {
                 projectId={projectId}
                 onProjectChange={setProjectId}
                 value={idea}
-                onChange={setIdea}
+                onChange={value=>{setIdea(value);setCreateError("");}}
+                error={createError}
                 onSubmit={() => void create()}
                 disabled={pending || !orgId}
               />
