@@ -3537,13 +3537,6 @@ ALTER TABLE public.model_connections
     ADD CONSTRAINT model_connections_provider_check CHECK ((provider = ANY (ARRAY['openai.responses'::text, 'anthropic.messages'::text, 'google.vertex.chat'::text, 'openrouter.chat'::text, 'tuara.chat'::text]))) NOT VALID;
 
 --
--- Name: model_interactive_budgets model_interactive_budgets_org_id_conversation_id_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.model_interactive_budgets
-    ADD CONSTRAINT model_interactive_budgets_org_id_conversation_id_key UNIQUE (org_id, conversation_id);
-
---
 -- Name: model_interactive_budgets model_interactive_budgets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4079,6 +4072,12 @@ CREATE UNIQUE INDEX model_connection_default ON public.model_connections USING b
 --
 
 CREATE UNIQUE INDEX model_customer_subject ON public.model_connections USING btree (org_id, google_subject, provider) WHERE ((ownership = 'customer'::text) AND (state = 'active'::text));
+
+--
+-- Name: model_interactive_budgets_window; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX model_interactive_budgets_window ON public.model_interactive_budgets USING btree (org_id, conversation_id, deadline);
 
 --
 -- Name: model_permit_interactive_budget; Type: INDEX; Schema: public; Owner: -
