@@ -201,6 +201,29 @@ async fn claim(state: &AppState, args: &Value) -> AppResult<Value> {
         };
         let action: String = row.get("action");
         let reference: Value = row.get("work_ref");
+        if ["running", "unknown"].contains(&row.get::<String, _>("state").as_str())
+            && ["agent.invoke", "agent.continue"].contains(&action.as_str())
+            && ctx.conversation_id.is_none()
+        {
+            // A claim can commit before creating its isolated conversation. No
+            // input can have been dispatched without that durable binding.
+            if !recovery::safe_stage(&reference, None, false) {
+                continue;
+            }
+            let used: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intelligence_model_calls WHERE invocation_id=$1) OR EXISTS(SELECT 1 FROM model_call_permits WHERE invocation_id=$1)")
+                .bind(id).fetch_one(&state.pool).await?;
+            if used {
+                continue;
+            }
+            let guard = match ctx.external_grant_id {
+                Some(g) => Some(crate::agent_access::operation_guard(&scoped, g).await?),
+                None => None,
+            };
+            prepare_conversation(&scoped, &mut ctx, &row).await?;
+            if let Some(guard) = guard {
+                guard.commit().await?;
+            }
+        }
         if ["running", "unknown"].contains(&row.get::<String, _>("state").as_str()) {
             // Accepted sessions still need terminal observation. Keep their live policy active
             // until that evidence arrives; a reconcile claim never sends input or renews an attempt.
@@ -232,43 +255,7 @@ async fn claim(state: &AppState, args: &Value) -> AppResult<Value> {
             Err(e) => return Err(e),
         };
         if ["agent.invoke", "agent.continue"].contains(&action.as_str()) {
-            let conversation = match ctx.conversation_id {
-                Some(v) => v,
-                None => {
-                    crate::integrations::conversations::ensure_isolated_on(
-                        &scoped,
-                        ctx.actor_id,
-                        ctx.organization_id,
-                        ctx.resource_id,
-                        None,
-                        &format!("invocation:{id}"),
-                        &crate::intelligence::runtime_affinity::invocation(state, id).await?,
-                    )
-                    .await?
-                }
-            };
-            let mut tx = scoped.pool.begin().await?;
-            c::grant_authorized(
-                &scoped,
-                &mut tx,
-                &ctx,
-                row.get("grant_id"),
-                row.get("target_id"),
-                &action,
-            )
-            .await?;
-            sqlx::query("UPDATE agent_conversations SET automation_grant_id=$2 WHERE id=$1 AND (automation_grant_id IS NULL OR automation_grant_id=$2)").bind(conversation).bind(row.get::<Uuid,_>("grant_id")).execute(&mut *tx).await?;
-            crate::intelligence::guidance::capture_automation_sources_in_tx(
-                &scoped,
-                &mut tx,
-                &ctx,
-                row.get("grant_id"),
-                conversation,
-            )
-            .await?;
-            sqlx::query("UPDATE intelligence_invocations SET work_ref=work_ref || jsonb_build_object('conversationId',$2::text) WHERE id=$1").bind(id).bind(conversation.to_string()).execute(&mut *tx).await?;
-            tx.commit().await?;
-            ctx.conversation_id = Some(conversation);
+            prepare_conversation(&scoped, &mut ctx, &row).await?;
         }
         claims.push(dispatch_claim(&scoped, &ctx, &row, receipt).await?);
         if let Some(g) = guard {
@@ -276,6 +263,53 @@ async fn claim(state: &AppState, args: &Value) -> AppResult<Value> {
         }
     }
     Ok(json!({"claims":claims}))
+}
+
+async fn prepare_conversation(
+    state: &AppState,
+    ctx: &mut ExecutionContext,
+    row: &PgRow,
+) -> AppResult<()> {
+    let id: Uuid = row.get("id");
+    let action: String = row.get("action");
+    let conversation = match ctx.conversation_id {
+        Some(v) => v,
+        None => {
+            crate::integrations::conversations::ensure_isolated_on(
+                state,
+                ctx.actor_id,
+                ctx.organization_id,
+                ctx.resource_id,
+                None,
+                &format!("invocation:{id}"),
+                &crate::intelligence::runtime_affinity::invocation(state, id).await?,
+            )
+            .await?
+        }
+    };
+    let mut tx = state.pool.begin().await?;
+    c::grant_authorized(
+        state,
+        &mut tx,
+        ctx,
+        row.get("grant_id"),
+        row.get("target_id"),
+        &action,
+    )
+    .await?;
+    sqlx::query("UPDATE agent_conversations SET automation_grant_id=$2 WHERE id=$1 AND (automation_grant_id IS NULL OR automation_grant_id=$2)").bind(conversation).bind(row.get::<Uuid,_>("grant_id")).execute(&mut *tx).await?;
+    crate::intelligence::guidance::capture_automation_sources_in_tx(
+        state,
+        &mut tx,
+        ctx,
+        row.get("grant_id"),
+        conversation,
+    )
+    .await?;
+    sqlx::query("UPDATE intelligence_invocations SET work_ref=work_ref || jsonb_build_object('conversationId',$2::text) WHERE id=$1").bind(id).bind(conversation.to_string()).execute(&mut *tx).await?;
+    tx.commit().await?;
+    ctx.conversation_id = Some(conversation);
+    Ok(())
 }
 async fn dispatch_claim(
     state: &AppState,
