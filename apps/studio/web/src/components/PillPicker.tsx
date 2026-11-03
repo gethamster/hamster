@@ -12,7 +12,8 @@ export type PillPickerProps = {
   value?: string;
   defaultValue?: string;
   onChange?: (value: string) => void;
-  options: { value: string; label: string; disabled?: boolean }[];
+  /** `icon` is a decorative leading glyph shown on the option row and the trigger (non-searchable pickers). */
+  options: { value: string; label: string; disabled?: boolean; icon?: ReactNode }[];
   ariaLabel: string;
   disabled?: boolean;
   autoFocus?: boolean;
@@ -30,6 +31,7 @@ export type PillPickerProps = {
 export function PillPicker({ value, defaultValue, onChange, options, ariaLabel, disabled = false, autoFocus, portalContainer,
   name, form, id, required, placeholder, variant = "compact", searchable = false, compactIcon }: PillPickerProps) {
   const field = variant === "field";
+  const glyphs = options.some(option => option.icon);
   if (searchable) return <SearchablePillPicker {...{value,defaultValue,onChange,options,ariaLabel,disabled,autoFocus,portalContainer,name,form,id,required,placeholder,variant}} />;
   return (
     <Select.Root value={value} defaultValue={defaultValue} items={options} disabled={disabled}
@@ -37,7 +39,9 @@ export function PillPicker({ value, defaultValue, onChange, options, ariaLabel, 
       onValueChange={(next) => { if (next !== null) onChange?.(next); }}>
       <Select.Trigger className={`pill-picker-trigger${field ? " pill-picker-field" : ""}${compactIcon ? " pill-picker-icon-only" : ""}`} aria-label={ariaLabel} title={compactIcon ? ariaLabel : options.find(option => option.value === value)?.label} autoFocus={autoFocus}
         render={<Button size="sm" variant={field ? "outline" : variant === "ghost" ? "ghost" : "secondary"} />}>
-        <Select.Value placeholder={placeholder} className={compactIcon ? "sr-only" : "pill-picker-value"} />
+        <Select.Value placeholder={placeholder} className={compactIcon ? "sr-only" : glyphs ? "pill-picker-glyph-value" : "pill-picker-value"}>
+          {glyphs ? (selected: string | null) => { const option = options.find(item => item.value === selected); return <>{option?.icon}<span className="pill-picker-value">{option?.label ?? placeholder}</span></>; } : undefined}
+        </Select.Value>
         <Select.Icon className="pill-picker-icon">{compactIcon || <ChevronDown size={14} />}</Select.Icon>
       </Select.Trigger>
       <Select.Portal container={portalContainer}>
@@ -47,6 +51,7 @@ export function PillPicker({ value, defaultValue, onChange, options, ariaLabel, 
               {options.map((option) => (
                 <Select.Item key={option.value} value={option.value} disabled={option.disabled} className="overlay-item pill-picker-option">
                   <span className="overlay-item-check"><Select.ItemIndicator><Check size={16} aria-hidden="true" /></Select.ItemIndicator></span>
+                  {option.icon}
                   <Select.ItemText className="overlay-item-label">{option.label}</Select.ItemText>
                 </Select.Item>
               ))}
