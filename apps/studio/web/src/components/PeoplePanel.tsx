@@ -42,7 +42,7 @@ export function PeoplePanel({
     if (!open || !orgId) return;
     let disposed = false;
     request(`/api/v1/organizations/${orgId}/users`)
-      .then(users => { if (!disposed) setDirectory(Array.isArray(users) ? users : users.users || []); })
+      .then(users => { if (!disposed) { setDirectory(Array.isArray(users) ? users : users.users || []); setError(""); } })
       .catch(cause => { if (!disposed) setError((cause as Error).message); });
     return () => { disposed = true; };
   }, [open, orgId]);
