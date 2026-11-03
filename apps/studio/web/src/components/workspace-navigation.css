@@ -1,8 +1,13 @@
 /* Sidebar navigation, Studio v1 style: the sidebar sits on the canvas, rows
    are rounded-md, inactive text and icons are muted, the active row is
    full foreground on a soft fill. */
+/* First-paint default; WorkspaceNavigation writes the live width. Keep in step
+   with SIDEBAR_EXPANDED_WIDTH in sidebar-state.mjs (a CSS default can't import it). */
+.has-navigation {
+  --sidebar-width: 218px;
+}
 .has-navigation:has(.workspace-nav) {
-  padding-left: var(--sidebar-width, 218px);
+  padding-left: var(--sidebar-width);
   transition: padding-left var(--duration-base) var(--ease-standard);
 }
 .workspace-nav {
@@ -11,7 +16,7 @@
   z-index: 20;
   display: flex;
   flex-direction: column;
-  width: var(--sidebar-width, 218px);
+  width: var(--sidebar-width);
   padding: var(--space-3) var(--space-2) var(--space-4) var(--space-3);
   background: var(--surface-navigation);
   color: var(--text-primary);
