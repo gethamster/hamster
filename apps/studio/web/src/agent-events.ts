@@ -89,3 +89,10 @@ export function agentMessages(events:any[]):AgentMessage[]{
   }
   return [...messages.values()];
 }
+
+export type AgentStreamCursor = { sessionId: string; nextIndex: number };
+
+// A stream index only has meaning within the session that produced the snapshot.
+export function agentStreamStart(cursor: AgentStreamCursor | null, sessionId?: string): number {
+  return cursor && cursor.sessionId === sessionId ? cursor.nextIndex : 0;
+}

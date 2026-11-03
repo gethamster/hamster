@@ -48,3 +48,13 @@ remain request-scoped. Memory recall and knowledge search run concurrently,
 retaining their existing audience checks and memory-first output budget. Model
 selection validates the current callback identity locally and reauthorizes at
 its owning capability, avoiding an extra context round trip.
+
+The chat stream resumes from the `streamCursor` returned with conversation history.
+The cursor pairs `sessionId` with `nextIndex`; it must reset when the harness session
+changes. Replaying a whole session on each send can make the live stream fall behind
+history polling, presenting text in large jumps even while the model emits small
+deltas. Compare event `meta.at` with browser arrival time to distinguish model cadence
+from delivery delay; collect only timestamps and delta lengths, not response content.
+Studio groups already-ready upstream chunks into bounded batches before revalidating
+access. This avoids serial permission checks becoming a per-token throughput limit;
+no timer is used to wait for a full batch and access is checked before forwarding.

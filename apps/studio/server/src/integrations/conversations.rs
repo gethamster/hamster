@@ -59,6 +59,7 @@ struct Message {
 #[serde(rename_all = "camelCase")]
 struct StreamQuery {
     start_index: Option<i64>,
+    session_id: Option<String>,
     include_tail_index: Option<u8>,
 }
 
@@ -920,6 +921,13 @@ async fn history_with(
             Err(error) => return Err(error),
         }
     }
+    // Read the cursor before history, so concurrent syncing can only cause harmless replay.
+    if let Some(generation) = transcripts::active(&state.pool, id).await? {
+        projection["streamCursor"] = json!({
+            "sessionId": generation.session,
+            "nextIndex": generation.synced + 1,
+        });
+    }
     projection["events"] = json!(transcripts::events(&state.pool, id).await?);
     // A history read can wait on the harness while access or source audiences change.
     // Revalidate the owning conversation before publishing the collected output.
@@ -941,6 +949,12 @@ async fn stream(
     let clients = Clients::configured(conversation.org)?;
     let mut params = vec![("streamControlVersion".to_owned(), "1".to_owned())];
     if let Some(index) = query.start_index {
+        // A cursor from a replaced session must never skip the new session's events.
+        let index = if query.session_id.as_deref().is_none_or(|id| id == session) {
+            index
+        } else {
+            0
+        };
         params.push(("startIndex".into(), index.to_string()))
     }
     if query.include_tail_index == Some(1) {
@@ -970,29 +984,37 @@ async fn stream(
             "Agent stream could not be opened.".into(),
         ));
     }
-    let stream = response.bytes_stream().then(move |chunk| {
-        let state = state.clone();
-        let conversation = conversation.clone();
-        async move {
-            let active = crate::auth::session_active(&state, user.session_id, user.user_id)
-                .await
-                .map_err(std::io::Error::other)?;
-            if !active
-                || load(&state, user.user_id, id, "read").await.is_err()
-                || work::identity(&state, user.user_id, &conversation, false)
+    // Reauthorize each outgoing batch. Reading already-ready chunks together prevents the
+    // database checks from throttling token delivery; ready_chunks never waits to fill a batch.
+    let stream = response
+        .bytes_stream()
+        .ready_chunks(16)
+        .then(move |chunks| {
+            let state = state.clone();
+            let conversation = conversation.clone();
+            async move {
+                let active = crate::auth::session_active(&state, user.session_id, user.user_id)
                     .await
-                    .is_err()
-            {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "Access revoked",
-                ));
+                    .map_err(std::io::Error::other)?;
+                if !active
+                    || load(&state, user.user_id, id, "read").await.is_err()
+                    || work::identity(&state, user.user_id, &conversation, false)
+                        .await
+                        .is_err()
+                {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "Access revoked",
+                    ));
+                }
+                chunks
+                    .into_iter()
+                    .try_fold(Vec::new(), |mut output, chunk| {
+                        output.extend_from_slice(&chunk.map_err(std::io::Error::other)?);
+                        Ok(output)
+                    })
             }
-            chunk
-                .map(|bytes| bytes.to_vec())
-                .map_err(std::io::Error::other)
-        }
-    });
+        });
     let stream = crate::intelligence::outbound_connections::redacted_stream(stream);
     let mut output = (StatusCode::OK, Body::from_stream(stream)).into_response();
     output.headers_mut().insert(

@@ -75,3 +75,11 @@ test("acknowledgement, thinking and reply stages follow actual events without di
   assert.equal(agentResponseStage([received,started,reasoning,reply],waiting),"Replying…");
   assert.equal(agentResponseStage([received,started,reasoning,reply],pendingMessage([received,started,reasoning,reply],"Next")),"Received. Preparing a reply…");
 });
+
+test('stream cursors resume loaded history and reset for a replaced session', async () => {
+  const { agentStreamStart } = await import('./agent-events.ts');
+  assert.equal(agentStreamStart({ sessionId: 'current', nextIndex: 316 }, 'current'), 316);
+  assert.equal(agentStreamStart({ sessionId: 'old', nextIndex: 316 }, 'new'), 0);
+  assert.equal(agentStreamStart(null, 'new'), 0);
+  assert.equal(agentStreamStart(null), 0);
+});

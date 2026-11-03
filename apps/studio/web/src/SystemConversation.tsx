@@ -1,4 +1,4 @@
-import { agentMessages, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, agentResponsePending, agentResponseStage, type AgentModel, type PendingMessage } from "./agent-events";
+import { agentStreamStart, type AgentStreamCursor, agentMessages, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, agentResponsePending, agentResponseStage, type AgentModel, type PendingMessage } from "./agent-events";
 import { agentDeliveryError } from "./agent-delivery.mjs";
 import { ApiError,apiSession,consumeNdjson,post,request } from "./api";
 import { useEffect,useLayoutEffect,useRef,useState } from "react";
@@ -37,6 +37,7 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
   const [error,setError]=useState("");const [deliveryError,setDeliveryError]=useState("");
   const container=useRef<HTMLDivElement>(null);const stream=useRef<AbortController|null>(null);
   const events=useRef<any[]>([]);
+  const streamCursor=useRef<AgentStreamCursor|null>(null);
   const awaitingDelivery=useRef<PendingMessage|undefined>(undefined);
   const followLatest=useRef(true);
   const generation=useRef(0);
@@ -50,7 +51,7 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
     setResponding(waiting);if(!waiting)awaitingDelivery.current=undefined;
     setDeliveryError(agentDeliveryError(next,apiSession()?.user.id));
   }
-  function select(id:string){stream.current?.abort();generation.current++;setPending(false);setResponding(false);setOutbox(null);awaitingDelivery.current=undefined;followLatest.current=true;setMessages([]);events.current=[];setError("");setDeliveryError("");setSessionEnded(false);setOrganizationCreationDenied(false);setConversationId(id);setHistoryOpen(false);try{sessionStorage.setItem(storageKey,id);}catch{}}
+  function select(id:string){stream.current?.abort();generation.current++;setPending(false);setResponding(false);setOutbox(null);awaitingDelivery.current=undefined;followLatest.current=true;setMessages([]);events.current=[];streamCursor.current=null;setError("");setDeliveryError("");setSessionEnded(false);setOrganizationCreationDenied(false);setConversationId(id);setHistoryOpen(false);try{sessionStorage.setItem(storageKey,id);}catch{}}
   async function create(scope:ConversationScope="organization",transferDraft=false){
     if(pending)return;const current=++generation.current;setPending(true);setError("");
     try {
@@ -89,7 +90,11 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
     let loading=false;
     const load=async()=>{if(loading)return;loading=true;try{
       const conversation=await request(`/api/v1/conversations/${conversationId}`,{signal:abort.signal});
-      if(!abort.signal.aborted)publish(mergeAgentHistory(events.current,conversation.events||[]));
+      if(!abort.signal.aborted){
+        const cursor=conversation.streamCursor as AgentStreamCursor|undefined;
+        if(cursor&&(streamCursor.current?.sessionId!==cursor.sessionId||cursor.nextIndex>streamCursor.current.nextIndex))streamCursor.current=cursor;
+        publish(mergeAgentHistory(events.current,conversation.events||[]));
+      }
     }catch(cause){if(!abort.signal.aborted)setError((cause as Error).message);}finally{loading=false;}};
     void load();const timer=window.setInterval(()=>{if(!document.hidden)void load();},3000);
     return()=>{abort.abort();window.clearInterval(timer);stream.current?.abort();};
@@ -100,11 +105,17 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
     const current=generation.current;stream.current?.abort();const controller=new AbortController();stream.current=controller;
     const ownsDelivery=()=>generation.current===current&&stream.current===controller;
     const isCurrent=()=>!controller.signal.aborted&&ownsDelivery();
-    async function observe(){
+    const resume=streamCursor.current;
+    async function observe(sessionId?:string){
       try{
         // The stream belongs to the current runtime session, not all persisted generations.
-        await consumeNdjson(`/api/v1/conversations/${conversationId}/stream?startIndex=0`,event=>{
+        let nextIndex=agentStreamStart(resume,sessionId);
+        const query=new URLSearchParams({startIndex:String(nextIndex)});
+        if(sessionId)query.set('sessionId',sessionId);
+        await consumeNdjson(`/api/v1/conversations/${conversationId}/stream?${query}`,event=>{
           if(!isCurrent()||event.$eve)return;
+          nextIndex++;
+          if(sessionId&&(streamCursor.current?.sessionId!==sessionId||nextIndex>streamCursor.current.nextIndex))streamCursor.current={sessionId,nextIndex};
           publish(appendAgentEvent(events.current,event));
           if(event.error)setError(typeof event.error==="string"?event.error:"Agent execution failed.");
         },controller.signal);
@@ -112,14 +123,14 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
       }catch(cause){if(isCurrent()&&(cause as Error).name!=="AbortError")setError((cause as Error).message);}
     }
     try{
-      await durableAction(`chief-message:${conversationId}`,{text:draft},operation=>{
+      const receipt=await durableAction(`chief-message:${conversationId}`,{text:draft},operation=>{
         const waiting=pendingMessage(events.current,operation.value.text);
         awaitingDelivery.current=waiting;setOutbox(waiting);
         return post(`/api/v1/conversations/${conversationId}/messages`,{...operation.value,operationId:operation.operationId});
       });
       if(!ownsDelivery())return;clearDraft();setResponseStage(agentResponseStage(events.current,awaitingDelivery.current));
       // Delivery is complete; observing future events may never reach EOF.
-      if(isCurrent())void observe();
+      if(isCurrent())void observe(receipt.agentSessionId);
     }catch(cause){if(isCurrent()&&(cause as Error).name!=="AbortError"){
       setError((cause as Error).message);
       awaitingDelivery.current=undefined;setOutbox(null);setResponding(agentResponsePending(events.current));
