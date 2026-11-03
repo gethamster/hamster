@@ -11,7 +11,7 @@ use uuid::Uuid;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Input {
-    operation_id: Uuid,
+    operation_id: String,
     action: String,
     investigation_id: Option<Uuid>,
     payload: Value,
@@ -24,6 +24,11 @@ pub async fn execute(
 ) -> AppResult<Value> {
     let input: Input = serde_json::from_value(args)
         .map_err(|_| AppError::Invalid("Provide a bounded Signals investigation action.".into()))?;
+    if !valid_operation_id(&input.operation_id) {
+        return Err(AppError::Invalid(
+            "Provide a stable Signals operation ID.".into(),
+        ));
+    }
     if context
         .capabilities
         .iter()
@@ -113,8 +118,33 @@ pub async fn execute(
             &backend,
             &tenant,
             &path.iter().map(String::as_str).collect::<Vec<_>>(),
-            &input.operation_id.to_string(),
+            &input.operation_id,
             &input.payload,
         )
         .await
+}
+
+fn valid_operation_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id.as_bytes()[0].is_ascii_alphanumeric()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn operation_ids_match_the_signals_contract() {
+        for id in [
+            "query-logs-1",
+            "claim:stable_2",
+            "ef5e3f71-8f35-4f96-88ac-48af7fc1642c",
+        ] {
+            assert!(super::valid_operation_id(id));
+        }
+        for id in ["", " invalid", "../query", "query/1", "é", &"x".repeat(129)] {
+            assert!(!super::valid_operation_id(id));
+        }
+    }
 }
