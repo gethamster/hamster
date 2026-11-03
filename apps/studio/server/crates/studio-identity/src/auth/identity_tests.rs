@@ -2,7 +2,7 @@ use super::*;
 use crate::{authz::Authorization, config::Config};
 use std::sync::Arc;
 
-pub(super) async fn state(pool: sqlx::PgPool) -> AppResult<AppState> {
+pub(crate) async fn state(pool: sqlx::PgPool) -> AppResult<AppState> {
     Ok(AppState {
         authz: Arc::new(Authorization::new(pool.clone()).await?),
         pool,
@@ -280,4 +280,53 @@ async fn postgres_dedicated_dashboard_continuation_is_bound_and_single_use() -> 
         assert_eq!(identity::take_continuation(&s,"login-state","browser-binding","http://localhost:18883").await?,Some(continuation));
         assert_eq!(identity::take_continuation(&s,"login-state","browser-binding","http://localhost:18883").await?,None);Ok(())
     }).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_session_reports_organization_and_installation_management() -> anyhow::Result<()> {
+    let issuer = identity::IdentityConfig::from_env()?.map(|config| config.issuer);
+    let configured = issuer.is_some();
+    let issuer = issuer.unwrap_or_else(|| "http://localhost:9".into());
+    studio_db::test_util::isolated("session_management",|pool| async move {
+        let s=state(pool.clone()).await?;
+        let admin=Uuid::new_v4();let member=Uuid::new_v4();
+        for id in [admin,member] { sqlx::query("INSERT INTO users(id,name) VALUES($1,'Session test')").bind(id).execute(&pool).await?; }
+        let org=s.authz.bootstrap_org(admin).await?;
+        let mut tx=pool.begin().await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')").bind(org).bind(member).execute(&mut *tx).await?;
+        s.authz.grant_invited_member_in_tx(&mut tx,org,member).await?;tx.commit().await?;
+        let mut sessions=Vec::new();
+        for user in [admin,member] {
+            let identity=Uuid::new_v4();let session=Uuid::new_v4();
+            sqlx::query("INSERT INTO external_identities(id,user_id,issuer,subject) VALUES($1,$2,$3,$4)").bind(identity).bind(user).bind(&issuer).bind(user.to_string()).execute(&pool).await?;
+            sqlx::query("INSERT INTO browser_sessions(id,user_id,identity_id,session_hash,csrf_token,login_kind,expires_at) VALUES($1,$2,$3,$4,'csrf','oidc',now()+interval '1 hour')").bind(session).bind(user).bind(identity).bind(hash(&session.to_string())).execute(&pool).await?;
+            sessions.push(CurrentUser{user_id:user,session_id:session});
+        }
+        sqlx::query("INSERT INTO identity_administrators(identity_id) SELECT id FROM external_identities WHERE user_id=$1").bind(admin).execute(&pool).await?;
+        for (user,manages) in sessions.into_iter().zip([true,false]) {
+            let response=super::session(State(s.clone()),user).await?;
+            let body:Value=serde_json::from_slice(&axum::body::to_bytes(response.into_body(),65536).await?)?;
+            assert_eq!(body["organizations"][0]["id"],json!(org));
+            assert_eq!(body["organizations"][0]["canManageOrganization"],json!(manages),"only organization administrators manage the organization");
+            assert_eq!(body["canManageInstance"],json!(configured&&manages),"only a configured installation administrator manages the installation");
+        }
+        Ok(())
+    }).await?;
+    if !configured {
+        // Per-child settings avoid process-global environment mutation in parallel tests.
+        let result=std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact","auth::identity_tests::postgres_session_reports_organization_and_installation_management","--ignored"])
+            .env("STUDIO_OIDC_ISSUER","http://localhost:9")
+            .env("STUDIO_ZITADEL_API_URL","http://127.0.0.1:9")
+            .env("STUDIO_OIDC_CLIENT_ID","fixture")
+            .env("STUDIO_ZITADEL_ORG_ID","fixture")
+            .env("STUDIO_IDENTITY_MODE","local")
+            .status()?;
+        anyhow::ensure!(
+            result.success(),
+            "configured installation session regression failed"
+        );
+    }
+    Ok(())
 }

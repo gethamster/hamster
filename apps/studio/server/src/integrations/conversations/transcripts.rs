@@ -17,8 +17,10 @@ use uuid::Uuid;
 
 /// Largest stream read copied in one sync; the next sync continues where this one stopped.
 const SYNC_BYTES: usize = 16 * 1024 * 1024;
-/// History beyond this size is read through the live stream instead.
+/// Stored event bytes returned by one history read; older events follow through a cursor.
 const HISTORY_BYTES: i64 = 2 * 1024 * 1024;
+/// Most stored rows examined for one history page.
+const PAGE_ROWS: i64 = 50_000;
 /// Characters of earlier turns given to a new session generation.
 const SEED_CHARACTERS: usize = 12_000;
 pub(crate) const SESSION_MISSING: &str = "harness_session_missing";
@@ -458,22 +460,52 @@ fn complete_events(bytes: &[u8]) -> Vec<Value> {
         .collect()
 }
 
-/// The conversation's history from Studio's copy, across every generation.
-pub(crate) async fn events(pool: &PgPool, conversation: Uuid) -> AppResult<Vec<Value>> {
-    let size: i64 = sqlx::query_scalar("SELECT coalesce(sum(pg_column_size(event)),0)::bigint FROM conversation_events WHERE conversation_id=$1")
+/// A page of stored history, oldest first, and the cursor of the page before it.
+pub(crate) struct Page {
+    pub events: Vec<Value>,
+    pub before: Option<String>,
+}
+
+/// The newest page of the conversation's history from Studio's copy, across every generation,
+/// or the page that ends just before `before`. Never reads the harness.
+pub(crate) async fn events(
+    pool: &PgPool,
+    conversation: Uuid,
+    before: Option<&str>,
+) -> AppResult<Page> {
+    let bound = before.map(parse_cursor).transpose()?;
+    let rows = sqlx::query("SELECT generation,harness_index,event FROM (SELECT generation,harness_index,event,pg_column_size(event) AS size,sum(pg_column_size(event)) OVER (ORDER BY generation DESC,harness_index DESC) AS total FROM (SELECT generation,harness_index,event FROM conversation_events WHERE conversation_id=$1 AND ($2::bigint IS NULL OR (generation,harness_index)<($2,$3)) ORDER BY generation DESC,harness_index DESC LIMIT $5) newest) sized WHERE total-size<$4 ORDER BY generation DESC,harness_index DESC")
         .bind(conversation)
-        .fetch_one(pool)
-        .await?;
-    if size > HISTORY_BYTES {
-        return Err(AppError::Unavailable(
-            "Use streaming to read this conversation's history.".into(),
-        ));
-    }
-    let stored: Vec<Value> = sqlx::query_scalar("SELECT event FROM conversation_events WHERE conversation_id=$1 ORDER BY generation,harness_index")
-        .bind(conversation)
+        .bind(bound.map(|b| b.0))
+        .bind(bound.map(|b| b.1))
+        .bind(HISTORY_BYTES)
+        .bind(PAGE_ROWS)
         .fetch_all(pool)
         .await?;
-    Ok(distinct(stored))
+    let oldest: Option<(i64, i64)> = rows
+        .last()
+        .map(|r| (r.get("generation"), r.get("harness_index")));
+    let more = match oldest {
+        Some((generation, index)) => sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM conversation_events WHERE conversation_id=$1 AND (generation,harness_index)<($2,$3))")
+            .bind(conversation)
+            .bind(generation)
+            .bind(index)
+            .fetch_one(pool)
+            .await?,
+        None => false,
+    };
+    let stored: Vec<Value> = rows.iter().rev().map(|r| r.get("event")).collect();
+    Ok(Page {
+        events: distinct(stored),
+        before: oldest.filter(|_| more).map(|(g, i)| format!("{g}.{i}")),
+    })
+}
+
+fn parse_cursor(cursor: &str) -> AppResult<(i64, i64)> {
+    cursor
+        .split_once('.')
+        .and_then(|(g, i)| Some((g.parse().ok()?, i.parse().ok()?)))
+        .ok_or_else(|| AppError::Invalid("The history cursor is not valid.".into()))
 }
 
 /// Harness events carry a unique `meta.id`. A re-delivered event keeps the position where it

@@ -37,7 +37,7 @@ import { KnowledgePage } from "./KnowledgePage";
 import { isKnowledgeHash } from "./knowledge.mjs";
 import { DecisionRequest } from "./DecisionRequest";
 import { useIntelligence } from "./agent-intelligence";
-import { IntelligenceInbox } from "./IntelligenceInbox";
+import { IntelligenceInbox, pendingInbox } from "./IntelligenceInbox";
 import { IntelligenceRecordView, intelligenceRecordIcon } from "./IntelligenceRecords";
 import { EmailConfirmations } from "./EmailConfirmations";
 import { HostedDashboard } from "./auth/HostedDashboard";
@@ -367,6 +367,7 @@ function WorkspaceApp() {
               <Detail
                 key={conversation!.id}
                 inbox={<IntelligenceInbox orgId={orgId} conversationId={actualConversationId} decisions={workIntelligence.decisions} inputs={workIntelligence.inputs} automation={workIntelligence.automation} onReplied={workIntelligence.refresh}/>}
+                needsYou={Object.values(pendingInbox(workIntelligence)).some(items=>items.length>0)}
                 selectedRecordId={
                   conversation!.recordIds.includes(recordTarget?.id)
                     ? recordTarget?.id

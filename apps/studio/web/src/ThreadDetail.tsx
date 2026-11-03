@@ -88,9 +88,12 @@ export function Detail({
   onOpenRecord,
   navigationNodes,
   inbox,
+  needsYou = false,
 }: {
   hierarchy?: ThreadHierarchyControl;
   inbox?: ReactNode;
+  /** The inbox has items waiting on the reader. */
+  needsYou?: boolean;
   navigationNodes: { id: string; title: string; parentId: string | null }[];
   navigationKey: number;
   selectedRecordId?: string;
@@ -213,7 +216,6 @@ export function Detail({
   }
   const setError = useActionFeedback();
   const [copied, setCopied] = useState("");
-  const [memberName, setMemberName] = useState("");
   const [destination, setDestination] = useState("ChatGPT");
   const heading = useRef<HTMLHeadingElement>(null);
   const closePage = useRef<HTMLButtonElement>(null);
@@ -294,13 +296,13 @@ export function Detail({
       navigate("handoff");
     }
   }
-  async function invite() {
+  async function invite(userId: string) {
     try {
-      const updated = await command("add_participant", {userId:memberName,role:"member"});
-      const added = updated.members.find((member:{id:string})=>member.id===memberName);
+      const updated = await command("add_participant", {userId,role:"member"});
+      const added = updated.members.find((member:{id:string})=>member.id===userId);
       const insertion = pendingMention.current && added ? insertMention(draft,pendingMention.current,added.name) : null;
       if(insertion){setDraft(insertion.text);setCursor(insertion.cursor);pendingCaret.current=insertion.cursor;navigate("conversation");setMentionDismissed(true);}
-      setMemberName("");setError("");return true;
+      setError("");return true;
     }catch(error){setError((error as Error).message);return false;}
   }
   const pageTitle =
@@ -354,6 +356,7 @@ export function Detail({
           />
           <section className="conversation" aria-label="Conversation">
             <div ref={scrollRef} className="messages">
+              <PageContent width="conversation">
               {inbox}
               {conversation.handoff && (
                 <p className="thread-handoff">{conversation.handoff}</p>
@@ -437,7 +440,9 @@ export function Detail({
               )}
               <TeamWorkSummary work={thread.teamWork} decisions={thread.acceptedKnowledge} proposals={thread.knowledgeProposals} members={thread.members} command={command} />
               {(conversation.parentId === null || conversation.object?.kind === "prototype") && <LifecycleQuestions thread={thread} command={command} currentUserId={currentUserId} />}
+              </PageContent>
             </div>
+            <PageContent width="conversation" className="conversation-composer">
             {agentError && <p role="alert">{agentError}</p>}
             <ChatComposer
               actions={[
@@ -541,6 +546,7 @@ export function Detail({
                 )
               }
             />
+            </PageContent>
           </section>
         </Panel>
         <Panel
@@ -591,11 +597,14 @@ export function Detail({
                 ref={closePage}
                 variant="ghost"
                 size="icon-sm"
-                aria-label="Close page"
+                className="relative"
+                aria-label={stacked && needsYou ? "Close page: Needs you" : "Close page"}
                 title="Close page"
                 onClick={() => navigate("conversation")}
               >
                 <X size={16} />
+                {/* Stacked, the inbox sits in the hidden Chat pane; the dot says it has items. */}
+                {stacked && needsYou && <span className="absolute top-0.5 right-0.5 size-2 rounded-full bg-foreground" aria-hidden="true" />}
               </Button>
             </div>
           </div>
@@ -663,12 +672,9 @@ export function Detail({
               orgId={(thread as any).orgId}
               members={thread.members}
               secondApprover={jobsFor(thread).secondApprover}
-              name={memberName}
-              onNameChange={setMemberName}
               onAdd={invite}
               key={peopleAddRequest}
               initiallyAdding={!!pendingMention.current}
-
             />
             </PageContent>
           )}

@@ -53,6 +53,16 @@ impl IdentityConfig {
         }))
     }
 }
+/// An installation administrator holds the configured issuer's administrator binding
+/// and signed in to this session through that identity.
+pub async fn installation_admin(
+    pool: &sqlx::PgPool,
+    user: &CurrentUser,
+    issuer: &str,
+) -> AppResult<bool> {
+    let allowed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM identity_administrators a JOIN external_identities e ON e.id=a.identity_id JOIN browser_sessions b ON b.identity_id=e.id WHERE e.user_id=$1 AND e.issuer=$2 AND b.id=$3 AND b.user_id=$1 AND b.login_kind IN ('oidc','recovery'))").bind(user.user_id).bind(issuer).bind(user.session_id).fetch_one(pool).await?;
+    Ok(allowed)
+}
 pub(super) fn validate_origin(value: &str, private: bool) -> AppResult<()> {
     let u =
         url::Url::parse(value).map_err(|_| AppError::Invalid("Invalid identity origin.".into()))?;
@@ -260,6 +270,27 @@ impl ZitadelClient {
         .await
     }
     pub async fn password_configured(&self, subject: &str) -> AppResult<bool> {
+        self.authentication_method_configured(
+            subject,
+            "AUTHENTICATION_METHOD_TYPE_PASSWORD",
+            "Password settings are unavailable.",
+        )
+        .await
+    }
+    pub async fn totp_configured(&self, subject: &str) -> AppResult<bool> {
+        self.authentication_method_configured(
+            subject,
+            "AUTHENTICATION_METHOD_TYPE_TOTP",
+            "Authenticator settings are unavailable.",
+        )
+        .await
+    }
+    async fn authentication_method_configured(
+        &self,
+        subject: &str,
+        method: &str,
+        unavailable: &str,
+    ) -> AppResult<bool> {
         let methods = self
             .request(
                 HttpMethod::GET,
@@ -269,12 +300,30 @@ impl ZitadelClient {
             .await?;
         match methods.get("authMethodTypes") {
             None => Ok(false),
-            Some(Value::Array(methods)) => Ok(methods
+            Some(Value::Array(methods)) => Ok(methods.iter().any(|m| m.as_str() == Some(method))),
+            _ => Err(AppError::Unavailable(unavailable.into())),
+        }
+    }
+    /// The subject's registered passkeys as `{id, name}`; the provider lists ready ones only.
+    pub async fn passkeys(&self, subject: &str) -> AppResult<Vec<Value>> {
+        let unavailable = || AppError::Unavailable("Passkeys are unavailable.".into());
+        let value = self
+            .request(
+                HttpMethod::POST,
+                &format!("/v2/users/{}/passkeys/_search", segment(subject)?),
+                Some(json!({})),
+            )
+            .await?;
+        match value.get("result") {
+            None => Ok(Vec::new()),
+            Some(Value::Array(items)) => items
                 .iter()
-                .any(|method| method.as_str() == Some("AUTHENTICATION_METHOD_TYPE_PASSWORD"))),
-            _ => Err(AppError::Unavailable(
-                "Password settings are unavailable.".into(),
-            )),
+                .map(|item| {
+                    let id = item["id"].as_str().ok_or_else(unavailable)?;
+                    Ok(json!({"id":id,"name":item["name"].as_str().unwrap_or_default()}))
+                })
+                .collect(),
+            _ => Err(unavailable()),
         }
     }
     pub async fn authenticate_password(&self, login: &str, password: &str) -> AppResult<Value> {

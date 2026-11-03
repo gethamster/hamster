@@ -720,6 +720,16 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         json!(unplaced_conversation),
         "same conversation"
     );
+    let lost_attempt: String = sqlx::query_scalar(
+        "SELECT state FROM team_coding_attempts WHERE thread_id=$1 AND attempt_id='att-r1'",
+    )
+    .bind(unplaced)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(
+        lost_attempt, "interrupted",
+        "the lost generation's coding session no longer blocks completion"
+    );
     let replay = lifecycle_action(&state, &replace_activate(2, "sandbox-r2", 18831)).await?;
     assert_eq!(
         replay["bindingId"], replaced["bindingId"],

@@ -242,7 +242,7 @@ class StudioTargetTests(unittest.TestCase):
 
     def test_retained_native_components_use_studio_key_without_new_extensions(self):
         self.assertNotIn('delivery_threads', self.native)
-        self.assertEqual(len(self.native['components']), 7)
+        self.assertEqual(len(self.native['components']), 8)
         self.verify(self.signed())
 
     def test_target_key_must_match_signed_deployment_kind(self):
@@ -534,6 +534,7 @@ class AutomationTests(unittest.TestCase):
     def test_private_mirror_does_not_replace_latest_and_verifies_readback(self):
         import subprocess
         raw = b'{"manifest":"accepted"}'
+        downloaded = json.dumps(json.loads(raw), indent=2).encode()
         verifier = types.SimpleNamespace(verify=lambda data, key: json.loads(data),
                                          release=types.SimpleNamespace(decode=lambda data: (None, data, None)))
         metadata = json.dumps({'draft': False, 'assets': [{'name': 'tracks.json', 'size': len(raw)}]})
@@ -549,7 +550,7 @@ class AutomationTests(unittest.TestCase):
                     self.assertEqual(Path(args[-1]).name, 'tracks.json')
                     self.assertEqual(Path(args[-1]).read_bytes(), raw)
                 if args[:3] == ('gh', 'release', 'download'):
-                    (Path(args[-1]) / 'tracks.json').write_bytes(raw)
+                    (Path(args[-1]) / 'tracks.json').write_bytes(downloaded)
                 return ''
             with mock.patch.object(automation, 'run', side_effect=run) as commands, mock.patch.object(automation.subprocess, 'run', side_effect=responses), mock.patch.object(automation.importlib, 'import_module', return_value=verifier):
                 automation.publish_private_mirror(envelope, 'a' * 40, 'gethamster/oss-system', Path('/tools'), Path('/key'))

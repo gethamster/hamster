@@ -22,14 +22,20 @@ pub fn router() -> Router<AppState> {
             post(set_active),
         )
         .route("/api/v1/identity/{org}/providers", post(create_provider))
-        .route("/api/v1/identity/me/passkeys", post(register_passkey))
+        .route(
+            "/api/v1/identity/me/passkeys",
+            get(list_passkeys).post(register_passkey),
+        )
         .route("/api/v1/identity/me/passkeys/{id}", post(verify_passkey))
         .route(
             "/api/v1/identity/me/password",
             get(password_status).post(change_password),
         )
         .route("/api/v1/identity/me/password-policy", get(password_policy))
-        .route("/api/v1/identity/me/totp", post(register_totp))
+        .route(
+            "/api/v1/identity/me/totp",
+            get(totp_status).post(register_totp),
+        )
         .route("/api/v1/identity/me/totp/verify", post(verify_totp))
 }
 async fn authorize(s: &AppState, u: &CurrentUser, org: Uuid) -> AppResult<ZitadelClient> {
@@ -37,7 +43,7 @@ async fn authorize(s: &AppState, u: &CurrentUser, org: Uuid) -> AppResult<Zitade
     ZitadelClient::for_state(s)
 }
 async fn manages_identity(s: &AppState, u: &CurrentUser, z: &ZitadelClient) -> AppResult<bool> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM identity_administrators a JOIN external_identities e ON e.id=a.identity_id JOIN browser_sessions b ON b.identity_id=e.id WHERE e.user_id=$1 AND e.issuer=$2 AND b.id=$3 AND b.login_kind IN ('oidc','recovery'))").bind(u.user_id).bind(&z.config.issuer).bind(u.session_id).fetch_one(&s.pool).await?)
+    super::identity::installation_admin(&s.pool, u, &z.config.issuer).await
 }
 pub(super) async fn authorize_identity(
     s: &AppState,
@@ -468,6 +474,14 @@ async fn password_status(State(s): State<AppState>, u: CurrentUser) -> AppResult
     Ok(Json(
         json!({"configured":z.password_configured(&sub).await?}),
     ))
+}
+async fn list_passkeys(State(s): State<AppState>, u: CurrentUser) -> AppResult<Json<Value>> {
+    let (z, sub) = own_subject_read(&s, &u).await?;
+    Ok(Json(json!({"passkeys":z.passkeys(&sub).await?})))
+}
+async fn totp_status(State(s): State<AppState>, u: CurrentUser) -> AppResult<Json<Value>> {
+    let (z, sub) = own_subject_read(&s, &u).await?;
+    Ok(Json(json!({"configured":z.totp_configured(&sub).await?})))
 }
 async fn password_policy(State(s): State<AppState>, u: CurrentUser) -> AppResult<Json<Value>> {
     let (z, _) = own_subject_read(&s, &u).await?;

@@ -11,7 +11,8 @@ use super::*;
 pub(super) const CAPTURE_BOUND_SECONDS: i64 = 120;
 
 /// Coding attempt states whose session may still have been writing files.
-const WRITING: &str = "('running','uncertain_launch','exited_unobserved','cancel_failed')";
+pub(super) const WRITING: &str =
+    "('running','uncertain_launch','exited_unobserved','cancel_failed')";
 
 /// The measured window, or `None` when it cannot be measured: coding was
 /// writing in the lost sandbox and no checkpoint of it exists.

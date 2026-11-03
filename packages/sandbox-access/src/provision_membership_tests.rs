@@ -266,6 +266,61 @@ async fn real_operator_enrollment_adds_exact_scoped_roles_and_rejects_role_drift
         .expect("idempotent partial-cleanup retry");
 }
 
+#[tokio::test]
+async fn removal_revokes_a_binding_enrolled_before_policy_principals_were_stored() {
+    let fixture = crate::test_fixture::fixture().await;
+    let legacy = Binding::for_tenant("legacy-test").expect("legacy binding");
+    assert!(legacy.policy_principal.is_empty());
+    let mut client = admin_client(&fixture.app)
+        .await
+        .expect("verified operator channel");
+    client
+        .create_workspace(CreateWorkspaceRequest {
+            name: legacy.workspace_id.clone(),
+            labels: HashMap::from([
+                ("platform.tenant-id".into(), legacy.tenant_id.clone()),
+                ("platform.managed-by".into(), "sandbox-access".into()),
+            ]),
+            request_id: String::new(),
+        })
+        .await
+        .expect("owned workspace");
+    let enrolled = expected_members(&binding("legacy-test"), true, DeploymentProfile::Hosted)
+        .expect("retired signer memberships");
+    let mut foreign = enrolled.clone();
+    foreign.push(WorkspaceMember {
+        principal_subject: "tenant:other:network-policy".into(),
+        role: WorkspaceRole::Admin as i32,
+        ..Default::default()
+    });
+    fixture
+        .state
+        .members
+        .lock()
+        .await
+        .insert(legacy.workspace_id.clone(), foreign.clone());
+    assert!(
+        membership::remove_members(&mut client, &legacy, DeploymentProfile::Hosted)
+            .await
+            .is_err(),
+        "removal cannot adopt a foreign administrator"
+    );
+    assert_eq!(
+        fixture.state.members.lock().await[&legacy.workspace_id],
+        foreign
+    );
+    fixture
+        .state
+        .members
+        .lock()
+        .await
+        .insert(legacy.workspace_id.clone(), enrolled);
+    membership::remove_members(&mut client, &legacy, DeploymentProfile::Hosted)
+        .await
+        .expect("remove the retired signer memberships");
+    assert!(fixture.state.members.lock().await[&legacy.workspace_id].is_empty());
+}
+
 fn studio_binding() -> Binding {
     let mut value = Binding::for_profile("studio", crate::config::DeploymentProfile::Standalone)
         .expect("operator-approved standalone binding");

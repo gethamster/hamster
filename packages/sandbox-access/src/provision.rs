@@ -31,6 +31,9 @@ pub(crate) use membership::{expected_members, verify_members};
 #[path = "provision_membership_tests.rs"]
 mod membership_tests;
 
+/// The body tenant-manager sends to `PUT /v1/tenants/{id}/workspace`. A renamed
+/// field breaks enrollment while the two run different revisions; follow the
+/// release order in the README's Enrollment section.
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Enrollment {
@@ -628,6 +631,19 @@ mod tests {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use http_body_util::BodyExt;
     use tower::ServiceExt;
+
+    /// A rename must update the documented body, where the release order lives.
+    #[test]
+    fn documented_enrollment_body_matches_the_wire_contract() {
+        let body = include_str!("../README.md")
+            .split_once("A PUT body is:\n\n```json\n")
+            .and_then(|(_, rest)| rest.split_once("\n```"))
+            .expect("README enrollment body")
+            .0;
+        let enrollment: Enrollment = serde_json::from_str(body).expect("documented body");
+        assert!(enrollment.identity.is_some());
+        assert!(enrollment.studio_endpoint.is_some() && enrollment.studio_ca_pem.is_some());
+    }
 
     #[tokio::test]
     async fn authenticated_enrollment_is_durable_idempotent_and_scoped() {

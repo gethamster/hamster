@@ -99,7 +99,7 @@ export function AccessPage({ data, base, busy, mutate }: PageProps) {
           <h3 className="text-sm font-medium">{chosen?.name || current.resource.name || 'Selected resource'}</h3>
           {current.resource.kind === 'document' && <Button variant="ghost" size="sm" onClick={async () => {
             try { await navigator.clipboard.writeText(`${window.location.origin}/#document=${encodeURIComponent(selected)}`); if (alive.current) setCopied(true); }
-            catch { if (alive.current) setError('The document link could not be copied.'); }
+            catch { if (alive.current) { setError('The document link could not be copied.'); setRetryable(false); } }
           }}>{copied ? 'Link copied' : 'Copy document link'}</Button>}
         </div>
         <p className="text-sm text-muted-foreground">Your permissions: {permissions(current.effectiveActions) || 'None'}</p>

@@ -13,6 +13,7 @@
     "test:composer-focus": "node tests/composer-focus.browser.mjs",
     "test:system-updates": "node tests/system-updates.browser.mjs",
     "test:organization-admin": "node tests/organization-admin.browser.mjs",
+    "test:people-panel": "node tests/people-panel.browser.mjs",
     "test:conversation-stream": "node tests/conversation-stream.browser.mjs"
   },
   "dependencies": {

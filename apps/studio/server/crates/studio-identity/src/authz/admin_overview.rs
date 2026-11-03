@@ -54,7 +54,7 @@ pub(super) async fn handler(
         .fetch_all(&mut *tx)
         .await?;
     let audit_sql = format!(
-        "SELECT jsonb_build_object('id',a.id,'action',a.action,'created_at',a.created_at,'actorId',a.actor_id,'actorName',COALESCE(actor.name,'Former member'),'resourceId',CASE WHEN authz_permission_valid($1,$2,r.id,'read',false,ARRAY[]::uuid[]) OR authz_permission_valid($1,$2,r.id,'manage_access',false,ARRAY[]::uuid[]) THEN r.id END,'targetName',CASE WHEN r.id IS NULL THEN 'Removed resource' WHEN authz_permission_valid($1,$2,r.id,'read',false,ARRAY[]::uuid[]) OR authz_permission_valid($1,$2,r.id,'manage_access',false,ARRAY[]::uuid[]) THEN {RESOURCE_NAME} ELSE 'Restricted resource' END) FROM audit_events a LEFT JOIN users actor ON actor.id=a.actor_id LEFT JOIN resources r ON r.id=a.resource_id AND r.org_id=a.org_id {RESOURCE_JOINS} WHERE a.org_id=$1 ORDER BY a.id DESC LIMIT 100"
+        "SELECT jsonb_build_object('id',a.id,'action',a.action,'created_at',a.created_at,'actorId',a.actor_id,'actorName',COALESCE(actor.name,'Former member'),'resourceId',CASE WHEN authz_permission_valid($1,$2,r.id,'read',false,ARRAY[]::uuid[]) OR authz_permission_valid($1,$2,r.id,'manage_access',false,ARRAY[]::uuid[]) THEN r.id END,'targetName',CASE WHEN a.resource_id IS NULL THEN NULL WHEN r.id IS NULL THEN 'Removed resource' WHEN authz_permission_valid($1,$2,r.id,'read',false,ARRAY[]::uuid[]) OR authz_permission_valid($1,$2,r.id,'manage_access',false,ARRAY[]::uuid[]) THEN {RESOURCE_NAME} ELSE 'Restricted resource' END) FROM audit_events a LEFT JOIN users actor ON actor.id=a.actor_id LEFT JOIN resources r ON r.id=a.resource_id AND r.org_id=a.org_id {RESOURCE_JOINS} WHERE a.org_id=$1 AND a.action <> 'identity.login' ORDER BY a.id DESC LIMIT 100"
     );
     let audit = sqlx::query_scalar::<_, Value>(&audit_sql)
         .bind(org)
@@ -65,4 +65,27 @@ pub(super) async fn handler(
     Ok(Json(
         json!({"actorId":u.user_id,"units":units,"projects":projects,"groups":groups,"roles":roles,"members":members,"resources":resources,"repositories":repositories,"repositoriesUnavailable":repositories_unavailable,"audit":audit,"actions":ACTIONS}),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+    async fn postgres_activity_omits_sign_ins_and_names_removed_resources() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("activity_targets",|pool| async move {
+            let s=crate::auth::identity_tests::state(pool.clone()).await?;
+            let admin=Uuid::new_v4();
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Activity test')").bind(admin).execute(&pool).await?;
+            let org=s.authz.bootstrap_org(admin).await?;
+            sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action) VALUES($1,$2,NULL,'identity.login'),($1,$2,NULL,'test.without_resource'),($1,$2,$3,'test.removed_resource')").bind(org).bind(admin).bind(Uuid::new_v4()).execute(&pool).await?;
+            let Json(overview)=handler(State(s),CurrentUser{user_id:admin,session_id:Uuid::new_v4()},Path(org)).await?;
+            let audit=overview["audit"].as_array().unwrap();
+            let target=|action:&str|audit.iter().find(|event|event["action"]==action).map(|event|event["targetName"].clone());
+            assert_eq!(target("identity.login"),None,"sign-ins are not organization activity");
+            assert_eq!(target("test.without_resource"),Some(Value::Null),"an event without a resource has no target");
+            assert_eq!(target("test.removed_resource"),Some(json!("Removed resource")));
+            Ok(())
+        }).await
+    }
 }

@@ -26,6 +26,8 @@ use uuid::Uuid;
 pub(crate) mod fake_harness;
 pub mod transcripts;
 pub mod work;
+#[cfg(test)]
+mod workspace_reads_smoke;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -56,6 +58,12 @@ struct Message {
     operation_id: String,
     text: String,
 }
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct HistoryQuery {
+    before: Option<String>,
+}
+
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct StreamQuery {
@@ -90,6 +98,22 @@ impl Conversation {
     }
 }
 pub async fn load(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+    action: &str,
+) -> AppResult<Conversation> {
+    let mut conversation = authorized(state, actor, id, action).await?;
+    conversation.minion = match crate::team_work::minion::route(state, id).await? {
+        Some(route) => Some(route),
+        None => crate::team_work::workspace::route(state, id).await?,
+    };
+    Ok(conversation)
+}
+/// The access checks of `load` without a route to the agent: for reads Studio serves
+/// from its own records, which a starting, recovering or sleeping workspace must not
+/// hide. Never use the result to contact the agent.
+async fn authorized(
     state: &AppState,
     actor: Uuid,
     id: Uuid,
@@ -184,10 +208,7 @@ pub async fn load(
         runtime_url,
         application_revision: row.get("application_revision"),
         native_external_grant,
-        minion: match crate::team_work::minion::route(state, id).await? {
-            Some(route) => Some(route),
-            None => crate::team_work::workspace::route(state, id).await?,
-        },
+        minion: None,
     })
 }
 /// Convert the former organization-level Chief chat on first authorized use. Its
@@ -244,7 +265,7 @@ async fn list(
     let ids:Vec<Uuid>=sqlx::query_scalar("SELECT c.id FROM agent_conversations c WHERE c.org_id=$1 AND ($3::boolean IS DISTINCT FROM true OR (c.creator_id=$2 AND c.thread_id IS NULL)) AND ($4::boolean IS DISTINCT FROM true OR (c.creator_id=$2 AND (c.thread_id IS NULL OR c.thread_id=c.org_id))) AND authz_permission_valid(c.org_id,$2,c.id,'read',false,ARRAY[]::uuid[]) ORDER BY c.created_at DESC,c.id LIMIT 100").bind(query.org_id).bind(user.user_id).bind(query.personal).bind(query.chief).fetch_all(&state.pool).await?;
     let mut visible = Vec::new();
     for id in ids {
-        match load(&state, user.user_id, id, "read").await {
+        match authorized(&state, user.user_id, id, "read").await {
             Ok(conversation) => {
                 let row=sqlx::query("SELECT c.created_at,COALESCE(t.title,(SELECT left(b.request->>'text',85) FROM backend_operations b WHERE b.resource_id=c.id AND b.org_id=c.org_id AND b.action='agent_message' AND b.actor_id=c.creator_id AND b.request->>'sourceKind'='human' AND b.request->'provenance' IS NULL ORDER BY b.updated_at,b.operation_id LIMIT 1),'New conversation') AS title FROM agent_conversations c LEFT JOIN workspace_threads t ON t.id=c.thread_id WHERE c.id=$1").bind(id).fetch_one(&state.pool).await?;
                 let mut projection = conversation.projection();
@@ -285,7 +306,9 @@ async fn create(
         }
     };
     Ok(Json(
-        load(&state, user.user_id, id, "read").await?.projection(),
+        authorized(&state, user.user_id, id, "read")
+            .await?
+            .projection(),
     ))
 }
 async fn create_chief(
@@ -918,9 +941,17 @@ async fn history(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(id): Path<Uuid>,
+    Query(query): Query<HistoryQuery>,
 ) -> AppResult<Json<Value>> {
     Ok(Json(
-        history_with(&state, user.user_id, id, Freshness::BestEffort).await?,
+        history_with(
+            &state,
+            user.user_id,
+            id,
+            Freshness::BestEffort,
+            query.before.as_deref(),
+        )
+        .await?,
     ))
 }
 
@@ -937,7 +968,7 @@ enum Freshness {
 /// The conversation's current history, copied from the harness into Studio first. A session the
 /// harness no longer has ends its generation; the stored transcript is then authoritative.
 pub async fn history_as(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Value> {
-    history_with(state, actor, id, Freshness::Required).await
+    history_with(state, actor, id, Freshness::Required, None).await
 }
 
 async fn history_with(
@@ -945,10 +976,20 @@ async fn history_with(
     actor: Uuid,
     id: Uuid,
     freshness: Freshness,
+    before: Option<&str>,
 ) -> AppResult<Value> {
-    let conversation = load(state, actor, id, "read").await?;
+    // A team workspace that is starting, recovering or asleep cannot be routed to; a
+    // best-effort read then serves the stored transcript without asking the harness.
+    let (conversation, routed) = match load(state, actor, id, "read").await {
+        Ok(conversation) => (conversation, true),
+        Err(AppError::Unavailable(error)) if freshness == Freshness::BestEffort => {
+            tracing::warn!(conversation = %id, %error, "serving history from the stored transcript");
+            (authorized(state, actor, id, "read").await?, false)
+        }
+        Err(error) => return Err(error),
+    };
     let mut projection = conversation.projection();
-    if conversation.session.is_some() {
+    if routed && conversation.session.is_some() && before.is_none() {
         match transcripts::sync(state, &conversation, actor).await {
             Ok(_) => {}
             Err(error) if freshness == Freshness::BestEffort => {
@@ -964,10 +1005,13 @@ async fn history_with(
             "nextIndex": generation.synced + 1,
         });
     }
-    projection["events"] = json!(transcripts::events(&state.pool, id).await?);
+    let page = transcripts::events(&state.pool, id, before).await?;
+    projection["events"] = json!(page.events);
+    // Older stored events remain; fetch them with `?before=` (never from the harness).
+    projection["before"] = json!(page.before);
     // A history read can wait on the harness while access or source audiences change.
     // Revalidate the owning conversation before publishing the collected output.
-    load(state, actor, id, "read").await?;
+    authorized(state, actor, id, "read").await?;
     work::identity(state, actor, &conversation, false).await?;
     Ok(projection)
 }

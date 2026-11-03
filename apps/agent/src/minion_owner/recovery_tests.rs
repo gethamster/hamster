@@ -340,6 +340,10 @@ async fn not_serving_is_reported_only_after_the_window() {
         h.sent("lost").await[0]["reason"],
         "sandbox stayed Failed beyond the startup window"
     );
+    assert_eq!(
+        h.owner.unanswered[THREAD], 1,
+        "recovery escalates on repeats"
+    );
 }
 
 #[tokio::test]
@@ -457,6 +461,34 @@ async fn an_unanswered_restart_never_deletes_the_sandbox() {
         [format!("stop {NAME}"), format!("start {NAME}")],
         "a 429 says nothing about the sandbox, so its files are kept"
     );
+}
+
+#[tokio::test]
+async fn a_sandbox_that_keeps_not_answering_is_rebooted_then_replaced() {
+    // The provider reports Ready while nothing inside answers (for example guest
+    // SSH wedged): restarting the agent in place alone would loop forever.
+    for (losses, expected) in [
+        (1, vec![format!("start {NAME}")]),
+        (2, vec![format!("stop {NAME}"), format!("start {NAME}")]),
+        (
+            3,
+            vec![format!("delete {NAME}"), "create tm-thread1-4".to_owned()],
+        ),
+    ] {
+        let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("activate", 409)]).await;
+        h.owner.unanswered.insert(THREAD.to_owned(), losses);
+        let _ = h.owner.converge(&desired("run", "lost")).await;
+        assert_eq!(h.placement.calls(), expected, "after {losses} losses");
+    }
+}
+
+#[test]
+fn in_place_recovery_escalates_with_consecutive_losses() {
+    assert_eq!(InPlace::after(0), InPlace::Restart);
+    assert_eq!(InPlace::after(1), InPlace::Restart);
+    assert_eq!(InPlace::after(2), InPlace::Reboot);
+    assert_eq!(InPlace::after(3), InPlace::Replace);
+    assert_eq!(InPlace::after(40), InPlace::Replace);
 }
 
 #[tokio::test]

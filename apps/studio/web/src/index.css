@@ -470,11 +470,12 @@
   background: var(--surface-selected);
   color: var(--text-primary);
 }
-.page-view-tabs button:hover {
+/* Keyboard focus repeats hover (no ring): the shared [role="tab"] rule fills an
+   idle tab, and the active tab steps up like its hover. */
+.page-view-tabs button:is(:hover, :focus-visible) {
   color: var(--text-primary);
 }
-.page-view-tabs button[data-active]:hover { background: var(--hover-secondary); }
-.page-view-tabs button:focus-visible { outline: 2px solid var(--stroke-strong); outline-offset: -2px; }
+.page-view-tabs button[data-active]:is(:hover, :focus-visible) { background: var(--hover-secondary); }
 .page-view-tabs button:disabled { opacity: 0.5; }
 .search-input {
   position: relative;

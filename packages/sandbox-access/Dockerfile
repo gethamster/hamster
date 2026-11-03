@@ -3,6 +3,7 @@ ARG RUNTIME_IMAGE
 FROM ${BUILD_IMAGE} AS build
 WORKDIR /build
 COPY packages/identity ./packages/identity
+COPY packages/provider-library ./packages/provider-library
 COPY packages/sandbox-access ./packages/sandbox-access
 COPY apps/agent/extensions/sandbox-network-profile ./apps/agent/extensions/sandbox-network-profile
 COPY apps/agent/extensions/sandbox-placement-policy ./apps/agent/extensions/sandbox-placement-policy

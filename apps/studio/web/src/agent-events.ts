@@ -2,7 +2,7 @@
 export type AgentModel = {provider?:string;modelId:string};
 export type AgentMessage = {id:string;role:string;author?:string;text:string;model?:AgentModel;at?:string};
 
-const eventKey=(event:any)=>event.meta?.id||JSON.stringify(event);
+export const eventKey=(event:any)=>event.meta?.id||JSON.stringify(event);
 /** History is ordered by the server; retain streamed events it has not copied yet. */
 export function mergeAgentHistory(current:any[],history:any[]):any[]{
   const known=new Set(history.map(eventKey));

@@ -15,7 +15,7 @@ function environment(saved, dark = false) {
     dispatchEvent: event => listeners.get(event.type)?.(event),
   }
   const classes = new Set()
-  const document = { documentElement: { classList: { toggle: (name, enabled) => enabled ? classes.add(name) : classes.delete(name) }, style: {} } }
+  const document = { documentElement: { classList: { toggle: (name, enabled) => enabled ? classes.add(name) : classes.delete(name) }, style: {} }, querySelectorAll: () => [] }
   return { window, document, query, classes, listeners }
 }
 

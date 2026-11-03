@@ -1,14 +1,28 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { KeyRound, Shield, ShieldCheck } from 'lucide-react';
 import { ApiError, request } from './api';
 import { Reauthenticate } from './auth/Reauthenticate';
-import { Field, formClass } from './admin/AdminControls';
+import { Empty, Field, formClass } from './admin/AdminControls';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
+import { DividedList } from './components/DividedList';
+import { DetailRow } from './components/DetailRow';
 import { PageTabs } from './components/PageTabs';
 import { creationOptions, credentialJson, expiry, passwordRequirements, pendingProviderConnectionKey, type PasswordPolicy } from './auth/identity-client';
 
 type Enrollment = { flowId: string; secret: string; expiresAt: number };
+type Passkey = { id: string; name: string };
+const defaultPasskeyName = 'Studio passkey';
+/** Reads a factor's `{ configured }` status, such as the password or the authenticator. */
+const loadConfigured = (path: string) => request<{ configured: boolean }>(path).then(value => {
+  if (typeof value.configured !== 'boolean') throw new Error('Security settings are unavailable.');
+  return value.configured;
+});
+/** A tab's loading line, or its load error as an alert. */
+function LoadStatus({ error, children }: { error: string; children: string }) {
+  return <p role={error ? 'alert' : 'status'} className="text-sm">{error || children}</p>;
+}
 export function AccountSecurity() {
   const [tab, setTab] = useState<'password' | 'passkeys' | 'authenticator' | 'accounts'>(() => {
     const params = new URLSearchParams(window.location.search);
@@ -26,6 +40,8 @@ export function AccountSecurity() {
   const [passwordConfigured, setPasswordConfigured] = useState<boolean | null>(null);
   const [totp, setTotp] = useState<Enrollment | null>(null), [code, setCode] = useState(''), [passkeyPending, setPasskeyPending] = useState(false);
   const [passkeyName, setPasskeyName] = useState('');
+  const [passkeys, setPasskeys] = useState<Passkey[] | null>(null), [passkeysError, setPasskeysError] = useState('');
+  const [totpConfigured, setTotpConfigured] = useState<boolean | null>(null), [totpError, setTotpError] = useState('');
   const alive = useRef(true), operating = useRef(false), passkeyAbort = useRef<AbortController | null>(null);
   const id = useId();
   useEffect(() => {
@@ -46,13 +62,22 @@ export function AccountSecurity() {
       }
     }).catch(() => { if (alive.current) setError('Connected accounts are unavailable. Try reopening Security.'); });
     void request<PasswordPolicy>('/api/v1/identity/me/password-policy').then(value => { if (alive.current) setPolicy(value); }).catch(() => { if (alive.current) setPolicyError('Password requirements are currently unavailable.'); });
-    void request<{ configured: boolean }>('/api/v1/identity/me/password').then(value => {
-      if (typeof value.configured !== 'boolean') throw new Error('Password settings are unavailable.');
-      if (alive.current) setPasswordConfigured(value.configured);
-    }).catch(() => { if (alive.current) setPasswordError('Password settings are unavailable. Try reopening Security.'); });
+    void loadConfigured('/api/v1/identity/me/password').then(value => { if (alive.current) setPasswordConfigured(value); }).catch(() => { if (alive.current) setPasswordError('Password settings are unavailable. Try reopening Security.'); });
+    void refreshPasskeys();
+    void loadConfigured('/api/v1/identity/me/totp').then(value => { if (alive.current) setTotpConfigured(value); }).catch(() => { if (alive.current) setTotpError('Authenticator settings are unavailable. Try reopening Security.'); });
     return () => { alive.current = false; passkeyAbort.current?.abort(); };
   }, []);
   function clearEnrollment() { setTotp(null); setCode(''); }
+  /** Loads the passkey list; false when it could not be shown. */
+  function refreshPasskeys() {
+    return request<{ passkeys: Passkey[] }>('/api/v1/identity/me/passkeys').then(value => {
+      if (alive.current) { setPasskeys(value.passkeys); setPasskeysError(''); }
+      return true;
+    }, () => {
+      if (alive.current) { setPasskeys(null); setPasskeysError('Passkeys are unavailable. Try reopening Security.'); }
+      return false;
+    });
+  }
   useEffect(() => {
     if (!totp) return;
     const timer = window.setTimeout(() => { clearEnrollment(); setError('Authenticator setup expired. Start setup again.'); }, Math.max(0, totp.expiresAt - Date.now()));
@@ -97,8 +122,11 @@ export function AccountSecurity() {
       if (!credential) throw new Error('Passkey registration cancelled.');
       if (!alive.current) return;
       if (Date.now() >= expiresAt) throw new Error('Passkey registration expired. Start registration again.');
-      await request(`/api/v1/identity/me/passkeys/${encodeURIComponent(value.passkeyId)}`, { method: 'POST', body: JSON.stringify({ flowId: value.flowId, publicKeyCredential: credentialJson(credential), passkeyName: passkeyName.trim() || 'Studio passkey' }) });
-      if (alive.current) setNotice('Passkey registered.');
+      await request(`/api/v1/identity/me/passkeys/${encodeURIComponent(value.passkeyId)}`, { method: 'POST', body: JSON.stringify({ flowId: value.flowId, publicKeyCredential: credentialJson(credential), passkeyName: passkeyName.trim() || defaultPasskeyName }) });
+      if (!alive.current) return;
+      setPasskeyName('');
+      // The refreshed list confirms the new passkey; the notice is only for when it cannot be shown.
+      if (!await refreshPasskeys() && alive.current) setNotice('Passkey registered.');
     });
     passkeyAbort.current = null; if (alive.current) setPasskeyPending(false);
   }
@@ -123,23 +151,29 @@ export function AccountSecurity() {
     {tab === 'accounts' && providers.length > 0 && <section className="grid gap-3" aria-label="Connected accounts">
       {providers.map(provider => <Button key={provider.id} variant="secondary" className="justify-self-start" disabled={busy || provider.connected} onClick={() => void connectProvider(provider)}>{provider.connected ? `${provider.name} connected` : `Connect ${provider.name}`}</Button>)}
     </section>}
-    {tab === 'passkeys' && <section className="grid gap-3" aria-label="Passkeys">
-      <div className="w-72 max-w-full"><Field label="Name"><Input placeholder="Studio passkey" value={passkeyName} onChange={e => setPasskeyName(e.target.value)} maxLength={100} disabled={busy} /></Field></div>
-      <Button variant="secondary" className="justify-self-start" disabled={busy} onClick={() => void addPasskey()}>Register</Button>
+    {tab === 'passkeys' && passkeys === null && <LoadStatus error={passkeysError}>Loading passkeys…</LoadStatus>}
+    {tab === 'passkeys' && passkeys?.length === 0 && <Empty>No passkeys.</Empty>}
+    {tab === 'passkeys' && passkeys && <DividedList card aria-label="Passkeys">{passkeys.map(passkey => <DetailRow key={passkey.id} icon={<KeyRound size={16} aria-hidden="true" />} title={passkey.name || defaultPasskeyName} />)}</DividedList>}
+    {tab === 'passkeys' && <section className="grid gap-3" aria-label="Add a passkey">
+      <div className="w-72 max-w-full"><Field label="Name"><Input placeholder={defaultPasskeyName} value={passkeyName} onChange={e => setPasskeyName(e.target.value)} maxLength={100} disabled={busy} /></Field></div>
+      <Button variant="secondary" className="justify-self-start" disabled={busy} onClick={() => void addPasskey()}>Add a passkey</Button>
       {passkeyPending && <><p role="status" className="text-sm">Complete the passkey prompt in your browser. Registration expires after five minutes.</p><Button variant="ghost" className="justify-self-start" onClick={() => passkeyAbort.current?.abort()}>Cancel passkey registration</Button></>}
     </section>}
+    {tab === 'passkeys' && !!passkeys?.length && <p className="text-sm text-muted-foreground">To remove a passkey, contact your administrator.</p>}
     {tab === 'authenticator' && <section className="grid gap-3" aria-label="Authenticator">
-      {!totp && <Button variant="secondary" className="justify-self-start" disabled={busy} onClick={() => void act(async () => {
-        const value = await request('/api/v1/identity/me/totp', { method: 'POST', body: '{}' });
-        if (!value.flowId || !value.secret) throw new Error('Authenticator setup could not start. Try again.');
-        if (alive.current) setTotp({ flowId: value.flowId, secret: value.secret, expiresAt: expiry(value.expiresIn) });
-      })}>Set up</Button>}
+      {totpConfigured === null && <LoadStatus error={totpError}>Loading authenticator settings…</LoadStatus>}
+      {totpConfigured !== null && <DividedList card><DetailRow icon={totpConfigured ? <ShieldCheck size={16} aria-hidden="true" /> : <Shield size={16} aria-hidden="true" />} title="Authenticator" meta={totpConfigured ? 'Registered' : 'Not enabled'}
+        actions={!totpConfigured && !totp && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void act(async () => {
+          const value = await request('/api/v1/identity/me/totp', { method: 'POST', body: '{}' });
+          if (!value.flowId || !value.secret) throw new Error('Authenticator setup could not start. Try again.');
+          if (alive.current) setTotp({ flowId: value.flowId, secret: value.secret, expiresAt: expiry(value.expiresIn) });
+        })}>Set up</Button>} /></DividedList>}
       {totp && <form className={formClass} aria-label="Set up authenticator" onSubmit={e => {
         e.preventDefault(); void act(async () => {
           if (Date.now() >= totp.expiresAt) { clearEnrollment(); throw new Error('Authenticator setup expired. Start setup again.'); }
           try { await request('/api/v1/identity/me/totp/verify', { method: 'POST', body: JSON.stringify({ code, flowId: totp.flowId }) }); }
           finally { if (alive.current) clearEnrollment(); }
-          if (alive.current) { clearEnrollment(); setNotice('Authenticator registered.'); }
+          if (alive.current) { clearEnrollment(); setTotpConfigured(true); }
         });
       }}>
         <p className="text-sm">Add this secret to your authenticator, then enter its code. Setup expires after five minutes.</p>
@@ -150,8 +184,8 @@ export function AccountSecurity() {
         </fieldset>
       </form>}
     </section>}
-    {tab === 'authenticator' && <p className="text-sm text-muted-foreground">To remove an authenticator, contact your administrator.</p>}
-    {tab === 'password' && passwordConfigured === null && <p role={passwordError ? 'alert' : 'status'} className="text-sm">{passwordError || 'Loading password settings…'}</p>}
+    {tab === 'authenticator' && totpConfigured && <p className="text-sm text-muted-foreground">To remove an authenticator, contact your administrator.</p>}
+    {tab === 'password' && passwordConfigured === null && <LoadStatus error={passwordError}>Loading password settings…</LoadStatus>}
     {tab === 'password' && passwordConfigured !== null && <form className="grid gap-3" aria-label={passwordConfigured ? 'Change password' : 'Add password'} onSubmit={changePassword}>
       <fieldset disabled={busy} className="grid min-w-0 gap-3">
         {passwordConfigured && <Field label="Current password"><Input type="password" autoComplete="current-password" value={current} onChange={e => setCurrent(e.target.value)} maxLength={1024} aria-invalid={Boolean(passwordError)} aria-describedby={passwordError ? `${id}-password-error` : undefined} required /></Field>}

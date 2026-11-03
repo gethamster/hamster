@@ -68,6 +68,9 @@ struct Owner {
     /// When each environment was first seen not serving (starting, or its agent
     /// not answering); this is bounded by STARTUP_WINDOW.
     starting_since: HashMap<String, Instant>,
+    /// Consecutive not-serving losses per environment. A sandbox the provider still
+    /// reports can be wedged inside, so recovery escalates (see `InPlace`).
+    unanswered: HashMap<String, u32>,
     /// Paces retries of failed work per thread or project.
     backoff: backoff::Backoff,
 }
@@ -78,6 +81,27 @@ fn thread_template<'a>(snapshots: &'a HashMap<String, String>, work: &Value) -> 
         .as_str()
         .and_then(|project| snapshots.get(&project.to_ascii_lowercase()))
         .map_or(placement::THREAD_TEMPLATE, String::as_str)
+}
+
+/// How recovery reuses a recorded sandbox after consecutive not-serving losses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InPlace {
+    /// Start the agent again in the running sandbox.
+    Restart,
+    /// Stop and start the sandbox, keeping its files.
+    Reboot,
+    /// Delete the sandbox and create a successor.
+    Replace,
+}
+
+impl InPlace {
+    fn after(losses: u32) -> Self {
+        match losses {
+            0 | 1 => Self::Restart,
+            2 => Self::Reboot,
+            _ => Self::Replace,
+        }
+    }
 }
 
 /// A sandbox that has not served within this window is not serving.
@@ -213,6 +237,7 @@ impl Owner {
             routes,
             next_check: HashMap::new(),
             starting_since: HashMap::new(),
+            unanswered: HashMap::new(),
             backoff: backoff::Backoff::default(),
             config,
         })
@@ -400,13 +425,31 @@ impl Owner {
             match self.presence(&prior).await {
                 Presence::Ready | Presence::Stopped => {
                     self.unforward(thread).await;
-                    self.placement
-                        .start(&self.authority(thread)?, &prior.name, &sandbox)
-                        .await?;
-                    self.store
-                        .record(json!({"event": "restarted", "threadId": thread,
-                        "sandboxId": sandbox, "generation": generation}));
-                    return self.start_thread(thread, &sandbox, generation).await;
+                    let authority = self.authority(thread)?;
+                    let mode = self.in_place(thread);
+                    if mode == InPlace::Replace {
+                        // Repeatedly unanswered while the provider reports it: replace.
+                        self.store
+                            .record(json!({"event": "replacing_unanswered", "threadId": thread,
+                            "sandboxId": sandbox, "generation": generation}));
+                        self.placement
+                            .delete(&authority, &prior.name, &sandbox)
+                            .await?;
+                    } else {
+                        if mode == InPlace::Reboot {
+                            self.placement
+                                .stop(&authority, &prior.name, &sandbox)
+                                .await?;
+                        }
+                        self.placement
+                            .start(&authority, &prior.name, &sandbox)
+                            .await?;
+                        self.store
+                            .record(json!({"event": "restarted", "threadId": thread,
+                            "sandboxId": sandbox, "generation": generation,
+                            "reboot": mode == InPlace::Reboot}));
+                        return self.start_thread(thread, &sandbox, generation).await;
+                    }
                 }
                 Presence::Unknown(error) => bail!("provider presence unknown: {error}"),
                 // Stuck in another phase: a provider restart keeps its files; one that
@@ -813,11 +856,21 @@ impl Owner {
             .and_then(|p| p.sandbox_id.clone())
         {
             // A lost agent in a surviving sandbox boots its next generation in
-            // place, keeping its identity and drafts.
-            match self.wake_workspace_in_place(&key, &sandbox).await {
+            // place, keeping its identity and drafts. Repeated losses reboot the
+            // sandbox, then replace it; drafts restore from checkpoints.
+            let mode = self.in_place(&key);
+            let woke = match mode {
+                InPlace::Replace => Err(anyhow::anyhow!("repeatedly unanswered; replacing")),
+                InPlace::Reboot => self.reboot_workspace_in_place(&key, &sandbox).await,
+                InPlace::Restart => self.wake_workspace_in_place(&key, &sandbox).await,
+            };
+            match woke {
                 Ok(()) => return self.boot_workspace(project, &sandbox, generation).await,
-                Err(error) => self.store.record(json!({"event": "workspace_in_place_unavailable",
-                    "projectId": project, "error": format!("{error:#}").chars().take(200).collect::<String>()})),
+                Err(error) => self
+                    .store
+                    .record(json!({"event": "workspace_in_place_unavailable",
+                    "projectId": project, "mode": format!("{mode:?}"),
+                    "error": format!("{error:#}").chars().take(200).collect::<String>()})),
             }
         }
         self.create_workspace(work, prior, generation).await
@@ -890,6 +943,21 @@ impl Owner {
             .record(json!({"event": "workspace_woke", "projectId": project,
             "sandboxId": sandbox, "generation": generation}));
         self.boot_workspace(project, &sandbox, generation).await
+    }
+
+    fn in_place(&self, key: &str) -> InPlace {
+        InPlace::after(self.unanswered.get(key).copied().unwrap_or(0))
+    }
+
+    async fn reboot_workspace_in_place(&mut self, key: &str, sandbox: &str) -> Result<()> {
+        let record = self.store.get(key)?.clone();
+        let authority = self.authority(key)?;
+        self.placement
+            .stop(&authority, &record.name, sandbox)
+            .await?;
+        self.placement
+            .start(&authority, &record.name, sandbox)
+            .await
     }
 
     async fn wake_workspace_in_place(&mut self, key: &str, sandbox: &str) -> Result<()> {
@@ -1239,6 +1307,7 @@ impl Owner {
                 // One probe: each opens a placement connection, which access rate-limits.
                 if boot::healthy(&self.http, record.port, 1).await.is_ok() {
                     self.starting_since.remove(key);
+                    self.unanswered.remove(key);
                     return true;
                 }
                 self.not_serving(key, &record, generation, "agent did not answer")
@@ -1266,6 +1335,7 @@ impl Owner {
         };
         if since.elapsed() >= STARTUP_WINDOW {
             self.starting_since.remove(key);
+            *self.unanswered.entry(key.to_owned()).or_default() += 1;
             let reason = format!("{state} beyond the startup window");
             self.report_lost(key, record, generation, &reason).await;
         }

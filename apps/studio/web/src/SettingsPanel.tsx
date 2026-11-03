@@ -22,6 +22,7 @@ import { AccountSecurity } from "./AccountSecurity";
 
 import { TelemetrySettings } from "./TelemetrySettings";
 import { SystemUpdates } from "./SystemUpdates";
+import { useAuth } from "./auth/AuthBoundary";
 
 export type SettingsPage = "telemetry" | "github" | "github-organization" | "updates" | "appearance" | "security" | "identity" | "agents" | "routines" | "providers" | "models" | OrganizationPage;
 type SettingsNavItem = { id: SettingsPage; label: string; icon: LucideIcon };
@@ -51,7 +52,8 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
   orgId: string;
   initialPage?: SettingsPage;
 }) {
-  const [page, setPage] = useState<SettingsPage>("appearance");
+  const { session } = useAuth();
+  const [selected, setPage] = useState<SettingsPage>("appearance");
   const [mode, setMode] = useState(() => {
     try { return readAppearance(window.localStorage); } catch { return "system"; }
   });
@@ -62,6 +64,13 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
     window.addEventListener(APPEARANCE_EVENT, change);
     return () => window.removeEventListener(APPEARANCE_EVENT, change);
   }, []);
+  // The server enforces every page; the nav only hides pages the session cannot use.
+  const managesOrg = !!session.organizations.find(o => o.id === orgId)?.canManageOrganization;
+  const hasProject = session.projects.some(p => p.orgId === orgId);
+  const orgPages = !orgId ? [] : managesOrg ? organizationPages : organizationPages.filter(p => p.id === "telemetry" && hasProject);
+  const instPages = session.canManageInstance ? installationPages : [];
+  const visible = ["providers", "models", ...[...personalPages, ...orgPages, ...instPages].map(item => item.id)];
+  const page: SettingsPage = visible.includes(selected) ? selected : "appearance";
   const navItem = ({ id, label, icon: Icon }: SettingsNavItem) => <Button key={id} variant="ghost" className="nav-row"
     aria-current={page === id ? "page" : undefined} onClick={() => setPage(id)}><Icon size={16} aria-hidden="true" /><span className="min-w-0 truncate" title={label}>{label}</span></Button>;
 
@@ -77,20 +86,20 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
               <h3 id="personal-settings-label">Personal</h3>
               {personalPages.map(navItem)}
             </section>
-            {orgId && <section aria-labelledby="organization-settings-label" className="settings-navigation-group">
+            {orgPages.length > 0 && <section aria-labelledby="organization-settings-label" className="settings-navigation-group">
               <h3 id="organization-settings-label">Organization</h3>
-              {organizationPages.map(navItem)}
+              {orgPages.map(navItem)}
             </section>}
-            <section aria-label="Installation settings" className="settings-navigation-group">
+            {instPages.length > 0 && <section aria-label="Installation settings" className="settings-navigation-group">
               <h3>Installation</h3>
-              {installationPages.map(navItem)}
-            </section>
+              {instPages.map(navItem)}
+            </section>}
           </nav>
           <div className="settings-mobile-pages">
             <PillPicker variant="field" ariaLabel="Settings page" value={page} onChange={value=>setPage(value as SettingsPage)} options={[
               {value:'providers',label:'Providers'}, {value:'models',label:'Models'}, ...personalPages.map(item=>({value:item.id,label:item.label})),
-              ...(orgId ? organizationPages.map(item=>({value:item.id,label:item.label})) : []),
-              ...installationPages.map(item=>({value:item.id,label:item.label})),
+              ...orgPages.map(item=>({value:item.id,label:item.label})),
+              ...instPages.map(item=>({value:item.id,label:item.label})),
             ]}/>
           </div>
         </aside>

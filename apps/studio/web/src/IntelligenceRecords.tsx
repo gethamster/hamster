@@ -7,6 +7,7 @@ import { PageHeader } from "./components/PageHeader";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { DetailRow } from "./components/DetailRow";
 import { DividedList } from "./components/DividedList";
+import { EmptyList } from "./components/EmptyList";
 import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
 import { intelligenceOperation,useIntelligence,type IntelligenceRecord } from "./agent-intelligence";
 export function IntelligenceRecordView({orgId,record,onBack,onOpen}:{orgId:string;record:IntelligenceRecord;onBack:()=>void;onOpen:(id:string)=>void}) {
@@ -27,10 +28,10 @@ export function IntelligenceRecordView({orgId,record,onBack,onOpen}:{orgId:strin
 export function IntelligenceRoutines({orgId}:{orgId:string}) {
   const intelligence=useIntelligence(orgId);const [busy,setBusy]=useState<string|null>(null);const [error,setError]=useState("");
   async function pause(id:string,target:string,paused:boolean){setBusy(id);setError("");try{await intelligenceOperation(orgId,target,"routine.pause",{id,paused});intelligence.refresh();}catch(cause){setError((cause as Error).message);}finally{setBusy(null);}}
-  return <><PanelContentHeader title="Routines"/>{intelligence.error&&<p role="alert" className="text-sm text-destructive">{intelligence.error}</p>}{error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
+  return <><PanelContentHeader title="Routines"/>{error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
     <IntelligenceInbox orgId={orgId} automation={intelligence.automation} onReplied={intelligence.refresh}/>
     <DividedList card>{intelligence.routines.map(routine=><DetailRow key={routine.id} icon={<Clock size={17}/>} title={routine.targetTitle||"Routine"} meta={routine.trigger?.kind==="signals.finding.created.v1"?"New findings":[routine.localTime,routine.timezone].filter(Boolean).join(" · ")||"Not scheduled"} actions={<Button variant="outline" size="sm" disabled={busy===routine.id} aria-label={`${routine.paused?"Resume":"Pause"} ${routine.targetTitle||"routine"}`} onClick={()=>void pause(routine.id,routine.targetId,!routine.paused)}>{routine.paused?"Resume":"Pause"}</Button>}>{routine.paused?<p className="text-sm text-muted-foreground">Paused</p>:routine.nextDueAt&&<p className="text-sm text-muted-foreground">Next {new Date(routine.nextDueAt).toLocaleString()}</p>}</DetailRow>)}</DividedList>
-    {!intelligence.error&&!intelligence.routines.length&&<p>No routines.</p>}
+    {intelligence.error?<EmptyList role="alert" message={intelligence.error}/>:intelligence.loaded&&!intelligence.routines.length&&<EmptyList message="No routines."/>}
   </>;
 }
 export const intelligenceRecordIcon=(kind:string)=>kind==="goal"?<Target size={20}/>:<FileText size={20}/>;

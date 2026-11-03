@@ -80,7 +80,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: gethamster/oss-sre
-          ref: ca2a888dd11bbf9083bf25797acdd10b4084d9ea
+          ref: bc63288b4653258174b656966345dcc361d0f861
           path: release-tools
           token: ${{ steps.release-tools-token.outputs.token }}
           persist-credentials: false
@@ -178,19 +178,24 @@ jobs:
           PREVIEW_SECONDS: ${{ vars.SYSTEM_RELEASE_PREVIEW_SECONDS || '300' }}
           EARLY_SECONDS: ${{ vars.SYSTEM_RELEASE_EARLY_SECONDS || '1800' }}
           RELEASE_TEST_CONFIG: ${{ secrets.SYSTEM_RELEASE_TEST_CONFIG }}
+          RELEASE_TEST_COHORT: ${{ vars.SYSTEM_RELEASE_TEST_COHORT }}
           RELEASE_OPERATION: ${{ steps.operation.outputs.kind }}
           CANDIDATE_DIGEST: ${{ inputs.candidate_digest }}
         run: |
           umask 077
           export SYSTEM_RELEASE_TEST_CONFIG_FILE="$RUNNER_TEMP/system-release-tests.json"
           python3 - <<'PYCONFIG'
-          import os, pathlib
+          import json, os, pathlib, sys
+          sys.path.insert(0, 'scripts')
+          from release_production_tests import configuration_payload
           value = os.environ.pop('RELEASE_TEST_CONFIG', '')
           if not value:
               raise SystemExit('Private production release-test configuration is required.')
-          pathlib.Path(os.environ['SYSTEM_RELEASE_TEST_CONFIG_FILE']).write_text(value)
+          cohort = os.environ.pop('RELEASE_TEST_COHORT', '')
+          pathlib.Path(os.environ['SYSTEM_RELEASE_TEST_CONFIG_FILE']).write_text(
+              json.dumps(configuration_payload(value, cohort)))
           PYCONFIG
-          unset RELEASE_TEST_CONFIG
+          unset RELEASE_TEST_CONFIG RELEASE_TEST_COHORT
           trap 'rm -f "$SYSTEM_RELEASE_TEST_CONFIG_FILE"' EXIT
           if [ "$RELEASE_OPERATION" = baseline ]; then
             python3 scripts/release-track-automation.py baseline --tools-dir release-tools/scripts --candidate-digest "$CANDIDATE_DIGEST"

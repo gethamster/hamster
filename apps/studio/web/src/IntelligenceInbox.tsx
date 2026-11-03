@@ -9,10 +9,17 @@ import { useLocalDraft } from "./components/useLocalDraft";
 import { apiSession,post } from "./api";
 import { durableAction,intelligenceOperation,pendingOperation,type IntelligenceDecision,type NativeInput,type AutomationRequest } from "./agent-intelligence";
 
-export function IntelligenceInbox({orgId,conversationId,decisions=[],inputs=[],automation=[],onReplied}:{orgId:string;conversationId?:string;decisions?:IntelligenceDecision[];inputs?:NativeInput[];automation?:AutomationRequest[];onReplied:()=>void}) {
-  const pendingDecisions=decisions.filter(item=>item.state==="pending");
-  const pendingInputs=inputs.filter(item=>["pending","submitting"].includes(item.state));
-  const pendingAutomation=automation.filter(item=>item.state==="pending");
+type InboxItems={decisions?:IntelligenceDecision[];inputs?:NativeInput[];automation?:AutomationRequest[]};
+/** The items still waiting on a reply: the ones the inbox shows. */
+export function pendingInbox({decisions=[],inputs=[],automation=[]}:InboxItems) {
+  return {
+    decisions:decisions.filter(item=>item.state==="pending"),
+    inputs:inputs.filter(item=>["pending","submitting"].includes(item.state)),
+    automation:automation.filter(item=>item.state==="pending"),
+  };
+}
+export function IntelligenceInbox({orgId,conversationId,onReplied,...items}:InboxItems&{orgId:string;conversationId?:string;onReplied:()=>void}) {
+  const {decisions:pendingDecisions,inputs:pendingInputs,automation:pendingAutomation}=pendingInbox(items);
   if(!pendingDecisions.length&&!pendingInputs.length&&!pendingAutomation.length)return null;
   return <DividedList aria-label="Needs you">
     {pendingAutomation.map(item=><Automation key={item.id} orgId={orgId} request={item} onReplied={onReplied}/>)}
