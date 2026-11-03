@@ -317,7 +317,7 @@ export function Detail({
         scope={`thread-panes:${thread.id}`}
         className="workspace-panes"
       >
-        <Panel id="chat" label="Chat" minWidth={320} contentWidth="conversation" surface="page">
+        <Panel id="chat" label="Chat" minWidth={320} contentWidth="wide" surface="page">
           <PageHeader
             title={conversation.title}
             titleRef={heading}
