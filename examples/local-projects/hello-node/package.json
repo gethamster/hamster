@@ -1,0 +1,16 @@
+{
+  "name": "hello-node",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local example project: a Node application with one npm dependency.",
+  "main": "index.js",
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "ms": "2.1.3"
+  }
+}
