@@ -41,6 +41,7 @@
   margin-left: auto;
 }
 .chat-message-outgoing .chat-message-author {
+  margin-inline: 0;
   justify-content: flex-end;
 }
 /* The assistant writes prose, not bubbles: label and text share the column's edge. */

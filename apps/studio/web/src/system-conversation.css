@@ -16,8 +16,9 @@
   overscroll-behavior: contain;
   padding: var(--space-4) 0;
 }
-.system-messages .chat-message-outgoing {
-  margin-bottom: calc(var(--space-5) + 2pt);
+.system-messages .chat-message {
+  gap: var(--space-3);
+  margin-bottom: var(--space-8);
 }
 .system-empty {
   color: var(--text-muted);
