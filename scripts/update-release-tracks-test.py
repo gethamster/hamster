@@ -540,11 +540,14 @@ class AutomationTests(unittest.TestCase):
         responses = [subprocess.CompletedProcess([], 1, stdout='', stderr='gh: Not Found (HTTP 404)'),
                      subprocess.CompletedProcess([], 0, stdout=metadata, stderr='')]
         with tempfile.TemporaryDirectory() as temporary:
-            envelope = Path(temporary) / 'tracks.json'
+            envelope = Path(temporary) / 'general.signed.json'
             envelope.write_bytes(raw)
             def run(*args):
                 if args[:2] == ('gh', 'api'):
                     return 'true'
+                if args[:3] == ('gh', 'release', 'create'):
+                    self.assertEqual(Path(args[-1]).name, 'tracks.json')
+                    self.assertEqual(Path(args[-1]).read_bytes(), raw)
                 if args[:3] == ('gh', 'release', 'download'):
                     (Path(args[-1]) / 'tracks.json').write_bytes(raw)
                 return ''

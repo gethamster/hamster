@@ -306,9 +306,13 @@ def publish_private_mirror(path, commit, repository, tools, key):
         return metadata
 
     if lookup() is None:
-        run('gh', 'release', 'create', tag, '--repo', repository, '--target', commit,
-            '--latest=false', '--title', 'System release tracks ' + commit[:12],
-            '--notes', 'Signed release-track manifest for the exact linked source commit.', str(path) + '#tracks.json')
+        # gh's # suffix changes the display label, not the immutable asset name.
+        with tempfile.TemporaryDirectory(prefix='system-tracks-upload-') as temporary:
+            asset = Path(temporary) / 'tracks.json'
+            asset.write_bytes(expected)
+            run('gh', 'release', 'create', tag, '--repo', repository, '--target', commit,
+                '--latest=false', '--title', 'System release tracks ' + commit[:12],
+                '--notes', 'Signed release-track manifest for the exact linked source commit.', str(asset))
         if lookup() is None:
             raise RuntimeError('Private release mirror publication is unconfirmed')
     with tempfile.TemporaryDirectory(prefix='system-tracks-readback-') as temporary:
