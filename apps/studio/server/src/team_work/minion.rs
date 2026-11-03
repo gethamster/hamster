@@ -528,6 +528,18 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                     .bind(thread).execute(&mut *tx).await?;
                 sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,$3,$4,$5,$6)")
                     .bind(binding).bind(thread).bind(generation).bind(sandbox).bind(name).bind(route).execute(&mut *tx).await?;
+                // A new generation boots with the organization's current execution grant,
+                // and its agent accepts only conversations stamped with that grant's
+                // revision. Stamp the thread's conversation to match, or an Agent update
+                // that restarts the thread leaves every delivery refused.
+                let execution =
+                    crate::integrations::clients::organization_execution(env.get("org_id"))?;
+                sqlx::query("UPDATE agent_conversations SET application_revision=$2,runtime_url=$3 WHERE id=$1")
+                    .bind(env.get::<Uuid, _>("conversation_id"))
+                    .bind(&execution.revision)
+                    .bind(&execution.runtime_url)
+                    .execute(&mut *tx)
+                    .await?;
                 // Deliveries wait until the owner confirms this generation's process is serving.
                 sqlx::query("UPDATE team_delivery_environments SET phase='starting',generation=$2,sandbox_id=$3,sandbox_name=$4,route_url=$5,wake_requested_at=NULL,updated_at=now() WHERE thread_id=$1")
                     .bind(thread).bind(generation).bind(sandbox).bind(name).bind(route).execute(&mut *tx).await?;
