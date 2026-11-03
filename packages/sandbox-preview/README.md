@@ -30,12 +30,12 @@ materializer rejects a Secret revision that differs from that reviewed digest.
   "access_origin": "https://sandbox-access.internal.tryhamster.dev",
   "access_ca_pem": "<public PEM bundle>",
   "tenants": [{
-    "tenant_id": "1h31c",
-    "origin": "https://1h31c.tryhamster.dev",
-    "studio_origin": "https://studio-internal.team-1h31c.svc.cluster.local",
+    "tenant_id": "example-tenant",
+    "origin": "https://example-tenant.tryhamster.dev",
+    "studio_origin": "https://studio-internal.team-example-tenant.svc.cluster.local",
     "studio_ca_pem": "<public tenant certificate>",
-    "service_identity_file": "/run/preview/1h31c.json",
-    "workspace_id": "1h31c",
+    "service_identity_file": "/run/preview/example-tenant.json",
+    "workspace_id": "example-tenant",
     "sandbox_image": "<qualified registry/image@sha256:digest>",
     "workload_template": "system-agent",
     "workload_template_version": "1"
