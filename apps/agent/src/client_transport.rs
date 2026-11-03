@@ -7,6 +7,7 @@ fn shared(
     connect: Option<Duration>,
 ) -> anyhow::Result<reqwest::Client> {
     pool.get_or_init(|| {
+        let started = std::time::Instant::now();
         let mut builder = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -14,9 +15,13 @@ fn shared(
         if let Some(connect) = connect {
             builder = builder.connect_timeout(connect);
         }
-        builder
+        let result = builder
             .build()
-            .map_err(|_| "Studio HTTP transport could not be initialized".to_owned())
+            .map_err(|_| "Studio HTTP transport could not be initialized".to_owned());
+        tracing::info!(target: "system_timing", phase="transport_created",
+            timeout_ms=timeout.as_millis() as u64, success=result.is_ok(),
+            elapsed_ms=started.elapsed().as_secs_f64()*1000.0);
+        result
     })
     .clone()
     .map_err(anyhow::Error::msg)

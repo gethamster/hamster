@@ -26,6 +26,10 @@ pub fn install() {
     adam::model::install_model_wrapper(Some(Arc::new(|inner| Arc::new(BudgetedModel { inner }))));
     crate::channels::prewarm::enable_budgeted_work_admission();
 }
+/// Observe ordinary model calls without enabling budget admission or changing policy.
+pub fn install_timing() {
+    adam::model::install_model_wrapper(Some(Arc::new(timing::wrap)));
+}
 mod completion;
 mod timing;
 

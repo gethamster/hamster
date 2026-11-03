@@ -1,8 +1,62 @@
 //! Content-free timing at the native model boundary. Stream readiness is not a wire-byte probe.
-use adam::model::{ModelResult, ModelStream, ModelStreamPart};
+use adam::model::{
+    LanguageModel, ModelRequest, ModelResult, ModelStream, ModelStreamPart, SharedModel,
+};
 use adam::{CancelToken, context::ContextReaderExt};
 use futures::StreamExt;
-use std::time::Instant;
+use std::{sync::Arc, time::Instant};
+
+/// The timing-only path preserves the selected adapter and performs no admission RPCs.
+pub(super) fn wrap(inner: SharedModel) -> SharedModel {
+    Arc::new(TimingModel { inner })
+}
+
+struct TimingModel {
+    inner: SharedModel,
+}
+
+impl LanguageModel for TimingModel {
+    fn provider(&self) -> &str {
+        self.inner.provider()
+    }
+    fn model_id(&self) -> &str {
+        self.inner.model_id()
+    }
+    fn is_mock(&self) -> bool {
+        self.inner.is_mock()
+    }
+    fn verified_terminal_usage(&self, part: &ModelStreamPart) -> Option<adam::model::ModelUsage> {
+        self.inner.verified_terminal_usage(part)
+    }
+    fn supports_strict_token_budget(&self) -> bool {
+        self.inner.supports_strict_token_budget()
+    }
+    fn count_input_tokens(&self, request: ModelRequest) -> adam::BoxFuture<'_, ModelResult<u64>> {
+        self.inner.count_input_tokens(request)
+    }
+    fn stream(&self, request: ModelRequest) -> adam::BoxFuture<'_, ModelResult<ModelStream>> {
+        Box::pin(async move {
+            let mut call = Call::start(self.provider(), self.model_id(), request.abort.clone());
+            call.dispatch("model_dispatch");
+            call.open(self.inner.stream(request).await)
+        })
+    }
+    fn stream_with_output_token_ceiling(
+        &self,
+        request: ModelRequest,
+        ceiling: u64,
+    ) -> adam::BoxFuture<'_, ModelResult<ModelStream>> {
+        Box::pin(async move {
+            let mut call = Call::start(self.provider(), self.model_id(), request.abort.clone());
+            call.dispatch("model_dispatch");
+            call.open(
+                self.inner
+                    .stream_with_output_token_ceiling(request, ceiling)
+                    .await,
+            )
+        })
+    }
+}
 
 pub(super) struct Call {
     started: Instant,
@@ -157,6 +211,93 @@ impl Drop for Call {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn timing_only_forwards_calls_and_strict_methods_without_budget_authority() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        struct Fixture(Arc<AtomicU64>);
+        impl LanguageModel for Fixture {
+            fn provider(&self) -> &str {
+                "no-authority-fixture"
+            }
+            fn model_id(&self) -> &str {
+                "unchanged"
+            }
+            fn is_mock(&self) -> bool {
+                true
+            }
+            fn supports_strict_token_budget(&self) -> bool {
+                true
+            }
+            fn count_input_tokens(&self, _: ModelRequest) -> adam::BoxFuture<'_, ModelResult<u64>> {
+                Box::pin(async { Ok(42) })
+            }
+            fn verified_terminal_usage(
+                &self,
+                _: &ModelStreamPart,
+            ) -> Option<adam::model::ModelUsage> {
+                Some(adam::model::ModelUsage {
+                    input_tokens: 42,
+                    ..Default::default()
+                })
+            }
+            fn stream(
+                &self,
+                request: ModelRequest,
+            ) -> adam::BoxFuture<'_, ModelResult<ModelStream>> {
+                assert_eq!(request.max_output_tokens, Some(17));
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async {
+                    Ok(Box::pin(futures::stream::iter([Ok(ModelStreamPart::Finish {
+                        finish_reason: adam::model::FinishReason::Stop,
+                        usage: Default::default(),
+                        provider_metadata: None,
+                    })])) as ModelStream)
+                })
+            }
+            fn stream_with_output_token_ceiling(
+                &self,
+                request: ModelRequest,
+                ceiling: u64,
+            ) -> adam::BoxFuture<'_, ModelResult<ModelStream>> {
+                assert_eq!(ceiling, 9);
+                self.stream(request)
+            }
+        }
+        let calls = Arc::new(AtomicU64::new(0));
+        let model = wrap(Arc::new(Fixture(calls.clone())));
+        assert_eq!(model.provider(), "no-authority-fixture");
+        assert_eq!(model.model_id(), "unchanged");
+        assert!(model.is_mock());
+        assert!(model.supports_strict_token_budget());
+        let mut request = ModelRequest::new(vec![]);
+        request.max_output_tokens = Some(17);
+        assert_eq!(model.count_input_tokens(request.clone()).await.unwrap(), 42);
+        let output = model
+            .stream(request.clone())
+            .await
+            .unwrap()
+            .collect::<Vec<_>>()
+            .await;
+        assert_eq!(
+            model
+                .verified_terminal_usage(output[0].as_ref().unwrap())
+                .unwrap()
+                .input_tokens,
+            42
+        );
+        assert_eq!(
+            model
+                .stream_with_output_token_ceiling(request, 9)
+                .await
+                .unwrap()
+                .collect::<Vec<_>>()
+                .await
+                .len(),
+            1
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
 
     #[tokio::test]
     async fn records_actual_stream_phases_once_without_changing_parts() {

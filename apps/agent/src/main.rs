@@ -83,7 +83,7 @@ fn main() {
             .and_then(|_| {
                 match std::env::var("SYSTEM_AGENT_NATIVE_BUDGETS").as_deref() {
                     Ok("1") => system_agent::budgets::install(),
-                    Ok("0") | Err(_) => {}
+                    Ok("0") | Err(_) => system_agent::budgets::install_timing(),
                     Ok(_) => anyhow::bail!("SYSTEM_AGENT_NATIVE_BUDGETS must be0 or1"),
                 }
                 Ok(())
