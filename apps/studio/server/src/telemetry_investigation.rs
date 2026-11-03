@@ -83,7 +83,9 @@ pub async fn execute(
     let mut path = vec!["v1".to_string(), "investigations".to_string()];
     match input.action.as_str() {
         "claim" => {
-            if input.investigation_id.is_some() {
+            if input.investigation_id.is_some_and(|id| {
+                input.payload["investigation_id"].as_str() != Some(id.to_string().as_str())
+            }) {
                 return Err(AppError::Forbidden);
             };
             path.push("claim".into());

@@ -377,6 +377,9 @@ impl LanguageModel for BudgetedModel {
                 return Err(error("Native Vertex request headers are host-owned"));
             }
             let (client, auth) = scope()?;
+            // A specialist's first model call precedes its first tool call.
+            // Register only callback-owned lineage before charging that call.
+            client.register_specialist().await.map_err(error)?;
             if let Some(closed) = completion::accepted(&client, &request).await? {
                 return Ok(closed);
             }

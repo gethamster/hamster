@@ -554,12 +554,17 @@ impl StudioClient {
         })
     }
 
-    pub async fn context(&self) -> anyhow::Result<ExecutionContext> {
+    pub(crate) async fn register_specialist(&self) -> anyhow::Result<()> {
         if self.lineage.specialist.is_some() {
             // Registration is idempotent for this exact native parent call.
             // Studio must reject retired handles rather than recreating them.
             self.execute("specialist.register", json!({})).await?;
         }
+        Ok(())
+    }
+
+    pub async fn context(&self) -> anyhow::Result<ExecutionContext> {
+        self.register_specialist().await?;
         Ok(serde_json::from_value(
             self.execute("context", json!({})).await?,
         )?)
