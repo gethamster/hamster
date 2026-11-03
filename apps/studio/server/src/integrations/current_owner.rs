@@ -15,6 +15,9 @@ use uuid::Uuid;
 pub const INTERVAL_SECONDS: u64 = 300;
 /// A conversation active more recently than this may still have a turn running.
 const IDLE_MINUTES: i64 = 15;
+/// An unreconciled delivery older than this is not in flight: its response was lost long
+/// ago, and leaving it would pin the conversation to a retained owner indefinitely.
+const UNCERTAIN_MINUTES: i64 = 60;
 /// Recorded on the ended session generation.
 const REASON: &str = "owner_retired";
 
@@ -40,7 +43,7 @@ pub async fn move_idle(state: &AppState) -> AppResult<u64> {
     let mut moved = 0;
     for (org, route) in current(&raw)? {
         let mut tx = state.pool.begin().await?;
-        // Idle: no message delivery in flight or unreconciled, no recent session activity,
+        // Idle: no message delivery in flight or recently unreconciled, no recent session activity,
         // not a native external session (bound to its root session's owner) and not a
         // delivery thread's conversation (its sandbox keeps the grant it booted with).
         // Chief conversations move: the team workspace reboots with the current grant.
@@ -48,7 +51,7 @@ pub async fn move_idle(state: &AppState) -> AppResult<u64> {
             "SELECT c.id,c.harness_session_id FROM agent_conversations c
              WHERE c.org_id=$1 AND c.application_id='system-agent'
                AND (c.runtime_url<>$2 OR c.application_revision IS DISTINCT FROM $3)
-               AND NOT EXISTS(SELECT 1 FROM backend_operations o WHERE o.resource_id=c.id AND o.action='agent_message' AND o.state IN ('unknown','dispatching'))
+               AND NOT EXISTS(SELECT 1 FROM backend_operations o WHERE o.resource_id=c.id AND o.action='agent_message' AND (o.state='dispatching' OR (o.state='unknown' AND o.updated_at>now()-make_interval(mins=>$5))))
                AND NOT EXISTS(SELECT 1 FROM conversation_sessions s WHERE s.conversation_id=c.id AND s.state='active' AND s.last_activity_at>now()-make_interval(mins=>$4))
                AND NOT EXISTS(SELECT 1 FROM intelligence_external_native_sessions n WHERE n.conversation_id=c.id)
                AND NOT EXISTS(SELECT 1 FROM team_work w WHERE w.conversation_id=c.id)
@@ -59,6 +62,7 @@ pub async fn move_idle(state: &AppState) -> AppResult<u64> {
         .bind(&route.runtime_url)
         .bind(&route.revision)
         .bind(IDLE_MINUTES as i32)
+        .bind(UNCERTAIN_MINUTES as i32)
         .fetch_all(&mut *tx)
         .await?;
         for row in &rows {
