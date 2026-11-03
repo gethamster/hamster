@@ -363,6 +363,12 @@ def publish_private_mirror(path, commit, repository, tools, key):
     raise RuntimeError('Immutable private release conflicts with accepted manifest')
 
 
+def publish_public_mirror(envelope, key):
+    """Mirror the exact qualified envelope after the SRE GCS publication succeeds."""
+    run('python3', 'scripts/mirror-public-releases.py', '--envelope', str(envelope),
+        '--public-key', str(key), '--install-script', 'distribution/install.sh')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('operation', choices=['component', 'reconcile', 'preflight', 'baseline'])
@@ -492,6 +498,8 @@ def main():
             if published:
                 result['publication_uri'] = 'gs://' + operator_config.bucket('SYSTEM_ARTIFACT_BUCKET') + '/channels/tracks.json'
                 result['private_mirror'] = publish_private_mirror(envelope, commit, repository, tools, key)
+                publish_public_mirror(envelope, key)
+                result['public_mirror'] = 'https://dl.tryhamster.dev'
         print(json.dumps(result))
 
 

@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Mirror an already-qualified signed release catalog to the public R2 download bucket."""
+import argparse
+import base64
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+
+
+PUBLIC_ORIGIN = "https://dl.tryhamster.dev"
+SECRET_PROJECT = "oss-foundry"
+SECRET_NAME = "oss-r2-dl-writer"
+SHORT_CACHE = "public, max-age=60"
+INSTALL_CACHE = "public, max-age=300"
+SAFE_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,255}\Z")
+SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def artifact_name(uri):
+    parsed = urllib.parse.urlparse(uri)
+    name = urllib.parse.unquote(parsed.path.rsplit("/", 1)[-1])
+    require(SAFE_FILE.fullmatch(name) is not None, "artifact URI has an unsafe filename")
+    return name
+
+
+def checked_artifact(uri, value):
+    require(isinstance(value, dict) and set(value) >= {"uri", "sha256", "bytes"},
+            "artifact metadata is incomplete")
+    require(uri == value["uri"] and isinstance(uri, str)
+            and urllib.parse.urlparse(uri).scheme in {"gs", "http", "https"},
+            "artifact URI is not a downloadable object")
+    require(isinstance(value["bytes"], int) and 0 < value["bytes"] <= 2 * 1024**3,
+            "artifact size is invalid")
+    require(isinstance(value["sha256"], str) and SHA256.fullmatch(value["sha256"]) is not None,
+            "artifact checksum is invalid")
+    return artifact_name(uri), value["sha256"], value["bytes"]
+
+
+def release_plan(catalog, payload, signature, public_key, install_script):
+    """Return the public object plan without fetching or changing remote state."""
+    require(isinstance(catalog, dict) and isinstance(catalog.get("tracks"), dict)
+            and catalog["tracks"], "signed catalog has no tracks")
+    objects = {
+        "channels/tracks.json": {"body": payload, "cache_control": SHORT_CACHE},
+        "channels/tracks.json.sig": {"body": signature, "cache_control": SHORT_CACHE},
+        "keys/release-public-key.pem": {"body": public_key.read_bytes(), "cache_control": None},
+        "install.sh": {"body": install_script.read_bytes(), "cache_control": INSTALL_CACHE},
+    }
+    releases = {}
+    for track, entry in catalog["tracks"].items():
+        require(isinstance(track, str) and isinstance(entry, dict), "invalid track entry")
+        version = entry.get("release_id")
+        require(isinstance(version, str) and SAFE_FILE.fullmatch(version) is not None,
+                "track release ID is invalid")
+        sources = []
+        for target in entry.get("targets", {}).values():
+            if isinstance(target, dict) and isinstance(target.get("manifest"), dict):
+                sources.append(target["manifest"])
+        for component in entry.get("components", {}).values():
+            if isinstance(component, dict):
+                sources.extend(component.get("artifacts", {}).values())
+        for source in sources:
+            name, digest, size = checked_artifact(source.get("uri"), source)
+            key = f"releases/{version}/{name}"
+            existing = releases.get(key)
+            identity = {"source_uri": source["uri"], "sha256": digest, "bytes": size}
+            if existing is not None:
+                require(existing["sha256"] == digest and existing["bytes"] == size,
+                        "different artifacts share a public release path")
+                continue
+            releases[key] = identity
+    objects.update(releases)
+    return objects
+
+
+def verified_envelope(path, public_key):
+    envelope = json.loads(path.read_bytes())
+    require(set(envelope) == {"schema_version", "key_id", "payload", "signature"},
+            "signed catalog envelope is malformed")
+    require(envelope["schema_version"] == 1 and isinstance(envelope["payload"], str)
+            and isinstance(envelope["signature"], str), "signed catalog envelope is malformed")
+    try:
+        payload, signature = base64.b64decode(envelope["payload"], validate=True), base64.b64decode(
+            envelope["signature"], validate=True)
+    except ValueError as error:
+        raise ValueError("signed catalog envelope uses invalid base64") from error
+    with tempfile.TemporaryDirectory(prefix="supabuild-r2-verify-") as temporary:
+        root = Path(temporary)
+        payload_path, signature_path = root / "tracks.json", root / "tracks.json.sig"
+        payload_path.write_bytes(payload)
+        signature_path.write_bytes(signature)
+        result = subprocess.run(
+            ["openssl", "dgst", "-sha256", "-verify", str(public_key), "-signature",
+             str(signature_path), str(payload_path)],
+            capture_output=True,
+            check=False,
+        )
+        require(result.returncode == 0, "signed catalog signature does not verify")
+    return json.loads(payload), payload, signature
+
+
+def credentials():
+    raw = subprocess.check_output(
+        ["gcloud", "secrets", "versions", "access", "latest", "--secret", SECRET_NAME,
+         "--project", SECRET_PROJECT],
+        text=True,
+    )
+    value = json.loads(raw)
+    required = {"account_id", "access_key_id", "secret_access_key", "bucket", "endpoint"}
+    require(isinstance(value, dict) and set(value) == required
+            and all(isinstance(value[name], str) and value[name] for name in required),
+            "R2 writer secret has an invalid shape")
+    endpoint = urllib.parse.urlparse(value["endpoint"])
+    require(endpoint.scheme == "https" and endpoint.netloc and not endpoint.query
+            and not endpoint.fragment, "R2 writer endpoint must be an HTTPS origin")
+    return value
+
+
+def download(uri, destination):
+    if uri.startswith("gs://"):
+        subprocess.run(["gcloud", "storage", "cp", uri, str(destination)], check=True)
+        return
+    headers = {"User-Agent": "supabuild-release-mirror/1"}
+    if urllib.parse.urlparse(uri).netloc == "github.com" and os.environ.get("PUBLIC_MIRROR_GH_TOKEN"):
+        headers["Authorization"] = "Bearer " + os.environ["PUBLIC_MIRROR_GH_TOKEN"]
+    with urllib.request.urlopen(urllib.request.Request(uri, headers=headers), timeout=120) as response:
+        with destination.open("wb") as output:
+            while block := response.read(1024 * 1024):
+                output.write(block)
+
+
+def verify_file(path, digest, size):
+    require(path.stat().st_size == size, "downloaded artifact size differs from the signed catalog")
+    actual = hashlib.file_digest(path.open("rb"), "sha256").hexdigest()
+    require(hmac.compare_digest(actual, digest), "downloaded artifact checksum differs from the signed catalog")
+
+
+def signing_key(secret, date, region, service):
+    key = ("AWS4" + secret).encode()
+    for value in (date, region, service, "aws4_request"):
+        key = hmac.new(key, value.encode(), hashlib.sha256).digest()
+    return key
+
+
+def s3_request(config, method, key, body=b"", cache_control=None, if_none_match=False):
+    endpoint = urllib.parse.urlparse(config["endpoint"])
+    path = (endpoint.path.rstrip("/") + "/" + urllib.parse.quote(config["bucket"], safe="")
+            + "/" + urllib.parse.quote(key, safe="/"))
+    host = endpoint.netloc
+    now = datetime.now(timezone.utc)
+    stamp, date = now.strftime("%Y%m%dT%H%M%SZ"), now.strftime("%Y%m%d")
+    payload_hash = hashlib.sha256(body).hexdigest()
+    headers = {"host": host, "x-amz-content-sha256": payload_hash, "x-amz-date": stamp}
+    if cache_control:
+        headers["cache-control"] = cache_control
+    if if_none_match:
+        headers["if-none-match"] = "*"
+    canonical_headers = "".join(f"{name}:{headers[name]}\n" for name in sorted(headers))
+    signed_headers = ";".join(sorted(headers))
+    canonical = "\n".join([method, path, "", canonical_headers, signed_headers, payload_hash])
+    scope = f"{date}/auto/s3/aws4_request"
+    to_sign = "\n".join(["AWS4-HMAC-SHA256", stamp, scope, hashlib.sha256(canonical.encode()).hexdigest()])
+    signature = hmac.new(signing_key(config["secret_access_key"], date, "auto", "s3"),
+                         to_sign.encode(), hashlib.sha256).hexdigest()
+    headers["Authorization"] = (
+        "AWS4-HMAC-SHA256 Credential=" + config["access_key_id"] + "/" + scope
+        + ", SignedHeaders=" + signed_headers + ", Signature=" + signature
+    )
+    request = urllib.request.Request(endpoint._replace(path=path).geturl(), data=body or None,
+                                     headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            return response.status
+    except urllib.error.HTTPError as error:
+        return error.code
+
+
+def publish(config, plan):
+    for key, object_plan in plan.items():
+        immutable = key.startswith("releases/")
+        if immutable and s3_request(config, "HEAD", key) == 200:
+            continue
+        body = object_plan.get("body")
+        if body is None:
+            with tempfile.TemporaryDirectory(prefix="supabuild-r2-download-") as temporary:
+                path = Path(temporary) / "artifact"
+                download(object_plan["source_uri"], path)
+                verify_file(path, object_plan["sha256"], object_plan["bytes"])
+                body = path.read_bytes()
+        status = s3_request(config, "PUT", key, body, object_plan.get("cache_control"), immutable)
+        if immutable and status == 412:
+            continue
+        require(200 <= status < 300, f"R2 upload failed for {key}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--envelope", type=Path, required=True)
+    parser.add_argument("--public-key", type=Path, required=True)
+    parser.add_argument("--install-script", type=Path, required=True)
+    parser.add_argument("--plan", action="store_true", help="validate and print the object plan without remote writes")
+    args = parser.parse_args()
+    require(args.public_key.is_file() and args.install_script.is_file(), "mirror inputs are missing")
+    catalog, payload, signature = verified_envelope(args.envelope, args.public_key)
+    plan = release_plan(catalog, payload, signature, args.public_key, args.install_script)
+    if args.plan:
+        print(json.dumps({key: {name: value for name, value in object.items() if name != "body"}
+                          for key, object in plan.items()}, sort_keys=True))
+        return
+    publish(credentials(), plan)
+    print(json.dumps({"origin": PUBLIC_ORIGIN, "objects": len(plan)}))
+
+
+if __name__ == "__main__":
+    main()

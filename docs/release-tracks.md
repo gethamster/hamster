@@ -569,8 +569,9 @@ blocked observation is persisted before the next scheduled attempt. Ordinary
 local/self-hosted installations gain no cloud credentials or mandatory reporter.
 
 The workflow reuses `OSS_CI_APP_ID` and `OSS_CI_APP_PRIVATE_KEY` only for
-read-only contents access to the private `oss-sre` tooling checkout. The shared
-CI app does not need write permissions.
+read-only contents access to the private `oss-sre` tooling checkout and
+`gethamster/system` release assets for the R2 mirror. The shared CI app does not
+need write permissions.
 
 Proposal and publication operations require a separate app configured as
 `SYSTEM_RELEASE_APP_ID` and `SYSTEM_RELEASE_APP_PRIVATE_KEY`. Its installation
@@ -615,11 +616,45 @@ System automation reports that outcome without creating a public GitHub release
 or changing repository visibility. Repositories and artifacts remain private;
 this workflow makes no licensing decision.
 
-After qualified GCS publication, a private-only GitHub mirror carries the same
-verified payload for authenticated portable clients. The mirror is an immutable
-GitHub release. It does not replace the binary release's Latest designation
-and it does not promote a track. Promotion stays on the qualified GCS
-publication cycle.
+After qualified GCS publication, automation mirrors the exact verified catalog
+to the public `supabuild-dl` R2 bucket at `https://dl.tryhamster.dev`. It writes
+`channels/tracks.json`, `channels/tracks.json.sig`, and the public verification
+key under `keys/`, then copies each track's downloadable target manifests and
+component artifacts to `releases/<release_id>/<original-file-name>`. Release
+objects are create-only; channel metadata and `install.sh` have short cache
+lifetimes. The mirror never signs, selects, or promotes a track: an R2 failure
+fails the post-publication mirror step but cannot cause a GitHub-triggered
+promotion.
+
+The protected workflow reads the JSON GCP Secret Manager secret
+`oss-r2-dl-writer` in project `oss-foundry`. It must contain exactly
+`account_id`, `access_key_id`, `secret_access_key`, `bucket`, and `endpoint`.
+The existing Workload Identity service account
+`system-release-automation@oss-foundry.iam.gserviceaccount.com` needs
+`secretmanager.versions.access` on that secret; the secret's R2 credentials need
+object read/write permission for the configured bucket. The existing read-only
+`OSS_CI_APP` installation also needs Contents read access to `gethamster/system`
+so the workflow can copy its private release assets; this reuses the existing
+app credential and adds no GitHub secret.
+
+Users can install the exact bootstrap for the selected track with:
+
+```sh
+curl -fsSL https://tryhamster.dev/install.sh | sh
+SUPABUILD_TRACK=early-release curl -fsSL https://tryhamster.dev/install.sh | sh
+```
+
+`distribution/install.sh` defaults to `general-release`, also accepts
+`--track`, verifies the catalog signature with the embedded public key, and
+downloads only the signed bootstrap for the detected `darwin-arm64`,
+`linux-amd64`, or `linux-arm64` platform. A missing build fails rather than
+substituting another platform.
+
+After qualified GCS publication, a private-only GitHub mirror also carries the
+same verified payload for authenticated portable clients. The mirror is an
+immutable GitHub release. It does not replace the binary release's Latest
+designation and it does not promote a track. Promotion stays on the qualified
+GCS publication cycle.
 
 The mirror tag is `tracks-<source-commit>` when that release is absent or its
 verified manifest is byte-identical or digest-equal to the accepted manifest.
