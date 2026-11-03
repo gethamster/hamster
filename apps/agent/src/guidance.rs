@@ -65,11 +65,11 @@ fn verify_scope(
     );
     Ok(())
 }
-/// Retrieve only a client admitted by a real runtime callback, then revalidate its scope.
-pub(crate) async fn admitted_client(
+/// Retrieve an admitted transport for a capability which reauthorizes itself.
+pub(crate) fn admitted_transport(
     auth: &SessionAuthContext,
     session: &str,
-) -> anyhow::Result<Option<(StudioClient, crate::contracts::ExecutionContext)>> {
+) -> anyhow::Result<Option<StudioClient>> {
     let client = cache()
         .lock()
         .map_err(|_| anyhow::anyhow!("Runtime admission cache unavailable"))?
@@ -77,6 +77,18 @@ pub(crate) async fn admitted_client(
         .filter(|entry| entry.admitted.elapsed() < Duration::from_secs(86400))
         .map(|entry| entry.client.clone());
     let Some(client) = client else {
+        return Ok(None);
+    };
+    client.verify_callback_identity(auth, session)?;
+    Ok(Some(client))
+}
+
+/// Retrieve only a client admitted by a real runtime callback, then revalidate its scope.
+pub(crate) async fn admitted_client(
+    auth: &SessionAuthContext,
+    session: &str,
+) -> anyhow::Result<Option<(StudioClient, crate::contracts::ExecutionContext)>> {
+    let Some(client) = admitted_transport(auth, session)? else {
         return Ok(None);
     };
     let canonical = client.canonical_auth(auth)?;

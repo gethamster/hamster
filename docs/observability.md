@@ -38,8 +38,13 @@ means the model adapter returned a stream, not a measured first network byte.
 These timings include the OpenShell proxy and upstream transport; they cannot
 isolate the provider's internal queue or inference time.
 
-Read the native records through the installation's existing log transport, for
-example `openshell logs <sandbox> --source sandbox --since 5m`. Studio records
-are in its normal service log. A shared HTTP connection pool avoids rebuilding
+Native records are in the canonical process output. Use
+`openshell sandbox connect <sandbox>` to read retained output; Ctrl-D detaches
+without terminating the process. `openshell logs` shows the gateway/supervisor
+log, which does not include this application output. Studio records are in its
+normal service log. A shared HTTP connection pool avoids rebuilding
 transport for each capability request; credentials and current authorization
-remain request-scoped.
+remain request-scoped. Memory recall and knowledge search run concurrently,
+retaining their existing audience checks and memory-first output budget. Model
+selection validates the current callback identity locally and reauthorizes at
+its owning capability, avoiding an extra context round trip.

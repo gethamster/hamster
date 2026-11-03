@@ -64,8 +64,7 @@ async fn resolve(
     let Some(auth) = ctx.session.auth.current.as_ref() else {
         return Ok(fallback);
     };
-    let (client, _) = crate::guidance::admitted_client(auth, &ctx.session.id)
-        .await?
+    let client = crate::guidance::admitted_transport(auth, &ctx.session.id)?
         .ok_or_else(|| anyhow::anyhow!("Model selection requires admitted runtime scope"))?;
     // Only the admitted callback's canonical specialist identity can select a role;
     // Studio derives it again from its verified native claims.

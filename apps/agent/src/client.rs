@@ -240,6 +240,78 @@ mod lineage_tests {
             assert!(StudioClient::from_managed_session(&forged, "actual", None).is_err());
         });
     }
+
+    #[test]
+    fn admitted_transport_rejects_changed_callback_scope() {
+        use adam_protocol::{AuthAttributeValue, SessionAuthContext};
+        let expected =
+            system_identity::Principal::new("https://identity.example.test", "system").unwrap();
+        let auth = SessionAuthContext {
+            authenticator: "studio-service".into(),
+            principal_type: "service".into(),
+            issuer: Some(expected.issuer().into()),
+            subject: Some(expected.subject().into()),
+            principal_id: expected.gateway_subject(),
+            attributes: [
+                (
+                    "studio_organization_id".into(),
+                    AuthAttributeValue::One("org".into()),
+                ),
+                (
+                    "studio_conversation_id".into(),
+                    AuthAttributeValue::One("conversation".into()),
+                ),
+                (
+                    "studio_actor_id".into(),
+                    AuthAttributeValue::One("actor".into()),
+                ),
+            ]
+            .into(),
+        };
+        let client = StudioClient {
+            http: crate::client_transport::scoped().unwrap(),
+            base: "http://localhost/".parse().unwrap(),
+            organization: "org".into(),
+            conversation: "conversation".into(),
+            actor: "actor".into(),
+            session: "session".into(),
+            turn: None,
+            lineage: SessionLineage::derive("session", None, None).unwrap(),
+            external_grant: None,
+        };
+        client.verify_identity(&auth, "session", &expected).unwrap();
+        assert!(
+            client
+                .verify_identity(&auth, "different-session", &expected)
+                .is_err()
+        );
+        for key in [
+            "studio_organization_id",
+            "studio_conversation_id",
+            "studio_actor_id",
+            "studio_external_grant_id",
+        ] {
+            let mut changed = auth.clone();
+            changed
+                .attributes
+                .insert(key.into(), AuthAttributeValue::One("different".into()));
+            assert!(
+                client
+                    .verify_identity(&changed, "session", &expected)
+                    .is_err(),
+                "{key}"
+            );
+        }
+        let changed = SessionAuthContext {
+            subject: Some("different".into()),
+            ..auth
+        };
+        assert!(
+            client
+                .verify_identity(&changed, "session", &expected)
+                .is_err()
+        );
+    }
 }
 
 #[derive(Clone)]
@@ -476,6 +548,44 @@ impl StudioClient {
         auth: &SessionAuthContext,
     ) -> anyhow::Result<SessionAuthContext> {
         Self::canonical_auth_for_root(auth, &self.lineage.root_session_id)
+    }
+
+    /// Match the current callback to this admitted transport. The destination
+    /// capability still performs fresh server-side authorization on every call.
+    pub(crate) fn verify_callback_identity(
+        &self,
+        auth: &SessionAuthContext,
+        session: &str,
+    ) -> anyhow::Result<()> {
+        let auth = self.canonical_auth(auth)?;
+        let (_, expected) = crate::session_proof::receiver()?;
+        self.verify_identity(&auth, session, &expected)
+    }
+
+    fn verify_identity(
+        &self,
+        auth: &SessionAuthContext,
+        session: &str,
+        expected: &system_identity::Principal,
+    ) -> anyhow::Result<()> {
+        let matches = |name: &str, value: &str| matches!(auth.attributes.get(name), Some(AuthAttributeValue::One(actual)) if actual == value);
+        anyhow::ensure!(
+            session == self.session
+                && crate::session_proof::authenticated_principal(auth)? == *expected
+                && matches("studio_organization_id", &self.organization)
+                && matches("studio_conversation_id", &self.conversation)
+                && matches("studio_actor_id", &self.actor)
+                && match (
+                    auth.attributes.get("studio_external_grant_id"),
+                    self.external_grant.as_deref()
+                ) {
+                    (None, None) => true,
+                    (Some(AuthAttributeValue::One(actual)), Some(expected)) => actual == expected,
+                    _ => false,
+                },
+            "Callback identity does not match the admitted transport"
+        );
+        Ok(())
     }
     pub fn from_session(auth: &SessionAuthContext, session_id: &str) -> anyhow::Result<Self> {
         let canonical = Self::canonical_auth_for_root(auth, session_id)?;
