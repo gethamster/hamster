@@ -5,8 +5,15 @@
 .file-list-grid .list-row-icon svg { width: 32px; height: 32px; color: var(--text-muted); }
 .file-list-grid .list-row-content { flex: none; width: 100%; }
 .file-list-grid .list-row-title { white-space: normal; overflow-wrap: anywhere; }
-.file-table-title { height: auto; min-height: var(--height-control); padding-inline: 0; justify-content: flex-start; white-space: normal; text-align: left; }
-.file-table-title.file-table-title:hover { background: transparent; }
+.file-table { table-layout: fixed; }
+.file-table th:first-child { width: 50%; }
+.file-table th:nth-child(2) { width: 22%; }
+.file-table th:nth-child(3) { width: 28%; }
+.file-table td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-table-title { width: 100%; min-width: 0; height: var(--height-control); padding-inline: 0; justify-content: flex-start; text-align: left; }
+.file-table-title span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-table-title.file-table-title:is(:hover, :focus-visible) { background: transparent; }
+.file-table-title:focus-visible { outline: 2px solid var(--stroke-strong); outline-offset: -2px; }
 
 .file-browser-empty { color: var(--text-muted); font-size: var(--text-body); line-height: var(--text-body--line-height); padding: var(--space-6) 0; }
 

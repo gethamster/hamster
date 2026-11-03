@@ -21,11 +21,11 @@ export function FileList({
 }) {
   const [preferredView] = useListLayout();
   const view = selectedView || preferredView;
-  if (view === "table") return <Table aria-label={label}>
+  if (view === "table") return <Table aria-label={label} className="file-table">
     <TableHeader><TableRow><TableHead>Name</TableHead><TableHead>Type</TableHead><TableHead>Status</TableHead></TableRow></TableHeader>
     <TableBody>{files.map(file => <TableRow key={file.id} data-state={file.id === selectedId ? "selected" : undefined} onClick={() => onOpen(file.id)}>
-      <TableCell><Button variant="ghost" className="file-table-title" onClick={event => { event.stopPropagation(); onOpen(file.id); }}><FileText size={16} aria-hidden="true" />{file.title}</Button></TableCell>
-      <TableCell>{file.type}</TableCell><TableCell>{file.status}</TableCell>
+      <TableCell><Button variant="ghost" className="file-table-title" title={file.title} onClick={event => { event.stopPropagation(); onOpen(file.id); }}><FileText size={16} aria-hidden="true" /><span>{file.title}</span></Button></TableCell>
+      <TableCell title={file.type}>{file.type}</TableCell><TableCell title={file.status}>{file.status}</TableCell>
     </TableRow>)}</TableBody>
   </Table>;
   return (
