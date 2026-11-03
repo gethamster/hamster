@@ -326,6 +326,7 @@ export function Detail({
         className="workspace-panes"
       >
         <Panel id="chat" label="Chat" minWidth={320} contentWidth="wide" surface="page" hidden={stacked && view !== "conversation"}>
+          <PageContent width="conversation" className="conversation-header">
           <PageHeader
             title={conversation.title}
             titleRef={heading}
@@ -354,6 +355,7 @@ export function Detail({
               </>
             }
           />
+          </PageContent>
           <section className="conversation" aria-label="Conversation">
             <div ref={scrollRef} className="messages">
               <PageContent width="conversation">

@@ -87,8 +87,10 @@
   position: relative;
   margin-top: var(--space-4);
 }
-/* Thread and Chief wrap their messages and composer in one conversation
-   column (PageContent width="conversation"); the scroller stays full width. */
+/* Thread and Chief wrap their header, messages and composer in one
+   conversation column (PageContent width="conversation") so every edge lines
+   up, as v1 does; the pane and the scroller stay full width. */
+.conversation-header,
 .conversation > .conversation-composer {
   flex-shrink: 0;
 }
