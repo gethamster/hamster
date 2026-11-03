@@ -186,7 +186,7 @@ export function ThreadMessageAction({
                 onClick={() => void send(node)}
               >
                 <Network size={16} aria-hidden="true" />
-                <span className="thread-send-title">{node.title}</span>
+                <span className="thread-send-title" dir="auto">{node.title}</span>
                 {detail && <span className="thread-send-detail">{detail}</span>}
               </Menu.Item>
             );

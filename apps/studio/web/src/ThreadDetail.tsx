@@ -47,7 +47,7 @@ import {
 } from "./ThreadJobs";
 import { jobsFor, handoffContext } from "./jobs.mjs";
 import { normalizeThreadView } from "./thread-view.mjs";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { createThread } from "./workflow.mjs";
 import { PrototypePanel } from "./PrototypePanel";
@@ -182,6 +182,10 @@ export function Detail({
   const matches = query ? matchingMembers(thread.members, query.query) : [];
   const mentionOpen = !!query && !mentionDismissed;
   const activeMention = Math.min(mentionIndex, matches.length);
+  // Arrow keys move the active option past the picker's scroll edge; keep it in view.
+  useLayoutEffect(() => {
+    if (mentionOpen) document.getElementById(`mention-option-${activeMention}`)?.scrollIntoView({ block: "nearest" });
+  }, [mentionOpen, activeMention]);
   function chooseMention(index: number) {
     if (index === matches.length) {
       pendingMention.current = query;
@@ -191,7 +195,7 @@ export function Detail({
       return;
     }
     if (!query) return;
-    const next = insertMention(draft, query, matches[index].name);
+    const next = insertMention(draft, query, matches[index].name.trim().replace(/\s+/g, " "));
     if (next.text.length > 4000) {
       setError("The message is too long to add this mention.");
       return;
@@ -518,7 +522,7 @@ export function Detail({
                         </button>
                       ),
                     )}
-                    {!matches.length && <p>No matching people</p>}
+                    {!matches.length && <div role="option" aria-disabled="true" aria-selected={false} className="overlay-item">No matching people</div>}
                     <button
                       type="button"
                       role="option"

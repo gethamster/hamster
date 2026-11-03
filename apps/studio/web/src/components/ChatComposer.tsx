@@ -103,6 +103,8 @@ export function ChatComposer({
       textarea.style.height = `${height}px`;
       textarea.style.overflowY =
         textarea.scrollHeight > 168 ? "auto" : "hidden";
+      // Typing at the end of a scrolling draft keeps the caret line visible.
+      if (document.activeElement === textarea && textarea.selectionEnd === textarea.value.length) textarea.scrollTop = textarea.scrollHeight;
     };
     resize();
     let width = textarea.clientWidth;
