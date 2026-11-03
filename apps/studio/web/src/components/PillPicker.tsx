@@ -20,7 +20,7 @@ export type PillPickerProps = {
   id?: string;
   required?: boolean;
   placeholder?: string;
-  variant?: "compact" | "field";
+  variant?: "compact" | "field" | "ghost";
   searchable?: boolean;
   compactIcon?: ReactNode;
   portalContainer?: HTMLElement | RefObject<HTMLElement | null> | null;
@@ -35,7 +35,7 @@ export function PillPicker({ value, defaultValue, onChange, options, ariaLabel, 
       name={name} form={form} id={id} required={required}
       onValueChange={(next) => { if (next !== null) onChange?.(next); }}>
       <Select.Trigger className={`pill-picker-trigger${field ? " pill-picker-field" : ""}${compactIcon ? " pill-picker-icon" : ""}`} aria-label={ariaLabel} title={compactIcon ? ariaLabel : undefined} autoFocus={autoFocus}
-        render={<Button size="sm" variant={field ? "outline" : "secondary"} />}>
+        render={<Button size="sm" variant={field ? "outline" : variant === "ghost" ? "ghost" : "secondary"} />}>
         <Select.Value placeholder={placeholder} className={compactIcon ? "sr-only" : undefined} />
         <Select.Icon>{compactIcon || <ChevronDown size={14} />}</Select.Icon>
       </Select.Trigger>
