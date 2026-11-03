@@ -4,7 +4,7 @@ pub fn __adam_default() -> adam::Export {
         true,
     );
     agent.limits = Some(adam::Limits {
-        session_timeout_ms: Some(adam::Limit::Value(120_000)),
+        session_timeout_ms: Some(adam::Limit::Value(300_000)),
         max_input_tokens_per_session: Some(adam::Limit::Value(128_000)),
         max_output_tokens_per_session: Some(adam::Limit::Value(16_000)),
         ..Default::default()
