@@ -43,8 +43,9 @@ export function safeHref(href) {
 export function parseInline(text) {
   const out = [];
   // Code spans follow CommonMark: a run of N backticks closes only on a run of exactly N,
-  // so `` `x` `` keeps its inner backticks.
-  const pattern = /((?<!`)(`+)(?!`)[\s\S]*?(?<!`)\2(?!`))|(\*\*[^*]+\*\*)|(\*[^*\s][^*]*\*|_[^_\s][^_]*_)|(\[[^\]]+\]\([^)\s]+\))/g;
+  // so `` `x` `` keeps its inner backticks. Underscores emphasise only at word edges, so
+  // file names like IMG_2025_HDR.heic stay literal.
+  const pattern = /((?<!`)(`+)(?!`)[\s\S]*?(?<!`)\2(?!`))|(\*\*[^*]+\*\*)|(\*[^*\s][^*]*\*|(?<![\p{L}\p{N}_])_[^_\s][^_]*_(?![\p{L}\p{N}_]))|(\[[^\]]+\]\([^)\s]+\))/gu;
   let last = 0;
   for (const match of text.matchAll(pattern)) {
     if (match.index > last) out.push({ kind: "text", text: text.slice(last, match.index) });

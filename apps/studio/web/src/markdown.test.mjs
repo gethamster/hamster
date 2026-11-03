@@ -33,3 +33,14 @@ test("a double-backtick code span keeps the backticks inside it", () => {
   ]);
   assert.deepEqual(parseInline("an unclosed ` stays text"), [{ kind: "text", text: "an unclosed ` stays text" }]);
 });
+
+test("underscores inside words stay literal; word-edge underscores emphasise", () => {
+  const name = "IMG_20250914_183022_HDR_portrait_edited_edited.HEIC";
+  assert.deepEqual(parseInline(`see ${name}`), [{ kind: "text", text: `see ${name}` }]);
+  assert.deepEqual(parseInline("snake_case_name and über_größe_x"), [{ kind: "text", text: "snake_case_name and über_größe_x" }]);
+  assert.deepEqual(parseInline("an _emphasised_ word"), [
+    { kind: "text", text: "an " },
+    { kind: "em", text: "emphasised" },
+    { kind: "text", text: " word" },
+  ]);
+});
