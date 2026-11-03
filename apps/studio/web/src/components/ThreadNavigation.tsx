@@ -167,9 +167,7 @@ export function ThreadMessageAction({
         >
           <Send aria-hidden="true" />
         </Menu.Trigger>
-        <ActionMenuContent label="Send to thread" className="thread-send-menu" side="bottom">
-          {/* Above the rows: with many targets a trailing error would sit below the menu's scroll fold. */}
-          {error && <p className="action-menu-error" role="alert">{error}</p>}
+        <ActionMenuContent label="Send to thread" className="thread-send-menu" side="bottom" error={error}>
           {targets.map((node) => {
             const parent = node.parentId
               ? nodes.find((candidate) => candidate.id === node.parentId)?.title

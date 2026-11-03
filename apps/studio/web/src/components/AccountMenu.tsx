@@ -35,7 +35,7 @@ export function AccountMenu({ orgId, onOrganizationChange, onSettings }: {
         aria-label={`Account menu for ${name}`} title={name}>
         <span className="account-avatar" aria-hidden="true">{initials}</span>
       </Menu.Trigger>
-      <ActionMenuContent label="Account" className="account-menu">
+      <ActionMenuContent label="Account" className="account-menu" error={error}>
         <div className="account-menu-identity">
           <strong>{name}</strong>
           {session.user.email && <span>{session.user.email}</span>}
@@ -60,7 +60,6 @@ export function AccountMenu({ orgId, onOrganizationChange, onSettings }: {
         <Menu.Item className="action-menu-item" disabled={pending} closeOnClick={false} onClick={() => void signOut()}>
           <LogOut size={16} aria-hidden="true" />{pending ? "Signing out…" : "Sign out"}
         </Menu.Item>
-        {error && <p className="action-menu-error" role="alert">{error}</p>}
       </ActionMenuContent>
     </Menu.Root>
   </div>;
