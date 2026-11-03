@@ -1,10 +1,11 @@
-.knowledge-layout { display: grid; grid-template-columns: minmax(16rem, 22rem) minmax(0, 1fr); gap: var(--space-6); }
-@media (max-width: 800px) { .knowledge-layout { grid-template-columns: 1fr; } }
-.knowledge-results ul, .knowledge-links, .knowledge-history { list-style: none; padding: 0; margin: var(--space-2) 0 var(--space-4); display: grid; gap: var(--space-1); }
-.knowledge-result { display: grid; width: 100%; text-align: left; gap: var(--space-0_5); padding: var(--space-2) var(--space-3); border-radius: var(--radius-control); border: 1px solid transparent; background: transparent; }
-.knowledge-result:hover, .knowledge-result[aria-current] { border-color: var(--border); background: var(--muted); }
-.knowledge-title { font-size: var(--text-body); line-height: var(--text-body--line-height); font-weight: var(--weight-semibold); }
-.knowledge-path, .knowledge-meta, .knowledge-snippet { color: var(--muted-foreground); font-size: var(--text-meta); line-height: var(--text-meta--line-height); overflow-wrap: anywhere; }
+.knowledge-panels { height: 100%; min-height: 0; }
+.knowledge-panels:not(.is-split) > [data-panel-id="library"] { border: 0; }
+.knowledge-panels:not(.is-split) > [data-panel-id="library"] > .pane-content { padding: 0; }
+.knowledge-editor { display: grid; gap: var(--space-4); }
+.knowledge-editor label { display: grid; gap: var(--space-2); font-size: var(--text-body); }
+.knowledge-editor textarea { min-height: 280px; width: 100%; resize: vertical; border: 1px solid var(--stroke-default); border-radius: var(--radius-control); padding: var(--space-3); font: inherit; background: var(--surface-control); }
+.knowledge-links, .knowledge-history { list-style: none; padding: 0; margin: var(--space-2) 0 var(--space-4); display: grid; gap: var(--space-1); }
+.knowledge-meta { color: var(--muted-foreground); font-size: var(--text-meta); line-height: var(--text-meta--line-height); overflow-wrap: anywhere; }
 .knowledge-standing { justify-self: start; font-size: var(--text-meta); line-height: var(--text-meta--line-height); border-radius: var(--radius-pill); padding: 0 var(--space-1_5); border: 1px solid var(--border); }
 .standing-accepted { border-color: color-mix(in oklab, var(--primary) 60%, transparent); }
 .standing-historical { opacity: 0.7; text-decoration: line-through; }

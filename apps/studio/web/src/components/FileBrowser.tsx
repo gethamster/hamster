@@ -29,6 +29,5 @@ export function FileBrowser({ files, onOpen }: {
         groups={[{ value: "grid", label: "Icons" }, { value: "list", label: "List" }, { value: "cloud", label: "Pills" }]} />}
     />
     <FileList view={view} files={visible} onOpen={onOpen} />
-    {!visible.length && <p className="file-browser-empty">No artifacts found</p>}
   </PageContent>;
 }

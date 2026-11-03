@@ -2,26 +2,41 @@ import { useListLayout } from "./useListLayout";
 import { DividedList } from "./DividedList";
 import { FileText } from "lucide-react";
 import { ListRow } from "./ListRow";
+import { Button } from "./ui/button";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
 import "./file-list.css";
 
 export function FileList({
   files,
   onOpen,
   view: selectedView,
+  label = "Artifacts",
+  selectedId,
 }: {
-  view?: "list" | "grid" | "cloud";
-  files: { id: string; title: string }[];
+  view?: "list" | "grid" | "cloud" | "table";
+  label?: string;
+  selectedId?: string;
+  files: { id: string; title: string; subtitle?: string; type?: string; status?: string }[];
   onOpen: (id: string) => void;
 }) {
   const [preferredView] = useListLayout();
   const view = selectedView || preferredView;
+  if (view === "table") return <Table aria-label={label}>
+    <TableHeader><TableRow><TableHead>Name</TableHead><TableHead>Type</TableHead><TableHead>Status</TableHead></TableRow></TableHeader>
+    <TableBody>{files.map(file => <TableRow key={file.id} data-state={file.id === selectedId ? "selected" : undefined} onClick={() => onOpen(file.id)}>
+      <TableCell><Button variant="ghost" className="file-table-title" onClick={event => { event.stopPropagation(); onOpen(file.id); }}><FileText size={16} aria-hidden="true" />{file.title}</Button></TableCell>
+      <TableCell>{file.type}</TableCell><TableCell>{file.status}</TableCell>
+    </TableRow>)}</TableBody>
+  </Table>;
   return (
-    <DividedList divided={view === "list"} className={`file-list file-list-${view}`} aria-label="Artifacts">
+    <DividedList divided={view === "list"} className={`file-list file-list-${view}`} aria-label={label}>
       {files.map((file) => (
         <li key={file.id}>
           <ListRow
             icon={<FileText size={20} strokeWidth={view === "grid" ? 1 : 1.5} aria-hidden="true" />}
             title={file.title}
+            subtitle={file.subtitle}
+            trailing={file.status}
             onClick={() => onOpen(file.id)}
           />
         </li>

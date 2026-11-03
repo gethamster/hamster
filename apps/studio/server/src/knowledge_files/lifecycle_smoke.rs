@@ -107,7 +107,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             google_client_secret: None,
             bootstrap_subject: None,
             installation: "knowledge-lifecycle".into(),
-            smoke_token: None,
+            smoke_token: Some("knowledge-smoke".into()),
             local_container: false,
             agent_oauth_clients: vec![],
             harness_service_secret: None,
@@ -536,9 +536,95 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             .await
             .is_err()
     );
+    human_creation(&w).await?;
     println!(
         "LIFECYCLE_PROOF {}",
         json!({"decision":decision,"replacement":replacement,"control":control,"binding":binding})
+    );
+    Ok(())
+}
+
+async fn human_creation(w: &World) -> anyhow::Result<()> {
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode},
+    };
+    use tower::ServiceExt;
+
+    let (_, before) = w.files().await?;
+    let id = Uuid::new_v4();
+    let request = json!({"operationId":"human-create","id":id,"title":"Imported reference","content":"# Notes\nHuman-authored knowledge."});
+    let create = |body: Value| {
+        let input = serde_json::from_value(body).unwrap();
+        studio::create_with_storage(&w.state, w.owner, w.project, input, &w.storage)
+    };
+    let token = "k".repeat(43);
+    let csrf = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) VALUES($1,$2,$3,$4,'smoke',now()+interval '1 hour')")
+        .bind(Uuid::new_v4()).bind(w.owner).bind(digest(token.as_bytes())).bind(&csrf).execute(&w.state.pool).await?;
+    let cookie = format!(
+        "studio-session-{}={token}",
+        &digest(b"http://localhost")[..12]
+    );
+    let route = format!("/api/v1/projects/{}/knowledge/documents", w.project);
+    let app = studio::router().with_state(w.state.clone());
+    let http_request = |cookie: &str, csrf: &str| {
+        Request::builder()
+            .method("POST")
+            .uri(&route)
+            .header("content-type", "application/json")
+            .header("origin", "http://localhost")
+            .header("cookie", cookie)
+            .header("x-studio-csrf", csrf)
+            .body(Body::from(request.to_string()))
+            .unwrap()
+    };
+    assert_eq!(
+        app.clone().oneshot(http_request("", &csrf)).await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        app.clone()
+            .oneshot(http_request(&cookie, "wrong"))
+            .await?
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let response = app.oneshot(http_request(&cookie, &csrf)).await?;
+    let status = response.status();
+    let result: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await?)?;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["id"], json!(id));
+    let (_, after) = w.files().await?;
+    assert_eq!(after.len(), before.len() + 1);
+    for file in &before {
+        assert!(
+            after.contains(file),
+            "human creation modified an existing file"
+        );
+    }
+    let reference = w.agent(&w.a, "knowledge.get", json!({"id":id})).await?;
+    assert_eq!(reference["document"]["standing"], "reference");
+    let second = json!({"operationId":"human-next","id":Uuid::new_v4(),"title":"Another reference","content":"Second document"});
+    create(second).await?;
+    let head_after = w.head().await?;
+    assert_eq!(create(request.clone()).await?, result);
+    assert_eq!(w.head().await?, head_after, "retry created a new revision");
+    let mut changed = request.clone();
+    changed["content"] = json!("Changed content");
+    assert!(matches!(create(changed).await, Err(AppError::Conflict(_))));
+    let denied = studio::create_with_storage(
+        &w.state,
+        w.b.actor_id,
+        w.project,
+        serde_json::from_value(request).unwrap(),
+        &w.storage,
+    )
+    .await;
+    assert!(
+        matches!(denied, Err(AppError::Forbidden)),
+        "revoked member created knowledge: {denied:?}"
     );
     Ok(())
 }

@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import "./overlay.css";
 
 type Option = { value: string; label: string; icon?: LucideIcon };
-const viewOptions: Option[] = [{ value: "list", label: "List", icon: List }, { value: "tree", label: "Tree", icon: ListTree }];
+const defaultViewOptions: Option[] = [{ value: "list", label: "List", icon: List }, { value: "tree", label: "Tree", icon: ListTree }];
 
 function ChipGroup({ label, ariaLabel, value, onChange, options, size }: {
   label?: string; ariaLabel: string; value: string; onChange: (value: string) => void;
@@ -33,10 +33,10 @@ function moveFocus(event: KeyboardEvent<HTMLDivElement>) {
   chips[(index + step + chips.length) % chips.length]?.focus();
 }
 
-export function ListDisplay({ group, onGroup, groups, view, onView, label = "", ariaLabel = "Group threads" }: {
-  view?: string; onView?: (value: string) => void;
+export function ListDisplay({ group, onGroup, groups, view, onView, views = defaultViewOptions, viewLabel = "Thread view", label = "", ariaLabel = "Group threads" }: {
+  view?: string; onView?: (value: string) => void; views?: Option[]; viewLabel?: string;
   label?: string; ariaLabel?: string;
-  group: string; onGroup: (value: string) => void; groups: Option[];
+  group?: string; onGroup?: (value: string) => void; groups?: Option[];
 }) {
   return <Popover.Root>
     <Popover.Trigger render={<Button variant="outline" size="sm" className="list-display-trigger" />}>
@@ -45,8 +45,8 @@ export function ListDisplay({ group, onGroup, groups, view, onView, label = "", 
     <Popover.Portal>
       <Popover.Positioner side="bottom" align="end" sideOffset={4} collisionPadding={16} className="list-display-positioner">
         <Popover.Popup className="list-display-popup" onKeyDown={moveFocus}>
-          {view && onView && <ChipGroup label="View" ariaLabel="Thread view" value={view} onChange={onView} options={viewOptions} size="view" />}
-          <ChipGroup label={label || (view ? "Group by" : "")} ariaLabel={ariaLabel} value={group} onChange={onGroup} options={groups} size="option" />
+          {view && onView && <ChipGroup label="View" ariaLabel={viewLabel} value={view} onChange={onView} options={views} size="view" />}
+          {group !== undefined && onGroup && groups && <ChipGroup label={label || (view ? "Group by" : "")} ariaLabel={ariaLabel} value={group} onChange={onGroup} options={groups} size="option" />}
         </Popover.Popup>
       </Popover.Positioner>
     </Popover.Portal>

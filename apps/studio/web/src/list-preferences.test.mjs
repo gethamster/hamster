@@ -17,3 +17,11 @@ test('unavailable storage safely falls back to Pills', () => {
   assert.equal(readListLayout(storage),'cloud');
   assert.equal(saveListLayout(storage,'list'),false);
 });
+test('knowledge grid and table preferences remain separate from artifacts', () => {
+  const values = new Map();
+  const storage = {getItem:key=>values.get(key),setItem:(key,value)=>values.set(key,value)};
+  assert.equal(readListLayout(storage,'studio.knowledge-layout','grid'),'grid');
+  assert.equal(saveListLayout(storage,'table','studio.knowledge-layout'),true);
+  assert.equal(readListLayout(storage,'studio.knowledge-layout','grid'),'table');
+  assert.equal(readListLayout(storage),'cloud');
+});
