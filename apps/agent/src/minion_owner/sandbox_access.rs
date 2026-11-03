@@ -201,6 +201,37 @@ impl SandboxAccess {
     }
 }
 
+fn provider_installed(state: i32, attached: bool) -> Result<bool> {
+    if state == if attached { 3 } else { 5 } {
+        return Ok(true);
+    }
+    ensure!(
+        !matches!(state, 5..=7),
+        "provider installation did not become ready"
+    );
+    Ok(false)
+}
+
+#[cfg(test)]
+mod readiness_tests {
+    use super::provider_installed;
+    #[test]
+    fn persistence_is_not_installation_and_revocation_is_not_attachment() {
+        for state in [0, 1, 2, 4] {
+            assert!(!provider_installed(state, true).unwrap());
+            assert!(!provider_installed(state, false).unwrap());
+        }
+        assert!(provider_installed(3, true).unwrap());
+        assert!(provider_installed(5, false).unwrap());
+        assert!(provider_installed(5, true).is_err());
+        assert!(!provider_installed(3, false).unwrap());
+        for state in [6, 7] {
+            assert!(provider_installed(state, true).is_err());
+            assert!(provider_installed(state, false).is_err());
+        }
+    }
+}
+
 fn phase(value: i32) -> Phase {
     match value {
         1 => Phase::Provisioning,
@@ -282,10 +313,24 @@ impl Placement for SandboxAccess {
                     .await?;
             }
         }
+        let mut targets = desired.iter().map(|name| (name, true)).collect::<Vec<_>>();
+        targets.extend(
+            current
+                .iter()
+                .filter(|name| {
+                    !desired.contains(name)
+                        && (name.starts_with("system-provider-")
+                            || name.starts_with("claude-sub-")
+                            || name.starts_with("openrouter-")
+                            || name.starts_with("tuara-")
+                            || installation == Some(name.as_str()))
+                })
+                .map(|name| (name, false)),
+        );
         // Attachment persistence precedes supervisor installation. A new exec
         // must not publish an empty provider snapshot while that install races.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-        for provider in desired {
+        for (provider, attached) in targets {
             loop {
                 let status: ProviderStatusResponse = self
                     .rpc(authority, Some(id))
@@ -300,13 +345,9 @@ impl Placement for SandboxAccess {
                     )
                     .await?;
                 let state = status.status.context("provider readiness missing")?.state;
-                if state == 3 {
+                if provider_installed(state, attached)? {
                     break;
                 }
-                ensure!(
-                    !matches!(state, 5..=7),
-                    "provider installation did not become ready"
-                );
                 ensure!(
                     tokio::time::Instant::now() < deadline,
                     "provider installation timed out"

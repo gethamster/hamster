@@ -7,6 +7,7 @@ mod build;
 mod gateway;
 mod github_app;
 mod identity;
+mod integrations;
 mod layout;
 mod leftovers;
 mod login;
