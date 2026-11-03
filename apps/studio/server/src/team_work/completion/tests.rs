@@ -140,8 +140,36 @@ async fn exercise(state: &AppState, issuer: &str) -> anyhow::Result<()> {
         &commit,
     )
     .await?;
-    let args = json!({"operationId":"complete-result","summary":"137 * 29 = 3973","validationRuns":["arithmetic-check"],"_minionBinding":binding});
+    let binding = recover(state, thread, binding).await?;
+    let stale = json!({"operationId":"complete-result","summary":"137 * 29 = 3973","validationRuns":["arithmetic-check"],"_minionBinding":binding});
+    match super::super::native(state, &context, "team.complete", stale).await {
+        Err(AppError::Conflict(message)) => {
+            assert!(
+                message.contains("Rerun validation in the recovered environment"),
+                "{message}"
+            )
+        }
+        other => panic!("pre-recovery validation completed recovered work: {other:?}"),
+    }
+    record(
+        state,
+        &context,
+        binding,
+        "arithmetic-check-recovered",
+        json!(0),
+        Value::Null,
+        &commit,
+    )
+    .await?;
+    let args = json!({"operationId":"complete-result","summary":"137 * 29 = 3973","validationRuns":["arithmetic-check","arithmetic-check-recovered"],"_minionBinding":binding});
     let first = super::super::native(state, &context, "team.complete", args.clone()).await?;
+    let reconciled: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+        "SELECT reconciled_at FROM team_delivery_recoveries WHERE thread_id=$1 AND generation=2",
+    )
+    .bind(thread)
+    .fetch_one(&state.pool)
+    .await?;
+    assert!(reconciled.is_some(), "completion reconciles the recovery");
     assert_eq!(first["state"], "completed");
     assert_eq!(first["results"].as_array().unwrap().len(), 1);
     let receipt = &first["results"][0];
@@ -191,6 +219,23 @@ async fn exercise(state: &AppState, issuer: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A replacement as the lifecycle owner records it: generation 2 in a new sandbox,
+/// generation 1's binding revoked, its validation runs kept.
+async fn recover(state: &AppState, thread: Uuid, lost: Uuid) -> anyhow::Result<Uuid> {
+    let binding = Uuid::new_v4();
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("UPDATE team_delivery_bindings SET state='revoked',revoked_at=now(),revoke_reason='provider_lost' WHERE id=$1")
+        .bind(lost).execute(&mut *tx).await?;
+    sqlx::query("UPDATE team_delivery_environments SET phase='active',generation=2,sandbox_id='sandbox-2' WHERE thread_id=$1")
+        .bind(thread).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,2,'sandbox-2','result-test','http://127.0.0.1:1/')")
+        .bind(binding).bind(thread).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO team_delivery_recoveries(thread_id,generation,lost_generation,lost_sandbox_id,sandbox_id,restarted,lost_at,capture_window_seconds,capture_bound_seconds,within_bound) VALUES($1,2,1,'sandbox','sandbox-2',false,now(),0,120,true)")
+        .bind(thread).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(binding)
+}
+
 /// Records a run through the same operation the thread environment's runtime uses.
 async fn record(
     state: &AppState,
@@ -201,7 +246,12 @@ async fn record(
     missing: Value,
     commit: &str,
 ) -> AppResult<Value> {
-    let args = json!({"operationId":id,"generation":1,"command":["python3","-m","pytest","-q"],
+    let generation: i64 =
+        sqlx::query_scalar("SELECT generation FROM team_delivery_bindings WHERE id=$1")
+            .bind(binding)
+            .fetch_one(&state.pool)
+            .await?;
+    let args = json!({"operationId":id,"generation":generation,"command":["python3","-m","pytest","-q"],
         "exitCode":exit,"missingToolchain":missing,
         "revisions":{"/sandbox/app":{"commit":commit,"dirty":false}},
         "environment":{"toolchain":"/usr/bin/python3","toolchainVersion":"Python 3.12.3","os":"Ubuntu 24.04"},

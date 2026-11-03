@@ -131,6 +131,42 @@ async fn commit(
     let count = bounded(args, "count", 1..=MAX_PARTS)?;
     let size = bounded(args, "size", 1..=MAX_BYTES)?;
     let repositories = repositories(args)?;
+    let mut tx = state.pool.begin().await?;
+    // A digest already committed had its parts verified then, and they stay while
+    // its row exists (pruning removes only parts without a checkpoint row). The
+    // row lock keeps a concurrent commit from pruning it before the upsert, so an
+    // unchanged re-commit only records when this work was last captured.
+    let known: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_code_checkpoints WHERE thread_id=$1 AND digest=$2 AND size=$3 AND parts=$4 FOR UPDATE)")
+        .bind(binding.thread).bind(digest).bind(size).bind(count)
+        .fetch_one(&mut *tx).await?;
+    if !known {
+        verify(state, storage, binding, digest, count, size).await?;
+    }
+    let id: Uuid = sqlx::query_scalar("INSERT INTO team_code_checkpoints(id,thread_id,digest,size,parts,generation,sandbox_id,repositories) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (thread_id,digest) DO UPDATE SET generation=excluded.generation,sandbox_id=excluded.sandbox_id,repositories=excluded.repositories,created_at=now() RETURNING id")
+        .bind(Uuid::new_v4()).bind(binding.thread).bind(digest).bind(size).bind(count)
+        .bind(binding.generation).bind(&binding.sandbox_id).bind(repositories)
+        .fetch_one(&mut *tx).await?;
+    let orphans = prune(&mut tx, binding.thread).await?;
+    tx.commit().await?;
+    for object in orphans {
+        if let Ok(object) = serde_json::from_value(object) {
+            // ponytail: best effort; the bucket's noncurrent-version lifecycle reclaims the rest.
+            let _ = storage.delete(&object).await;
+        }
+    }
+    Ok(json!({"checkpointId":id,"digest":digest,"size":size}))
+}
+
+/// A first commit: every part is present and the stored bytes, read back, are
+/// exactly the archive the minion hashed.
+async fn verify(
+    state: &AppState,
+    storage: &Storage,
+    binding: &minion::Binding,
+    digest: &str,
+    count: i64,
+    size: i64,
+) -> AppResult<()> {
     let parts = sqlx::query("SELECT part,size,object FROM team_code_checkpoint_parts WHERE thread_id=$1 AND digest=$2 ORDER BY part")
         .bind(binding.thread).bind(digest).fetch_all(&state.pool).await?;
     let complete = parts.len() as i64 == count
@@ -144,7 +180,6 @@ async fn commit(
             "Checkpoint parts are missing; upload every part before committing.".into(),
         ));
     }
-    // The stored bytes, read back, must be exactly the archive the minion hashed.
     let mut hasher = Sha256::new();
     for row in &parts {
         let object = serde_json::from_value(row.get("object")).map_err(anyhow::Error::from)?;
@@ -155,24 +190,19 @@ async fn commit(
             "Checkpoint parts do not match the archive digest.".into(),
         ));
     }
-    let mut tx = state.pool.begin().await?;
-    let id: Uuid = sqlx::query_scalar("INSERT INTO team_code_checkpoints(id,thread_id,digest,size,parts,generation,sandbox_id,repositories) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (thread_id,digest) DO UPDATE SET generation=excluded.generation,sandbox_id=excluded.sandbox_id,repositories=excluded.repositories,created_at=now() RETURNING id")
-        .bind(Uuid::new_v4()).bind(binding.thread).bind(digest).bind(size).bind(count)
-        .bind(binding.generation).bind(&binding.sandbox_id).bind(repositories)
-        .fetch_one(&mut *tx).await?;
+    Ok(())
+}
+
+/// Keep the latest checkpoints; parts of pruned ones, and uploads abandoned for
+/// an hour, go too. Parts of a checkpoint that still has a row are never removed.
+async fn prune(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    thread: Uuid,
+) -> AppResult<Vec<Value>> {
     sqlx::query("DELETE FROM team_code_checkpoints WHERE thread_id=$1 AND id NOT IN (SELECT id FROM team_code_checkpoints WHERE thread_id=$1 ORDER BY created_at DESC LIMIT $2)")
-        .bind(binding.thread).bind(KEEP).execute(&mut *tx).await?;
-    // Parts of pruned checkpoints, and uploads abandoned for an hour, go too.
-    let orphans: Vec<Value> = sqlx::query_scalar("DELETE FROM team_code_checkpoint_parts p WHERE p.thread_id=$1 AND p.created_at<now()-interval '1 hour' AND NOT EXISTS (SELECT 1 FROM team_code_checkpoints c WHERE c.thread_id=p.thread_id AND c.digest=p.digest) RETURNING p.object")
-        .bind(binding.thread).fetch_all(&mut *tx).await?;
-    tx.commit().await?;
-    for object in orphans {
-        if let Ok(object) = serde_json::from_value(object) {
-            // ponytail: best effort; the bucket's noncurrent-version lifecycle reclaims the rest.
-            let _ = storage.delete(&object).await;
-        }
-    }
-    Ok(json!({"checkpointId":id,"digest":digest,"size":size}))
+        .bind(thread).bind(KEEP).execute(&mut **tx).await?;
+    Ok(sqlx::query_scalar("DELETE FROM team_code_checkpoint_parts p WHERE p.thread_id=$1 AND p.created_at<now()-interval '1 hour' AND NOT EXISTS (SELECT 1 FROM team_code_checkpoints c WHERE c.thread_id=p.thread_id AND c.digest=p.digest) RETURNING p.object")
+        .bind(thread).fetch_all(&mut **tx).await?)
 }
 
 /// The checkpoint a generation booting in `sandbox` should restore: the thread's

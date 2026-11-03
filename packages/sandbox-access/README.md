@@ -92,6 +92,16 @@ Provision the tenant namespaces, its internal Studio TLS endpoint and
 }
 ```
 
+This body and the service configuration both reject unknown fields, and
+tenant-manager sends this body. Ship a new request field here before
+tenant-manager sends it, and stop sending a field from tenant-manager before it
+is removed here. A renamed request field or configuration key breaks enrollment
+in either order until both sides run the new names, so release it as one change
+window: deploy the access image with its matching configuration, deploy the
+matching tenant-manager immediately after, then create one tenant and confirm
+that enrollment succeeds. Merged source on both sides does not prove the
+deployment; check the source revision of each running image.
+
 Placement is derived from the tenant path parameter. Supplied placement fields
 must match; arbitrary namespaces and destinations are rejected. Workspace IDs
 retain the full valid tenant ID. IDs over 55 characters use the first 24 hex
