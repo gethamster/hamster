@@ -8,7 +8,7 @@ import { PillPicker } from "./components/PillPicker";
 import { SettingsPanel, type SettingsPage } from "./SettingsPanel";
 import { pendingProviderConnectionKey } from "./auth/identity-client";
 import { conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
-import { descriptionLine, recordStateLabels, statusGroupOrder, threadListPresentation } from "./thread-list-presentation.mjs";
+import { descriptionLine, recordAttentionState, recordStateLabels, recordStatusGroup, statusGroupOrder, threadListPresentation } from "./thread-list-presentation.mjs";
 import { withinTextLimit } from "./text-limit.mjs";
 import { ListRow } from "./components/ListRow";
 import { EmptyList } from "./components/EmptyList";
@@ -193,9 +193,11 @@ function WorkspaceApp() {
   const matchingIds=new Set<string>(filterThreads(listItems,filter,query).map((row:any)=>row.id));
   const visible:any[]=projectThreadList(listItems,"list",listPreference.type,matchingIds).map((entry:any)=>entry.row);
   const grouped:Map<string,any[]>=visible.reduce((result:Map<string,any[]>,item:any)=>{const label=group==="Status"?item.status:group==="Type"?threadTypeGroup(item):"";result.set(label,[...(result.get(label)||[]),item]);return result;},new Map());
-  // Under Type, goals and initiatives join their type groups; otherwise they follow the threads.
-  const recordsInTypeGroups=group==="Type"&&listPreference.view!=="tree";
-  const groupLabels=group==="Status"?statusGroupOrder(grouped):group==="Type"?[...new Set([...grouped.keys(),...(recordsInTypeGroups?visibleNativeRecords.map(recordTypeGroup):[])])].sort(compareTypeGroups):[...grouped.keys()];
+  // Goals and initiatives join the chosen groups (their type, or their status); otherwise they follow the threads.
+  const recordGroup=listPreference.view==="tree"?null:group==="Type"?recordTypeGroup:group==="Status"?recordStatusGroup:null;
+  const statusRanking=new Map(grouped);
+  if(recordGroup===recordStatusGroup)for(const record of visibleNativeRecords){const label=recordStatusGroup(record);statusRanking.set(label,[...(statusRanking.get(label)||[]),{state:recordAttentionState(record)}]);}
+  const groupLabels=group==="Status"?statusGroupOrder(statusRanking):group==="Type"?[...new Set([...grouped.keys(),...(recordGroup?visibleNativeRecords.map(recordTypeGroup):[])])].sort(compareTypeGroups):[...grouped.keys()];
   const nativeRow=(record:any)=><ListRow key={record.id} icon={intelligenceRecordIcon(record.kind)} title={record.title} subtitle={descriptionLine(record.body,record.title)} trailing={recordStateLabels[record.data?.state as keyof typeof recordStateLabels]??""} onClick={()=>openNativeRecord(record.id)}/>;
   function startThread(kind:ThreadKind="work",parent:string|null=null){setNativeRecordId(null);setIdea(kind==="work"&&!parent?"":`/${kind==="work"?"brief":kind} `);setCreateError("");setNewParent(parent);history.replaceState(null,"",window.location.pathname);setSection("Threads");setCreating(true);setSelected(null);setRecordTarget(null);}
   async function create(){
@@ -322,10 +324,9 @@ function WorkspaceApp() {
                   /></div>
                 );
               })}
-              {recordsInTypeGroups && visibleNativeRecords.filter(record => recordTypeGroup(record) === label).map(nativeRow)}
+              {recordGroup && visibleNativeRecords.filter(record => recordGroup(record) === label).map(nativeRow)}
               </section>)}
-              {!recordsInTypeGroups && visibleNativeRecords.length > 0 && <section className="thread-list-group">
-                {group === "Status" && listPreference.view !== "tree" && <h2>Goals and initiatives</h2>}
+              {!recordGroup && visibleNativeRecords.length > 0 && <section className="thread-list-group">
                 {visibleNativeRecords.map(nativeRow)}
               </section>}
               {intelligence.error&&<p role="alert">{intelligence.error}</p>}
