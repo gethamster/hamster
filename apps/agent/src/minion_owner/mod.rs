@@ -671,6 +671,11 @@ impl Owner {
                 .upload(&authority, name, id, &files.path(file), &remote)
                 .await?;
         }
+        // A replacement sandbox continues the thread's code from its last checkpoint.
+        if let Some(thread) = binding.thread_id() {
+            self.place_code_checkpoint(thread, &authority, name, id, &files, activation)
+                .await?;
+        }
         // A thread minion starts with the published knowledge tree at its delegation's bound
         // revision (ADR 0008).
         if let Some(thread) = binding.thread_id() {
@@ -704,6 +709,55 @@ impl Owner {
                 ..r
             })?;
         }
+        Ok(())
+    }
+
+    /// System names a checkpoint only when it came from another sandbox, so this
+    /// one is fresh. Parts are fetched and uploaded one by one, before `ready`.
+    async fn place_code_checkpoint(
+        &self,
+        thread: &str,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        files: &boot::Files,
+        activation: &Value,
+    ) -> Result<()> {
+        let Some(checkpoint) = activation.get("codeCheckpoint").filter(|c| c.is_object()) else {
+            return Ok(());
+        };
+        let checkpoint_id = text(checkpoint, "id")?;
+        let count = checkpoint["parts"]
+            .as_u64()
+            .context("checkpoint part count")?;
+        anyhow::ensure!(
+            (1..=crate::code_checkpoint::MAX_PARTS as u64).contains(&count),
+            "checkpoint part count out of range"
+        );
+        let mut parts = Vec::new();
+        for part in 0..count {
+            parts.push(
+                self.api(
+                    json!({"action": "thread_code_checkpoint", "threadId": thread,
+                    "checkpointId": checkpoint_id, "part": part}),
+                )
+                .await?,
+            );
+        }
+        boot::write_code_checkpoint(files, checkpoint, &parts)?;
+        self.placement
+            .upload_tree(
+                authority,
+                name,
+                id,
+                &files.path("code"),
+                "/sandbox/.system-minion/boot/code",
+            )
+            .await?;
+        self.store.record(
+            json!({"event": "code_checkpoint_placed", "threadId": thread,
+            "checkpointId": checkpoint_id, "bytes": checkpoint["size"], "parts": count}),
+        );
         Ok(())
     }
 

@@ -512,6 +512,11 @@ pub async fn execute(
                 .await
                 .map_err(|e| anyhow::anyhow!(e.to_string()))?
                 .context("Draft checkpoint missing; suspension refused")?;
+            // The stopped sandbox keeps its files; the checkpoint covers it being
+            // deleted while asleep. Suspension is not refused when it fails.
+            let code = crate::code_checkpoint::save(&client, true)
+                .await
+                .unwrap_or_else(|error| json!({"saved":false,"error":format!("{error:#}")}));
             let receipt = client
                 .execute(
                     "team.suspend",
@@ -521,7 +526,7 @@ pub async fn execute(
                 )
                 .await?;
             return Ok(
-                json!({"suspensionRequested":true,"draftPublished":false,"receipt":receipt,"sandboxId":binding.sandbox_id}),
+                json!({"suspensionRequested":true,"draftPublished":false,"receipt":receipt,"sandboxId":binding.sandbox_id,"codeCheckpoint":code}),
             );
         }
         drop(ownership);

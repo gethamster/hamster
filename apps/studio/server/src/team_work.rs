@@ -12,6 +12,7 @@ use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
 mod attention;
+mod code_checkpoint;
 mod completion;
 
 // A locked, delayed, blocked or exhausted predecessor remains an ordering barrier.
@@ -366,6 +367,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 "team.workspace"
                     | "team.suspend"
                     | "team.coding"
+                    | "team.code_checkpoint"
                     | "team.progress"
                     | "team.complete"
                     | "team.question"
@@ -401,6 +403,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 | "team.workspace"
                 | "team.suspend"
                 | "team.coding"
+                | "team.code_checkpoint"
         )
     });
     Ok(())
@@ -428,6 +431,11 @@ pub(crate) async fn native(
     let binding = minion_binding(state, &args, thread).await?;
     if operation == "team.get" {
         return status(state, context.actor_id, context.organization_id, thread).await;
+    }
+    // Uploads run outside the thread lock: they touch only checkpoint receipts.
+    if operation == "team.code_checkpoint" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        return code_checkpoint::save(state, binding, &args).await;
     }
     let mut tx = state.pool.begin().await?;
     state
