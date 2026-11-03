@@ -2,8 +2,9 @@
 //!
 //! A project commits `.system/sandbox.Dockerfile` (`ARG BASE` / `FROM ${BASE}`; the
 //! build context is the repository root). The recipe installs the toolchain and
-//! dependencies and places the project at [`APP_DIR`]. The result is recorded in a
-//! registry file (`snapshots.json`) that sandbox access and the minion owner read.
+//! fills dependency caches under `/sandbox` from the lockfiles; a project without a
+//! linked repository also places its source at [`APP_DIR`]. The result is recorded in
+//! a registry file (`snapshots.json`) that sandbox access and the minion owner read.
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -16,7 +17,8 @@ use std::{
 };
 use uuid::Uuid;
 
-/// Where the recipe must place the project inside the image.
+/// Where a project without a linked repository places its source inside the image
+/// (the thread image ships an example application there).
 pub const APP_DIR: &str = "/usr/local/share/system-minion/app";
 /// The entrypoint the base image provides; a snapshot must keep it.
 pub const ENTRYPOINT: &str = "/usr/local/bin/system-minion-entry";
