@@ -1,9 +1,3 @@
-.signals-page {
-  min-height: calc(var(--page-shell-height) - var(--page-top) - var(--page-bottom) - 2 * var(--page-shell-border));
-  display: flex;
-  flex-direction: column;
-}
-.signals-page > section { flex: 1; }
 .telemetry-view { display: flex; flex-direction: column; gap: var(--space-5); min-height: 16rem; min-width: 0; }
 .telemetry-view > :is(.panel-content-header, .page-header) { flex-shrink: 0; margin-bottom: 0; }
 .telemetry-view .list-panel-toolbar { margin: 0; }

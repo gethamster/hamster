@@ -2,7 +2,7 @@ import { OrganizationAdmin, type OrganizationPage } from "./admin/OrganizationAd
 import { isOrganizationPage } from "./admin/admin-types";
 import { useEffect, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
-import { Activity, Radio, BadgeCheck, Building2, Clock, CloudDownload, Cpu, SlidersHorizontal, Fingerprint, Folder, GitBranch, History, Monitor, Moon, Plug, Shield, Sun, SunMoon, UserRound, Users, X, type LucideIcon } from "lucide-react";
+import { Radio, BadgeCheck, Building2, Clock, CloudDownload, Cpu, SlidersHorizontal, Fingerprint, Folder, GitBranch, History, Monitor, Moon, Plug, Shield, Sun, SunMoon, UserRound, Users, X, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -23,7 +23,7 @@ import { AccountSecurity } from "./AccountSecurity";
 import { TelemetrySettings } from "./TelemetrySettings";
 import { SystemUpdates } from "./SystemUpdates";
 
-export type SettingsPage = "telemetry" | "signals" | "github" | "github-organization" | "updates" | "appearance" | "security" | "identity" | "agents" | "routines" | "providers" | "models" | OrganizationPage;
+export type SettingsPage = "telemetry" | "github" | "github-organization" | "updates" | "appearance" | "security" | "identity" | "agents" | "routines" | "providers" | "models" | OrganizationPage;
 type SettingsNavItem = { id: SettingsPage; label: string; icon: LucideIcon };
 const personalPages: SettingsNavItem[] = [
   { id: "appearance", label: "Appearance", icon: SunMoon },
@@ -42,7 +42,6 @@ const organizationPages: SettingsNavItem[] = [
   { id: "activity", label: "Activity", icon: History },
   { id: "github-organization", label: "GitHub", icon: GitBranch },
   { id: "telemetry", label: "Telemetry", icon: Radio },
-  { id: "signals", label: "Signals", icon: Activity },
 ];
 const installationPages: SettingsNavItem[] = [{ id: "updates", label: "Updates", icon: CloudDownload }];
 
@@ -99,7 +98,6 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
           <PageContent spacing="responsive" align="start">
             {isOrganizationPage(page) && orgId && <OrganizationAdmin orgId={orgId} page={page} />}
             {open && page === "telemetry" && orgId && <TelemetrySettings orgId={orgId} />}
-            {open && page === "signals" && orgId && <TelemetrySettings orgId={orgId} signals />}
             {open && page === "updates" && <SystemUpdates />}
             {open && page === "security" && <AccountSecurity />}
             {open && page === "identity" && orgId && <IdentitySettings orgId={orgId} />}
