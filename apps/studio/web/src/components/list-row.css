@@ -23,8 +23,8 @@
 .list-row-trailing { flex: 0 0 auto; max-width: 35%; white-space: normal; text-align: right; font-size: var(--text-meta); line-height: var(--text-meta--line-height); color: var(--text-muted); }
 
 .list-row-single-line .list-row-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* v1 list rows hover on the opaque soft fill, not the translucent ghost hover. */
-.list-row:hover { background: var(--hover-solid); }
+/* v1 list rows hover on the opaque soft fill, not the translucent ghost hover; keyboard focus matches it (no ring). */
+.list-row:is(:hover, :focus-visible) { background: var(--hover-solid); }
 /* Phones: the status stacks under the content instead of squeezing the title into a narrow column. */
 @media (max-width: 600px) {
   .list-row { flex-wrap: wrap; row-gap: var(--space-0_5); }
