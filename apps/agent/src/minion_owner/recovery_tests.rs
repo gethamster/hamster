@@ -573,7 +573,7 @@ async fn provider_revisions_converge_only_after_serving_and_retry_until_acknowle
         let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle(action, 200)]).await;
         let health = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/healthz"))
+            .and(path("/eve/v1/health"))
             .respond_with(ResponseTemplate::new(200))
             .mount(&health)
             .await;

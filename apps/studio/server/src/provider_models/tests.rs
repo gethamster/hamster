@@ -72,6 +72,18 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         external_grant_id: None,
         capabilities: vec![],
     };
+    unsafe {
+        std::env::remove_var("STUDIO_SANDBOX_ACCESS_TENANT");
+    }
+    assert!(
+        selection::for_scope(&state, &default_context, true, "system")
+            .await
+            .is_err(),
+        "an existing model choice must fail closed when installation placement is missing"
+    );
+    unsafe {
+        std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "model-settings-test");
+    }
     assert!(
         selection::for_scope(&state, &default_context, false, "system")
             .await?
@@ -183,6 +195,15 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         selection::for_scope(&state, &context, true, "delivery")
             .await?
             .is_none()
+    );
+    unsafe {
+        std::env::remove_var("STUDIO_SANDBOX_ACCESS_TENANT");
+    }
+    assert!(
+        selection::for_scope(&state, &context, true, "system")
+            .await?
+            .is_none(),
+        "installations without provider choices retain their existing model transport"
     );
     Ok(())
 }

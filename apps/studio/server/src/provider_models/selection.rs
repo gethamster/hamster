@@ -54,6 +54,19 @@ pub(super) async fn for_scope(
     private: bool,
     role: &str,
 ) -> AppResult<Option<Selection>> {
+    if studio_core::env::var_os("STUDIO_SANDBOX_ACCESS_TENANT").is_none() {
+        let configured: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM provider_model_defaults)")
+                .fetch_one(&state.pool)
+                .await?;
+        return if configured {
+            Err(AppError::Unavailable(
+                "Model settings are unavailable.".into(),
+            ))
+        } else {
+            Ok(None)
+        };
+    }
     let row=sqlx::query("SELECT d.connection_id,d.model_id,p.library_id,p.slot,p.provider_name,p.state,p.selected,p.revision,p.scope,p.owner_user_id FROM provider_model_defaults d JOIN provider_connections p ON p.id=d.connection_id WHERE d.tenant_id=$1 AND d.role IN ($2,'system') AND (d.scope='instance' OR (d.scope='personal' AND d.owner_user_id=$3 AND $4)) ORDER BY CASE d.scope WHEN 'personal' THEN 0 ELSE 1 END,CASE WHEN d.role=$2 THEN 0 ELSE 1 END LIMIT 1")
         .bind(tenant()?).bind(role).bind(context.actor_id).bind(private).fetch_optional(&state.pool).await?;
     let Some(row) = row else { return Ok(None) };

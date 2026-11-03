@@ -298,8 +298,28 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         )
         .await
         .status(),
-        StatusCode::SERVICE_UNAVAILABLE
+        StatusCode::BAD_REQUEST
     );
+    // Subscription credentials come only from the server-owned sign-in completion.
+    let user = CurrentUser {
+        user_id: actor,
+        session_id: sqlx::query_scalar("SELECT id FROM browser_sessions WHERE user_id=$1 LIMIT 1")
+            .bind(actor)
+            .fetch_one(&pool)
+            .await?,
+    };
+    let replacement = |revision| mutations::Replace {
+        revision,
+        scope: None,
+        values: std::collections::BTreeMap::from([(
+            "token".into(),
+            "sk-ant-oat01-synthetic-reconnect".into(),
+        )]),
+    };
+    assert!(matches!(
+        mutations::replace_oauth_connection(&state, &user, legacy, replacement(1)).await,
+        Err(AppError::Unavailable(_))
+    ));
     let row = sqlx::query("SELECT * FROM provider_connections WHERE id=$1")
         .bind(legacy)
         .fetch_one(&pool)
@@ -311,19 +331,10 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         row.get::<Option<String>, _>("legacy_kind").as_deref(),
         Some("claude")
     );
-    assert_eq!(
-        http(
-            &app,
-            &format!("/api/v1/providers/{legacy}/credentials"),
-            json!({"revision":2,"values":{"token":"sk-ant-oat01-synthetic-reconnect"}}),
-            None,
-            &cookie,
-            csrf
-        )
-        .await
-        .status(),
-        StatusCode::SERVICE_UNAVAILABLE
-    );
+    assert!(matches!(
+        mutations::replace_oauth_connection(&state, &user, legacy, replacement(2)).await,
+        Err(AppError::Unavailable(_))
+    ));
     let revision: i64 = sqlx::query_scalar("SELECT revision FROM provider_connections WHERE id=$1")
         .bind(legacy)
         .fetch_one(&pool)

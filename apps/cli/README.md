@@ -62,7 +62,7 @@ Setting the identity variables (`SYSTEM_*_IDENTITY_FILE` and the
 in your shell or `.env` uses that identity service instead.
 
 Requires Docker (OrbStack or Docker Desktop) and Node. It downloads
-OpenShell 0.1.6-system.1 on first run, verifying the published archive digests.
+OpenShell 0.1.6-system.3 on first run, verifying the published archive digests.
 The tools live in a versioned state directory. `SUPABUILD_OPENSHELL_BIN` can select
 an explicit directory containing both tools at that qualified version; an older
 binary on `PATH` is not selected.
