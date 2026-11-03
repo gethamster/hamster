@@ -143,7 +143,7 @@ async fn schedule(state: &AppState, binding: &Binding) -> AppResult<()> {
    "grantId":binding.grant_id,"targetId":binding.target_id,"targetVersion":version,"action":"agent.invoke",
    "operationId":operation,"arguments":{"prompt":prompt,"readOnly":true,"signalsDiagnosis":id},
    "workRef":{"signalsInvestigationId":id},"maxTokens":16000,"maxAttempts":1,"deadline":deadline,
-   "budgetKind":"bounded_calls","maxModelCalls":8,"maxInputBytes":65536,"maxOutputBytes":16384
+   "budgetKind":"bounded_calls","maxModelCalls":8,"maxInputBytes":524288,"maxOutputBytes":65536
   })).await?;
     }
     Ok(())
