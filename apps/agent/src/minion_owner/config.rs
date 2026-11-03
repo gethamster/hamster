@@ -23,6 +23,8 @@ pub struct Config {
     pub ingress_url: String,
     pub vault_dir: PathBuf,
     pub first_port: u16,
+    /// The first owner-local port of the System relay tunnels; it counts up.
+    pub relay_first_port: u16,
     pub interval_ms: u64,
     pub identity_file: PathBuf,
     pub identity: system_identity::ServiceClient,
@@ -31,7 +33,7 @@ pub struct Config {
 const USAGE: &str = "system-agent minion-owner --runtime DIR --sandbox-access URL --workspace NAME \
 --policy PATH --workspace-policy PATH \
 --system-url URL --ingress-listen ADDR --ingress-url URL [--sandbox-access-ca PATH] [--model-provider NAME] \
-[--first-port N] [--interval-ms N]  \
+[--first-port N] [--relay-first-port N] [--interval-ms N]  \
 (SYSTEM_SERVICE_IDENTITY_FILE names the sandbox-owner principal's private OIDC configuration)";
 
 fn absolute(value: String, what: &str) -> Result<PathBuf> {
@@ -95,6 +97,9 @@ impl Config {
             first_port: values
                 .remove("first-port")
                 .map_or(Ok(18810), |v| v.parse())?,
+            relay_first_port: values
+                .remove("relay-first-port")
+                .map_or(Ok(19000), |v| v.parse())?,
             interval_ms: values
                 .remove("interval-ms")
                 .map_or(Ok(1000), |v| v.parse())?,

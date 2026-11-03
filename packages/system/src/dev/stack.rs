@@ -310,6 +310,8 @@ fn owner(layout: &Layout, _secrets: &Secrets, artifacts: &Artifacts) -> Command 
             &format!("http://127.0.0.1:{}", ports().studio),
             "--first-port",
             &ports().sandbox_forwards.to_string(),
+            "--relay-first-port",
+            &ports().relays.to_string(),
         ]);
     owner
 }

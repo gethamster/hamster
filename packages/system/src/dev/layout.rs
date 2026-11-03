@@ -64,6 +64,7 @@ impl Slot {
             chief: shift(base.chief),
             ingress: shift(base.ingress),
             sandbox_forwards: shift(base.sandbox_forwards),
+            relays: shift(base.relays),
             web: shift(base.web),
             identity: shift(base.identity),
             sandbox_access: shift(base.sandbox_access),
@@ -116,6 +117,8 @@ pub struct Ports {
     pub ingress: u16,
     /// The first port the lifecycle owner forwards to sandboxes; it counts up.
     pub sandbox_forwards: u16,
+    /// The first owner-local port of the System relay tunnels; it counts up.
+    pub relays: u16,
     pub web: u16,
     pub identity: u16,
     pub sandbox_access: u16,
@@ -132,6 +135,7 @@ impl Ports {
         chief: 28801,
         ingress: 28793,
         sandbox_forwards: 28810,
+        relays: 19000,
         web: 28765,
         identity: 28783,
         sandbox_access: 28796,
@@ -339,7 +343,8 @@ mod tests {
         let mut seen = BTreeSet::new();
         for number in 0..=MAX_SLOT {
             let ports = Slot(number).ports();
-            let forwards = ports.sandbox_forwards..ports.sandbox_forwards + 150;
+            let forwards = (ports.sandbox_forwards..ports.sandbox_forwards + 150)
+                .chain(ports.relays..ports.relays + 150);
             for port in ports
                 .all()
                 .map(|(_, port)| port)
