@@ -1292,33 +1292,33 @@
     "developer-preview": {
       "components": {
         "agent": {
-          "version": "c2492dcd28cfa13412c1f6c3f390b10effe8048e",
-          "source_commit": "c2492dcd28cfa13412c1f6c3f390b10effe8048e",
+          "version": "fd335fc1aa02a7bc634b19d1a9ebff2b00a31844",
+          "source_commit": "fd335fc1aa02a7bc634b19d1a9ebff2b00a31844",
           "artifacts": {
             "docker-linux-arm64": {
-              "bytes": 75374079,
-              "sha256": "b3d4261b79d2651297d65ddb95b4a75ef588a81d40c612b2f041fb87bd7e6b87",
-              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.19-rc.1/system-docker-linux-arm64-agent-b3d4261b79d26512.tar.gz"
+              "bytes": 76349119,
+              "sha256": "e3d765bc3b9f81f2f512d10b2a5667c9d781a763c8310806f42c897265c7b459",
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.36/system-docker-linux-arm64-agent-e3d765bc3b9f81f2.tar.gz"
             },
             "kubernetes-linux-x86_64": {
-              "uri": "oci://us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/dashboard/native-agent@sha256:d894a1f7f069da30d9b20d2b6c428f6e52782528c918eb752d8603895b383b98",
-              "sha256": "d894a1f7f069da30d9b20d2b6c428f6e52782528c918eb752d8603895b383b98",
+              "uri": "oci://us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/dashboard/native-agent@sha256:f051daf5f2a9461c074604089c9f42a944d19e9dd921a9a3e1c1b029a92a71de",
+              "sha256": "f051daf5f2a9461c074604089c9f42a944d19e9dd921a9a3e1c1b029a92a71de",
               "bytes": 953
             },
             "local-darwin-arm64": {
-              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.19-rc.1/system-native-local-darwin-arm64-agent-91f59db90375da14.tar.gz",
-              "sha256": "91f59db90375da14c3a6ac104be8554e316201d6eb8891400f596ce80d99f914",
-              "bytes": 34155148
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.36/system-native-local-darwin-arm64-agent-f5bd6a4e3dca9ebf.tar.gz",
+              "sha256": "f5bd6a4e3dca9ebf9c20560ee6c479518361977df0bd33eb194ca6f7bceca5e2",
+              "bytes": 34746278
             },
             "local-linux-x86_64": {
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.19-rc.1-linux/system-native-local-linux-x86_64-agent-4d91b68cef3fa2b1.tar.gz",
-              "sha256": "4d91b68cef3fa2b1278c348421b11bb6597244fb22bf88e6c2f4ad4d5353085f",
-              "bytes": 39781313
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.36-linux/system-native-local-linux-x86_64-agent-181c49bc58486a22.tar.gz",
+              "sha256": "181c49bc58486a22f670cfa87289c458046b9a0744e1059ab53660577868626f",
+              "bytes": 40216465
             },
             "standalone-linux-x86_64": {
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.19-rc.1/agent-48b8a6a8844ac421.tar.gz",
-              "sha256": "48b8a6a8844ac421afa2fa291fd3d7dd8b459d7752b15f692909b714f8762c62",
-              "bytes": 37541960
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.36/agent-a989a6e8ffa692c3.tar.gz",
+              "sha256": "a989a6e8ffa692c3adb50879e813904c753ea1a58300a7e251f499cb09f861ca",
+              "bytes": 37989715
             }
           }
         },
@@ -1622,33 +1622,33 @@
           }
         },
         "studio": {
-          "version": "c2492dcd28cfa13412c1f6c3f390b10effe8048e",
-          "source_commit": "c2492dcd28cfa13412c1f6c3f390b10effe8048e",
+          "version": "fd335fc1aa02a7bc634b19d1a9ebff2b00a31844",
+          "source_commit": "fd335fc1aa02a7bc634b19d1a9ebff2b00a31844",
           "artifacts": {
             "docker-linux-arm64": {
-              "bytes": 21412994,
-              "sha256": "cfc456a985cec16f2f5a8c42e061d4359e5535a9742446c0c925917ed5cd1979",
-              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.19-rc.1/system-docker-linux-arm64-studio-cfc456a985cec16f.tar.gz"
+              "bytes": 24406345,
+              "sha256": "52ab337c7019c1b0310dd525131ae928fd570ccca7138b313000b8ff45cd4239",
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.36/system-docker-linux-arm64-studio-52ab337c7019c1b0.tar.gz"
             },
             "kubernetes-linux-x86_64": {
-              "uri": "oci://us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/dashboard/platform-studio@sha256:90196c4b619ff337d445e1273404b43b0f537bb1d7938531f8c83e315268c292",
-              "sha256": "90196c4b619ff337d445e1273404b43b0f537bb1d7938531f8c83e315268c292",
+              "uri": "oci://us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/dashboard/platform-studio@sha256:48c5d448b13a13f34a39e34f184d7e3ec539c8a4ad643b356b006e59f6db26f3",
+              "sha256": "48c5d448b13a13f34a39e34f184d7e3ec539c8a4ad643b356b006e59f6db26f3",
               "bytes": 1370
             },
             "local-darwin-arm64": {
-              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.19-rc.1/system-native-local-darwin-arm64-studio-8c014a8e1ee6673a.tar.gz",
-              "sha256": "8c014a8e1ee6673ab52048884bcc4b13a600c086fdb1fba9e8060f86e48df0bd",
-              "bytes": 19755025
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.36/system-native-local-darwin-arm64-studio-7be029f29cb211c7.tar.gz",
+              "sha256": "7be029f29cb211c7a1307459783a3d3c2b435390af2724dc84930a2abe5489c4",
+              "bytes": 22446373
             },
             "local-linux-x86_64": {
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.19-rc.1-linux/studio-0d685539430f9c55.tar.gz",
-              "sha256": "0d685539430f9c55e61fdd3b2f6deaf491355299f9150a3beef17a1e124d9f63",
-              "bytes": 22250198
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.36-linux/system-native-local-linux-x86_64-studio-cde2da243651f466.tar.gz",
+              "sha256": "cde2da243651f466ba40631c94ca94fd3d35a467847249ca06d385716febbfc3",
+              "bytes": 25448385
             },
             "standalone-linux-x86_64": {
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.19-rc.1/studio-23ce9388ac731a68.tar.gz",
-              "sha256": "23ce9388ac731a687c6f0b34ab4e4b821bf495d7ebd9329c990c63910259bab2",
-              "bytes": 22254714
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.36/studio-9f0e3d02267d2817.tar.gz",
+              "sha256": "9f0e3d02267d2817419458dbddc09ac26517a52448f64aac7f445ad9fb768969",
+              "bytes": 25447139
             }
           }
         },
@@ -1765,61 +1765,72 @@
           }
         },
         "openshell": {
-          "version": "0.1.6-system.1",
-          "source_commit": "c3d710e6149b2481c1188ee2a270c02109d08d5e",
+          "version": "0.1.6-system.2",
+          "source_commit": "30a2f0b27174d5e65fcc6c82a5de20175c9f7ca5",
           "artifacts": {
             "standalone-linux-x86_64": {
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.15/openshell-7a1e5d19e9947ef3.tar.gz",
-              "sha256": "7a1e5d19e9947ef3df95233961f95f7e02d697253cec34c52ed6ec92d018e4d7",
-              "bytes": 55617373
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.36/openshell-57108b79874d19db.tar.gz",
+              "sha256": "57108b79874d19dbd2a19d0105ad8f8f56680844199d273be14329e765e1796d",
+              "bytes": 55599304
             }
           }
         },
         "openshell-kata": {
-          "version": "ea70f55c0da420b9de9bc778ee3554581021138d",
-          "source_commit": "ea70f55c0da420b9de9bc778ee3554581021138d",
+          "version": "0d2880626c7d8c72a7ce1086bdb140ba9c080682",
+          "source_commit": "0d2880626c7d8c72a7ce1086bdb140ba9c080682",
           "artifacts": {
             "standalone-linux-x86_64": {
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.15/openshell-kata-319e530e7920f768.tar.gz",
-              "sha256": "319e530e7920f768353e68967d591481bf40d4384b62ac916658743c3fd5779b",
-              "bytes": 11383913
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.36/openshell-kata-eecc6ac9ec514af0.tar.gz",
+              "sha256": "eecc6ac9ec514af08c369839acc75438996eb479e22821a384883cbe9998bb40",
+              "bytes": 11463247
             }
           }
         },
         "sandbox-access": {
-          "version": "1eff566b385972fb3ceb4667d5887fa92941bcbb",
-          "source_commit": "1eff566b385972fb3ceb4667d5887fa92941bcbb",
+          "version": "fd335fc1aa02a7bc634b19d1a9ebff2b00a31844",
+          "source_commit": "fd335fc1aa02a7bc634b19d1a9ebff2b00a31844",
           "artifacts": {
             "standalone-linux-x86_64": {
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.18/sandbox-access-86e90feba84d5402.tar.gz",
-              "sha256": "86e90feba84d5402a0593db3cdbbe96b98571a92b17b8b24115763598564bf33",
-              "bytes": 5060338
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.36/sandbox-access-00fe384ff250ca91.tar.gz",
+              "sha256": "00fe384ff250ca910d61eaa6dc2ed6eca9182f5ff0f7f590a0c926c53ddd5a64",
+              "bytes": 5247374
             }
           }
         },
         "sandbox-preview": {
-          "version": "1eff566b385972fb3ceb4667d5887fa92941bcbb",
-          "source_commit": "1eff566b385972fb3ceb4667d5887fa92941bcbb",
+          "version": "fd335fc1aa02a7bc634b19d1a9ebff2b00a31844",
+          "source_commit": "fd335fc1aa02a7bc634b19d1a9ebff2b00a31844",
           "artifacts": {
             "standalone-linux-x86_64": {
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.18/sandbox-preview-97eb46ef24fc5368.tar.gz",
-              "sha256": "97eb46ef24fc5368c3ed9015b02a2d2d5a69a4d395afd7135f7b45f05aeabf37",
-              "bytes": 4343585
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.36/sandbox-preview-e8cf2e2e79c39a98.tar.gz",
+              "sha256": "e8cf2e2e79c39a988fa924d47ec0ffdb1d61f6c14eb8e5876257ea43727c5544",
+              "bytes": 4274952
             }
           }
+        },
+        "model-broker": {
+          "artifacts": {
+            "standalone-linux-x86_64": {
+              "bytes": 2579930,
+              "sha256": "8b3d2b29df3664a284f1ba72ba6689aa22f6e26f86435378dc99fb41b0bacbb9",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.36/model-broker-8b3d2b29df3664a2.tar.gz"
+            }
+          },
+          "source_commit": "fd335fc1aa02a7bc634b19d1a9ebff2b00a31844",
+          "version": "fd335fc1aa02a7bc634b19d1a9ebff2b00a31844"
         }
       },
       "feature_flags": {
         "studio.release-details": true
       },
-      "generation": 18,
-      "release_id": "system-v0.1.19-rc.1",
+      "generation": 21,
+      "release_id": "system-v0.1.36",
       "targets": {
         "docker-linux-arm64": {
           "manifest": {
-            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.19-rc.1/system-docker-linux-arm64.json",
-            "sha256": "1830c49d2c195208e5a6cbbbc1726f48af66c8fea5a634a4fc1007d197e6d900",
-            "bytes": 40111
+            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.36/system-docker-linux-arm64.json",
+            "sha256": "47cb0da78afc5fa5278c7f4e0ac1b0f45f7f7f0cf4fe2f22b2be5d80aa9dde03",
+            "bytes": 43313
           },
           "components": [
             "agent",
@@ -1844,9 +1855,9 @@
         },
         "kubernetes-linux-x86_64": {
           "manifest": {
-            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.19-rc.1/system-kubernetes-linux-x86_64.json",
-            "sha256": "272602eb97803e2a303e58803b35c2f17b6904d0b05b92bb3aabbf5f6ac54831",
-            "bytes": 1436
+            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.36/system-kubernetes-linux-x86_64.json",
+            "sha256": "e156aecbbda31612e56a01059e3eb0f58432248c7b6c1a71ddbc955173b323a0",
+            "bytes": 1435
           },
           "components": [
             "agent",
@@ -1858,9 +1869,9 @@
         },
         "local-darwin-arm64": {
           "manifest": {
-            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.19-rc.1/system-update-local-darwin-arm64.json",
-            "sha256": "6042c960096d8a562fc7c654c7bbf66972dd30ceadd2fb2bc2159be1e9001f95",
-            "bytes": 9947
+            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.36/system-update-local-darwin-arm64.json",
+            "sha256": "a568d75faad2d3c9d79a5de4482531f651914c0ff5dc356d9f6d605e846933bd",
+            "bytes": 9923
           },
           "components": [
             "agent",
@@ -1886,9 +1897,9 @@
         },
         "local-linux-x86_64": {
           "manifest": {
-            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.19-rc.1-linux/manifest.json",
-            "sha256": "310d8835480e3075e98522af0a2ffc02d0a8667454d9a024afc72e4a96bc1502",
-            "bytes": 11263
+            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.36-linux/system-update-local-linux-x86_64.json",
+            "sha256": "114fbbc33a3176192b164aae45d9bbad80ada21f07d9345608b3291296b93d29",
+            "bytes": 11283
           },
           "components": [
             "agent",
@@ -1917,12 +1928,13 @@
         },
         "standalone-linux-x86_64": {
           "manifest": {
-            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.19-rc.1/manifest.json",
-            "sha256": "26597bb4d3b6c42bd3c70b3248d59c4e331834bb072163e4083ab11d2c8afbba",
-            "bytes": 7411
+            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.36/manifest.json",
+            "sha256": "295531470afa25c856fcf32f0766aab4984e0b6f4477c9575e282cf7d17f355d",
+            "bytes": 9111
           },
           "components": [
             "agent",
+            "model-broker",
             "openshell",
             "openshell-kata",
             "sandbox-access",
