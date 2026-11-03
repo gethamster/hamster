@@ -28,7 +28,54 @@ system build bucket and repository for these operations. Give a named operator
 the Releases `release-image` CLI, and pass the builder output as its full
 Cloud Build service-account resource name. Existing installations must import
 any manually created matching resources into OpenTofu state before applying
-the system module.
+the system module. These identities publish the Releases service's own image;
+System release images use the workflow below.
+
+## System release images
+
+[`release-images.yml`](../.github/workflows/release-images.yml) builds the
+Studio, sandbox-access, model-broker, native agent, thread-minion and
+team-workspace images. An operator dispatches it on `main` with a full
+`source_commit` that is already on `main`, or another workflow calls it
+(pass `secrets: inherit`). It builds and pushes only: it never signs, edits
+`distribution/tracks.json` or promotes. Releases remains the only promotion
+path.
+
+| Input | Images | Defaults |
+| --- | --- | --- |
+| `images: tenant` | `platform-studio`, `sandbox-access` | |
+| `images: native` | `native-agent`, `thread-minion`, `team-workspace` | agent `openai` / `gpt-6.1-sol`, environments `vertex` / `gemini-4-argon` |
+| `images: model-broker` | `model-broker` | |
+
+Each image builds in its own job on a heavy ephemeral ARC runner
+(`oss-ubuntu24-x64`), with a dedicated Docker daemon that is pruned before the
+build. Base images stay pinned by digest in the Dockerfiles and in
+`scripts/release-images.py`, and every image carries the
+`org.opencontainers.image.revision` label. Native images use the same
+verified-bundle context Cloud Build used: `system.bundle` from the checked-out
+commit, `sdk.bundle` from `gethamster/oss-adam`, which must contain the
+`apps/agent/Cargo.lock` pin, plus the tracked recipes. `tag` defaults to the
+source commit; the target repository has immutable tags, so a model-profile
+variant needs its own tag.
+
+Images are pushed to `us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/dashboard`,
+the repository the release catalog already references. The job signs in through
+GitHub OIDC with the `SYSTEM_IMAGE_SERVICE_ACCOUNT` service account, using the
+`SYSTEM_IMAGE_WORKLOAD_IDENTITY_PROVIDER` provider, or
+`SYSTEM_RELEASE_WORKLOAD_IDENTITY_PROVIDER` when that is unset, and logs
+Docker in with a short-lived token in a temporary `DOCKER_CONFIG`. Grant that
+account only `roles/artifactregistry.writer` on the target repository. Limit
+its `roles/iam.workloadIdentityUser` binding to this workflow on
+`refs/heads/main`. The workflow creates no other secret; the Adam read token
+comes from the existing `OSS_CI_APP` GitHub App.
+
+The `release-images` artifact, and the `images` output when the workflow is
+called, contains one record per image: its `reference`
+(`registry/name@sha256:…`), the tag it was pushed with, and an `artifact`
+object `{uri, sha256, bytes}`. That object is the release-catalog
+`kubernetes-linux-x86_64` shape, so its `uri` can go straight into
+`distribution/tracks.json` and its digest into sandbox-access
+`owner_placements`.
 
 Before admitting a tenant, grant the Releases workload identity only the
 tenant-scoped ability to submit Cloud Builds, read required GAR metadata, and

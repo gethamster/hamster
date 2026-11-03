@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Build, push and record System release images on an isolated Docker daemon.
+
+Produces images only. It never signs, changes a release track or promotes;
+Releases consumes the recorded digests through its own reviewed process.
+"""
+import argparse
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+RUST_IMAGE = 'rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e'
+DISTROLESS_IMAGE = 'gcr.io/distroless/cc-debian12@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f'
+RUST_SERVICE_ARGS = ['--build-arg=BUILD_IMAGE=' + RUST_IMAGE, '--build-arg=RUNTIME_IMAGE=' + DISTROLESS_IMAGE]
+SETS = {
+    'tenant': ['studio', 'sandbox-access'],
+    'native': ['agent', 'thread-minion', 'team-workspace'],
+    'model-broker': ['model-broker'],
+}
+SDK_REPOSITORY = 'https://github.com/gethamster/oss-adam.git'
+REVISION_LABEL = 'org.opencontainers.image.revision'
+LIMIT = 2 * 1024**2
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def run(arguments, **options):
+    return subprocess.run(arguments, check=True, **options)
+
+
+def output(arguments, **options):
+    return run(arguments, capture_output=True, **options).stdout
+
+
+def images(commit, models):
+    """The release image recipes, unchanged from the retired Cloud Build configs."""
+    native = [f'--build-arg=SYSTEM_SOURCE_COMMIT={commit}']
+    environment = ['--file=sandboxes/environments/Dockerfile', '--platform=linux/amd64', '--build-arg=SOURCE=bundles', *native,
+                   f'--build-arg=MODEL_PROVIDER={models["environment_provider"]}',
+                   f'--build-arg=MODEL_ID={models["environment_id"]}']
+    return {
+        'studio': ('platform-studio', 'repository', ['--file=apps/studio/Dockerfile']),
+        'sandbox-access': ('sandbox-access', 'repository', ['--file=packages/sandbox-access/Dockerfile', *RUST_SERVICE_ARGS]),
+        'model-broker': ('model-broker', 'repository', ['--file=packages/model-broker/Dockerfile', *RUST_SERVICE_ARGS]),
+        'agent': ('native-agent', 'bundles', ['--target=runtime', *native, '--build-arg=EXECUTION_PROFILE=studio',
+                                             '--build-arg=SANDBOX_BACKEND=openshell',
+                                             f'--build-arg=MODEL_PROVIDER={models["provider"]}',
+                                             f'--build-arg=MODEL_ID={models["id"]}']),
+        'thread-minion': ('thread-minion', 'bundles', ['--target=thread-minion', *environment]),
+        'team-workspace': ('team-workspace', 'bundles', ['--target=team-workspace', *environment]),
+    }
+
+
+def plan(args):
+    commit = args.source_commit
+    require(re.fullmatch('[0-9a-f]{40}', commit), 'Source commit must be a full lowercase SHA-1')
+    require(output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip() == commit,
+            'Checkout differs from the requested source commit')
+    require(not output(['git', '-C', str(ROOT), 'status', '--porcelain'], text=True).strip(), 'Checkout is not clean')
+    ancestry = subprocess.run(['git', '-C', str(ROOT), 'merge-base', '--is-ancestor', commit, 'origin/main'])
+    require(ancestry.returncode == 0, 'Release images are built only from commits on main')
+    require(re.fullmatch(r'[a-z0-9-]+-docker\.pkg\.dev/[a-z][a-z0-9-]{4,28}[a-z0-9]/[a-z0-9][a-z0-9._-]*', args.registry),
+            'Registry must be an Artifact Registry Docker repository')
+    tag = args.tag or commit
+    require(re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}', tag), 'Invalid image tag')
+    models = dict(provider=args.model_provider, id=args.model_id,
+                  environment_provider=args.environment_model_provider, environment_id=args.environment_model_id)
+    for value in models.values():
+        require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}', value), 'Invalid model profile value')
+    selected = [key for name in (SETS if args.set == 'all' else [args.set]) for key in SETS[name]]
+    recipes = images(commit, models)
+    matrix = [dict(key=key, image=recipes[key][0], context=recipes[key][1], reference=f'{args.registry}/{recipes[key][0]}:{tag}',
+                   arguments=recipes[key][2]) for key in selected]
+    print(json.dumps(dict(include=matrix), separators=(',', ':')))
+
+
+def locked_sdk():
+    lock = (ROOT / 'apps/agent/Cargo.lock').read_text()
+    revisions = set(re.findall(r'source = "git\+https://github\.com/gethamster/adam\.git\?rev=([0-9a-f]{40})#\1"', lock))
+    require(len(revisions) == 1, 'Adam SDK must be exactly pinned to one revision')
+    return revisions.pop()
+
+
+def bundle_context(directory):
+    """Assemble the verified-bundle context: two Git bundles plus the tracked recipes."""
+    token = os.environ.pop('SDK_READ_TOKEN', '')
+    require(token, 'Read-only Adam SDK token required')
+    sdk = directory / 'sdk.git'
+    header = 'AUTHORIZATION: basic ' + base64.b64encode(('x-access-token:' + token).encode()).decode()
+    environment = dict(os.environ, GIT_TERMINAL_PROMPT='0', GIT_CONFIG_COUNT='1',
+                       GIT_CONFIG_KEY_0='http.https://github.com/.extraheader', GIT_CONFIG_VALUE_0=header)
+    run(['git', 'clone', '--quiet', '--bare', SDK_REPOSITORY, str(sdk)], env=environment)
+    revision = locked_sdk()
+    require(output(['git', '-C', str(sdk), 'rev-parse', '--verify', revision + '^{commit}'], text=True).strip() == revision,
+            'Locked Adam SDK revision is missing from its repository')
+    context = directory / 'context'
+    (context / 'sandboxes/environments').mkdir(parents=True)
+    run(['git', '-C', str(ROOT), 'bundle', 'create', '--quiet', str(context / 'system.bundle'), 'HEAD'])
+    run(['git', '-C', str(sdk), 'bundle', 'create', '--quiet', str(context / 'sdk.bundle'), '--all'])
+    shutil.copyfile(ROOT / 'discovery/containers/native-package/Dockerfile', context / 'Dockerfile')
+    for name in ('Dockerfile', 'Dockerfile.dockerignore'):
+        shutil.copyfile(ROOT / 'sandboxes/environments' / name, context / 'sandboxes/environments' / name)
+    shutil.rmtree(sdk)
+    return context
+
+
+def repository_of(reference):
+    return reference.rsplit(':', 1)[0]
+
+
+def record(reference, commit):
+    """Verify the pushed image and describe its registry manifest exactly."""
+    image = json.loads(output(['docker', 'image', 'inspect', reference]))[0]
+    require(image['Config']['Labels'].get(REVISION_LABEL) == commit, 'Pushed image lacks its source revision label')
+    require(image.get('Os') == 'linux' and image.get('Architecture') == 'amd64', 'Release images must be Linux AMD64')
+    repository = repository_of(reference)
+    digests = [item.split('@', 1)[1] for item in image.get('RepoDigests', []) if item.split('@', 1)[0] == repository]
+    require(len(digests) == 1 and re.fullmatch('sha256:[0-9a-f]{64}', digests[0]), 'Registry digest missing after push')
+    pinned = repository + '@' + digests[0]
+    data = output(['docker', 'buildx', 'imagetools', 'inspect', pinned, '--raw'])
+    # Docker CLI versions may append a display newline to otherwise exact bytes.
+    if hashlib.sha256(data).hexdigest() != digests[0][7:] and data.endswith(b'\n'):
+        data = data[:-1]
+    digest = hashlib.sha256(data).hexdigest()
+    require(digest == digests[0][7:] and 0 < len(data) <= LIMIT, 'Registry manifest differs from pushed digest')
+    project = os.environ.get('SYSTEM_PROJECT_ID', '')
+    uri = 'oci://' + pinned
+    if project:
+        uri = uri.replace(f'-docker.pkg.dev/{project}/', '-docker.pkg.dev/${SYSTEM_PROJECT_ID}/', 1)
+    return dict(reference=pinned, tag=reference, artifact=dict(uri=uri, sha256=digest, bytes=len(data)))
+
+
+def build(args):
+    entry = json.loads(args.entry)
+    commit = args.source_commit
+    require(output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip() == commit,
+            'Checkout differs from the requested source commit')
+    reference = entry['reference']
+    exists = subprocess.run(['docker', 'buildx', 'imagetools', 'inspect', reference], capture_output=True)
+    require(exists.returncode != 0, 'Image tag already exists in the immutable repository; select a new tag')
+    with tempfile.TemporaryDirectory(prefix='release-image-', dir=os.environ.get('RUNNER_TEMP')) as temporary:
+        context = bundle_context(Path(temporary)) if entry['context'] == 'bundles' else ROOT
+        # A single-platform manifest, as Cloud Build pushed, whatever the daemon's image store.
+        run(['docker', 'build', '--provenance=false', '--sbom=false', *entry['arguments'], f'--label={REVISION_LABEL}={commit}', f'--tag={reference}', '.'],
+            cwd=context, env=dict(os.environ, DOCKER_BUILDKIT='1'))
+    run(['docker', 'push', '--quiet', reference])
+    result = dict(key=entry['key'], image=entry['image'], source_commit=commit, **record(reference, commit))
+    Path(args.output).write_text(json.dumps(result, indent=2, sort_keys=True) + '\n')
+    print(json.dumps(result, sort_keys=True))
+
+
+def collect(args):
+    expected = [item['key'] for item in json.loads(args.matrix)['include']]
+    fragments = [json.loads(path.read_text()) for path in sorted(Path(args.fragments).rglob('*.json'))]
+    found = {item['key']: item for item in fragments}
+    require(len(found) == len(fragments) and sorted(found) == sorted(expected), 'Image results differ from the build plan')
+    commits = {item['source_commit'] for item in fragments}
+    require(len(commits) == 1, 'Image results name different source commits')
+    result = dict(schema_version=1, source_commit=commits.pop(), images=found)
+    Path(args.output).write_text(json.dumps(result, indent=2, sort_keys=True) + '\n')
+    if os.environ.get('GITHUB_STEP_SUMMARY'):
+        rows = [f'| {key} | `{item["reference"]}` | {item["artifact"]["bytes"]} |' for key, item in sorted(found.items())]
+        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+            summary.write('\n'.join(['| Image | Digest reference | Manifest bytes |', '| --- | --- | --- |', *rows]) + '\n')
+    print(json.dumps(result, separators=(',', ':'), sort_keys=True))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='command', required=True)
+    planned = commands.add_parser('plan')
+    planned.add_argument('--set', choices=['all', *SETS], required=True)
+    planned.add_argument('--source-commit', required=True)
+    planned.add_argument('--registry', required=True)
+    planned.add_argument('--tag', default='')
+    planned.add_argument('--model-provider', required=True)
+    planned.add_argument('--model-id', required=True)
+    planned.add_argument('--environment-model-provider', required=True)
+    planned.add_argument('--environment-model-id', required=True)
+    built = commands.add_parser('build')
+    built.add_argument('--entry', required=True)
+    built.add_argument('--source-commit', required=True)
+    built.add_argument('--output', required=True)
+    collected = commands.add_parser('collect')
+    collected.add_argument('--matrix', required=True)
+    collected.add_argument('--fragments', required=True)
+    collected.add_argument('--output', required=True)
+    args = parser.parse_args()
+    {'plan': plan, 'build': build, 'collect': collect}[args.command](args)
+
+
+if __name__ == '__main__':
+    main()
