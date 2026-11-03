@@ -56,7 +56,7 @@ superseded) or `reference`. Every result names its exact revision.
 | `thread_status` | `{threadId}` state, progress, bound baseline, coding attempts, open questions |
 | `thread_steer` | `{threadId, operationId, message}` guidance to the thread's delivery agent |
 | `thread_answer` | `{threadId, questionId, operationId, answer}` answer the agent's question |
-| `thread_retry` | `{threadId, deliveryId, operationId}` retry an exhausted delivery |
+| `thread_retry` | `{threadId, deliveryId, operationId}` retry an exhausted or authority-blocked delivery (the owner grant must be active) |
 
 `operationId`: 1–128 ASCII letters, digits, `.`, `:`, `_`, `-`. Persist it with
 the request; after an uncertain result retry with the same ID and arguments.

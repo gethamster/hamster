@@ -159,7 +159,7 @@ fn specs() -> Vec<Spec> {
         Spec {
             name: "thread_retry",
             operation: "team.retry",
-            description: "Retry a message delivery to a thread that exhausted its attempts (deliveryId from thread_status).",
+            description: "Retry a message delivery to a thread that exhausted its attempts or was blocked on authority (deliveryId from thread_status). The thread owner's grant must still be active.",
             input: object(
                 json!({"threadId":uuid(),"deliveryId":uuid(),"operationId":operation_id()}),
                 &["threadId", "deliveryId", "operationId"],
