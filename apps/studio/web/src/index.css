@@ -430,11 +430,11 @@
 }
 .page-tabs button {
   height: var(--height-control);
-  min-height: var(--target-min);
+  min-height: var(--height-control);
   padding: 0 var(--space-3);
   border-radius: var(--radius-pill);
-  font-size: var(--text-body);
-  line-height: var(--text-body--line-height);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
   font-weight: var(--weight-medium);
   transition: color var(--duration-fast) var(--ease-out), background-color var(--duration-fast) var(--ease-out), transform var(--duration-fast) var(--ease-out);
 }
@@ -452,11 +452,13 @@
   border-bottom: 1px solid var(--stroke-default);
 }
 .page-view-tabs button {
-  min-height: var(--target-min);
-  padding: var(--space-2) 0;
+  height: var(--height-control);
+  min-height: var(--height-control);
+  padding: 0 var(--space-3);
   border-bottom: 2px solid transparent;
   color: var(--text-muted);
-  font-size: var(--text-body);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
   font-weight: var(--weight-medium);
 }
 .page-view-tabs button[data-active] {

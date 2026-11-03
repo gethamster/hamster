@@ -6,7 +6,7 @@ import { History,Plus,MessageCircle,Bot } from "lucide-react";
 import { ChatComposer } from "./components/ChatComposer";
 import { MessageBubble } from "./components/MessageBubble";
 import { PageContent } from "./components/PageContent";
-import { PanelContentHeader } from "./components/PanelContentHeader";
+import { PageHeader } from "./components/PageHeader";
 import { PanelActions } from "./components/PanelActions";
 import { ListPanel } from "./components/ListPanel";
 import { ListRow } from "./components/ListRow";
@@ -21,7 +21,7 @@ type Conversation={id:string;orgId?:string;scope?:ConversationScope;agentSession
 type Message={id?:string;role?:string;author?:string;text?:string;content?:string;model?:AgentModel};
 export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean;orgId:string;threads:any[];onOpenThread:(id:string)=>void;onConnectAgent:()=>void}) {
   const storageKey=`studio:${apiSession()?.user.id}:${orgId}:chief`;
-  const [conversationId,setConversationId]=useState<string|null>(()=>{try{return sessionStorage.getItem(storageKey);}catch{return null;}});
+  const [conversationId,setConversationId]=useState<string|null>(()=>{try{return sessionStorage.getItem(storageKey)||null;}catch{return null;}});
   const [catalog,setCatalog]=useState<Conversation[]>([]);
   const [historyOpen,setHistoryOpen]=useState(false);
   const [messages,setMessages]=useState<Message[]>([]);
@@ -48,19 +48,16 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
     setResponding(waiting);if(!waiting)awaitingDelivery.current=undefined;
     setDeliveryError(agentDeliveryError(next,apiSession()?.user.id));
   }
-  function select(id:string){stream.current?.abort();generation.current++;setPending(false);setResponding(false);setOutbox(null);awaitingDelivery.current=undefined;followLatest.current=true;setMessages([]);events.current=[];streamCursor.current=null;setError("");setDeliveryError("");setSessionEnded(false);setConversationId(id);setHistoryOpen(false);try{sessionStorage.setItem(storageKey,id);}catch{}}
-  async function create(transferDraft=false){
-    if(pending)return;const current=++generation.current;setPending(true);setError("");
-    try {
-      const conversation=await durableAction(`chief-create:${orgId}:personal`,{orgId,scope:"personal"},operation=>post<Conversation>("/api/v1/conversations",{...operation.value,operationId:operation.operationId}));
-      if(generation.current!==current)return;
-      if(transferDraft)copyDraftTo([orgId,"chief",conversation.id,"composer"]);
-      setCatalog(previous=>[conversation,...previous.filter(item=>item.id!==conversation.id)]);select(conversation.id);
-    }
-    catch(cause){if(generation.current===current){
-      setError((cause as Error).message);
-    }}
-    finally{if(generation.current===current)setPending(false);}
+  function select(id:string|null){stream.current?.abort();generation.current++;setPending(false);setResponding(false);setOutbox(null);awaitingDelivery.current=undefined;followLatest.current=true;setMessages([]);events.current=[];streamCursor.current=null;setError("");setDeliveryError("");setSessionEnded(false);setConversationId(id);setHistoryOpen(false);try{sessionStorage.setItem(storageKey,id||"");}catch{}}
+  function startNew(transferDraft=false){
+    if(pending)return;
+    if(transferDraft)copyDraftTo([orgId,"chief","new","composer"]);
+    select(null);
+  }
+  function remember(conversation:Conversation){
+    setCatalog(previous=>[conversation,...previous.filter(item=>item.id!==conversation.id)]);
+    setConversationId(conversation.id);
+    try{sessionStorage.setItem(storageKey,conversation.id);}catch{}
   }
   useEffect(()=>{
     if(!active||!orgId)return;let disposed=false;const current=generation.current;
@@ -75,7 +72,8 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
         } catch(cause){if(!(cause instanceof ApiError)||![403,404].includes(cause.status))throw cause;}
       }
       if(disposed||generation.current!==current)return;setCatalog(rows);
-      if(!conversationId||!rows.some(item=>item.id===conversationId)){if(rows.length){select(rows[0].id);}else{await create();}}
+      let newSelected=false;try{newSelected=sessionStorage.getItem(storageKey)==="";}catch{}
+      if((!conversationId&&!newSelected)||(conversationId&&!rows.some(item=>item.id===conversationId))){if(rows.length){select(rows[0].id);}else{select(null);}}
     }catch(cause){if(!disposed&&generation.current===current)setError((cause as Error).message);}}
     void load();return()=>{disposed=true;};
   },[active,orgId,historyOpen]);
@@ -96,56 +94,64 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
   },[active,conversationId,historyOpen]);
   useLayoutEffect(()=>{if(active&&container.current&&followLatest.current)container.current.scrollTop=container.current.scrollHeight;},[active,messages,outbox,responding]);
   async function send(){
-    if(!conversationId||pending||responding||sessionEnded||!draft.trim())return;setPending(true);setResponding(true);followLatest.current=true;setError("");setDeliveryError("");
+    if(pending||responding||sessionEnded||!draft.trim())return;setPending(true);setResponding(true);followLatest.current=true;setError("");setDeliveryError("");
     const current=generation.current;stream.current?.abort();const controller=new AbortController();stream.current=controller;
     const ownsDelivery=()=>generation.current===current&&stream.current===controller;
     const isCurrent=()=>!controller.signal.aborted&&ownsDelivery();
     const resume=streamCursor.current;
+    let targetId=conversationId;
+    let created:Conversation|undefined;
     async function observe(sessionId?:string){
       try{
         // The stream belongs to the current runtime session, not all persisted generations.
         let nextIndex=agentStreamStart(resume,sessionId);
         const query=new URLSearchParams({startIndex:String(nextIndex)});
         if(sessionId)query.set('sessionId',sessionId);
-        await consumeNdjson(`/api/v1/conversations/${conversationId}/stream?${query}`,event=>{
+        await consumeNdjson(`/api/v1/conversations/${targetId}/stream?${query}`,event=>{
           if(!isCurrent()||event.$eve)return;
           nextIndex++;
           if(sessionId&&(streamCursor.current?.sessionId!==sessionId||nextIndex>streamCursor.current.nextIndex))streamCursor.current={sessionId,nextIndex};
           publish(appendAgentEvent(events.current,event));
           if(event.error)setError(typeof event.error==="string"?event.error:"Agent execution failed.");
         },controller.signal);
-        if(isCurrent()){intelligence.refresh();const latest=await request(`/api/v1/conversations/${conversationId}`,{signal:controller.signal});if(isCurrent())publish(mergeAgentHistory(events.current,latest.events||[]));}
+        if(isCurrent()){intelligence.refresh();const latest=await request(`/api/v1/conversations/${targetId}`,{signal:controller.signal});if(isCurrent())publish(mergeAgentHistory(events.current,latest.events||[]));}
       }catch(cause){if(isCurrent()&&(cause as Error).name!=="AbortError")setError((cause as Error).message);}
     }
     try{
-      const receipt=await durableAction(`chief-message:${conversationId}`,{text:draft},operation=>{
+      if(!targetId){
+        const conversation:Conversation=await durableAction(`chief-create:${orgId}:personal`,{orgId,scope:"personal"},operation=>post<Conversation>("/api/v1/conversations",{...operation.value,operationId:operation.operationId}));
+        if(!isCurrent())return;
+        created=conversation;targetId=conversation.id;
+      }
+      const receipt=await durableAction(`chief-message:${targetId}`,{text:draft},operation=>{
         const waiting=pendingMessage(events.current,operation.value.text);
         awaitingDelivery.current=waiting;setOutbox(waiting);
-        return post(`/api/v1/conversations/${conversationId}/messages`,{...operation.value,operationId:operation.operationId});
+        return post(`/api/v1/conversations/${targetId}/messages`,{...operation.value,operationId:operation.operationId});
       });
-      if(!ownsDelivery())return;clearDraft();setResponseStage(agentResponseStage(events.current,awaitingDelivery.current));
+      if(!ownsDelivery())return;clearDraft();if(created)remember(created);setResponseStage(agentResponseStage(events.current,awaitingDelivery.current));
       // Delivery is complete; observing future events may never reach EOF.
       if(isCurrent())void observe(receipt.agentSessionId);
     }catch(cause){if(isCurrent()&&(cause as Error).name!=="AbortError"){
+      if(created){copyDraftTo([orgId,"chief",created.id,"composer"]);clearDraft();remember(created);}
       setError((cause as Error).message);
       awaitingDelivery.current=undefined;setOutbox(null);setResponding(agentResponsePending(events.current));
       setSessionEnded(cause instanceof ApiError&&cause.status===410&&cause.code==="agent_session_ended");
     }}
     finally{if(ownsDelivery())setPending(false);}
   }
-  function recover(){void create(true);}
-  const recoveryAction=sessionEnded?{label:"Start new conversation",onSelect:recover}:!conversationId?{label:"Start new conversation",onSelect:()=>void create(true)}:undefined;
-  const actions=<PanelActions ariaLabel="Chief conversations" items={[
+  function recover(){startNew(true);}
+  const recoveryAction=sessionEnded?{label:"Start new conversation",onSelect:recover}:undefined;
+  const actions=<PanelActions size="icon" ariaLabel="Chief conversations" items={[
     {label:"Conversation history",icon:History,active:historyOpen,onClick:()=>setHistoryOpen(value=>!value)},
-    {label:"New conversation",icon:Plus,disabled:pending,onClick:()=>void create()},
+    {label:"New conversation",icon:Plus,disabled:pending,onClick:()=>startNew()},
     {label:"Connect your agent",icon:Bot,onClick:onConnectAgent},
   ]}/>;
   if(historyOpen&&active)return <ListPanel title="Chief" actions={actions}>
     {catalog.map(item=><ListRow key={item.id} icon={<MessageCircle size={20}/>} title={item.title||`Chief conversation ${item.id.slice(0,8)}`} subtitle={item.createdAt?new Date(item.createdAt).toLocaleString():undefined} onClick={()=>select(item.id)}/>)}
     {!catalog.length&&<p>No conversations.</p>}{error&&<p role="alert">{error}</p>}
   </ListPanel>;
-  return <PageContent width="conversation" className="system-conversation" hidden={!active} aria-label="Chief conversation">
-    <PanelContentHeader title="Chief" actions={actions}/>
+  return <PageContent className="system-conversation" hidden={!active} aria-label="Chief conversation">
+    <PageHeader title="Chief" actions={actions}/>
     <ConnectionRequests key={conversationId||"new"} conversationId={conversationId||undefined} active={active&&!historyOpen}/>
     <div className="system-messages" ref={container} role="log" aria-label="Conversation" aria-live="polite" aria-busy={responding} onScroll={event=>{const target=event.currentTarget;followLatest.current=target.scrollHeight-target.scrollTop-target.clientHeight<64;}}>
       {messages.length===0&&!outbox&&<p className="system-empty">What’s on your mind?</p>}
@@ -155,6 +161,6 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
       <IntelligenceInbox orgId={orgId} conversationId={conversationId||undefined} decisions={intelligence.decisions} inputs={intelligence.inputs} automation={intelligence.automation} onReplied={intelligence.refresh}/>
       {intelligence.error&&<p role="alert">{intelligence.error}</p>}
     </div>
-    <ChatComposer sticky label="Message Chief" value={draft} error={error||deliveryError} disabled={pending||(!conversationId&&!recoveryAction)} submitDisabled={responding} submitLabel={responding?"Waiting for Chief":pendingOperation(`chief-message:${conversationId}`)?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",readOnly:!!pendingOperation(`chief-message:${conversationId}`),onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} onSubmit={()=>void send()}/>
+    <ChatComposer sticky label="Message Chief" value={draft} error={error||deliveryError} disabled={pending} submitDisabled={responding} submitLabel={responding?"Waiting for Chief":pendingOperation(`chief-message:${conversationId}`)?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",readOnly:!!pendingOperation(`chief-message:${conversationId}`),onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} onSubmit={()=>void send()}/>
   </PageContent>;
 }
