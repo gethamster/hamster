@@ -310,9 +310,12 @@ fn docker_build(repo: &Path, source: &str, args: &[&str]) -> Result<String> {
             build.output().context("docker is required")?,
         );
     }
+    // From a subdirectory, `git archive` keeps only that subdirectory's path inside
+    // the tree, which for a subdirectory tree is empty. Run it from the top level.
+    let top = git(repo, &["rev-parse", "--show-toplevel"])?;
     let mut archive = Command::new("git")
         .arg("-C")
-        .arg(repo)
+        .arg(top.trim())
         .args(["archive", "--format=tar", source])
         .stdout(Stdio::piped())
         .spawn()
