@@ -42,6 +42,10 @@
 .reorderable-panel:hover {
   border-color: var(--stroke-hover);
 }
+.reorderable-panel[data-surface="plain"] {
+  background: transparent;
+  border-color: transparent;
+}
 .reorderable-panel.is-dragging {
   border-color: var(--dock-active);
 }

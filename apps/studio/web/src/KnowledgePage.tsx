@@ -83,7 +83,7 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
 
   const close = () => { setCreating(false); window.location.hash = knowledgeHash({ project: route.project }); };
   return <ReorderablePanels scope={`knowledge:${orgId || "personal"}`} className="knowledge-panels">
-    <Panel id="library" label="Knowledge" contentWidth="standard" minWidth={320}>
+    <Panel id="library" label="Knowledge" surface="plain" contentWidth="standard" minWidth={320}>
       <ListPanel className="knowledge-page" title="Knowledge"
         actions={<Button variant="ghost" size="icon" aria-label="Add knowledge" disabled={!route.project} onClick={() => { setCreating(true); window.location.hash = knowledgeHash({ project: route.project }); }}><Plus size={18} /></Button>}
         search={<SearchInput label="Search knowledge" value={query} onChange={setQuery} />}

@@ -40,6 +40,7 @@ type PanelProps = {
   label: string;
   children: ReactNode;
   hidden?: boolean;
+  surface?: "panel" | "plain";
   contentWidth?: "standard" | "wide" | "full" | "conversation";
   /** Pixel constraints; defaults are 240px wide, 180px tall, and no maximum. */
   minWidth?: number;
@@ -314,6 +315,7 @@ export function ReorderablePanels({
           <Fragment key={id}>
             <section
               data-panel-id={id}
+              data-surface={panel.props.surface ?? "panel"}
               data-position={visible.indexOf(id)}
               hidden={panel.props.hidden}
               aria-label={`${panel.props.label} pane`}
