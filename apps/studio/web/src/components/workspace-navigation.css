@@ -128,20 +128,6 @@
   transform: translateY(-50%);
 }
 
-/* The rail and expanded menu share the page's title, filter and body rows. */
-@media (min-width: 801px) {
-  .has-navigation > .workspace-nav {
-    padding-top: var(--navigation-header-top, calc(var(--shell-inset) + var(--page-header-top) + 1px));
-  }
-  .workspace-nav[data-collapsed] > .desktop-navigation { gap: 0; }
-  .workspace-nav[data-collapsed] .desktop-navigation > :is(.nav-brand, .nav-brand-compact) {
-    margin-bottom: var(--navigation-project-gap, var(--space-8));
-  }
-  .desktop-navigation > .nav-project {
-    margin-bottom: var(--navigation-body-gap, var(--space-4));
-  }
-}
-
 /* Narrow: a top bar with a drawer. */
 .mobile-navigation-header { display: none; }
 .mobile-navigation-backdrop {

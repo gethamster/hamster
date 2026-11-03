@@ -123,45 +123,6 @@ export function WorkspaceNavigation({
       shell?.removeAttribute("data-menu-dragging");
     };
   }, []);
-  useLayoutEffect(() => {
-    const shell = navigation.current?.closest<HTMLElement>(".has-navigation");
-    const page = shell?.querySelector<HTMLElement>(".page-shell");
-    if (!shell || !page) return;
-    const header = [...page.querySelectorAll<HTMLElement>(".page-header")]
-      .find(element => element.getBoundingClientRect().height > 0);
-    const title = header?.querySelector<HTMLElement>("h1");
-    if (!title) return;
-    const list = header?.closest(".list-panel");
-    const toolbar = list?.querySelector<HTMLElement>(".list-panel-toolbar");
-    const filters = toolbar?.querySelector<HTMLElement>(".list-panel-filters > *");
-    const body = list?.querySelector<HTMLElement>(".list-panel-items");
-    let frame = 0;
-    const align = () => {
-      const heading = title.getBoundingClientRect();
-      const control = navigation.current?.querySelector<HTMLElement>(".desktop-navigation > :is(.nav-brand, .nav-brand-compact)")?.getBoundingClientRect().height || heading.height;
-      const gap = control / 2;
-      const scroll = window.scrollY + (title.closest(".pane-content")?.scrollTop || 0);
-      const top = heading.top + scroll + (heading.height - control) / 2;
-      const filter = filters?.getBoundingClientRect();
-      const projectTop = filter && filter.height > 0
-        ? Math.max(top + control + gap, filter.top + scroll + (filter.height - control) / 2)
-        : top + control * 2;
-      const bodyTop = body?.getBoundingClientRect().top;
-      shell.style.setProperty("--navigation-header-top", `${top}px`);
-      shell.style.setProperty("--navigation-project-gap", `${projectTop - top - control}px`);
-      shell.style.setProperty("--navigation-body-gap", `${Math.max(gap, bodyTop == null ? gap : bodyTop + scroll - projectTop - control)}px`);
-    };
-    const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(align); };
-    const observer = new ResizeObserver(schedule);
-    [page, title, toolbar, filters, body].forEach(element => { if (element) observer.observe(element); });
-    window.addEventListener("resize", schedule);
-    align();
-    return () => {
-      observer.disconnect(); cancelAnimationFrame(frame);
-      window.removeEventListener("resize", schedule);
-      ["--navigation-header-top", "--navigation-project-gap", "--navigation-body-gap"].forEach(name => shell.style.removeProperty(name));
-    };
-  }, [systemActive, threadsActive, knowledgeActive, signalsActive, creating]);
   function cancelDrag() {
     if (dragStart.current) suppressPointerClick.current = true;
     dragStart.current = null;
