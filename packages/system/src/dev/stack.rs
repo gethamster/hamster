@@ -160,11 +160,15 @@ fn compile_chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> R
     }
     let work = layout.path("chief");
     secrets::private_dir(&work)?;
-    let _ = fs::remove_dir_all(work.join(".adam"));
+    let compiled = work.join(".adam");
+    secrets::private_dir(&compiled)?;
+    // Refresh only compiler output. Sessions, OAuth state and SQLite journals
+    // belong to the running installation and survive a development restart.
     let copied = Command::new("cp")
         .arg("-R")
-        .arg(source.join(".adam"))
-        .arg(work.join(".adam"))
+        .arg(source.join(".adam/compile"))
+        .arg(source.join(".adam/discovery"))
+        .arg(&compiled)
         .status()?;
     if !copied.success() {
         bail!("copying Chief's compiled definitions failed");
