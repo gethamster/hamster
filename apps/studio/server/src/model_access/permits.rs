@@ -159,6 +159,7 @@ async fn reserve_owned(
         max_tokens
     };
     let max_tokens = max_tokens.min(64_000);
+    let output = reserve_output(output, max_tokens);
     let permit = random()?;
     let expires = (Utc::now() + Duration::seconds(60)).min(deadline);
     sqlx::query("INSERT INTO model_call_permits(aggregate_budget_id,call_id,tenant_id,org_id,actor_id,conversation_id,session_id,scope,invocation_id,interactive_budget_id,connection_id,connection_revision,provider,model_id,permit_hash,permit_expires_at,deadline,input_reserved,output_reserved,max_output_tokens,request_hash,native_call) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)")
@@ -168,6 +169,18 @@ async fn reserve_owned(
         json!({"callId":call,"callPermit":permit,"connectionId":connection.get::<Uuid,_>("id"),"connectionRevision":connection.get::<i64,_>("revision"),"outputTokens":max_tokens,"outputBytes":output,"policy":{"kind":"bounded_calls","invocationId":invocation,"deadlineUnixMs":deadline.timestamp_millis(),"maxInputBytes":input,"maxOutputBytes":output}}),
     )
 }
+/// Output bytes reserved for one call: what its token limit can produce, within what the
+/// budgets have left. Reserving everything left let one unsettled call (in flight, or
+/// interrupted before completing) starve every concurrent or later call in the
+/// conversation of output budget.
+fn reserve_output(remaining: i64, max_tokens: i64) -> i64 {
+    /// The broker meters the provider's raw stream, so this covers text plus stream
+    /// framing: observed Vertex streams carry 23-40 bytes per token, plus fixed framing.
+    const BYTES_PER_TOKEN: i64 = 64;
+    const FRAMING_BYTES: i64 = 16 * 1024;
+    remaining.min(FRAMING_BYTES.saturating_add(max_tokens.max(1).saturating_mul(BYTES_PER_TOKEN)))
+}
+
 /// How long an admitted model call may run.
 ///
 /// Budget windows (a conversation's interactive window, the organization's aggregate
@@ -440,7 +453,19 @@ pub(super) async fn complete(
 
 #[cfg(test)]
 mod call_deadline_tests {
-    use super::call_deadline;
+    use super::{call_deadline, reserve_output};
+
+    #[test]
+    fn a_call_reserves_what_its_token_limit_can_produce() {
+        // A 4096-token call covers 64 bytes per token plus framing, and three such calls
+        // still fit concurrently in a 1 MiB output budget.
+        let one = reserve_output(1_048_576, 4096);
+        assert_eq!(one, 16 * 1024 + 4096 * 64);
+        assert!(3 * one <= 1_048_576);
+        // Never more than the budgets have left.
+        assert_eq!(reserve_output(10_000, 4096), 10_000);
+        assert_eq!(reserve_output(1_048_576, 0), 16 * 1024 + 64);
+    }
     use chrono::{Duration, TimeZone, Utc};
 
     #[test]
