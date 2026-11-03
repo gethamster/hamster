@@ -98,10 +98,14 @@ export function Detail({
     parentId: string | null;
     object: { kind: string; recordId: string } | null;
     messages: {
+      id?: string;
+      authorId?: string;
       author: string;
       text: string;
+      at?: string;
       sourceId?: string;
       destinationId?: string;
+      deliveryId?: string;
     }[];
     handoff: string;
   };
@@ -120,7 +124,17 @@ export function Detail({
 }) {
   const agentId=(conversation.id===thread.id || (conversation.object && conversation.object.kind!=="artifact"))?(thread as any).conversationId:(thread as any).records.artifacts.find((record:any)=>record.id===conversation.object?.recordId)?.conversationId||(thread as any).discussions?.find((discussion:any)=>discussion.id===conversation.id)?.conversationId;
   const {messages:agentMessages,error:agentError}=useAgentConversation(agentId);
-  const displayedConversation:{messages:(typeof conversation.messages[number]&{assistant?:boolean})[]}={messages:[...conversation.messages,...agentMessages.filter(message=>message.role==="assistant").map(message=>({author:"Chief",text:message.text,assistant:true}))]};
+  const messageArtifacts =
+    conversation.id === thread.id
+      ? artifactTimeline(conversation.messages, thread.records?.artifacts || [])
+      : [];
+  const merged:(typeof conversation.messages[number]&{assistant?:boolean;files?:typeof messageArtifacts[number]})[]=[
+    ...conversation.messages.map((message,index)=>({...message,files:messageArtifacts[index]})),
+    ...agentMessages.filter(message=>message.role==="assistant").map(message=>({id:message.id,author:"Chief",text:message.text,at:message.at,assistant:true})),
+  ];
+  // Interleave people and Chief by time when every message has one; otherwise people first, then Chief.
+  const timed=merged.every(message=>message.at&&!Number.isNaN(Date.parse(message.at)));
+  const displayedConversation={messages:timed?merged.sort((a,b)=>Date.parse(a.at!)-Date.parse(b.at!)):merged};
   const currentPrototype = thread.records.prototypes.find(
     (p: { revision: number }) => p.revision === thread.revision,
   );
@@ -246,10 +260,6 @@ export function Detail({
       setError("");if(next)setView(next);
     } catch(error){setError((error as Error).message);}finally{setPending(false);}
   }
-  const messageArtifacts =
-    conversation.id === thread.id
-      ? artifactTimeline(conversation.messages, thread.records?.artifacts || [])
-      : [];
   const transcript = displayedConversation.messages
     .map((m) => {
       const source = m.sourceId
@@ -345,16 +355,7 @@ export function Detail({
                 <p className="thread-handoff">{conversation.handoff}</p>
               )}
               {displayedConversation.messages.map(
-                (
-                  m: {
-                    author: string;
-                    text: string;
-                    sourceId?: string;
-                    destinationId?: string;
-                    assistant?: boolean;
-                  },
-                  index: number,
-                ) => (
+                (m, index) => (
                   <MessageBubble
                     assistant={m.assistant}
                     author={
@@ -366,9 +367,11 @@ export function Detail({
                     outgoing={
                       m.sourceId
                         ? m.sourceId === conversation.id
-                        : m.author === "You"
+                        : m.authorId
+                          ? m.authorId === currentUserId
+                          : m.author === "You"
                     }
-                    key={index}
+                    key={m.id ?? m.deliveryId ?? index}
                     actions={
                       <ThreadMessageAction
                         currentId={conversation.id}
@@ -419,7 +422,7 @@ export function Detail({
                       )
                     )}
                     <ArtifactMessageLinks
-                      files={messageArtifacts[index] || []}
+                      files={m.files || []}
                       onOpen={(id) => onOpenRecord("artifact", id)}
                     />
                   </MessageBubble>
