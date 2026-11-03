@@ -45,3 +45,11 @@ An interrupted CLI call can leave a committed operation behind. A transport fail
 `X-Request-ID` is accepted as a single value of 1–128 characters matching `[A-Za-z0-9][A-Za-z0-9._:-]*`. The bridge generates an opaque ID when absent and returns it on responses. Invalid or repeated correlation headers receive a generic 400 without echoing the rejected value. A single `traceparent` supports W3C version `00`, lowercase hexadecimal nonzero trace/span IDs, and hexadecimal flags. Valid correlation values enter the CLI execution context and safe failure logs. They are not injected into Horde arguments: the Unix-socket protocol has no trace-context propagation contract yet. Neither authorization, request bodies, CLI diagnostics, nor invalid correlation values are logged.
 
 Read-only inspection, summary, event, worker-list, and main-head calls default to a 10-second deadline. Mutations retain the existing 30-minute budget so publishing and checkpoint work is not prematurely killed. `HORDE_BRIDGE_OPERATION_TIMEOUT` can set an explicit positive Go duration of at most `30m`. Discovery's current generic Horde client has a shorter timeout than long mutations; callers must handle that as an uncertain outcome until durable asynchronous command/status and reconciliation contracts are implemented. This change does not claim that timeout alignment is complete.
+
+## Telemetry
+
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` to the Signals ingestion origin and
+`SYSTEM_TELEMETRY_TOKEN_FILE` to a private mode-0600 producer token for the
+delivery scope. The bridge emits bounded metadata-only request traces. It does
+not export command bodies, Git content, or authorization headers. Queue and
+transport failures are reported without interrupting bridge operations.

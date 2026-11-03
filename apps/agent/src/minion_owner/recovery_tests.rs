@@ -207,6 +207,8 @@ impl Harness {
 fn config(root: &Path, system: &str, identity: &Path) -> Config {
     let policy = system_sandbox_placement_policy::SandboxPolicy::parse("version: 1\n").unwrap();
     Config {
+        workspace_image_revision: None,
+        retain_replaced_workspaces: false,
         root: root.to_owned(),
         sandbox_access: "http://127.0.0.1:1".into(),
         sandbox_workspace: "eval".into(),
@@ -470,4 +472,36 @@ async fn a_stop_resumes_after_an_owner_restart() {
         "already acknowledged"
     );
     assert_eq!(h.sent("stopped").await.len(), 1);
+}
+
+#[tokio::test]
+async fn changed_workspace_image_creates_successor_and_retains_old_storage() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let key = workspace_key("project-1");
+    let mut old = h.owner.store.get(THREAD).unwrap().clone();
+    old.kind = Some("workspace".into());
+    h.owner.store.remove(THREAD).unwrap();
+    h.owner.store.put(&key, old).unwrap();
+    let revision = format!("sha256:{}", "a".repeat(64));
+    h.owner.config.workspace_image_revision = Some(revision.clone());
+    h.owner.config.retain_replaced_workspaces = true;
+    // Stop before activation; this test owns no real runtime or provider.
+    assert!(
+        h.owner
+            .provision_workspace(&json!({"projectId":"project-1",
+        "organizationId":"org-1","generation":3}))
+            .await
+            .is_err()
+    );
+    assert_eq!(h.placement.calls(), ["create tw-project1-4"]);
+    let record = h.owner.store.get(&key).unwrap();
+    assert_eq!(record.workspace_image_revision, Some(revision));
+    assert_eq!(record.replaced.len(), 1);
+    h.owner.delete_replaced(&key).await;
+    assert_eq!(
+        h.placement.calls(),
+        ["create tw-project1-4", "stop tm-thread1"]
+    );
+    assert_eq!(h.owner.store.get(&key).unwrap().replaced.len(), 1);
+    assert!(h.placement.sandboxes.lock().unwrap().contains_key(NAME));
 }

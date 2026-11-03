@@ -116,6 +116,7 @@ mod tests {
             "subagents/planner",
             "subagents/product-author",
             "subagents/researcher",
+            "subagents/signals-investigator",
         ];
         let paths: std::collections::BTreeSet<_> = ADAM_MANIFEST
             .nodes

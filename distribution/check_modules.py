@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import sys
+import subprocess
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -20,6 +21,7 @@ def check_loopback(test, resources):
 
 
 if __name__ == "__main__":
+    subprocess.run([sys.executable, str(ROOT / "scripts/sync-signals-bundle.py")], check=True)
     # Tests import the helper by its module name even when this file is __main__.
     sys.modules["check_modules"] = sys.modules[__name__]
     suite = unittest.TestSuite()

@@ -26,6 +26,7 @@ adam-connections = { git = "https://github.com/gethamster/adam.git", rev = "0ea9
 adam-channel-slack = { git = "https://github.com/gethamster/adam.git", rev = "0ea9cbb5533f16528c63270803d2a74d3442d3cf" }
 adam = { git = "https://github.com/gethamster/adam.git", rev = "0ea9cbb5533f16528c63270803d2a74d3442d3cf", default-features = false, features = ["channel-mcp"] }
 adam-protocol = { git = "https://github.com/gethamster/adam.git", rev = "0ea9cbb5533f16528c63270803d2a74d3442d3cf" }
+adam-tracing = { git = "https://github.com/gethamster/adam.git", rev = "0ea9cbb5533f16528c63270803d2a74d3442d3cf" }
 adam-sandbox = { git = "https://github.com/gethamster/adam.git", rev = "0ea9cbb5533f16528c63270803d2a74d3442d3cf" }
 anyhow = "1"
 futures = "0.3"

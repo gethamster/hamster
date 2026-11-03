@@ -15,6 +15,8 @@ pub struct Config {
     pub workspace_policy: SandboxPolicy,
     /// Installation model credential attached to placements without a model broker.
     pub model_provider: Option<String>,
+    pub workspace_image_revision: Option<String>,
+    pub retain_replaced_workspaces: bool,
     pub system_url: String,
     /// Private ingress Studio uses to reach each environment.
     pub ingress_listen: std::net::SocketAddr,
@@ -84,6 +86,12 @@ impl Config {
                 .map(|p| absolute(p, "--sandbox-access-ca"))
                 .transpose()?,
             model_provider: values.remove("model-provider"),
+            workspace_image_revision: values.remove("workspace-image-revision"),
+            retain_replaced_workspaces: values
+                .remove("retain-replaced-workspaces")
+                .map(|value| value.parse())
+                .transpose()?
+                .unwrap_or(false),
             first_port: values
                 .remove("first-port")
                 .map_or(Ok(18810), |v| v.parse())?,
@@ -101,6 +109,14 @@ impl Config {
             "unknown options {:?}\n{USAGE}",
             values.keys()
         );
+        if let Some(revision) = &config.workspace_image_revision {
+            ensure!(
+                revision.strip_prefix("sha256:").is_some_and(
+                    |hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                ),
+                "workspace image revision must be an immutable image ID"
+            );
+        }
         url::Url::parse(&config.system_url).context("--system-url")?;
         ensure!(
             !config.sandbox_access.starts_with("https://") || config.sandbox_access_ca.is_some(),

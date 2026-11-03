@@ -280,6 +280,35 @@ impl Clients {
         )
         .await
     }
+    pub async fn signals_diagnosis(
+        &self,
+        project: &str,
+        tenant: &str,
+        segments: &[&str],
+        operation: &str,
+        body: &Value,
+    ) -> AppResult<Value> {
+        let base = self
+            .signals
+            .as_ref()
+            .ok_or_else(|| AppError::Unavailable("Signals is not configured.".into()))?;
+        let token = self
+            .grant(project, tenant)?
+            .signals_diagnosis_token
+            .as_ref()
+            .ok_or(AppError::Forbidden)?;
+        json_response(
+            self.http
+                .post(endpoint(base, segments)?)
+                .bearer_auth(token)
+                .header("X-Tenant-ID", tenant)
+                .header("Idempotency-Key", operation)
+                .json(body)
+                .send()
+                .await,
+        )
+        .await
+    }
     pub async fn signals(
         &self,
         project: &str,

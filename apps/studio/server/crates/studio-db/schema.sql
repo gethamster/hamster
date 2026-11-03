@@ -1807,7 +1807,6 @@ CREATE TABLE public.intelligence_specialists (
     specialist text NOT NULL,
     state text DEFAULT 'active'::text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT intelligence_specialists_specialist_check CHECK ((specialist = ANY (ARRAY['researcher'::text, 'product-author'::text, 'architect'::text, 'planner'::text, 'delivery-steward'::text, 'knowledge-curator'::text]))),
     CONSTRAINT intelligence_specialists_state_check CHECK ((state = ANY (ARRAY['active'::text, 'cancelled'::text, 'retired'::text])))
 );
 
@@ -3342,6 +3341,13 @@ ALTER TABLE ONLY public.intelligence_skills
 
 ALTER TABLE ONLY public.intelligence_specialists
     ADD CONSTRAINT intelligence_specialists_pkey PRIMARY KEY (conversation_id, session_id);
+
+--
+-- Name: intelligence_specialists intelligence_specialists_specialist_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.intelligence_specialists
+    ADD CONSTRAINT intelligence_specialists_specialist_check CHECK ((specialist = ANY (ARRAY['researcher'::text, 'product-author'::text, 'architect'::text, 'planner'::text, 'delivery-steward'::text, 'knowledge-curator'::text, 'signals-investigator'::text]))) NOT VALID;
 
 --
 -- Name: knowledge_draft_checkpoints knowledge_draft_checkpoints_conversation_id_operation_id_key; Type: CONSTRAINT; Schema: public; Owner: -

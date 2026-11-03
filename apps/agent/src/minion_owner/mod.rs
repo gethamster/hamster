@@ -673,7 +673,14 @@ impl Owner {
         let key = workspace_key(project);
         let generation = work["generation"].as_i64().context("generation")? + 1;
         let prior = self.store.records.get(&key).cloned();
-        if let Some(sandbox) = prior.as_ref().and_then(|p| p.sandbox_id.clone()) {
+        if let Some(sandbox) = prior
+            .as_ref()
+            .filter(|record| {
+                self.config.workspace_image_revision.is_none()
+                    || record.workspace_image_revision == self.config.workspace_image_revision
+            })
+            .and_then(|p| p.sandbox_id.clone())
+        {
             // A lost agent in a surviving sandbox boots its next generation in
             // place, keeping its identity and drafts.
             match self.wake_workspace_in_place(&key, &sandbox).await {
@@ -799,6 +806,7 @@ impl Owner {
                     name: format!("tw-{}{suffix}", compact(project)),
                     port: self.free_port(self.config.first_port + 40),
                     kind: Some("workspace".into()),
+                    workspace_image_revision: self.config.workspace_image_revision.clone(),
                     replaced,
                     model_provider: Some(self.model_provider().is_some()),
                     ..Record::default()
@@ -896,6 +904,15 @@ impl Owner {
                 continue;
             };
             let authority = old.authority.clone().or(record.authority.clone());
+            if self.config.retain_replaced_workspaces {
+                if let (Some(id), Some(authority)) = (&old.sandbox_id, authority.as_ref())
+                    && self.placement.stop(authority, &old.name, id).await.is_ok()
+                {
+                    self.store.record(json!({"event":"workspace_replaced_retained", "sandboxName":old.name,"sandboxId":id}));
+                }
+                kept.push(value);
+                continue;
+            }
             let deleted = match (&old.sandbox_id, authority) {
                 (Some(id), Some(authority)) => {
                     self.placement.delete(&authority, &old.name, id).await
@@ -1017,6 +1034,15 @@ impl Owner {
                 .await;
             return false;
         };
+        // A replaced image cannot become current by waiting for its old sandbox.
+        if record.kind.as_deref() == Some("workspace")
+            && self.config.workspace_image_revision.is_some()
+            && record.workspace_image_revision != self.config.workspace_image_revision
+        {
+            self.report_lost(key, &record, generation, "workspace image revision changed")
+                .await;
+            return false;
+        }
         let observed = self.presence(&record).await;
         // An unanswered lookup says nothing about the sandbox: keep the window.
         if !matches!(
