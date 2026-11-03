@@ -12,6 +12,7 @@ import { PanelContentHeader } from "./components/PanelContentHeader";
 import { PillPicker } from "./components/PillPicker";
 import { SearchInput } from "./components/SearchInput";
 import { Button } from "./components/ui/button";
+import { EmptyList } from "./components/EmptyList";
 import { knowledgeRoute, knowledgeHash, moveIndex, readKnowledgeView, saveKnowledgeView, standingLabel, type KnowledgeView, type Standing } from "./knowledge.mjs";
 import "./knowledge.css";
 
@@ -186,10 +187,8 @@ export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: Use
           </button>
         </li>)}
       </ul>
-      {corpusRevision && results.length === 0 && !error && (query.trim() || standing) && <div className="empty-list">
-        <p>{query.trim() ? `No knowledge matches “${query.trim()}”.` : "No documents with this standing."}</p>
-        <Button variant="outline" onClick={() => { setQuery(""); setStanding(""); }}>Clear filters</Button>
-      </div>}
+      {corpusRevision && results.length === 0 && !error && (query.trim() || standing) &&
+        <EmptyList message="No matching documents." action={{ label: "Reset filters", onClick: () => { setQuery(""); setStanding(""); } }} />}
     </Panel>
     <Panel id="reader" label="Document" minWidth={320} hidden={!route.doc}>
       {route.doc && <>

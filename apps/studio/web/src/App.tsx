@@ -10,6 +10,7 @@ import { pendingProviderConnectionKey } from "./auth/identity-client";
 import { conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
 import { compareThreadGroups, descriptionLine, recordStateLabels, recordTypeGroup, threadListPresentation } from "./thread-list-presentation.mjs";
 import { ListRow } from "./components/ListRow";
+import { EmptyList } from "./components/EmptyList";
 import { ListPanel } from "./components/ListPanel";
 import { NewThreadPage } from "./NewThreadPage";
 import { type Section } from "./RecordsView";
@@ -328,27 +329,9 @@ function WorkspaceApp() {
               </section>}
               {intelligence.error&&<p role="alert">{intelligence.error}</p>}
               {loading && <p role="status">Loading threads…</p>}
-              {!loading && !visible.length && !visibleNativeRecords.length && (
-                <div className="empty-list">
-                  {listItems.length || intelligence.records.length ? <>
-                    <p>No matching threads.</p>
-                    <Button
-                      variant="outline"
-                      onClick={() => {
-                        setQuery("");
-                        setFilter("All");
-                        setGroup("None");
-                        changeListPreference({type: "all"});
-                      }}
-                    >
-                      Reset filters
-                    </Button>
-                  </> : <>
-                    <p>No threads yet.</p>
-                    <Button variant="outline" disabled={!orgId} onClick={() => startThread()}>New thread</Button>
-                  </>}
-                </div>
-              )}
+              {!loading && !visible.length && !visibleNativeRecords.length && (listItems.length || intelligence.records.length
+                ? <EmptyList message="No matching threads." action={{ label: "Reset filters", onClick: () => { setQuery(""); setFilter("All"); setGroup("None"); changeListPreference({type: "all"}); } }} />
+                : <EmptyList message="No threads yet." action={{ label: "New thread", disabled: !orgId, onClick: () => startThread() }} />)}
             </div>
           </ListPanel>
         )}
