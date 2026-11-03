@@ -56,7 +56,8 @@ pub async fn save_member(
 ) -> AppResult<()> {
     let access = access()?;
     let provider = user_provider(member);
-    access
+    let refreshing = token.refresh_token.is_some() && token.expires_in.is_some();
+    match access
         .save(
             &provider,
             USER_TYPE,
@@ -66,7 +67,15 @@ pub async fn save_member(
             organization,
         )
         .await
-        .map_err(stored)?;
+    {
+        Ok(()) => {}
+        // A member linking again (for example to connect installations) already has
+        // a credential the gateway refreshes and refuses to overwrite; re-arming the
+        // refresh below with the new grant keeps it current.
+        Err(crate::sandbox_access::Error::Status(tonic::Code::FailedPrecondition))
+            if refreshing => {}
+        Err(error) => return Err(stored(error)),
+    }
     if let (Some(refresh), Some(seconds)) = (&token.refresh_token, token.expires_in) {
         access
             .configure_refresh(

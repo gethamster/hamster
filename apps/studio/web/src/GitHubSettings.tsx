@@ -65,12 +65,15 @@ export function GitHubOrganization({ orgId }: { orgId: string }) {
   const [data, setData] = useState<GitHubOrganizationData | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [chosen, setChosen] = useState<number[]>([]);
-  const { busy, error, notice, setError, act, mounted } = useAction();
+  const { busy, error, notice, setError, setNotice, act, mounted } = useAction();
   const refresh = async (signal?: AbortSignal) => {
     const next = await loadGitHubOrganization(orgId, signal);
     if (mounted.current && !signal?.aborted) setData(next);
   };
   useEffect(() => {
+    const result = takeGitHubCallbackResult();
+    if (result?.connected) setNotice('GitHub installations connected.');
+    if (result?.error) setError(gitHubErrorMessage(result.error));
     const controller = new AbortController();
     refresh(controller.signal).catch(failure => { if (!controller.signal.aborted) setError((failure as Error).message); });
     return () => controller.abort();

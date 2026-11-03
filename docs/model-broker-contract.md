@@ -15,18 +15,18 @@ Configuration shape (identifiers are examples, not credentials):
   "google_subject": "103490330938874148670",
   "google_email": "platform-models@oss-tenant-team-systems.iam.gserviceaccount.com",
   "tenants": [{
-    "tenant_id": "1h31c",
+    "tenant_id": "example-tenant",
     "ingress_token_sha256": "<sha256 of independent tenant model ingress credential>",
     "studio_url": "https://<registered tenant Studio endpoint>/",
     "studio_ca_pem": "<pinned tenant certificate authority PEM>",
-    "studio_authority_file": "/run/model-broker/1h31c.authority",
+    "studio_authority_file": "/run/model-broker/example-tenant.authority",
     "connections": [{
       "id": "<Studio connection UUID>",
       "revision": 1,
       "verified": true,
       "models": ["<allowed provider model>"],
       "federation": {
-        "tenant": "1h31c",
+        "tenant": "example-tenant",
         "owner": {"kind": "platform"},
         "google_subject": "103490330938874148670",
         "google_email": "platform-models@oss-tenant-team-systems.iam.gserviceaccount.com",
@@ -41,7 +41,7 @@ Configuration shape (identifiers are examples, not credentials):
 }
 ```
 
-Claude federation uses the existing reusable library's `anthropic` provider shape: `organization_id`, `federation_rule_id`, `service_account_id`, and `workspace_id`. Customer ownership is `{"kind":"tenant","tenant":"1h31c"}` with that tenant's dedicated Google subject/email. A customer identity cannot be shared across tenants or equal the platform identity.
+Claude federation uses the existing reusable library's `anthropic` provider shape: `organization_id`, `federation_rule_id`, `service_account_id`, and `workspace_id`. Customer ownership is `{"kind":"tenant","tenant":"example-tenant"}` with that tenant's dedicated Google subject/email. A customer identity cannot be shared across tenants or equal the platform identity.
 
 The provisioner must verify real exchange and inference, attest the matching Studio connection UUID/revision through `/internal/models/connections/enroll`, and mount the exact reviewed configuration. `verified:true` is an operator attestation, not a runtime self-check. Parent release/deployment gates must prevent unverified enrollment. Updating or revoking a Studio connection changes its revision; mismatched broker configuration denies access until reconciled. Broker configuration is immutable for a process; roll it after enrollment changes.
 
@@ -101,14 +101,14 @@ The broker derives the tenant from the service credential, not request JSON. It 
 Using its separate authority, the broker posts `/internal/models/claim`:
 
 ```json
-{"tenant_id":"1h31c","permit":"<opaque secret>","route":"openai.responses","model_id":"<model>","wire_sha256":"<actual raw request SHA256>","input_bytes":123,"max_output_tokens":4096}
+{"tenant_id":"example-tenant","permit":"<opaque secret>","route":"openai.responses","model_id":"<model>","wire_sha256":"<actual raw request SHA256>","input_bytes":123,"max_output_tokens":4096}
 ```
 
 Studio consumes the permit atomically and records the wire digest. This digest is separate from the abstract native request digest. Wire input bytes are checked and charged against the reserved allowance. A retry, lost claim response, or broker replacement never grants a second send. Response:
 
 ```json
 {
-  "tenant_id":"1h31c","call_id":"uuid","lease_id":"uuid",
+  "tenant_id":"example-tenant","call_id":"uuid","lease_id":"uuid",
   "organization_id":"uuid","actor_id":"uuid","conversation_id":"uuid",
   "session_id":"session","invocation_id":null,
   "provider":"openai.responses","model_id":"<model>",
@@ -125,7 +125,7 @@ Broker requires exact enrolled connection UUID/revision, provider, model allowli
 Every 20 seconds, including while waiting for upstream headers or stalled bodies, broker posts `/internal/models/authorize` with:
 
 ```json
-{"tenant_id":"1h31c","call_id":"uuid","lease_id":"uuid","connection_id":"uuid","connection_revision":1}
+{"tenant_id":"example-tenant","call_id":"uuid","lease_id":"uuid","connection_id":"uuid","connection_revision":1}
 ```
 
 Only `{"authorized":true}` continues. Studio rechecks live Casbin authority, grant state, policy, deadline and connection revision. Authority requests, including their bodies, time out after five seconds. Denial/outage, hard deadline, output overrun, or client disconnect closes the upstream connection. The 20+5 second schedule remains within the 30-second requirement.
