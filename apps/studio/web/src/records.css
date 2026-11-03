@@ -151,6 +151,9 @@
   .journey-events { --history-date-width: 6.5rem; }
   .journey-date { line-height: var(--text-meta--line-height); padding-top: var(--space-1_5); }
 }
+@container (max-width: 360px) {
+  .journey-events { --history-date-width: 5rem; }
+}
 .journey-events strong {
   font-size: var(--text-body);
   line-height: var(--text-body--line-height);

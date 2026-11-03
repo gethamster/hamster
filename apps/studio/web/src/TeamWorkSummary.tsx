@@ -54,12 +54,12 @@ export function TeamWorkSummary({ work, decisions = [], proposals = [], members 
         {work.scopeBinding.decisions.map(d => <p key={d.path}>Decision: {d.title || d.path}</p>)}
         {work.scopeBinding.method.map(d => <p key={d.path}>Method: {d.title || d.path}</p>)}
       </EvidenceDisclosure>}
-      {work?.deliveries?.filter(delivery => delivery.state === "exhausted").map(delivery => <p key={delivery.id}>Message delivery paused after {delivery.attempts} attempts. An authorized teammate can retry this delivery through their connected agent.</p>)}
+      {work?.deliveries?.filter(delivery => delivery.state === "exhausted").map(delivery => <p key={delivery.id}>Message delivery paused after {delivery.attempts} {delivery.attempts === 1 ? "attempt" : "attempts"}. An authorized teammate can retry this delivery through their connected agent.</p>)}
       {work?.questions.map(question => <div key={question.id} className="grid gap-1">
         <MarkdownView compact content={question.question} />
         {question.answer
           ? <MarkdownView compact content={`${member(question.answeredBy)} answered: ${question.answer}`} />
-          : <p>Waiting for {member(question.respondentId)}</p>}
+          : <p>Waiting for {members.find(m => m.id === question.respondentId)?.name ?? "an authorized teammate"}</p>}
       </div>)}
       {proposals.map(proposal => <EvidenceDisclosure key={`${proposal.fileId}:${proposal.revision}`} label={`Review decision: ${proposal.file.path.split("/").pop()}`}>
         <p>Path: {proposal.file.path}</p>
