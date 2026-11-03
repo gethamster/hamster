@@ -10,7 +10,7 @@ export function FileList({
   view: selectedView,
 }: {
   view?: "list" | "grid" | "cloud";
-  files: { id: string; title: string }[];
+  files: { id: string; title: string; path?: string }[];
   onOpen: (id: string) => void;
 }) {
   const [preferredView] = useListLayout();
@@ -21,7 +21,7 @@ export function FileList({
         <li key={file.id}>
           <ListRow
             icon={<FileText size={20} strokeWidth={view === "grid" ? 1 : 1.5} aria-hidden="true" />}
-            title={file.title}
+            title={file.title || file.path || "Untitled"}
             onClick={() => onOpen(file.id)}
           />
         </li>

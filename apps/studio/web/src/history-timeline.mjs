@@ -18,7 +18,7 @@ export function historyTimeline(events, artifacts, customArtifacts = [], { appro
     const verbs = {approved: "approved", changes_requested: "requested changes to", cancelled: "cancelled review of", withdrawn: "withdrew review of", requested: "was asked to review"};
     return reviews.map(review => ({
       id: `artifact-review:${file.id}:${version.version || 1}:${review.id || `${review.reviewerId}:${review.status}`}`,
-      title: `${members.find(member => member.id === review.reviewerId)?.name || review.reviewerId} ${verbs[review.status]} ${version.title} v${version.version || 1}`,
+      title: `${members.find(member => member.id === review.reviewerId)?.name || review.reviewerId} ${verbs[review.status]} ${version.title || file.path || "Untitled artifact"} v${version.version || 1}`,
       at: review.id ? review.at : review.decidedAt || review.approvedAt || review.cancelledAt,
       comment: review.comment || "",
       files: [{...version, id: file.id}],
@@ -47,7 +47,7 @@ export function historyTimeline(events, artifacts, customArtifacts = [], { appro
     .map(event => ({id: `lifecycle:${event.id}`, title: event.text, at: event.at, versionId: event.versionId, files: []}));
   return [...rows, ...artifactReviewRows, ...approvalRows, ...lifecycleRows, ...unlinked.map(file => ({
     id: `artifact:${file.id}`,
-    title: `${file.title} created`,
+    title: `${file.title || file.path || "Untitled artifact"} created`,
     at: file.at,
     files: [file],
   }))]

@@ -262,7 +262,7 @@ export function reconcileConversations(
               ? {
                   ...node,
                   object,
-                  title: (spec.title || spec.kind).replace(
+                  title: (spec.title || spec.record.path || spec.kind).replace(
                     /\s*·\s*v\d+\s*$/i,
                     "",
                   ),
@@ -276,7 +276,7 @@ export function reconcileConversations(
               id,
               ownerId: item.id,
               parentId: validParent?.id ?? item.id,
-              title: (spec.title || spec.kind).replace(/\s*·\s*v\d+\s*$/i, ""),
+              title: (spec.title || spec.record.path || spec.kind).replace(/\s*·\s*v\d+\s*$/i, ""),
               object,
               messages: [],
               handoff: spec.handoff.slice(0, 20000),
@@ -414,7 +414,7 @@ export function conversationRows(graph, items, actorId) {
             ...(owner.jobs?.artifacts ?? []),
           ].find((item) => item.id === node.object.recordId)
         : null;
-    const title = (artifact?.title ?? node.title).replace(
+    const title = (artifact?.title || artifact?.path || node.title).replace(
       /\s*·\s*v\d+\s*$/i,
       "",
     );

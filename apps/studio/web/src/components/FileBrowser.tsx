@@ -9,7 +9,7 @@ import { PageTabs } from "./PageTabs";
 import { SearchInput } from "./SearchInput";
 
 export function FileBrowser({ files, onOpen }: {
-  files: { id: string; title: string; producer?: string }[];
+  files: { id: string; title: string; path?: string; producer?: string }[];
   onOpen: (id: string) => void;
 }) {
   const [view, setView] = useListLayout();
@@ -18,7 +18,7 @@ export function FileBrowser({ files, onOpen }: {
   const groups = [...new Set(files.map(file => file.producer || "Custom"))];
   const visible = files.filter(file =>
     (filter === "All" || (file.producer || "Custom") === filter) &&
-    file.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+    (file.title || file.path || "").toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   return <PageContent spacing="responsive">
     <PanelContentHeader title="Artifacts" />
     <ListToolbar
