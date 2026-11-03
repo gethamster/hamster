@@ -216,7 +216,7 @@ function WorkspaceApp() {
   }
   return (
     <div className="app-shell has-navigation">
-      <SettingsPanel orgId={orgId} open={settingsOpen} onOpenChange={open => { setSettingsOpen(open); if (!open) setSettingsInitialPage(undefined); }} initialPage={settingsInitialPage} />
+      <SettingsPanel orgId={orgId} projectId={projectId} open={settingsOpen} onOpenChange={open => { setSettingsOpen(open); if (!open) setSettingsInitialPage(undefined); }} initialPage={settingsInitialPage} />
       <WorkspaceNavigation
         orgId={orgId}
         projects={availableProjects}
