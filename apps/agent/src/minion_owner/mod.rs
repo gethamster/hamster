@@ -104,6 +104,35 @@ fn text<'a>(work: &'a Value, field: &str) -> Result<&'a str> {
         .with_context(|| format!("pending work omitted {field}"))
 }
 
+/// The providers a thread sandbox attaches: the installation model credential and
+/// the organization's selected model providers (neither when a model broker serves
+/// models), the member's coding subscription (ADR 0006: coding sessions bill the
+/// member who started the thread, whatever serves the thread's own model calls),
+/// and the GitHub providers Studio names for this thread.
+fn thread_providers(
+    installation: Option<String>,
+    selected: Vec<String>,
+    member: Option<&str>,
+    work: &Value,
+) -> Vec<String> {
+    installation
+        .into_iter()
+        .chain(member.map(str::to_owned))
+        .chain(selected)
+        // The project's installation token and the member's GitHub token, as
+        // Studio names them for this thread; access and Studio authorize both.
+        .chain(
+            work["githubProviders"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|name| name.starts_with("github-user-") || name.starts_with("github-repo-"))
+                .map(str::to_owned),
+        )
+        .collect()
+}
+
 fn compact(id: &str) -> String {
     id.chars().filter(|c| *c != '-').take(12).collect()
 }
@@ -499,26 +528,13 @@ impl Owner {
         // Studio records whether the member saved a subscription; access and
         // Studio authorize attaching it to this actor's thread only.
         let member = format!("claude-sub-{}", compact(&authority.actor));
-        let subscribed = !self.model_broker && work["claudeSubscription"].as_bool() == Some(true);
-        let providers: Vec<String> = self
-            .model_provider()
-            .into_iter()
-            .chain(subscribed.then_some(member.clone()))
-            .chain(self.selected_model_providers(work))
-            // The project's installation token and the member's GitHub token, as
-            // Studio names them for this thread; access and Studio authorize both.
-            .chain(
-                work["githubProviders"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .filter(|name| {
-                        name.starts_with("github-user-") || name.starts_with("github-repo-")
-                    })
-                    .map(str::to_owned),
-            )
-            .collect();
+        let subscribed = work["claudeSubscription"].as_bool() == Some(true);
+        let providers = thread_providers(
+            self.model_provider(),
+            self.selected_model_providers(work),
+            subscribed.then_some(member.as_str()),
+            work,
+        );
         let sandbox = self
             .placement
             .create(
@@ -1274,5 +1290,34 @@ impl Owner {
         if let Some(record) = self.store.records.get(key) {
             self.routes.remove(&record.name);
         }
+    }
+}
+
+#[cfg(test)]
+mod thread_provider_tests {
+    use super::*;
+
+    #[test]
+    fn brokered_threads_keep_the_member_subscription() {
+        let work = json!({"githubProviders":["github-repo-0123456789ab","vertex","github-user-0123456789ab"]});
+        // A model broker serves the thread's own calls: no model credentials, but the
+        // member's coding subscription and GitHub providers still attach.
+        assert_eq!(
+            thread_providers(None, Vec::new(), Some("claude-sub-0123456789ab"), &work),
+            [
+                "claude-sub-0123456789ab",
+                "github-repo-0123456789ab",
+                "github-user-0123456789ab"
+            ]
+        );
+        assert_eq!(
+            thread_providers(
+                Some("vertex-local".into()),
+                vec!["openrouter-0123456789ab".into()],
+                None,
+                &json!({})
+            ),
+            ["vertex-local", "openrouter-0123456789ab"]
+        );
     }
 }
