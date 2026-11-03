@@ -79,15 +79,15 @@ Provision the tenant namespaces, its internal Studio TLS endpoint and
 
 ```json
 {
-  "workspace_id": "1h31c",
-  "team_namespace": "team-1h31c",
-  "sandbox_namespace": "sandbox-1h31c",
+  "workspace_id": "example-tenant",
+  "team_namespace": "team-example-tenant",
+  "sandbox_namespace": "sandbox-example-tenant",
   "identity": {
     "principal": {"issuer": "https://tenant.example.com", "subject": "RUNTIME_SUBJECT"},
     "audience": "TENANT_SYSTEM_API_PROJECT_ID",
     "owner_subject": "SANDBOX_OWNER_SUBJECT"
   },
-  "studio_endpoint": "https://studio-internal.team-1h31c.svc.cluster.local/internal/sandbox/authorize",
+  "studio_endpoint": "https://studio-internal.team-example-tenant.svc.cluster.local/internal/sandbox/authorize",
   "studio_ca_pem": "PUBLIC CERTIFICATE PEM"
 }
 ```
