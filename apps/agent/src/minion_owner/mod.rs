@@ -480,9 +480,20 @@ impl Owner {
                             // unanswered restart (for example a 429) is retried instead.
                             match self.presence(&prior).await {
                                 Presence::Starting(_) | Presence::Failed(_) => {
-                                    self.placement
+                                    // A provider that refuses to delete a stuck sandbox
+                                    // (for example a pending driver operation) must not
+                                    // block recovery: its key is revoked, and the
+                                    // replacement below uses a new name. The leftover
+                                    // stays in `replaced` for later cleanup.
+                                    if let Err(error) = self
+                                        .placement
                                         .delete(&authority, &prior.name, &sandbox)
-                                        .await?
+                                        .await
+                                    {
+                                        self.store.record(json!({"event": "delete_blocked", "threadId": thread,
+                                            "sandboxId": sandbox,
+                                            "error": format!("{error:#}").chars().take(200).collect::<String>()}));
+                                    }
                                 }
                                 Presence::Missing(_) => {}
                                 other => bail!("restart unsettled ({other:?}); retrying"),

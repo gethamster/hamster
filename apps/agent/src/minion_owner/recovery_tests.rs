@@ -30,6 +30,8 @@ struct Scripted {
     provider_sync_fails: Mutex<bool>,
     /// A create leaves its sandbox failed, as when the workload never serves.
     create_fails: Mutex<bool>,
+    /// Deletion is refused, as when a driver operation is still pending.
+    delete_fails: Mutex<bool>,
     /// Files written into sandboxes: (guest path, bytes).
     uploads: Mutex<Vec<(String, Vec<u8>)>>,
 }
@@ -120,6 +122,10 @@ impl Placement for Scripted {
     }
     async fn delete(&self, _: &Authority, name: &str, _: &str) -> Result<()> {
         self.log(format!("delete {name}"));
+        ensure!(
+            !*self.delete_fails.lock().unwrap(),
+            "previous driver operation is still pending; retry and deletion are blocked"
+        );
         self.sandboxes.lock().unwrap().remove(name);
         Ok(())
     }
@@ -561,6 +567,33 @@ async fn a_failed_first_launch_that_will_not_restart_is_replaced() {
         1,
         "the failed launch is kept as replaced"
     );
+}
+
+#[tokio::test]
+async fn a_stuck_sandbox_whose_deletion_is_refused_is_still_replaced() {
+    let mut h = Harness::holding(Held::Nothing, None, vec![lifecycle("activate", 409)]).await;
+    let mut first = desired("run", "requested");
+    first["generation"] = json!(0);
+    *h.placement.create_fails.lock().unwrap() = true;
+    assert!(h.owner.converge(&first).await.is_err());
+    *h.placement.create_fails.lock().unwrap() = false;
+    *h.placement.start_fails.lock().unwrap() = true;
+    *h.placement.delete_fails.lock().unwrap() = true;
+    let _ = h.owner.converge(&first).await;
+    assert_eq!(
+        h.placement.calls(),
+        [
+            format!("create {NAME}"),
+            format!("stop {NAME}"),
+            format!("start {NAME}"),
+            format!("delete {NAME}"),
+            "create tm-thread1-1".into()
+        ],
+        "a refused delete does not stop the replacement"
+    );
+    let record = &h.owner.store.records[THREAD];
+    assert_eq!(record.sandbox_id.as_deref(), Some("tm-thread1-1-id"));
+    assert_eq!(record.replaced.len(), 1, "the leftover is kept for cleanup");
 }
 
 // Planned stops.
