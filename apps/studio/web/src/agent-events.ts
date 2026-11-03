@@ -43,7 +43,7 @@ export function agentResponseStage(events:any[],pending?:PendingMessage):string 
     if(event.$eve)continue;
     if(['session.started','turn.started','message.received','step.started'].includes(event.type))stage='Working on it...';
     if(['reasoning.appended','reasoning.completed'].includes(event.type))stage='Thinking…';
-    if(['message.appended','message.completed'].includes(event.type)&&(event.data?.messageDelta||event.data?.message))stage='Replying…';
+    if(['message.appended','message.completed'].includes(event.type)&&(event.data?.messageDelta||event.data?.message))stage='';
   }
   return stage;
 }

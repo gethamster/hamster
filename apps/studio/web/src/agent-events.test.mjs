@@ -62,7 +62,7 @@ test("an accepted message waits for its own turn, while repeated text remains di
   assert.equal(agentResponsePending([...active,{type:"session.failed",data:{}}]),false);
 });
 
-test("acknowledgement, thinking and reply stages follow actual events without displaying reasoning",()=>{
+test("progress follows actual events and disappears when visible text starts",()=>{
   const waiting=pendingMessage([],"Hello");
   assert.equal(agentResponseStage([],waiting),"Working on it...");
   const received={type:"message.received",meta:{id:"user"},data:{turnId:"turn_1",message:"Hello"}};
@@ -72,7 +72,7 @@ test("acknowledgement, thinking and reply stages follow actual events without di
   assert.equal(agentResponseStage([received,started,reasoning],waiting),"Thinking…");
   assert.equal(agentMessages([received,started,reasoning]).length,1);
   const reply={type:"message.appended",data:{turnId:"turn_1",messageDelta:"Hi"}};
-  assert.equal(agentResponseStage([received,started,reasoning,reply],waiting),"Replying…");
+  assert.equal(agentResponseStage([received,started,reasoning,reply],waiting),"");
   assert.equal(agentResponseStage([received,started,reasoning,reply],pendingMessage([received,started,reasoning,reply],"Next")),"Working on it...");
 });
 
