@@ -110,3 +110,10 @@ export function markdownBlocks(body) {
   flush();
   return blocks;
 }
+
+/** Parses Markdown for display. Files may open with YAML frontmatter; chat text never does,
+ * so `frontmatter: false` keeps a leading `---` block as part of the body. */
+export function markdownDocument(content, { frontmatter = true } = {}) {
+  const { meta, body } = frontmatter ? splitFrontmatter(content) : { meta: [], body: String(content ?? "") };
+  return { meta, blocks: markdownBlocks(body) };
+}

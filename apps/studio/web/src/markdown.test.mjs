@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { markdownBlocks, parseInline, safeHref, splitFrontmatter } from "./markdown.mjs";
+import { markdownBlocks, markdownDocument, parseInline, safeHref, splitFrontmatter } from "./markdown.mjs";
 
 test("frontmatter yields top-level and extension fields without the body", () => {
   const { meta, body } = splitFrontmatter("---\ntype: Decision\ntitle: \"Keep checks\"\nsupabuild:\n  status: accepted\n  applies_to: [a]\n---\n# Body\n");
@@ -43,4 +43,15 @@ test("underscores inside words stay literal; word-edge underscores emphasise", (
     { kind: "em", text: "emphasised" },
     { kind: "text", text: " word" },
   ]);
+});
+
+test("chat text keeps a leading --- block; files still parse frontmatter", () => {
+  const reply = "---\nImportant finding\n---\nrest";
+  const chat = markdownDocument(reply, { frontmatter: false });
+  assert.deepEqual(chat.meta, []);
+  assert.deepEqual(chat.blocks.map(b => b.kind), ["rule", "paragraph", "rule", "paragraph"]);
+  assert.equal(chat.blocks[1].inline[0].text, "Important finding");
+  const file = markdownDocument("---\ntitle: A\n---\nBody");
+  assert.deepEqual(file.meta, [["title", "A"]]);
+  assert.deepEqual(file.blocks.map(b => b.kind), ["paragraph"]);
 });

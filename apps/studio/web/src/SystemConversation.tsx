@@ -127,7 +127,7 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
       <section className="conversation" aria-label="Chief conversation" data-empty={messages.length===0||undefined}>
         <div className="messages" ref={container} role="log" aria-label="Conversation" aria-live="polite" onScroll={event=>{const el=event.currentTarget;pinned.current=el.scrollHeight-el.scrollTop-el.clientHeight<48;}}>
           {messages.length===0&&<p className="conversation-empty">What’s on your mind?</p>}
-          {messages.map((message,index)=><MessageBubble key={message.id||index} author={message.role==="user"?"You":message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<MarkdownView compact showFrontmatter={false} content={message.text||message.content||""}/>:message.text||message.content}</MessageBubble>)}
+          {messages.map((message,index)=><MessageBubble key={message.id||index} author={message.role==="user"?"You":message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<MarkdownView compact frontmatter={false} content={message.text||message.content||""}/>:message.text||message.content}</MessageBubble>)}
           <IntelligenceInbox orgId={orgId} conversationId={conversationId||undefined} decisions={intelligence.decisions} inputs={intelligence.inputs} automation={intelligence.automation} onReplied={intelligence.refresh}/>
           {intelligence.error&&intelligence.error!==(error||loadError)&&<p role="alert">{intelligence.error}</p>}
         </div>

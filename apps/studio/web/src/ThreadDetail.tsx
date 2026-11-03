@@ -409,7 +409,7 @@ export function Detail({
                       </button>
                     )}
                     {m.assistant ? (
-                      <MarkdownView compact showFrontmatter={false} content={m.text} />
+                      <MarkdownView compact frontmatter={false} content={m.text} />
                     ) : (
                       mentionSegments(m.text, thread.members).map(
                         (
