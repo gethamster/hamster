@@ -242,7 +242,7 @@ class StudioTargetTests(unittest.TestCase):
 
     def test_retained_native_components_use_studio_key_without_new_extensions(self):
         self.assertNotIn('delivery_threads', self.native)
-        self.assertEqual(len(self.native['components']), 7)
+        self.assertEqual(len(self.native['components']), 8)
         self.verify(self.signed())
 
     def test_target_key_must_match_signed_deployment_kind(self):
