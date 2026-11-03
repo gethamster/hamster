@@ -226,7 +226,7 @@ export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: Use
               <p className="knowledge-path" title={reading.document.path}>{reading.document.type ? `${reading.document.type} · ` : ""}{reading.document.path}</p>
               {!atHead && reading.head && <Button variant="outline" size="sm" onClick={() => open(reading.document.id)}>View current revision</Button>}
               {reading.document.rationale && <p className="knowledge-rationale"><strong>Rationale:</strong> {reading.document.rationale}</p>}
-              <MarkdownView content={reading.document.content} />
+              <MarkdownView content={reading.document.content} omitTitle={reading.document.title ?? undefined} />
               {decidable && <div className="knowledge-decision" aria-label="Decision">
                 <label>Decision note<textarea value={rationale} maxLength={4000} onChange={event => setRationale(event.target.value)} /></label>
                 <p>Deciding records your choice on revision {reading.revision.slice(0, 8)} exactly. Accepting supersedes any accepted record this proposal names.</p>
