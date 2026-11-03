@@ -6,7 +6,7 @@ import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
 import { PageHeader } from './components/PageHeader';
-import { PageTabs } from './components/PageTabs';
+import { ListToolbar } from './components/ListToolbar';
 import { useProjectSelection } from './components/useProjectSelection';
 import { EmptyList } from './components/EmptyList';
 import './telemetry.css';
@@ -22,7 +22,7 @@ export function TelemetrySettings({ orgId, signals = false, page = false }: { or
   const selectedProject = projects.find(item => item.id === project);
   const configured = !!selectedProject?.backendProjectId;
   const [view, setView] = useState(signals ? 'issues' : 'credentials');
-  const [data, setData] = useState<Data | null>(null);
+  const [loaded, setData] = useState<(Data & { selection: string }) | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [name, setName] = useState('');
@@ -40,6 +40,8 @@ export function TelemetrySettings({ orgId, signals = false, page = false }: { or
   const operation = useRef(crypto.randomUUID());
   const generation = useRef(0);
   const base = `/api/v1/organizations/${encodeURIComponent(orgId)}/projects/${encodeURIComponent(project)}/telemetry`;
+  const selection = `${base}?view=${view}`;
+  const data = loaded?.selection === selection ? loaded : null;
   useEffect(() => {
     const abort = new AbortController();
     ++generation.current; setDetail(null); setSelectedIssue(''); setData(null); setToken(''); setError(''); setAdding(false); setBusy(false);
@@ -48,8 +50,8 @@ export function TelemetrySettings({ orgId, signals = false, page = false }: { or
   }, [base, view, configured]);
   async function refresh(signal?: AbortSignal) {
     const current = generation.current;
-    const result = await request<Data>(`${base}?view=${view}`, { signal });
-    if (current === generation.current && !signal?.aborted) setData(result);
+    const result = await request<Data>(selection, { signal });
+    if (current === generation.current && !signal?.aborted) setData({ ...result, selection });
   }
   async function act(work: () => Promise<void>) {
     if (busy) return;
@@ -59,7 +61,7 @@ export function TelemetrySettings({ orgId, signals = false, page = false }: { or
   }
   const snippet = data && token ? `OTEL_EXPORTER_OTLP_ENDPOINT=${protocol === 'grpc' ? data.grpc_endpoint : data.endpoint}\nOTEL_EXPORTER_OTLP_PROTOCOL=${protocol}\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20${token}\nOTEL_SERVICE_NAME=${name || 'my-application'}` : '';
   const visible = data?.items.filter(item => (filterEnvironment === '*' || item.environment === filterEnvironment) && (filterScope === '*' || item.scope === filterScope)) ?? [];
-  const environments = [...new Set(data?.items.map(item => item.environment).filter((value): value is string => Boolean(value)))];
+  const environments = [...new Set([...(filterEnvironment === '*' ? [] : [filterEnvironment]), ...(data?.items.map(item => item.environment).filter((value): value is string => Boolean(value)) ?? [])])];
   async function openIssue(id: string) {
     setSelectedIssue(id); setDetail(null);
     const current = generation.current;
@@ -67,15 +69,24 @@ export function TelemetrySettings({ orgId, signals = false, page = false }: { or
   }
   const milliseconds = (value: number | null | undefined) => value == null ? 'Not observed' : `${(value / 1000).toFixed(2)} s`;
   const emptyMessage = !project ? 'Select a project to view telemetry.' : !configured ? 'Telemetry isn’t configured for this project.' : data && visible.length === 0 ? (signals ? `No ${view} in this project yet.` : 'No application credentials yet.') : '';
-  return <section className="telemetry-view grid gap-5" data-empty={!!emptyMessage || undefined} aria-label={signals ? 'Signals' : 'Telemetry'} aria-busy={busy}>
+  const loading = !!project && configured && !data && !error;
+  return <section className="telemetry-view" aria-label={signals ? 'Signals' : 'Telemetry'} aria-busy={busy || loading}>
     {page ? <PageHeader title="Signals" /> : <PanelContentHeader title={signals ? 'Signals' : 'Telemetry'} />}
     {!signals && projects.length > 0 && <Choice label="Project" items={projects} value={project} onValueChange={setProject} />}
-    {signals && <PageTabs ariaLabel="Signals view" value={view} onChange={setView} items={[
-      { value: 'issues', label: 'Issues' }, { value: 'incidents', label: 'Incidents' }, { value: 'inference', label: 'Inference' },
-    ]} />}
-    {data && <div className="flex flex-wrap gap-3"><Choice label="Environment filter" value={filterEnvironment} onValueChange={setFilterEnvironment} items={[{id:'*',name:'All environments'},...environments.map(id => ({id,name:id}))]} />{signals && <Choice label="Scope" value={filterScope} onValueChange={setFilterScope} items={[{id:'*',name:'All scopes'},...['system','delivery','product'].map(id => ({id,name:id}))]} />}</div>}
-    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-    {project && configured && !data && !error && <p role="status" className="text-sm">Loading telemetry…</p>}
+    <ListToolbar pickers={[
+      ...(signals ? [{ ariaLabel: 'Signals view', value: view, onChange: setView, options: [
+        { value: 'issues', label: 'Issues' }, { value: 'incidents', label: 'Incidents' }, { value: 'inference', label: 'Inference' },
+      ] }] : []),
+      { ariaLabel: 'Environment', value: filterEnvironment, onChange: setFilterEnvironment, disabled: !configured, options: [
+        { value: '*', label: 'All environments' }, ...environments.map(value => ({ value, label: value })),
+      ] },
+      ...(signals ? [{ ariaLabel: 'Telemetry source', value: filterScope, onChange: setFilterScope, disabled: !configured, options: [
+        { value: '*', label: 'All sources' }, { value: 'system', label: 'System' }, { value: 'delivery', label: 'Delivery' }, { value: 'product', label: 'Product' },
+      ] }] : []),
+    ]} />
+    <div className="telemetry-results">
+    {error && <div className="telemetry-feedback" role="alert"><p className="text-sm text-destructive">{error}</p></div>}
+    {loading && <div className="telemetry-feedback" role="status"><p className="text-sm text-muted-foreground">Loading…</p></div>}
     {!signals && data && <>
       <Choice label="Protocol" items={[{id:"http/protobuf",name:"OTLP HTTP"},{id:"grpc",name:"OTLP gRPC"}]} value={protocol} onValueChange={setProtocol} /><Field label="OTLP endpoint"><Input value={protocol === "grpc" ? data.grpc_endpoint : data.endpoint} readOnly /></Field>
       {!adding && <Button className="justify-self-start" disabled={busy} onClick={() => { setAdding(true); operation.current = crypto.randomUUID(); setToken(''); }}>Add application</Button>}
@@ -116,5 +127,6 @@ export function TelemetrySettings({ orgId, signals = false, page = false }: { or
         <p className="text-xs text-muted-foreground">Recovery describes successful observations. Release-verified fixes remain a separate finding record.</p>
       </>}
     </section>}
+    </div>
   </section>;
 }
