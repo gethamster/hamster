@@ -19,18 +19,19 @@ const buttonVariants = cva(
           "bg-[var(--destructive-surface)] text-destructive hover:bg-[var(--hover-solid)] focus-visible:border-destructive/40 focus-visible:bg-[var(--hover-solid)]",
         link: "text-primary underline-offset-4 hover:underline focus-visible:underline",
       },
+      // Heights are the --height-control* tokens (index.css), so a token change moves every button.
       size: {
         default:
-          "h-8 gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2",
-        xs: "h-6 gap-1 px-2 text-xs has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3",
-        sm: "h-8 gap-1 px-2.5 text-xs leading-[18px] has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3.5",
-        lg: "h-9 gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2",
-        icon: "size-8",
+          "h-(--height-control) gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2",
+        xs: "h-(--height-control-xs) gap-1 px-2 text-xs has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3",
+        sm: "h-(--height-control) gap-1 px-2.5 text-xs leading-[18px] has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3.5",
+        lg: "h-(--height-control-lg) gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2",
+        icon: "size-(--height-control)",
         "icon-xs":
-          "size-6 [&_svg:not([class*='size-'])]:size-3",
+          "size-(--height-control-xs) [&_svg:not([class*='size-'])]:size-3",
         "icon-sm":
-          "size-7",
-        "icon-lg": "size-9",
+          "size-(--height-control-sm)",
+        "icon-lg": "size-(--height-control-lg)",
       },
     },
     defaultVariants: {
