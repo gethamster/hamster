@@ -1,0 +1,9 @@
+<!doctype html><html><body><div id="root"></div><script type="module">
+  import React from 'react';
+  import { createRoot } from 'react-dom/client';
+  import { AuthBoundary } from '/src/auth/AuthBoundary.tsx';
+  import { OrganizationAdmin } from '/src/admin/OrganizationAdmin.tsx';
+  import '/src/index.css';
+  const page = new URLSearchParams(location.search).get('page') || 'roles';
+  createRoot(document.getElementById('root')).render(React.createElement(AuthBoundary, null, React.createElement(OrganizationAdmin, { orgId: 'org-1', page })));
+</script></body></html>

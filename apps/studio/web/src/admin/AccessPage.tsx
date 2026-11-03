@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Shield } from 'lucide-react';
-import { request } from '@/api';
+import { isTransientError, request } from '@/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { SearchInput } from '@/components/SearchInput';
@@ -18,6 +18,7 @@ export function AccessPage({ data, base, busy, mutate }: PageProps) {
   const [access, setAccess] = useState<Access | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [retryable, setRetryable] = useState(false);
   const [adding, setAdding] = useState(false);
   const [subjectType, setSubjectType] = useState('user');
   const [roleId, setRoleId] = useState('');
@@ -49,7 +50,7 @@ export function AccessPage({ data, base, busy, mutate }: PageProps) {
     void request<Access>(`${base}/resources/${selected}/access`, { signal: controller.signal }).then(value => {
       if (version === generation.current && alive.current) setAccess(value);
     }).catch(failure => {
-      if (!controller.signal.aborted && version === generation.current && alive.current) setError(failure.message);
+      if (!controller.signal.aborted && version === generation.current && alive.current) { setError(failure.message); setRetryable(isTransientError(failure)); }
     }).finally(() => {
       if (version === generation.current && alive.current) setLoading(false);
     });
@@ -61,7 +62,7 @@ export function AccessPage({ data, base, busy, mutate }: PageProps) {
       const value = await request<Access>(`${base}/resources/${selected}/access`);
       if (version === generation.current && alive.current) { setAccess(value); setError(''); }
     } catch (failure) {
-      if (version === generation.current && alive.current) setError(failure instanceof Error ? failure.message : 'Access could not be loaded.');
+      if (version === generation.current && alive.current) { setError(failure instanceof Error ? failure.message : 'Access could not be loaded.'); setRetryable(isTransientError(failure)); }
     }
   }
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -91,7 +92,7 @@ export function AccessPage({ data, base, busy, mutate }: PageProps) {
       <Choice label="Resource" items={visibleResources.map(resource => ({ id: resource.id, name: resourceLabel(resource) }))} value={selected} onValueChange={value => setSelected(value)} disabled={busy} empty="Choose a resource" />
     </div>}
     {loading && <p role="status" className="text-sm text-muted-foreground">Loading access…</p>}
-    {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive"><p>{error}</p><Button size="sm" variant="secondary" onClick={() => void reload()}>Try again</Button></div>}
+    {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive"><p>{error}</p>{retryable && <Button size="sm" variant="secondary" onClick={() => void reload()}>Try again</Button>}</div>}
     {current && <>
       <section className="grid gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
