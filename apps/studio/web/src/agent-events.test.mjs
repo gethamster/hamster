@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { agentMessages, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, agentResponsePending } from "./agent-events.ts";
+import { agentMessages, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, agentResponsePending, agentResponseStage } from "./agent-events.ts";
 
 const step=(modelId,stepIndex=0)=>({type:"step.started",data:{turnId:"turn_0",stepIndex,modelId}});
 const reply=(text,stepIndex=0)=>({type:"message.completed",data:{turnId:"turn_0",stepIndex,message:text}});
@@ -60,4 +60,18 @@ test("an accepted message waits for its own turn, while repeated text remains di
   assert.equal(agentResponsePending(active,waiting),true);
   assert.equal(agentResponsePending([...active,{type:"turn.completed",data:{turnId:"turn_1"}}],waiting),false);
   assert.equal(agentResponsePending([...active,{type:"session.failed",data:{}}]),false);
+});
+
+test("acknowledgement, thinking and reply stages follow actual events without displaying reasoning",()=>{
+  const waiting=pendingMessage([],"Hello");
+  assert.equal(agentResponseStage([],waiting),"Received. Preparing a reply…");
+  const received={type:"message.received",meta:{id:"user"},data:{turnId:"turn_1",message:"Hello"}};
+  const started={type:"step.started",data:{turnId:"turn_1"}};
+  const reasoning={type:"reasoning.appended",data:{turnId:"turn_1",reasoningDelta:"private provider reasoning"}};
+  assert.equal(agentResponseStage([received,started],waiting),"Preparing a reply…");
+  assert.equal(agentResponseStage([received,started,reasoning],waiting),"Thinking…");
+  assert.equal(agentMessages([received,started,reasoning]).length,1);
+  const reply={type:"message.appended",data:{turnId:"turn_1",messageDelta:"Hi"}};
+  assert.equal(agentResponseStage([received,started,reasoning,reply],waiting),"Replying…");
+  assert.equal(agentResponseStage([received,started,reasoning,reply],pendingMessage([received,started,reasoning,reply],"Next")),"Received. Preparing a reply…");
 });

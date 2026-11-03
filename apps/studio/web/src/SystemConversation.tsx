@@ -1,4 +1,4 @@
-import { agentMessages, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, agentResponsePending, type AgentModel, type PendingMessage } from "./agent-events";
+import { agentMessages, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, agentResponsePending, agentResponseStage, type AgentModel, type PendingMessage } from "./agent-events";
 import { agentDeliveryError } from "./agent-delivery.mjs";
 import { ApiError,apiSession,consumeNdjson,post,request } from "./api";
 import { useEffect,useLayoutEffect,useRef,useState } from "react";
@@ -30,6 +30,7 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
   const [draft,setDraft,clearDraft,copyDraftTo]=useLocalDraft([orgId,"chief",conversationId||"new","composer"]);
   const [pending,setPending]=useState(false);
   const [responding,setResponding]=useState(false);
+  const [responseStage,setResponseStage]=useState('Preparing a reply…');
   const [outbox,setOutbox]=useState<PendingMessage|null>(null);
   const [sessionEnded,setSessionEnded]=useState(false);
   const [organizationCreationDenied,setOrganizationCreationDenied]=useState(false);
@@ -45,6 +46,7 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
     if(changed)setMessages(agentMessages(next));
     setOutbox(current=>current&&receivedPendingMessage(next,current)?null:current);
     const waiting=agentResponsePending(next,awaitingDelivery.current);
+    setResponseStage(agentResponseStage(next,awaitingDelivery.current));
     setResponding(waiting);if(!waiting)awaitingDelivery.current=undefined;
     setDeliveryError(agentDeliveryError(next,apiSession()?.user.id));
   }
@@ -115,7 +117,7 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
         awaitingDelivery.current=waiting;setOutbox(waiting);
         return post(`/api/v1/conversations/${conversationId}/messages`,{...operation.value,operationId:operation.operationId});
       });
-      if(!ownsDelivery())return;clearDraft();
+      if(!ownsDelivery())return;clearDraft();setResponseStage(agentResponseStage(events.current,awaitingDelivery.current));
       // Delivery is complete; observing future events may never reach EOF.
       if(isCurrent())void observe();
     }catch(cause){if(isCurrent()&&(cause as Error).name!=="AbortError"){
@@ -143,7 +145,7 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
       {messages.length===0&&!outbox&&<p className="system-empty">What’s on your mind?</p>}
       {messages.map((message,index)=><MessageBubble key={message.id||index} author={message.role==="user"?"You":message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"} metadata={message.role==="assistant"&&message.model?[message.model.provider,message.model.modelId].filter(Boolean).join(" · "):undefined}>{message.text||message.content}</MessageBubble>)}
       {outbox&&<MessageBubble author="You" outgoing>{outbox.text}</MessageBubble>}
-      {responding&&<div role="status" className="text-sm text-muted-foreground">Chief is responding…</div>}
+      {responding&&<div role="status" className="text-sm text-muted-foreground">{pending?'Sending…':responseStage}</div>}
       <IntelligenceInbox orgId={orgId} conversationId={conversationId||undefined} decisions={intelligence.decisions} inputs={intelligence.inputs} automation={intelligence.automation} onReplied={intelligence.refresh}/>
       {intelligence.error&&<p role="alert">{intelligence.error}</p>}
     </div>

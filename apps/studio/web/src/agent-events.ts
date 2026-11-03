@@ -35,6 +35,19 @@ export function agentResponsePending(events:any[],pending?:PendingMessage):boole
   return (!!pending&&!receivedPendingMessage(events,pending))||active.size>0;
 }
 
+/** Progress only: reasoning content stays out of the visible conversation. */
+export function agentResponseStage(events:any[],pending?:PendingMessage):string {
+  if(pending&&!receivedPendingMessage(events,pending))return 'Received. Preparing a reply…';
+  let stage='Received. Preparing a reply…';
+  for(const event of events){
+    if(event.$eve)continue;
+    if(['session.started','turn.started','message.received','step.started'].includes(event.type))stage='Preparing a reply…';
+    if(['reasoning.appended','reasoning.completed'].includes(event.type))stage='Thinking…';
+    if(['message.appended','message.completed'].includes(event.type)&&(event.data?.messageDelta||event.data?.message))stage='Replying…';
+  }
+  return stage;
+}
+
 /** The runtime records its provider/model reference, including the outer router. */
 function modelReference(value:unknown):AgentModel|undefined {
   if(typeof value!=="string"||!value||value==="dynamic"||value.length>512||/[\u0000-\u001f\u007f]/.test(value))return;
