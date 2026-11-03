@@ -242,12 +242,17 @@ pub(crate) async fn external(
                     .bind(thread)
                     .fetch_one(&mut *tx)
                     .await?;
+            // Reconciling an authority block is exactly these checks: the retrying member
+            // may execute the thread, and the owner's grant is active and still authorized.
+            // Delivery re-checks both on every attempt, so a block that is still real recurs.
             let owner = agent_access::active_grant(state, owner_id).await?;
             authorize(state, &owner, thread, "execute").await?;
-            let changed = sqlx::query("UPDATE team_deliveries SET state='queued',retry_after_attempt=attempts,failure_code=NULL,next_attempt_at=now() WHERE id IN (SELECT id FROM team_deliveries WHERE id=$1 AND thread_id=$2 AND state='exhausted' FOR UPDATE SKIP LOCKED)")
+            let changed = sqlx::query("UPDATE team_deliveries SET state='queued',retry_after_attempt=attempts,failure_code=NULL,next_attempt_at=now() WHERE id IN (SELECT id FROM team_deliveries WHERE id=$1 AND thread_id=$2 AND (state='exhausted' OR (state='blocked' AND failure_code='authority_or_session')) FOR UPDATE SKIP LOCKED)")
                 .bind(delivery).bind(thread).execute(&mut *tx).await?;
             if changed.rows_affected() != 1 {
-                return Err(AppError::Conflict("Only an exhausted delivery can be retried; authority or terminal-session blocks require reconciliation.".into()));
+                return Err(AppError::Conflict(
+                    "Only an exhausted or authority-blocked delivery can be retried.".into(),
+                ));
             }
             sqlx::query("INSERT INTO team_delivery_retries(thread_id,actor_id,operation_id,delivery_id,grant_id) VALUES($1,$2,$3,$4,$5)")
                 .bind(thread).bind(grant.actor_id).bind(op).bind(delivery).bind(grant.id).execute(&mut *tx).await?;
