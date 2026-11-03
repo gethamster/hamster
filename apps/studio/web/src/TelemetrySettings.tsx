@@ -7,7 +7,7 @@ import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
 import { Choice, Field } from './admin/AdminControls';
 
-type RecordRow = { id?: string; name?: string; scope?: string; environment?: string; revoked_at?: string; last_received_at?: string; status?: string; service?: string; kind?: string; issue_id?: string; trace_id?: string; model?: string; provider?: string; outcome?: string; first_token_ms?: number | null; first_byte_ms?: number | null; admission_ms?: number | null; credentials_ms?: number | null; upstream_headers_ms?: number | null; downstream_wait_ms?: number | null; duration_ms?: number | null; max_chunk_gap_ms?: number | null; opened_at?: string; recovered_at?: string; summary?: string; closed_at?: string; closure_reason?: string };
+type RecordRow = { id?: string; name?: string; scope?: string; affected_id?: string; environment?: string; revoked_at?: string; last_received_at?: string; status?: string; service?: string; kind?: string; issue_id?: string; trace_id?: string; model?: string; provider?: string; outcome?: string; first_token_ms?: number | null; first_byte_ms?: number | null; admission_ms?: number | null; credentials_ms?: number | null; upstream_headers_ms?: number | null; downstream_wait_ms?: number | null; duration_ms?: number | null; max_chunk_gap_ms?: number | null; opened_at?: string; recovered_at?: string; summary?: string; closed_at?: string; closure_reason?: string };
 type IssueDetail = { resolutions: { id: string; verified_at: string; release_id: string; commit_sha: string; summary: string }[]; finding: { source_ref: string; summary: string }; occurrences: { observed_at: string; failed: boolean; source_ref: string }[]; incidents: RecordRow[]; investigations: (RecordRow & { hypotheses?: string[]; limitations?: string[]; evidence?: string[] })[] };
 type Data = { items: RecordRow[]; endpoint: string; grpc_endpoint: string };
 export function TelemetrySettings({ orgId, signals = false }: { orgId: string; signals?: boolean }) {
@@ -84,7 +84,7 @@ export function TelemetrySettings({ orgId, signals = false }: { orgId: string; s
     </>}
     {data && visible.length === 0 && <p className="text-sm text-muted-foreground">{signals ? `No ${view} in this project.` : 'No application credentials yet.'}</p>}
     <div className="divide-y divide-border">{visible.map((item, index) => <article key={item.id ?? item.trace_id ?? index} className="grid gap-2 py-3 text-sm">
-      <div className="flex items-start justify-between gap-3"><div><p className="font-medium">{item.name ?? item.service ?? item.model ?? item.kind}</p><p className="text-muted-foreground">{[item.environment, item.kind, item.status ?? item.outcome].filter(Boolean).join(' · ')}</p></div>
+      <div className="flex items-start justify-between gap-3"><div><p className="font-medium">{item.name ?? item.service ?? item.model ?? item.kind}</p><p className="text-muted-foreground">{[item.environment, item.affected_id, item.kind, item.status ?? item.outcome].filter(Boolean).join(' · ')}</p></div>
         {!signals && !item.revoked_at && <Button size="sm" variant="ghost" disabled={busy || item.scope !== 'product'} onClick={() => void act(async () => { await post(`${base}/${item.id}/revoke`, { operationId: crypto.randomUUID() }); await refresh(); })}>Revoke</Button>}
       </div>
       {!signals && <p>{item.revoked_at ? 'Revoked' : item.last_received_at ? `Last received ${new Date(item.last_received_at).toLocaleString()}` : 'Waiting for the first telemetry batch'}</p>}
