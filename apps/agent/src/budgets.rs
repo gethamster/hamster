@@ -26,7 +26,12 @@ pub fn install() {
     adam::model::install_model_wrapper(Some(Arc::new(|inner| Arc::new(BudgetedModel { inner }))));
     crate::channels::prewarm::enable_budgeted_work_admission();
 }
+/// Observe ordinary model calls without enabling budget admission or changing policy.
+pub fn install_timing() {
+    adam::model::install_model_wrapper(Some(Arc::new(timing::wrap)));
+}
 mod completion;
+mod timing;
 
 struct BudgetedModel {
     inner: SharedModel,
@@ -173,11 +178,24 @@ async fn execute_bound(
     }
 }
 
-async fn policy(scope: &Value) -> ModelResult<Policy> {
+async fn budget_rpc(client: &StudioClient, capability: &str, args: Value) -> anyhow::Result<Value> {
+    execute_bound(crate::minion::active().then_some(client), capability, args).await
+}
+
+async fn policy(
+    client: &StudioClient,
+    scope: &Value,
+    provider: &str,
+    model: &str,
+) -> ModelResult<Policy> {
     serde_json::from_value(
-        execute("budget.policy", json!({"scope":scope}))
-            .await
-            .map_err(error)?,
+        budget_rpc(
+            client,
+            "budget.policy",
+            json!({"scope":scope,"provider":provider,"modelId":model}),
+        )
+        .await
+        .map_err(error)?,
     )
     .map_err(error)
 }
@@ -314,11 +332,13 @@ impl Drop for Watch {
     }
 }
 fn watch(
+    client: StudioClient,
+    provider: String,
+    model: String,
     scope: Value,
     auth: adam_protocol::SessionAuthContext,
     original: Policy,
     abort: adam::CancelToken,
-    client: Option<StudioClient>,
 ) -> Watch {
     Watch(tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_millis(500));
@@ -328,7 +348,7 @@ fn watch(
                 false
             } else {
                 tokio::select! {
-                    result=execute_bound(client.as_ref(),"budget.policy",json!({"scope":scope}))=>matches!(result.and_then(|v|serde_json::from_value::<Policy>(v).map_err(Into::into)),Ok(p) if same_policy_identity(&p, &original)),
+                    result=policy(&client, &scope, &provider, &model)=>matches!(result,Ok(p) if same_policy_identity(&p, &original)),
                     _=tokio::time::sleep(Duration::from_millis(original.deadline_unix_ms.saturating_sub(now_ms())))=>false,
                 }
             };
@@ -372,29 +392,43 @@ impl LanguageModel for BudgetedModel {
     }
     fn stream(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
         Box::pin(async move {
-            let vertex = self.inner.provider() == "google.vertex.chat";
+            let mut timing = timing::Call::start(
+                self.inner.provider(),
+                self.inner.model_id(),
+                request.abort.clone(),
+            );
+            let model = crate::model_selection::bind_attached_model(self.inner.clone())?;
+            let vertex = model.provider() == "google.vertex.chat";
             if vertex && !request.headers.is_empty() {
                 return Err(error("Native Vertex request headers are host-owned"));
+            }
+            if model.provider() == "codex.responses" && !request.headers.is_empty() {
+                return Err(error("Connected Codex request headers are provider-owned"));
             }
             let (client, auth) = scope()?;
             // A specialist's first model call precedes its first tool call.
             // Register only callback-owned lineage before charging that call.
             client.register_specialist().await.map_err(error)?;
-            if let Some(closed) = completion::accepted(&client, &request).await? {
+            if let Some(closed) =
+                completion::accepted(&client, &request, model.provider(), model.model_id()).await?
+            {
+                timing.finish("model_short_circuit");
                 return Ok(closed);
             }
             let scope = client.broker_scope();
             if crate::model_broker::enabled() {
                 let bytes = request_bytes(&request, Some(&auth))?;
-                return crate::model_broker::stream(self.inner.clone(), request, scope, bytes)
-                    .await;
+                timing.dispatch("broker_dispatch");
+                let result =
+                    crate::model_broker::stream(model.clone(), request, scope, bytes).await;
+                return timing.open(result);
             }
             let observation = crate::telemetry::inference::Observation::new(
-                self.inner.provider(),
-                self.inner.model_id(),
+                model.provider(),
+                model.model_id(),
                 &scope,
             );
-            let original = policy(&scope).await?;
+            let original = policy(&client, &scope, model.provider(), model.model_id()).await?;
             if vertex {
                 vertex_policy(
                     &original,
@@ -405,14 +439,18 @@ impl LanguageModel for BudgetedModel {
                 )?;
             }
             if original.kind == "unmetered" {
-                return Ok(observation.stream(self.inner.stream(request).await?));
+                timing.dispatch("model_dispatch");
+                let result = model.stream(request).await;
+                return Ok(observation.stream(timing.open(result)?));
             }
             metered_stream(
-                self.inner.clone(),
+                client,
+                model.clone(),
                 request,
                 scope,
                 auth,
                 original,
+                timing,
                 observation,
             )
             .await
@@ -421,11 +459,13 @@ impl LanguageModel for BudgetedModel {
 }
 
 async fn metered_stream(
+    client: StudioClient,
     model: SharedModel,
     mut request: ModelRequest,
     scope: Value,
     auth: adam_protocol::SessionAuthContext,
     original: Policy,
+    mut timing: timing::Call,
     mut observation: crate::telemetry::inference::Observation,
 ) -> ModelResult<ModelStream> {
     if !["bounded_calls", "strict_tokens"].contains(&original.kind.as_str()) {
@@ -444,17 +484,14 @@ async fn metered_stream(
     }
     let abort = adam::CancelToken::any(request.abort.clone());
     request.abort = Some(abort.clone());
-    let client = if crate::minion::active() {
-        Some(crate::budgets::scope()?.0)
-    } else {
-        None
-    };
     let watchdog = watch(
+        client.clone(),
+        model.provider().into(),
+        model.model_id().into(),
         scope.clone(),
         auth,
         original.clone(),
         abort.clone(),
-        client.clone(),
     );
     let strict = original.kind == "strict_tokens";
     let input = if strict {
@@ -469,12 +506,13 @@ async fn metered_stream(
     };
     let call_id = uuid::Uuid::new_v4().to_string();
     let request_hash = format!("{:x}", Sha256::digest(&bytes));
-    let receipt=execute("budget.reserve",json!({"scope":scope,"callId":call_id,"requestHash":request_hash,"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":input,"requestedOutputTokens":request.max_output_tokens.unwrap_or(original.max_tokens).min(original.max_tokens)})).await.map_err(error)?;
+    let receipt=budget_rpc(&client, "budget.reserve",json!({"scope":scope,"callId":call_id,"requestHash":request_hash,"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":input,"requestedOutputTokens":request.max_output_tokens.unwrap_or(original.max_tokens).min(original.max_tokens)})).await.map_err(error)?;
     let max_bytes = reserved_output_bytes(&receipt, &call_id, &original)?;
     observation.admitted(&call_id);
-    if model.provider() == "google.vertex.chat" {
+    if model.provider() == "google.vertex.chat" || original.budget_id.is_some() {
         request.max_output_tokens = Some(
-            if original.budget_id.is_none()
+            if model.provider() == "google.vertex.chat"
+                && original.budget_id.is_none()
                 && crate::execution::ExecutionConfig::from_env()
                     .map_err(error)?
                     .profile
@@ -488,11 +526,12 @@ async fn metered_stream(
                 receipt["outputTokens"]
                     .as_u64()
                     .filter(|limit| *limit > 0 && *limit <= original.max_tokens)
-                    .ok_or_else(|| error("Invalid native Vertex output token ceiling"))?
+                    .ok_or_else(|| error("Invalid native output token ceiling"))?
             },
         );
     }
     // Once reserved, no failure path refunds this call or its output allowance.
+    timing.dispatch("model_dispatch");
     let inner = if strict {
         model
             .stream_with_output_token_ceiling(
@@ -502,10 +541,11 @@ async fn metered_stream(
                     .filter(|n| *n > 0)
                     .ok_or_else(|| error("Invalid reserved output ceiling"))?,
             )
-            .await?
+            .await
     } else {
-        model.stream(request).await?
+        model.stream(request).await
     };
+    let inner = timing.open(inner)?;
     observation.headers();
     observation.outcome("cancelled");
     let state = StreamState {
@@ -584,7 +624,7 @@ async fn metered_stream(
                         receipt["inputTokens"] = json!(input);
                         receipt["outputTokens"] = json!(usage.output_tokens);
                     }
-                    let result = settle_receipt(receipt, state.client.as_ref()).await;
+                    let result = settle_receipt(&state.client, receipt).await;
                     state.ended = true;
                     match result {
                         Ok(receipt) if receipt["providerBudgetViolation"] == true => {
@@ -643,17 +683,17 @@ fn reserved_output_bytes(receipt: &Value, call_id: &str, original: &Policy) -> M
         .ok_or_else(|| error("Invalid reserved output byte ceiling"))
 }
 
-async fn settle_receipt(receipt: Value, client: Option<&StudioClient>) -> anyhow::Result<Value> {
+async fn settle_receipt(client: &StudioClient, receipt: Value) -> anyhow::Result<Value> {
     // This retries only the identical accounting receipt, never the provider send.
     // The server compares both accounting dimensions before applying any change.
-    match execute_bound(client, "budget.settle", receipt.clone()).await {
+    match budget_rpc(client, "budget.settle", receipt.clone()).await {
         Ok(value) => Ok(value),
-        Err(_) => execute_bound(client, "budget.settle", receipt).await,
+        Err(_) => budget_rpc(client, "budget.settle", receipt).await,
     }
 }
 
 struct StreamState {
-    client: Option<StudioClient>,
+    client: StudioClient,
     observation: crate::telemetry::inference::Observation,
     accounting_model: SharedModel,
     strict: bool,

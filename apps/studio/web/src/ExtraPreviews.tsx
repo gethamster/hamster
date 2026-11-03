@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Input } from "@/components/ui/input";
+import { SearchInput } from "./components/SearchInput";
 import { Button } from "@/components/ui/button";
 export function ExtraPreview({ kind }: { kind: string }) {
   const [notes, setNotes] = useState([
@@ -19,11 +20,10 @@ export function ExtraPreview({ kind }: { kind: string }) {
       </div>
       {kind === "notes" ? (
         <>
-          <Input
-            aria-label="Search notes"
-            placeholder="Search notes…"
+          <SearchInput
+            label="Search notes"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={setSearch}
           />
           <form
             onSubmit={(e) => {

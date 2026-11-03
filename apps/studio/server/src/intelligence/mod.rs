@@ -170,6 +170,7 @@ fn minion_permits(capability: &str) -> bool {
     matches!(
         capability,
         "context"
+            | "model.selection"
             | "telemetry.inference"
             | "budget.reserve"
             | "budget.policy"
@@ -184,6 +185,8 @@ fn minion_permits(capability: &str) -> bool {
             | "team.workspace"
             | "team.suspend"
             | "team.coding"
+            | "team.validation"
+            | "team.code_checkpoint"
     )
 }
 
@@ -587,6 +590,8 @@ fn capability_catalog() -> Vec<String> {
         "team.workspace",
         "team.suspend",
         "team.coding",
+        "team.validation",
+        "team.code_checkpoint",
         "knowledge.draft",
         "team.delegate",
         "knowledge.read",
@@ -744,6 +749,17 @@ async fn native_operation(
                 return Err(AppError::Forbidden);
             }
         }
+    }
+    if input.capability == "model.selection" {
+        return Ok(Json(
+            crate::provider_models::native(
+                &state,
+                &context,
+                &input.arguments,
+                claims.specialist.as_deref(),
+            )
+            .await?,
+        ));
     }
     if input.capability == "specialist.register" {
         if let Some(guard) = guard {

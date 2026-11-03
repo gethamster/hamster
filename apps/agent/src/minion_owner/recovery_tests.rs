@@ -27,8 +27,11 @@ struct Scripted {
     start_fails: Mutex<bool>,
     /// A failing start also leaves access unreachable, as under a 429 burst.
     start_fails_unanswered: Mutex<bool>,
+    provider_sync_fails: Mutex<bool>,
     /// A create leaves its sandbox failed, as when the workload never serves.
     create_fails: Mutex<bool>,
+    /// Files written into sandboxes: (guest path, bytes).
+    uploads: Mutex<Vec<(String, Vec<u8>)>>,
 }
 
 impl Scripted {
@@ -49,6 +52,22 @@ impl Scripted {
 
 #[async_trait::async_trait]
 impl Placement for Scripted {
+    async fn sync_providers(
+        &self,
+        _: &Authority,
+        name: &str,
+        _: &str,
+        desired: &[String],
+        _: Option<&str>,
+    ) -> Result<()> {
+        self.log(format!("providers {name} {}", desired.join(",")));
+        ensure!(
+            !*self.provider_sync_fails.lock().unwrap(),
+            "provider update unavailable"
+        );
+        Ok(())
+    }
+
     async fn sandbox(&self, _: &Authority, name: &str) -> Result<Option<Sandbox>> {
         ensure!(!*self.unreachable.lock().unwrap(), "429 Too Many Requests");
         Ok(self
@@ -109,9 +128,16 @@ impl Placement for Scripted {
         _: &Authority,
         _: &str,
         _: &str,
-        _: Vec<String>,
-        _: Vec<u8>,
+        command: Vec<String>,
+        stdin: Vec<u8>,
     ) -> Result<()> {
+        // `upload` runs `sh -c <script> upload <remote>` with the bytes on stdin.
+        if command.get(3).map(String::as_str) == Some("upload") {
+            self.uploads
+                .lock()
+                .unwrap()
+                .push((command[4].clone(), stdin));
+        }
         Ok(())
     }
     async fn forward(
@@ -537,6 +563,97 @@ async fn a_stop_resumes_after_an_owner_restart() {
 }
 
 #[tokio::test]
+async fn provider_revisions_converge_only_after_serving_and_retry_until_acknowledged() {
+    for workspace in [false, true] {
+        let action = if workspace {
+            "workspace_providers_refreshed"
+        } else {
+            "providers_refreshed"
+        };
+        let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle(action, 200)]).await;
+        let health = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/eve/v1/health"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&health)
+            .await;
+        let key = if workspace {
+            workspace_key("project-1")
+        } else {
+            THREAD.into()
+        };
+        let record = h.owner.store.get(THREAD).unwrap().clone();
+        let record = Record {
+            port: health.address().port(),
+            kind: workspace.then(|| "workspace".into()),
+            ..record
+        };
+        h.owner.store.put(&key, record).unwrap();
+        // The eval supplies a healthy local agent directly, so no VM tunnel opens.
+        h.owner.tunnels.insert(
+            key.clone(),
+            [tokio::spawn(async {}), tokio::spawn(async {})],
+        );
+        h.owner
+            .next_check
+            .insert(key.clone(), Instant::now() + CHECK_INTERVAL);
+        let mut env = desired("run", "active");
+        env["kind"] = json!(if workspace { "workspace" } else { "thread" });
+        env["projectId"] = json!("project-1");
+        env["providerRevision"] = json!(4);
+        env["appliedProviderRevision"] = json!(3);
+        env["modelProviders"] = json!(["system-provider-new"]);
+
+        h.owner.converge(&env).await.unwrap();
+        assert!(
+            h.placement.calls().is_empty(),
+            "checks retain their cadence"
+        );
+        h.owner.next_check.clear();
+        *h.placement.provider_sync_fails.lock().unwrap() = true;
+        assert!(h.owner.converge(&env).await.is_err());
+        assert!(h.sent(action).await.is_empty(), "failed sync must not ack");
+        h.owner.next_check.clear();
+        *h.placement.provider_sync_fails.lock().unwrap() = false;
+        h.owner.converge(&env).await.unwrap();
+        let receipts = h.sent(action).await;
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0]["generation"], 3);
+        assert_eq!(receipts[0]["providerRevision"], 4);
+        assert_eq!(
+            receipts[0][if workspace { "projectId" } else { "threadId" }],
+            json!(if workspace { "project-1" } else { THREAD })
+        );
+        assert_eq!(
+            h.placement.calls(),
+            [
+                format!("providers {NAME} system-provider-new"),
+                format!("providers {NAME} system-provider-new")
+            ]
+        );
+        env["appliedProviderRevision"] = json!(4);
+        h.owner.converge(&env).await.unwrap();
+        assert_eq!(
+            h.placement.calls().len(),
+            2,
+            "acknowledged revision is idle"
+        );
+        assert_eq!(h.sent(action).await.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn provider_revisions_do_not_mutate_a_nonserving_sandbox() {
+    let mut h = Harness::thread(Some(Phase::Failed), vec![]).await;
+    let mut env = desired("run", "active");
+    env["providerRevision"] = json!(4);
+    env["appliedProviderRevision"] = json!(3);
+    h.owner.converge(&env).await.unwrap();
+    assert!(h.placement.calls().is_empty());
+    assert!(h.sent("providers_refreshed").await.is_empty());
+}
+
+#[tokio::test]
 async fn changed_workspace_image_creates_successor_and_retains_old_storage() {
     let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
     let key = workspace_key("project-1");
@@ -566,4 +683,169 @@ async fn changed_workspace_image_creates_successor_and_retains_old_storage() {
     );
     assert_eq!(h.owner.store.get(&key).unwrap().replaced.len(), 1);
     assert!(h.placement.sandboxes.lock().unwrap().contains_key(NAME));
+}
+
+// Code checkpoints: a replacement sandbox receives the thread's last checkpoint
+// in its boot, as parts the entry's restore reassembles and verifies.
+
+const CODE: &str = "/sandbox/.system-minion/boot/code";
+
+fn git(dir: &Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=m",
+            "-c",
+            "user.email=m@x",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        status.status.success(),
+        "{}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+}
+
+/// A real two-part checkpoint of a thread's application with uncommitted work.
+fn archive(root: &Path) -> crate::code_checkpoint::Archive {
+    let app = root.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    git(&app, &["init", "-q", "-b", "main"]);
+    std::fs::write(app.join("index.js"), "v1\n").unwrap();
+    git(&app, &["add", "-A"]);
+    git(&app, &["commit", "-qm", "Example application"]);
+    std::fs::write(app.join("index.js"), "uncommitted\n").unwrap();
+    // Incompressible, so the archive needs a second part.
+    let mut state: u64 = 7;
+    let noise: Vec<u8> = (0..crate::code_checkpoint::PART_BYTES + 1024)
+        .map(|_| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as u8
+        })
+        .collect();
+    std::fs::write(app.join("asset.bin"), noise).unwrap();
+    crate::code_checkpoint::capture(root).unwrap().unwrap()
+}
+
+fn checkpoint_part(part: usize, bytes: &[u8], corrupt: bool) -> Mock {
+    use base64::Engine;
+    use sha2::Digest;
+    let sha = format!("{:x}", sha2::Sha256::digest(bytes));
+    let mut data = bytes.to_vec();
+    if corrupt {
+        data[0] ^= 0xff;
+    }
+    Mock::given(method("POST"))
+        .and(path(LIFECYCLE))
+        .and(body_partial_json(
+            json!({"action":"thread_code_checkpoint","part":part}),
+        ))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"part":part,"sha256":sha,
+            "data":base64::engine::general_purpose::STANDARD.encode(data)})),
+        )
+}
+
+async fn placed(
+    corrupt: bool,
+) -> (
+    Harness,
+    Result<()>,
+    crate::code_checkpoint::Archive,
+    tempfile::TempDir,
+) {
+    let work = tempfile::tempdir().unwrap();
+    let archive = archive(&work.path().join("lost"));
+    let parts: Vec<&[u8]> = archive
+        .bytes
+        .chunks(crate::code_checkpoint::PART_BYTES)
+        .collect();
+    assert_eq!(parts.len(), 2);
+    let mocks = parts
+        .iter()
+        .enumerate()
+        .map(|(i, p)| checkpoint_part(i, p, corrupt && i == 1))
+        .collect();
+    let h = Harness::thread(None, mocks).await;
+    let activation = json!({"codeCheckpoint":{"id":"checkpoint-1","digest":archive.digest,
+        "size":archive.bytes.len(),"parts":2,"generation":3,"savedAt":"2026-11-03T00:00:00Z"}});
+    let files = boot::Files::scratch(work.path().join("boot"));
+    let authority = h.owner.authority(THREAD).unwrap();
+    let result = h
+        .owner
+        .place_code_checkpoint(
+            THREAD,
+            &authority,
+            "tm-thread1-4",
+            "replacement",
+            &files,
+            &activation,
+        )
+        .await;
+    (h, result, archive, work)
+}
+
+#[tokio::test]
+async fn a_replacement_boot_carries_the_checkpoint_its_entry_restores() {
+    let (h, result, _, work) = placed(false).await;
+    result.unwrap();
+    let fetched: Vec<Value> = h.sent("thread_code_checkpoint").await;
+    assert_eq!(fetched.len(), 2);
+    assert!(
+        fetched
+            .iter()
+            .all(|b| b["threadId"] == THREAD && b["checkpointId"] == "checkpoint-1")
+    );
+    // Reassemble what reached the sandbox and run the entry's restore on it.
+    let guest = work.path().join("guest-code");
+    std::fs::create_dir_all(&guest).unwrap();
+    let mut names = vec![];
+    for (remote, bytes) in h.placement.uploads.lock().unwrap().iter() {
+        let name = remote
+            .strip_prefix(&format!("{CODE}/"))
+            .expect("uploaded under boot/code");
+        names.push(name.to_owned());
+        std::fs::write(guest.join(name), bytes).unwrap();
+    }
+    names.sort();
+    assert_eq!(names, ["checkpoint.json", "part-0000", "part-0001"]);
+    let sandbox = work.path().join("replacement");
+    std::fs::create_dir_all(&sandbox).unwrap();
+    let report = crate::code_checkpoint::restore(&guest, &sandbox);
+    assert_eq!(report["status"], "restored", "{report}");
+    assert_eq!(
+        std::fs::read_to_string(sandbox.join("app/index.js")).unwrap(),
+        "uncommitted\n"
+    );
+}
+
+#[tokio::test]
+async fn a_corrupt_part_is_refused_before_anything_reaches_the_sandbox() {
+    let (h, result, _, _work) = placed(true).await;
+    assert!(result.unwrap_err().to_string().contains("corrupt"));
+    assert!(h.placement.uploads.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_boot_without_a_checkpoint_fetches_and_uploads_nothing() {
+    let work = tempfile::tempdir().unwrap();
+    let h = Harness::thread(None, vec![]).await;
+    let files = boot::Files::scratch(work.path().join("boot"));
+    let authority = h.owner.authority(THREAD).unwrap();
+    for activation in [json!({}), json!({"codeCheckpoint":null})] {
+        h.owner
+            .place_code_checkpoint(THREAD, &authority, NAME, SANDBOX, &files, &activation)
+            .await
+            .unwrap();
+    }
+    assert!(h.sent("thread_code_checkpoint").await.is_empty());
+    assert!(h.placement.uploads.lock().unwrap().is_empty());
 }

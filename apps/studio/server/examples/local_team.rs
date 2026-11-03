@@ -13,6 +13,12 @@ use uuid::Uuid;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("studio=info")),
+        )
+        .try_init();
     studio::sandbox_access::require()?;
     let url = std::env::var("TEST_DATABASE_URL")?;
     let root = std::path::PathBuf::from(std::env::var("SYSTEM_TEAM_FIXTURE_DIR")?);
@@ -177,6 +183,21 @@ async fn main() -> anyhow::Result<()> {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
     });
+    // As `studio serve`: every project gets its Chief workspace, or Chief has
+    // nowhere to reason and falls back to the credential-free host bridge.
+    let workspace_state = state.clone();
+    let workspace_sweep = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(
+            studio::team_work::workspace::ENSURE_INTERVAL_SECONDS,
+        ));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            if let Err(error) = studio::team_work::workspace::ensure_all(&workspace_state).await {
+                tracing::warn!(%error, "Team workspace sweep pending");
+            }
+        }
+    });
     studio::github::require()?;
     tokio::spawn(studio::github::tokens::run(state.clone()));
     let diagnosis = studio::telemetry_scheduler::start(state.clone());
@@ -191,6 +212,7 @@ async fn main() -> anyhow::Result<()> {
         diagnosis.abort();
     }
     worker.abort();
+    workspace_sweep.abort();
     pool.close().await;
     // Keep fixture grants and publication identity across controlled service restarts.
     // Explicit test cleanup owns deletion, never ordinary shutdown.
@@ -244,6 +266,18 @@ async fn seed_logins(pool: &PgPool, root: &std::path::Path) -> anyhow::Result<()
             .bind(principal.subject())
             .execute(pool)
             .await?;
+        // Only the owning local launcher opts its seeded founder into installation
+        // administration. Organization founders in other profiles gain no authority.
+        if fixture == "smoke:team-founder"
+            && std::env::var("SYSTEM_TEAM_BOOTSTRAP_INSTANCE_OWNER").as_deref() == Ok("1")
+        {
+            anyhow::ensure!(
+                !config.hosted,
+                "Local owner bootstrap cannot run in hosted mode"
+            );
+            sqlx::query("INSERT INTO identity_administrators(identity_id) SELECT id FROM external_identities WHERE user_id=$1 AND issuer=$2 AND subject=$3 ON CONFLICT DO NOTHING")
+                .bind(user).bind(principal.issuer()).bind(principal.subject()).execute(pool).await?;
+        }
     }
     Ok(())
 }

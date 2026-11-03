@@ -385,6 +385,28 @@ fn post_json(path: &str, data: Value) -> Request<Body> {
 }
 /// An MCP client with no configured registration registers itself, then connects through the
 /// same consent and PKCE exchange, marked unverified.
+async fn consent_metadata(
+    app: &Router,
+    query: &str,
+    cookie: &str,
+    csrf: &str,
+) -> anyhow::Result<Value> {
+    let mut metadata = request(
+        "GET",
+        &format!("/oauth/authorize?{query}"),
+        json!(null),
+        cookie,
+        csrf,
+    );
+    metadata
+        .headers_mut()
+        .insert("accept", "application/json".parse()?);
+    let response = app.clone().oneshot(metadata).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    Ok(body(response).await)
+}
+
 async fn exercise_registration(
     app: &Router,
     pool: &PgPool,
@@ -458,11 +480,13 @@ async fn exercise_registration(
             csrf,
         ))
         .await?;
-    assert_eq!(page.status(), StatusCode::OK);
-    let html = String::from_utf8(to_bytes(page.into_body(), 1024 * 1024).await?.to_vec())?;
-    assert!(html.contains("Connect Grok"));
-    assert!(html.contains("Unverified agent"));
-    assert!(html.contains("<strong>grok.example</strong>"));
+    assert_eq!(page.status(), StatusCode::SEE_OTHER);
+    let location = page.headers()["location"].to_str()?;
+    assert!(location.starts_with("/agent-consent#request="));
+    let metadata = consent_metadata(app, &encoded, cookie, csrf).await?;
+    assert_eq!(metadata["client"]["name"], "Grok");
+    assert_eq!(metadata["client"]["verified"], false);
+    assert_eq!(metadata["client"]["redirectHost"], "grok.example");
     let approved = body(
         app.clone()
             .oneshot(request(
@@ -573,6 +597,16 @@ async fn exercise_oauth(
         )
         .await?;
     assert_eq!(anon.status(), StatusCode::UNAUTHORIZED);
+    let anon_metadata = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/oauth/authorize?{encoded}"))
+                .header("accept", "application/json")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(anon_metadata.status(), StatusCode::UNAUTHORIZED);
     let page = app
         .clone()
         .oneshot(request(
@@ -583,10 +617,47 @@ async fn exercise_oauth(
             csrf,
         ))
         .await?;
-    assert_eq!(page.status(), StatusCode::OK);
-    let html = String::from_utf8(to_bytes(page.into_body(), 1024 * 1024).await?.to_vec())?;
-    assert!(html.contains("Completed admitted work"));
-    assert!(html.contains("Signed in as"));
+    assert_eq!(page.status(), StatusCode::SEE_OTHER);
+    let location = page.headers()["location"].to_str()?;
+    let destination = url::Url::parse(&format!("http://localhost:18760{location}"))?;
+    assert_eq!(destination.path(), "/agent-consent");
+    let fragment: Vec<_> =
+        url::form_urlencoded::parse(destination.fragment().unwrap_or_default().as_bytes())
+            .collect();
+    assert_eq!(fragment.len(), 1);
+    assert_eq!(fragment[0].0, "request");
+    assert_eq!(fragment[0].1, encoded);
+    let metadata = consent_metadata(app, &encoded, cookie, csrf).await?;
+    assert_eq!(metadata["csrfToken"], csrf);
+    assert!(
+        metadata["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == project.to_string())
+    );
+    assert!(
+        metadata["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["name"] == "Completed admitted work")
+    );
+    let surface = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/agent-consent")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(surface.headers()["x-frame-options"], "DENY");
+    assert_eq!(surface.headers()["referrer-policy"], "no-referrer");
+    assert!(
+        surface.headers()["content-security-policy"]
+            .to_str()?
+            .contains("script-src 'self'")
+    );
     let bad = {
         let mut value = query.clone();
         value["redirect_uri"] = json!("https://attacker.example/callback");

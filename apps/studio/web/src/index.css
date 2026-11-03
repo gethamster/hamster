@@ -144,7 +144,7 @@
   /* App shell (Studio v1 inset layout). */
   --shell-inset: var(--space-2);
   --page-gutter: var(--space-4);
-  --page-header-top: var(--space-12);
+  --page-header-top: var(--page-gutter);
 
   /* Overlay surfaces (v1 popover: shadow-md, 1px border, ~4px inset). The trigger
      offset is a React prop, so it lives in components/overlay.ts. */
@@ -158,9 +158,6 @@
 }
 @media (pointer: coarse) {
   :root { --target-min: 44px; }
-}
-@media (max-width: 1023px) {
-  :root { --page-header-top: var(--space-4); }
 }
 @media (max-width: 600px) {
   :root { --page-gutter: var(--space-3); }
@@ -324,6 +321,7 @@
   }
   html {
     @apply font-sans;
+    touch-action: manipulation;
   }
   body {
     @apply bg-background text-foreground;
@@ -437,11 +435,11 @@
 }
 .page-tabs button {
   height: var(--height-control);
-  min-height: var(--target-min);
+  min-height: var(--height-control);
   padding: 0 var(--space-3);
   border-radius: var(--radius-pill);
-  font-size: var(--text-body);
-  line-height: var(--text-body--line-height);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
   font-weight: var(--weight-medium);
   transition: color var(--duration-fast) var(--ease-out), background-color var(--duration-fast) var(--ease-out), transform var(--duration-fast) var(--ease-out);
 }
@@ -453,6 +451,31 @@
   background: transparent;
   color: var(--text-primary);
 }
+.page-view-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+.page-view-tabs button {
+  height: var(--height-control);
+  min-height: var(--height-control);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-pill);
+  color: var(--text-muted);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  font-weight: var(--weight-medium);
+}
+.page-view-tabs button[data-active] {
+  background: var(--surface-selected);
+  color: var(--text-primary);
+}
+.page-view-tabs button:hover {
+  color: var(--text-primary);
+}
+.page-view-tabs button[data-active]:hover { background: var(--hover-secondary); }
+.page-view-tabs button:focus-visible { outline: 2px solid var(--stroke-strong); outline-offset: -2px; }
+.page-view-tabs button:disabled { opacity: 0.5; }
 .search-input {
   position: relative;
   width: 280px;

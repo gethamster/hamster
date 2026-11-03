@@ -14,12 +14,16 @@
   background: var(--surface-control);
 }
 .field-shell-compact {
-  --field-control-size: var(--height-control-xs);
+  --field-control-size: calc(var(--height-control) - 2 * var(--space-1) - 2px);
   --field-inset: var(--space-1);
   --field-font-size: var(--text-meta);
   --field-font-weight: var(--weight-medium);
   --field-line-height: var(--text-meta--line-height);
   gap: var(--space-1_5);
+}
+/* 16px (--text-prose) keeps iOS Safari from zooming the page when the field gains focus. */
+@media (pointer: coarse) {
+  .field-shell { --field-font-size: var(--text-prose); }
 }
 .field-shell > input,
 .field-shell > textarea {

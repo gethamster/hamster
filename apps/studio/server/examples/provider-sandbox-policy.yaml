@@ -1,0 +1,4 @@
+# Base policy for VM/sandbox-scoped provider execution. The gateway composes
+# egress rules from the attached provider profiles; the VM does not attest
+# executable paths or enforce guest filesystem/Landlock policy.
+version: 1

@@ -6,7 +6,6 @@ import { FileList } from "./FileList";
 import { PageContent } from "./PageContent";
 import { PanelContentHeader } from "./PanelContentHeader";
 import { ListDisplay } from "./ListDisplay";
-import { PageTabs } from "./PageTabs";
 import { SearchInput } from "./SearchInput";
 
 export function FileBrowser({ files, onOpen }: {
@@ -23,14 +22,13 @@ export function FileBrowser({ files, onOpen }: {
   return <PageContent spacing="responsive">
     <PanelContentHeader title="Artifacts" />
     <ListToolbar
-      filters={<PageTabs ariaLabel="Filter artifacts" value={filter} onChange={setFilter}
-        items={["All", ...groups].map(value => ({ value, label: value }))} />}
+      tabs={{ ariaLabel: "Filter artifacts", value: filter, onChange: setFilter,
+        items: ["All", ...groups].map(value => ({ value, label: value })) }}
       search={<SearchInput label="Search artifacts" value={query} onChange={setQuery} />}
       actions={<ListDisplay label="" ariaLabel="Artifact view" group={view}
         onGroup={value => setView(value === "cloud" ? "cloud" : value === "list" ? "list" : "grid")}
         groups={[{ value: "grid", label: "Icons" }, { value: "list", label: "List" }, { value: "cloud", label: "Pills" }]} />}
     />
     <FileList view={view} files={visible} onOpen={onOpen} />
-    {!visible.length && <p className="file-browser-empty">No artifacts found</p>}
   </PageContent>;
 }

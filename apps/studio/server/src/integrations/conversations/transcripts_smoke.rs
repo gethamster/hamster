@@ -15,7 +15,7 @@ use axum::{
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
 
@@ -25,11 +25,18 @@ struct Harness {
     sessions: Arc<Mutex<HashMap<String, Vec<Value>>>>,
     created: Arc<Mutex<Vec<Value>>>,
     messages: Arc<Mutex<Vec<Value>>>,
+    ended: Arc<Mutex<HashSet<String>>>,
 }
 
 impl Harness {
     fn replace_sandbox(&self) {
         self.sessions.lock().unwrap().clear();
+    }
+    fn end_sessions(&self) {
+        self.ended
+            .lock()
+            .unwrap()
+            .extend(self.sessions.lock().unwrap().keys().cloned());
     }
 }
 
@@ -50,6 +57,13 @@ async fn message(
     Path(session): Path<String>,
     Json(body): Json<Value>,
 ) -> Response {
+    if harness.ended.lock().unwrap().contains(&session) {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({"code":"session_not_active"})),
+        )
+            .into_response();
+    }
     let mut sessions = harness.sessions.lock().unwrap();
     let Some(events) = sessions.get_mut(&session) else {
         return (
@@ -125,10 +139,16 @@ impl Drop for Environment {
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; real owning commands/Pg, mocked harness; no model calls"]
 async fn postgres_history_and_continuation_survive_workspace_replacement() -> anyhow::Result<()> {
-    studio_db::test_util::isolated("transcripts", exercise).await
+    studio_db::test_util::isolated("transcripts", |pool| exercise(pool, false)).await
 }
 
-async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real owning commands/Pg, mocked harness; no model calls"]
+async fn postgres_history_and_continuation_survive_ended_session() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("transcripts_ended", |pool| exercise(pool, true)).await
+}
+
+async fn exercise(pool: sqlx::PgPool, ended: bool) -> anyhow::Result<()> {
     let _identity = crate::identity_fixture::Fixture::start().await?;
     let _environment = Environment::capture();
     let actor = Uuid::new_v4();
@@ -191,6 +211,97 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         std::env::set_var("STUDIO_HARNESS_URL", &runtime);
         std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{}");
     }
+    // Chief is private even when another member can read the organization.
+    let teammate = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Person B')")
+        .bind(teammate)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+        .bind(org)
+        .bind(teammate)
+        .execute(&mut *tx)
+        .await?;
+    state
+        .authz
+        .grant_invited_member_in_tx(&mut tx, org, teammate)
+        .await?;
+    tx.commit().await?;
+    let private = super::super::create_chief(
+        &state,
+        actor,
+        &super::super::Create {
+            org_id: org,
+            thread_id: None,
+            project_id: None,
+            operation_id: Uuid::new_v4().to_string(),
+            scope: Some(super::super::ChiefScope::Personal),
+        },
+        super::super::ChiefScope::Personal,
+    )
+    .await?;
+    assert!(matches!(
+        super::super::load(&state, teammate, private, "read").await,
+        Err(AppError::Forbidden)
+    ));
+    assert!(
+        super::super::load(&state, actor, private, "read")
+            .await?
+            .thread
+            .is_none()
+    );
+
+    // A former organization Chief chat becomes private without replacing its session/history.
+    let legacy = super::super::ensure_isolated(
+        &state,
+        actor,
+        org,
+        Some(org),
+        None,
+        &Uuid::new_v4().to_string(),
+    )
+    .await?;
+    sqlx::query(
+        "UPDATE agent_conversations SET harness_session_id='retained-chief-session' WHERE id=$1",
+    )
+    .bind(legacy)
+    .execute(&pool)
+    .await?;
+    assert!(matches!(
+        super::super::load(&state, teammate, legacy, "read").await,
+        Err(AppError::Forbidden)
+    ));
+    let converted = super::super::load(&state, actor, legacy, "read").await?;
+    assert!(converted.thread.is_none());
+    assert_eq!(converted.session.as_deref(), Some("retained-chief-session"));
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT private FROM resources WHERE id=$1")
+            .bind(legacy)
+            .fetch_one(&pool)
+            .await?
+    );
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            "SELECT authz_permission_valid($1,$2,$3,'read',false,ARRAY[]::uuid[])"
+        )
+        .bind(org)
+        .bind(teammate)
+        .bind(legacy)
+        .fetch_one(&pool)
+        .await?
+    );
+    assert!(
+        super::super::load(&state, actor, legacy, "comment")
+            .await
+            .is_ok()
+    );
+    assert!(serde_json::from_value::<super::super::ChiefScope>(json!("organization")).is_err());
+
+    sqlx::query("UPDATE agent_conversations SET harness_session_id=NULL WHERE id=$1")
+        .bind(legacy)
+        .execute(&pool)
+        .await?;
     let token = "t".repeat(43);
     sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) VALUES($1,$2,$3,'synthetic-csrf','smoke',now()+interval '1 hour')")
         .bind(Uuid::new_v4())
@@ -206,6 +317,11 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(status, StatusCode::OK, "{view}");
     let conversation: Uuid = view["conversationId"].as_str().unwrap().parse()?;
     assert!(
+        super::super::load(&state, teammate, conversation, "read")
+            .await
+            .is_ok()
+    );
+    assert!(
         sync_due(&state).await?,
         "an active session is due for its first copy"
     );
@@ -213,7 +329,11 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(history["events"].as_array().unwrap().len(), 2);
 
     // The workspace is replaced: the new sandbox's harness knows no session.
-    harness.replace_sandbox();
+    if ended {
+        harness.end_sessions();
+    } else {
+        harness.replace_sandbox();
+    }
     let history = history_as(&state, actor, conversation).await?;
     let events = history["events"].as_array().unwrap();
     assert_eq!(
@@ -230,7 +350,11 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .await?;
     assert_eq!(
         (state_1.as_str(), reason.as_deref()),
-        ("ended", Some(SESSION_MISSING))
+        if ended {
+            ("active", None)
+        } else {
+            ("ended", Some(SESSION_MISSING))
+        }
     );
 
     // Person A continues the same conversation.

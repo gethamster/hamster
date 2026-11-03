@@ -66,41 +66,81 @@ assertion valid for the current generation. The owner deletes replaced workspace
 environments and retires finished threads.
 
 The runtime directory holds `execution.json`, the owner's records
-(`owner-state.json`), its credential-free journal (`owner-journal.jsonl`) and
-members' Codex sign-ins collected from System under `credentials/<member>/`. Images contain `/usr/local/share/system-minion/{source,binary}.sha256`.
+(`owner-state.json`) and its credential-free journal (`owner-journal.jsonl`).
+Images contain `/usr/local/share/system-minion/{source,binary}.sha256`.
+Legacy `credentials/<member>/` files are migration inputs, not the storage path
+for new provider connections.
 
 The authored agent uses Vertex through the gateway's configured `vertex-local`
 provider; the workload never receives the provider credential. `policy.yaml` permits the configured model route and denies direct System
 egress. The guest uses its loopback callback relay.
 
-## Organization model connections
+## Provider connections
 
-On native installations, Settings → Models offers separate OpenRouter and Tuara
-connections. Saving an API key creates an OpenShell provider named
-`openrouter-<connection UUID>` or `tuara-<connection UUID>`. Studio stores only
-that name and the connection state. Revoking a connection deletes its provider;
-the key is never written to Studio's database or a sandbox environment.
+**Settings → Providers** is the connection manager for subscriptions, API keys
+and cloud credentials. Select **Add provider**, find the provider in the library,
+choose **Just me** or **Entire instance**, and supply the fields for its connection
+method. Only an installation administrator can create or manage instance-wide
+providers. The library includes Claude, Codex, Cursor, OpenRouter, Tuara, OpenAI,
+Anthropic, Amazon Bedrock, GCP Agent Platform, Azure AI Foundry and custom
+OpenAI-compatible endpoints.
 
-The operator imports `openrouter.profile.yaml` and `tuara.profile.yaml` into the
-tenant workspace (`cargo dev` imports them automatically). Both profiles restrict
-bearer injection to their own HTTPS endpoint and `/usr/local/bin/system-agent`.
-Sandbox access validates the profile, credential name and provider namespace;
-Studio rechecks organization administrator authority before every credential write.
+A library recipe defines its credential fields, refresh behavior, exact endpoints
+and permitted binaries. Studio creates a connection-specific OpenShell profile
+and provider through sandbox access. Provider names use
+`system-provider-<connection UUID without hyphens>`; profile names use
+`system-profile-<connection UUID without hyphens>`. Studio stores public
+configuration and connection state, while OpenShell stores all credential and
+refresh material. The browser cannot submit an arbitrary privileged profile.
 
-Choosing **Use connection** selects that provider's credential. The owner attaches
-selected organization providers when creating a thread or team workspace, after
-Studio authorizes the exact names. Existing sandboxes retain their creation-time
-attachments. The frozen native package still determines the runtime provider and
-model; selecting a credential does not rebuild a package or change an existing
-conversation's model. Packages support `openrouter` and `tuara` as distinct native
-providers. The default local development package remains Vertex. Hosted model
-federation and broker-only installations retain their separate enrollment path.
+A personal provider is attached only to threads started by its owner. An
+instance-wide provider is available to the instance's threads and shared team
+workspaces. For the same provider slot, a personal selection overrides the
+instance selection in that member's thread; it does not replace the provider in
+a shared team workspace. Selecting, replacing or disconnecting a provider
+increments the environments' provider revision. The lifecycle owner reconciles
+attachments through sandbox access, which rechecks the requested scope with
+Studio. Disconnecting revokes the gateway provider and removes its selection.
 
-Claude Code subscriptions also use OpenShell providers (`claude-sub-<member>`).
-Codex sign-in remains different: Codex reads and rotates its own `auth.json`, so
-the lifecycle owner delivers that file privately to the member's thread sandbox.
-Moving Codex credentials into OpenShell would also require gateway-owned token
-refresh; the current implementation does not claim that custody boundary.
+Claude's subscription token stays in OpenShell. For Codex, the gateway owns the
+access and refresh tokens; the guest's `auth.json` contains public account data
+and an OpenShell reference rather than real tokens. Cursor similarly receives a
+reference, while the gateway exchanges its API key for a short-lived access token.
+GCP refresh material and AWS credentials also stay at the gateway, which performs
+the configured token refresh or request signing. API-key providers receive the
+same endpoint and binary restrictions.
+
+The installation selects provider enforcement with
+`SYSTEM_PROVIDER_EXECUTION_SCOPE=process|sandbox`; the connection form cannot
+override it. Local Docker uses `process`, with exact executable paths. A Kata VM
+uses `sandbox`: profiles carry `system.provider-execution-scope=sandbox` and the
+single `/**` selector, since the mediator cannot attest guest executables. Its
+owner and sandbox-access must both mount the same
+[`provider-sandbox-policy.yaml`](provider-sandbox-policy.yaml) base, with no
+filesystem, Landlock, process or independent provider egress clauses. The gateway
+composes permitted endpoints from attached profiles.
+
+Sandbox access independently pins `provider_execution_scope` in its operator
+configuration. A profile or provider configuration from another execution scope
+is rejected. Changing a backend requires draining/disconnecting old providers
+and creating connections under the new scope; the system never broadens an
+existing process-scoped provider automatically. Installation-owned providers,
+including Vertex, must also use the backend's scope before they are attached.
+
+Existing organization-scoped OpenRouter and Tuara records retain their original
+scope during migration. Existing Claude connections remain personal. The owner
+imports retained Codex handoff or private cache material into OpenShell, then
+removes the migrated host files. A connection without recoverable credentials
+shows **Reconnect**; migration never invents a credential or silently widens its
+scope. Reconnecting an old record can explicitly choose personal or instance
+access.
+
+Provider selection manages credentials and attachment, not the compiled agent
+model. The frozen native package still determines the runtime provider and model;
+the default local package remains Vertex. Retained hosted admission and native
+Vertex budget records remain separate authorization ledgers, described in
+[model admission](../../../../docs/model-studio-admission.md) and
+[native Vertex](../../../../docs/native-vertex-models.md).
 
 ## Exercise it
 
@@ -117,14 +157,33 @@ Private Adam history lives in the sleeping sandbox; a transcript read returns
 unavailable rather than waking it. The lifecycle contract itself is covered by
 `team_work::minion_tests` (run with `TEST_DATABASE_URL`).
 
-## Coding subscriptions and the team workspace
+## Code checkpoints
 
-Members connect their own Claude Code or Codex sign-in in Studio (Settings,
-Coding subscriptions). Studio writes the Claude token as the member's
-`claude-sub-…` provider through sandbox access; threads a member starts attach it,
-and the guest sees only a placeholder. Codex refreshes its own tokens, so it remains
-the in-sandbox exception: Studio holds a saved sign-in only until the owner collects
-it at the member's next thread activation, and the owner uploads it once per sandbox.
+A thread's code survives the loss of its sandbox. After every
+`system_coding_session` call (at most once a minute while a session is still
+writing, always once it settles) and before suspension, the minion captures
+`/sandbox/repos/*` and `/sandbox/app`: per repository, a git bundle of every
+local branch plus a snapshot commit of the working tree (tracked and untracked
+files, honouring `.gitignore`), excluding what `origin/HEAD` already has. It
+uploads the archive to System as `team.code_checkpoint` parts of at most 1 MiB
+(16 MiB in all) and commits it; System verifies the digest, keeps the latest
+three per thread (migration 0074) and stores the bytes in knowledge object
+storage. Unchanged work is not uploaded again.
+
+When a generation activates in a sandbox other than the one the latest
+checkpoint came from, `activate` returns `codeCheckpoint`. The owner fetches each
+part (`thread_code_checkpoint`), checks it, and uploads it to `boot/code/` before
+`ready`. The entry runs `system-agent code-restore` after cloning: it applies the
+checkpoint only to a pristine clone or an absent `/sandbox/app`, so a restarted
+sandbox, a repeated boot or work done since restore is never overwritten. Commits
+pushed after the checkpoint win over it; the superseded working tree stays in
+`refs/system/checkpoint`. The outcome is in `/sandbox/.coding/restore.json`, and
+the replacement continuation tells the agent to read it. Uncommitted work done
+after the last checkpoint, in-progress merges and the staged/unstaged split are
+not recovered; nested repositories (submodules) are recorded only as their
+commit. The eval is `apps/agent/evals/thread_code_recovery.rs`.
+
+## Team workspace
 
 Studio requests one Chief workspace for every project (at startup and every ten
 seconds for projects created since), and the owner places it. The privileged

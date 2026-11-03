@@ -1,10 +1,19 @@
 .file-list { list-style: none; margin: 0; padding: 0; }
-.file-list-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(150px, 100%), 1fr)); gap: var(--space-4); }
-.file-list-grid .list-row { flex-direction: column; justify-content: flex-start; text-align: center; height: 100%; min-height: 140px; padding: var(--space-5) var(--space-3); gap: var(--space-3); }
-.file-list-grid .list-row-icon { width: 48px; height: 48px; display: grid; place-items: center; }
-.file-list-grid .list-row-icon svg { width: 36px; height: 36px; color: var(--text-muted); }
+.file-list-grid { display: grid; grid-template-columns: repeat(auto-fill, min(120px, 100%)); gap: var(--space-3); justify-content: start; }
+.file-list-grid .list-row { flex-direction: column; align-items: center; justify-content: flex-start; text-align: center; width: 100%; margin-inline: 0; height: 100%; min-height: 96px; padding: var(--space-3) var(--space-2); gap: var(--space-2); }
+.file-list-grid .list-row-icon { flex: none; width: 36px; height: 36px; display: grid; place-items: center; }
+.file-list-grid .list-row-icon svg { width: 32px; height: 32px; color: var(--text-muted); }
 .file-list-grid .list-row-content { flex: none; width: 100%; }
 .file-list-grid .list-row-title { white-space: normal; overflow-wrap: anywhere; }
+.file-table { table-layout: fixed; }
+.file-table th:first-child { width: 50%; }
+.file-table th:nth-child(2) { width: 22%; }
+.file-table th:nth-child(3) { width: 28%; }
+.file-table td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-table-title { width: 100%; min-width: 0; height: var(--height-control); padding-inline: 0; justify-content: flex-start; text-align: left; }
+.file-table-title span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-table-title.file-table-title:is(:hover, :focus-visible) { background: transparent; }
+.file-table-title:focus-visible { outline: 2px solid var(--stroke-strong); outline-offset: -2px; }
 
 .file-browser-empty { color: var(--text-muted); font-size: var(--text-body); line-height: var(--text-body--line-height); padding: var(--space-6) 0; }
 

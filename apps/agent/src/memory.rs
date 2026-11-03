@@ -38,7 +38,29 @@ async fn recall(
     {
         return Ok(None);
     }
-    let memory = client.execute("memory.recall", json!({"limit":20})).await?;
+    // Automation receives explicitly scoped evidence in the invocation.
+    let search = authority.automation_grant_id.is_none()
+        && !query.trim().is_empty()
+        && authority
+            .capabilities
+            .iter()
+            .any(|capability| capability == "knowledge.search");
+    // Both endpoints independently revalidate their audience. Fetch concurrently,
+    // then retain the original memory-first output and context budget.
+    let (memory, knowledge) = tokio::join!(
+        client.execute("memory.recall", json!({"limit":20})),
+        async {
+            if search {
+                client
+                    .execute("knowledge.search", json!({"query":query,"limit":5}))
+                    .await
+                    .map(Some)
+            } else {
+                Ok(None)
+            }
+        },
+    );
+    let memory = memory?;
     let mut messages = Vec::new();
     let mut budget = 12000usize;
     for record in memory["items"].as_array().into_iter().flatten() {
@@ -56,19 +78,9 @@ async fn recall(
             content,
         });
     }
-    // Automation receives its explicitly scoped evidence in the invocation. A
-    // project-wide search exceeds a resource-scoped grant's audience.
-    if authority.automation_grant_id.is_none()
-        && !query.trim().is_empty()
-        && budget > 1000
-        && authority
-            .capabilities
-            .iter()
-            .any(|capability| capability == "knowledge.search")
+    if budget > 1000
+        && let Some(result) = knowledge?
     {
-        let result = client
-            .execute("knowledge.search", json!({"query":query,"limit":5}))
-            .await?;
         for record in result["items"].as_array().into_iter().flatten() {
             let body = record["body"].as_str().unwrap_or("");
             let excerpt: String = body.chars().take(1800).collect();

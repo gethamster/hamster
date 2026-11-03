@@ -2,15 +2,14 @@ import { HamsterLogo } from "./HamsterLogo";
 import { AccountMenu } from "./AccountMenu";
 import { PinnedNavigationItem } from "./PinnedNavigationItem";
 import { ResizeHandle } from "./ResizeHandle";
+import { ProjectPicker } from "./ProjectPicker";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
   Library,
   Activity,
-  Menu,
   X,
   MessagesSquare,
   MessageCircle,
-  PanelLeftOpen,
   Plus,
 } from "lucide-react";
 import { Dialog } from "@base-ui/react/dialog";
@@ -32,8 +31,8 @@ import "./workspace-navigation.css";
 export function WorkspaceNavigation({
   creating,
   systemActive,
-  threadsActive,
   knowledgeActive = false,
+  threadsActive,
   pins,
   onNewThread,
   onSystem,
@@ -46,11 +45,14 @@ export function WorkspaceNavigation({
   signalsActive,
   orgId,
   onOrganizationChange,
+  projects,
+  projectId,
+  onProjectChange,
 }: {
   creating: boolean;
   systemActive: boolean;
-  threadsActive: boolean;
   knowledgeActive?: boolean;
+  threadsActive: boolean;
   pins: {
     target: PinTarget;
     title: string;
@@ -63,6 +65,9 @@ export function WorkspaceNavigation({
   signalsActive?: boolean;
   orgId: string;
   onOrganizationChange: (id: string) => void;
+  projects: { id: string; name: string }[];
+  projectId: string;
+  onProjectChange: (id: string) => void;
   onNewThread: () => void;
   onSystem: () => void;
   onThreads: () => void;
@@ -206,6 +211,7 @@ export function WorkspaceNavigation({
   const accountMenu = <AccountMenu orgId={orgId}
     onOrganizationChange={id => navigate(() => onOrganizationChange(id))}
     onSettings={() => navigate(onSettings)} />;
+  const projectPicker = (compact = false) => <ProjectPicker projects={projects} value={projectId} onChange={onProjectChange} compact={compact} />;
   return (
     <aside
       ref={navigation}
@@ -216,6 +222,7 @@ export function WorkspaceNavigation({
       <div className="mobile-navigation-header">
         <Button
           ref={mobileTrigger}
+          className="mr-auto"
           variant="ghost"
           size="icon"
           aria-label="Open navigation"
@@ -224,11 +231,8 @@ export function WorkspaceNavigation({
           aria-expanded={mobileOpen}
           onClick={() => setMobileOpen(true)}
         >
-          <Menu size={20} />
+          <HamsterLogo className="nav-logo-icon size-5" size={20} aria-hidden="true" />
         </Button>
-        <div className="nav-brand" role="img" aria-label="Hamster">
-          <HamsterLogo size={20} aria-hidden="true" />
-        </div>
         <Button
           variant={creating ? "secondary" : "ghost"}
           size="icon"
@@ -248,7 +252,7 @@ export function WorkspaceNavigation({
           >
             <div className="mobile-navigation-drawer-header">
               <Dialog.Title className="nav-brand" aria-label="Studio navigation">
-                <HamsterLogo size={20} aria-hidden="true" />
+                <HamsterLogo className="nav-logo-icon size-5" size={20} aria-hidden="true" />
               </Dialog.Title>
               <Dialog.Close
                 render={<Button variant="ghost" size="icon" aria-label="Close navigation" />}
@@ -256,6 +260,7 @@ export function WorkspaceNavigation({
                 <X size={20} />
               </Dialog.Close>
             </div>
+            {projectPicker()}
             {navigationContent()}
             {accountMenu}
           </Dialog.Popup>
@@ -263,28 +268,15 @@ export function WorkspaceNavigation({
       </Dialog.Root>
       <div className="desktop-navigation">
         {!showContent ? (
-          <div className="nav-brand-compact">
-          <Button
-            className="nav-expand"
-            variant="ghost"
-            size="icon"
-            aria-label="Open menu"
-            title="Open menu"
-            onClick={() => changeCollapsed(false)}
-          >
-            <HamsterLogo className="nav-logo-icon" size={20} aria-hidden="true" />
-            <PanelLeftOpen
-              className="nav-open-icon"
-              size={21}
-              aria-hidden="true"
-            />
-          </Button>
+          <div className="nav-brand-compact" role="img" aria-label="Hamster">
+            <HamsterLogo className="nav-logo-icon size-5" size={20} aria-hidden="true" />
           </div>
         ) : (
           <div className="nav-brand" role="img" aria-label="Hamster">
-            <HamsterLogo size={20} aria-hidden="true" />
+            <HamsterLogo className="nav-logo-icon size-5" size={20} aria-hidden="true" />
           </div>
         )}
+        {projectPicker(!showContent)}
         {navigationContent(!showContent)}
         {accountMenu}
       </div>

@@ -1,0 +1,138 @@
+use super::*;
+
+pub(super) fn projection(row: &PgRow, can_manage: bool) -> Value {
+    json!({"id":row.get::<Uuid,_>("id"),"libraryId":row.get::<String,_>("library_id"),"method":row.get::<String,_>("method"),"name":row.get::<String,_>("label"),"scope":row.get::<String,_>("scope"),"configuration":row.get::<Value,_>("public_config"),"state":row.get::<String,_>("state"),"selected":row.get::<bool,_>("selected"),"revision":row.get::<i64,_>("revision"),"canManage":can_manage,"reconnect":row.get::<Option<String>,_>("legacy_kind").is_some()})
+}
+pub(super) async fn can_manage(
+    state: &AppState,
+    user: &CurrentUser,
+    row: &PgRow,
+) -> AppResult<bool> {
+    Ok(match row.get::<String, _>("scope").as_str() {
+        "personal" => row.get::<Option<Uuid>, _>("owner_user_id") == Some(user.user_id),
+        "instance" => instance_admin(state, user).await?,
+        "organization" => state
+            .authz
+            .check(
+                user.user_id,
+                row.get("org_id"),
+                row.get("org_id"),
+                "manage_org",
+            )
+            .await
+            .is_ok(),
+        _ => false,
+    })
+}
+pub(crate) async fn authorize_credential(
+    pool: &sqlx::PgPool,
+    actor: Uuid,
+    name: &str,
+) -> AppResult<()> {
+    let id = system_provider_library::connection_id(name)
+        .or_else(|| system_provider_library::profile_id(name))
+        .ok_or(AppError::Forbidden)?;
+    let id = Uuid::parse_str(id).map_err(|_| AppError::Forbidden)?;
+    let row = sqlx::query("SELECT * FROM provider_connections WHERE id=$1 AND tenant_id=$2")
+        .bind(id)
+        .bind(tenant()?)
+        .fetch_optional(pool)
+        .await?
+        .ok_or(AppError::Forbidden)?;
+    let active: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id=$1 AND active)")
+            .bind(actor)
+            .fetch_one(pool)
+            .await?;
+    if !active {
+        return Err(AppError::Forbidden);
+    }
+    match row.get::<String, _>("scope").as_str() {
+        "personal" if row.get::<Option<Uuid>, _>("owner_user_id") == Some(actor) => Ok(()),
+        "instance" if current_instance_admin(pool, actor).await? => Ok(()),
+        "organization" => {
+            let authz = crate::authz::Authorization::new(pool.clone()).await?;
+            let mut tx = pool.begin().await?;
+            authz
+                .for_callback_reads()
+                .check_in_tx(
+                    &mut tx,
+                    actor,
+                    row.get("org_id"),
+                    row.get("org_id"),
+                    "manage_org",
+                )
+                .await
+        }
+        _ => Err(AppError::Forbidden),
+    }
+}
+/// Personal credentials override the same slot only in that person's private thread.
+pub(crate) async fn selected(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    actor: Option<Uuid>,
+) -> AppResult<std::collections::BTreeMap<String, String>> {
+    let Ok(tenant) = tenant() else {
+        return Ok(Default::default());
+    };
+    if let Some(actor) = actor {
+        import_legacy(pool, actor).await?;
+    }
+    let rows=sqlx::query("SELECT slot,provider_name,scope,owner_user_id FROM provider_connections WHERE tenant_id=$1 AND state='active' AND selected AND (scope='instance' OR (scope='organization' AND org_id=$2) OR (scope='personal' AND owner_user_id=$3)) ORDER BY CASE scope WHEN 'instance' THEN 0 WHEN 'organization' THEN 1 ELSE 2 END,id")
+        .bind(tenant).bind(org).bind(actor).fetch_all(pool).await?;
+    let mut by_slot = std::collections::BTreeMap::new();
+    for row in rows {
+        by_slot.insert(
+            row.get::<String, _>("slot"),
+            row.get::<String, _>("provider_name"),
+        );
+    }
+    Ok(by_slot)
+}
+
+pub(crate) async fn can_detach(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    actor: Option<Uuid>,
+    names: &[String],
+) -> AppResult<bool> {
+    for name in names {
+        let row=sqlx::query("SELECT scope,owner_user_id,org_id FROM provider_connections WHERE tenant_id=$1 AND provider_name=$2")
+            .bind(tenant()?).bind(name).fetch_optional(pool).await?;
+        let Some(row) = row else {
+            if actor
+                .is_some_and(|actor| crate::coding_subscriptions::claude_provider(actor) == *name)
+            {
+                continue;
+            }
+            if let Some(id) = name
+                .strip_prefix("openrouter-")
+                .or_else(|| name.strip_prefix("tuara-"))
+                .and_then(|value| Uuid::parse_str(value).ok())
+            {
+                let owned: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM model_connections WHERE id=$1 AND org_id=$2)",
+                )
+                .bind(id)
+                .bind(org)
+                .fetch_one(pool)
+                .await?;
+                if owned {
+                    continue;
+                }
+            }
+            return Ok(false);
+        };
+        let allowed = match row.get::<String, _>("scope").as_str() {
+            "instance" => true,
+            "personal" => actor.is_some() && row.get::<Option<Uuid>, _>("owner_user_id") == actor,
+            "organization" => row.get::<Option<Uuid>, _>("org_id") == Some(org),
+            _ => false,
+        };
+        if !allowed {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}

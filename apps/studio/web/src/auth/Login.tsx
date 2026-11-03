@@ -47,7 +47,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
   const [passkeyPending, setPasskeyPending] = useState(false);
   const alive = useRef(true), operating = useRef(false), passkeyAbort = useRef<AbortController | null>(null);
   const authRequest = new URLSearchParams(window.location.search).get('authRequest');
-  useEffect(() => { if (screen === 'setup') void readPasswordPolicy(); }, [screen]);
+  useEffect(() => { if (screen === 'setup' || recovery) void readPasswordPolicy(); }, [screen, recovery]);
   async function reload() {
     setLoading(true); setError('');
     try { const value = await loadConfiguration(); if (alive.current) { setConfig(value); setFlow(current => current && !current.token ? { ...current, token: value.loginToken } : current); } }
@@ -199,11 +199,11 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
             <Button type="submit" disabled={flow.enrollment && !flow.secret}>{busy ? 'Verifying…' : 'Verify'}</Button>
           </> : <>
             {!recovery && <Field label="Email"><Input type="email" name="email" autoFocus={normalLogin} autoComplete={normalLogin ? 'username webauthn' : 'username'} autoCapitalize="none" spellCheck={false} value={loginName} onChange={e => setLoginName(e.target.value)} required /></Field>}
-            {screen !== 'recover' && <Field label={recovery ? 'New password' : 'Password'}><Input type="password" name="password" autoComplete={recovery || screen === 'setup' ? 'new-password' : 'current-password'} minLength={screen === 'setup' ? passwordPolicy?.minLength : undefined} maxLength={1024} aria-describedby={screen === 'setup' ? policyId : undefined} value={password} onChange={e => setPassword(e.target.value)} required /></Field>}
-            {screen === 'setup' && <p id={policyId} role={policyError ? 'alert' : undefined} className="text-sm text-muted-foreground">{passwordPolicy ? passwordRequirements(passwordPolicy) : policyError || 'Loading password requirements…'}</p>}
-            {screen === 'setup' && policyError && <Button type="button" variant="ghost" onClick={() => void readPasswordPolicy()}>Try again</Button>}
+            {screen !== 'recover' && <Field label={recovery ? 'New password' : 'Password'}><Input type="password" name="password" autoComplete={recovery || screen === 'setup' ? 'new-password' : 'current-password'} minLength={screen === 'setup' || recovery ? passwordPolicy?.minLength : undefined} maxLength={1024} aria-describedby={screen === 'setup' || recovery ? policyId : undefined} value={password} onChange={e => setPassword(e.target.value)} required /></Field>}
+            {(screen === 'setup' || recovery) && <p id={policyId} role={policyError ? 'alert' : undefined} className="text-sm text-muted-foreground">{passwordPolicy ? passwordRequirements(passwordPolicy) : policyError || 'Loading password requirements…'}</p>}
+            {(screen === 'setup' || recovery) && policyError && <Button type="button" variant="ghost" onClick={() => void readPasswordPolicy()}>Try again</Button>}
             {screen === 'setup' && config.setupTokenRequired && <Field label="Setup token"><Input type="password" autoComplete="off" value={setupToken} onChange={e => setSetupToken(e.target.value)} required /></Field>}
-            <Button type="submit" disabled={screen === 'setup' && !passwordPolicy}>{busy ? 'Please wait…' : recovery ? 'Set password and sign in' : screen === 'recover' ? 'Send recovery link' : screen === 'setup' ? 'Create account' : 'Sign in'}</Button>
+            <Button type="submit" disabled={(screen === 'setup' || !!recovery) && !passwordPolicy}>{busy ? 'Please wait…' : recovery ? 'Set password and sign in' : screen === 'recover' ? 'Send recovery link' : screen === 'setup' ? 'Create account' : 'Sign in'}</Button>
           </>}
         </fieldset>
       </form>}

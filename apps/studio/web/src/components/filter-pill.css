@@ -1,0 +1,7 @@
+.filter-pill-trigger { gap: var(--space-2); }
+.filter-pill-trigger > svg { color: var(--text-muted); }
+.filter-pill-positioner { z-index: 110; }
+.filter-pill-popup { width: 13rem; }
+.filter-pill-popup .search-input { width: 100%; margin-bottom: var(--space-1); }
+.filter-pill-option { border-radius: var(--radius-control); }
+.filter-pill-empty { padding: var(--space-2); color: var(--text-muted); font-size: var(--text-body); }

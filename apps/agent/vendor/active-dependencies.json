@@ -4,8 +4,8 @@
     "build",
     "dev"
   ],
-  "lock_sha256": "02d7e677f310000a7b8fee69ff5ade85affe125aafdb6b930c07749866db0b27",
-  "manifest_sha256": "64eddbea8c84c1605dfdbce72281c96fe3823b83e7603eea0373da0a7ade5727",
+  "lock_sha256": "f626aa0ca085063415bf2e47cc6b94eed1edc9c8c8dc218cbea1e7c7aee3aa3b",
+  "manifest_sha256": "7185e0e1aadc3082cd711b6ff88d419344d34eb43929d211b186be8f866bb365",
   "metadata_note": "Cargo metadata includes uncompiled optional SQLx dependency edges; selected feature graph is established by cargo tree.",
   "selection_method": "cargo tree --locked --offline --target TARGET --edges normal,build,dev --prefix none --format {p}",
   "sqlx_selected_features": {

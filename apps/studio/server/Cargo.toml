@@ -50,8 +50,8 @@ edition = "2024"
 publish = false
 
 [dependencies]
+system-provider-library = { path = "../../../packages/provider-library" }
 opentelemetry-proto = { version = "0.31", features = ["gen-tonic", "logs", "metrics", "trace"] }
-tonic.workspace = true
 system-identity.workspace = true
 libc.workspace = true
 object_store = { version = "0.11.2", default-features = false, features = ["aws"] }
@@ -79,6 +79,7 @@ sqlx.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tonic.workspace = true
 tower.workspace = true
 tower-http = { version = "0.6", features = ["fs", "trace", "limit", "request-id"] }
 tracing.workspace = true

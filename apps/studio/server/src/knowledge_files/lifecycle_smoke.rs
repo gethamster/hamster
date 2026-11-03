@@ -107,7 +107,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             google_client_secret: None,
             bootstrap_subject: None,
             installation: "knowledge-lifecycle".into(),
-            smoke_token: None,
+            smoke_token: Some("knowledge-smoke".into()),
             local_container: false,
             agent_oauth_clients: vec![],
             harness_service_secret: None,
@@ -536,10 +536,248 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             .await
             .is_err()
     );
+    human_creation(&w).await?;
     println!(
         "LIFECYCLE_PROOF {}",
         json!({"decision":decision,"replacement":replacement,"control":control,"binding":binding})
     );
+    Ok(())
+}
+
+async fn human_creation(w: &World) -> anyhow::Result<()> {
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode},
+    };
+    use tower::ServiceExt;
+
+    let (_, before) = w.files().await?;
+    let id = Uuid::new_v4();
+    let request = json!({"operationId":"human-create","id":id,"title":"Imported reference","content":"---\ntype: Reference\ncustom: keep\n---\n# Notes\nHuman-authored knowledge."});
+    let create = |body: Value| {
+        let input = serde_json::from_value(body).unwrap();
+        studio::create_with_storage(&w.state, w.owner, w.project, input, &w.storage)
+    };
+    let token = "k".repeat(43);
+    let csrf = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) VALUES($1,$2,$3,$4,'smoke',now()+interval '1 hour')")
+        .bind(Uuid::new_v4()).bind(w.owner).bind(digest(token.as_bytes())).bind(&csrf).execute(&w.state.pool).await?;
+    let cookie = format!(
+        "studio-session-{}={token}",
+        &digest(b"http://localhost")[..12]
+    );
+    let route = format!("/api/v1/projects/{}/knowledge/documents", w.project);
+    let app = studio::router().with_state(w.state.clone());
+    let http_request = |cookie: &str, csrf: &str| {
+        Request::builder()
+            .method("POST")
+            .uri(&route)
+            .header("content-type", "application/json")
+            .header("origin", "http://localhost")
+            .header("cookie", cookie)
+            .header("x-studio-csrf", csrf)
+            .body(Body::from(request.to_string()))
+            .unwrap()
+    };
+    assert_eq!(
+        app.clone().oneshot(http_request("", &csrf)).await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        app.clone()
+            .oneshot(http_request(&cookie, "wrong"))
+            .await?
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let response = app.oneshot(http_request(&cookie, &csrf)).await?;
+    let status = response.status();
+    let result: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await?)?;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["id"], json!(id));
+    let (_, after) = w.files().await?;
+    assert_eq!(after.len(), before.len() + 1);
+    for file in &before {
+        assert!(
+            after.contains(file),
+            "human creation modified an existing file"
+        );
+    }
+    let reference = w.agent(&w.a, "knowledge.get", json!({"id":id})).await?;
+    assert_eq!(reference["document"]["standing"], "reference");
+    let second = json!({"operationId":"human-next","id":Uuid::new_v4(),"title":"Another reference","content":"Second document"});
+    create(second).await?;
+    let head_after = w.head().await?;
+    assert_eq!(create(request.clone()).await?, result);
+    assert_eq!(w.head().await?, head_after, "retry created a new revision");
+    let mut changed = request.clone();
+    changed["content"] = json!("Changed content");
+    assert!(matches!(create(changed).await, Err(AppError::Conflict(_))));
+    let denied = studio::create_with_storage(
+        &w.state,
+        w.b.actor_id,
+        w.project,
+        serde_json::from_value(request).unwrap(),
+        &w.storage,
+    )
+    .await;
+    assert!(
+        matches!(denied, Err(AppError::Forbidden)),
+        "revoked member created knowledge: {denied:?}"
+    );
+    human_editing(w, id, &cookie, &csrf).await?;
+    Ok(())
+}
+
+async fn human_editing(w: &World, id: Uuid, cookie: &str, csrf: &str) -> anyhow::Result<()> {
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode},
+    };
+    use tower::ServiceExt;
+    let (expected, before) = w.files().await?;
+    let body = json!({"operationId":"human-edit","expectedRevision":expected,"title":"Edited title","content":"Edited **body**."});
+    let path = format!("/api/v1/projects/{}/knowledge/documents/{id}", w.project);
+    let request = |cookie: &str, csrf: &str| {
+        Request::builder()
+            .method("PATCH")
+            .uri(&path)
+            .header("content-type", "application/json")
+            .header("origin", "http://localhost")
+            .header("cookie", cookie)
+            .header("x-studio-csrf", csrf)
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    let app = studio::router().with_state(w.state.clone());
+    assert_eq!(
+        app.clone().oneshot(request("", csrf)).await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        app.clone()
+            .oneshot(request(cookie, "wrong"))
+            .await?
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let response = app.clone().oneshot(request(cookie, csrf)).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let saved: Value = serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await?)?;
+    let (_, after) = w.files().await?;
+    for old in before.iter().filter(|file| file["id"] != json!(id)) {
+        assert!(after.contains(old), "editing changed an unrelated document");
+    }
+    let changed = after.iter().find(|file| file["id"] == json!(id)).unwrap();
+    let content = changed["content"].as_str().unwrap();
+    assert!(content.contains("custom: keep"));
+    let concept = okf::parse(content).unwrap();
+    assert_eq!(concept.title, "Edited title");
+    assert_eq!(concept.body, "Edited **body**.");
+    assert_eq!(concept.status, None);
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&path)
+                .header("cookie", cookie)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let view: Value = serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await?)?;
+    assert_eq!(view["canEdit"], true);
+    assert!(
+        view["contributors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|person| person["id"] == json!(w.owner))
+    );
+
+    // Another publication does not change the meaning of replaying this edit.
+    studio::create_with_storage(&w.state, w.owner, w.project,
+        serde_json::from_value(json!({"operationId":"after-edit","id":Uuid::new_v4(),"title":"Later","content":"Later content"}))?, &w.storage).await?;
+    let later_head = w.head().await?;
+    let replay = studio::update_with_storage(
+        &w.state,
+        w.owner,
+        w.project,
+        id,
+        serde_json::from_value(body.clone())?,
+        &w.storage,
+    )
+    .await?;
+    assert_eq!(replay, saved);
+    assert_eq!(w.head().await?, later_head);
+    let mut stale = body.clone();
+    stale["operationId"] = json!("stale-edit");
+    assert!(matches!(
+        studio::update_with_storage(
+            &w.state,
+            w.owner,
+            w.project,
+            id,
+            serde_json::from_value(stale)?,
+            &w.storage
+        )
+        .await,
+        Err(AppError::Conflict(_))
+    ));
+    let mut conflict = body.clone();
+    conflict["content"] = json!("Different payload");
+    assert!(matches!(
+        studio::update_with_storage(
+            &w.state,
+            w.owner,
+            w.project,
+            id,
+            serde_json::from_value(conflict)?,
+            &w.storage
+        )
+        .await,
+        Err(AppError::Conflict(_))
+    ));
+    assert!(matches!(
+        studio::update_with_storage(
+            &w.state,
+            w.b.actor_id,
+            w.project,
+            id,
+            serde_json::from_value(body.clone())?,
+            &w.storage
+        )
+        .await,
+        Err(AppError::Forbidden)
+    ));
+
+    w.decide("accept-edited-reference", id, later_head, "accept")
+        .await?;
+    let accepted_head = w.head().await?;
+    let blocked = json!({"operationId":"edit-accepted","expectedRevision":accepted_head,"title":"Blocked","content":"Cannot rewrite an accepted record."});
+    assert!(matches!(
+        studio::update_with_storage(
+            &w.state,
+            w.owner,
+            w.project,
+            id,
+            serde_json::from_value(blocked)?,
+            &w.storage
+        )
+        .await,
+        Err(AppError::Conflict(_))
+    ));
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(&path)
+                .header("cookie", cookie)
+                .body(Body::empty())?,
+        )
+        .await?;
+    let view: Value = serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await?)?;
+    assert_eq!(view["canEdit"], false);
     Ok(())
 }
 

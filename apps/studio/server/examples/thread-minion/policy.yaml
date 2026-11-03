@@ -51,8 +51,7 @@ network_policies:
         protocol: rest
         access: read-write
         enforcement: enforce
-  # Codex refreshes its own ChatGPT tokens, so its sign-in is in the sandbox
-  # (ax-bridge's documented exception) and its traffic passes uninspected.
+  # Subscription credentials are injected by their attached provider profiles.
   codex:
     name: codex
     binaries:
@@ -60,10 +59,19 @@ network_policies:
     endpoints:
       - host: chatgpt.com
         port: 443
-        tls: skip
-      - host: auth.openai.com
+        protocol: rest
+        access: read-write
+        enforcement: enforce
+  cursor:
+    name: cursor
+    binaries:
+      - path: /opt/cursor-agent/node
+    endpoints:
+      - host: api2.cursor.sh
         port: 443
-        tls: skip
+        protocol: rest
+        access: read-write
+        enforcement: enforce
   # Project repositories. git clones and fetches with the project's installation
   # token and pushes with the member's user token; Delivery opens pull requests
   # through the API as that member. Both credentials are placeholders here.

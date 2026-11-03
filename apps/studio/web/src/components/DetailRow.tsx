@@ -4,5 +4,5 @@ import "./detail-row.css";
 
 /** Non-clickable list row for content with its own actions; avoids nested buttons. */
 export function DetailRow({icon,title,meta,actions,children}: {icon:ReactNode;title:ReactNode;meta?:ReactNode;actions?:ReactNode;children?:ReactNode}) {
- return <li className="detail-row"><span className="list-row-icon">{icon}</span><div className="detail-row-content"><div className="detail-row-heading"><span className="list-row-title">{title}</span>{actions && <div className="detail-row-actions">{actions}</div>}</div>{meta && <div className="list-row-subtitle">{meta}</div>}{children && <div className="detail-row-body">{children}</div>}</div></li>;
+ return <li className="detail-row"><span className="list-row-icon">{icon}</span><div className="detail-row-content"><div className="detail-row-heading"><span className="list-row-title">{title}</span></div>{meta && <div className="list-row-subtitle">{meta}</div>}{children && <div className="detail-row-body">{children}</div>}</div>{actions && <div className="detail-row-actions">{actions}</div>}</li>;
 }
