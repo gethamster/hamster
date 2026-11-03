@@ -276,9 +276,10 @@ impl Authorization {
    SELECT id,blocked FROM ancestors
    UNION SELECT $1,TRUE
   ) SELECT DISTINCT g.effect FROM policy_scopes a JOIN actor_grants g ON g.org_id=$1 AND g.resource_id=a.id JOIN authz_roles role ON role.org_id=g.org_id AND role.id=g.role_id
-  WHERE $4=ANY(role.actions) AND (g.expires_at IS NULL OR g.expires_at>now()) AND authz_grant_valid(g.id,$4,ARRAY[]::uuid[])
+  WHERE ($4=ANY(role.actions) OR (authz_org_admin_implies($4,$5) AND g.resource_id=$1 AND g.effect='allow' AND 'manage_org'=ANY(role.actions))) AND (g.expires_at IS NULL OR g.expires_at>now())
+   AND authz_grant_valid(g.id,CASE WHEN $4=ANY(role.actions) THEN $4 ELSE 'manage_org' END,ARRAY[]::uuid[])
    AND ((g.subject_type='user' AND g.subject_id=$3) OR (g.subject_type='group' AND EXISTS(SELECT 1 FROM memberships gm_member WHERE gm_member.org_id=$1 AND gm_member.user_id=$3 AND gm_member.kind<>'guest') AND EXISTS(SELECT 1 FROM authz_group_members gm WHERE gm.org_id=$1 AND gm.group_id=g.subject_id AND gm.user_id=$3)))
-   AND (g.effect='deny' OR (NOT a.blocked AND (NOT $5 OR g.delegable)))
+   AND (g.effect='deny' OR (NOT a.blocked AND (NOT $5 OR g.delegable OR NOT $4=ANY(role.actions))))
   UNION SELECT 'deny' WHERE EXISTS(SELECT 1 FROM ancestors WHERE depth=128 AND parent_id IS NOT NULL)"#)
    .bind(org).bind(resource).bind(actor).bind(action).bind(delegation).fetch_all(&mut *conn).await?;
         let model = DefaultModel::from_str(MODEL)

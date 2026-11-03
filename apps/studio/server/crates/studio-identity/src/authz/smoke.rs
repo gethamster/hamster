@@ -543,3 +543,94 @@ async fn postgres_role_expansion_ceiling() -> anyhow::Result<()> {
     tx.rollback().await?;
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires a migrated PostgreSQL candidate and TEST_DATABASE_URL"]
+async fn postgres_org_admin_assigns_roles_smoke() -> anyhow::Result<()> {
+    let pool = PgPool::connect(&std::env::var("TEST_DATABASE_URL")?).await?;
+    let authz = Authorization::new(pool.clone()).await?;
+    let mut tx = pool.begin().await?;
+    let (owner, admin, org, private) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    for user in [owner, admin] {
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Admin smoke')")
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Admin smoke',$2)")
+        .bind(org)
+        .bind(format!("smoke-{org}"))
+        .execute(&mut *tx)
+        .await?;
+    for user in [owner, admin] {
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+            .bind(org)
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("INSERT INTO resources(id,org_id,kind,creator_id) VALUES($1,$1,'organization',$2)")
+        .bind(org)
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,parent_id,kind,private,creator_id) VALUES($1,$2,$2,'thread',true,$3)").bind(private).bind(org).bind(owner).execute(&mut *tx).await?;
+    seed_roles(&mut tx, org).await?;
+    // A later administrator: manage_org only, not delegable (as role sync and the Access page grant it).
+    authz
+        .internal_grant(
+            &mut tx,
+            org,
+            org,
+            admin,
+            "Organization administrator",
+            "smoke",
+            false,
+        )
+        .await?;
+    let every_role: Vec<String> = ACTIONS
+        .iter()
+        .filter(|a| **a != "manage_org")
+        .map(|a| a.to_string())
+        .collect();
+    authz
+        .require_delegation_in_tx(&mut tx, admin, org, org, &every_role)
+        .await?;
+    let ceiling: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar("SELECT CASE WHEN c='infinity'::timestamptz THEN NULL ELSE c END FROM authz_permission_expiry($1,$2,$1,'read',true,ARRAY[]::uuid[]) c").bind(org).bind(admin).fetch_one(&mut *tx).await?;
+    assert_eq!(
+        ceiling, None,
+        "admin-issued grants must not expire at issue time"
+    );
+    assert!(
+        matches!(
+            authz.check_in_tx(&mut tx, admin, org, org, "read").await,
+            Err(AppError::Forbidden)
+        ),
+        "admin gains no ordinary read"
+    );
+    assert!(
+        matches!(
+            authz
+                .require_delegation_in_tx(&mut tx, admin, org, org, &["manage_org".into()])
+                .await,
+            Err(AppError::Forbidden)
+        ),
+        "making admins still needs delegable manage_org"
+    );
+    assert!(
+        matches!(
+            authz
+                .require_delegation_in_tx(&mut tx, admin, org, private, &["read".into()])
+                .await,
+            Err(AppError::Forbidden)
+        ),
+        "private resources block admin authority"
+    );
+    tx.rollback().await?;
+    Ok(())
+}
