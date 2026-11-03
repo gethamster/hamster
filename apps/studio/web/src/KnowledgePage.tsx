@@ -34,7 +34,7 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
   const [query, setQuery] = useState("");
   const [standing, setStanding] = useState("");
   const [results, setResults] = useState<Summary[]>([]);
-  const [corpusRevision, setCorpusRevision] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
   const [view, setView] = useState<DocumentView | null>(null);
   const [rationale, setRationale] = useState("");
   const [error, setError] = useState("");
@@ -57,13 +57,14 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
   useEffect(() => {
     if (!route.project) return;
     const controller = new AbortController();
+    setLoaded(false);
     const base = `/api/v1/projects/${route.project}/knowledge`;
     const path = query.trim()
       ? `${base}/search?q=${encodeURIComponent(query)}${standing ? `&standing=${standing}` : ""}`
       : `${base}/documents${standing ? `?standing=${standing}` : ""}`;
     const timer = setTimeout(() => {
       void request<{ revision: string | null; results?: Summary[]; documents?: Summary[] }>(path, { signal: controller.signal })
-        .then(value => { setResults(value.results ?? value.documents ?? []); setCorpusRevision(value.revision); setError(""); })
+        .then(value => { setResults(value.results ?? value.documents ?? []); setLoaded(true); setError(""); })
         .catch(failure => { if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Search failed."); });
     }, 200);
     return () => { clearTimeout(timer); controller.abort(); };
@@ -96,13 +97,13 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
   const retirable = view !== null && atHead && view.canDecide && view.document.standing === "accepted";
   return <PageContent className="knowledge-page">
         <PageHeader title="Knowledge" />
-        <ListToolbar align="right" filters={<>
+        <ListToolbar align="right" searchPosition="start" actions={<>
           {projects.length > 0 && <PillPicker ariaLabel="Project" value={route.project || ""} onChange={project => { window.location.hash = knowledgeHash({ project }); }} options={projects.map(p => ({ value: p.id, label: p.name }))} />}
           <PillPicker ariaLabel="Standing" value={standing} onChange={setStanding} options={standings.map(([value, label]) => ({ value, label }))} />
         </>} search={<SearchInput label="Search knowledge" value={query} onChange={setQuery} />} />
         <div className="knowledge-layout">
           <section aria-label="Knowledge search" className="knowledge-results">
-            <p className="knowledge-meta">{corpusRevision ? `Published revision ${corpusRevision.slice(0, 8)}` : "No published knowledge yet"}</p>
+            <p className="knowledge-meta" hidden={!loaded || results.length > 0 || !!error}>{query.trim() || standing ? "No matching documents." : "No knowledge yet."}</p>
             <ul>
               {results.map(item => <li key={item.id}>
                 <button type="button" className="knowledge-result" aria-current={route.doc === item.id || undefined} onClick={() => open(item.id)}>
@@ -151,7 +152,7 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
                 <ul className="knowledge-history">
                   {view.receipts.map(receipt => <li key={receipt.id}>{receipt.actor} {receipt.action === "accept" ? "accepted" : receipt.action === "retire" ? "retired" : "rejected"} revision {receipt.reviewedRevision.slice(0, 8)} · {new Date(receipt.at).toLocaleString()}{receipt.rationale ? ` · “${receipt.rationale}”` : ""}</li>)}
                 </ul></>}
-            </> : <p className="knowledge-meta">Select a document to read it.</p>}
+            </> : null}
           </section>
         </div>
       </PageContent>;
