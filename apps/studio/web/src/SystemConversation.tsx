@@ -13,6 +13,7 @@ import { isNearBottom } from "./scroll-pin.mjs";
 import { PageHeader } from "./components/PageHeader";
 import { PanelActions } from "./components/PanelActions";
 import { ListPanel } from "./components/ListPanel";
+import { EmptyList } from "./components/EmptyList";
 import { ListRow } from "./components/ListRow";
 import { useLocalDraft } from "./components/useLocalDraft";
 import { durableAction,pendingOperation,useIntelligence } from "./agent-intelligence";
@@ -26,6 +27,8 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
   const storageKey=`studio:${apiSession()?.user.id}:${orgId}:chief`;
   const [conversationId,setConversationId]=useState<string|null>(()=>{try{return sessionStorage.getItem(storageKey)||null;}catch{return null;}});
   const [catalog,setCatalog]=useState<Conversation[]>([]);
+  // History's empty state describes a list that loaded; a failed load shows its error instead.
+  const [catalogLoaded,setCatalogLoaded]=useState(false);const [catalogError,setCatalogError]=useState("");
   const [historyOpen,setHistoryOpen]=useState(false);
   const [messages,setMessages]=useState<Message[]>([]);
   const [draft,setDraft,clearDraft,copyDraftTo]=useLocalDraft([orgId,"chief",conversationId||"new","composer"]);
@@ -51,7 +54,7 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
     setResponding(waiting);if(!waiting)awaitingDelivery.current=undefined;
     setDeliveryError(agentDeliveryError(next,apiSession()?.user.id)||(waiting?"":agentResponseError(next)));
   }
-  function select(id:string|null){stream.current?.abort();generation.current++;setPending(false);setResponding(false);setOutbox(null);awaitingDelivery.current=undefined;followLatest.current=true;setMessages([]);events.current=[];streamCursor.current=null;setError("");setLoadError("");setDeliveryError("");setSessionEnded(false);setConversationId(id);setHistoryOpen(false);try{sessionStorage.setItem(storageKey,id||"");}catch{}}
+  function select(id:string|null){stream.current?.abort();generation.current++;setPending(false);setResponding(false);setOutbox(null);awaitingDelivery.current=undefined;followLatest.current=true;setMessages([]);events.current=[];streamCursor.current=null;setError("");setCatalogError("");setLoadError("");setDeliveryError("");setSessionEnded(false);setConversationId(id);setHistoryOpen(false);try{sessionStorage.setItem(storageKey,id||"");}catch{}}
   function startNew(transferDraft=false){
     if(pending)return;
     if(transferDraft)copyDraftTo([orgId,"chief","new","composer"]);
@@ -64,6 +67,7 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
   }
   useEffect(()=>{
     if(!active||!orgId)return;let disposed=false;const current=generation.current;
+    function loaded(next:Conversation[]){setCatalog(next);setCatalogLoaded(true);setCatalogError("");}
     async function load(){try{
       const rows=await request<Conversation[]>(`/api/v1/conversations?orgId=${encodeURIComponent(orgId)}&chief=true`);
       if(disposed||generation.current!==current)return;
@@ -71,13 +75,13 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
         try {
           const saved=await request<Conversation>(`/api/v1/conversations/${conversationId}`);
           if(disposed||generation.current!==current)return;
-          if(saved.orgId===orgId&&saved.scope==="personal"){setCatalog([{id:saved.id,orgId:saved.orgId,scope:saved.scope},...rows]);return;}
+          if(saved.orgId===orgId&&saved.scope==="personal"){loaded([{id:saved.id,orgId:saved.orgId,scope:saved.scope},...rows]);return;}
         } catch(cause){if(!(cause instanceof ApiError)||![403,404].includes(cause.status))throw cause;}
       }
-      if(disposed||generation.current!==current)return;setCatalog(rows);
+      if(disposed||generation.current!==current)return;loaded(rows);
       let newSelected=false;try{newSelected=sessionStorage.getItem(storageKey)==="";}catch{}
       if((!conversationId&&!newSelected)||(conversationId&&!rows.some(item=>item.id===conversationId))){if(rows.length){select(rows[0].id);}else{select(null);}}
-    }catch(cause){if(!disposed&&generation.current===current)setError((cause as Error).message);}}
+    }catch(cause){if(!disposed&&generation.current===current)setCatalogError((cause as Error).message);}}
     void load();return()=>{disposed=true;};
   },[active,orgId,historyOpen]);
   useEffect(()=>{
@@ -160,7 +164,9 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
   ]}/>;
   if(historyOpen&&active)return <ListPanel title="Chief" titleAccessory={titleActions} actions={actions}>
     {catalog.map(item=><ListRow key={item.id} icon={<MessageCircle size={20}/>} title={item.title||`Chief conversation ${item.id.slice(0,8)}`} subtitle={item.createdAt?new Date(item.createdAt).toLocaleString():undefined} onClick={()=>select(item.id)}/>)}
-    {!catalog.length&&<p>No conversations.</p>}{error&&<p role="alert">{error}</p>}
+    {catalogError
+      ? catalog.length ? <p role="alert">{catalogError}</p> : <EmptyList role="alert" message={catalogError}/>
+      : catalogLoaded&&!catalog.length&&<EmptyList message="No conversations." action={{label:"New conversation",disabled:pending,onClick:()=>startNew()}}/>}
   </ListPanel>;
   return <ReorderablePanels scope="chief-panes" className="workspace-panes" hidden={!active}>
     <Panel id="chat" label="Chief" contentWidth="wide" surface="page">
@@ -173,9 +179,9 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
           {outbox&&<MessageBubble author="You" outgoing>{outbox.text}</MessageBubble>}
           {responding&&(pending||responseStage)&&<div role="status" className="text-sm text-muted-foreground">{pending?'Working on it...':responseStage}</div>}
           <IntelligenceInbox orgId={orgId} conversationId={conversationId||undefined} decisions={intelligence.decisions} inputs={intelligence.inputs} automation={intelligence.automation} onReplied={intelligence.refresh}/>
-          {intelligence.error&&intelligence.error!==(error||loadError)&&<p role="alert">{intelligence.error}</p>}
+          {intelligence.error&&intelligence.error!==(error||catalogError||loadError)&&<p role="alert">{intelligence.error}</p>}
         </PageContent></div>
-        <PageContent width="conversation" className="conversation-composer"><ChatComposer label="Message Chief" value={draft} error={error||loadError||deliveryError} disabled={pending} submitDisabled={responding} submitLabel={responding?"Waiting for Chief":pendingOperation(`chief-message:${conversationId}`)?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,readOnly:!!pendingOperation(`chief-message:${conversationId}`),onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} onSubmit={()=>void send()}/></PageContent>
+        <PageContent width="conversation" className="conversation-composer"><ChatComposer label="Message Chief" value={draft} error={error||catalogError||loadError||deliveryError} disabled={pending} submitDisabled={responding} submitLabel={responding?"Waiting for Chief":pendingOperation(`chief-message:${conversationId}`)?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,readOnly:!!pendingOperation(`chief-message:${conversationId}`),onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} onSubmit={()=>void send()}/></PageContent>
       </section>
     </Panel>
   </ReorderablePanels>;
