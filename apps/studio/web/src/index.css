@@ -85,6 +85,9 @@
   --height-control-sm: 1.75rem;
   --height-control: 2rem;
   --height-control-lg: 2.25rem;
+  /* Settings cards (.card-surface): rows and forms inset by one edge and share a row height. */
+  --card-inset: var(--space-4);
+  --card-row-min: var(--space-12);
 
   /* Shapes (interface-design rule): buttons, pickers, chips, badges, compact
      controls, segmented tabs and the composer are pills (--radius-pill);
