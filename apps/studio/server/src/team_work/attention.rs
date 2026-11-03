@@ -19,6 +19,7 @@ struct Signals {
     wake_requested: bool,
     question: Option<(Uuid, String, Uuid)>,
     delivery: Option<Delivery>,
+    last_delivery: Option<Uuid>,
 }
 
 struct Delivery {
@@ -34,7 +35,8 @@ const SIGNALS: &str = "SELECT w.state,w.progress,w.actor_id,\
  (SELECT count(*) FROM knowledge_file_proposals p WHERE p.thread_id=w.thread_id) AS proposals,\
  e.phase,e.lost_reason,e.wake_requested_at IS NOT NULL AS wake_requested,\
  q.id AS question_id,q.question,q.respondent_id,\
- d.id AS delivery_id,d.state AS delivery_state,d.attempts,d.failure_code,d.next_attempt_at \
+ d.id AS delivery_id,d.state AS delivery_state,d.attempts,d.failure_code,d.next_attempt_at,\
+ (SELECT id FROM team_deliveries WHERE thread_id=w.thread_id ORDER BY sequence DESC LIMIT 1) AS last_delivery_id \
  FROM team_work w \
  LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id \
  LEFT JOIN team_delivery_environments e ON e.thread_id=w.thread_id \
@@ -84,6 +86,7 @@ async fn signals(state: &AppState, thread: Uuid) -> AppResult<Option<Signals>> {
         wake_requested: r.get::<Option<bool>, _>("wake_requested") == Some(true),
         question,
         delivery,
+        last_delivery: r.get("last_delivery_id"),
     }))
 }
 
@@ -155,7 +158,7 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
             None,
             "Execution failed",
             "Execution failed",
-            json!({"kind":"failed","message":non_empty(&s.progress, "The delivery session failed.")}),
+            json!({"kind":"failed","message":format!("{} An authorized teammate can retry it.", non_empty(&s.progress, "The delivery session failed.")),"deliveryId":s.last_delivery}),
         );
     }
     if let Some(d) = s.delivery.as_ref().filter(|d| d.state == "exhausted") {

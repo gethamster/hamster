@@ -16,6 +16,8 @@ mod completion;
 
 // A locked, delayed, blocked or exhausted predecessor remains an ordering barrier.
 // SKIP LOCKED can select another thread, never a later message of the same thread.
+/// Why `team.retry` ended a thread's failed session.
+const SESSION_FAILED: &str = "session_failed";
 const NEXT_DELIVERY: &str = "SELECT d.id,d.text,d.thread_id,d.question_id,d.origin_actor_id,d.origin_grant_id,d.attempts,d.retry_after_attempt,w.grant_id,w.actor_id,w.conversation_id,w.org_id,w.project_id FROM team_deliveries d JOIN team_work w ON w.thread_id=d.thread_id WHERE d.state='queued' AND d.next_attempt_at<=now() AND NOT EXISTS(SELECT 1 FROM team_deliveries prior WHERE prior.thread_id=d.thread_id AND prior.sequence<d.sequence AND prior.state<>'delivered') ORDER BY d.sequence FOR UPDATE OF d SKIP LOCKED LIMIT 1";
 const DELIVERY_ATTEMPTS: i32 = 5;
 
@@ -249,11 +251,31 @@ pub(crate) async fn external(
             // Delivery re-checks both on every attempt, so a block that is still real recurs.
             let owner = agent_access::active_grant(state, owner_id).await?;
             authorize(state, &owner, thread, "execute").await?;
-            let changed = sqlx::query("UPDATE team_deliveries SET state='queued',retry_after_attempt=attempts,failure_code=NULL,next_attempt_at=now() WHERE id IN (SELECT id FROM team_deliveries WHERE id=$1 AND thread_id=$2 AND (state='exhausted' OR (state='blocked' AND failure_code='authority_or_session')) FOR UPDATE SKIP LOCKED)")
-                .bind(delivery).bind(thread).execute(&mut *tx).await?;
+            let work = sqlx::query(
+                "SELECT state,conversation_id FROM team_work WHERE thread_id=$1 FOR UPDATE",
+            )
+            .bind(thread)
+            .fetch_one(&mut *tx)
+            .await?;
+            let changed = if work.get::<String, _>("state") == "failed" {
+                // A failed session is terminal. End it so the latest delivery is sent
+                // again to a new session, which is seeded with the thread's earlier turns.
+                let conversation: Uuid = work.get("conversation_id");
+                sqlx::query("UPDATE conversation_sessions SET state='ended',ended_reason=$2,ended_at=now() WHERE conversation_id=$1 AND state='active'")
+                    .bind(conversation).bind(SESSION_FAILED).execute(&mut *tx).await?;
+                sqlx::query("UPDATE agent_conversations SET harness_session_id=NULL WHERE id=$1")
+                    .bind(conversation)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("UPDATE team_deliveries SET state='queued',retry_after_attempt=attempts,failure_code=NULL,next_attempt_at=now() WHERE id=$1 AND thread_id=$2 AND state='delivered' AND sequence=(SELECT max(sequence) FROM team_deliveries WHERE thread_id=$2)")
+                    .bind(delivery).bind(thread).execute(&mut *tx).await?
+            } else {
+                sqlx::query("UPDATE team_deliveries SET state='queued',retry_after_attempt=attempts,failure_code=NULL,next_attempt_at=now() WHERE id IN (SELECT id FROM team_deliveries WHERE id=$1 AND thread_id=$2 AND (state='exhausted' OR (state='blocked' AND failure_code='authority_or_session')) FOR UPDATE SKIP LOCKED)")
+                    .bind(delivery).bind(thread).execute(&mut *tx).await?
+            };
             if changed.rows_affected() != 1 {
                 return Err(AppError::Conflict(
-                    "Only an exhausted or authority-blocked delivery can be retried.".into(),
+                    "Only an exhausted or authority-blocked delivery, or the latest delivery of failed work, can be retried.".into(),
                 ));
             }
             sqlx::query("INSERT INTO team_delivery_retries(thread_id,actor_id,operation_id,delivery_id,grant_id) VALUES($1,$2,$3,$4,$5)")
