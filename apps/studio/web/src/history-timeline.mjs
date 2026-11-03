@@ -18,7 +18,7 @@ export function historyTimeline(events, artifacts, customArtifacts = [], { appro
     const verbs = {approved: "approved", changes_requested: "requested changes to", cancelled: "cancelled review of", withdrawn: "withdrew review of", requested: "was asked to review"};
     return reviews.map(review => ({
       id: `artifact-review:${file.id}:${version.version || 1}:${review.id || `${review.reviewerId}:${review.status}`}`,
-      title: `${members.find(member => member.id === review.reviewerId)?.name || review.reviewerId} ${verbs[review.status]} ${version.title || file.path || "Untitled artifact"} v${version.version || 1}`,
+      title: `${members.find(member => member.id === review.reviewerId)?.name || "A reviewer"} ${verbs[review.status]} ${version.title || file.path || "Untitled artifact"} v${version.version || 1}`,
       at: review.id ? review.at : review.decidedAt || review.approvedAt || review.cancelledAt,
       comment: review.comment || "",
       files: [{...version, id: file.id}],
@@ -38,7 +38,7 @@ export function historyTimeline(events, artifacts, customArtifacts = [], { appro
     [`${signoff.revision}:${signoff.actor}:${signoff.at}`, signoff])).values()];
   const approvalRows = uniqueSignoffs.filter(signoff => signoff.actor && Number.isFinite(Date.parse(signoff.at))).map(signoff => ({
     id: `approval:${signoff.revision}:${signoff.actor}:${signoff.at}`,
-    title: `${members.find(member => member.id === signoff.actor)?.name || signoff.actor} approved release v${signoff.revision}`,
+    title: `${members.find(member => member.id === signoff.actor)?.name || "A teammate"} approved release v${signoff.revision}`,
     at: signoff.at,
     files: [],
   }));
