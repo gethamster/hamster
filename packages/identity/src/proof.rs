@@ -11,6 +11,11 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 const TYPE: &str = "system-session+jwt";
 const LIFETIME: u64 = 60;
+/// Signer and verifier run on different clocks (Studio on the host, the agent in a
+/// sandbox guest). A guest that has just booted sets its clock from a whole-second RTC
+/// and can briefly trail the host; a proof issued "in the future" by that much is
+/// still accepted.
+const CLOCK_SKEW: u64 = 5;
 
 /// Directional key material. Never send a session-signing key to its receiver.
 pub struct SigningKey {
@@ -160,7 +165,7 @@ pub fn verify<T: DeserializeOwned>(
     )
     .map_err(|_| Error::InvalidToken)?
     .claims;
-    if claims.iat > now
+    if claims.iat > now.saturating_add(CLOCK_SKEW)
         || claims.exp <= now
         || claims.exp <= claims.iat
         || claims.exp - claims.iat > LIFETIME
@@ -200,7 +205,8 @@ mod tests {
         assert!(
             verify::<String>(&token, &signer.public_key(), &principal, "session", 101).is_err()
         );
-        for now in [99, 160] {
+        assert!(verify::<String>(&token, &signer.public_key(), &principal, "callback", 99).is_ok());
+        for now in [94, 160] {
             assert!(
                 verify::<String>(&token, &signer.public_key(), &principal, "callback", now)
                     .is_err()
