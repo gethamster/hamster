@@ -183,6 +183,10 @@ export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: Use
           </button>
         </li>)}
       </ul>
+      {corpusRevision && results.length === 0 && !error && (query.trim() || standing) && <div className="empty-list">
+        <p>{query.trim() ? `No knowledge matches “${query.trim()}”.` : "No documents with this standing."}</p>
+        <Button variant="outline" onClick={() => { setQuery(""); setStanding(""); }}>Clear filters</Button>
+      </div>}
     </Panel>
     <Panel id="reader" label="Document" minWidth={320} hidden={!route.doc}>
       {route.doc && <>
