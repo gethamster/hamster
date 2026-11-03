@@ -46,7 +46,6 @@ export function PeoplePanel({
       .catch(cause => { if (!disposed) setError((cause as Error).message); });
     return () => { disposed = true; };
   }, [open, orgId]);
-  // v1 thread-invite-dropdown.tsx:602: people already in the thread stay listed, disabled and marked "In thread".
   const people = directory ? peopleToAdd(directory, members, query) : [];
   const addable = people.filter(person => !person.added);
   const activeIndex = Math.min(active, Math.max(addable.length - 1, 0));

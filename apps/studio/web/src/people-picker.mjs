@@ -1,8 +1,7 @@
-/** Directory people for the thread's "Add person" search, as v1's thread invite
- * dropdown lists them (studio packages/ai-chat/src/components/thread-invite-dropdown.tsx:399-409,
- * :602): a case-insensitive match on name or email, people already in the thread kept
- * but marked, so they can be shown disabled. Addable people come first so the
- * keyboard's active option always lands on someone who can be added. */
+/** Directory people for the thread's "Add person" search: a case-insensitive match on
+ * name or email, with people already in the thread kept but marked, so they can be
+ * shown disabled. Addable people come first so the keyboard's active option always
+ * lands on someone who can be added. */
 export function peopleToAdd(directory, members, query) {
   const needle = query.trim().replace(/\s+/g, " ").toLocaleLowerCase();
   const inThread = new Set(members.map((member) => member.id));
