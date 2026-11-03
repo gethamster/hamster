@@ -19,7 +19,7 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/api/v1/projects/{project}/knowledge/documents/{id}",
-            get(document),
+            get(document).patch(update),
         )
         .route(
             "/api/v1/projects/{project}/knowledge/decisions",
@@ -192,6 +192,115 @@ pub(super) async fn create_with_storage(
     Ok(json!({"id":input.id,"revision":result["revision"]}))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct UpdateDocument {
+    operation_id: String,
+    expected_revision: Uuid,
+    title: String,
+    content: String,
+}
+
+fn updated_file(id: Uuid, path: String, original: &str, input: &UpdateDocument) -> AppResult<File> {
+    let title = input.title.trim();
+    if title.is_empty() || title.chars().count() > 200 {
+        return Err(invalid("Enter a title of at most 200 characters."));
+    }
+    if input.content.trim().is_empty() || input.content.len() > 256 * 1024 {
+        return Err(invalid("Enter document content of at most 256 KiB."));
+    }
+    let concept = okf::parse(original).map_err(invalid)?;
+    if !matches!(concept.status, None | Some(okf::Status::Proposed)) {
+        return Err(AppError::Conflict(
+            "This document records a decision. Create a proposal instead of editing it.".into(),
+        ));
+    }
+    let (mut metadata, _) = okf::split(original).map_err(invalid)?;
+    metadata.insert("title".into(), title.into());
+    let yaml = serde_yaml::to_string(&metadata).map_err(anyhow::Error::from)?;
+    let file = File {
+        id,
+        path,
+        content: format!("---\n{yaml}---\n{}", input.content),
+    };
+    validate(std::slice::from_ref(&file))?;
+    Ok(file)
+}
+
+async fn update(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((project, id)): Path<(Uuid, Uuid)>,
+    Json(input): Json<UpdateDocument>,
+) -> AppResult<Json<Value>> {
+    Ok(Json(
+        update_with_storage(
+            &state,
+            user.user_id,
+            project,
+            id,
+            input,
+            &Storage::configured()?,
+        )
+        .await?,
+    ))
+}
+
+pub(super) async fn update_with_storage(
+    state: &AppState,
+    actor: Uuid,
+    project: Uuid,
+    id: Uuid,
+    input: UpdateDocument,
+    storage: &Storage,
+) -> AppResult<Value> {
+    let org = actor_authority(state, actor, project).await?;
+    let authority = Authority {
+        actor_id: actor,
+        org_id: org,
+        project_id: project,
+        grant: None,
+        native: None,
+    };
+    authorize(state, &authority, "edit").await?;
+    authorize_file(state, &authority, id, "edit").await?;
+    crate::integrations::operations::validate_operation(&input.operation_id)?;
+    let original = load_unchecked(state, project, Some(input.expected_revision), storage).await?;
+    let (_, path, content, _) = original
+        .files
+        .iter()
+        .find(|entry| entry.0 == id)
+        .ok_or(AppError::NotFound)?;
+    let file = updated_file(id, path.clone(), content, &input)?;
+    let files = original
+        .files
+        .into_iter()
+        .map(|(old_id, path, content, _)| {
+            if old_id == id {
+                file.clone()
+            } else {
+                File {
+                    id: old_id,
+                    path,
+                    content,
+                }
+            }
+        })
+        .collect();
+    let result = publish(
+        state,
+        &authority,
+        Publish {
+            operation_id: input.operation_id,
+            expected_revision: Some(input.expected_revision),
+            files,
+        },
+        storage,
+    )
+    .await?;
+    Ok(json!({"id":id,"revision":result["revision"]}))
+}
+
 async fn run(
     state: &AppState,
     user: &CurrentUser,
@@ -270,6 +379,34 @@ async fn document(
             .await
             .is_ok()
     );
+    let current = found["revision"] == found["head"];
+    let editable_standing = matches!(
+        found["document"]["standing"].as_str(),
+        Some("reference" | "proposed")
+    );
+    let authority = Authority {
+        actor_id: user.user_id,
+        org_id: org,
+        project_id: project,
+        grant: None,
+        native: None,
+    };
+    found["canEdit"] = json!(
+        current
+            && editable_standing
+            && authorize(&state, &authority, "edit").await.is_ok()
+            && authorize_file(&state, &authority, id, "edit").await.is_ok()
+    );
+    let mut contributors = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for entry in found["history"].as_array().into_iter().flatten() {
+        if let Some(actor) = entry["actorId"].as_str() {
+            if seen.insert(actor.to_owned()) {
+                contributors.push(json!({"id":actor,"name":entry["actor"]}));
+            }
+        }
+    }
+    found["contributors"] = json!(contributors);
     Ok(Json(found))
 }
 

@@ -3,17 +3,20 @@ import { Upload } from "lucide-react";
 import { post } from "./api";
 import { durableAction, pendingOperation } from "./agent-intelligence";
 import { useLocalDraft } from "./components/useLocalDraft";
-import { PanelContentHeader } from "./components/PanelContentHeader";
+import { DocumentToolbar } from "./components/DocumentToolbar";
+import { InlineDocumentField } from "./components/InlineDocumentField";
+import { MarkdownView } from "./MarkdownView";
+import { splitFrontmatter } from "./markdown.mjs";
 import { Button } from "./components/ui/button";
-import { Input } from "./components/ui/input";
 
 type NewDocument = { id: string; title: string; content: string };
 const maxBytes = 256 * 1024;
 
-export function KnowledgeEditor({ projectId, onCreated }: { projectId: string; onCreated: (id: string) => void }) {
+export function KnowledgeEditor({ projectId, onCreated, onClose }: { projectId: string; onCreated: (id: string) => void; onClose: () => void }) {
   const identity = `knowledge-create:${projectId}`;
   const [title, setTitle, clearTitle] = useLocalDraft([projectId, "knowledge", "new", "title"]);
   const [content, setContent, clearContent] = useLocalDraft([projectId, "knowledge", "new", "content"]);
+  const [metadata, setMetadata, clearMetadata] = useLocalDraft([projectId, "knowledge", "new", "metadata"]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const file = useRef<HTMLInputElement>(null);
@@ -30,13 +33,16 @@ export function KnowledgeEditor({ projectId, onCreated }: { projectId: string; o
       const text = new TextDecoder("utf-8", { fatal: true }).decode(await selected.arrayBuffer());
       if (!alive.current) return;
       setTitle(selected.name.replace(/\.(md|markdown|txt)$/i, "").slice(0, 200));
-      setContent(text);
+      const normalized = text.replace(/\r\n/g, "\n");
+      const { body } = splitFrontmatter(normalized);
+      setMetadata(normalized.slice(0, normalized.length - body.length));
+      setContent(body);
     } catch (failure) { if (alive.current) setError((failure as Error).message); }
   }
 
   async function create() {
     if (busy) return;
-    const value = pending?.value ?? { id: crypto.randomUUID(), title: title.trim(), content };
+    const value = pending?.value ?? { id: crypto.randomUUID(), title: title.trim(), content: metadata + content };
     if (!value.title || !value.content.trim()) { setError("Add a title and content."); return; }
     if (new TextEncoder().encode(value.content).length > maxBytes) { setError("Keep the document smaller than 256 KB."); return; }
     setBusy(true); setError("");
@@ -44,18 +50,18 @@ export function KnowledgeEditor({ projectId, onCreated }: { projectId: string; o
       const result = await durableAction(identity, value, operation => post<{ id: string }>(
         `/api/v1/projects/${projectId}/knowledge/documents`, { ...operation.value, operationId: operation.operationId },
       ));
-      clearTitle(); clearContent();
+      clearTitle(); clearContent(); clearMetadata();
       if (alive.current) onCreated(result.id);
     } catch (failure) { if (alive.current) setError((failure as Error).message); }
     finally { if (alive.current) setBusy(false); }
   }
 
   return <form className="knowledge-editor" onSubmit={event => { event.preventDefault(); void create(); }}>
-    <PanelContentHeader title="New knowledge" actions={<Button type="button" variant="ghost" size="sm" disabled={locked} onClick={() => file.current?.click()}><Upload size={16} />Import</Button>} />
+    <DocumentToolbar onDocument={() => {}} onClose={onClose} trailing={[{ label: "Import document", icon: Upload, disabled: locked, onClick: () => file.current?.click() }]} />
     <input ref={file} type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" hidden aria-label="Import knowledge document"
       onChange={event => { const selected = event.target.files?.[0]; if (selected) void importFile(selected); event.target.value = ""; }} />
-    <label>Title<Input autoFocus value={pending?.value.title ?? title} maxLength={200} readOnly={locked} onChange={event => setTitle(event.target.value)} required /></label>
-    <label>Content<textarea value={pending?.value.content ?? content} readOnly={locked} onChange={event => setContent(event.target.value)} required /></label>
+    <InlineDocumentField title autoFocus value={pending?.value.title ?? title} onChange={setTitle} label="Document title" placeholder="Untitled" readOnly={locked} />
+    <InlineDocumentField value={pending ? splitFrontmatter(pending.value.content).body : content} onChange={setContent} label="Document content" placeholder="Start writing" readOnly={locked} renderValue={value => <MarkdownView content={value} showFrontmatter={false} />} />
     {error && <p role="alert">{error}</p>}
     <div><Button type="submit" disabled={busy || !(pending?.value.title ?? title).trim() || !(pending?.value.content ?? content).trim()}>{busy ? "Adding…" : pending ? "Retry" : "Add"}</Button></div>
   </form>;

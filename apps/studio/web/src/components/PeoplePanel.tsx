@@ -1,7 +1,7 @@
 import { request } from "../api";
 import { PillPicker } from "./PillPicker";
 import { Button } from "./ui/button";
-import { DividedList } from "./DividedList";
+import { PeopleList } from "./PeopleList";
 import { PanelContentHeader } from "./PanelContentHeader";
 import { useEffect, useState } from "react";
 import { PanelAddAction } from "./PanelAddAction";
@@ -46,32 +46,8 @@ export function PeoplePanel({
           {error&&<p role="alert">{error}</p>}
         </div>
       )}
-      <DividedList className="people-directory-list">
-        {members.map((member) => (
-          <li key={member.id}>
-            <span className="person-avatar" aria-hidden="true">
-              {member.name
-                .trim()
-                .split(/\s+/)
-                .slice(0, 2)
-                .map((part) => part[0])
-                .join("")}
-            </span>
-            <div className="person-details">
-              <strong>{member.name}</strong>
-              <span>
-                {member.role === "owner"
-                  ? "Thread owner"
-                  : member.role === "reviewer"
-                    ? "Release reviewer"
-                    : "Participant"}
-                {secondApprover === member.id && " · Second approver"}
-              </span>
-            </div>
-
-          </li>
-        ))}
-      </DividedList>
+      <PeopleList people={members.map(member => ({ id: member.id, name: member.name,
+        detail: `${member.role === "owner" ? "Thread owner" : member.role === "reviewer" ? "Release reviewer" : "Participant"}${secondApprover === member.id ? " · Second approver" : ""}` }))} />
     </section>
   );
 }

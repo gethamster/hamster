@@ -553,7 +553,7 @@ async fn human_creation(w: &World) -> anyhow::Result<()> {
 
     let (_, before) = w.files().await?;
     let id = Uuid::new_v4();
-    let request = json!({"operationId":"human-create","id":id,"title":"Imported reference","content":"# Notes\nHuman-authored knowledge."});
+    let request = json!({"operationId":"human-create","id":id,"title":"Imported reference","content":"---\ntype: Reference\ncustom: keep\n---\n# Notes\nHuman-authored knowledge."});
     let create = |body: Value| {
         let input = serde_json::from_value(body).unwrap();
         studio::create_with_storage(&w.state, w.owner, w.project, input, &w.storage)
@@ -626,6 +626,158 @@ async fn human_creation(w: &World) -> anyhow::Result<()> {
         matches!(denied, Err(AppError::Forbidden)),
         "revoked member created knowledge: {denied:?}"
     );
+    human_editing(w, id, &cookie, &csrf).await?;
+    Ok(())
+}
+
+async fn human_editing(w: &World, id: Uuid, cookie: &str, csrf: &str) -> anyhow::Result<()> {
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode},
+    };
+    use tower::ServiceExt;
+    let (expected, before) = w.files().await?;
+    let body = json!({"operationId":"human-edit","expectedRevision":expected,"title":"Edited title","content":"Edited **body**."});
+    let path = format!("/api/v1/projects/{}/knowledge/documents/{id}", w.project);
+    let request = |cookie: &str, csrf: &str| {
+        Request::builder()
+            .method("PATCH")
+            .uri(&path)
+            .header("content-type", "application/json")
+            .header("origin", "http://localhost")
+            .header("cookie", cookie)
+            .header("x-studio-csrf", csrf)
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    let app = studio::router().with_state(w.state.clone());
+    assert_eq!(
+        app.clone().oneshot(request("", csrf)).await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        app.clone()
+            .oneshot(request(cookie, "wrong"))
+            .await?
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let response = app.clone().oneshot(request(cookie, csrf)).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let saved: Value = serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await?)?;
+    let (_, after) = w.files().await?;
+    for old in before.iter().filter(|file| file["id"] != json!(id)) {
+        assert!(after.contains(old), "editing changed an unrelated document");
+    }
+    let changed = after.iter().find(|file| file["id"] == json!(id)).unwrap();
+    let content = changed["content"].as_str().unwrap();
+    assert!(content.contains("custom: keep"));
+    let concept = okf::parse(content).unwrap();
+    assert_eq!(concept.title, "Edited title");
+    assert_eq!(concept.body, "Edited **body**.");
+    assert_eq!(concept.status, None);
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&path)
+                .header("cookie", cookie)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let view: Value = serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await?)?;
+    assert_eq!(view["canEdit"], true);
+    assert!(
+        view["contributors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|person| person["id"] == json!(w.owner))
+    );
+
+    // Another publication does not change the meaning of replaying this edit.
+    studio::create_with_storage(&w.state, w.owner, w.project,
+        serde_json::from_value(json!({"operationId":"after-edit","id":Uuid::new_v4(),"title":"Later","content":"Later content"}))?, &w.storage).await?;
+    let later_head = w.head().await?;
+    let replay = studio::update_with_storage(
+        &w.state,
+        w.owner,
+        w.project,
+        id,
+        serde_json::from_value(body.clone())?,
+        &w.storage,
+    )
+    .await?;
+    assert_eq!(replay, saved);
+    assert_eq!(w.head().await?, later_head);
+    let mut stale = body.clone();
+    stale["operationId"] = json!("stale-edit");
+    assert!(matches!(
+        studio::update_with_storage(
+            &w.state,
+            w.owner,
+            w.project,
+            id,
+            serde_json::from_value(stale)?,
+            &w.storage
+        )
+        .await,
+        Err(AppError::Conflict(_))
+    ));
+    let mut conflict = body.clone();
+    conflict["content"] = json!("Different payload");
+    assert!(matches!(
+        studio::update_with_storage(
+            &w.state,
+            w.owner,
+            w.project,
+            id,
+            serde_json::from_value(conflict)?,
+            &w.storage
+        )
+        .await,
+        Err(AppError::Conflict(_))
+    ));
+    assert!(matches!(
+        studio::update_with_storage(
+            &w.state,
+            w.b.actor_id,
+            w.project,
+            id,
+            serde_json::from_value(body.clone())?,
+            &w.storage
+        )
+        .await,
+        Err(AppError::Forbidden)
+    ));
+
+    w.decide("accept-edited-reference", id, later_head, "accept")
+        .await?;
+    let accepted_head = w.head().await?;
+    let blocked = json!({"operationId":"edit-accepted","expectedRevision":accepted_head,"title":"Blocked","content":"Cannot rewrite an accepted record."});
+    assert!(matches!(
+        studio::update_with_storage(
+            &w.state,
+            w.owner,
+            w.project,
+            id,
+            serde_json::from_value(blocked)?,
+            &w.storage
+        )
+        .await,
+        Err(AppError::Conflict(_))
+    ));
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(&path)
+                .header("cookie", cookie)
+                .body(Body::empty())?,
+        )
+        .await?;
+    let view: Value = serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await?)?;
+    assert_eq!(view["canEdit"], false);
     Ok(())
 }
 

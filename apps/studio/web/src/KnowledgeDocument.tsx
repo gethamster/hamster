@@ -1,51 +1,71 @@
+import { useEffect, useState } from "react";
+import { Check, Copy, FileCheck2, History, Link, Users } from "lucide-react";
 import { MarkdownView } from "./MarkdownView";
+import { DocumentToolbar } from "./components/DocumentToolbar";
+import { InlineDocumentField } from "./components/InlineDocumentField";
 import { PanelContentHeader } from "./components/PanelContentHeader";
+import { PeopleList } from "./components/PeopleList";
+import { useActionFeedback } from "./components/ActionFeedback";
 import { Button } from "./components/ui/button";
+import { useKnowledgeDraft } from "./useKnowledgeDraft";
 import { standingLabel } from "./knowledge.mjs";
 import type { DocumentView } from "./knowledge-types";
 
-export function KnowledgeDocument({ view, rationale, setRationale, pending, open, decide }: {
-  view: DocumentView; rationale: string; setRationale: (value: string) => void; pending: boolean;
-  open: (id: string, revision?: string) => void;
-  decide: (action: "accept" | "reject" | "retire") => Promise<void>;
+type View = "document" | "activity" | "people" | "links" | "review";
+export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale, setRationale, pending, open, decide }: {
+  view: DocumentView; projectId: string; onClose: () => void; onSaved: (view: DocumentView) => void;
+  rationale: string; setRationale: (value: string) => void; pending: boolean;
+  open: (id: string, revision?: string) => void; decide: (action: "accept" | "reject" | "retire") => Promise<void>;
 }) {
+  const [section, setSection] = useState<View>("document");
+  const [copied, setCopied] = useState(false);
+  useEffect(() => { if (!copied) return; const timer = setTimeout(() => setCopied(false), 1800); return () => clearTimeout(timer); }, [copied]);
+  const feedback = useActionFeedback();
+  const draft = useKnowledgeDraft(projectId, view, onSaved);
   const atHead = view.revision === view.head;
-  const decidable = atHead && view.canDecide && view.document.standing !== "accepted" && view.document.standing !== "historical";
+  const decidable = atHead && view.canDecide && !["accepted", "historical"].includes(view.document.standing);
   const retirable = atHead && view.canDecide && view.document.standing === "accepted";
+  const contributors = view.contributors ?? [...new Map(view.history.filter(entry => entry.actorId).map(entry => [entry.actorId!, { id: entry.actorId!, name: entry.actor }])).values()];
+  async function copyId() {
+    try { await navigator.clipboard.writeText(view.document.id); setCopied(true); }
+    catch { feedback("The document ID could not be copied."); }
+  }
   return <section className="knowledge-document">
-    <PanelContentHeader title={view.document.title || view.document.path} />
-    <p className="knowledge-meta">
-      <span className={`knowledge-standing standing-${view.document.standing}`}>{standingLabel(view.document.standing)}</span>
-      {" "}{view.document.path} · revision {view.revision.slice(0, 8)}{atHead ? " (current)" : " (historical revision)"}
-    </p>
-    {!atHead && view.head && <Button variant="outline" size="sm" onClick={() => open(view.document.id)}>View current revision</Button>}
-    {view.document.rationale && <p className="knowledge-rationale"><strong>Rationale:</strong> {view.document.rationale}</p>}
-    <MarkdownView content={view.document.content} />
-    {decidable && <div className="knowledge-decision" aria-label="Decision">
-      <label>Decision note<textarea value={rationale} maxLength={4000} onChange={event => setRationale(event.target.value)} /></label>
-      <p>Deciding records your choice on revision {view.revision.slice(0, 8)} exactly. Accepting supersedes any accepted record this proposal names.</p>
-      <Button disabled={pending} onClick={() => void decide("accept")}>Accept this revision</Button>{" "}
-      <Button variant="outline" disabled={pending} onClick={() => void decide("reject")}>Reject</Button>
-    </div>}
-    {retirable && <div className="knowledge-decision" aria-label="Retirement">
-      <label>Retirement note<textarea value={rationale} maxLength={4000} onChange={event => setRationale(event.target.value)} /></label>
-      <p>Retiring withdraws this accepted revision {view.revision.slice(0, 8)} from future guidance. Its text and decisions stay in history.</p>
-      <Button variant="outline" disabled={pending} onClick={() => void decide("retire")}>Retire this revision</Button>
-    </div>}
-    <h3>Links</h3>
-    <ul className="knowledge-links">
-      {view.links.outgoing.map(link => <li key={`o-${link.rel}-${link.document.id}`}>{link.rel} → <button type="button" onClick={() => open(link.document.id)}>{link.document.title || link.document.path}</button> <em>{standingLabel(link.document.standing)}</em></li>)}
-      {view.links.backlinks.map(link => <li key={`b-${link.rel}-${link.document.id}`}><button type="button" onClick={() => open(link.document.id)}>{link.document.title || link.document.path}</button> {link.rel} → this <em>{standingLabel(link.document.standing)}</em></li>)}
-      {view.links.unresolved.map(link => <li key={`u-${link.rel}-${link.target}`}>{link.rel} → {link.target} <em>unresolved</em></li>)}
-      {view.links.outgoing.length + view.links.backlinks.length + view.links.unresolved.length === 0 && <li>No links.</li>}
-    </ul>
-    <h3>Revision history</h3>
-    <ul className="knowledge-history">
-      {view.history.map(entry => <li key={entry.revision}><button type="button" aria-current={entry.revision === view.revision || undefined} onClick={() => open(view.document.id, entry.revision)}>{entry.revision.slice(0, 8)}</button> {entry.actor} · {new Date(entry.at).toLocaleString()} · {entry.path}</li>)}
-    </ul>
-    {view.receipts.length > 0 && <><h3>Decisions</h3>
-      <ul className="knowledge-history">
-        {view.receipts.map(receipt => <li key={receipt.id}>{receipt.actor} {receipt.action === "accept" ? "accepted" : receipt.action === "retire" ? "retired" : "rejected"} revision {receipt.reviewedRevision.slice(0, 8)} · {new Date(receipt.at).toLocaleString()}{receipt.rationale ? ` · “${receipt.rationale}”` : ""}</li>)}
-      </ul></>}
+    <DocumentToolbar documentActive={section === "document"} onDocument={() => setSection("document")} onClose={onClose}
+      leading={[{ label: "Links", icon: Link, active: section === "links", onClick: () => setSection("links") }]}
+      trailing={[
+        ...((decidable || retirable) ? [{ label: "Review", icon: FileCheck2, active: section === "review", onClick: () => setSection("review") }] : []),
+        { label: "Activity", icon: History, active: section === "activity", onClick: () => setSection("activity") },
+        { label: "People", icon: Users, active: section === "people", onClick: () => setSection("people") },
+      ]} />
+    {section === "document" && <>
+      <PanelContentHeader title={<InlineDocumentField title value={draft.title} onChange={draft.setTitle} onCommit={() => void draft.save()}
+        label="Document title" placeholder="Untitled" readOnly={draft.locked} />}
+        titleAccessory={<Button className="document-copy-id" variant="ghost" size="icon-sm" aria-label={copied ? "Document ID copied" : "Copy document ID"} onClick={() => void copyId()}>{copied ? <Check size={14} /> : <Copy size={14} />}</Button>} />
+      {!atHead && <div className="document-history-notice"><span>Historical version</span><Button variant="ghost" size="sm" onClick={() => open(view.document.id)}>View current</Button></div>}
+      <InlineDocumentField value={draft.content} onChange={draft.setContent} onCommit={() => void draft.save()} label="Document content" placeholder="Start writing"
+        readOnly={draft.locked} renderValue={content => <MarkdownView content={content} showFrontmatter={false} />} />
+    </>}
+    {draft.error && <div className="document-save-error" role="alert"><p>{draft.error}</p><Button size="sm" variant="secondary" onClick={() => void draft.save()}>Retry</Button><Button size="sm" variant="ghost" onClick={() => void draft.discard()}>Discard my changes</Button></div>}
+    {section === "people" && <><PanelContentHeader title="People" /><PeopleList people={contributors.map(person => ({ ...person, detail: "Contributor" }))} /></>}
+    {section === "activity" && <>
+      <PanelContentHeader title="Activity" />
+      <ol className="document-activity">{view.history.map(entry => <li key={entry.revision}>
+        <History size={16} aria-hidden="true" /><div><strong>{entry.actor}</strong><span>Updated this document</span><time dateTime={entry.at}>{new Date(entry.at).toLocaleString()}</time></div>
+        <Button size="sm" variant="ghost" disabled={entry.revision === view.revision} onClick={() => open(view.document.id, entry.revision)}>View</Button>
+      </li>)}</ol>
+      {view.receipts.length > 0 && <ol className="document-activity">{view.receipts.map(receipt => <li key={receipt.id}><FileCheck2 size={16} aria-hidden="true" /><div><strong>{receipt.actor}</strong><span>{receipt.action === "accept" ? "Accepted" : receipt.action === "retire" ? "Retired" : "Rejected"} this document</span><time dateTime={receipt.at}>{new Date(receipt.at).toLocaleString()}</time>{receipt.rationale && <p>{receipt.rationale}</p>}</div></li>)}</ol>}
+    </>}
+    {section === "links" && <><PanelContentHeader title="Links" /><ul className="knowledge-links">
+      {view.links.outgoing.map(link => <li key={`out-${link.rel}-${link.document.id}`}><Button variant="ghost" onClick={() => open(link.document.id)}>{link.document.title || link.document.path}</Button><span>{link.rel}</span></li>)}
+      {view.links.backlinks.map(link => <li key={`in-${link.rel}-${link.document.id}`}><Button variant="ghost" onClick={() => open(link.document.id)}>{link.document.title || link.document.path}</Button><span>Links here</span></li>)}
+      {view.links.unresolved.map(link => <li key={`missing-${link.rel}-${link.target}`}>{link.target}</li>)}
+    </ul></>}
+    {section === "review" && <>
+      <PanelContentHeader title="Review" /><p className="knowledge-meta">{standingLabel(view.document.standing)}</p>
+      <label className="document-review-note">Note<textarea value={rationale} maxLength={4000} onChange={event => setRationale(event.target.value)} /></label>
+      <div className="document-review-actions">{decidable && <><Button disabled={pending} onClick={() => void decide("accept")}>Accept</Button><Button variant="outline" disabled={pending} onClick={() => void decide("reject")}>Reject</Button></>}
+        {retirable && <Button variant="outline" disabled={pending} onClick={() => void decide("retire")}>Retire</Button>}</div>
+    </>}
   </section>;
 }

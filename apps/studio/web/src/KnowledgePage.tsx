@@ -101,13 +101,11 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
       </ListPanel>
     </Panel>
     <Panel id="document" label={creating ? "New knowledge" : "Knowledge document"} hidden={!creating && !route.doc} minWidth={320}>
-      <div className="docked-page-heading">
-        <div />
-        <div className="panel-toolbar-actions"><Button variant="ghost" size="icon-sm" aria-label="Close knowledge" onClick={close}><X size={16} /></Button></div>
-      </div>
-      {creating && route.project ? <KnowledgeEditor key={route.project} projectId={route.project} onCreated={id => { setCreating(false); setStanding([]); setQuery(""); setReload(value => value + 1); open(id); }} />
-        : view && view.document.id === route.doc ? <KnowledgeDocument view={view} rationale={rationale} setRationale={setRationale} pending={pending} open={open} decide={decide} />
-        : route.doc && !error ? <p role="status">Loading…</p> : null}
+      {creating && route.project ? <KnowledgeEditor key={route.project} projectId={route.project} onClose={close} onCreated={id => { setCreating(false); setStanding([]); setQuery(""); setReload(value => value + 1); open(id); }} />
+        : view && view.document.id === route.doc && route.project ? <KnowledgeDocument key={`${route.project}:${route.doc}:${route.revision || "current"}`} projectId={route.project} view={view} onClose={close}
+          onSaved={updated => { setView(updated); setResults(items => items.map(item => item.id === updated.document.id ? { ...item, title: updated.document.title, revision: updated.revision } : item)); }}
+          rationale={rationale} setRationale={setRationale} pending={pending} open={open} decide={decide} />
+        : route.doc && !error ? <><div className="docked-page-heading"><div /><Button variant="ghost" size="icon-sm" aria-label="Close knowledge" onClick={close}><X size={16} /></Button></div><p role="status">Loading…</p></> : null}
     </Panel>
   </ReorderablePanels>;
 }
