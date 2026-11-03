@@ -14,6 +14,20 @@ import release_production_tests as production
 
 
 class ProductionTests(unittest.TestCase):
+    def test_cohort_settings_preserve_private_identities_and_reject_other_overrides(self):
+        private = {'identities': {'preview': {'user': {'password': 'private-fixture'}}},
+                   'manager_url': 'https://manager.example', 'preview_host_prefix': 'old'}
+        cohort = dict(preview_host_prefix='pv-r' + 'a' * 12, release_cohort={},
+                      release_test_services={}, dependency_images={})
+        result = production.configuration_payload(json.dumps(private), json.dumps(cohort))
+        self.assertEqual(result['identities'], private['identities'])
+        self.assertEqual(result['manager_url'], private['manager_url'])
+        self.assertEqual(result['preview_host_prefix'], cohort['preview_host_prefix'])
+        self.assertEqual(production.configuration_payload(json.dumps(private)), private)
+        for field in ('identities', 'manager_url', 'protected_tenant_ids'):
+            with self.assertRaisesRegex(ValueError, 'only the four public cohort fields'):
+                production.configuration_payload(json.dumps(private), json.dumps({**cohort, field: {}}))
+
     def cloud_run_fixture(self):
         dependency = dict(project_id='test-project', region='us-central1', service='release-aaaaaaaaaaaa-knowledge',
                           image='docker.io/rustfs/rustfs@sha256:' + 'b' * 64,
