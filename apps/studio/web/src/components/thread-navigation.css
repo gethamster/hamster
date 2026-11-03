@@ -41,8 +41,9 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* The title keeps its width; the parent thread (or "Sending…") gives way first, up to 40%. */
-.thread-send-title { flex: 1 0 auto; max-width: 100%; }
+/* Both truncate. The title keeps at least 60% of the row, so the parent thread (or "Sending…"), capped at 40%, gives way first. */
+.thread-send-title { flex: 1 1 auto; }
+.thread-send-title:has(+ .thread-send-detail) { min-width: 60%; }
 .thread-send-detail {
   flex: 0 1 auto;
   max-width: 40%;
