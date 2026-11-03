@@ -33,6 +33,6 @@
     "runtime/observe-openshell.py": "087bb28e81dd951a1845535915f506375ce679167d874cb693cac10440f358ca"
   },
   "repository": "https://github.com/gethamster/oss-signals",
-  "revision": "3c5626b97d21a1995a1a25a5bab7eb85ce4706ae",
+  "revision": "29e4f81aaa160228f5549a3e9d56cd1b89991055",
   "version": "0.2.0"
 }
