@@ -190,7 +190,7 @@ export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: Use
           <p className="knowledge-reader-meta">
             {reading && <>
               <span className={`knowledge-standing standing-${reading.document.standing}`}>{standingLabel(reading.document.standing)}</span>
-              <span>Revision {reading.revision.slice(0, 8)}{atHead ? "" : " (historical)"}</span>
+              <span className="knowledge-reader-revision">Revision {reading.revision.slice(0, 8)}{atHead ? "" : " (historical)"}</span>
             </>}
           </p>
           <div className="panel-toolbar-actions">

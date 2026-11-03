@@ -26,7 +26,9 @@
 .knowledge-standing { justify-self: start; font-size: var(--text-meta); line-height: var(--text-meta--line-height); font-weight: var(--weight-medium); border-radius: var(--radius-pill); padding: 0 var(--space-2); background: var(--hover-solid); color: var(--text-secondary); white-space: nowrap; }
 .standing-historical { opacity: 0.7; text-decoration: line-through; }
 /* Reader pane header: standing and revision on the left, the pane actions on the right. */
-.knowledge-reader-meta { display: flex; align-items: center; gap: var(--space-2); min-width: 0; margin: 0; padding-inline-start: var(--space-3); color: var(--muted-foreground); font-size: var(--text-meta); line-height: var(--text-meta--line-height); white-space: nowrap; overflow: hidden; }
+.knowledge-reader-meta { display: flex; align-items: center; gap: var(--space-2); min-width: 0; margin: 0; padding-inline-start: var(--space-3); color: var(--muted-foreground); font-size: var(--text-meta); line-height: var(--text-meta--line-height); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.knowledge-reader-meta > .knowledge-standing { flex-shrink: 0; }
+.knowledge-reader-revision { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .knowledge-document > .knowledge-path { margin: 0 0 var(--space-4); }
 .knowledge-document h3 { margin: var(--space-5) 0 var(--space-1); font-size: var(--text-body); line-height: var(--text-body--line-height); font-weight: var(--weight-semibold); }
 .knowledge-document button:not([class]) { text-decoration: underline; background: none; border: 0; padding: 0; color: inherit; }

@@ -123,12 +123,6 @@
     margin-left: auto;
   }
 }
-.chat-composer-controls .pill-picker-trigger {
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
-}
-
 .chat-composer-suggestions {
   position: absolute;
   inset: auto 0 calc(100% + var(--space-2));
