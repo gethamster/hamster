@@ -1,0 +1,129 @@
+use super::*;
+use serde::Serialize;
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Selection {
+    pub provider: String,
+    pub model_id: String,
+    pub context_window_tokens: u64,
+    pub connection_id: Uuid,
+    pub connection_revision: i64,
+}
+impl Selection {
+    pub fn wire_provider(&self) -> &str {
+        match self.provider.as_str() {
+            "openrouter" => "openrouter.chat",
+            "tuara" => "tuara.chat",
+            "openai" => "openai.responses",
+            "anthropic" => "anthropic.messages",
+            "chatgpt" => "codex.responses",
+            _ => "google.vertex.chat",
+        }
+    }
+}
+async fn private_thread(state: &AppState, context: &ExecutionContext) -> AppResult<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work w JOIN team_delivery_environments e ON e.thread_id=w.thread_id WHERE w.conversation_id=$1 AND w.org_id=$2 AND w.actor_id=$3 AND w.grant_id=$4 AND e.phase IN ('starting','active','suspend_requested','quiesced'))")
+        .bind(context.conversation_id).bind(context.organization_id).bind(context.actor_id).bind(context.external_grant_id).fetch_one(&state.pool).await?)
+}
+pub(crate) async fn selected(
+    state: &AppState,
+    context: &ExecutionContext,
+    specialist: Option<&str>,
+) -> AppResult<Option<Selection>> {
+    let private = private_thread(state, context).await?;
+    let role = if let Some(specialist) = specialist {
+        match specialist {
+            "researcher" | "product-author" | "architect" | "planner" | "knowledge-curator" => {
+                "discovery"
+            }
+            "delivery-steward" => "delivery",
+            _ => return Err(AppError::Forbidden),
+        }
+    } else if private {
+        "delivery"
+    } else if context.automation_grant_id.is_some() {
+        "discovery"
+    } else {
+        "system"
+    };
+    for_scope(state, context, private, role).await
+}
+pub(super) async fn for_scope(
+    state: &AppState,
+    context: &ExecutionContext,
+    private: bool,
+    role: &str,
+) -> AppResult<Option<Selection>> {
+    if studio_core::env::var_os("STUDIO_SANDBOX_ACCESS_TENANT").is_none() {
+        let configured: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM provider_model_defaults)")
+                .fetch_one(&state.pool)
+                .await?;
+        return if configured {
+            Err(AppError::Unavailable(
+                "Model settings are unavailable.".into(),
+            ))
+        } else {
+            Ok(None)
+        };
+    }
+    let row=sqlx::query("SELECT d.connection_id,d.model_id,p.library_id,p.slot,p.provider_name,p.state,p.selected,p.revision,p.scope,p.owner_user_id FROM provider_model_defaults d JOIN provider_connections p ON p.id=d.connection_id WHERE d.tenant_id=$1 AND d.role IN ($2,'system') AND (d.scope='instance' OR (d.scope='personal' AND d.owner_user_id=$3 AND $4)) ORDER BY CASE d.scope WHEN 'personal' THEN 0 ELSE 1 END,CASE WHEN d.role=$2 THEN 0 ELSE 1 END LIMIT 1")
+        .bind(tenant()?).bind(role).bind(context.actor_id).bind(private).fetch_optional(&state.pool).await?;
+    let Some(row) = row else { return Ok(None) };
+    let allowed = crate::providers::selected(
+        &state.pool,
+        context.organization_id,
+        private.then_some(context.actor_id),
+    )
+    .await?;
+    let name: String = row.get("provider_name");
+    let library: String = row.get("library_id");
+    let model: String = row.get("model_id");
+    if row.get::<String, _>("state") != "active"
+        || !row.get::<bool, _>("selected")
+        || allowed.get(&row.get::<String, _>("slot")) != Some(&name)
+        || !model_for_library(&library, &model)
+    {
+        return Err(AppError::Unavailable(
+            "The selected model provider is unavailable. Update Models in Settings.".into(),
+        ));
+    }
+    if crate::model_access::vertex::from_env()?.is_some_and(|cfg| cfg.brokered)
+        || (crate::model_access::vertex::from_env()?.is_none()
+            && crate::model_access::config::from_env()?.is_some())
+    {
+        return Err(AppError::Unavailable("This installation's hosted model transport does not support the selected provider yet.".into()));
+    }
+    Ok(Some(Selection {
+        provider: compatible(&library).ok_or(AppError::Forbidden)?.into(),
+        model_id: model,
+        context_window_tokens: 32000,
+        connection_id: row.get("connection_id"),
+        connection_revision: row.get("revision"),
+    }))
+}
+pub(crate) async fn native(
+    state: &AppState,
+    context: &ExecutionContext,
+    args: &Value,
+    specialist: Option<&str>,
+) -> AppResult<Value> {
+    if !matches!(
+        args["role"].as_str(),
+        Some("system" | "discovery" | "delivery")
+    ) {
+        return Err(AppError::Forbidden);
+    }
+    Ok(json!({"selection":selected(state,context,specialist).await?}))
+}
+pub(super) fn model_for_library(library: &str, model: &str) -> bool {
+    valid_model(model)
+        && if matches!(library, "openrouter" | "tuara") {
+            model.split('/').count() <= 2
+        } else {
+            model.len() <= 128
+                && !model.contains('/')
+                && !model.contains(':')
+                && (library != "gcp" || model == "gemini-4-argon")
+        }
+}

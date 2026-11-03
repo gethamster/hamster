@@ -49,30 +49,33 @@ try {
   await page.goto(`${server.resolvedUrls.local[0]}tests/system-updates.html`);
   const track = page.getByRole('combobox', { name: 'Release track' });
   const policy = page.getByRole('combobox', { name: 'Update policy' });
+  const choose = async (picker, label) => {
+    await picker.click();
+    await page.getByRole('option', { name: label, exact: true }).click();
+  };
   const save = async name => Promise.all([
     page.waitForResponse(response => response.url().endsWith('/api/v1/system/updates') && response.request().method() === 'POST'),
     page.getByRole('button', { name }).click(),
   ]);
   await track.waitFor();
-  assert.equal(await track.inputValue(), 'general-release');
-  assert.equal(await policy.inputValue(), 'automatic');
+  assert.equal(await track.innerText(), 'General release');
+  assert.equal(await policy.innerText(), 'Automatic');
   assert.equal(await page.getByRole('button', { name: 'Show release details' }).count(), 0);
   assert.equal(detailReads, 0, 'Disabled details are not fetched');
   const configuration = page.locator('[aria-label="Installed configuration"]');
   await configuration.getByText('a'.repeat(64), { exact: true }).waitFor();
   await configuration.getByText('studio.release-details', { exact: true }).waitFor();
   assert.equal(await configuration.getByText('Disabled', { exact: true }).count(), 1);
-  await track.selectOption('early-release');
+  await choose(track, 'Early release');
   await save('Save track');
   await page.waitForFunction(() => document.querySelector('button[type=submit]')?.disabled === true);
   assert.deepEqual(submitted, { action: 'track', track: 'early-release' });
   await page.getByText(/Waiting for a compatible update on the selected track/).waitFor();
-  await policy.selectOption('manual');
+  await choose(policy, 'Manual');
   await save('Save update policy');
   await page.getByText('Update settings saved.').waitFor();
   assert.deepEqual(submitted, { action: 'schedule', schedule: { enabled: false, minute_utc: 180 } });
-  await page.waitForFunction(() => !document.querySelector('select')?.disabled);
-  await policy.selectOption('automatic');
+  await choose(policy, 'Automatic');
   await save('Save update policy');
   assert.deepEqual(submitted, { action: 'automatic' });
   detailsEnabled = true;

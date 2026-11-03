@@ -54,15 +54,21 @@ dedicated database in the stack's PostgreSQL and one container on
 `127.0.0.1:28783`, with its state under `identity/` in the state directory.
 The fixture's founder and teammate get verified password accounts there, linked
 to their Studio users; `cargo dev login [--teammate]` prints the email and
-password. Setting the identity variables (`SYSTEM_*_IDENTITY_FILE` and the
+password. The local launcher makes the founder the instance owner; the teammate
+keeps ordinary member access. Instance model defaults are managed in
+Settings → Models → Entire instance and use providers connected for the entire instance.
+Setting the identity variables (`SYSTEM_*_IDENTITY_FILE` and the
 `STUDIO_ZITADEL_*`/`STUDIO_OIDC_*` settings from another helper's `backend.env`)
 in your shell or `.env` uses that identity service instead.
 
 Requires Docker (OrbStack or Docker Desktop) and Node. It downloads
-OpenShell 0.1.6-system.1 on first run, verifying the published archive digests.
+OpenShell 0.1.6-system.3 on first run, verifying the published archive digests.
 The tools live in a versioned state directory. `SUPABUILD_OPENSHELL_BIN` can select
 an explicit directory containing both tools at that qualified version; an older
 binary on `PATH` is not selected.
+For local gateway development, `SUPABUILD_OPENSHELL_GATEWAY` can select a gateway
+binary independently while keeping the pinned CLI. The launcher reports its
+actual development version; this does not change the release pin.
 
 Settings come from a gitignored `.env` in the System checkout, the usual
 Rust convention (read with `dotenvy`); copy `.env.example` to start. Variables
@@ -85,9 +91,10 @@ A stack created before sandbox access placed its sandboxes in the old
   the Application Default Credentials from the setup above. OpenShell's `google-vertex-ai`
   provider stores the ADC refresh grant in the local gateway and refreshes
   short-lived tokens automatically. Sandboxes receive only token placeholders.
-Every member, including the founder, connects their own Claude Code or Codex
-sign-in in Studio under Settings, Coding subscriptions. Studio writes the Claude
-token to the gateway through sandbox access; threads that member starts attach it. `cargo dev help`
+Connect Claude, Codex, Cursor, or API credentials in **Settings → Providers**.
+Choose **Just me** for private threads or **Entire instance** for shared access
+(an installation administrator is required). OpenShell stores the credentials
+and owns subscription refresh. `cargo dev help`
 lists the other commands (`login`, `status`, `reset`).
 
 Threads work on code in their own sandbox. Without any setup, each thread gets

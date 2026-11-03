@@ -95,12 +95,7 @@ async fn reserve_owned(
         )
         .await?;
         let budget: Uuid = row.get("id");
-        let totals = sqlx::query(&format!(
-            "SELECT {USAGE} FROM model_call_permits WHERE interactive_budget_id=$1"
-        ))
-        .bind(budget)
-        .fetch_one(&mut *tx)
-        .await?;
+        let totals = budget_usage(&mut tx, budget, false).await?;
         let input = row
             .get::<i64, _>("max_input_bytes")
             .checked_sub(totals.get("input"))
@@ -129,12 +124,7 @@ async fn reserve_owned(
         )
     };
     let aggregate = aggregate(&mut tx, cfg, context.organization_id).await?;
-    let totals = sqlx::query(&format!(
-        "SELECT {USAGE} FROM model_call_permits WHERE aggregate_budget_id=$1"
-    ))
-    .bind(aggregate.get::<Uuid, _>("id"))
-    .fetch_one(&mut *tx)
-    .await?;
+    let totals = budget_usage(&mut tx, aggregate.get("id"), true).await?;
     if totals.get::<i64, _>("calls") >= aggregate.get::<i64, _>("max_calls") {
         return Err(exhausted());
     }
@@ -187,7 +177,7 @@ async fn reserve_owned(
 /// budgets have left. Reserving everything left let one unsettled call (in flight, or
 /// interrupted before completing) starve every concurrent or later call in the
 /// conversation of output budget.
-fn reserve_output(remaining: i64, max_tokens: i64) -> i64 {
+pub(crate) fn reserve_output(remaining: i64, max_tokens: i64) -> i64 {
     /// The broker meters the provider's raw stream, so this covers text plus stream
     /// framing: observed Vertex streams carry 23-40 bytes per token, plus fixed framing.
     const BYTES_PER_TOKEN: i64 = 64;
@@ -215,7 +205,7 @@ fn call_deadline(
 /// the latest has ended, the next call opens a new one, so long-lived conversations
 /// (delivery threads run for hours) keep a bounded rate instead of losing model access
 /// after their first window. A per-conversation lock opens at most one window at a time.
-pub(super) async fn interactive_window(
+pub(crate) async fn interactive_window(
     conn: &mut PgConnection,
     cfg: &config::Config,
     org: Uuid,
@@ -253,7 +243,7 @@ pub(super) async fn interactive_window(
     Ok(row)
 }
 
-pub(super) async fn aggregate(
+pub(crate) async fn aggregate(
     conn: &mut PgConnection,
     cfg: &config::Config,
     org: Uuid,
@@ -289,6 +279,28 @@ pub(super) async fn aggregate(
 const USAGE: &str = "count(*) AS calls,\
 coalesce(sum(CASE WHEN wire_input_bytes IS NOT NULL THEN wire_input_bytes WHEN claimed_at IS NULL AND permit_expires_at<=now() THEN 0 ELSE input_reserved END),0)::bigint AS input,\
 coalesce(sum(CASE WHEN completion->>'outcome'='completed' THEN (completion->>'output_bytes')::bigint WHEN claimed_at IS NULL AND permit_expires_at<=now() THEN 0 WHEN deadline<=now() THEN 0 ELSE output_reserved END),0)::bigint AS output";
+
+/// Both hosted and direct calls charge the same admission window. Expired hosted
+/// reservations use the broker's measured usage instead of holding bytes forever.
+pub(crate) async fn budget_usage(
+    conn: &mut PgConnection,
+    budget: Uuid,
+    aggregate: bool,
+) -> AppResult<PgRow> {
+    let (permit_column, provider_column) = if aggregate {
+        ("aggregate_budget_id", "aggregate_budget_id")
+    } else {
+        ("interactive_budget_id", "budget_id")
+    };
+    let query = format!(
+        "SELECT sum(calls)::bigint AS calls,sum(input)::bigint AS input,sum(output)::bigint AS output FROM \
+         (SELECT {USAGE} FROM model_call_permits WHERE {permit_column}=$1 UNION ALL \
+         SELECT count(*)::bigint,coalesce(sum(input_bytes),0)::bigint,\
+         coalesce(sum(coalesce((receipt->>'outputBytes')::bigint,output_reserved)),0)::bigint \
+         FROM provider_model_calls WHERE {provider_column}=$1) totals"
+    );
+    Ok(sqlx::query(&query).bind(budget).fetch_one(conn).await?)
+}
 
 fn exhausted() -> AppError {
     AppError::Conflict("The hosted model budget is exhausted.".into())

@@ -2,11 +2,31 @@
 use crate::{network_profile::Profile, store::Caller};
 use anyhow::{Context, bail, ensure};
 use prost_reflect::{DescriptorPool, DynamicMessage, Value};
+mod library;
 use std::collections::BTreeSet;
 
 #[path = "policy_network.rs"]
 mod network;
 use network::validate_network_policy;
+
+/// A VM backend cannot honor filesystem, process, or binary-specific base rules.
+pub(crate) fn validate_owner_policy(
+    bytes: &[u8],
+    scope: system_provider_library::ExecutionScope,
+    ceiling: Option<&Profile>,
+) -> anyhow::Result<()> {
+    if scope == system_provider_library::ExecutionScope::Sandbox {
+        let pool = DescriptorPool::decode(
+            include_bytes!(concat!(env!("OUT_DIR"), "/openshell.bin")).as_ref(),
+        )?;
+        let descriptor = pool
+            .get_message_by_name("openshell.sandbox.v1.SandboxPolicy")
+            .context("missing policy descriptor")?;
+        let policy = DynamicMessage::decode(descriptor, bytes)?;
+        validate_network_policy(&policy, ceiling)?;
+    }
+    Ok(())
+}
 
 /// Maximum uncompressed request message, including individual stream chunks.
 pub const MAX_MESSAGE: usize = 16 * 1024 * 1024;
@@ -40,12 +60,14 @@ pub struct Policy {
 /// Operator-pinned placements and installation credentials for the lifecycle owner.
 #[derive(Clone, Default)]
 pub struct OwnerRules {
+    pub provider_execution_scope: system_provider_library::ExecutionScope,
     pub policies: Vec<(String, Vec<u8>)>,
     pub installation_providers: BTreeSet<String>,
 }
 impl OwnerRules {
     pub fn from_config(config: &crate::config::Config) -> Self {
         Self {
+            provider_execution_scope: config.provider_execution_scope,
             policies: config.owner_policies.clone(),
             installation_providers: config.owner_installation_providers.clone(),
         }
@@ -67,6 +89,9 @@ const RUNTIME_METHODS: &[&str] = &[
 ];
 /// Whole thread and team environments: lifecycle, boot uploads and private ingress.
 const OWNER_METHODS: &[&str] = &[
+    "ListSandboxProviders",
+    "AttachSandboxProvider",
+    "DetachSandboxProvider",
     "CreateSandbox",
     "GetSandbox",
     "DeleteSandbox",
@@ -81,7 +106,14 @@ const STUDIO_METHODS: &[&str] = &[
     "CreateProvider",
     "UpdateProvider",
     "DeleteProvider",
+    "GetProviderProfile",
+    "ImportProviderProfiles",
+    "UpdateProviderProfiles",
+    "DeleteProviderProfile",
     "ConfigureProviderRefresh",
+    "DeleteProviderRefresh",
+    "RotateProviderCredential",
+    "GetProviderRefreshStatus",
 ];
 /// The only member credential shape Studio may broker.
 const MEMBER_PROVIDER_PREFIX: &str = "claude-sub-";
@@ -245,6 +277,11 @@ impl Policy {
         };
         ensure!(workspace == self.workspace, "workspace mismatch");
         if self.caller == Caller::Studio {
+            let github_refresh = self.method == "ConfigureProviderRefresh"
+                && compact_named(&text(&target, "provider")?, "github-user-");
+            if !github_refresh && let Some(operation) = self.accept_library(&target)? {
+                return Ok(operation);
+            }
             return self.accept_provider(&target);
         }
         let sandbox_ref = if [
@@ -269,6 +306,42 @@ impl Policy {
             "explicit sandbox name required"
         );
         let mut providers = Vec::new();
+        if self.caller == Caller::Owner
+            && [
+                "ListSandboxProviders",
+                "AttachSandboxProvider",
+                "DetachSandboxProvider",
+            ]
+            .contains(&self.method.as_str())
+        {
+            if self.method == "ListSandboxProviders" {
+                closed(&target, &["sandbox", "workspace_scope", "page_size"])?;
+            } else {
+                closed(
+                    &target,
+                    &["sandbox", "provider", "workspace_scope", "request_id"],
+                )?;
+                let provider = text(&target, "provider")?;
+                ensure!(
+                    self.method == "DetachSandboxProvider"
+                        || self.owner.provider_execution_scope
+                            == system_provider_library::ExecutionScope::Process
+                        || (!member_provider(&provider) && !model_provider(&provider)),
+                    "legacy process-scoped provider must be reconnected for this backend"
+                );
+                if member_provider(&provider)
+                    || model_provider(&provider)
+                    || system_provider_library::connection_id(&provider).is_some()
+                {
+                    providers.push(provider);
+                } else {
+                    ensure!(
+                        self.owner.installation_providers.contains(&provider),
+                        "provider is not attachable"
+                    );
+                }
+            }
+        }
         if self.method == "CreateSandbox" {
             ensure!(
                 !target.has_field_by_name("service_exposures"),
@@ -295,7 +368,9 @@ impl Policy {
         }
         let action = match self.method.as_str() {
             "CreateSandbox" => "create",
-            "GetSandbox" | "GetSandboxPolicyStatus" => "read",
+            "GetSandbox" | "GetSandboxPolicyStatus" | "ListSandboxProviders" => "read",
+            "AttachSandboxProvider" => "attach_provider",
+            "DetachSandboxProvider" => "detach_provider",
             "DeleteSandbox" => "delete",
             _ => "execute",
         };
@@ -356,13 +431,25 @@ impl Policy {
             pinned,
             "placement differs from the operator-pinned template and policy"
         );
+        if self.owner.provider_execution_scope == system_provider_library::ExecutionScope::Sandbox {
+            validate_network_policy(&policy, self.network_profile.as_ref())?;
+        }
         ensure!(
             !strings(spec, "command")?.is_empty(),
             "placement requires an explicit command"
         );
         let mut members = Vec::new();
         for provider in strings(spec, "providers")? {
-            if member_provider(&provider) || model_provider(&provider) || github_provider(&provider)
+            ensure!(
+                self.owner.provider_execution_scope
+                    == system_provider_library::ExecutionScope::Process
+                    || (!member_provider(&provider) && !model_provider(&provider)),
+                "legacy process-scoped provider must be reconnected for this backend"
+            );
+            if member_provider(&provider)
+                || model_provider(&provider)
+                || system_provider_library::connection_id(&provider).is_some()
+                || github_provider(&provider)
             {
                 members.push(provider);
             } else {
@@ -432,6 +519,13 @@ impl Policy {
             name
         };
         ensure!(credential_shape(&name).is_some(), "only scoped providers");
+        ensure!(
+            self.method == "DeleteProvider"
+                || github_provider(&name)
+                || self.owner.provider_execution_scope
+                    == system_provider_library::ExecutionScope::Process,
+            "legacy process-scoped provider must be reconnected for this backend"
+        );
         let operation = Operation {
             action: "credential",
             sandbox_ref: name,
@@ -637,9 +731,44 @@ mod tests {
         let policy = system_sandbox_placement_policy::SandboxPolicy::parse(PINNED)
             .expect("test fixture succeeds");
         OwnerRules {
+            provider_execution_scope: Default::default(),
             policies: vec![("thread-minion".into(), policy.canonical())],
             installation_providers: ["vertex".to_owned()].into(),
         }
+    }
+    #[test]
+    fn sandbox_execution_requires_a_vm_enforceable_base_policy() {
+        use system_provider_library::ExecutionScope;
+        let legacy =
+            system_sandbox_placement_policy::SandboxPolicy::parse(PINNED).expect("process fixture");
+        assert!(validate_owner_policy(&legacy.canonical(), ExecutionScope::Process, None).is_ok());
+        assert!(validate_owner_policy(&legacy.canonical(), ExecutionScope::Sandbox, None).is_err());
+        let empty = system_sandbox_placement_policy::SandboxPolicy::parse("version: 1\n")
+            .expect("sandbox fixture");
+        assert!(validate_owner_policy(&empty.canonical(), ExecutionScope::Sandbox, None).is_ok());
+        let mut rules = owner_rules();
+        rules.provider_execution_scope = ExecutionScope::Sandbox;
+        rules.policies = vec![("thread-minion".into(), empty.canonical())];
+        assert!(
+            Policy::for_caller("CreateSandbox", "mine", Caller::Owner, None, rules.clone())
+                .expect("policy")
+                .accept(&placement(
+                    "thread-minion",
+                    "version: 1\n",
+                    &["system-provider-0123456789abcdef0123456789abcdef"]
+                ))
+                .is_ok()
+        );
+        assert!(
+            Policy::for_caller("CreateSandbox", "mine", Caller::Owner, None, rules)
+                .expect("policy")
+                .accept(&placement(
+                    "thread-minion",
+                    "version: 1\n",
+                    &["claude-sub-0123456789ab"]
+                ))
+                .is_err()
+        );
     }
     fn placement(template: &str, policy: &str, providers: &[&str]) -> Vec<u8> {
         let policy = system_sandbox_placement_policy::SandboxPolicy::parse(policy)
@@ -881,12 +1010,7 @@ mod tests {
                     .is_err()
             );
         }
-        for method in [
-            "CreateSandbox",
-            "ExecSandbox",
-            "GetProviderCredentials",
-            "RotateProviderCredential",
-        ] {
+        for method in ["CreateSandbox", "ExecSandbox", "GetProviderCredentials"] {
             assert!(studio(method).is_err(), "{method}");
         }
     }

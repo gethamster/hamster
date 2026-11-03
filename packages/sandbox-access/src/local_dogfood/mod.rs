@@ -103,6 +103,7 @@ impl FixtureConfig {
             gateway_endpoint: self.gateway_endpoint.clone(),
             sandbox_image: self.sandbox_image.clone(),
             deployment_profile: Default::default(),
+            provider_execution_scope: Default::default(),
             instance_id: None,
             sandbox_resource_profile: SandboxResourceProfile::Local1Cpu2Gib,
             network_profile_file: self.network_profile_file.clone(),

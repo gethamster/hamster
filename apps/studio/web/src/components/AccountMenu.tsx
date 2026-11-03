@@ -40,7 +40,7 @@ export function AccountMenu({ orgId, onOrganizationChange, onSettings }: {
           <strong>{name}</strong>
           {session.user.email && <span>{session.user.email}</span>}
         </div>
-        {session.organizations.length > 0 && <>
+        {session.organizations.length > 1 && <>
           <Menu.Separator className="action-menu-separator" />
           <Menu.RadioGroup aria-label="Organization" value={orgId} disabled={pending}
             onValueChange={id => { if (id !== orgId) onOrganizationChange(id); }}>

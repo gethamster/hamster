@@ -13,6 +13,12 @@ use uuid::Uuid;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("studio=info")),
+        )
+        .try_init();
     studio::sandbox_access::require()?;
     let url = std::env::var("TEST_DATABASE_URL")?;
     let root = std::path::PathBuf::from(std::env::var("SYSTEM_TEAM_FIXTURE_DIR")?);
@@ -260,6 +266,18 @@ async fn seed_logins(pool: &PgPool, root: &std::path::Path) -> anyhow::Result<()
             .bind(principal.subject())
             .execute(pool)
             .await?;
+        // Only the owning local launcher opts its seeded founder into installation
+        // administration. Organization founders in other profiles gain no authority.
+        if fixture == "smoke:team-founder"
+            && std::env::var("SYSTEM_TEAM_BOOTSTRAP_INSTANCE_OWNER").as_deref() == Ok("1")
+        {
+            anyhow::ensure!(
+                !config.hosted,
+                "Local owner bootstrap cannot run in hosted mode"
+            );
+            sqlx::query("INSERT INTO identity_administrators(identity_id) SELECT id FROM external_identities WHERE user_id=$1 AND issuer=$2 AND subject=$3 ON CONFLICT DO NOTHING")
+                .bind(user).bind(principal.issuer()).bind(principal.subject()).execute(pool).await?;
+        }
     }
     Ok(())
 }

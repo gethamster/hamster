@@ -11,7 +11,6 @@ import { PageContent } from "./components/PageContent";
 import { artifactTimeline } from "./artifact-timeline.mjs";
 import { ArtifactMessageLinks } from "./components/ArtifactMessageLinks";
 import {
-  ThreadNavigation,
   ThreadBackButton,
   ThreadMessageAction,
 } from "./components/ThreadNavigation";
@@ -33,6 +32,7 @@ import { usePageScrollReset } from "./components/PageShell";
 import { ChatComposer } from "./components/ChatComposer";
 import { handleListboxKey } from "./components/listbox-keys";
 import { MessageBubble } from "./components/MessageBubble";
+import { sameMessageAuthor } from "./message-author.mjs";
 import { MarkdownView } from "./MarkdownView";
 import { PanelAddAction } from "./components/PanelAddAction";
 import { PanelActions } from "./components/PanelActions";
@@ -85,7 +85,6 @@ export function Detail({
   onSend,
   onMessage,
   onOpenRecord,
-  hierarchy,
   navigationNodes,
   inbox,
 }: {
@@ -322,7 +321,7 @@ export function Detail({
         scope={`thread-panes:${thread.id}`}
         className="workspace-panes"
       >
-        <Panel id="chat" label="Chat" minWidth={320} contentWidth="conversation" surface="page" hidden={stacked && view !== "conversation"}>
+        <Panel id="chat" label="Chat" minWidth={320} contentWidth="wide" surface="page" hidden={stacked && view !== "conversation"}>
           <PageHeader
             title={conversation.title}
             titleRef={heading}
@@ -336,12 +335,6 @@ export function Detail({
             }
             actions={
               <>
-                <ThreadNavigation
-                  current={navigationNodes.find(node => node.id === conversation.id) || conversation}
-                  nodes={navigationNodes}
-                  hierarchy={hierarchy}
-                  onOpen={onOpenThread}
-                />
                 <PinButton pinned={pinned} onClick={togglePin} />
                 {view === "conversation" && (
                   <Button
@@ -366,6 +359,7 @@ export function Detail({
               {displayedConversation.messages.map(
                 (m, index) => (
                   <MessageBubble
+                    showAuthor={!sameMessageAuthor(displayedConversation.messages[index - 1], m)}
                     assistant={m.assistant}
                     author={
                       m.sourceId && m.sourceId !== conversation.id

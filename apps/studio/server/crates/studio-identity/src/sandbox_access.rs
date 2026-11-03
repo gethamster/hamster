@@ -13,6 +13,7 @@ use tonic::{
 };
 use tonic_prost::ProstCodec;
 use uuid::Uuid;
+mod providers;
 
 #[derive(Clone, PartialEq, Message)]
 struct WorkspaceSelector {
@@ -113,6 +114,8 @@ const CLAUDE_CREDENTIAL: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("provider execution scope differs from this installation")]
+    ExecutionScopeMismatch,
     #[error("sandbox access is not configured")]
     NotConfigured,
     #[error("sandbox access is unavailable")]
@@ -132,6 +135,7 @@ pub struct SandboxAccess {
 /// Studio's required sandbox configuration: every installation places thread and team
 /// environments through its sandbox access and lifecycle owner. Checked at startup.
 pub fn require() -> anyhow::Result<()> {
+    provider_execution_scope()?;
     let var = |name: &str| {
         studio_core::env::var(name)
             .ok()
@@ -164,6 +168,14 @@ pub fn require() -> anyhow::Result<()> {
         "STUDIO_HARNESS_SERVICE_SECRET must be at least 32 characters"
     );
     Ok(())
+}
+
+/// Trusted backend capability, never taken from a provider connection request.
+pub fn provider_execution_scope() -> anyhow::Result<system_provider_library::ExecutionScope> {
+    studio_core::env::var("SYSTEM_PROVIDER_EXECUTION_SCOPE")
+        .unwrap_or_else(|_| "process".into())
+        .parse()
+        .map_err(anyhow::Error::msg)
 }
 
 impl SandboxAccess {

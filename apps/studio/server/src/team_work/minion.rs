@@ -200,7 +200,7 @@ pub(crate) async fn record_coding(
     let attempt = text(args, "attemptId", 64)?;
     let harness = text(args, "harness", 16)?;
     let state = text(args, "state", 32)?;
-    if !matches!(harness, "claude" | "codex")
+    if !matches!(harness, "claude" | "codex" | "cursor")
         || !matches!(
             state,
             "running"
@@ -498,6 +498,14 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
     let current: i64 = env.get("generation");
     let prior_sandbox: Option<String> = env.get("sandbox_id");
     let result = match action {
+        "providers_refreshed" => {
+            let revision = input["providerRevision"]
+                .as_i64()
+                .ok_or(AppError::Forbidden)?;
+            sqlx::query("UPDATE team_delivery_environments SET applied_provider_revision=$3 WHERE thread_id=$1 AND generation=$2 AND provider_revision=$3")
+                .bind(thread).bind(generation).bind(revision).execute(&mut *tx).await?;
+            json!({"updated":true})
+        }
         "activate" => {
             let sandbox = text(input, "sandboxId", 256)?;
             let name = text(input, "sandboxName", 256)?;
@@ -554,20 +562,18 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
             let mut activation = json!({"bindingId":binding,"key":binding_key(&service_secret()?, binding)?,
                 "threadId":thread,"workspaceId":env.get::<Uuid,_>("workspace_id"),
                 "conversationId":env.get::<Uuid,_>("conversation_id"),"generation":generation});
-            // The owner learns the starter's current Codex revision on every boot and
-            // collects a newly saved sign-in exactly once.
-            let coding =
-                crate::coding_subscriptions::owner_handoff(&mut tx, env.get::<Uuid, _>("actor_id"))
-                    .await?;
+            // Old owners retain their private migration source; raw sign-ins no
+            // longer cross the activation boundary.
+            let revision:Option<i64>=sqlx::query_scalar("SELECT CASE WHEN codex_saved_at IS NULL THEN 0 ELSE codex_revision END FROM member_coding_subscriptions WHERE user_id=$1")
+                .bind(env.get::<Uuid,_>("actor_id")).fetch_optional(&mut *tx).await?;
+            activation["codexRevision"] = json!(revision.unwrap_or(0));
+            activation["codexAuth"] = Value::Null;
             let (repositories, author) =
                 thread_repositories(&mut tx, thread, env.get::<Uuid, _>("actor_id")).await?;
-            // Only a sandbox other than the checkpoint's own restores it.
             activation["codeCheckpoint"] =
                 super::code_checkpoint::for_sandbox(&mut tx, thread, sandbox).await?;
             activation["repositories"] = repositories;
             activation["gitAuthor"] = author;
-            activation["codexRevision"] = coding["codexRevision"].clone();
-            activation["codexAuth"] = coding["codexAuth"].clone();
             activation
         }
         "ready" => {
@@ -737,13 +743,14 @@ async fn replacement_continuation(
 // ponytail: every live environment per poll; page by updated_at if a tenant
 // keeps thousands of them.
 async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
-    let rows = sqlx::query("SELECT e.thread_id,e.phase,e.generation,e.sandbox_id,e.sandbox_name,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.project_id,s.claude_saved_at IS NOT NULL AS claude,CASE WHEN w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL THEN 'retire' WHEN e.phase IN ('requested','starting','active','suspend_requested','lost') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END AS want FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id WHERE e.phase<>'retired' ORDER BY e.updated_at")
+    let rows = sqlx::query("SELECT e.thread_id,e.phase,e.generation,e.provider_revision,e.applied_provider_revision,e.sandbox_id,e.sandbox_name,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.project_id,s.claude_saved_at IS NOT NULL AS claude,CASE WHEN w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL THEN 'retire' WHEN e.phase IN ('requested','starting','active','suspend_requested','lost') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END AS want FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id WHERE e.phase<>'retired' ORDER BY e.updated_at")
         .fetch_all(&state.pool).await?;
     let mut environments: Vec<Value> = rows
         .iter()
         .map(|r| {
             json!({"kind":"thread","threadId":r.get::<Uuid,_>("thread_id"),
                 "want":r.get::<String,_>("want"),"phase":r.get::<String,_>("phase"),
+                "providerRevision":r.get::<i64,_>("provider_revision"),"appliedProviderRevision":r.get::<i64,_>("applied_provider_revision"),
                 "claudeSubscription":r.get::<bool,_>("claude"),
                 "generation":r.get::<i64,_>("generation"),"sandboxId":r.get::<Option<String>,_>("sandbox_id"),
                 "sandboxName":r.get::<Option<String>,_>("sandbox_name"),"workspaceId":r.get::<Uuid,_>("workspace_id"),
@@ -811,25 +818,29 @@ async fn thread_repositories(
     ))
 }
 
-/// Attaches each organization's selected model providers to its environments,
-/// looked up once per organization per poll.
+/// Select providers for the exact private actor or shared workspace scope.
 pub(super) async fn with_model_providers(
     state: &AppState,
     environments: &mut [Value],
 ) -> AppResult<()> {
-    let org = |environment: &Value| -> AppResult<Uuid> {
-        serde_json::from_value(environment["organizationId"].clone())
-            .map_err(|_| AppError::Invalid("Environment organization is missing.".into()))
-    };
-    let orgs: std::collections::BTreeSet<Uuid> =
-        environments.iter().map(org).collect::<AppResult<_>>()?;
     let mut selected = std::collections::HashMap::new();
-    for id in orgs {
-        let providers = crate::model_access::router_providers::selected(&state.pool, id).await?;
-        selected.insert(id, json!(providers));
-    }
     for environment in environments.iter_mut() {
-        environment["modelProviders"] = selected[&org(environment)?].clone();
+        let org: Uuid = serde_json::from_value(environment["organizationId"].clone())
+            .map_err(|_| AppError::Invalid("Environment organization is missing.".into()))?;
+        let actor: Option<Uuid> = if environment["kind"] == "thread" {
+            Some(
+                serde_json::from_value(environment["actorId"].clone())
+                    .map_err(|_| AppError::Invalid("Environment actor is missing.".into()))?,
+            )
+        } else {
+            None
+        };
+        if let std::collections::hash_map::Entry::Vacant(entry) = selected.entry((org, actor)) {
+            entry.insert(crate::providers::selected(&state.pool, org, actor).await?);
+        }
+        let providers = &selected[&(org, actor)];
+        environment["modelProviders"] = json!(providers.values().collect::<Vec<_>>());
+        environment["providerSlots"] = json!(providers);
     }
     Ok(())
 }

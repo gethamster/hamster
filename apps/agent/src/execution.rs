@@ -187,19 +187,17 @@ impl ExecutionConfig {
 
 fn valid_model_id(model: &str, provider: ModelProvider) -> bool {
     let segments: Vec<_> = model.split('/').collect();
-    model.len() <= 128
-        && segments.len()
-            <= if matches!(provider, ModelProvider::OpenRouter | ModelProvider::Tuara) {
-                2
-            } else {
-                1
-            }
+    let router = matches!(provider, ModelProvider::OpenRouter | ModelProvider::Tuara);
+    model.len() <= if router { 256 } else { 128 }
+        && segments.len() <= if router { 2 } else { 1 }
         && segments.iter().all(|segment| {
             !segment.is_empty()
                 && !matches!(*segment, "." | "..")
-                && segment
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+                && segment.bytes().all(|c| {
+                    c.is_ascii_alphanumeric()
+                        || matches!(c, b'-' | b'_' | b'.')
+                        || router && c == b':'
+                })
         })
 }
 
@@ -224,9 +222,9 @@ fn read_env(name: &str) -> anyhow::Result<Option<String>> {
 }
 
 pub fn definition(description: &str, specialist: bool) -> AgentDefinition {
-    ExecutionConfig::from_env()
-        .expect("Invalid System agent deployment configuration")
-        .definition(description, specialist)
+    let config =
+        ExecutionConfig::from_env().expect("Invalid System agent deployment configuration");
+    crate::model_selection::definition(config, description, specialist)
 }
 
 pub fn sandbox() -> Export {

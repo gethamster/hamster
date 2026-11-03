@@ -5,6 +5,7 @@ pub mod openshell;
 pub mod contracts;
 
 pub mod client;
+mod client_transport;
 pub mod conversation_auth;
 mod integration_config;
 mod session_proof;
@@ -25,6 +26,8 @@ pub mod model_access;
 mod model_access_federation;
 mod model_broker;
 mod model_relay;
+mod model_selection;
+pub mod provider_environment;
 mod vertex;
 
 pub mod guidance;
@@ -42,6 +45,7 @@ pub mod outbound_connections;
 
 pub mod code_checkpoint;
 pub mod coding;
+pub mod coding_auth;
 pub mod knowledge_files;
 pub mod minion;
 pub mod minion_owner;

@@ -20,10 +20,14 @@ select the execution profile independently of user and connector identity.
 OpenRouter (`openrouter`) and Tuara (`tuara`) use separate native Chat
 Completions providers and preserve the exact model ID. OpenRouter defaults to
 `openai/gpt-oss-120b`; Tuara retains `google/gemini-4-argon`. In OpenShell,
-connect their API keys through Settings → Models: the gateway owns the keys and
-the sandbox receives only `OPENROUTER_API_KEY` or `TUARA_API_KEY` placeholders.
-Selecting a connection chooses credentials for that provider; the packaged
-execution profile still chooses the runtime model. Host installation inputs use
+connect them through **Settings → Providers**. Choose a recipe from the Provider
+Library, then **Just me** or **Entire instance**. The gateway owns the credentials;
+the sandbox receives only provider references. The same connection flow covers
+Claude, Codex and Cursor subscriptions, API keys, and cloud credentials. See the
+[provider connection contract](../studio/server/examples/THREAD_MINION.md#provider-connections)
+for scope, refresh and migration behavior.
+Selecting a provider chooses its credentials; the packaged execution profile
+still chooses the runtime model. Host installation inputs use
 the same key names and migrate existing `STUDIO_TUARA_API_KEY` input forward.
 `ADAM_STUDIO_TOOLS_URL` points to Studio's private owning adapter and
 `ADAM_STUDIO_SERVICE_SECRET` is a separate service credential. Studio and the

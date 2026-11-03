@@ -62,7 +62,26 @@ impl Layout {
         {
             bail!("SUPABUILD_DEV_HOME must be outside the source checkouts");
         }
-        let (openshell, openshell_gateway) = openshell_tools(&state)?;
+        let (openshell, pinned_gateway) = openshell_tools(&state)?;
+        let openshell_gateway = match env::var_os("SUPABUILD_OPENSHELL_GATEWAY") {
+            Some(path) => {
+                let path = PathBuf::from(path)
+                    .canonicalize()
+                    .context("resolving SUPABUILD_OPENSHELL_GATEWAY")?;
+                let output = std::process::Command::new(&path)
+                    .arg("--version")
+                    .output()
+                    .context("reading the local OpenShell gateway version")?;
+                let version = String::from_utf8_lossy(&output.stdout);
+                anyhow::ensure!(
+                    output.status.success() && version.trim().starts_with("openshell-gateway "),
+                    "SUPABUILD_OPENSHELL_GATEWAY must name an OpenShell gateway binary"
+                );
+                eprintln!("==> Local gateway: {} ({})", path.display(), version.trim());
+                path
+            }
+            None => pinned_gateway,
+        };
         Ok(Self {
             system,
             adam_override,

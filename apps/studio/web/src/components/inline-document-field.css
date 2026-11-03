@@ -1,0 +1,7 @@
+.inline-document-field { min-width: 0; margin: 0; border: 0; outline: none; overflow-wrap: anywhere; cursor: text; }
+.inline-document-title { font-family: var(--font-heading); font-size: var(--text-heading); line-height: var(--text-heading--line-height); font-weight: var(--weight-semibold); }
+.inline-document-body { min-height: 12rem; font-size: var(--text-prose); line-height: var(--text-prose--line-height); }
+.inline-document-field[contenteditable] { white-space: pre-wrap; }
+.inline-document-field[contenteditable]:empty::before { content: attr(data-placeholder); color: var(--text-muted); pointer-events: none; }
+.inline-document-field[role="button"]:focus-visible { border-radius: var(--radius-sm); background: var(--surface-hover); }
+.inline-document-placeholder { color: var(--text-muted); font-weight: var(--weight-regular); }

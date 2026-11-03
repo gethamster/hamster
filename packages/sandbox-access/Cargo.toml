@@ -8,6 +8,7 @@ publish = false
 [workspace]
 
 [dependencies]
+system-provider-library = { path = "../provider-library" }
 system-identity = { path = "../identity" }
 system-sandbox-network-profile = { path = "../../apps/agent/extensions/sandbox-network-profile" }
 system-sandbox-placement-policy = { path = "../../apps/agent/extensions/sandbox-placement-policy" }

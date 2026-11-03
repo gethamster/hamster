@@ -1,15 +1,31 @@
 import "./compact-controls.css";
 import type { ReactNode } from "react";
+import { PageTabs } from "./PageTabs";
+import { PillPicker, type PillPickerProps } from "./PillPicker";
+import { FilterPill, type FilterPillProps } from "./FilterPill";
 import "./list-panel.css";
 
-export function ListToolbar({ filters, search, actions, align = "right" }: {
-  filters?: ReactNode;
+export type ListToolbarProps = {
+  filters?: FilterPillProps[];
+  tabs?: {
+    ariaLabel: string;
+    value: string;
+    onChange: (value: string) => void;
+    items: { value: string; label: string }[];
+  };
+  pickers?: PillPickerProps[];
   search?: ReactNode;
   actions?: ReactNode;
-  align?: "left" | "right";
-}) {
-  return <div className={`compact-controls list-panel-toolbar list-panel-toolbar-${align}`}>
-    {filters}
-    <div className="list-panel-tools">{search}{actions}</div>
-  </div>;
+};
+
+export function ListToolbar({ filters, tabs, pickers, search, actions }: ListToolbarProps) {
+  return <div className="list-toolbar-container"><div className="compact-controls list-panel-toolbar">
+    {search}
+    {(filters?.length || tabs || pickers?.length) ? <div className="list-panel-filters">
+      {filters?.map(filter => <FilterPill key={filter.ariaLabel} {...filter} />)}
+      {tabs && <PageTabs {...tabs} />}
+      {pickers?.map(picker => <PillPicker key={picker.ariaLabel} {...picker} />)}
+    </div> : null}
+    {actions && <div className="list-panel-tools">{actions}</div>}
+  </div></div>;
 }

@@ -117,8 +117,8 @@ export function SystemUpdates() {
     {(error || loadError) && <p role="alert" className="text-sm text-destructive">{error || loadError}</p>}
     {report && <>
       <form className="grid gap-3" onSubmit={event => { event.preventDefault(); void act({ action: 'track', track }); }}>
-        <Choice label="Release track" items={tracks} value={track} disabled={busy} onChange={event => {
-          setTrack(event.target.value as Track); setTrackDirty(true);
+        <Choice label="Release track" items={tracks} value={track} disabled={busy} onValueChange={value => {
+          setTrack(value as Track); setTrackDirty(true);
         }} />
         <Button className="justify-self-start" variant="secondary" disabled={busy || !trackDirty} type="submit">Save track</Button>
       </form>
@@ -153,7 +153,7 @@ export function SystemUpdates() {
         event.preventDefault();
         void act(policy === 'automatic' ? { action: 'automatic' } : { action: 'schedule', schedule: { ...schedule, enabled: policy === 'nightly' } });
       }}>
-        <Choice label="Update policy" items={policies} value={policy} disabled={busy} onChange={event => { setPolicy(event.target.value as UpdatePolicy); setDirty(true); }} />
+        <Choice label="Update policy" items={policies} value={policy} disabled={busy} onValueChange={value => { setPolicy(value as UpdatePolicy); setDirty(true); }} />
         {policy === 'nightly' && <Field label="Nightly time (UTC)"><Input className="[color-scheme:light] dark:[color-scheme:dark]" type="time" required value={time} disabled={busy} onChange={e => {
           const [hour, minute] = e.target.value.split(':').map(Number);
           if (Number.isFinite(hour) && Number.isFinite(minute)) { setSchedule({ ...schedule, minute_utc: hour * 60 + minute }); setDirty(true); }

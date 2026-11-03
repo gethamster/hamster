@@ -46,6 +46,7 @@ pub fn write_config(layout: &Layout, minion_image: &str, workspace_image: &str) 
     let tls = layout.path("tls");
     let mut config = json!({
         "deployment_profile": "local",
+        "provider_execution_scope": "process",
         "instance_id": TENANT,
         "listen": format!("127.0.0.1:{}", ports::SANDBOX_ACCESS),
         "issuer": policy.principal().issuer(),

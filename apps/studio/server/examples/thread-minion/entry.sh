@@ -23,12 +23,9 @@ if [ -d "$state/current/knowledge" ]; then
   find /sandbox/knowledge -type f -exec chmod 444 {} +
 fi
 find "$state/current" -maxdepth 1 -type f -exec chmod 600 {} +
-# A member's Codex sign-in (when provided for this generation) reaches only Codex.
+# Coding credentials are gateway references. Client wrappers prepare any
+# nonsecret client files at launch; no sign-in blob is uploaded by the owner.
 mkdir -p /sandbox/.coding/codex-home && chmod 700 /sandbox/.coding /sandbox/.coding/codex-home
-if [ -f "$state/current/codex-auth.json" ]; then
-  mv "$state/current/codex-auth.json" /sandbox/.coding/codex-home/auth.json
-  chmod 600 /sandbox/.coding/codex-home/auth.json
-fi
 set -a
 . "$state/current/minion.env"
 set +a

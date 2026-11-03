@@ -1,16 +1,10 @@
-.detail-row { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-4) 0; min-width: 0; container-type: inline-size; }
-/* Title and meta share the first column; actions take their own column, so a long title never pushes them
-   between the title and its meta. Narrow rows put the actions under the meta instead. */
-.detail-row-content { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--space-4); align-items: start; }
-.detail-row-heading { display: contents; }
-.detail-row-heading > .list-row-title { grid-column: 1; grid-row: 1; }
-.detail-row-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); grid-column: 2; grid-row: 1 / span 2; justify-content: flex-end; }
-/* Meta is identifying data here (an email, a time, permissions), so it wraps instead of truncating. */
-.detail-row-content > .list-row-subtitle { grid-column: 1; grid-row: 2; white-space: normal; overflow: visible; overflow-wrap: anywhere; }
-.detail-row-body { grid-column: 1 / -1; }
+.detail-row { display: grid; grid-template-columns: var(--space-5) minmax(0, 1fr) auto; align-items: center; gap: var(--space-3); padding: var(--space-4) 0; min-width: 0; container-type: inline-size; }
+.detail-row-content { min-width: 0; }
+.detail-row-heading { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
+.detail-row-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
+.detail-row-content > .list-row-subtitle { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
 @container (max-width: 28rem) {
-  .detail-row-content { grid-template-columns: minmax(0, 1fr); }
-  .detail-row-actions { grid-column: 1; grid-row: 3; justify-content: flex-start; margin-top: var(--space-2); }
+  .detail-row-actions { grid-column: 2 / -1; justify-content: flex-start; }
 }
 .detail-row-body { margin-top: var(--space-2); display: grid; gap: var(--space-3); }
 .detail-row-body p { margin: 0; overflow-wrap: anywhere; }
