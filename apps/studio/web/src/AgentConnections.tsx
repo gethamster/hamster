@@ -82,7 +82,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading connections…</p>}
     {data && <>
-      <PageTabs ariaLabel="Agent client" value={provider} onChange={value => { setProvider(value as AgentProvider); setAccess(null); setConfirm(null); }} items={providers.map(item => ({ ...item, disabled: busy }))} />
+      <PageTabs variant="tabs" ariaLabel="Agent client" value={provider} onChange={value => { setProvider(value as AgentProvider); setAccess(null); setConfirm(null); }} items={providers.map(item => ({ ...item, disabled: busy }))}>
       {!data.mcpUrl ? <p role="status" className="text-sm">Agent connections are not configured for this instance.</p> : <div className="grid gap-4 text-sm">
         <Field label="MCP server"><Input readOnly value={data.mcpUrl} /></Field>
         {provider !== 'other' ? oauthConfigured ? <p>Add this MCP server in {selected.label}, sign in to your instance, and authorize a project.</p> : <p>Native OAuth setup for {selected.label} is not configured on this instance. Choose Other MCP client to connect with a bearer token.</p> : <>
@@ -115,6 +115,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
           })}>{confirm.action === 'reconnect' ? 'Replace token' : 'Revoke access'}</Button><Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm(null)}>Cancel</Button></div>
         </div>}
       </DetailRow>)}</DividedList>
+      </PageTabs>
     </>}
   </section>;
 }
