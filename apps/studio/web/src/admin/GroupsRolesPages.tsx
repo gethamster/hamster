@@ -28,7 +28,7 @@ export function GroupsPage({ data, base, busy, mutate }: PageProps) {
   }
   return <>
     <PanelContentHeader title="Groups" actions={!group && <PanelAddAction label="Add group" open={adding} disabled={busy} onToggle={() => setAdding(!adding)} />} />
-    {adding && !group && <form onSubmit={create} className={formClass}><fieldset disabled={busy} className="grid gap-4"><NameField /><FormActions busy={busy} label="Create group" /></fieldset></form>}
+    {adding && !group && <form onSubmit={create} className={formClass}><fieldset disabled={busy} className="grid gap-4"><NameField /><FormActions busy={busy} label="Create" /></fieldset></form>}
     {!group && <>
       {!data.groups.length && <Empty>No groups yet.</Empty>}
       <DividedList as="div" card>{data.groups.map(item => <ListRow key={item.id} icon={<Users size={16} />} title={item.name} onClick={() => { setSelected(item.id); setAdding(false); setAddingMember(false); }} />)}</DividedList>
@@ -36,7 +36,7 @@ export function GroupsPage({ data, base, busy, mutate }: PageProps) {
     {group && <section className="grid gap-4">
       <Button variant="ghost" size="sm" className="justify-self-start" onClick={() => setSelected(null)}>Back to groups</Button>
       <PanelContentHeader title={group.name} actions={<PanelAddAction label="Add person" open={addingMember} disabled={busy || (!addingMember && !available.length)} onToggle={() => setAddingMember(!addingMember)} />} />
-      {addingMember && <form onSubmit={addMember} className={formClass}><fieldset disabled={busy} className="grid gap-4"><Choice label="Person" name="person" items={available.map(person => ({ id: person.id, name: personLabel(person) }))} disabled={busy} /><FormActions busy={busy} label="Add to group" /></fieldset></form>}
+      {addingMember && <form onSubmit={addMember} className={formClass}><fieldset disabled={busy} className="grid gap-4"><Choice label="Person" name="person" items={available.map(person => ({ id: person.id, name: personLabel(person) }))} disabled={busy} /><FormActions busy={busy} label="Add" /></fieldset></form>}
       {!members.length && <Empty>No people in this group.</Empty>}
       <DividedList card>{members.map(person => <DetailRow key={person.id} icon={<UserRound size={16} />} title={person.name} meta={<>{person.email}{!person.active && ' · Suspended'}</>} actions={<Button size="sm" variant="secondary" disabled={busy} aria-label={`Remove ${person.name} from ${group.name}`} onClick={() => void mutate(`${base}/groups/${group.id}/members`, { userId: person.id, remove: true })}>Remove</Button>} />)}</DividedList>
     </section>}
@@ -64,7 +64,7 @@ export function RolesPage({ data, base, busy, mutate }: PageProps) {
         <fieldset className="grid gap-3 sm:grid-cols-2"><legend className="mb-3 text-sm">Permissions</legend>{data.actions.map(action => <label key={action} className="flex items-center gap-2 text-sm"><input type="checkbox" name="actions" value={action} defaultChecked={role?.actions.includes(action)} />{actionLabels[action] || action}</label>)}</fieldset>
         {role && <p className="text-sm text-muted-foreground">Permission changes apply to everyone with this role. To add permissions to an assigned role, create a new role.</p>}
         {validation && <p role="alert" className="text-sm text-destructive">{validation}</p>}
-        <FormActions busy={busy} label={role ? 'Save role' : 'Create role'} />
+        <FormActions busy={busy} label={role ? 'Save' : 'Create'} />
       </fieldset>
     </form>}
     {!data.roles.length && <Empty>No roles yet.</Empty>}

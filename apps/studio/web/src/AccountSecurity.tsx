@@ -25,7 +25,7 @@ export function AccountSecurity() {
   const [policy, setPolicy] = useState<PasswordPolicy | null>(null), [policyError, setPolicyError] = useState('');
   const [passwordConfigured, setPasswordConfigured] = useState<boolean | null>(null);
   const [totp, setTotp] = useState<Enrollment | null>(null), [code, setCode] = useState(''), [passkeyPending, setPasskeyPending] = useState(false);
-  const [passkeyName, setPasskeyName] = useState('Studio passkey');
+  const [passkeyName, setPasskeyName] = useState('');
   const alive = useRef(true), operating = useRef(false), passkeyAbort = useRef<AbortController | null>(null);
   const id = useId();
   useEffect(() => {
@@ -124,8 +124,8 @@ export function AccountSecurity() {
       {providers.map(provider => <Button key={provider.id} variant="secondary" className="justify-self-start" disabled={busy || provider.connected} onClick={() => void connectProvider(provider)}>{provider.connected ? `${provider.name} connected` : `Connect ${provider.name}`}</Button>)}
     </section>}
     {tab === 'passkeys' && <section className="grid gap-3" aria-label="Passkeys">
-      <Field label="Passkey name"><Input value={passkeyName} onChange={e => setPasskeyName(e.target.value)} maxLength={100} disabled={busy} /></Field>
-      <Button variant="secondary" className="justify-self-start" disabled={busy} onClick={() => void addPasskey()}>Register a passkey</Button>
+      <Field label="Name"><Input placeholder="Studio passkey" value={passkeyName} onChange={e => setPasskeyName(e.target.value)} maxLength={100} disabled={busy} /></Field>
+      <Button variant="secondary" className="justify-self-start" disabled={busy} onClick={() => void addPasskey()}>Register</Button>
       {passkeyPending && <><p role="status" className="text-sm">Complete the passkey prompt in your browser. Registration expires after five minutes.</p><Button variant="ghost" className="justify-self-start" onClick={() => passkeyAbort.current?.abort()}>Cancel passkey registration</Button></>}
     </section>}
     {tab === 'authenticator' && <section className="grid gap-3" aria-label="Authenticator">
@@ -133,7 +133,7 @@ export function AccountSecurity() {
         const value = await request('/api/v1/identity/me/totp', { method: 'POST', body: '{}' });
         if (!value.flowId || !value.secret) throw new Error('Authenticator setup could not start. Try again.');
         if (alive.current) setTotp({ flowId: value.flowId, secret: value.secret, expiresAt: expiry(value.expiresIn) });
-      })}>Set up an authenticator</Button>}
+      })}>Set up</Button>}
       {totp && <form className={formClass} aria-label="Set up authenticator" onSubmit={e => {
         e.preventDefault(); void act(async () => {
           if (Date.now() >= totp.expiresAt) { clearEnrollment(); throw new Error('Authenticator setup expired. Start setup again.'); }
@@ -144,13 +144,13 @@ export function AccountSecurity() {
       }}>
         <p className="text-sm">Add this secret to your authenticator, then enter its code. Setup expires after five minutes.</p>
         <fieldset className="grid min-w-0 gap-3" disabled={busy}>
-          <Field label="Authenticator setup secret"><Input readOnly value={totp.secret} autoComplete="off" /></Field>
-          <Field label="Authenticator verification code"><Input inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={code} onChange={e => setCode(e.target.value)} required /></Field>
-          <div className="flex flex-wrap gap-2"><Button type="submit">Verify authenticator</Button><Button type="button" variant="ghost" onClick={clearEnrollment}>Cancel setup</Button></div>
+          <Field label="Setup secret"><Input readOnly value={totp.secret} autoComplete="off" /></Field>
+          <Field label="Verification code"><Input inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={code} onChange={e => setCode(e.target.value)} required /></Field>
+          <div className="flex flex-wrap gap-2"><Button type="submit">Verify</Button><Button type="button" variant="ghost" onClick={clearEnrollment}>Cancel</Button></div>
         </fieldset>
       </form>}
     </section>}
-    {(tab === 'passkeys' || tab === 'authenticator') && <p className="text-sm text-muted-foreground">To remove a passkey or authenticator, contact your administrator.</p>}
+    {tab === 'authenticator' && <p className="text-sm text-muted-foreground">To remove an authenticator, contact your administrator.</p>}
     {tab === 'password' && passwordConfigured === null && <p role={passwordError ? 'alert' : 'status'} className="text-sm">{passwordError || 'Loading password settings…'}</p>}
     {tab === 'password' && passwordConfigured !== null && <form className="grid gap-3" aria-label={passwordConfigured ? 'Change password' : 'Add password'} onSubmit={changePassword}>
       <fieldset disabled={busy} className="grid min-w-0 gap-3">
@@ -159,7 +159,7 @@ export function AccountSecurity() {
         <p id={`${id}-password-policy`} className="text-sm text-muted-foreground">{policyText}</p>
         {passwordError && <p id={`${id}-password-error`} role="alert" className="text-sm text-destructive">{passwordError}</p>}
         {passwordNotice && <p role="status" className="text-sm">{passwordNotice}</p>}
-        <Button type="submit" className="justify-self-start">{busy ? 'Please wait…' : passwordConfigured ? 'Update password' : 'Add password'}</Button>
+        <Button type="submit" className="justify-self-start">{busy ? 'Please wait…' : passwordConfigured ? 'Update' : 'Add'}</Button>
       </fieldset>
     </form>}
     </PageTabs>

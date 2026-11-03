@@ -31,7 +31,7 @@ export function BasicPages({ page, data, base, busy, mutate }: PageProps & { pag
         <NameField />
         {data.units.length > 0 && <Choice label={page === 'units' ? 'Parent business unit' : 'Business unit'} name="parent" items={data.units} empty="Organization" disabled={busy} />}
         {page === 'projects' && (data.repositories || []).length > 0 && <Choice label="Repository" name="repository" items={data.repositories || []} empty="No repository" disabled={busy} />}
-        <FormActions busy={busy} label={page === 'units' ? 'Create business unit' : 'Create project'} />
+        <FormActions busy={busy} label="Create" />
       </fieldset>
     </form>}
     {page === 'people' && <>
