@@ -1,4 +1,4 @@
-import { agentMessages } from "./agent-events";
+import { agentMessages, type AgentModel } from "./agent-events";
 import { agentDeliveryError } from "./agent-delivery.mjs";
 import { ApiError,apiSession,consumeNdjson,post,request } from "./api";
 import { useEffect,useRef,useState } from "react";
@@ -20,7 +20,7 @@ import "./system-conversation.css";
 
 type ConversationScope="organization"|"personal";
 type Conversation={id:string;orgId?:string;scope?:ConversationScope;agentSessionId?:string;title?:string;createdAt?:string;events?:any[]};
-type Message={id?:string;role?:string;author?:string;text?:string;content?:string};
+type Message={id?:string;role?:string;author?:string;text?:string;content?:string;model?:AgentModel};
 export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean;orgId:string;threads:any[];onOpenThread:(id:string)=>void;onConnectAgent:()=>void}) {
   const storageKey=`studio:${apiSession()?.user.id}:${orgId}:chief`;
   const [conversationId,setConversationId]=useState<string|null>(()=>{try{return sessionStorage.getItem(storageKey);}catch{return null;}});
@@ -122,7 +122,7 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
     <ConnectionRequests key={conversationId||"new"} conversationId={conversationId||undefined} active={active&&!historyOpen}/>
     <div className="system-messages" ref={container} role="log" aria-label="Conversation" aria-live="polite">
       {messages.length===0&&<p className="system-empty">What’s on your mind?</p>}
-      {messages.map((message,index)=><MessageBubble key={message.id||index} author={message.role==="user"?"You":message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.text||message.content}</MessageBubble>)}
+      {messages.map((message,index)=><MessageBubble key={message.id||index} author={message.role==="user"?"You":message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"} metadata={message.role==="assistant"&&message.model?[message.model.provider,message.model.modelId].filter(Boolean).join(" · "):undefined}>{message.text||message.content}</MessageBubble>)}
       <IntelligenceInbox orgId={orgId} conversationId={conversationId||undefined} decisions={intelligence.decisions} inputs={intelligence.inputs} automation={intelligence.automation} onReplied={intelligence.refresh}/>
       {intelligence.error&&<p role="alert">{intelligence.error}</p>}
     </div>

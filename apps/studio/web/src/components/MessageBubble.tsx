@@ -9,8 +9,10 @@ export function MessageBubble({
   assistant = false,
   children,
   actions,
+  metadata,
 }: {
   actions?: ReactNode;
+  metadata?: ReactNode;
   author: string;
   outgoing?: boolean;
   assistant?: boolean;
@@ -22,6 +24,7 @@ export function MessageBubble({
     >
       <div className="chat-message-author">
         {author.replace(/\s*·\s*demo$/i, "")}
+        {metadata && <span className="chat-message-metadata"> · {metadata}</span>}
         {actions}
       </div>
       <p>{children}</p>
