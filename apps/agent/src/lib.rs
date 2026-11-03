@@ -5,6 +5,7 @@ pub mod openshell;
 pub mod contracts;
 
 pub mod client;
+mod client_transport;
 pub mod conversation_auth;
 mod integration_config;
 mod session_proof;

@@ -27,6 +27,7 @@ pub fn install() {
     crate::channels::prewarm::enable_budgeted_work_admission();
 }
 mod completion;
+mod timing;
 
 struct BudgetedModel {
     inner: SharedModel,
@@ -365,6 +366,11 @@ impl LanguageModel for BudgetedModel {
     }
     fn stream(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
         Box::pin(async move {
+            let mut timing = timing::Call::start(
+                self.inner.provider(),
+                self.inner.model_id(),
+                request.abort.clone(),
+            );
             let model = crate::model_selection::bind_attached_model(self.inner.clone())?;
             let vertex = model.provider() == "google.vertex.chat";
             if vertex && !request.headers.is_empty() {
@@ -377,21 +383,36 @@ impl LanguageModel for BudgetedModel {
             if let Some(closed) =
                 completion::accepted(&client, &request, model.provider(), model.model_id()).await?
             {
+                timing.finish("model_short_circuit");
                 return Ok(closed);
             }
             let scope = client.broker_scope();
             if crate::model_broker::enabled() {
                 let bytes = request_bytes(&request, Some(&auth))?;
-                return crate::model_broker::stream(model.clone(), request, scope, bytes).await;
+                timing.dispatch("broker_dispatch");
+                let result =
+                    crate::model_broker::stream(model.clone(), request, scope, bytes).await;
+                return timing.open(result);
             }
             let original = policy(&client, &scope, model.provider(), model.model_id()).await?;
             if vertex {
                 vertex_policy(&original)?;
             }
             if original.kind == "unmetered" {
-                return model.stream(request).await;
+                timing.dispatch("model_dispatch");
+                let result = model.stream(request).await;
+                return timing.open(result);
             }
-            metered_stream(client, model.clone(), request, scope, auth, original).await
+            metered_stream(
+                client,
+                model.clone(),
+                request,
+                scope,
+                auth,
+                original,
+                timing,
+            )
+            .await
         })
     }
 }
@@ -403,6 +424,7 @@ async fn metered_stream(
     scope: Value,
     auth: adam_protocol::SessionAuthContext,
     original: Policy,
+    mut timing: timing::Call,
 ) -> ModelResult<ModelStream> {
     if !["bounded_calls", "strict_tokens"].contains(&original.kind.as_str()) {
         return Err(error("Unknown native budget policy"));
@@ -453,6 +475,7 @@ async fn metered_stream(
         );
     }
     // Once reserved, no failure path refunds this call or its output allowance.
+    timing.dispatch("model_dispatch");
     let inner = if strict {
         model
             .stream_with_output_token_ceiling(
@@ -462,10 +485,11 @@ async fn metered_stream(
                     .filter(|n| *n > 0)
                     .ok_or_else(|| error("Invalid reserved output ceiling"))?,
             )
-            .await?
+            .await
     } else {
-        model.stream(request).await?
+        model.stream(request).await
     };
+    let inner = timing.open(inner)?;
     let state = StreamState {
         client,
         accounting_model: model.clone(),

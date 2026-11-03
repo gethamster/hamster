@@ -250,6 +250,7 @@ pub struct StudioClient {
     conversation: String,
     actor: String,
     session: String,
+    turn: Option<String>,
     lineage: SessionLineage,
     external_grant: Option<String>,
 }
@@ -324,6 +325,7 @@ impl StudioClient {
         let canonical = Self::canonical_auth_for_root(auth, &lineage.root_session_id)?;
         Ok(Self {
             lineage,
+            turn: Some(session.turn.id.clone()),
             ..Self::from_session(&canonical, &session.id)?
         })
     }
@@ -345,6 +347,8 @@ impl StudioClient {
         let canonical = Self::canonical_auth_for_root(auth, &lineage.root_session_id)?;
         Ok(Self {
             lineage,
+            turn: adam::context::get_context(&adam::context::SESSION_KEY)?
+                .map(|session| session.turn.id),
             ..Self::from_session(&canonical, session_id)?
         })
     }
@@ -436,11 +440,7 @@ impl StudioClient {
             .map_err(|_| anyhow::anyhow!("Invalid broker URL"))?
             .pop_if_empty()
             .extend(["internal", "agent", "broker"]);
-        let response = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(std::time::Duration::from_secs(30))
-            .build()?
+        let response = crate::client_transport::broker()?
             .post(base)
             .bearer_auth(
                 crate::integration_config::service_identity()?
@@ -534,19 +534,13 @@ impl StudioClient {
             _ => anyhow::bail!("Invalid external grant identity"),
         };
         Ok(Self {
-            http: crate::minion::http_client(
-                reqwest::Client::builder()
-                    .no_proxy()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .connect_timeout(std::time::Duration::from_secs(5))
-                    .timeout(std::time::Duration::from_secs(75)),
-            )?
-            .build()?,
+            http: crate::client_transport::scoped()?,
             base,
             organization,
             conversation,
             actor,
             session: session_id.into(),
+            turn: None,
             lineage: SessionLineage::derive(session_id, None, None)?,
             external_grant,
         })
@@ -568,6 +562,25 @@ impl StudioClient {
             !capability.is_empty() && capability.len() <= 100,
             "Invalid capability"
         );
+        let started = std::time::Instant::now();
+        let call_id = uuid::Uuid::new_v4();
+        let result = self
+            .execute_inner(capability, arguments, call_id, started)
+            .await;
+        tracing::info!(target: "system_timing", phase="studio_complete", %call_id,
+            session_id=%self.session, turn_id=self.turn.as_deref().unwrap_or(""),
+            conversation_id=%self.conversation, capability,
+            elapsed_ms=started.elapsed().as_secs_f64()*1000.0, success=result.is_ok());
+        result
+    }
+
+    async fn execute_inner(
+        &self,
+        capability: &str,
+        arguments: Value,
+        call_id: uuid::Uuid,
+        started: std::time::Instant,
+    ) -> anyhow::Result<Value> {
         let (signer, principal) = crate::session_proof::sender()?;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
@@ -618,6 +631,10 @@ impl StudioClient {
             .send()
             .await?;
         let status = response.status();
+        tracing::info!(target: "system_timing", phase="studio_headers", %call_id,
+            session_id=%self.session, turn_id=self.turn.as_deref().unwrap_or(""),
+            conversation_id=%self.conversation, capability,
+            elapsed_ms=started.elapsed().as_secs_f64()*1000.0, status=status.as_u16());
         let bytes = response.bytes().await?;
         anyhow::ensure!(
             bytes.len() <= 2 * 1024 * 1024,

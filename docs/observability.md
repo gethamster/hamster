@@ -24,3 +24,22 @@ not prove that the resulting repair was released or the finding resolved.
 Historical cluster canaries and local SDK probes do not certify the current
 installed artifacts. Qualification records must identify the exact source,
 artifact, client, environment, and checks actually performed.
+
+## Chief response timing
+
+Studio logs `studio::timing` events for message admission. The native agent emits
+`system_timing` events for Studio capability requests and model calls. Correlate
+the conversation, session, turn, and call identifiers; these records contain
+durations and outcome metadata, never prompts, output text, headers, or credentials.
+
+For model calls, separate setup before dispatch, time until the provider stream
+opens, first model event, first text, and terminal completion. `stream_ready`
+means the model adapter returned a stream, not a measured first network byte.
+These timings include the OpenShell proxy and upstream transport; they cannot
+isolate the provider's internal queue or inference time.
+
+Read the native records through the installation's existing log transport, for
+example `openshell logs <sandbox> --source sandbox --since 5m`. Studio records
+are in its normal service log. A shared HTTP connection pool avoids rebuilding
+transport for each capability request; credentials and current authorization
+remain request-scoped.

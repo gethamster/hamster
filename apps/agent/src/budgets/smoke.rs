@@ -115,6 +115,32 @@ fn auth() -> adam_protocol::SessionAuthContext {
 fn policy_value(kind: &str) -> Value {
     json!({"kind":kind,"invocationId":"native-byte-fixture","maxInputBytes":4096,"maxOutputBytes":4096,"maxTokens":100,"deadlineUnixMs":now_ms()+60_000})
 }
+fn client() -> StudioClient {
+    let (_, principal) = crate::session_proof::receiver().unwrap();
+    let auth = adam_protocol::SessionAuthContext {
+        authenticator: "studio-service".into(),
+        principal_type: "service".into(),
+        principal_id: principal.gateway_subject(),
+        issuer: Some(principal.issuer().into()),
+        subject: Some(principal.subject().into()),
+        attributes: [
+            (
+                "studio_organization_id".into(),
+                adam_protocol::AuthAttributeValue::One(uuid::Uuid::nil().to_string()),
+            ),
+            (
+                "studio_conversation_id".into(),
+                adam_protocol::AuthAttributeValue::One(uuid::Uuid::nil().to_string()),
+            ),
+            (
+                "studio_actor_id".into(),
+                adam_protocol::AuthAttributeValue::One(uuid::Uuid::nil().to_string()),
+            ),
+        ]
+        .into(),
+    };
+    StudioClient::from_session(&auth, "root").unwrap()
+}
 async fn run_model(
     peer: &Peer,
     policy: Value,
@@ -131,12 +157,15 @@ async fn run_model(
         fail,
         verified,
     });
+    let timing = timing::Call::start(model.provider(), model.model_id(), None);
     let stream = metered_stream(
+        client(),
         model,
         ModelRequest::new(vec![ModelMessage::user_text("all-context input")]),
         json!({"sessionId":"root","rootSessionId":"root","conversationId":"fixture"}),
         auth(),
         serde_json::from_value(policy).unwrap(),
+        timing,
     )
     .await
     .unwrap();
@@ -254,12 +283,15 @@ async fn native_byte_receipts_bound_streams_and_reconcile_lost_replies() -> anyh
         fail: false,
         verified: false,
     });
+    let timing = timing::Call::start(model.provider(), model.model_id(), None);
     let mut stream = metered_stream(
+        client(),
         model,
         ModelRequest::new(vec![ModelMessage::user_text("drop before Finish")]),
         json!({"sessionId":"root"}),
         auth(),
         serde_json::from_value(original.clone())?,
+        timing,
     )
     .await?;
     assert!(stream.next().await.unwrap().is_ok());
@@ -270,6 +302,9 @@ async fn native_byte_receipts_bound_streams_and_reconcile_lost_replies() -> anyh
     peer.revoked.store(true, Ordering::SeqCst);
     let abort = adam::CancelToken::new();
     let _watch = watch(
+        client(),
+        "openai.responses".into(),
+        "no-network-budget-fixture".into(),
         json!({"sessionId":"root"}),
         auth(),
         serde_json::from_value(original)?,

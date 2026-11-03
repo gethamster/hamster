@@ -447,9 +447,12 @@ async fn message(
     Path(id): Path<Uuid>,
     Json(input): Json<Message>,
 ) -> AppResult<Json<Value>> {
-    Ok(Json(
-        send(&state, user.user_id, id, &input.operation_id, &input.text).await?,
-    ))
+    let started = std::time::Instant::now();
+    let result = send(&state, user.user_id, id, &input.operation_id, &input.text).await;
+    tracing::info!(target: "studio::timing", phase="message_admitted", conversation_id=%id,
+        operation_id=%input.operation_id, success=result.is_ok(),
+        elapsed_ms=started.elapsed().as_secs_f64()*1000.0);
+    result.map(Json)
 }
 pub async fn send(
     state: &AppState,
