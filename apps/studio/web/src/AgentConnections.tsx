@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Plug } from 'lucide-react';
+import { Check, Copy, Plug } from 'lucide-react';
 import { useAuth } from './auth/AuthBoundary';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
@@ -29,6 +29,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState(false);
   const mounted = useRef(false);
   const mutating = useRef(false);
   const loadGeneration = useRef(0);
@@ -36,6 +37,8 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   const project = projectId === null ? projects[0] : projects.find(item => item.id === projectId);
   const selected = providers.find(item => item.value === provider)!;
   const oauthConfigured = data?.oauthClients.some(client => client.provider === provider);
+
+  useEffect(() => { if (!copiedUrl) return; const timer = window.setTimeout(() => setCopiedUrl(false), 1800); return () => window.clearTimeout(timer); }, [copiedUrl]);
 
   useEffect(() => {
     mounted.current = true;
@@ -85,7 +88,13 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     {data && <>
       <PageTabs variant="tabs" ariaLabel="Agent client" value={provider} onChange={value => { setProvider(value as AgentProvider); setAccess(null); setConfirm(null); }} items={providers.map(item => ({ ...item, disabled: busy }))}>
       {!data.mcpUrl ? <p role="status" className="text-sm">Agent connections are not configured for this instance.</p> : <div className="grid gap-4 text-sm">
-        <Field label="MCP server"><Input readOnly value={data.mcpUrl} /></Field>
+        <div className="grid justify-items-start gap-2">
+          <span>MCP server</span>
+          <Button variant="outline" size="sm" className="max-w-full gap-2 font-mono" aria-label={copiedUrl ? 'MCP server copied' : 'Copy MCP server'} title={copiedUrl ? 'Copied' : 'Copy MCP server'} onClick={async () => {
+            try { await navigator.clipboard.writeText(data.mcpUrl!); if (mounted.current) { setCopiedUrl(true); setError(''); } }
+            catch { if (mounted.current) setError('Could not copy the MCP server address.'); }
+          }}><code className="min-w-0 truncate">{data.mcpUrl}</code>{copiedUrl ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}</Button>
+        </div>
         {provider !== 'other' ? oauthConfigured ? <p>Add this MCP server in {selected.label}, sign in to your instance, and authorize a project.</p> : <p>Native OAuth setup for {selected.label} is not configured on this instance. Choose Other MCP client to connect with a bearer token.</p> : <>
           <Choice label="Project" items={projects} value={project?.id ?? ''} disabled={busy || !projects.length} empty={!projects.length ? 'No authorized projects' : undefined} onValueChange={value => { setProjectId(value); setAccess(null); }} />
           <p>The agent can use your existing permissions in this project. Use a client that accepts a bearer token.</p>
