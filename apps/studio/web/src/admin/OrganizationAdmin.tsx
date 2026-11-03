@@ -10,7 +10,7 @@ import { ActivityPage } from './ActivityPage';
 import { pageTitles, type AdminData, type OrganizationPage } from './admin-types';
 export type { OrganizationPage } from './admin-types';
 
-export function OrganizationAdmin({ orgId, page }: { orgId: string; page: OrganizationPage }) {
+export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; projectId: string; page: OrganizationPage }) {
   const { refresh: refreshSession } = useAuth();
   const mounted = useRef(true);
   const [data, setData] = useState<AdminData | null>(null);
@@ -61,7 +61,7 @@ export function OrganizationAdmin({ orgId, page }: { orgId: string; page: Organi
       {(page === 'people' || page === 'units' || page === 'projects') && <BasicPages {...props} page={page} />}
       {page === 'groups' && <GroupsPage {...props} />}
       {page === 'roles' && <RolesPage {...props} />}
-      {page === 'access' && <AccessPage {...props} />}
+      {page === 'access' && <AccessPage {...props} projectId={projectId} />}
       {page === 'activity' && <ActivityPage data={props.data} />}
     </>}
   </section>;

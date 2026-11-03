@@ -6,6 +6,7 @@ mod access;
 mod build;
 mod gateway;
 mod github_app;
+mod host_model;
 mod identity;
 mod integrations;
 mod layout;
