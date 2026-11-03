@@ -86,5 +86,9 @@ name = "model_federation"
 path = "evals/model_federation.rs"
 
 [[test]]
+name = "validation_evidence"
+path = "evals/validation_evidence.rs"
+
+[[test]]
 name = "thread_code_recovery"
 path = "evals/thread_code_recovery.rs"
