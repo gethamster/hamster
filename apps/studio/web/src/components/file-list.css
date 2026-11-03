@@ -6,6 +6,7 @@
 .file-list-grid .list-row-content { flex: none; width: 100%; }
 .file-list-grid .list-row-title { white-space: normal; overflow-wrap: anywhere; }
 .file-table-title { height: auto; min-height: var(--height-control); padding-inline: 0; justify-content: flex-start; white-space: normal; text-align: left; }
+.file-table-title.file-table-title:hover { background: transparent; }
 
 .file-browser-empty { color: var(--text-muted); font-size: var(--text-body); line-height: var(--text-body--line-height); padding: var(--space-6) 0; }
 
