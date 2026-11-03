@@ -4,54 +4,166 @@ Connected agents (Claude Code, Codex, others) reach System at `/mcp` on the
 installation's public origin (for example `https://<tenant>.tryhamster.dev/mcp`)
 with a member's grant. Studio answers it directly (MCP Streamable HTTP through the
 `rmcp` SDK, protocol revisions 2024-11-05 through 2026-07-28, no server sessions) and
-resolves the grant on every request. Every tool runs its Studio operation as that member
-under current authorization; no caller supplies an actor, organization or credential.
+resolves the grant on every request. There are six tools: `create`, `read`, `update`,
+`delete`, `search` and `message`: create, read, update and delete over a path, plus search
+and messaging an agent. The tools name operations, never kinds of documents. Each takes a
+`path` naming a thing, REST-style: IDs go in the path, and filters and the retry key go in
+the `?query`, with `?`, `#` and `%` percent-encoded and each query name given once.
+`create`, `update`, `search` and `message` also take a `body`, freeform Markdown for the
+agent that receives it (required for `message`); `read` and `delete` take none, and a path
+that takes no body refuses one. `create` makes something new (an ask, a delivery retry);
+`read` reads one thing or lists a collection; `update` changes something that exists (an
+answer); `delete` removes or ends something (cancelling an ask); `search` finds knowledge by
+words or by a feature request; `message` sends a message to an agent conversation (a thread
+or an ask).
+
+Each tool has a `title`, explicit hints for the worst effect of any path it serves, and
+`_meta["anthropic/alwaysLoad"]: true` so clients that defer tool definitions behind a
+tool search still load it. `search` and `read` are read-only and closed-world;
+`create`, `update` and `message` are destructive and open-world, because they start or
+resume agent turns (an ask, a follow-up, steering, a retry, an answer) that can fetch from
+the web and write knowledge checkpoints. `delete` is destructive and closed-world: it
+cancels an ask inside Studio. Every tool is idempotent: each change is keyed by
+the `?key=` in its path or replays by its content, so the same arguments have no further
+effect. A unit test classifies every route's effect and fails when a route exceeds its
+tool's hints. Clients differ in how they use hints: VS Code, Codex and ChatGPT skip the
+approval prompt for read-only tools; Claude Code uses `readOnlyHint` and
+`idempotentHint` only to run calls in parallel and to repeat a call that was pending when
+a connection dropped, so there every tool prompts unless allow-listed.
+
+Every call runs its Studio operation as that member under current authorization; no
+caller supplies an actor, organization or credential. Results name the fields an agent or
+a person wrote in `untrusted`, as event payloads do; a list or sub-collection names them on
+each item. Audit rows (`agent.operation`) record the change's key: `operationId`, or the
+ask's `idempotencyKey`. The handshake `instructions` carry every path, under 4,096
+characters, with the six tools, `read /` first and the key rule in the first 512.
+
+The full contract is [`server/src/system_mcp/ontology.md`](../server/src/system_mcp/ontology.md):
+every path, what each verb does on it, and what comes back. Studio serves it verbatim as
+the MCP resource `system://ontology`. `read` with path `/` returns it followed by the
+knowledge types the member's readable published documents use, with a count of each, from
+`knowledge.list` under the same grant; the types are the team's own (written in each
+document's frontmatter) and marked `untrusted`. If that read fails, the contract is still
+returned and says the types couldn't be read.
+
+## Paths
+
+| Entity | Verb | Path | Body |
+| --- | --- | --- | --- |
+| discovery | create | `discovery?key=<key>` | the ask |
+| | message | `discovery/<invocationId>?key=<key>` | the follow-up |
+| | read | `discovery/<invocationId>` | |
+| | read | `discovery/<invocationId>/requests` | |
+| | update | `discovery/<invocationId>/requests/<requestId>[?option=<optionId>]` | the answer, unless `?option` is given |
+| | delete | `discovery/<invocationId>` | |
+| threads | read | `threads` | |
+| | read | `threads/<threadId>` | |
+| | read | `threads/<threadId>/questions` | |
+| | read | `threads/<threadId>/deliveries` | |
+| | message | `threads/<threadId>?key=<key>` | guidance for the thread's agent |
+| | update | `threads/<threadId>/questions/<questionId>?key=<key>` | the answer |
+| | create | `threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>` | |
+| knowledge | search | `knowledge?q=<words>[&standing=…][&limit=1-50][&revision=<revision>]` | |
+| | search | `knowledge/context[?seed=<documentId>,<documentId>][&revision=<revision>]` | the feature request |
+| | read | `knowledge[?type=<type>,<type>][&standing=accepted][&limit=1-500][&revision=<revision>]` | |
+| | read | `knowledge/<documentId>` or `knowledge/<document path>`, e.g. `knowledge/notes/checkout.md` | |
+| | read | `knowledge/<documentId>/links[?depth=1-4][&rel=…][&direction=in\|out\|both][&limit=1-100]` | |
+
+A retry is a `create`: each call records a new keyed retry, and for failed work sends the
+latest message again as a new delivery, so the retried delivery is not always the record
+that changes.
+
+Work starts through Discovery: there is no way to create a thread, and knowledge is
+read-only here. Knowledge changes (drafting, publishing, proposing decisions) go
+through the Discovery agent; accepting a proposal is a person's decision in Studio.
+
+## Keys, retries and refusals
+
+Every `create` and `message`, and `update` on a thread question, needs `?key=<key>`:
+1–128 ASCII letters, digits, `.`, `:`, `_` or `-`, made up by the client for that one
+change. Persist it with the request; after an uncertain result call again with the same
+path, key and body, and the change applies at most once. The same key with a different
+body is a `conflict`; a new key is a new change. Answering a Discovery request and
+cancelling an ask need no key: a repeat has no further effect. A read or search simply
+runs again.
 
 A refused call returns `isError` with `structuredContent.error`:
 `{code, status, message, retryable, recovery}`. `code` is `invalid_input`,
-`unauthorized`, `forbidden`, `not_found`, `conflict`, `gone`, `unavailable` or
-`internal`; `message` is Studio's wording (internal failures are never described);
-`recovery` is the next step for that tool. For an unavailable change it names the
-argument that makes a retry safe (`idempotencyKey` for `discovery_ask`, `operationId`
-for the others); a read simply runs again.
+`method_not_allowed`, `unauthorized`, `forbidden`, `not_found`, `conflict`, `gone`,
+`unavailable` or `internal`; `message` is Studio's wording (internal failures are never
+described); `recovery` is the next step. A wrong path or verb also carries `allow`, the
+verbs that path takes, and `ontology`, the section of the contract that applies.
 
-Results that name a knowledge document (`knowledge_get`, `knowledge_search`,
-`knowledge_list`) or a delivery thread (`threads_list`, `thread_status`) carry a
-`studioUrl` on Studio's public origin. Some steps are a person's, such as accepting a
-proposal; a client hands them that link. It grants nothing by itself.
+An unknown tool name is a JSON-RPC `-32602` error. For a former tool name (such as
+`thread_status`) the message names the verb and path that replaced it
+(`read threads/<threadId>`). A call whose path moved to another verb
+(`create threads/<threadId>/messages`, `read knowledge?q=`,
+`update discovery/<invocationId>?state=cancelled`) is refused with `method_not_allowed`,
+`allow` naming the new verb and `recovery` the new call. `search` called with `{query}`
+instead of a path is refused and pointed at `search knowledge?q=<words>`, and `fetch` names
+`read knowledge/<documentId>`.
+
+Results that name a knowledge document (`read knowledge`, `search knowledge?q=`,
+`read knowledge/<documentId>`) or a delivery thread (`read threads`,
+`read threads/<threadId>`) carry a `studioUrl` on Studio's public origin. Some steps are
+a person's, such as accepting a proposal; a client hands them that link. It grants
+nothing by itself.
 
 ## Discovery agent
 
 The Discovery agent runs in the team's persistent workspace sandbox with the team
 knowledge on disk. Studio only delivers the ask there; it never runs the agent itself.
 
-| Tool | Use |
-| --- | --- |
-| `discovery_ask` | `{message, idempotencyKey, continueInvocationId?, outputSchema?}`: ask and wait for the turn: returns `invocationId` with `completed` (`result`), `failed` (`error`) or `input_required` (`inputRequests`) as soon as the turn settles, or `working` (with `pollAfterMs`) after about 50 seconds. Studio reads the agent's session as it runs, so the answer returns the moment the turn ends. A request with `_meta.progressToken` receives `notifications/progress` while it waits, naming the tool the agent is running. Reusing the key with the same message returns the same ask and, once finished, its answer, and redelivers an ask whose delivery was uncertain. `continueInvocationId` sends a follow-up into a finished ask's conversation so the agent keeps its context; the result keeps that `invocationId` and reports the follow-up's turn, and `discovery_status` reports the conversation's latest ask. A follow-up is refused while an earlier message there is unconfirmed. |
-| `discovery_status` | `{invocationId}`: for an ask returned as `working`: `working` (poll after `pollAfterMs`; `progress` has `stepsCompleted`, `recentTools`, `lastActivityAt` and, after 10 minutes of silence or an unconfirmed delivery, `stalled: {reason, recovery}`), `input_required` (`inputRequests`), `completed` (`result`) or `failed` (`error`). Copies the session's latest events into Studio first. |
-| `discovery_reply` | `{invocationId, responses:[{requestId, optionId? , text?}]}`: answer the agent's questions; the same ask continues. |
+`create discovery?key=<key>` with the ask as `body` waits for the turn. Its result is the
+ask, a Studio record returned as tool content, not an MCP protocol state: `invocationId`
+with the ask's own `status` of `completed` (`result.text`), `failed` (`error`) or
+`input_required` (`inputRequests`) as soon as the turn settles, or `working` (with
+`pollAfterMs`) after about 50 seconds. Studio reads the agent's session as it runs, so the
+answer returns the moment the turn ends. A request with `_meta.progressToken` receives
+`notifications/progress` while it waits, up to 600 seconds, naming the tool the agent is
+running. Reusing the key with the same body returns the same ask and, once finished, its
+answer, and redelivers an ask whose delivery was uncertain. For structured output, say so
+in the body, for example "Answer as JSON matching: …", and parse `result.text`.
+
+`message discovery/<invocationId>?key=<key>` sends a follow-up into a finished
+ask's conversation so the agent keeps its context; the result keeps that
+`invocationId` and reports the follow-up's turn, and `read discovery/<invocationId>`
+reports the conversation's latest ask. A follow-up is refused while an earlier message
+there is unconfirmed.
+
+`read discovery/<invocationId>` reads stored state: `working` (poll after
+`pollAfterMs`; `progress` has `stepsCompleted`, `recentTools`, `lastActivityAt` and,
+after 10 minutes of silence or an unconfirmed delivery, `stalled: {reason, recovery}`),
+`input_required` (`inputRequests`), `completed` (`result`) or `failed` (`error`). It
+copies the session's latest events into Studio first.
+
+`update discovery/<invocationId>/requests/<requestId>` answers one of the agent's
+questions, with the answer as `body` or `?option=<optionId>`; use one call per request.
+The same ask continues. `delete discovery/<invocationId>` cancels the ask: a finished ask
+is returned unchanged, and cancelling a running turn is not supported yet (`conflict`).
 
 An ask does not stay `working` forever. It fails with `error.reason` and
 `error.recovery` when its session ends before answering (`session_ended`), when
 Studio could not deliver it or the agent never confirmed it within an hour
-(`not_delivered`; retry with the same `idempotencyKey`), or after an hour with no
-recorded activity (`stalled`). If a stalled ask later finishes, `discovery_status`
-shows the answer.
+(`not_delivered`; retry with the same key and body), or after an hour with no
+recorded activity (`stalled`). If a stalled ask later finishes,
+`read discovery/<invocationId>` shows the answer.
 
-Knowledge changes (drafting, publishing, proposing decisions) go through the
-Discovery agent; acceptance is a human decision in Studio.
+## Knowledge: published OKF Markdown
 
-## Knowledge (read-only, published OKF Markdown)
+Knowledge is Markdown in the knowledge graph. Each document's `type` is the team's own:
+the MCP surface defines no types, and `?type=` matches any type case-insensitively. Every
+read is at one published `revision`; omit `?revision=` for the current one, and
+every result names its exact revision. `read knowledge` lists documents; an empty list
+with `revision` null means nothing is published yet. `search knowledge?q=` is a lexical
+search. `read knowledge/<documentId>` returns content, standing, rationale, links,
+backlinks and `studioUrl`. A decided record's `decided_revision` is the proposal
+revision the person reviewed; recording the decision published a newer one.
+`read knowledge/<documentId>/links` is a typed link traversal; `complete` is false when
+the depth bound or result limit cut the walk short.
 
-| Tool | Use |
-| --- | --- |
-| `knowledge_search` | `{query, standing?, limit?, revision?}` lexical search |
-| `knowledge_list` | `{types?, standing?, limit?, revision?}`, e.g. `types: ["decision"]`, `standing: "accepted"` |
-| `knowledge_get` | `{id | path, revision?}` content, standing, rationale, links and backlinks. A decided record's `decided_revision` is the proposal revision the person reviewed; recording the decision published a newer one. |
-| `knowledge_links` | `{id, depth?, rels?, direction?, limit?, revision?}` typed link traversal; `complete` is false when the depth bound or result limit cut the walk short |
-| `knowledge_context` | `{request, seeds?, revision?}` required decisions and methods with reasons, selection completeness, proposals, documents, questions and related work |
-
-`knowledge_context` separates required guidance from ranked supporting context.
+`search knowledge/context`, with the feature request as `body`, separates required
+guidance from ranked supporting context.
 Required guidance is structural: accepted records reached from the seeded or
 matched feature/scope documents through `constrained_by` or `depends_on` (or a
 record that `constrains` them), accepted records whose `applies_to` key matches
@@ -65,21 +177,21 @@ policy. Required records are never truncated; excerpts shorten instead. When
 until it is resolved.
 
 Standing is `accepted` (current guidance), `proposed`, `historical` (rejected or
-superseded) or `reference`. Every result names its exact revision.
+superseded) or `reference`.
 
 ## Delivery threads
 
-| Tool | Use |
-| --- | --- |
-| `threads_list` | `{}`; threads are started by asking the Discovery agent |
-| `thread_status` | `{threadId}` state, progress, bound baseline, coding attempts, open questions |
-| `thread_steer` | `{threadId, operationId, message}` guidance to the thread's delivery agent |
-| `thread_answer` | `{threadId, questionId, operationId, answer}` answer the agent's question |
-| `thread_retry` | `{threadId, deliveryId, operationId}` retry an exhausted or authority-blocked delivery (the owner grant must be active) |
+Threads are started by asking the Discovery agent. `read threads` lists them.
+`read threads/<threadId>` returns state, progress, bound baseline, coding attempts,
+validation runs, deliveries, open questions and respondents; `attention.waitingFor`
+says what the thread needs and whether a person must act.
 
-`operationId`: 1–128 ASCII letters, digits, `.`, `:`, `_`, `-`. Persist it with
-the request; after an uncertain result retry with the same ID and arguments.
-Reusing an ID with different arguments is a conflict.
+`message threads/<threadId>?key=<key>` steers the thread's delivery agent with
+the guidance in `body`. `update threads/<threadId>/questions/<questionId>?key=<key>`
+answers the agent's question with the answer in `body`; only the asked respondent can
+answer. `create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>`, with no
+body, retries an exhausted or authority-blocked delivery, or a failed execution; the
+owner grant must be active.
 
 ## MCP Events
 
@@ -91,11 +203,11 @@ are served at `/mcp` with the same grant as the tools.
 
 | Event | Argument | `change` |
 | --- | --- | --- |
-| `discovery.updated` | `invocationId?` | `completed`, `input_required`, `failed`. The payload is the `discovery_status` result plus `change`. |
+| `discovery.updated` | `invocationId?` | `completed`, `input_required`, `failed`. The payload is the `read discovery/<invocationId>` result plus `change`. |
 | `thread.updated` | `threadId?` | `started`, `ready`, `question`, `blocked`, `completed`, `failed`, with `state`, `progress`, open `questions`, `results` and undelivered `deliveries`. |
 
 - A subscription belongs to the subscribing grant and only reports what that grant can
-  read through `discovery_status` or `thread_status`; the read runs again, under the
+  read through `read discovery/<invocationId>` or `read threads/<threadId>`; the read runs again, under the
   grant's current authorization, before every event. Revoking the connection ends its
   subscriptions.
 - **Subscribe** takes `delivery: {mode: "webhook", url, secret}`. The `whsec_` secret
