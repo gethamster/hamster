@@ -36,7 +36,7 @@ export function FileList({
             icon={<FileText size={20} strokeWidth={view === "grid" ? 1 : 1.5} aria-hidden="true" />}
             title={file.title}
             subtitle={file.subtitle}
-            trailing={file.status}
+            trailing={view === "grid" ? undefined : file.status}
             onClick={() => onOpen(file.id)}
           />
         </li>
