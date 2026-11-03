@@ -68,7 +68,7 @@ export function TelemetrySettings({ orgId }: { orgId: string }) {
     {loading && <div className="telemetry-feedback" role="status"><p className="text-sm text-muted-foreground">Loading…</p></div>}
     {data && <>
       <Choice label="Protocol" items={[{id:"http/protobuf",name:"OTLP HTTP"},{id:"grpc",name:"OTLP gRPC"}]} value={protocol} onValueChange={setProtocol} /><Field label="OTLP endpoint"><Input value={protocol === "grpc" ? data.grpc_endpoint : data.endpoint} readOnly /></Field>
-      {!adding && <Button className="justify-self-start" disabled={busy} onClick={() => { setAdding(true); operation.current = crypto.randomUUID(); setToken(''); }}>Add application</Button>}
+      {!adding && <Button className="self-start" disabled={busy} onClick={() => { setAdding(true); operation.current = crypto.randomUUID(); setToken(''); }}>Add application</Button>}
       {adding && <form className="grid gap-3" onSubmit={event => { event.preventDefault(); const current = generation.current; void act(async () => {
         const result = await post<{ token?: string }>(base, { operationId: operation.current, environment, name });
         if (current !== generation.current) return;
