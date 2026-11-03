@@ -37,7 +37,7 @@ PASSWORD_POLICY = {"minLength": "12", "hasUppercase": False, "hasLowercase": Fal
 
 def reconcile_password_policy(issuer: str, token: str) -> None:
     current = json_request(issuer, "/admin/v1/policies/password/complexity", token)["policy"]
-    if str(current.get("minLength")) != PASSWORD_POLICY["minLength"] or any(current.get(field) is not value for field, value in PASSWORD_POLICY.items() if field != "minLength"):
+    if str(current.get("minLength")) != PASSWORD_POLICY["minLength"] or any(current.get(field, False) is not value for field, value in PASSWORD_POLICY.items() if field != "minLength"):
         json_request(issuer, "/admin/v1/policies/password/complexity", token, PASSWORD_POLICY, "PUT")
 
 

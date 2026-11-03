@@ -36,6 +36,9 @@ class IdentityInstaller(unittest.TestCase):
         with patch.object(boot, "json_request", return_value={"policy": {**boot.PASSWORD_POLICY, "minLength": 12}}) as request:
             boot.reconcile_password_policy("http://localhost", "token")
             self.assertEqual(request.call_count, 1)
+        with patch.object(boot, "json_request", return_value={"policy": {"minLength": "12", "isDefault": True}}) as request:
+            boot.reconcile_password_policy("http://localhost", "token")
+            self.assertEqual(request.call_count, 1)
 
     def test_plan_creates_nothing_and_starts_nothing(self):
         with tempfile.TemporaryDirectory() as temp:
