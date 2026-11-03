@@ -114,3 +114,8 @@ Do not promote the System candidate until the required repository checks pass,
 the Signals release image is published and pinned, and the target development
 installation completes its runtime checks. Production installation requires its
 own authorization.
+
+`system dev` records the built workspace image ID with each workspace. A changed
+image requests a successor through the normal lifecycle owner. The previous
+workspace is stopped and retained, including its filesystem, after the successor
+serves; the development owner does not delete it during qualification.
