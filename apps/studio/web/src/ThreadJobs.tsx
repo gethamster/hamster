@@ -8,6 +8,7 @@ import { SubmitField } from "./components/SubmitField";
 import { PageTabs } from "./components/PageTabs";
 import { FileList } from "./components/FileList";
 import { formatHistoryDate } from "./history-timeline.mjs";
+import { displayTitle } from "./display-title.mjs";
 import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { ReleaseLifecycle } from "./ReleaseLifecycle";
@@ -172,7 +173,7 @@ function ArtifactDocument({
   return (
     <PageContent className="artifact-document" spacing="responsive">
       <div className="artifact-document-scroll">
-        <PanelContentHeader title={displayed.title || record.path || "Document"} />
+        <PanelContentHeader title={displayTitle({ title: displayed.title, path: record.path }, "Document")} />
         <p className="artifact-source">
           {record.path} · revision {String(historical?.revision || record.knowledgeRevision || "").slice(0, 8)}
           {record.deleted ? " · removed from published knowledge" : ""}

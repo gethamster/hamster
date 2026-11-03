@@ -13,6 +13,7 @@ import { PillPicker } from "./components/PillPicker";
 import { SearchInput } from "./components/SearchInput";
 import { Button } from "./components/ui/button";
 import { EmptyList } from "./components/EmptyList";
+import { displayTitle } from "./display-title.mjs";
 import { knowledgeRoute, knowledgeHash, moveIndex, readKnowledgeView, saveKnowledgeView, standingLabel, type KnowledgeView, type Standing } from "./knowledge.mjs";
 import "./knowledge.css";
 
@@ -176,7 +177,7 @@ export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: Use
             tabIndex={item.id === tabId ? 0 : -1}
             ref={button => { if (button) items.current.set(item.id, button); else items.current.delete(item.id); }}
             onFocus={() => setFocusId(item.id)} onClick={() => open(item.id)}>
-            <span className="knowledge-title" dir="auto" title={display === "cards" ? item.title?.trim() || item.path : undefined}>{item.title?.trim() || item.path}</span>
+            <span className="knowledge-title" dir="auto" title={display === "cards" ? displayTitle(item) : undefined}>{displayTitle(item)}</span>
             <span className={`knowledge-standing standing-${item.standing}`}>{standingLabel(item.standing)}</span>
             {display === "cards" && item.snippet
               ? <span className="knowledge-snippet">{item.snippet}</span>
@@ -214,7 +215,7 @@ export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: Use
         <section aria-label="Knowledge document" className="knowledge-document">
           {error && <p role="alert">{error}</p>}
           {reading && <>
-            <PanelContentHeader title={showingHistory ? "History" : reading.document.title?.trim() || reading.document.path} />
+            <PanelContentHeader title={showingHistory ? "History" : displayTitle(reading.document)} />
             {showingHistory ? <>
               <h3>Revisions</h3>
               <ul className="knowledge-history">
@@ -242,8 +243,8 @@ export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: Use
               </div>}
               <h3>Links</h3>
               <ul className="knowledge-links">
-                {reading.links.outgoing.map(link => <li key={`o-${link.rel}-${link.document.id}`}>{link.rel} → <button type="button" onClick={() => open(link.document.id)}>{link.document.title?.trim() || link.document.path}</button> <em>{standingLabel(link.document.standing)}</em></li>)}
-                {reading.links.backlinks.map(link => <li key={`b-${link.rel}-${link.document.id}`}><button type="button" onClick={() => open(link.document.id)}>{link.document.title?.trim() || link.document.path}</button> {link.rel} → this <em>{standingLabel(link.document.standing)}</em></li>)}
+                {reading.links.outgoing.map(link => <li key={`o-${link.rel}-${link.document.id}`}>{link.rel} → <button type="button" onClick={() => open(link.document.id)}>{displayTitle(link.document)}</button> <em>{standingLabel(link.document.standing)}</em></li>)}
+                {reading.links.backlinks.map(link => <li key={`b-${link.rel}-${link.document.id}`}><button type="button" onClick={() => open(link.document.id)}>{displayTitle(link.document)}</button> {link.rel} → this <em>{standingLabel(link.document.standing)}</em></li>)}
                 {reading.links.unresolved.map(link => <li key={`u-${link.rel}-${link.target}`}>{link.rel} → {link.target} <em>unresolved</em></li>)}
                 {reading.links.outgoing.length + reading.links.backlinks.length + reading.links.unresolved.length === 0 && <li>No links.</li>}
               </ul>

@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import type { ThreadCommand } from "./api";
 import { MarkdownView } from "./MarkdownView";
 import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
+import { displayTitle } from "./display-title.mjs";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import "./lifecycle-panel.css";
 /** Why the work is waiting, derived by Studio from stored state. */
@@ -50,9 +51,9 @@ export function TeamWorkSummary({ work, decisions = [], proposals = [], members 
       {work?.state && <MarkdownView compact content={`${work.state}${work.progress ? ` · ${work.progress}` : ""}`} />}
       {work?.attention?.waitingFor && !shownElsewhere(work.attention.waitingFor) && <p>{work.attention.waitingFor.message}</p>}
       {work?.scopeBinding && <EvidenceDisclosure label={`Delivery baseline · revision ${work.scopeBinding.revision.slice(0, 8)}`}>
-        <p>Scope: {work.scopeBinding.scope.title || work.scopeBinding.scope.path}</p>
-        {work.scopeBinding.decisions.map(d => <p key={d.path}>Decision: {d.title || d.path}</p>)}
-        {work.scopeBinding.method.map(d => <p key={d.path}>Method: {d.title || d.path}</p>)}
+        <p>Scope: {displayTitle(work.scopeBinding.scope)}</p>
+        {work.scopeBinding.decisions.map(d => <p key={d.path}>Decision: {displayTitle(d)}</p>)}
+        {work.scopeBinding.method.map(d => <p key={d.path}>Method: {displayTitle(d)}</p>)}
       </EvidenceDisclosure>}
       {work?.deliveries?.filter(delivery => delivery.state === "exhausted").map(delivery => <p key={delivery.id}>Message delivery paused after {delivery.attempts} {delivery.attempts === 1 ? "attempt" : "attempts"}. An authorized teammate can retry this delivery through their connected agent.</p>)}
       {work?.questions.map(question => <div key={question.id} className="grid gap-1">
@@ -74,7 +75,7 @@ export function TeamWorkSummary({ work, decisions = [], proposals = [], members 
       {error && <p role="alert">{error}</p>}
       {decisions.length > 0 && <EvidenceDisclosure label={`Accepted guidance (${decisions.length})`}>
         {decisions.map(decision => <dl key={decision.fileId}>
-          <dt>Record</dt><dd>{decision.title || decision.path}</dd>
+          <dt>Record</dt><dd>{displayTitle(decision)}</dd>
           <dt>Path</dt><dd>{decision.path}</dd>
           {decision.appliesTo?.length ? <><dt>Applies to</dt><dd>{decision.appliesTo.join(", ")}</dd></> : null}
           <dt>At revision</dt><dd>{decision.revision}</dd>
