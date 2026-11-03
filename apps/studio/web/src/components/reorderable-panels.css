@@ -238,7 +238,7 @@
   padding-inline: var(--chat-content-inset);
   padding-bottom: 0;
 }
-.workspace-panes [data-panel-id="chat"] .chat-composer {
+.workspace-panes [data-panel-id="chat"] .conversation > .chat-composer {
   margin-inline: calc(-1 * var(--chat-content-inset));
 }
 .workspace-panes [data-panel-id="chat"] .page-header {
