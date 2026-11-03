@@ -72,6 +72,22 @@ pub(crate) fn expected_members(
     Ok(members)
 }
 
+/// Describe the memberships removal revokes. A binding enrolled before policy
+/// principals were stored owns the broker subject the retired signer derived.
+fn removal_members(
+    binding: &Binding,
+    deployment_profile: DeploymentProfile,
+) -> Result<Vec<WorkspaceMember>, ApiError> {
+    if !binding.policy_principal.is_empty() {
+        return expected_members(binding, true, deployment_profile);
+    }
+    let legacy = Binding {
+        policy_principal: format!("tenant:{}:network-policy", binding.tenant_id),
+        ..binding.clone()
+    };
+    expected_members(&legacy, true, deployment_profile)
+}
+
 /// Verify exact subjects and roles while preserving observed membership metadata.
 pub(crate) fn verify_members(
     binding: &Binding,
@@ -170,7 +186,7 @@ pub(super) async fn verify_removal(
     binding: &Binding,
     deployment_profile: DeploymentProfile,
 ) -> Result<bool, ApiError> {
-    let expected = expected_members(binding, true, deployment_profile)?;
+    let expected = removal_members(binding, deployment_profile)?;
     let workspace = match client
         .get_workspace(GetWorkspaceRequest {
             name: binding.workspace_id.clone(),
@@ -207,7 +223,7 @@ pub(crate) async fn remove_members(
     if !verify_removal(client, binding, deployment_profile).await? {
         return Ok(());
     }
-    for member in expected_members(binding, true, deployment_profile)? {
+    for member in removal_members(binding, deployment_profile)? {
         let removed = client
             .remove_workspace_member(RemoveWorkspaceMemberRequest {
                 workspace_scope: scope(&binding.workspace_id),

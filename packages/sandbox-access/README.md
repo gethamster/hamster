@@ -433,4 +433,6 @@ The provisioner verifies workspace ownership, revokes its workload memberships,
 and queues deletion of at most 100 owned sandboxes per request. It returns
 `workspace_cleanup_pending` until the gateway reports no remaining sandboxes;
 retries then remove the template, memberships, workspace and stored binding.
-Without `cascade=true`, nonempty workspaces remain protected.
+Without `cascade=true`, nonempty workspaces remain protected. A binding enrolled
+before the policy principal was stored is torn down without re-enrollment: its
+broker is the retired local signer's deterministic subject.
