@@ -22,14 +22,20 @@ pub fn router() -> Router<AppState> {
             post(set_active),
         )
         .route("/api/v1/identity/{org}/providers", post(create_provider))
-        .route("/api/v1/identity/me/passkeys", post(register_passkey))
+        .route(
+            "/api/v1/identity/me/passkeys",
+            get(list_passkeys).post(register_passkey),
+        )
         .route("/api/v1/identity/me/passkeys/{id}", post(verify_passkey))
         .route(
             "/api/v1/identity/me/password",
             get(password_status).post(change_password),
         )
         .route("/api/v1/identity/me/password-policy", get(password_policy))
-        .route("/api/v1/identity/me/totp", post(register_totp))
+        .route(
+            "/api/v1/identity/me/totp",
+            get(totp_status).post(register_totp),
+        )
         .route("/api/v1/identity/me/totp/verify", post(verify_totp))
 }
 async fn authorize(s: &AppState, u: &CurrentUser, org: Uuid) -> AppResult<ZitadelClient> {
@@ -468,6 +474,14 @@ async fn password_status(State(s): State<AppState>, u: CurrentUser) -> AppResult
     Ok(Json(
         json!({"configured":z.password_configured(&sub).await?}),
     ))
+}
+async fn list_passkeys(State(s): State<AppState>, u: CurrentUser) -> AppResult<Json<Value>> {
+    let (z, sub) = own_subject_read(&s, &u).await?;
+    Ok(Json(json!({"passkeys":z.passkeys(&sub).await?})))
+}
+async fn totp_status(State(s): State<AppState>, u: CurrentUser) -> AppResult<Json<Value>> {
+    let (z, sub) = own_subject_read(&s, &u).await?;
+    Ok(Json(json!({"configured":z.totp_configured(&sub).await?})))
 }
 async fn password_policy(State(s): State<AppState>, u: CurrentUser) -> AppResult<Json<Value>> {
     let (z, _) = own_subject_read(&s, &u).await?;

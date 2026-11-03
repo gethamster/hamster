@@ -270,6 +270,27 @@ impl ZitadelClient {
         .await
     }
     pub async fn password_configured(&self, subject: &str) -> AppResult<bool> {
+        self.authentication_method_configured(
+            subject,
+            "AUTHENTICATION_METHOD_TYPE_PASSWORD",
+            "Password settings are unavailable.",
+        )
+        .await
+    }
+    pub async fn totp_configured(&self, subject: &str) -> AppResult<bool> {
+        self.authentication_method_configured(
+            subject,
+            "AUTHENTICATION_METHOD_TYPE_TOTP",
+            "Authenticator settings are unavailable.",
+        )
+        .await
+    }
+    async fn authentication_method_configured(
+        &self,
+        subject: &str,
+        method: &str,
+        unavailable: &str,
+    ) -> AppResult<bool> {
         let methods = self
             .request(
                 HttpMethod::GET,
@@ -279,12 +300,30 @@ impl ZitadelClient {
             .await?;
         match methods.get("authMethodTypes") {
             None => Ok(false),
-            Some(Value::Array(methods)) => Ok(methods
+            Some(Value::Array(methods)) => Ok(methods.iter().any(|m| m.as_str() == Some(method))),
+            _ => Err(AppError::Unavailable(unavailable.into())),
+        }
+    }
+    /// The subject's registered passkeys as `{id, name}`; the provider lists ready ones only.
+    pub async fn passkeys(&self, subject: &str) -> AppResult<Vec<Value>> {
+        let unavailable = || AppError::Unavailable("Passkeys are unavailable.".into());
+        let value = self
+            .request(
+                HttpMethod::POST,
+                &format!("/v2/users/{}/passkeys/_search", segment(subject)?),
+                Some(json!({})),
+            )
+            .await?;
+        match value.get("result") {
+            None => Ok(Vec::new()),
+            Some(Value::Array(items)) => items
                 .iter()
-                .any(|method| method.as_str() == Some("AUTHENTICATION_METHOD_TYPE_PASSWORD"))),
-            _ => Err(AppError::Unavailable(
-                "Password settings are unavailable.".into(),
-            )),
+                .map(|item| {
+                    let id = item["id"].as_str().ok_or_else(unavailable)?;
+                    Ok(json!({"id":id,"name":item["name"].as_str().unwrap_or_default()}))
+                })
+                .collect(),
+            _ => Err(unavailable()),
         }
     }
     pub async fn authenticate_password(&self, login: &str, password: &str) -> AppResult<Value> {

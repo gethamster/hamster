@@ -143,3 +143,64 @@ fn signup_password_policy_rejection_is_actionable() {
         "The new password must contain an uppercase letter."
     );
 }
+
+#[tokio::test]
+async fn security_settings_read_only_the_subject_factors() -> anyhow::Result<()> {
+    let app = Router::new().fallback(|request: axum::extract::Request| async move {
+        let value = match (request.method().as_str(), request.uri().path()) {
+            ("POST", "/v2/users/with-factors/passkeys/_search") => json!({"result":[
+                {"id":"passkey-1","state":"AUTH_FACTOR_STATE_READY","name":"MacBook"},
+                {"id":"passkey-2","state":"AUTH_FACTOR_STATE_READY"},
+            ]}),
+            ("GET", "/v2/users/with-factors/authentication_methods") => json!({"authMethodTypes":[
+                "AUTHENTICATION_METHOD_TYPE_PASSKEY","AUTHENTICATION_METHOD_TYPE_TOTP",
+            ]}),
+            ("POST", "/v2/users/without-factors/passkeys/_search") => json!({"details":{}}),
+            ("GET", "/v2/users/without-factors/authentication_methods") => json!({}),
+            ("POST", "/v2/users/malformed/passkeys/_search") => {
+                json!({"result":[{"name":"No id"}]})
+            }
+            _ => return (StatusCode::NOT_FOUND, Json(json!({}))),
+        };
+        (StatusCode::OK, Json(value))
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let mut credential = tempfile::NamedTempFile::new()?;
+    writeln!(credential, "disposable-provider-fixture-service-token")?;
+    let z = ZitadelClient::new(IdentityConfig {
+        api_url: origin.clone(),
+        issuer: origin,
+        service_token_file: credential.path().into(),
+        service_key_file: None,
+        client_id: "fixture-client".into(),
+        client_secret_file: None,
+        org_id: "fixture-org".into(),
+        project_id: String::new(),
+        hosted: false,
+        bootstrap_subject: None,
+        setup_token_file: None,
+    })?;
+    assert_eq!(
+        z.passkeys("with-factors").await?,
+        vec![
+            json!({"id":"passkey-1","name":"MacBook"}),
+            json!({"id":"passkey-2","name":""}),
+        ]
+    );
+    assert!(z.totp_configured("with-factors").await?);
+    assert!(!z.password_configured("with-factors").await?);
+    assert!(z.passkeys("without-factors").await?.is_empty());
+    assert!(!z.totp_configured("without-factors").await?);
+    assert!(matches!(
+        z.passkeys("malformed").await,
+        Err(AppError::Unavailable(_))
+    ));
+    assert!(
+        z.passkeys("../with-factors").await.is_err(),
+        "subjects stay one path segment"
+    );
+    server.abort();
+    Ok(())
+}
