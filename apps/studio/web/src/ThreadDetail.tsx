@@ -32,6 +32,7 @@ import { Panel, ReorderablePanels } from "./components/ReorderablePanels";
 import { usePageScrollReset } from "./components/PageShell";
 import { ChatComposer } from "./components/ChatComposer";
 import { MessageBubble } from "./components/MessageBubble";
+import { sameMessageAuthor } from "./message-author.mjs";
 import { PanelAddAction } from "./components/PanelAddAction";
 import { PanelActions } from "./components/PanelActions";
 import { PageHeader } from "./components/PageHeader";
@@ -354,6 +355,7 @@ export function Detail({
                   index: number,
                 ) => (
                   <MessageBubble
+                    showAuthor={!sameMessageAuthor(displayedConversation.messages[index - 1], m)}
                     assistant={m.assistant}
                     author={
                       m.sourceId && m.sourceId !== conversation.id
