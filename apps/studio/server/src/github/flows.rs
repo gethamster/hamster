@@ -150,19 +150,42 @@ pub(super) async fn callback(
     user: CurrentUser,
     Query(input): Query<Callback>,
 ) -> Response {
+    // Return to the settings page that started the flow: an organization's
+    // installations, or the member's own account link.
+    let scope = match organization_flow(&state, &user, input.state.as_deref()).await {
+        Ok(true) => "&githubScope=organization",
+        _ => "",
+    };
     let location = match complete(&state, &user, input).await {
-        Ok(Next::Done) => "/?githubConnected=1".to_owned(),
+        Ok(Next::Done) => format!("/?githubConnected=1{scope}"),
         Ok(Next::Authorize(url)) => url,
-        Err(AppError::Conflict(_)) => "/?githubConnectionError=conflict".into(),
-        Err(AppError::Forbidden) => "/?githubConnectionError=forbidden".into(),
-        Err(AppError::LoginExpired) => "/?githubConnectionError=expired".into(),
-        Err(AppError::NotFound) => "/?githubConnectionError=not-installed".into(),
+        Err(AppError::Conflict(_)) => format!("/?githubConnectionError=conflict{scope}"),
+        Err(AppError::Forbidden) => format!("/?githubConnectionError=forbidden{scope}"),
+        Err(AppError::LoginExpired) => format!("/?githubConnectionError=expired{scope}"),
+        Err(AppError::NotFound) => format!("/?githubConnectionError=not-installed{scope}"),
         Err(error) => {
             tracing::warn!(%error, "GitHub connection failed");
-            "/?githubConnectionError=failed".into()
+            format!("/?githubConnectionError=failed{scope}")
         }
     };
     Redirect::to(&location).into_response()
+}
+
+/// Whether the callback's flow belongs to an organization's installations.
+async fn organization_flow(
+    state: &AppState,
+    user: &CurrentUser,
+    flow: Option<&str>,
+) -> AppResult<bool> {
+    let Some(flow) = flow else { return Ok(false) };
+    Ok(sqlx::query_scalar(
+        "SELECT org_id IS NOT NULL FROM github_flows WHERE state_hash=$1 AND user_id=$2",
+    )
+    .bind(hash(flow))
+    .bind(user.user_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .unwrap_or(false))
 }
 
 enum Next {
