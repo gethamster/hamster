@@ -33,7 +33,6 @@ pub(super) async fn complete(
     let op = text(args, "operationId", 128)?;
     crate::integrations::operations::validate_operation(op)?;
     let summary = text(args, "summary", 4000)?;
-    let validation = text(args, "validation", 8000)?;
     let row = sqlx::query("SELECT w.project_id,w.scope_binding,p.issuer,p.subject FROM team_work w JOIN agent_principals p ON p.id=w.agent_principal_id WHERE w.thread_id=$1 AND w.org_id=$2 AND w.actor_id=$3 AND p.state='active'")
         .bind(binding.thread).bind(context.organization_id).bind(context.actor_id).fetch_one(&mut **tx).await?;
     let project: Uuid = row.get("project_id");
@@ -47,15 +46,11 @@ pub(super) async fn complete(
             "Resolve outstanding questions and coding attempts before completing.".into(),
         ));
     }
+    let runs = validation::cited(tx, binding.thread, args).await?;
+    let cited: Vec<&Value> = runs.iter().map(|run| &run["operationId"]).collect();
     let fingerprint = hex::encode(Sha256::digest(
-        serde_json::to_vec(&json!([
-            op,
-            summary,
-            validation,
-            binding.generation,
-            &scope
-        ]))
-        .map_err(anyhow::Error::from)?,
+        serde_json::to_vec(&json!([op, summary, cited, binding.generation, &scope]))
+            .map_err(anyhow::Error::from)?,
     ));
     let prior = sqlx::query("SELECT id,data FROM resources WHERE parent_id=$1 AND org_id=$2 AND kind='document' AND data->>'deliveryOperationId'=$3")
         .bind(binding.thread).bind(context.organization_id).bind(op).fetch_optional(&mut **tx).await?;
@@ -79,12 +74,13 @@ pub(super) async fn complete(
             .map_err(AppError::from)
     };
     let content = format!(
-        "---\nid: {file}\ntype: Result\ntitle: Delivery result\nsupabuild:\n  links:\n    - rel: references\n      target: {}\ndelivery:\n  thread_id: {}\n  generation: {}\n  principal: {}\n  scope_revision: {}\n---\n# Delivery result\n\nThis result was reported by the bound Delivery agent. Publication does not accept or approve the work.\n\n## Result\n\n{summary}\n\n## Validation reported by Delivery\n\n{validation}\n",
+        "---\nid: {file}\ntype: Result\ntitle: Delivery result\nsupabuild:\n  links:\n    - rel: references\n      target: {}\ndelivery:\n  thread_id: {}\n  generation: {}\n  principal: {}\n  scope_revision: {}\n---\n# Delivery result\n\nThis result was reported by the bound Delivery agent. Publication does not accept or approve the work.\n\n## Result\n\n{summary}\n\n## Validation recorded by System\n\nEach command below was executed by the thread environment's runtime, which recorded its exit code, code revision and toolchain.\n\n{}",
         yaml(&scope["scope"]["fileId"])?,
         binding.thread,
         binding.generation,
         yaml(&principal)?,
-        yaml(&scope["revision"])?
+        yaml(&scope["revision"])?,
+        validation::markdown(&runs)
     );
     let publication = format!(
         "team-result:{}",
@@ -103,7 +99,7 @@ pub(super) async fn complete(
     .await?;
     // The result inherits its thread's visibility, including private work. It is
     // never widened to everyone who can read the containing project.
-    let data = json!({"format":"okf","fileId":file,"projectId":project,"title":"Delivery result","path":path,"revision":revision,"contentSha256":hex::encode(Sha256::digest(content.as_bytes())),"deleted":false,"deliveryOperationId":op,"deliveryRequestSha256":fingerprint,"deliveryPrincipal":principal,"deliveryGeneration":binding.generation,"scopeRevision":scope["revision"]});
+    let data = json!({"format":"okf","fileId":file,"projectId":project,"title":"Delivery result","path":path,"revision":revision,"contentSha256":hex::encode(Sha256::digest(content.as_bytes())),"deleted":false,"deliveryOperationId":op,"deliveryRequestSha256":fingerprint,"deliveryPrincipal":principal,"deliveryGeneration":binding.generation,"scopeRevision":scope["revision"],"validationRuns":runs});
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,data) VALUES($1,$2,$3,$4,'document',$5,$6) ON CONFLICT(id) DO NOTHING")
         .bind(file).bind(context.organization_id).bind(project).bind(binding.thread).bind(context.actor_id).bind(data).execute(&mut **tx).await?;
     // Storage I/O must not outlive the current principal, generation or grant.

@@ -81,3 +81,7 @@ object_store = { path = "vendor/object_store" }
 [[test]]
 name = "model_federation"
 path = "evals/model_federation.rs"
+
+[[test]]
+name = "validation_evidence"
+path = "evals/validation_evidence.rs"

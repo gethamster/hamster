@@ -958,7 +958,9 @@ pub struct Progress {
 pub struct Complete {
     pub operation_id: String,
     pub summary: String,
-    pub validation: String,
+    /// Operation IDs of passing system_validation_run records. Validation is
+    /// what the runtime recorded, never a description written here.
+    pub validation_runs: Vec<String>,
 }
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
