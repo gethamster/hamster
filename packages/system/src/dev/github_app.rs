@@ -96,9 +96,9 @@ pub fn manifest(options: &Options) -> Value {
         "url": options.origins[0],
         "redirect_url": format!("http://127.0.0.1:{CALLBACK_PORT}/created"),
         "callback_urls": callbacks,
-        "setup_url": callbacks[0],
-        "setup_on_update": true,
-        "request_oauth_on_install": true,
+        // One App may serve several Studios, so installing never redirects to
+        // one of them; each Studio connects installations through OAuth.
+        "request_oauth_on_install": false,
         "public": false,
         "hook_attributes": {"url": format!("{}/api/v1/github/webhook", options.origins[0]), "active": false},
         "default_permissions": {"contents": "write", "pull_requests": "write", "metadata": "read"},
@@ -271,7 +271,8 @@ mod tests {
                 "http://localhost:28765/api/v1/github/callback"
             ])
         );
-        assert_eq!(manifest["request_oauth_on_install"], true);
+        assert_eq!(manifest["request_oauth_on_install"], false);
+        assert!(manifest.get("setup_url").is_none());
         assert_eq!(manifest["hook_attributes"]["active"], false);
         assert_eq!(
             manifest["default_permissions"],

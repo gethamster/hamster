@@ -7,6 +7,7 @@ export type GitHubProjectRepository = GitHubRepository & { projectId: string };
 export type GitHubOrganizationData = {
   configured: boolean;
   appSlug: string | null;
+  installUrl: string | null;
   installations: GitHubInstallation[];
   repositories: GitHubRepository[];
   repositoriesUnavailable: boolean;
@@ -20,7 +21,7 @@ export const loadGitHubAccount = (signal?: AbortSignal) => request<GitHubAccount
 export const linkGitHubAccount = () => request<{ redirectUrl: string }>('/api/v1/github/account/link', { method: 'POST' });
 export const unlinkGitHubAccount = () => request<void>('/api/v1/github/account', { method: 'DELETE' });
 export const loadGitHubOrganization = (org: string, signal?: AbortSignal) => request<GitHubOrganizationData>(`${admin(org)}/github`, { signal });
-export const installGitHubApp = (org: string) => request<{ redirectUrl: string }>(`${admin(org)}/github/installations`, { method: 'POST' });
+export const connectGitHubInstallations = (org: string) => request<{ redirectUrl: string }>(`${admin(org)}/github/installations`, { method: 'POST' });
 export const disconnectGitHubInstallation = (org: string, installation: number) => request<void>(`${admin(org)}/github/installations/${installation}`, { method: 'DELETE' });
 export const selectProjectRepositories = (org: string, project: string, repositories: { installationId: number; repositoryId: number }[]) =>
   request<{ projectId: string; repositories: string[] }>(`${admin(org)}/projects/${project}/repositories`, { method: 'PUT', body: JSON.stringify({ repositories }) });
@@ -45,4 +46,5 @@ export const gitHubErrorMessage = (code: string | null) => ({
   forbidden: 'Your GitHub account can’t access that installation, or you can’t manage this organization.',
   expired: 'That GitHub connection attempt expired. Start again.',
   conflict: 'That GitHub connection conflicts with an existing one.',
+  'not-installed': 'Your GitHub account can’t access any installation of the App yet. Install it on GitHub first, then connect.',
 }[code ?? ''] ?? 'Connecting GitHub failed. Try again.');

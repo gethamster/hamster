@@ -133,7 +133,9 @@ pub(super) async fn install(
         .check(user.user_id, org, org, "manage_org")
         .await?;
     let flow = start(&state, user.user_id, Some(org), None).await?;
-    Ok(no_store(json!({"redirectUrl": app.install_url(&flow)})))
+    Ok(no_store(
+        json!({"redirectUrl": app.authorize_url(&flow, &redirect_uri(&state))}),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -154,6 +156,7 @@ pub(super) async fn callback(
         Err(AppError::Conflict(_)) => "/?githubConnectionError=conflict".into(),
         Err(AppError::Forbidden) => "/?githubConnectionError=forbidden".into(),
         Err(AppError::LoginExpired) => "/?githubConnectionError=expired".into(),
+        Err(AppError::NotFound) => "/?githubConnectionError=not-installed".into(),
         Err(error) => {
             tracing::warn!(%error, "GitHub connection failed");
             "/?githubConnectionError=failed".into()
@@ -205,16 +208,32 @@ async fn complete(state: &AppState, user: &CurrentUser, input: Callback) -> AppR
         .execute(&state.pool)
         .await?;
     tracing::info!(member = %user.user_id, "linked GitHub account");
-    if let (Some(org), Some(installation)) = (org, installation) {
-        connect_installation(
-            state,
-            app,
-            user.user_id,
-            org,
-            installation,
-            &token.access_token,
-        )
-        .await?;
+    if let Some(org) = org {
+        // Connect the installation GitHub named, or every installation of the
+        // App this member can access on GitHub.
+        let installations = match installation {
+            Some(id) => vec![id],
+            None => app
+                .user_installations(&token.access_token)
+                .await?
+                .into_iter()
+                .filter_map(|id| i64::try_from(id).ok())
+                .collect(),
+        };
+        if installations.is_empty() {
+            return Err(AppError::NotFound);
+        }
+        for installation in installations {
+            connect_installation(
+                state,
+                app,
+                user.user_id,
+                org,
+                installation,
+                &token.access_token,
+            )
+            .await?;
+        }
     }
     Ok(Next::Done)
 }
@@ -228,7 +247,7 @@ async fn connect_installation(
     user_token: &str,
 ) -> AppResult<()> {
     let id = u64::try_from(installation).map_err(|_| AppError::Forbidden)?;
-    if !app.user_can_access(user_token, id).await? {
+    if !app.user_installations(user_token).await?.contains(&id) {
         return Err(AppError::Forbidden);
     }
     let found = app.installation(id).await?;

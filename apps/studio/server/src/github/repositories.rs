@@ -82,6 +82,7 @@ pub(super) async fn overview(
         "configured": app.is_some(),
         "projects": projects.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>(),
         "appSlug": app.map(|app| app.slug.clone()),
+        "installUrl": app.map(|app| app.install_url()),
         "installations": connected.iter().map(|(id, login, kind)| json!({"id": id, "account": login, "accountType": kind})).collect::<Vec<_>>(),
         "repositories": repositories,
         "repositoriesUnavailable": unavailable,

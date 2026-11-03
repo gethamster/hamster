@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { FolderGit2, GitBranch, RefreshCw } from 'lucide-react';
-import { Button } from './components/ui/button';
+import { Button, buttonVariants } from './components/ui/button';
 import { PanelContentHeader } from './components/PanelContentHeader';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import {
-  disconnectGitHubInstallation, gitHubErrorMessage, installGitHubApp, linkGitHubAccount, loadGitHubAccount,
+  connectGitHubInstallations, disconnectGitHubInstallation, gitHubErrorMessage, linkGitHubAccount, loadGitHubAccount,
   loadGitHubOrganization, selectProjectRepositories, takeGitHubCallbackResult, unlinkGitHubAccount,
   type GitHubAccountData, type GitHubOrganizationData,
 } from './github';
@@ -15,7 +15,7 @@ function useAction() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const mounted = useRef(true);
-  useEffect(() => () => { mounted.current = false; }, []);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   async function act(operation: () => Promise<void>, done = '') {
     if (busy) return;
     setBusy(true); setError(''); setNotice('');
@@ -105,7 +105,11 @@ export function GitHubOrganization({ orgId }: { orgId: string }) {
         {data.installations.length > 0 && <DividedList>{data.installations.map(item => <DetailRow key={item.id} icon={<GitBranch size={16} />} title={item.account}
           meta={item.accountType}
           actions={<Button variant="ghost" size="sm" disabled={busy} onClick={() => void act(async () => { await disconnectGitHubInstallation(orgId, item.id); await refresh(); }, `${item.account} disconnected.`)}>Disconnect</Button>} />)}</DividedList>}
-        <div><Button size="sm" variant="secondary" disabled={busy} onClick={() => void act(async () => { window.location.assign((await installGitHubApp(orgId)).redirectUrl); })}>Install on GitHub</Button></div>
+        <div className="flex flex-wrap gap-2">
+          {data.installUrl && <a className={buttonVariants({ size: 'sm', variant: 'ghost' })} href={data.installUrl} target="_blank" rel="noreferrer">Install on GitHub</a>}
+          <Button size="sm" variant="secondary" disabled={busy} onClick={() => void act(async () => { window.location.assign((await connectGitHubInstallations(orgId)).redirectUrl); })}>Connect installations</Button>
+        </div>
+        <p className="text-xs text-muted-foreground">Install the App on GitHub for the accounts and repositories you want, then connect: Studio adds every installation your GitHub account can access.</p>
         {data.repositoriesUnavailable && <p role="alert" className="text-sm text-destructive">Some installations' repositories couldn't be loaded from GitHub.</p>}
       </div>
       <div className="grid gap-2">

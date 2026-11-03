@@ -109,13 +109,11 @@ impl GitHubApp {
         format!("{}/login/oauth/access_token", self.web)
     }
 
-    pub fn install_url(&self, state: &str) -> String {
-        format!(
-            "{}/apps/{}/installations/new?state={}",
-            self.web,
-            self.slug,
-            urlencode(state)
-        )
+    /// Where an organization manager installs the App on GitHub. One App may
+    /// serve several Studios, so installing never returns to a particular one;
+    /// connecting happens afterwards through `authorize_url`.
+    pub fn install_url(&self) -> String {
+        format!("{}/apps/{}/installations/new", self.web, self.slug)
     }
 
     pub fn authorize_url(&self, state: &str, redirect: &str) -> String {
@@ -267,8 +265,9 @@ impl GitHubApp {
         serde_json::from_value(value).map_err(|_| unavailable())
     }
 
-    /// Whether the member's GitHub account can access this App installation.
-    pub async fn user_can_access(&self, token: &str, installation: u64) -> AppResult<bool> {
+    /// The App installations the member's GitHub account can access.
+    pub async fn user_installations(&self, token: &str) -> AppResult<Vec<u64>> {
+        let mut all = Vec::new();
         for page in 1..=10 {
             let value = self
                 .send(
@@ -284,14 +283,13 @@ impl GitHubApp {
                 .as_array()
                 .map(|list| list.iter().filter_map(|i| i["id"].as_u64()).collect())
                 .unwrap_or_default();
-            if ids.contains(&installation) {
-                return Ok(true);
-            }
-            if ids.len() < 100 {
+            let done = ids.len() < 100;
+            all.extend(ids);
+            if done {
                 break;
             }
         }
-        Ok(false)
+        Ok(all)
     }
 }
 
