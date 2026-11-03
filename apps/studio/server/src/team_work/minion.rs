@@ -710,6 +710,17 @@ async fn replacement_continuation(
         },
     )
     .await?;
+    // Coding sessions run inside the sandbox process, so none from an earlier
+    // generation survives a replacement or restart. Close them after the
+    // recovery record has read them, or completion treats the thread as busy.
+    sqlx::query(&format!(
+        "UPDATE team_coding_attempts SET state='interrupted',updated_at=now() WHERE thread_id=$1 AND generation<$2 AND state IN {}",
+        super::recovery::WRITING
+    ))
+    .bind(thread)
+    .bind(generation)
+    .execute(&mut **tx)
+    .await?;
     let files = if restarted {
         "The sandbox restarted in place, so its files are kept, but the turn in progress when it stopped was interrupted: check the state of your work on disk and rerun validation before completing.".to_owned()
     } else if checkpoint.is_null() {
