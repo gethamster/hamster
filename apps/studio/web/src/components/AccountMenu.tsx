@@ -59,7 +59,7 @@ export function AccountMenu({ orgId, onOrganizationChange, onSettings }: {
         <Menu.Item className="action-menu-item" disabled={pending} closeOnClick={false} onClick={() => void signOut()}>
           <LogOut size={16} aria-hidden="true" />{pending ? "Signing out…" : "Sign out"}
         </Menu.Item>
-        {error && <p className="account-menu-error" role="alert">{error}</p>}
+        {error && <p className="action-menu-error" role="alert">{error}</p>}
       </ActionMenuContent>
     </Menu.Root>
   </div>;
