@@ -14,11 +14,11 @@ export function PinnedNavigationItem({ title, description, tooltip, active, onOp
   return (
     <div className="pinned-nav-item" data-active={active}>
       <Button variant={active ? "secondary" : "ghost"}
-        aria-current={active ? "page" : undefined} aria-label={tooltip || title}
+        aria-current={active ? "page" : undefined} aria-label={tooltip || title} title={tooltip || title}
         className={description ? "nav-row pinned-nav-open record-pin" : "nav-row pinned-nav-open"}
         onClick={onOpen}>
         <span className="pin-copy">
-          <span className="pin-label">{title}</span>
+          <span className="pin-label" dir="auto">{title}</span>
           {description && <span className="pin-description">{description}</span>}
         </span>
       </Button>

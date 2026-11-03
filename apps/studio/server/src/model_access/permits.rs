@@ -85,25 +85,22 @@ async fn reserve_owned(
             cfg.policy.max_output_tokens,
         )
     } else {
-        let budget = Uuid::new_v4();
         let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
-        sqlx::query("INSERT INTO model_interactive_budgets(id,org_id,conversation_id,max_calls,max_input_bytes,max_output_bytes,max_output_tokens,deadline) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(org_id,conversation_id) DO NOTHING")
-   .bind(budget).bind(context.organization_id).bind(conversation).bind(cfg.policy.max_calls).bind(cfg.policy.max_input_bytes).bind(cfg.policy.max_output_bytes).bind(cfg.policy.max_output_tokens).bind(Utc::now()+Duration::seconds(cfg.policy.duration_seconds)).execute(&mut *tx).await?;
-        let row=sqlx::query("SELECT * FROM model_interactive_budgets WHERE org_id=$1 AND conversation_id=$2 FOR UPDATE").bind(context.organization_id).bind(conversation).fetch_one(&mut *tx).await?;
+        let row = interactive_window(
+            &mut tx,
+            cfg,
+            context.organization_id,
+            conversation,
+            "FOR UPDATE",
+        )
+        .await?;
         let budget: Uuid = row.get("id");
-        // A conversation's interactive window rolls forward when it ends: long-lived
-        // conversations (delivery threads run for hours) keep a bounded rate instead of
-        // losing model access for good after their first window.
-        let row = if row.get::<DateTime<Utc>, _>("deadline") <= Utc::now() {
-            sqlx::query("UPDATE model_interactive_budgets SET deadline=now()+make_interval(secs=>$2),max_calls=$3,max_input_bytes=$4,max_output_bytes=$5,max_output_tokens=$6 WHERE id=$1 RETURNING *")
-                .bind(budget).bind(cfg.policy.duration_seconds as f64).bind(cfg.policy.max_calls).bind(cfg.policy.max_input_bytes).bind(cfg.policy.max_output_bytes).bind(cfg.policy.max_output_tokens)
-                .fetch_one(&mut *tx).await?
-        } else {
-            row
-        };
-        let window_start = row.get::<DateTime<Utc>, _>("deadline")
-            - Duration::seconds(cfg.policy.duration_seconds);
-        let totals=sqlx::query(&format!("SELECT {USAGE} FROM model_call_permits WHERE interactive_budget_id=$1 AND created_at>=$2")).bind(budget).bind(window_start).fetch_one(&mut *tx).await?;
+        let totals = sqlx::query(&format!(
+            "SELECT {USAGE} FROM model_call_permits WHERE interactive_budget_id=$1"
+        ))
+        .bind(budget)
+        .fetch_one(&mut *tx)
+        .await?;
         let input = row
             .get::<i64, _>("max_input_bytes")
             .checked_sub(totals.get("input"))
@@ -212,6 +209,48 @@ fn call_deadline(
 ) -> DateTime<Utc> {
     let limit = native_deadline.unwrap_or(now + Duration::minutes(30));
     invocation_deadline.map_or(limit, |deadline| deadline.min(limit))
+}
+
+/// The conversation's current interactive budget window. Windows are immutable rows: when
+/// the latest has ended, the next call opens a new one, so long-lived conversations
+/// (delivery threads run for hours) keep a bounded rate instead of losing model access
+/// after their first window. A per-conversation lock opens at most one window at a time.
+pub(super) async fn interactive_window(
+    conn: &mut PgConnection,
+    cfg: &config::Config,
+    org: Uuid,
+    conversation: Uuid,
+    lock: &'static str,
+) -> AppResult<PgRow> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text,413920577))")
+        .bind(conversation)
+        .execute(&mut *conn)
+        .await?;
+    let latest = format!(
+        "SELECT * FROM model_interactive_budgets WHERE org_id=$1 AND conversation_id=$2 AND deadline>now() ORDER BY deadline DESC LIMIT 1 {lock}"
+    );
+    if let Some(row) = sqlx::query(&latest)
+        .bind(org)
+        .bind(conversation)
+        .fetch_optional(&mut *conn)
+        .await?
+    {
+        return Ok(row);
+    }
+    let p = &cfg.policy;
+    let insert = "INSERT INTO model_interactive_budgets(id,org_id,conversation_id,max_calls,max_input_bytes,max_output_bytes,max_output_tokens,deadline) VALUES($1,$2,$3,$4,$5,$6,$7,now()+make_interval(secs=>$8)) RETURNING *";
+    let row = sqlx::query(insert)
+        .bind(Uuid::new_v4())
+        .bind(org)
+        .bind(conversation)
+        .bind(p.max_calls)
+        .bind(p.max_input_bytes)
+        .bind(p.max_output_bytes)
+        .bind(p.max_output_tokens)
+        .bind(p.duration_seconds as f64)
+        .fetch_one(&mut *conn)
+        .await?;
+    Ok(row)
 }
 
 pub(super) async fn aggregate(
@@ -473,6 +512,7 @@ pub(super) async fn complete(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    crate::telemetry_http::model_call(&row, outcome);
     Ok(json!({"settled":true}))
 }
 

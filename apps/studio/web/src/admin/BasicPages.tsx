@@ -15,7 +15,7 @@ export function BasicPages({ page, data, base, busy, mutate }: PageProps & { pag
   const [adding, setAdding] = useState(false);
   const [connecting, setConnecting] = useState<string | null>(null);
   const [confirmSuspend, setConfirmSuspend] = useState<string | null>(null);
-  const unitName = (id?: string | null) => data.units.find(unit => unit.id === id)?.name || 'Organization';
+  const unitName = (id?: string | null) => id ? data.units.find(unit => unit.id === id)?.name ?? 'Removed business unit' : 'Organization';
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const values = new FormData(event.currentTarget);
@@ -38,7 +38,7 @@ export function BasicPages({ page, data, base, busy, mutate }: PageProps & { pag
       {!data.members.length && <Empty>No people in this organization.</Empty>}
       <DividedList card>{data.members.map(person => <DetailRow key={person.id} icon={<UserRound size={16} />} title={person.name}
         meta={<>{person.email && <span>{person.email} · </span>}{person.active ? (person.kind === 'guest' ? 'Guest' : 'Member') : 'Suspended'}{person.id === session.user.id && ' · You'}</>}
-        actions={person.active ? (person.id !== session.user.id && <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmSuspend(confirmSuspend === person.id ? null : person.id)}>Suspend</Button>) : <Button size="sm" variant="secondary" disabled={busy} onClick={() => void mutate(`${base}/members/${person.id}`, { active: true })}>Restore</Button>}>
+        actions={person.active ? (person.id !== session.user.id && <Button size="sm" variant="ghost" disabled={busy} aria-label={`Suspend ${person.name}`} onClick={() => setConfirmSuspend(confirmSuspend === person.id ? null : person.id)}>Suspend</Button>) : <Button size="sm" variant="secondary" disabled={busy} aria-label={`Restore ${person.name}`} onClick={() => void mutate(`${base}/members/${person.id}`, { active: true })}>Restore</Button>}>
         {confirmSuspend === person.id && <div className="grid gap-3">
           <p className="text-sm">Suspend {person.name}’s access to this organization?</p>
           <div className="flex gap-2"><Button size="sm" variant="destructive" disabled={busy} onClick={async () => { if (await mutate(`${base}/members/${person.id}`, { active: false })) setConfirmSuspend(null); }}>Suspend access</Button><Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmSuspend(null)}>Cancel</Button></div>
@@ -52,7 +52,8 @@ export function BasicPages({ page, data, base, busy, mutate }: PageProps & { pag
     {page === 'projects' && <>
       {data.repositoriesUnavailable && <p role="alert" className="text-sm text-destructive">Repository connections could not be loaded.</p>}
       {!data.projects.length && <Empty>No projects yet.</Empty>}
-      <DividedList card>{data.projects.map(project => <DetailRow key={project.id} icon={<Folder size={16} />} title={project.name} meta={<>{unitName(project.unit_id)}{project.repositoryName && ` · ${project.repositoryName}`}</>} actions={!project.executionConfigured && <Button size="sm" variant="ghost" disabled={busy || !(data.repositories || []).length} onClick={() => setConnecting(connecting === project.id ? null : project.id)}>{connecting === project.id ? 'Cancel' : 'Connect repository'}</Button>}>
+      {/* As in the create form, the repository control appears only when there is a repository to pick. */}
+      <DividedList card>{data.projects.map(project => <DetailRow key={project.id} icon={<Folder size={16} />} title={project.name} meta={<>{unitName(project.unit_id)}{project.repositoryName ? ` · ${project.repositoryName}` : !project.executionConfigured && !data.repositoriesUnavailable && !(data.repositories || []).length ? ' · No repositories' : ''}</>} actions={!project.executionConfigured && (data.repositories || []).length > 0 && <Button size="sm" variant="ghost" disabled={busy} aria-label={connecting === project.id ? undefined : `Connect a repository to ${project.name}`} onClick={() => setConnecting(connecting === project.id ? null : project.id)}>{connecting === project.id ? 'Cancel' : 'Connect repository'}</Button>}>
         {connecting === project.id && <form className="grid gap-3" onSubmit={async event => { event.preventDefault(); const values = new FormData(event.currentTarget); if (await mutate(`${base}/projects/${project.id}/connection`, { repositoryId: formValue(values, 'repository') })) setConnecting(null); }}><fieldset disabled={busy} className="grid gap-3"><Choice label="Repository" name="repository" items={data.repositories || []} /><FormActions busy={busy} label="Connect repository" /></fieldset></form>}
       </DetailRow>)}</DividedList>
     </>}

@@ -398,6 +398,13 @@ pub async fn native_tools(
         "Read an authorized project, thread, document, revision or event page. Do not infer completion from missing evidence."
     );
     tool!(
+        SignalsInvestigation,
+        "system_signals_investigate",
+        "signals.investigate",
+        Signals,
+        "Claim one scoped investigation, query read-only ClickStack tools, or record an evidence-backed result. Preserve operation IDs across retries. This capability cannot initiate repairs or releases."
+    );
+    tool!(
         SignalsInspect,
         "system_signals_inspect",
         "signals.inspect",

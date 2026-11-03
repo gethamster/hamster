@@ -27,6 +27,8 @@ struct Scripted {
     start_fails: Mutex<bool>,
     /// A failing start also leaves access unreachable, as under a 429 burst.
     start_fails_unanswered: Mutex<bool>,
+    /// A create leaves its sandbox failed, as when the workload never serves.
+    create_fails: Mutex<bool>,
 }
 
 impl Scripted {
@@ -62,10 +64,17 @@ impl Placement for Scripted {
     async fn create(&self, _: &Authority, spec: &Create<'_>) -> Result<Sandbox> {
         self.log(format!("create {}", spec.name));
         let id = format!("{}-id", spec.name);
-        self.sandboxes
-            .lock()
-            .unwrap()
-            .insert(spec.name.to_owned(), (id.clone(), Phase::Ready));
+        let mut sandboxes = self.sandboxes.lock().unwrap();
+        ensure!(
+            !sandboxes.contains_key(spec.name),
+            "sandbox '{}' already exists",
+            spec.name
+        );
+        if *self.create_fails.lock().unwrap() {
+            sandboxes.insert(spec.name.to_owned(), (id, Phase::Failed));
+            bail!("OpenShell sandbox failed readiness");
+        }
+        sandboxes.insert(spec.name.to_owned(), (id.clone(), Phase::Ready));
         Ok(Sandbox {
             id,
             phase: Phase::Ready,
@@ -207,6 +216,8 @@ impl Harness {
 fn config(root: &Path, system: &str, identity: &Path) -> Config {
     let policy = system_sandbox_placement_policy::SandboxPolicy::parse("version: 1\n").unwrap();
     Config {
+        workspace_image_revision: None,
+        retain_replaced_workspaces: false,
         root: root.to_owned(),
         sandbox_access: "http://127.0.0.1:1".into(),
         sandbox_workspace: "eval".into(),
@@ -441,6 +452,58 @@ async fn a_lost_thread_without_a_record_is_rebuilt_under_a_new_name() {
     assert_eq!(h.owner.store.records[THREAD].name, "tm-thread1-4");
 }
 
+/// A first launch whose sandbox failed readiness, then the paced retry.
+async fn retried_failed_first_launch(restarts: bool) -> Harness {
+    let mut h = Harness::holding(Held::Nothing, None, vec![lifecycle("activate", 409)]).await;
+    let mut first = desired("run", "requested");
+    first["generation"] = json!(0);
+    *h.placement.create_fails.lock().unwrap() = true;
+    assert!(h.owner.converge(&first).await.is_err());
+    *h.placement.create_fails.lock().unwrap() = false;
+    *h.placement.start_fails.lock().unwrap() = !restarts;
+    let _ = h.owner.converge(&first).await;
+    h
+}
+
+#[tokio::test]
+async fn a_failed_first_launch_is_restarted_under_its_name() {
+    let h = retried_failed_first_launch(true).await;
+    assert_eq!(
+        h.placement.calls(),
+        [
+            format!("create {NAME}"),
+            format!("stop {NAME}"),
+            format!("start {NAME}")
+        ],
+        "the leftover is reconciled, never created again"
+    );
+    let record = &h.owner.store.records[THREAD];
+    assert_eq!(record.name, NAME);
+    assert_eq!(record.sandbox_id.as_deref(), Some("tm-thread1-id"));
+}
+
+#[tokio::test]
+async fn a_failed_first_launch_that_will_not_restart_is_replaced() {
+    let h = retried_failed_first_launch(false).await;
+    assert_eq!(
+        h.placement.calls(),
+        [
+            format!("create {NAME}"),
+            format!("stop {NAME}"),
+            format!("start {NAME}"),
+            format!("delete {NAME}"),
+            "create tm-thread1-1".into()
+        ]
+    );
+    let record = &h.owner.store.records[THREAD];
+    assert_eq!(record.sandbox_id.as_deref(), Some("tm-thread1-1-id"));
+    assert_eq!(
+        record.replaced.len(),
+        1,
+        "the failed launch is kept as replaced"
+    );
+}
+
 // Planned stops.
 
 #[tokio::test]
@@ -471,4 +534,36 @@ async fn a_stop_resumes_after_an_owner_restart() {
         "already acknowledged"
     );
     assert_eq!(h.sent("stopped").await.len(), 1);
+}
+
+#[tokio::test]
+async fn changed_workspace_image_creates_successor_and_retains_old_storage() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let key = workspace_key("project-1");
+    let mut old = h.owner.store.get(THREAD).unwrap().clone();
+    old.kind = Some("workspace".into());
+    h.owner.store.remove(THREAD).unwrap();
+    h.owner.store.put(&key, old).unwrap();
+    let revision = format!("sha256:{}", "a".repeat(64));
+    h.owner.config.workspace_image_revision = Some(revision.clone());
+    h.owner.config.retain_replaced_workspaces = true;
+    // Stop before activation; this test owns no real runtime or provider.
+    assert!(
+        h.owner
+            .provision_workspace(&json!({"projectId":"project-1",
+        "organizationId":"org-1","generation":3}))
+            .await
+            .is_err()
+    );
+    assert_eq!(h.placement.calls(), ["create tw-project1-4"]);
+    let record = h.owner.store.get(&key).unwrap();
+    assert_eq!(record.workspace_image_revision, Some(revision));
+    assert_eq!(record.replaced.len(), 1);
+    h.owner.delete_replaced(&key).await;
+    assert_eq!(
+        h.placement.calls(),
+        ["create tw-project1-4", "stop tm-thread1"]
+    );
+    assert_eq!(h.owner.store.get(&key).unwrap().replaced.len(), 1);
+    assert!(h.placement.sandboxes.lock().unwrap().contains_key(NAME));
 }

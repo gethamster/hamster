@@ -131,6 +131,8 @@ fn chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Result<Co
             secrets::execution(secrets, None).to_string(),
         ),
         ("SYSTEM_AGENT_PROFILE", "local".into()),
+        ("SYSTEM_AGENT_NATIVE_BUDGETS", "1".into()),
+        ("SYSTEM_AGENT_WORKSPACE_WORK", "1".into()),
         ("SYSTEM_AGENT_MODEL_PROVIDER", "vertex".into()),
         ("SYSTEM_AGENT_MODEL_ID", MODEL.into()),
         // The host bridge holds no model credential; Chief reasons in its workspace sandbox.
@@ -158,11 +160,15 @@ fn compile_chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> R
     }
     let work = layout.path("chief");
     secrets::private_dir(&work)?;
-    let _ = fs::remove_dir_all(work.join(".adam"));
+    let compiled = work.join(".adam");
+    secrets::private_dir(&compiled)?;
+    // Refresh only compiler output. Sessions, OAuth state and SQLite journals
+    // belong to the running installation and survive a development restart.
     let copied = Command::new("cp")
         .arg("-R")
-        .arg(source.join(".adam"))
-        .arg(work.join(".adam"))
+        .arg(source.join(".adam/compile"))
+        .arg(source.join(".adam/discovery"))
+        .arg(&compiled)
         .status()?;
     if !copied.success() {
         bail!("copying Chief's compiled definitions failed");
@@ -173,6 +179,9 @@ fn compile_chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> R
 fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command {
     let mut studio = command(&artifacts.studio);
     for name in [
+        "STUDIO_BACKEND_CREDENTIALS_JSON",
+        "STUDIO_SIGNALS_URL",
+        "STUDIO_SIGNALS_DIAGNOSIS_BINDINGS_JSON",
         "STUDIO_ZITADEL_API_URL",
         "STUDIO_OIDC_ISSUER",
         "STUDIO_ZITADEL_SERVICE_KEY_FILE",
@@ -223,6 +232,10 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         ),
         ("STUDIO_HARNESS_URL", agent.clone()),
         ("SYSTEM_TEAM_BIND", format!("127.0.0.1:{}", ports::STUDIO)),
+        (
+            "STUDIO_OTLP_GRPC_ORIGIN",
+            format!("http://127.0.0.1:{}", ports::STUDIO),
+        ),
         ("SYSTEM_TEAM_PUBLIC_ORIGIN", login::origin()),
         (
             "STUDIO_BOOTSTRAP_ORGANIZATION_ID",
@@ -275,6 +288,12 @@ fn owner(layout: &Layout, _secrets: &Secrets, artifacts: &Artifacts) -> Command 
         .args(["--model-provider", "vertex-local"])
         .arg("--snapshots")
         .arg(layout.path("snapshots.json"))
+        .args([
+            "--workspace-image-revision",
+            &artifacts.workspace_image,
+            "--retain-replaced-workspaces",
+            "true",
+        ])
         .args(["--ingress-listen", &ingress])
         .args(["--ingress-url", &format!("http://{ingress}/")])
         .args([
@@ -404,7 +423,6 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
         .args([
             "--public-url",
             &format!("http://127.0.0.1:{}", ports::CHIEF),
-            "--no-schedules",
         ]);
     supervisor.spawn("chief", &mut chief_process)?;
     wait_for(&mut supervisor, "chief", || listening(ports::CHIEF))?;

@@ -1,7 +1,7 @@
 //! Per-project sandbox snapshots: `system snapshot build`.
 //!
 //! A project commits `.system/sandbox.Dockerfile` (`ARG BASE` / `FROM ${BASE}`; the
-//! build context is the repository root). The recipe installs the toolchain and
+//! build context is the committed project tree). The recipe installs the toolchain and
 //! fills dependency caches under `/sandbox` from the lockfiles; a project without a
 //! linked repository also places its source at [`APP_DIR`]. The result is recorded in
 //! a registry file (`snapshots.json`) that sandbox access and the minion owner read.
@@ -13,7 +13,7 @@ use std::{
     io::Write,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 use uuid::Uuid;
 
@@ -24,6 +24,8 @@ pub const APP_DIR: &str = "/usr/local/share/system-minion/app";
 pub const ENTRYPOINT: &str = "/usr/local/bin/system-minion-entry";
 const RECIPE: &str = ".system/sandbox.Dockerfile";
 const BASE_TAG: &str = "system-snapshot-base";
+/// The local repository that names built snapshots, `system-snapshot:<template>`.
+const SNAPSHOT_REPOSITORY: &str = "system-snapshot";
 
 pub const USAGE: &str = "\
   system snapshot build --project <uuid> --repo <path> --base <image> --registry <snapshots.json>
@@ -117,6 +119,23 @@ impl Registry {
         file.sync_all()?;
         fs::rename(&temporary, path)?;
         Ok(())
+    }
+
+    /// Adds or replaces `entry` in the registry file under an exclusive lock, so
+    /// concurrent builds of different projects cannot drop each other's entries.
+    pub fn record(path: &Path, entry: Entry) -> Result<()> {
+        let lock_path = path.with_extension("lock");
+        let lock = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(&lock_path)
+            .with_context(|| format!("open {}", lock_path.display()))?;
+        lock.lock()
+            .with_context(|| format!("lock {}", lock_path.display()))?;
+        // The lock is released when `lock` is dropped.
+        Self::load(path)?.with_entry(entry).save(path)
     }
 }
 
@@ -326,8 +345,8 @@ fn source_id(repo: &Path, paths: Option<&[String]>, allow_dirty: bool) -> Result
     }
     if !allow_dirty {
         bail!(
-            "{} has uncommitted changes in the files the snapshot recipe copies. Commit them \
-             first, or pass --allow-dirty to fingerprint the working files as they are",
+            "{} has uncommitted changes in the snapshot recipe or the files it copies. Commit \
+             them first, or pass --allow-dirty to fingerprint the working files as they are",
             repo.display()
         );
     }
@@ -351,6 +370,67 @@ fn source_id(repo: &Path, paths: Option<&[String]>, allow_dirty: bool) -> Result
         .map(|b| format!("{b:02x}"))
         .collect();
     Ok(format!("{tree}+dirty:{digest}"))
+}
+
+/// The committed tree of the project directory: `HEAD^{tree}` at the top level of a
+/// repository, or `HEAD:<prefix>` for a project inside a larger repository.
+fn project_tree(repo: &Path) -> Result<String> {
+    let prefix = git(repo, &["rev-parse", "--show-prefix"])?;
+    let prefix = prefix.trim().trim_end_matches('/');
+    Ok(if prefix.is_empty() {
+        "HEAD^{tree}".to_owned()
+    } else {
+        format!("HEAD:{prefix}")
+    })
+}
+
+/// Runs `docker build` for the recipe. A clean source builds from `git archive` of
+/// the project's committed tree, so ignored build output (`target/`, `node_modules/`)
+/// is never sent; the fingerprint covers the files the recipe copies from it. A dirty
+/// source (`--allow-dirty`) builds from the working directory.
+fn docker_build(repo: &Path, source: &str, args: &[&str]) -> Result<String> {
+    let mut build = Command::new("docker");
+    build.env("DOCKER_BUILDKIT", "1").arg("build").args(args);
+    if source.contains("+dirty:") {
+        build.arg("-f").arg(repo.join(RECIPE)).arg(repo);
+        return finish(
+            "docker build",
+            build.output().context("docker is required")?,
+        );
+    }
+    // From a subdirectory, `git archive` keeps only that subdirectory's path inside
+    // the tree, which for a subdirectory tree is empty. Run it from the top level.
+    // The fingerprint (`source`) is not a tree-ish; archive the project tree itself.
+    let tree = project_tree(repo)?;
+    let top = git(repo, &["rev-parse", "--show-toplevel"])?;
+    let mut archive = Command::new("git")
+        .arg("-C")
+        .arg(top.trim())
+        .args(["archive", "--format=tar", &tree])
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("git is required")?;
+    let tar = archive.stdout.take().context("git archive output")?;
+    // With a context on stdin, `-f` names the recipe inside the archive.
+    let output = build
+        .args(["-f", RECIPE, "-"])
+        .stdin(tar)
+        .output()
+        .context("docker is required")?;
+    if !archive.wait()?.success() {
+        bail!("`git archive {tree}` failed in {}", repo.display());
+    }
+    finish("docker build", output)
+}
+
+fn finish(what: &str, output: std::process::Output) -> Result<String> {
+    if !output.status.success() {
+        bail!(
+            "`{what}` failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
 }
 
 fn image_exists(reference: &str) -> bool {
@@ -476,7 +556,12 @@ pub fn build(request: &Request) -> Result<Entry> {
     })?;
     let base_id = docker(&["image", "inspect", "--format", "{{.Id}}", &request.base])
         .with_context(|| format!("base image {} is not available locally", request.base))?;
-    let paths = context_paths(&String::from_utf8_lossy(&recipe));
+    // A clean build uses the committed recipe inside the archive, so an uncommitted
+    // recipe must count as a change like the files it copies.
+    let paths = context_paths(&String::from_utf8_lossy(&recipe)).map(|mut paths| {
+        paths.push(RECIPE.to_owned());
+        paths
+    });
     let source = source_id(&repo, paths.as_deref(), request.allow_dirty)?;
     let wanted = Entry {
         project: request.project,
@@ -512,19 +597,21 @@ pub fn build(request: &Request) -> Result<Entry> {
         "==> Building snapshot for project {} ({platform})",
         request.project
     );
-    let recipe_arg = recipe_path.to_string_lossy();
-    let repo_arg = repo.to_string_lossy();
-    let id = docker(&[
-        "build",
-        "--platform",
-        &platform,
-        "-f",
-        &recipe_arg,
-        "--build-arg",
-        &format!("BASE={tag}"),
-        "-q",
-        &repo_arg,
-    ])?;
+    // A tag keeps a local snapshot from being a dangling image that `docker image prune` deletes.
+    let local_tag = format!("{SNAPSHOT_REPOSITORY}:{}", wanted.template);
+    let id = docker_build(
+        &repo,
+        &source,
+        &[
+            "--platform",
+            &platform,
+            "--build-arg",
+            &format!("BASE={tag}"),
+            "-t",
+            &local_tag,
+            "-q",
+        ],
+    )?;
     if !id.starts_with("sha256:") || id.len() != 71 {
         bail!("docker build returned no image id (got `{id}`)");
     }
@@ -534,7 +621,7 @@ pub fn build(request: &Request) -> Result<Entry> {
         None => id,
     };
     let entry = Entry { image, ..wanted };
-    registry.with_entry(entry.clone()).save(&request.registry)?;
+    Registry::record(&request.registry, entry.clone())?;
     println!("snapshot built: {} ({})", entry.template, entry.image);
     Ok(entry)
 }
@@ -545,11 +632,15 @@ pub fn rebuild_stale(registry: &Path, base: &str) -> Result<()> {
     let base_id = docker(&["image", "inspect", "--format", "{{.Id}}", base])
         .with_context(|| format!("base image {base} is not available locally"))?;
     for entry in Registry::load(registry)?.snapshots {
-        if entry.base == base_id {
+        let reason = if entry.base != base_id {
+            "base image changed"
+        } else if !image_exists(&entry.image) {
+            "image is missing"
+        } else {
             continue;
-        }
+        };
         let stale = format!(
-            "snapshot {} (project {}) is built on an old thread image",
+            "snapshot {} (project {}) cannot be used: its {reason}",
             entry.template, entry.project
         );
         let fix = format!(
@@ -560,10 +651,7 @@ pub fn rebuild_stale(registry: &Path, base: &str) -> Result<()> {
         let repo = entry
             .repo
             .with_context(|| format!("{stale} and has no recorded repository. {fix}"))?;
-        eprintln!(
-            "==> Rebuild snapshot {}: base image changed",
-            entry.template
-        );
+        eprintln!("==> Rebuild snapshot {}: {reason}", entry.template);
         build(&Request {
             project: entry.project,
             repo,
@@ -679,6 +767,81 @@ mod tests {
         assert_eq!(placements[0]["image"], "sha256:x");
         assert_eq!(placements[0]["project"], Uuid::from_u128(7).to_string());
         assert!(placements[0].get("fingerprint").is_none());
+    }
+
+    #[test]
+    fn concurrent_records_keep_every_entry() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("snapshots.json");
+        std::thread::scope(|scope| {
+            for n in 0..16u128 {
+                let path = &path;
+                scope.spawn(move || {
+                    Registry::record(path, entry(Uuid::from_u128(n + 1), "sha256:x")).unwrap()
+                });
+            }
+        });
+        assert_eq!(Registry::load(&path).unwrap().snapshots.len(), 16);
+    }
+
+    /// The build context is `git archive` of the project tree. The fingerprint is not a
+    /// tree-ish, so archiving it failed for every committed build (found when #429's
+    /// archive context met #454's path fingerprint).
+    #[test]
+    fn the_committed_project_tree_is_what_git_archive_sends() {
+        let directory = tempfile::tempdir().unwrap();
+        let top = directory.path();
+        let run = |dir: &Path, args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        run(top, &["init", "-q"]);
+        let project = top.join("examples/app");
+        fs::create_dir_all(project.join(".system")).unwrap();
+        fs::write(project.join(RECIPE), "FROM scratch\n").unwrap();
+        fs::write(project.join("Cargo.lock"), "lock\n").unwrap();
+        fs::write(top.join("outside.txt"), "not in the context\n").unwrap();
+        run(top, &["add", "-A"]);
+        run(
+            top,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "x",
+            ],
+        );
+        assert_eq!(project_tree(&project).unwrap(), "HEAD:examples/app");
+        assert_eq!(project_tree(top).unwrap(), "HEAD^{tree}");
+        let archive = Command::new("git")
+            .arg("-C")
+            .arg(top)
+            .args(["archive", "--format=tar", &project_tree(&project).unwrap()])
+            .output()
+            .unwrap();
+        assert!(archive.status.success());
+        let listing = String::from_utf8_lossy(&archive.stdout);
+        assert!(listing.contains(".system/sandbox.Dockerfile") && listing.contains("Cargo.lock"));
+        assert!(!listing.contains("outside.txt"));
+        // The fingerprint string is not something git can archive.
+        let source = source_id(&project, Some(&["Cargo.lock".to_owned()]), false).unwrap();
+        let rejected = Command::new("git")
+            .arg("-C")
+            .arg(top)
+            .args(["archive", "--format=tar", &source])
+            .output()
+            .unwrap();
+        assert!(!rejected.status.success());
     }
 
     #[test]

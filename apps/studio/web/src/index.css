@@ -463,8 +463,9 @@
   .search-input {
     width: 100%;
   }
-  /* Phones: a tighter pill keeps the thread filters on one row at 390px. */
+  /* Phones: a tighter pill keeps the thread filters on one row at 390px; narrower screens scroll the row. */
   .page-tabs { margin-inline-start: calc(var(--space-2) * -1); }
+  .list-panel-toolbar .page-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   .page-tabs button { padding: 0 var(--space-2); }
 }
 

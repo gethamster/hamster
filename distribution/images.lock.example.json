@@ -14,12 +14,12 @@
       "source_revision": "18718650381a2ed0de82d6ec2bc39ccd25ad9ba8"
     },
     "releases": {
-      "image": "us-central1-docker.pkg.dev/horde-fleet/hamster-system/releases@sha256:7d460de5ef12e2c13fda55e0605c42d8c6961770198ed6e13e836ae9421c9766",
-      "source_revision": "e60e7684b37be1a77e32e06e7055f4251428edb0"
+      "image": "us-central1-docker.pkg.dev/horde-fleet/hamster-system/releases@sha256:3ec748ec3194be8d254aff5bc6c2375cf69b24a2721f3edb24e05cbc57a99453",
+      "source_revision": "4377ce8eb3a881f2fbb4767668952c2279daf961"
     },
     "signals": {
-      "image": "us-central1-docker.pkg.dev/horde-fleet/hamster-system/signals@sha256:2ee32c00f62ab821ef7c8e10a190148d0d36875b12b8e2a33ac0ce309729a4af",
-      "source_revision": "a6a852e57fb7ee9ded27e91ffa56432011a839d1"
+      "image": "us-central1-docker.pkg.dev/horde-fleet/hamster-system/signals@sha256:d97c93b5e3091b737844462a3f136e8416f710cafc5c849ea01ff27c5453b659",
+      "source_revision": "070281e1f4e5467ed51aed1b8ea41415178a16b6"
     }
   },
   "ax": {

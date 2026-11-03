@@ -104,6 +104,7 @@ mod tests {
                 horde_token: None,
                 releases_token: None,
                 signals_token: None,
+                signals_diagnosis_token: None,
                 repo: Some("/private/repos/welcome".into()),
             },
         )]);

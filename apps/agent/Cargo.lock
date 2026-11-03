@@ -5575,6 +5575,7 @@ dependencies = [
  "adam-protocol",
  "adam-sandbox",
  "adam-tasks",
+ "adam-tracing",
  "anyhow",
  "async-trait",
  "axum",

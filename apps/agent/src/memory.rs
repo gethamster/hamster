@@ -56,7 +56,10 @@ async fn recall(
             content,
         });
     }
-    if !query.trim().is_empty()
+    // Automation receives its explicitly scoped evidence in the invocation. A
+    // project-wide search exceeds a resource-scoped grant's audience.
+    if authority.automation_grant_id.is_none()
+        && !query.trim().is_empty()
         && budget > 1000
         && authority
             .capabilities

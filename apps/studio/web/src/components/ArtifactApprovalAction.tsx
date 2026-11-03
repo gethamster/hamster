@@ -30,15 +30,15 @@ export function ArtifactApprovalAction({
             <Popover.Popup className="overlay-surface artifact-approver-popup">
               <div role="group" aria-label="Choose approver">
                 {!reviewers.length && (
-                  <Button type="button" variant="ghost" className="artifact-approver-option"
-                    onClick={() => { setOpen(false); onAddReviewer(); }}>Add reviewer</Button>
+                  <button type="button" className="overlay-item artifact-approver-option"
+                    onClick={() => { setOpen(false); onAddReviewer(); }}>Add reviewer</button>
                 )}
                 {reviewers.map((member) => (
-                  <Button key={member.id} type="button" variant="ghost"
-                    className="artifact-approver-option"
+                  <button key={member.id} type="button"
+                    className="overlay-item artifact-approver-option"
                     onClick={() => { setOpen(false); onRequest(member.id); }}>
-                    <span>{member.name}</span>
-                  </Button>
+                    <span className="overlay-item-label">{member.name}</span>
+                  </button>
                 ))}
               </div>
             </Popover.Popup>

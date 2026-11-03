@@ -68,6 +68,17 @@ function persist(scope: string, layout: Layout) {
 }
 /** Panes stack vertically at this width; reorderable-panels.css uses the same breakpoint. */
 export const STACKED_PANES_QUERY = "(max-width: 700px)";
+/** True while panes stack (≤700px); pages use it to show one pane at a time. */
+export function useStackedPanes(): boolean {
+  const [stacked, setStacked] = useState(() => window.matchMedia(STACKED_PANES_QUERY).matches);
+  useEffect(() => {
+    const media = window.matchMedia(STACKED_PANES_QUERY);
+    const update = () => setStacked(media.matches);
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+  return stacked;
+}
 
 const arrowSide: Record<string, Side> = {
   ArrowLeft: "left",
@@ -106,9 +117,7 @@ export function ReorderablePanels({
     (id) => !panels.find((p) => p.props.id === id)?.props.hidden,
   );
   const multiple = visible.length > 1;
-  const [narrow, setNarrow] = useState(
-    () => window.matchMedia(STACKED_PANES_QUERY).matches,
-  );
+  const narrow = useStackedPanes();
   const orientation = narrow ? "vertical" : requested.orientation;
   const container = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -174,12 +183,6 @@ export function ReorderablePanels({
     setTarget(null);
     setResizing(false);
   }
-  useEffect(() => {
-    const media = window.matchMedia(STACKED_PANES_QUERY);
-    const update = () => setNarrow(media.matches);
-    media.addEventListener("change", update);
-    return () => media.removeEventListener("change", update);
-  }, []);
   useEffect(() => {
     cancel();
   }, [scope, orientation]);

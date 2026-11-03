@@ -146,9 +146,18 @@ pub async fn changed_invocations(
     only: Option<Uuid>,
     since: DateTime<Utc>,
 ) -> AppResult<Vec<(Uuid, DateTime<Utc>)>> {
-    // The newest event by primary key is the last one copied: one index probe per row.
-    Ok(sqlx::query_as("SELECT c.id,last.recorded_at FROM agent_conversations c CROSS JOIN LATERAL (SELECT e.recorded_at FROM conversation_events e WHERE e.conversation_id=c.id ORDER BY e.generation DESC,e.harness_index DESC LIMIT 1) last WHERE c.creator_id=$1 AND c.org_id=$2 AND c.project_id=$3 AND c.creation_operation LIKE 'mcp-invocation-%' AND ($4::uuid IS NULL OR c.id=$4) AND last.recorded_at>$5 ORDER BY last.recorded_at LIMIT $6")
-        .bind(grant.actor_id).bind(grant.org_id).bind(grant.project_id).bind(only).bind(since).bind(CHANGED_LIMIT as i64)
+    // An ask changes when an event is copied, a message is delivered or its session ends,
+    // and once more when its silence reaches `LOST_AFTER` and `discovery_status` reports it
+    // lost, measured as `discovery_status` measures it. The newest event and session are
+    // primary-key probes; deliveries use the creator's (org_id, actor_id) key prefix.
+    let lost = i32::try_from(crate::integrations::external_agents::LOST_AFTER.num_minutes())
+        .unwrap_or(i32::MAX);
+    Ok(sqlx::query_as("SELECT c.id,changed.at FROM agent_conversations c \
+        CROSS JOIN LATERAL (SELECT GREATEST((SELECT e.recorded_at FROM conversation_events e WHERE e.conversation_id=c.id ORDER BY e.generation DESC,e.harness_index DESC LIMIT 1),(SELECT max(o.updated_at) FROM backend_operations o WHERE o.org_id=c.org_id AND o.actor_id=c.creator_id AND o.resource_id=c.id AND o.action='agent_message' AND o.state<>'rejected'),c.created_at) AS active, \
+            (SELECT s.ended_at FROM conversation_sessions s WHERE s.conversation_id=c.id ORDER BY s.generation DESC LIMIT 1) AS ended) f \
+        CROSS JOIN LATERAL (SELECT GREATEST(f.active,f.ended,CASE WHEN f.active+make_interval(mins=>$7)<=now() THEN f.active+make_interval(mins=>$7) END) AS at) changed \
+        WHERE c.creator_id=$1 AND c.org_id=$2 AND c.project_id=$3 AND c.creation_operation LIKE 'mcp-invocation-%' AND ($4::uuid IS NULL OR c.id=$4) AND changed.at>$5 ORDER BY changed.at LIMIT $6")
+        .bind(grant.actor_id).bind(grant.org_id).bind(grant.project_id).bind(only).bind(since).bind(CHANGED_LIMIT as i64).bind(lost)
         .fetch_all(pool).await?)
 }
 

@@ -81,7 +81,7 @@ The normal Mac update target is the newest published, non-prerelease release car
 uses the existing authenticated `gh` client. Mac installations do not need a
 GCP account, service-account key, tenant project, or dashboard status record.
 
-Guests read artifacts only from `gs://<artifact-bucket>/`. The stable envelope is `channels/stable.json`; pinned releases resolve to `releases/<release-id>/manifest.json`. The canary tenant `1h31c` may explicitly select `channels/candidate.json`; other tenants reject that channel. Every image includes its own signed `manifest.json` and catalog in the distribution directory so initial receipts and rollback retain verified provenance.
+Guests read artifacts only from `gs://<artifact-bucket>/`. The stable envelope is `channels/stable.json`; pinned releases resolve to `releases/<release-id>/manifest.json`. Current installations select application releases through the signed System release tracks; the legacy fixed-canary channel is retired. Every image includes its own signed `manifest.json` and catalog in the distribution directory so initial receipts and rollback retain verified provenance.
 
 The guest uses its attached service account's metadata credentials. It does not require a downloaded service-account key. HTTP requests have deadlines, reject redirects, encode GCS object names, and enforce response-size limits. Archives stream to disk instead of being buffered in memory. Image baking, new-artifact staging, and portable native installations verify archive checksums, contents, executable architecture, and per-file receipts. Host startup and reuse of prepared artifacts validate the protected root-owned receipt, artifact identity, exact file inventory, executable header, and nonwritable ownership chain without decompressing or rehashing each payload. Existing writable or untrusted prepared directories are rejected before any permission repair. The native preparer caps each actual decompressed stream and declared payload at 4 GiB, counts at most 100,000 filesystem entries and 100,000 metadata headers, with a combined raw-header cap of 100,000 on Linux and 200,000 on macOS, bounds extension metadata to 64 KiB per entry and 16 MiB in aggregate, and allows at most 16 MiB of trailing zero padding for legacy producers. A bounded raw-header preflight runs before extraction or automatic tar metadata allocation. The 512 MiB disk reserve is checked before copying, before extraction, and before each payload write. Signed cached release metadata and archives permit rollback while release storage is unavailable.
 
@@ -119,7 +119,7 @@ Desired tenant records are stored at:
 gs://<status-bucket>/control/runtime/<tenant>/desired.json
 ```
 
-They carry a monotonic generation, channel, pause flag, artifact pins, optional image request, and an optional maintenance operation (`quiesce` or `resume`). A pause holds automatic application changes. Candidate selection is restricted to `1h31c`.
+They carry a monotonic generation, channel, pause flag, artifact pins, optional image request, and an optional maintenance operation (`quiesce` or `resume`). A pause holds automatic application changes. Use the signed release-track controls for current installations.
 
 Application updates, OS maintenance, and replacement share `state_dir/.maintenance.lock`. Replacement writes a durable `updates/quiesced.json` marker before stopping writers. The marker survives reboot and prevents normal service startup until a matching resume operation arrives. The independent updater timer continues running.
 

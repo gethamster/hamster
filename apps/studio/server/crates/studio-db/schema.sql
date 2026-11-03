@@ -1807,7 +1807,6 @@ CREATE TABLE public.intelligence_specialists (
     specialist text NOT NULL,
     state text DEFAULT 'active'::text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT intelligence_specialists_specialist_check CHECK ((specialist = ANY (ARRAY['researcher'::text, 'product-author'::text, 'architect'::text, 'planner'::text, 'delivery-steward'::text, 'knowledge-curator'::text]))),
     CONSTRAINT intelligence_specialists_state_check CHECK ((state = ANY (ARRAY['active'::text, 'cancelled'::text, 'retired'::text])))
 );
 
@@ -3344,6 +3343,13 @@ ALTER TABLE ONLY public.intelligence_specialists
     ADD CONSTRAINT intelligence_specialists_pkey PRIMARY KEY (conversation_id, session_id);
 
 --
+-- Name: intelligence_specialists intelligence_specialists_specialist_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.intelligence_specialists
+    ADD CONSTRAINT intelligence_specialists_specialist_check CHECK ((specialist = ANY (ARRAY['researcher'::text, 'product-author'::text, 'architect'::text, 'planner'::text, 'delivery-steward'::text, 'knowledge-curator'::text, 'signals-investigator'::text]))) NOT VALID;
+
+--
 -- Name: knowledge_draft_checkpoints knowledge_draft_checkpoints_conversation_id_operation_id_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3535,13 +3541,6 @@ ALTER TABLE ONLY public.model_connections
 
 ALTER TABLE public.model_connections
     ADD CONSTRAINT model_connections_provider_check CHECK ((provider = ANY (ARRAY['openai.responses'::text, 'anthropic.messages'::text, 'google.vertex.chat'::text, 'openrouter.chat'::text, 'tuara.chat'::text]))) NOT VALID;
-
---
--- Name: model_interactive_budgets model_interactive_budgets_org_id_conversation_id_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.model_interactive_budgets
-    ADD CONSTRAINT model_interactive_budgets_org_id_conversation_id_key UNIQUE (org_id, conversation_id);
 
 --
 -- Name: model_interactive_budgets model_interactive_budgets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4079,6 +4078,12 @@ CREATE UNIQUE INDEX model_connection_default ON public.model_connections USING b
 --
 
 CREATE UNIQUE INDEX model_customer_subject ON public.model_connections USING btree (org_id, google_subject, provider) WHERE ((ownership = 'customer'::text) AND (state = 'active'::text));
+
+--
+-- Name: model_interactive_budgets_window; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX model_interactive_budgets_window ON public.model_interactive_budgets USING btree (org_id, conversation_id, deadline);
 
 --
 -- Name: model_permit_interactive_budget; Type: INDEX; Schema: public; Owner: -

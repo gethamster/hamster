@@ -112,6 +112,35 @@ fn text<'a>(work: &'a Value, field: &str) -> Result<&'a str> {
         .with_context(|| format!("pending work omitted {field}"))
 }
 
+/// The providers a thread sandbox attaches: the installation model credential and
+/// the organization's selected model providers (neither when a model broker serves
+/// models), the member's coding subscription (ADR 0006: coding sessions bill the
+/// member who started the thread, whatever serves the thread's own model calls),
+/// and the GitHub providers Studio names for this thread.
+fn thread_providers(
+    installation: Option<String>,
+    selected: Vec<String>,
+    member: Option<&str>,
+    work: &Value,
+) -> Vec<String> {
+    installation
+        .into_iter()
+        .chain(member.map(str::to_owned))
+        .chain(selected)
+        // The project's installation token and the member's GitHub token, as
+        // Studio names them for this thread; access and Studio authorize both.
+        .chain(
+            work["githubProviders"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|name| name.starts_with("github-user-") || name.starts_with("github-repo-"))
+                .map(str::to_owned),
+        )
+        .collect()
+}
+
 fn compact(id: &str) -> String {
     id.chars().filter(|c| *c != '-').take(12).collect()
 }
@@ -339,6 +368,7 @@ impl Owner {
     async fn recover(&mut self, env: &Value) -> Result<()> {
         let thread = text(env, "threadId")?;
         let generation = env["generation"].as_i64().context("generation")? + 1;
+        self.reconcile_thread_launch(thread).await?;
         if let Some(prior) = self.store.records.get(thread).cloned()
             && let Some(sandbox) = prior.sandbox_id.clone()
         {
@@ -443,6 +473,45 @@ impl Owner {
         self.start_thread(thread, &sandbox, generation).await
     }
 
+    /// ADR 0010: a launch that failed or went unanswered leaves its journaled name
+    /// without a sandbox ID, and the provider may still hold a sandbox under it
+    /// (for example one that failed readiness). Recording that sandbox lets
+    /// `recover` treat it like any recorded one: adopt it, restart it in place,
+    /// or replace it, instead of re-creating a name that already exists.
+    async fn reconcile_thread_launch(&mut self, thread: &str) -> Result<()> {
+        let Some(record) = self
+            .store
+            .records
+            .get(thread)
+            .filter(|record| record.sandbox_id.is_none())
+            .cloned()
+        else {
+            return Ok(());
+        };
+        let lookup = self
+            .placement
+            .sandbox(&self.authority(thread)?, &record.name)
+            .await
+            .map_err(|error| format!("{error:#}"));
+        let found = match presence::classify(None, lookup.clone()) {
+            Presence::Missing(_) => return Ok(()),
+            Presence::Unknown(error) => bail!("cannot reconcile the earlier launch: {error}"),
+            _ => lookup
+                .map_err(anyhow::Error::msg)?
+                .context("reconciled sandbox vanished")?,
+        };
+        self.store.update(thread, |r| Record {
+            sandbox_id: Some(found.id.clone()),
+            ..r
+        })?;
+        self.store.record(
+            json!({"event": "thread_launch_reconciled", "threadId": thread,
+            "sandboxName": record.name, "sandboxId": found.id,
+            "phase": format!("{:?}", found.phase)}),
+        );
+        Ok(())
+    }
+
     fn selected_model_providers(&self, work: &Value) -> Vec<String> {
         if self.model_broker {
             return Vec::new();
@@ -467,26 +536,13 @@ impl Owner {
         // Studio records whether the member saved a subscription; access and
         // Studio authorize attaching it to this actor's thread only.
         let member = format!("claude-sub-{}", compact(&authority.actor));
-        let subscribed = !self.model_broker && work["claudeSubscription"].as_bool() == Some(true);
-        let providers: Vec<String> = self
-            .model_provider()
-            .into_iter()
-            .chain(subscribed.then_some(member.clone()))
-            .chain(self.selected_model_providers(work))
-            // The project's installation token and the member's GitHub token, as
-            // Studio names them for this thread; access and Studio authorize both.
-            .chain(
-                work["githubProviders"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .filter(|name| {
-                        name.starts_with("github-user-") || name.starts_with("github-repo-")
-                    })
-                    .map(str::to_owned),
-            )
-            .collect();
+        let subscribed = work["claudeSubscription"].as_bool() == Some(true);
+        let providers = thread_providers(
+            self.model_provider(),
+            self.selected_model_providers(work),
+            subscribed.then_some(member.as_str()),
+            work,
+        );
         let template = thread_template(&self.config.snapshots, work).to_owned();
         let sandbox = self
             .placement
@@ -666,7 +722,14 @@ impl Owner {
         let key = workspace_key(project);
         let generation = work["generation"].as_i64().context("generation")? + 1;
         let prior = self.store.records.get(&key).cloned();
-        if let Some(sandbox) = prior.as_ref().and_then(|p| p.sandbox_id.clone()) {
+        if let Some(sandbox) = prior
+            .as_ref()
+            .filter(|record| {
+                self.config.workspace_image_revision.is_none()
+                    || record.workspace_image_revision == self.config.workspace_image_revision
+            })
+            .and_then(|p| p.sandbox_id.clone())
+        {
             // A lost agent in a surviving sandbox boots its next generation in
             // place, keeping its identity and drafts.
             match self.wake_workspace_in_place(&key, &sandbox).await {
@@ -792,6 +855,7 @@ impl Owner {
                     name: format!("tw-{}{suffix}", compact(project)),
                     port: self.free_port(self.config.first_port + 40),
                     kind: Some("workspace".into()),
+                    workspace_image_revision: self.config.workspace_image_revision.clone(),
                     replaced,
                     model_provider: Some(self.model_provider().is_some()),
                     ..Record::default()
@@ -889,6 +953,15 @@ impl Owner {
                 continue;
             };
             let authority = old.authority.clone().or(record.authority.clone());
+            if self.config.retain_replaced_workspaces {
+                if let (Some(id), Some(authority)) = (&old.sandbox_id, authority.as_ref())
+                    && self.placement.stop(authority, &old.name, id).await.is_ok()
+                {
+                    self.store.record(json!({"event":"workspace_replaced_retained", "sandboxName":old.name,"sandboxId":id}));
+                }
+                kept.push(value);
+                continue;
+            }
             let deleted = match (&old.sandbox_id, authority) {
                 (Some(id), Some(authority)) => {
                     self.placement.delete(&authority, &old.name, id).await
@@ -1010,6 +1083,15 @@ impl Owner {
                 .await;
             return false;
         };
+        // A replaced image cannot become current by waiting for its old sandbox.
+        if record.kind.as_deref() == Some("workspace")
+            && self.config.workspace_image_revision.is_some()
+            && record.workspace_image_revision != self.config.workspace_image_revision
+        {
+            self.report_lost(key, &record, generation, "workspace image revision changed")
+                .await;
+            return false;
+        }
         let observed = self.presence(&record).await;
         // An unanswered lookup says nothing about the sandbox: keep the window.
         if !matches!(
@@ -1238,6 +1320,35 @@ mod tests {
         assert_eq!(
             thread_template(&snapshots, &json!({})),
             placement::THREAD_TEMPLATE
+        );
+    }
+}
+
+#[cfg(test)]
+mod thread_provider_tests {
+    use super::*;
+
+    #[test]
+    fn brokered_threads_keep_the_member_subscription() {
+        let work = json!({"githubProviders":["github-repo-0123456789ab","vertex","github-user-0123456789ab"]});
+        // A model broker serves the thread's own calls: no model credentials, but the
+        // member's coding subscription and GitHub providers still attach.
+        assert_eq!(
+            thread_providers(None, Vec::new(), Some("claude-sub-0123456789ab"), &work),
+            [
+                "claude-sub-0123456789ab",
+                "github-repo-0123456789ab",
+                "github-user-0123456789ab"
+            ]
+        );
+        assert_eq!(
+            thread_providers(
+                Some("vertex-local".into()),
+                vec!["openrouter-0123456789ab".into()],
+                None,
+                &json!({})
+            ),
+            ["vertex-local", "openrouter-0123456789ab"]
         );
     }
 }
