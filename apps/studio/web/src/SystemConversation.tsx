@@ -141,17 +141,19 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
   }
   function recover(){startNew(true);}
   const recoveryAction=sessionEnded?{label:"Start new conversation",onSelect:recover}:undefined;
-  const actions=<PanelActions size="icon" ariaLabel="Chief conversations" items={[
+  const titleActions=<PanelActions size="icon" muted ariaLabel="Chief tools" items={[
     {label:"Conversation history",icon:History,active:historyOpen,onClick:()=>setHistoryOpen(value=>!value)},
-    {label:"New conversation",icon:Plus,disabled:pending,onClick:()=>startNew()},
     {label:"Connect your agent",icon:Bot,onClick:onConnectAgent},
   ]}/>;
-  if(historyOpen&&active)return <ListPanel title="Chief" actions={actions}>
+  const actions=<PanelActions size="icon" ariaLabel="Chief conversations" items={[
+    {label:"New conversation",icon:Plus,disabled:pending,onClick:()=>startNew()},
+  ]}/>;
+  if(historyOpen&&active)return <ListPanel title="Chief" titleAccessory={titleActions} actions={actions}>
     {catalog.map(item=><ListRow key={item.id} icon={<MessageCircle size={20}/>} title={item.title||`Chief conversation ${item.id.slice(0,8)}`} subtitle={item.createdAt?new Date(item.createdAt).toLocaleString():undefined} onClick={()=>select(item.id)}/>)}
     {!catalog.length&&<p>No conversations.</p>}{error&&<p role="alert">{error}</p>}
   </ListPanel>;
   return <PageContent className="system-conversation" hidden={!active} aria-label="Chief conversation">
-    <PageHeader title="Chief" actions={actions}/>
+    <PageHeader title="Chief" titleAccessory={titleActions} actions={actions}/>
     <ConnectionRequests key={conversationId||"new"} conversationId={conversationId||undefined} active={active&&!historyOpen}/>
     <div className="system-messages" ref={container} role="log" aria-label="Conversation" aria-live="polite" aria-busy={responding} onScroll={event=>{const target=event.currentTarget;followLatest.current=target.scrollHeight-target.scrollTop-target.clientHeight<64;}}>
       {messages.length===0&&!outbox&&<p className="system-empty">What’s on your mind?</p>}

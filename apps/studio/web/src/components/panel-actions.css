@@ -1,0 +1,18 @@
+.panel-actions-muted {
+  color: var(--text-muted);
+  opacity: 0.45;
+  transition: opacity var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard);
+}
+.panel-actions-muted:hover,
+.panel-actions-muted:focus-within,
+.panel-actions-muted:has([aria-pressed="true"]),
+.page-heading:hover .panel-actions-muted {
+  color: var(--text-primary);
+  opacity: 1;
+}
+@media (hover: none) {
+  .panel-actions-muted { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .panel-actions-muted { transition: none; }
+}
