@@ -1,11 +1,8 @@
 import { useEffect, useState } from "react";
 import { request, post, operationId } from "./api";
 import { MarkdownView } from "./MarkdownView";
-import { PageHeader } from "./components/PageHeader";
-import { ListToolbar } from "./components/ListToolbar";
-import { PageContent } from "./components/PageContent";
+import { ListPanel } from "./components/ListPanel";
 import { PanelContentHeader } from "./components/PanelContentHeader";
-import { PillPicker } from "./components/PillPicker";
 import { SearchInput } from "./components/SearchInput";
 import { Button } from "./components/ui/button";
 import { knowledgeRoute, knowledgeHash, standingLabel, type Standing } from "./knowledge.mjs";
@@ -95,12 +92,13 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
   const atHead = view !== null && view.revision === view.head;
   const decidable = view !== null && atHead && view.canDecide && view.document.standing !== "accepted" && view.document.standing !== "historical";
   const retirable = view !== null && atHead && view.canDecide && view.document.standing === "accepted";
-  return <PageContent className="knowledge-page">
-        <PageHeader title="Knowledge" />
-        <ListToolbar align="right" actions={<>
-          {projects.length > 0 && <PillPicker ariaLabel="Project" value={route.project || ""} onChange={project => { window.location.hash = knowledgeHash({ project }); }} options={projects.map(p => ({ value: p.id, label: p.name }))} />}
-          <PillPicker ariaLabel="Standing" value={standing} onChange={setStanding} options={standings.map(([value, label]) => ({ value, label }))} />
-        </>} search={<SearchInput label="Search knowledge" value={query} onChange={setQuery} />} />
+  return <ListPanel className="knowledge-page" title="Knowledge"
+        search={<SearchInput label="Search knowledge" value={query} onChange={setQuery} />}
+        filters={{ ariaLabel: "Filter knowledge", value: standing, onChange: setStanding,
+          items: standings.map(([value, label]) => ({ value, label })) }}
+        pickers={projects.length ? [{ ariaLabel: "Project", value: route.project || "",
+          onChange: project => { window.location.hash = knowledgeHash({ project }); },
+          options: projects.map(p => ({ value: p.id, label: p.name })) }] : []}>
         <div className="knowledge-layout">
           <section aria-label="Knowledge search" className="knowledge-results">
             <p className="knowledge-meta" hidden={!loaded || results.length > 0 || !!error}>{query.trim() || standing ? "No matching documents." : "No knowledge yet."}</p>
@@ -155,5 +153,5 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
             </> : null}
           </section>
         </div>
-      </PageContent>;
+      </ListPanel>;
 }

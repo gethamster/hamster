@@ -1,16 +1,28 @@
 import "./compact-controls.css";
 import type { ReactNode } from "react";
+import { PageTabs } from "./PageTabs";
+import { PillPicker, type PillPickerProps } from "./PillPicker";
 import "./list-panel.css";
 
-export function ListToolbar({ filters, search, actions, align = "right" }: {
-  filters?: ReactNode;
+export type ListToolbarProps = {
+  filters?: {
+    ariaLabel: string;
+    value: string;
+    onChange: (value: string) => void;
+    items: { value: string; label: string }[];
+  };
+  pickers?: PillPickerProps[];
   search?: ReactNode;
   actions?: ReactNode;
-  align?: "left" | "right";
-}) {
-  return <div className={`compact-controls list-panel-toolbar list-panel-toolbar-${align}`}>
+};
+
+export function ListToolbar({ filters, pickers, search, actions }: ListToolbarProps) {
+  return <div className="compact-controls list-panel-toolbar">
     {search}
-    {filters}
-    <div className="list-panel-tools">{actions}</div>
+    {filters && <PageTabs {...filters} />}
+    {(pickers?.length || actions) && <div className="list-panel-tools">
+      {pickers?.map(picker => <PillPicker key={picker.ariaLabel} {...picker} />)}
+      {actions}
+    </div>}
   </div>;
 }

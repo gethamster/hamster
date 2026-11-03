@@ -3,7 +3,6 @@ import { useActionFeedback } from "./components/ActionFeedback";
 import { threadKind, threadParents, threadChildren, hierarchyChildCandidates } from "./thread-hierarchy.mjs";
 import { parseThreadCommand } from "./thread-command.mjs";
 import { projectThreadList, readThreadListPreference, saveThreadListPreference } from "./thread-list-view.mjs";
-import { PillPicker } from "./components/PillPicker";
 import { SettingsPanel, type SettingsPage } from "./SettingsPanel";
 import { pendingProviderConnectionKey } from "./auth/identity-client";
 import { conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
@@ -22,7 +21,6 @@ import { Button } from "@/components/ui/button";
 import { WorkspaceNavigation } from "./components/WorkspaceNavigation";
 import { PageShell } from "./components/PageShell";
 import { PageContent } from "./components/PageContent";
-import { PageTabs } from "./components/PageTabs";
 import { ListDisplay } from "./components/ListDisplay";
 import { SearchInput } from "./components/SearchInput";
 import { filterThreads } from "./threads.mjs";
@@ -272,7 +270,6 @@ function WorkspaceApp() {
         {section === "Threads" && !creating && !thread && !nativeRecordId && (
           <ListPanel
             className="thread-inbox"
-            toolbarAlign="right"
             title="Threads"
             actions={<><Button variant="ghost" size="icon" aria-label="New thread" onClick={() => startThread()} disabled={!orgId}><Plus size={18} /></Button></>}
             search={
@@ -282,13 +279,12 @@ function WorkspaceApp() {
                 onChange={setQuery}
               />
             }
-            filters={
-              <PageTabs ariaLabel="Filter threads" value={filter} onChange={setFilter}
-                items={["Needs you", "All", "Pinned", "Working", "Done"].map(value => ({ value, label: value }))} />
-            }
+            filters={{ ariaLabel: "Filter threads", value: filter, onChange: setFilter,
+              items: ["Needs you", "All", "Pinned", "Working", "Done"].map(value => ({ value, label: value })) }}
+            pickers={[{ ariaLabel: "Filter thread type", value: listPreference.type, onChange: type => changeListPreference({type}), options: [{value:"all",label:"All types"},{value:"goal",label:"Goals"},{value:"initiative",label:"Initiatives"},{value:"work",label:"Briefs"}] }]}
             toolbarActions={
-              <><PillPicker ariaLabel="Filter thread type" value={listPreference.type} onChange={type => changeListPreference({type})} options={[{value:"all",label:"All types"},{value:"goal",label:"Goals"},{value:"initiative",label:"Initiatives"},{value:"work",label:"Briefs"}]} /><ListDisplay view={listPreference.view} onView={view => changeListPreference({view})} group={group} onGroup={setGroup}
-                groups={["None", "Status", "Type"].map(value => ({ value, label: value }))} /></>
+              <ListDisplay view={listPreference.view} onView={view => changeListPreference({view})} group={group} onGroup={setGroup}
+                groups={["None", "Status", "Type"].map(value => ({ value, label: value }))} />
             }
           >
             <div className="thread-list">
