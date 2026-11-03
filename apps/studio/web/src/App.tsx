@@ -311,7 +311,7 @@ function WorkspaceApp() {
                 const kind = t.object?.kind;
                 const Icon = kind === "artifact" ? FileText : kind === "prototype" ? AppWindow : kind === "release" ? Rocket : MessageCircle;
                 return (
-                  <div key={key} style={{paddingInlineStart: `${Math.min(depth, 5) * 20}px`}}><ListRow
+                  <div key={key} className="thread-list-indent" style={{"--depth": Math.min(depth, 5)} as React.CSSProperties}><ListRow
                     icon={<Icon size={20} aria-hidden="true" />}
                     title={t.title}
                     subtitle={t.description}
