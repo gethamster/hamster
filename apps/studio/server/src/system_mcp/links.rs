@@ -19,9 +19,9 @@ fn thread(origin: &str, id: &str) -> String {
     format!("{origin}/#thread={id}")
 }
 
-/// Adds `studioUrl` to each document or thread a successful tool result names. Only IDs that
-/// parse as UUIDs are linked, so a result's text can never shape a link.
-pub fn annotate(tool: &str, result: &mut Value, origin: &str, project: Uuid) {
+/// Adds `studioUrl` to each document or thread a successful result of this Studio operation
+/// names. Only IDs that parse as UUIDs are linked, so a result's text can never shape a link.
+pub fn annotate(operation: &str, result: &mut Value, origin: &str, project: Uuid) {
     let origin = origin.trim_end_matches('/');
     let uuid = |value: &Value| {
         value
@@ -36,14 +36,14 @@ pub fn annotate(tool: &str, result: &mut Value, origin: &str, project: Uuid) {
             item["studioUrl"] = json!(document(origin, project, &id, at.as_deref()));
         }
     };
-    match tool {
-        "knowledge_get" => {
+    match operation {
+        "knowledge.get" => {
             if let Some(document) = result.get_mut("document") {
                 link_document(document);
             }
         }
-        "knowledge_search" | "knowledge_list" => {
-            let key = if tool == "knowledge_search" {
+        "knowledge.search" | "knowledge.list" => {
+            let key = if operation == "knowledge.search" {
                 "results"
             } else {
                 "documents"
@@ -52,12 +52,12 @@ pub fn annotate(tool: &str, result: &mut Value, origin: &str, project: Uuid) {
                 link_document(item);
             }
         }
-        "thread_status" => {
+        "team.get" => {
             if let Some(id) = uuid(&result["threadId"]) {
                 result["studioUrl"] = json!(thread(origin, &id));
             }
         }
-        "threads_list" => {
+        "threads.list" => {
             let items = match result {
                 Value::Array(items) => Some(items),
                 other => other["threads"].as_array_mut(),
@@ -83,13 +83,13 @@ mod tests {
         let project = Uuid::new_v4();
         let (doc, rev, other) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         let mut got = json!({"revision":rev,"document":{"id":doc,"path":"scopes/a.md"}});
-        annotate("knowledge_get", &mut got, ORIGIN, project);
+        annotate("knowledge.get", &mut got, ORIGIN, project);
         assert_eq!(
             got["document"]["studioUrl"],
             format!("https://studio.example/#knowledge&project={project}&doc={doc}&revision={rev}")
         );
         let mut listed = json!({"revision":rev,"documents":[{"id":doc},{"id":"../evil"},{"id":other,"revision":other}]});
-        annotate("knowledge_list", &mut listed, ORIGIN, project);
+        annotate("knowledge.list", &mut listed, ORIGIN, project);
         assert!(
             listed["documents"][0]["studioUrl"]
                 .as_str()
@@ -108,16 +108,16 @@ mod tests {
         );
         let thread_id = Uuid::new_v4();
         let mut threads = json!([{"id":thread_id}]);
-        annotate("threads_list", &mut threads, ORIGIN, project);
+        annotate("threads.list", &mut threads, ORIGIN, project);
         assert_eq!(
             threads[0]["studioUrl"],
             format!("https://studio.example/#thread={thread_id}")
         );
         let mut status = json!({"threadId":thread_id});
-        annotate("thread_status", &mut status, ORIGIN, project);
+        annotate("team.get", &mut status, ORIGIN, project);
         assert_eq!(status["studioUrl"], threads[0]["studioUrl"]);
         let mut untouched = json!({"id":doc});
-        annotate("memory_search", &mut untouched, ORIGIN, project);
+        annotate("chief.get", &mut untouched, ORIGIN, project);
         assert!(untouched.get("studioUrl").is_none());
     }
 }

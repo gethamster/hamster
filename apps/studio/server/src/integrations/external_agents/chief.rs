@@ -1,4 +1,4 @@
-//! The Discovery agent (Chief) over System MCP. Each `discovery_ask` is one Chief conversation in the
+//! The Discovery agent (Chief) over System MCP. Each `create discovery` ask is one Chief conversation in the
 //! team workspace sandbox, keyed by the caller's idempotency key; Studio's MCP server
 //! never runs Chief itself. State is read from Studio's stored transcript (ADR 0008),
 //! in the invocation shape MCP clients already understand.
@@ -12,16 +12,16 @@ mod liveness;
 pub(crate) use liveness::LOST_AFTER;
 
 const POLL_AFTER_MS: u64 = 2000;
-/// How long `discovery_ask` holds the call open for the turn to settle: below the 60 s
+/// How long a `create discovery` ask holds the call open for the turn to settle: below the 60 s
 /// tool-call timeout common MCP clients use, so a long turn returns `working` and the
-/// client continues with `discovery_status`.
+/// client continues with `read discovery/<invocationId>`.
 pub(crate) const ASK_WAIT: Duration = Duration::from_secs(50);
-/// How long a held `discovery_ask` waits when the client asked for progress: a
+/// How long a held `create discovery` ask waits when the client asked for progress: a
 /// notification on each step and harness heartbeat keeps the stream alive, so long turns
-/// still answer in the same call instead of falling back to `discovery_status` polling.
+/// still answer in the same call instead of falling back to `read discovery/<invocationId>` polling.
 pub(crate) const ASK_WAIT_WITH_PROGRESS: Duration = Duration::from_secs(600);
-/// Longest a held `discovery_ask` goes without re-checking its grant and stored status while
-/// the agent is quiet. Turn events re-check at once.
+/// Longest a held `create discovery` ask goes without re-checking its grant and stored status
+/// while the agent is quiet. Turn events re-check at once.
 pub(super) const ASK_REVALIDATE: Duration = Duration::from_secs(10);
 /// Events that can change what an ask reports.
 const DECISIVE: [&str; 9] = [
@@ -159,7 +159,7 @@ async fn continuation(
     if !retried {
         if liveness::deliveries(state, id).await?.unconfirmed() {
             return Err(AppError::Conflict(
-                "An earlier message in that conversation is not confirmed yet. Retry that ask with its own idempotencyKey and message, then continue.".into(),
+                "An earlier message in that conversation is not confirmed yet. Retry that ask with its own path, key and body, then continue.".into(),
             ));
         }
         let earlier = invocation(state, grant, id, None).await?;
@@ -168,7 +168,7 @@ async fn continuation(
             Some("working" | "input_required")
         ) {
             return Err(AppError::Conflict(
-                "That ask has not finished. Wait for it with discovery_status, or answer it with discovery_reply, before continuing its conversation.".into(),
+                r#"That ask has not finished. Wait for it (read discovery/<invocationId>) or answer it (update discovery/<invocationId>/requests/<requestId>) before continuing its conversation."#.into(),
             ));
         }
     }
@@ -391,7 +391,7 @@ pub(super) fn signal(events: &[Value]) -> Signal {
 /// the agent is quiet, so a revocation still takes effect promptly. `report` sends progress:
 /// the running tool when it changes, and again (as a keep-alive) on quiet steps. Every step and re-read is
 /// bounded by `deadline`; a failed read or re-read ends the wait with the last result, and the
-/// client continues with `discovery_status`.
+/// client continues with `read discovery/<invocationId>`.
 pub(super) async fn settle<N, NF, R, RF, P, PF>(
     mut current: Value,
     deadline: Instant,
@@ -533,7 +533,7 @@ pub(super) async fn execute(
                 return Ok(current);
             }
             Err(AppError::Conflict(
-                "Cancelling a running Discovery agent turn is not supported yet; poll discovery_status until it finishes.".into(),
+                r#"Cancelling a running Discovery agent turn is not supported yet; poll read discovery/<invocationId> until it finishes."#.into(),
             ))
         }
         _ => Err(AppError::Invalid("Unsupported Chief operation.".into())),

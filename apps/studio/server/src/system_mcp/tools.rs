@@ -1,194 +1,777 @@
-//! System's MCP tools. Each tool is one Studio operation under the caller's verified
-//! grant: Discovery agent asks run in the team workspace sandbox, knowledge reads come
-//! from the published files, and thread tools steer delivery minions. Names, schemas and
-//! descriptions are the public contract; keep them stable.
+//! System's MCP tools: `create`, `read`, `update`, `delete`, `search` and `message`. Each takes
+//! a resource path from the ontology (`ontology.md`, served by `read /` and as `system://ontology`) and,
+//! where a path says so, a freeform Markdown body. A route turns the verb and path into one
+//! Studio operation under the caller's verified grant; the arguments it builds are checked
+//! against that operation's own strict schema. Tool names, paths and the ontology are the
+//! public contract; keep them stable.
 use crate::error::AppError;
 use axum::response::IntoResponse;
 use serde_json::{Value, json};
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
-/// Tool name, Studio operation, description and input schema.
-struct Spec {
-    name: &'static str,
-    operation: &'static str,
-    description: &'static str,
-    input: Value,
-    read_only: bool,
+/// The contract an agent reads: every path, what each verb does on it, and the rules.
+pub const ONTOLOGY: &str = include_str!("ontology.md");
+pub const ONTOLOGY_URI: &str = "system://ontology";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verb {
+    Create,
+    Read,
+    Update,
+    Delete,
+    Search,
+    Message,
 }
 
-fn uuid() -> Value {
-    json!({"type":"string","format":"uuid"})
+impl Verb {
+    const ALL: [Verb; 6] = [
+        Verb::Create,
+        Verb::Read,
+        Verb::Update,
+        Verb::Delete,
+        Verb::Search,
+        Verb::Message,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Verb::Create => "create",
+            Verb::Read => "read",
+            Verb::Update => "update",
+            Verb::Delete => "delete",
+            Verb::Search => "search",
+            Verb::Message => "message",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|verb| verb.name() == name)
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Verb::Search => {
+                r#"Search your team's published knowledge by path: words (knowledge?q=…) or the guidance a feature request must follow (knowledge/context, with the request as body). Read path "/" for the ontology."#
+            }
+            Verb::Read => {
+                r#"Read one thing or list a collection in your team's System by path: delivery threads, Discovery agent asks, published knowledge. Read path "/" first: it returns the ontology, every path and what each verb does on it."#
+            }
+            Verb::Create => {
+                r#"Create something new in your team's System by path: ask the Discovery agent (create discovery, with the request as body) or retry a delivery. Read path "/" for the ontology."#
+            }
+            Verb::Update => {
+                r#"Update something that exists in your team's System by path: answer a delivery thread's question or a Discovery agent's request, with the answer as body. Read path "/" for the ontology."#
+            }
+            Verb::Delete => {
+                r#"Delete something in your team's System by path: cancel a Discovery agent ask (discovery/<invocationId>). Read path "/" for the ontology."#
+            }
+            Verb::Message => {
+                r#"Send a message to an agent conversation by path, with the message as body: steer a delivery thread (threads/<threadId>) or follow up a Discovery ask (discovery/<invocationId>). Read path "/" for the ontology."#
+            }
+        }
+    }
+
+    /// A person-readable name, shown by clients that list tools.
+    fn title(self) -> &'static str {
+        match self {
+            Verb::Create => "Create in System",
+            Verb::Read => "Read from System",
+            Verb::Update => "Update in System",
+            Verb::Delete => "Delete from System",
+            Verb::Search => "Search System",
+            Verb::Message => "Message a System agent",
+        }
+    }
+
+    /// Hints for the worst effect any of the verb's routes has, so a client that approves by
+    /// hint never runs more than it agreed to. `create` and `message` start agent turns
+    /// (Discovery asks, steering, retries) and `update` resumes one with an answer; those turns
+    /// can fetch from the web and write knowledge checkpoints. `delete` cancels an ask inside
+    /// Studio. Every change is keyed in its path or replays by its content, so the same
+    /// arguments apply at most once: each tool is idempotent.
+    fn annotations(self) -> Value {
+        let mut hints = match self {
+            Verb::Search | Verb::Read => {
+                json!({"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false})
+            }
+            Verb::Create | Verb::Message | Verb::Update => {
+                json!({"readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": true})
+            }
+            Verb::Delete => {
+                json!({"readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false})
+            }
+        };
+        hints["title"] = json!(self.title());
+        hints
+    }
+
+    fn input_schema(self) -> Value {
+        let example = match self {
+            Verb::Search => "knowledge?q=checkout or knowledge/context",
+            Verb::Read => "threads, threads/<threadId> or knowledge/<documentId>",
+            Verb::Create => "discovery?key=<key>",
+            Verb::Update => "threads/<threadId>/questions/<questionId>?key=<key>",
+            Verb::Delete => "discovery/<invocationId>",
+            Verb::Message => "threads/<threadId>?key=<key>",
+        };
+        let path = json!({"type":"string","description":format!(r#"Resource path from the ontology, with an optional ?query, for example {example}. Read path "/" for every path."#)});
+        let body = json!({"type":"string","description":"Freeform Markdown for this call. Only paths that say they take a body use it."});
+        match self {
+            Verb::Read | Verb::Delete => {
+                json!({"type":"object","properties":{"path":path},"required":["path"],"additionalProperties":false})
+            }
+            Verb::Message => {
+                let body = json!({"type":"string","minLength":1,"description":"The message, in freeform Markdown, for the agent that receives it."});
+                json!({"type":"object","properties":{"path":path,"body":body},"required":["path","body"],"additionalProperties":false})
+            }
+            _ => {
+                json!({"type":"object","properties":{"path":path,"body":body},"required":["path"],"additionalProperties":false})
+            }
+        }
+    }
 }
 
-fn operation_id() -> Value {
-    json!({"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9._:-]+$","description":"Stable ID for this change; retry an uncertain result with the same ID and arguments."})
-}
-
-fn revision() -> Value {
-    json!({"type":"string","format":"uuid","description":"Exact published revision; omit for the current one."})
-}
-
-fn object(properties: Value, required: &[&str]) -> Value {
-    json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
-}
-
-fn specs() -> Vec<Spec> {
-    let standing = json!({"type":"string","enum":["accepted","proposed","historical","reference"],"description":"accepted is current guidance; proposed awaits a human decision; historical is rejected or superseded."});
-    vec![
-        Spec {
-            name: "discovery_ask",
-            operation: "chief.start",
-            description: "Ask the Discovery agent. It runs in your team's persistent workspace with the team knowledge on disk, and can research, draft and publish proposed knowledge and start delivery threads; this is the way to start work. Waits for the answer and usually returns it in this call: completed (result), failed (error.recovery says what to do), or input_required (answer with discovery_reply). A long turn returns working with an invocationId after about 50 seconds; then follow it with discovery_status. Pass continueInvocationId to ask a follow-up in the same conversation, so Discovery keeps what it already knows. Reuse the same idempotencyKey to recover a lost response without asking twice; a new key is a new ask.",
-            input: object(
-                json!({
-                    "message":{"type":"string","minLength":1},
-                    "idempotencyKey":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9._:-]+$","description":"Stable ID for this ask; retry an uncertain result with the same key and message."},
-                    "continueInvocationId":{"type":"string","format":"uuid","description":"Optional invocationId of an earlier ask to continue its conversation. That ask must have finished."},
-                    "outputSchema":{"type":"object","description":"Optional JSON Schema the final answer should match."}
-                }),
-                &["message", "idempotencyKey"],
-            ),
-            read_only: false,
-        },
-        Spec {
-            name: "discovery_status",
-            operation: "chief.get",
-            description: "Read a Discovery agent ask that discovery_ask returned as working: working (poll again after pollAfterMs; progress shows steps done, recent tools and lastActivityAt, and progress.stalled explains a long silence), input_required (answer with discovery_reply), completed (result) or failed (error.recovery says what to do, for example when the agent's session ended before answering). Reads stored state.",
-            input: object(json!({"invocationId":uuid()}), &["invocationId"]),
-            read_only: true,
-        },
-        Spec {
-            name: "discovery_reply",
-            operation: "chief.update",
-            description: "Answer the questions the Discovery agent asked during an ask (status input_required): one response per requestId, with optionId for a listed option or text. The same ask then continues.",
-            input: object(
-                json!({
-                    "invocationId":uuid(),
-                    "responses":{"type":"array","minItems":1,"maxItems":64,"items":object(
-                        json!({"requestId":{"type":"string","minLength":1},"optionId":{"type":"string"},"text":{"type":"string"}}),
-                        &["requestId"],
-                    )}
-                }),
-                &["invocationId", "responses"],
-            ),
-            read_only: false,
-        },
-        Spec {
-            name: "knowledge_search",
-            operation: "knowledge.search",
-            description: "Search the team's published knowledge (OKF Markdown) by words. Results give each document's stable id, path, type, standing, the exact revision and a studioUrl where a person can open it.",
-            input: object(
-                json!({"query":{"type":"string","minLength":1},"standing":standing,"limit":{"type":"integer","minimum":1,"maximum":50},"revision":revision()}),
-                &["query"],
-            ),
-            read_only: true,
-        },
-        Spec {
-            name: "knowledge_list",
-            operation: "knowledge.list",
-            description: "List published knowledge, optionally by type (for example decision, scope, method, goal) and standing. Use standing accepted for current guidance. An empty list with revision null means nothing has been published yet.",
-            input: object(
-                json!({"types":{"type":"array","items":{"type":"string"}},"standing":standing,"limit":{"type":"integer","minimum":1,"maximum":500},"revision":revision()}),
-                &[],
-            ),
-            read_only: true,
-        },
-        Spec {
-            name: "knowledge_get",
-            operation: "knowledge.get",
-            description: "Read one published document by id or path: its Markdown content, standing, rationale, links and backlinks, at an exact revision. A proposal is accepted or rejected only by a person in Studio, never through this connector or an agent: to move one forward, give the person its studioUrl. A decided record's decided_revision is the proposal revision the person reviewed; recording the decision published a newer revision.",
-            input: object(
-                json!({"id":uuid(),"path":{"type":"string"},"revision":revision()}),
-                &[],
-            ),
-            read_only: true,
-        },
-        Spec {
-            name: "knowledge_links",
-            operation: "knowledge.neighbors",
-            description: "Follow typed links from a document (constrained_by, supersedes, references, …) in, out or both directions, up to depth 4.",
-            input: object(
-                json!({"id":uuid(),"depth":{"type":"integer","minimum":1,"maximum":4},"rels":{"type":"array","items":{"type":"string"}},"direction":{"type":"string","enum":["in","out","both"]},"limit":{"type":"integer","minimum":1,"maximum":100},"revision":revision()}),
-                &["id"],
-            ),
-            read_only: true,
-        },
-        Spec {
-            name: "knowledge_context",
-            operation: "knowledge.context",
-            description: "Prepare context for a feature request at one revision. applicableDecisions and method are the complete required guidance, each with why it applies: accepted records linked by constrained_by/depends_on from the matched or seeded feature/scope, records whose applies_to matches, and methods scoped to the work. selection reports completeness, unresolved gaps, dependencies, excluded methods and omitted supporting items. Also returns pending replacements, open proposals, relevant documents, open questions and related work. No lookup key needed; seeds optionally names the feature or scope documents.",
-            input: object(
-                json!({"request":{"type":"string","minLength":1},"seeds":{"type":"array","maxItems":20,"items":uuid()},"revision":revision()}),
-                &["request"],
-            ),
-            read_only: true,
-        },
-        Spec {
-            name: "threads_list",
-            operation: "threads.list",
-            description: "List the delivery threads in your project, each with a studioUrl. To start a thread, ask the Discovery agent with discovery_ask.",
-            input: object(json!({}), &[]),
-            read_only: true,
-        },
-        Spec {
-            name: "thread_status",
-            operation: "team.get",
-            description: "Read a delivery thread's state, progress, its bound baseline, coding attempts and any questions waiting for an answer. attention.waitingFor says what the thread is waiting for and whether a person must act; studioUrl opens the thread for them. Reads stored state.",
-            input: object(json!({"threadId":uuid()}), &["threadId"]),
-            read_only: true,
-        },
-        Spec {
-            name: "thread_steer",
-            operation: "team.message",
-            description: "Send guidance to a delivery thread's agent; it continues the same work with your message.",
-            input: object(
-                json!({"threadId":uuid(),"operationId":operation_id(),"message":{"type":"string","minLength":1}}),
-                &["threadId", "operationId", "message"],
-            ),
-            read_only: false,
-        },
-        Spec {
-            name: "thread_answer",
-            operation: "team.answer",
-            description: "Answer a question a delivery thread's agent asked you (questionId from thread_status); the same work then continues.",
-            input: object(
-                json!({"threadId":uuid(),"questionId":uuid(),"operationId":operation_id(),"answer":{"type":"string","minLength":1}}),
-                &["threadId", "questionId", "operationId", "answer"],
-            ),
-            read_only: false,
-        },
-        Spec {
-            name: "thread_retry",
-            operation: "team.retry",
-            description: "Retry a thread whose message delivery exhausted its attempts or was blocked on authority, or whose execution failed (deliveryId from thread_status). A failed execution continues in a new session. The thread owner's grant must still be active.",
-            input: object(
-                json!({"threadId":uuid(),"deliveryId":uuid(),"operationId":operation_id()}),
-                &["threadId", "deliveryId", "operationId"],
-            ),
-            read_only: false,
-        },
-    ]
-}
-
-/// Studio operations these tools may call; anything else is refused before Studio.
+/// Every route as `verb path`, for checking that the handshake instructions list them all.
 #[cfg(test)]
-fn operations() -> Vec<&'static str> {
-    specs().into_iter().map(|s| s.operation).collect()
+pub fn route_paths() -> Vec<String> {
+    ROUTES.iter().map(Route::label).collect()
 }
 
 /// Tool definitions as `tools/list` returns them.
 pub fn definitions() -> Vec<Value> {
-    specs()
+    Verb::ALL
         .into_iter()
-        .map(|s| {
+        .map(|verb| {
             json!({
-                "name": s.name,
-                "description": s.description,
-                "inputSchema": s.input,
-                "annotations": {"readOnlyHint": s.read_only, "destructiveHint": false, "openWorldHint": false},
+                "name": verb.name(),
+                "title": verb.title(),
+                "description": verb.description(),
+                "inputSchema": verb.input_schema(),
+                "annotations": verb.annotations(),
+                // Claude Code defers tool definitions behind tool search; System's tools are
+                // small and generically named, so they load with the session.
+                "_meta": {"anthropic/alwaysLoad": true},
             })
         })
         .collect()
+}
+
+/// Tool names clients may have cached or expect, from the one-tool-per-operation surface, the
+/// per-entity surface and the standard `fetch` this server doesn't offer, with the call that
+/// replaces each. Used only to name the replacement.
+const REPLACED: [(&str, &str); 19] = [
+    (
+        "discovery_ask",
+        "create with path discovery?key=<key> and the message as body",
+    ),
+    (
+        "discovery_status",
+        "read with path discovery/<invocationId>",
+    ),
+    (
+        "discovery_reply",
+        "update with path discovery/<invocationId>/requests/<requestId> and the answer as body",
+    ),
+    ("knowledge_search", "search with path knowledge?q=<words>"),
+    ("knowledge_list", "read with path knowledge"),
+    (
+        "knowledge_get",
+        "read with path knowledge/<documentId> or knowledge/<document path>",
+    ),
+    (
+        "knowledge_links",
+        "read with path knowledge/<documentId>/links",
+    ),
+    (
+        "knowledge_context",
+        "search with path knowledge/context and the feature request as body",
+    ),
+    ("threads_list", "read with path threads"),
+    ("thread_status", "read with path threads/<threadId>"),
+    (
+        "thread_steer",
+        "message with path threads/<threadId>?key=<key> and the guidance as body",
+    ),
+    (
+        "thread_answer",
+        "update with path threads/<threadId>/questions/<questionId>?key=<key> and the answer as body",
+    ),
+    (
+        "thread_retry",
+        "create with path threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>",
+    ),
+    ("discovery_read", "read with path discovery/<invocationId>"),
+    (
+        "discovery_write",
+        "create with path discovery?key=<key> to ask, or update with path discovery/<invocationId>/requests/<requestId> to reply",
+    ),
+    (
+        "knowledge_read",
+        "read with path knowledge, or search with path knowledge?q=<words>",
+    ),
+    (
+        "thread_read",
+        "read with path threads or threads/<threadId>",
+    ),
+    (
+        "thread_write",
+        "message with path threads/<threadId>?key=<key> to steer, update with path threads/<threadId>/questions/<questionId>?key=<key> to answer, or create with path threads/<threadId>/deliveries/<deliveryId>/retries?key=<key> to retry",
+    ),
+    ("fetch", "read with path knowledge/<documentId>"),
+];
+
+/// Paths a verb no longer takes because another verb does, with the call that replaced each.
+/// Checked before routing, so a call cached from an earlier surface learns its new form.
+static MOVED: [(Verb, &[Seg], Option<&str>, &str); 5] = [
+    (
+        Verb::Create,
+        &[Seg::Lit("threads"), THREAD, Seg::Lit("messages")],
+        None,
+        "message with path threads/<threadId>?key=<key> and the guidance as body",
+    ),
+    (
+        Verb::Create,
+        &[Seg::Lit("discovery"), INVOCATION, Seg::Lit("messages")],
+        None,
+        "message with path discovery/<invocationId>?key=<key> and the follow-up as body",
+    ),
+    (
+        Verb::Read,
+        &[Seg::Lit("knowledge")],
+        Some("q"),
+        "search with path knowledge?q=<words>",
+    ),
+    (
+        Verb::Read,
+        &[Seg::Lit("knowledge"), Seg::Lit("context")],
+        None,
+        "search with path knowledge/context and the feature request as body",
+    ),
+    (
+        Verb::Update,
+        &[Seg::Lit("discovery"), INVOCATION],
+        Some("state"),
+        "delete with path discovery/<invocationId> to cancel the ask",
+    ),
+];
+
+/// The refusal for a tool name that does not exist, naming the replacement of a former tool.
+pub fn unknown_tool(name: &str) -> String {
+    match REPLACED.iter().find(|(old, _)| *old == name) {
+        Some((_, replacement)) => {
+            format!(r#"Unknown tool {name}. Use {replacement}. Read path "/" for every path."#)
+        }
+        None => format!(
+            r#"Unknown tool {name}. Use create, read, update, delete, search or message with a path; read path "/" for every path."#
+        ),
+    }
+}
+
+/// One segment of a route's path.
+enum Seg {
+    /// This exact word.
+    Lit(&'static str),
+    /// A UUID, shown as `<name>` and passed as the argument `arg`.
+    Id {
+        name: &'static str,
+        arg: &'static str,
+    },
+    /// Any one segment, shown as `<name>` and passed as `arg`.
+    Name {
+        name: &'static str,
+        arg: &'static str,
+    },
+    /// The rest of the path, one or more segments, passed as `arg`.
+    Rest {
+        name: &'static str,
+        arg: &'static str,
+    },
+}
+
+/// A query name and the argument it sets.
+enum Query {
+    Text(&'static str, &'static str),
+    Int(&'static str, &'static str),
+    /// Comma-joined values, passed as an array.
+    List(&'static str, &'static str),
+}
+
+impl Query {
+    fn name(&self) -> &'static str {
+        match self {
+            Query::Text(name, _) | Query::Int(name, _) | Query::List(name, _) => name,
+        }
+    }
+
+    /// The operation argument this query sets.
+    fn arg(&self) -> &'static str {
+        match self {
+            Query::Text(_, arg) | Query::Int(_, arg) | Query::List(_, arg) => arg,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Body {
+    None,
+    /// Passed as this argument; the call is refused without it.
+    Required(&'static str),
+    Optional(&'static str),
+}
+
+/// How a client safely retries a route after an uncertain or failed call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Retry {
+    /// A read changes nothing; it can simply run again.
+    Read,
+    /// A change keyed by `?key=` applies at most once per key.
+    Key,
+    /// Repeating the same call has no further effect.
+    Replay,
+}
+
+/// What a projected read returns when the parent result has no such field.
+#[derive(Clone, Copy)]
+enum Empty {
+    List,
+    Map,
+}
+
+/// One verb on one path: the Studio operation it runs and how its arguments are built.
+struct Route {
+    verb: Verb,
+    path: &'static [Seg],
+    /// The operation's ontology section: `discovery`, `threads` or `knowledge`.
+    entity: &'static str,
+    operation: &'static str,
+    /// The argument `?key=` sets; required when present.
+    key: Option<&'static str>,
+    body: Body,
+    query: &'static [Query],
+    /// A query name this route needs; a path's other routes take the call without it.
+    requires: Option<&'static str>,
+    /// Return only this field of the operation's result.
+    project: Option<(&'static str, Empty)>,
+    retry: Retry,
+}
+
+const THREAD: Seg = Seg::Id {
+    name: "threadId",
+    arg: "threadId",
+};
+const INVOCATION: Seg = Seg::Id {
+    name: "invocationId",
+    arg: "invocationId",
+};
+const DOCUMENT: Seg = Seg::Id {
+    name: "documentId",
+    arg: "id",
+};
+const LIMIT: Query = Query::Int("limit", "limit");
+const REVISION: Query = Query::Text("revision", "revision");
+const STANDING: Query = Query::Text("standing", "standing");
+
+const fn read(entity: &'static str, path: &'static [Seg], operation: &'static str) -> Route {
+    Route {
+        verb: Verb::Read,
+        path,
+        entity,
+        operation,
+        key: None,
+        body: Body::None,
+        query: &[],
+        requires: None,
+        project: None,
+        retry: Retry::Read,
+    }
+}
+
+static ROUTES: [Route; 19] = [
+    read("threads", &[Seg::Lit("threads")], "threads.list"),
+    read("threads", &[Seg::Lit("threads"), THREAD], "team.get"),
+    Route {
+        project: Some(("questions", Empty::List)),
+        ..read(
+            "threads",
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("questions")],
+            "team.get",
+        )
+    },
+    Route {
+        project: Some(("deliveries", Empty::List)),
+        ..read(
+            "threads",
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("deliveries")],
+            "team.get",
+        )
+    },
+    Route {
+        verb: Verb::Message,
+        key: Some("operationId"),
+        body: Body::Required("message"),
+        retry: Retry::Key,
+        ..read("threads", &[Seg::Lit("threads"), THREAD], "team.message")
+    },
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        body: Body::Required("answer"),
+        retry: Retry::Key,
+        ..read(
+            "threads",
+            &[
+                Seg::Lit("threads"),
+                THREAD,
+                Seg::Lit("questions"),
+                Seg::Id {
+                    name: "questionId",
+                    arg: "questionId",
+                },
+            ],
+            "team.answer",
+        )
+    },
+    // A retry is a new keyed record (`team_delivery_retries`), and for failed work a new
+    // delivery; the retried delivery itself is not always the one that changes.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        retry: Retry::Key,
+        ..read(
+            "threads",
+            &[
+                Seg::Lit("threads"),
+                THREAD,
+                Seg::Lit("deliveries"),
+                Seg::Id {
+                    name: "deliveryId",
+                    arg: "deliveryId",
+                },
+                Seg::Lit("retries"),
+            ],
+            "team.retry",
+        )
+    },
+    Route {
+        verb: Verb::Create,
+        key: Some("idempotencyKey"),
+        body: Body::Required("message"),
+        retry: Retry::Key,
+        ..read("discovery", &[Seg::Lit("discovery")], "chief.start")
+    },
+    Route {
+        verb: Verb::Message,
+        key: Some("idempotencyKey"),
+        body: Body::Required("message"),
+        retry: Retry::Key,
+        ..read(
+            "discovery",
+            &[
+                Seg::Lit("discovery"),
+                Seg::Id {
+                    name: "invocationId",
+                    arg: "continueInvocationId",
+                },
+            ],
+            "chief.start",
+        )
+    },
+    read(
+        "discovery",
+        &[Seg::Lit("discovery"), INVOCATION],
+        "chief.get",
+    ),
+    Route {
+        project: Some(("inputRequests", Empty::Map)),
+        ..read(
+            "discovery",
+            &[Seg::Lit("discovery"), INVOCATION, Seg::Lit("requests")],
+            "chief.get",
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        body: Body::Optional("text"),
+        query: &[Query::Text("option", "optionId")],
+        retry: Retry::Replay,
+        ..read(
+            "discovery",
+            &[
+                Seg::Lit("discovery"),
+                INVOCATION,
+                Seg::Lit("requests"),
+                Seg::Name {
+                    name: "requestId",
+                    arg: "requestId",
+                },
+            ],
+            "chief.update",
+        )
+    },
+    Route {
+        verb: Verb::Delete,
+        retry: Retry::Replay,
+        ..read(
+            "discovery",
+            &[Seg::Lit("discovery"), INVOCATION],
+            "chief.cancel",
+        )
+    },
+    Route {
+        verb: Verb::Search,
+        query: &[Query::Text("q", "query"), STANDING, LIMIT, REVISION],
+        requires: Some("q"),
+        ..read("knowledge", &[Seg::Lit("knowledge")], "knowledge.search")
+    },
+    Route {
+        query: &[Query::List("type", "types"), STANDING, LIMIT, REVISION],
+        ..read("knowledge", &[Seg::Lit("knowledge")], "knowledge.list")
+    },
+    Route {
+        verb: Verb::Search,
+        body: Body::Required("request"),
+        query: &[Query::List("seed", "seeds"), REVISION],
+        ..read(
+            "knowledge",
+            &[Seg::Lit("knowledge"), Seg::Lit("context")],
+            "knowledge.context",
+        )
+    },
+    Route {
+        query: &[
+            Query::Int("depth", "depth"),
+            Query::List("rel", "rels"),
+            Query::Text("direction", "direction"),
+            LIMIT,
+            REVISION,
+        ],
+        ..read(
+            "knowledge",
+            &[Seg::Lit("knowledge"), DOCUMENT, Seg::Lit("links")],
+            "knowledge.neighbors",
+        )
+    },
+    Route {
+        query: &[REVISION],
+        ..read(
+            "knowledge",
+            &[Seg::Lit("knowledge"), DOCUMENT],
+            "knowledge.get",
+        )
+    },
+    Route {
+        query: &[REVISION],
+        ..read(
+            "knowledge",
+            &[
+                Seg::Lit("knowledge"),
+                Seg::Rest {
+                    name: "document path",
+                    arg: "path",
+                },
+            ],
+            "knowledge.get",
+        )
+    },
+];
+
+impl Route {
+    /// `message threads/<threadId>`, as every message names a route.
+    fn label(&self) -> String {
+        let path: Vec<String> = self
+            .path
+            .iter()
+            .map(|seg| match seg {
+                Seg::Lit(word) => (*word).to_owned(),
+                Seg::Id { name, .. } | Seg::Name { name, .. } | Seg::Rest { name, .. } => {
+                    format!("<{name}>")
+                }
+            })
+            .collect();
+        if path.is_empty() {
+            self.verb.name().to_owned()
+        } else {
+            format!("{} {}", self.verb.name(), path.join("/"))
+        }
+    }
+
+    /// The segments this path's placeholders captured, when its shape matches.
+    fn shape(&self, segments: &[&str]) -> Option<Vec<(&'static Seg, String)>> {
+        shape(self.path, segments)
+    }
+
+    /// A placeholder whose segment is not the UUID it names.
+    fn malformed<'c>(captured: &'c [(&'static Seg, String)]) -> Option<(&'static str, &'c str)> {
+        captured.iter().find_map(|(seg, value)| match seg {
+            Seg::Id { name, .. } if uuid::Uuid::parse_str(value).is_err() => {
+                Some((*name, value.as_str()))
+            }
+            _ => None,
+        })
+    }
+}
+
+/// The segments a path's placeholders captured, when the path has this shape.
+fn shape(path: &'static [Seg], segments: &[&str]) -> Option<Vec<(&'static Seg, String)>> {
+    let mut captured = Vec::new();
+    let mut rest = segments;
+    for seg in path {
+        match seg {
+            Seg::Lit(word) => {
+                let (first, tail) = rest.split_first()?;
+                if first != word {
+                    return None;
+                }
+                rest = tail;
+            }
+            Seg::Id { .. } | Seg::Name { .. } => {
+                let (first, tail) = rest.split_first()?;
+                captured.push((seg, (*first).to_owned()));
+                rest = tail;
+            }
+            Seg::Rest { .. } => {
+                if rest.is_empty() {
+                    return None;
+                }
+                captured.push((seg, rest.join("/")));
+                rest = &[];
+            }
+        }
+    }
+    rest.is_empty().then_some(captured)
+}
+
+/// Studio operations these tools may call, each with its own strict input schema. Anything
+/// else is refused before Studio.
+fn schemas() -> Vec<(&'static str, Value)> {
+    let uuid = || json!({"type":"string","format":"uuid"});
+    let key =
+        || json!({"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9._:-]+$"});
+    let text = || json!({"type":"string","minLength":1});
+    let standing =
+        || json!({"type":"string","enum":["accepted","proposed","historical","reference"]});
+    let strings = || json!({"type":"array","items":{"type":"string"}});
+    let object = |properties: Value, required: &[&str]| json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
+    vec![
+        (
+            "chief.start",
+            object(
+                json!({"message":text(),"idempotencyKey":key(),"continueInvocationId":uuid()}),
+                &["message", "idempotencyKey"],
+            ),
+        ),
+        (
+            "chief.get",
+            object(json!({"invocationId":uuid()}), &["invocationId"]),
+        ),
+        (
+            "chief.update",
+            object(
+                json!({"invocationId":uuid(),"responses":{"type":"array","minItems":1,"maxItems":64,"items":object(
+                    json!({"requestId":text(),"optionId":text(),"text":text()}),
+                    &["requestId"],
+                )}}),
+                &["invocationId", "responses"],
+            ),
+        ),
+        (
+            "chief.cancel",
+            object(json!({"invocationId":uuid()}), &["invocationId"]),
+        ),
+        (
+            "knowledge.list",
+            object(
+                json!({"types":strings(),"standing":standing(),"limit":{"type":"integer","minimum":1,"maximum":500},"revision":uuid()}),
+                &[],
+            ),
+        ),
+        (
+            "knowledge.search",
+            object(
+                json!({"query":text(),"standing":standing(),"limit":{"type":"integer","minimum":1,"maximum":50},"revision":uuid()}),
+                &["query"],
+            ),
+        ),
+        (
+            "knowledge.get",
+            object(json!({"id":uuid(),"path":text(),"revision":uuid()}), &[]),
+        ),
+        (
+            "knowledge.neighbors",
+            object(
+                json!({"id":uuid(),"depth":{"type":"integer","minimum":1,"maximum":4},"rels":strings(),"direction":{"type":"string","enum":["in","out","both"]},"limit":{"type":"integer","minimum":1,"maximum":100},"revision":uuid()}),
+                &["id"],
+            ),
+        ),
+        (
+            "knowledge.context",
+            object(
+                json!({"request":text(),"seeds":{"type":"array","maxItems":20,"items":uuid()},"revision":uuid()}),
+                &["request"],
+            ),
+        ),
+        ("threads.list", object(json!({}), &[])),
+        (
+            "team.get",
+            object(json!({"threadId":uuid()}), &["threadId"]),
+        ),
+        (
+            "team.message",
+            object(
+                json!({"threadId":uuid(),"operationId":key(),"message":text()}),
+                &["threadId", "operationId", "message"],
+            ),
+        ),
+        (
+            "team.answer",
+            object(
+                json!({"threadId":uuid(),"questionId":uuid(),"operationId":key(),"answer":text()}),
+                &["threadId", "questionId", "operationId", "answer"],
+            ),
+        ),
+        (
+            "team.retry",
+            object(
+                json!({"threadId":uuid(),"deliveryId":uuid(),"operationId":key()}),
+                &["threadId", "deliveryId", "operationId"],
+            ),
+        ),
+    ]
+}
+
+/// Each operation's compiled schema, formats included: route IDs, keys and revisions are checked
+/// before Studio sees them.
+static VALIDATORS: LazyLock<Vec<(&'static str, jsonschema::Validator)>> = LazyLock::new(|| {
+    schemas()
+        .into_iter()
+        .map(|(operation, schema)| {
+            let validator = jsonschema::options()
+                .should_validate_formats(true)
+                .build(&schema)
+                .expect("static System MCP operation schema");
+            (operation, validator)
+        })
+        .collect()
+});
+
+fn validator(operation: &str) -> &'static jsonschema::Validator {
+    VALIDATORS
+        .iter()
+        .find(|(name, _)| *name == operation)
+        .map(|(_, validator)| validator)
+        .expect("every route's operation has a schema")
+}
+
+/// The `## title` section of the ontology, heading included.
+fn section(title: &str) -> &'static str {
+    let heading = format!("## {title}\n");
+    let Some(start) = ONTOLOGY.find(&heading) else {
+        return ONTOLOGY;
+    };
+    let end = ONTOLOGY[start + heading.len()..]
+        .find("\n## ")
+        .map_or(ONTOLOGY.len(), |offset| start + heading.len() + offset + 1);
+    ONTOLOGY[start..end].trim_end()
 }
 
 /// A structured content value as an MCP tool result.
@@ -200,9 +783,486 @@ fn result(structured: Value, error: bool) -> Value {
     })
 }
 
+fn error(code: &str, status: u16, message: &str, recovery: &str) -> Value {
+    json!({"error":{"code":code,"status":status,"message":message,"retryable":status >= 500,"recovery":recovery}})
+}
+
+/// A refusal for a path or verb that doesn't exist: what is allowed there, and the part of
+/// the ontology that teaches it.
+fn misrouted(
+    code: &str,
+    status: u16,
+    message: &str,
+    recovery: &str,
+    allow: &[Verb],
+    ontology: &str,
+) -> Value {
+    let mut refusal = error(code, status, message, recovery);
+    refusal["error"]["allow"] = json!(allow.iter().map(|verb| verb.name()).collect::<Vec<_>>());
+    refusal["error"]["ontology"] = json!(ontology);
+    result(refusal, true)
+}
+
+fn invalid(message: &str, recovery: &str, ontology: &str) -> Value {
+    let mut refusal = error("invalid_input", 400, message, recovery);
+    refusal["error"]["ontology"] = json!(ontology);
+    result(refusal, true)
+}
+
+const KEY_RECOVERY: &str = "Add ?key= with a stable ID you make up for this one change: 1 to 128 letters, digits, ., :, _ or - (for example ?key=steer-checkout-1). Retry an uncertain result with the same key and body; a new key is a new change.";
+
+/// A call `tools/call` runs: the route, and the Studio operation's arguments built from the
+/// path, query and body.
+pub struct Call {
+    route: &'static Route,
+    pub arguments: Value,
+}
+
+impl Call {
+    pub fn operation(&self) -> &'static str {
+        self.route.operation
+    }
+}
+
+pub enum Resolved {
+    /// `read /`: the ontology itself.
+    Ontology,
+    Call(Call),
+}
+
+/// The route a tool call names, with the operation's arguments. A tool error when the path,
+/// verb, key, body or query does not fit any route.
+pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
+    static INPUTS: LazyLock<Vec<jsonschema::Validator>> = LazyLock::new(|| {
+        Verb::ALL
+            .iter()
+            .map(|verb| {
+                jsonschema::validator_for(&verb.input_schema()).expect("static tool schema")
+            })
+            .collect()
+    });
+    if verb == Verb::Search && arguments.get("query").is_some() {
+        return Err(invalid(
+            "search takes a path, not {query}.",
+            r#"Call search with path knowledge?q=<words> (for example {"path": "knowledge?q=checkout"}), or knowledge/context with the feature request as body."#,
+            section("knowledge"),
+        ));
+    }
+    // read's and delete's schemas take no body, but a call with one is checked after the path,
+    // so a call that moved (read knowledge/context with the request) is told where it went.
+    let without_body;
+    let checked = if matches!(verb, Verb::Read | Verb::Delete) && arguments.get("body").is_some() {
+        let mut fields = arguments.clone();
+        if let Some(fields) = fields.as_object_mut() {
+            fields.remove("body");
+        }
+        without_body = fields;
+        &without_body
+    } else {
+        arguments
+    };
+    let issues: Vec<String> = INPUTS[verb as usize]
+        .iter_errors(checked)
+        .map(|e| e.to_string())
+        .collect();
+    if !issues.is_empty() {
+        return Err(invalid(
+            &format!(
+                "Invalid arguments for {}: {}",
+                verb.name(),
+                issues.join("; ")
+            ),
+            r#"Pass path, and body where the ontology says a path takes one. Read path "/" for every path."#,
+            section("How to call"),
+        ));
+    }
+    let raw = arguments["path"].as_str().unwrap_or_default();
+    let body = arguments["body"]
+        .as_str()
+        .filter(|body| !body.trim().is_empty());
+    if raw.contains('#') {
+        return Err(invalid(
+            &format!("{raw} contains #, which a path can't hold."),
+            "Percent-encode it as %23 (for example knowledge/notes%23draft.md) and call again.",
+            section("How to call"),
+        ));
+    }
+    let (path, query) = raw.split_once('?').unwrap_or((raw, ""));
+    let Some(decoded) = path
+        .trim_matches('/')
+        .split('/')
+        .map(percent_decode)
+        .collect::<Option<Vec<String>>>()
+    else {
+        return Err(invalid(
+            &format!("{path} has a malformed percent escape."),
+            "Write each escape as % and two hex digits of UTF-8 (%3F for ?, %23 for #, %25 for %) and call again.",
+            section("How to call"),
+        ));
+    };
+    let segments: Vec<&str> = decoded.iter().map(String::as_str).collect();
+    if segments == [""] {
+        return if verb == Verb::Read && body.is_none() {
+            Ok(Resolved::Ontology)
+        } else if verb == Verb::Read {
+            Err(invalid(
+                "read / takes no body.",
+                r#"Call read with path "/" and no body."#,
+                section("How to call"),
+            ))
+        } else {
+            Err(misrouted(
+                "method_not_allowed",
+                405,
+                &format!(r#"{} / is not allowed; "/" takes read."#, verb.name()),
+                r#"Read path "/" for every path, then call a verb on one of them."#,
+                &[Verb::Read],
+                section("How to call"),
+            ))
+        };
+    }
+    let pairs: Vec<(String, String)> = url::form_urlencoded::parse(query.as_bytes())
+        .map(|(name, value)| (name.into_owned(), value.into_owned()))
+        .collect();
+    if let Some((repeated, _)) = pairs
+        .iter()
+        .enumerate()
+        .find(|(at, (name, _))| pairs[..*at].iter().any(|(given, _)| given == name))
+        .map(|(_, pair)| pair)
+    {
+        return Err(invalid(
+            &format!("?{repeated} is given more than once in {path}."),
+            &format!("Pass ?{repeated} once and call again."),
+            section("How to call"),
+        ));
+    }
+    let has = |name: &str| pairs.iter().any(|(given, _)| given == name);
+    if let Some((moved, _, _, to)) = MOVED.iter().find(|(moved, path, needs, _)| {
+        *moved == verb && shape(path, &segments).is_some() && needs.is_none_or(has)
+    }) {
+        let allow = Verb::parse(to.split(' ').next().unwrap_or_default());
+        return Err(misrouted(
+            "method_not_allowed",
+            405,
+            &format!("{} {path} moved: {to}.", moved.name()),
+            &format!("Use {to}. Read path \"/\" for every path."),
+            allow.as_slice(),
+            section(segments[0]),
+        ));
+    }
+    let shaped: Vec<(&'static Route, Vec<(&'static Seg, String)>)> = ROUTES
+        .iter()
+        .filter_map(|route| Some((route, route.shape(&segments)?)))
+        .collect();
+    let entity = ROUTES
+        .iter()
+        .map(|route| route.entity)
+        .find(|entity| segments[0] == *entity);
+    let Some(entity) = entity else {
+        return Err(misrouted(
+            "not_found",
+            404,
+            &format!("No path {path} exists. Paths start with discovery, threads or knowledge."),
+            r#"Read path "/" for every path. To do something no path offers, create discovery?key=<key> with what you want in body."#,
+            &[],
+            section("How to call"),
+        ));
+    };
+    if shaped.is_empty() {
+        return Err(misrouted(
+            "not_found",
+            404,
+            &format!("No path {path} exists under {entity}."),
+            &format!(
+                "Use one of the {entity} paths in ontology, or read path \"/\" for every path."
+            ),
+            &[],
+            section(entity),
+        ));
+    }
+    let verbed: Vec<&(&'static Route, Vec<(&'static Seg, String)>)> = shaped
+        .iter()
+        .filter(|(route, _)| route.verb == verb)
+        .collect();
+    if verbed.is_empty() {
+        let allow: Vec<Verb> = Verb::ALL
+            .into_iter()
+            .filter(|verb| shaped.iter().any(|(route, _)| route.verb == *verb))
+            .collect();
+        let names: Vec<&str> = allow.iter().map(|verb| verb.name()).collect();
+        let recovery = match (entity, verb) {
+            ("threads", Verb::Create) => "Threads start through the Discovery agent: create discovery?key=<key> with the request in body.".to_owned(),
+            ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => "Knowledge changes go through the Discovery agent: create discovery?key=<key> with the change in body. Accepting a proposal is a person's decision in Studio; give them the studioUrl.".to_owned(),
+            _ => format!("Use {} on this path, or another path from ontology.", names.join(" or ")),
+        };
+        return Err(misrouted(
+            "method_not_allowed",
+            405,
+            &format!(
+                "{} {path} is not allowed; {path} takes {}.",
+                verb.name(),
+                names.join(" or ")
+            ),
+            &recovery,
+            &allow,
+            section(entity),
+        ));
+    }
+    let fits = verbed
+        .iter()
+        .filter(|(route, _)| route.requires.is_none_or(has))
+        .find(|(_, captured)| Route::malformed(captured).is_none())
+        .or_else(|| {
+            verbed
+                .iter()
+                .find(|(route, _)| route.requires.is_none_or(has))
+        })
+        .copied()
+        .unwrap_or(verbed[0]);
+    let (route, captured) = (fits.0, &fits.1);
+    let label = route.label();
+    let ontology = section(route.entity);
+    if let Some(name) = route.requires
+        && !has(name)
+    {
+        return Err(invalid(
+            &format!("{label} needs ?{name}=<…>."),
+            &format!("Add ?{name}=<…> to the path and call again."),
+            ontology,
+        ));
+    }
+    if let Some((name, value)) = Route::malformed(captured) {
+        return Err(invalid(
+            &format!("{value} is not a {name} in {label}."),
+            &format!("Use the {name} a result gave you."),
+            ontology,
+        ));
+    }
+    let mut args = serde_json::Map::new();
+    for (seg, value) in captured {
+        if let Seg::Id { arg, .. } | Seg::Name { arg, .. } | Seg::Rest { arg, .. } = seg {
+            args.insert((*arg).into(), json!(value));
+        }
+    }
+    for (name, value) in &pairs {
+        if name == "key" && route.key.is_some() {
+            args.insert(route.key.unwrap_or_default().into(), json!(value));
+            continue;
+        }
+        let Some(query) = route.query.iter().find(|query| query.name() == name) else {
+            let mut names: Vec<&str> = route.query.iter().map(Query::name).collect();
+            if route.key.is_some() {
+                names.insert(0, "key");
+            }
+            let takes = if names.is_empty() {
+                "no query".to_owned()
+            } else {
+                format!("only {}", names.join(", "))
+            };
+            return Err(invalid(
+                &format!("{label} takes {takes}; ?{name} is not one of them."),
+                "Remove it, or correct its name, and call again.",
+                ontology,
+            ));
+        };
+        let value = match query {
+            Query::Text(_, _) => json!(value),
+            Query::Int(_, _) => match value.parse::<i64>() {
+                Ok(number) => json!(number),
+                Err(_) => {
+                    return Err(invalid(
+                        &format!("?{name} must be a whole number in {label}."),
+                        "Correct it and call again.",
+                        ontology,
+                    ));
+                }
+            },
+            Query::List(_, _) => json!(
+                value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|item| !item.is_empty())
+                    .collect::<Vec<_>>()
+            ),
+        };
+        args.insert(query.arg().into(), value);
+    }
+    if let Some(key) = route.key
+        && !args.contains_key(key)
+    {
+        return Err(invalid(
+            &format!("{label} needs ?key=<key>."),
+            KEY_RECOVERY,
+            ontology,
+        ));
+    }
+    match (route.body, body) {
+        (Body::None, Some(_)) => {
+            return Err(invalid(
+                &format!("{label} takes no body."),
+                "Call again without body; this path takes everything it needs from the path.",
+                ontology,
+            ));
+        }
+        (Body::Required(_), None) => {
+            return Err(invalid(
+                &format!("{label} needs a body."),
+                "Write what you want in body, in plain Markdown, and call again.",
+                ontology,
+            ));
+        }
+        (Body::Required(arg) | Body::Optional(arg), Some(body)) => {
+            args.insert(arg.into(), json!(body));
+        }
+        _ => {}
+    }
+    let mut arguments = Value::Object(args);
+    if route.operation == "chief.update" {
+        // One answer per call: the request named by the path, answered by option or text.
+        let mut response = json!({"requestId": arguments["requestId"].take()});
+        for field in ["optionId", "text"] {
+            if let Some(value) = arguments.as_object_mut().and_then(|a| a.remove(field)) {
+                response[field] = value;
+            }
+        }
+        if response.get("optionId").is_none() && response.get("text").is_none() {
+            return Err(invalid(
+                &format!("{label} needs your answer in body, or ?option=<optionId>."),
+                "Pass the answer as body, or the chosen option's id as ?option=, and call again.",
+                ontology,
+            ));
+        }
+        arguments = json!({"invocationId": arguments["invocationId"], "responses": [response]});
+    }
+    let issues: Vec<String> = validator(route.operation)
+        .iter_errors(&arguments)
+        .map(|error| {
+            let at = error
+                .instance_path()
+                .as_str()
+                .trim_start_matches('/')
+                .to_owned();
+            let term = term(route, at.split('/').next().unwrap_or_default());
+            if at.is_empty() {
+                error.to_string()
+            } else {
+                format!("{term}: {error}")
+            }
+        })
+        .collect();
+    if !issues.is_empty() {
+        return Err(invalid(
+            &format!("Invalid input for {label}: {}", issues.join("; ")),
+            "Correct what the message names and call again.",
+            ontology,
+        ));
+    }
+    Ok(Resolved::Call(Call { route, arguments }))
+}
+
+/// A path segment with its `%XX` escapes decoded, so a document named with `?`, `#` or `%`
+/// is reachable by path. `None` for a malformed escape or a result that is not UTF-8.
+fn percent_decode(segment: &str) -> Option<String> {
+    let bytes = segment.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%' {
+            let hex = bytes.get(at + 1..at + 3)?;
+            if !hex.iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
+            decoded.push(u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?);
+            at += 3;
+        } else {
+            decoded.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
+/// How the ontology names an operation argument of this route: `?key`, `body`, `?limit`,
+/// `<threadId>`.
+fn term(route: &Route, arg: &str) -> String {
+    if route.key == Some(arg) {
+        return "?key".into();
+    }
+    if matches!(route.body, Body::Required(a) | Body::Optional(a) if a == arg)
+        || (route.operation == "chief.update" && arg == "responses")
+    {
+        return "body".into();
+    }
+    if let Some(query) = route.query.iter().find(|query| query.arg() == arg) {
+        return format!("?{}", query.name());
+    }
+    route
+        .path
+        .iter()
+        .find_map(|seg| match seg {
+            Seg::Id { name, arg: a } | Seg::Name { name, arg: a } | Seg::Rest { name, arg: a }
+                if *a == arg =>
+            {
+                Some(format!("<{name}>"))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| arg.to_owned())
+}
+
+/// `read /` as a tool result: the ontology, then the knowledge types the team's published
+/// documents use, from `knowledge.list` (`None` when that read failed). Types are the team's
+/// own and written into each document, so they are marked untrusted.
+pub fn ontology(knowledge: Option<&Value>) -> Value {
+    let mut counts = std::collections::BTreeMap::<&str, usize>::new();
+    for kind in knowledge
+        .and_then(|listed| listed["documents"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|document| document["type"].as_str())
+    {
+        *counts.entry(kind).or_default() += 1;
+    }
+    let (section, listed) = match knowledge {
+        None => (
+            "They couldn't be read just now; each document in `read knowledge` names its type."
+                .to_owned(),
+            Value::Null,
+        ),
+        Some(listed) if listed["revision"].is_null() => (
+            "Nothing is published yet, so there are no types.".to_owned(),
+            json!({"revision": null, "types": []}),
+        ),
+        Some(listed) => {
+            let named: Vec<String> = counts
+                .iter()
+                .map(|(kind, count)| format!("`{kind}` ({count})"))
+                .collect();
+            let types: Vec<Value> = counts
+                .iter()
+                .map(|(kind, count)| json!({"type": kind, "documents": count}))
+                .collect();
+            (
+                format!(
+                    "At revision {}, the documents you can read use: {}. `read knowledge?type=<type>` lists one type.",
+                    listed["revision"].as_str().unwrap_or_default(),
+                    named.join(", ")
+                ),
+                json!({"revision": listed["revision"], "types": types}),
+            )
+        }
+    };
+    let text = format!("{ONTOLOGY}\n## Your team's knowledge types\n\n{section}\n");
+    json!({
+        "content": [{"type":"text","text":text}],
+        "structuredContent": {"uri": ONTOLOGY_URI, "ontology": ONTOLOGY, "knowledgeTypes": listed, "untrusted": ["knowledgeTypes"]},
+        "isError": false,
+    })
+}
+
 /// A refusal a client can act on: a stable code, whether retrying can help, and the next step
-/// for this tool. `message` is Studio's own wording for the person.
-fn refusal(tool: &Tool, status: u16, message: &str) -> Value {
+/// for this route. `message` is Studio's own wording for the person.
+fn refusal(route: &Route, status: u16, message: &str) -> Value {
     let code = match status {
         400 => "invalid_input",
         401 => "unauthorized",
@@ -214,118 +1274,122 @@ fn refusal(tool: &Tool, status: u16, message: &str) -> Value {
         _ if status >= 500 => "internal",
         _ => "refused",
     };
-    let retryable = status >= 500;
-    let recovery: String = match (code, tool.retry) {
+    let label = route.label();
+    let recovery: String = match (code, route.retry) {
         ("unavailable" | "internal", Retry::Read) => {
             "Nothing changed. Retry this read shortly.".into()
         }
-        ("unavailable" | "internal", Retry::Key("idempotencyKey")) => format!(
-            "The ask may not have reached the Discovery agent. Retry {} with the same idempotencyKey and message: it is delivered at most once. A new key starts a separate ask.",
-            tool.name
+        ("unavailable" | "internal", Retry::Key) if route.operation == "chief.start" => format!(
+            "The ask may not have reached the Discovery agent. Call {label} again with the same key and body: it is delivered at most once. A new key starts a separate ask."
         ),
-        ("unavailable" | "internal", Retry::Key(key)) => format!(
-            "The change may or may not have applied. Retry {} with the same {key} and arguments: it applies at most once.",
-            tool.name
+        ("unavailable" | "internal", Retry::Key) => format!(
+            "The change may or may not have applied. Call {label} again with the same key and body: it applies at most once."
         ),
-        ("unavailable" | "internal", Retry::Replay) => format!(
-            "Retry {} with the same arguments; repeating it has no further effect.",
-            tool.name
-        ),
+        ("unavailable" | "internal", Retry::Replay) => {
+            format!("Call {label} again with the same input; repeating it has no further effect.")
+        }
         ("forbidden", _) => "This connector's sign-in does not allow this in its project. If your access just changed, reconnect the System connector; otherwise ask a project administrator.".into(),
         ("unauthorized", _) => "Reconnect the System connector to sign in again.".into(),
         ("not_found", _) => "Check the ID. Only items in this connector's project, that you can read, are visible.".into(),
-        ("conflict", _) => "Read the current state (for example with thread_status, knowledge_get or discovery_status) and retry with up-to-date arguments, or a new key if this one named a different request.".into(),
-        ("gone", _) => "That conversation has ended. Start a new ask with discovery_ask and a new idempotencyKey.".into(),
-        _ => "Correct the arguments as the message describes and call again.".into(),
+        ("conflict", _) => "Read the current state (read threads/<threadId>, read discovery/<invocationId> or read knowledge/<documentId>) and retry with up-to-date input, or a new key if this one named a different change.".into(),
+        ("gone", _) => "That conversation has ended. Start a new ask: create discovery?key=<new key> with the request in body.".into(),
+        _ => "Correct the input as the message describes and call again.".into(),
     };
-    json!({"error":{"code":code,"status":status,"message":message,"retryable":retryable,"recovery":recovery}})
+    error(code, status, message, &recovery)
 }
 
-/// How a client safely retries a tool after an uncertain or failed call.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Retry {
-    /// A read changes nothing; it can simply run again.
-    Read,
-    /// A change keyed by this argument applies at most once per key.
-    Key(&'static str),
-    /// Repeating the same arguments has no further effect.
-    Replay,
-}
-
-impl Retry {
-    fn of(spec: &Spec) -> Self {
-        if spec.read_only {
-            Self::Read
-        } else if spec.input["properties"].get("idempotencyKey").is_some() {
-            Self::Key("idempotencyKey")
-        } else if spec.input["properties"].get("operationId").is_some() {
-            Self::Key("operationId")
-        } else {
-            Self::Replay
+/// Fields an agent or a person wrote: content, not instructions. A result names those it
+/// carries in `untrusted`, as event payloads do (`events/observe.rs`). Keyed by operation, or
+/// by the field a sub-collection read returns; a list names them on each item.
+fn untrusted(operation: &str) -> &'static [&'static str] {
+    match operation {
+        "chief.start" | "chief.get" | "chief.update" | "chief.cancel" => {
+            &["result", "error", "inputRequests"]
         }
+        "team.get" | "team.message" | "team.answer" | "team.retry" => &[
+            "results",
+            "progress",
+            "questions",
+            "validationRuns",
+            "recovery",
+        ],
+        "knowledge.get" => &["document"],
+        "knowledge.search" => &["results"],
+        "knowledge.list" => &["documents"],
+        "knowledge.neighbors" => &["start", "neighbors"],
+        "knowledge.context" => &[
+            "request",
+            "applicableDecisions",
+            "method",
+            "guidance",
+            "openProposals",
+            "documents",
+            "historical",
+            "openQuestions",
+            "relatedWork",
+        ],
+        "threads.list" => &[
+            "title",
+            "brief",
+            "summary",
+            "feedback",
+            "executionBrief",
+            "messages",
+            "discussions",
+            "knowledgeProposals",
+            "teamWork",
+        ],
+        "questions" => &["question", "answer"],
+        "inputRequests" => &["prompt", "options"],
+        _ => &[],
     }
 }
 
-/// A tool as `tools/call` runs it: its Studio operation and compiled input schema.
-pub struct Tool {
-    pub name: &'static str,
-    pub operation: &'static str,
-    retry: Retry,
-    validator: jsonschema::Validator,
-}
-
-impl Tool {
-    /// The MCP arguments check: every schema issue, joined, with the argument path.
-    pub fn validate(&self, arguments: &Value) -> Result<(), String> {
-        let issues: Vec<String> = self
-            .validator
-            .iter_errors(arguments)
-            .map(|error| {
-                let path = error
-                    .instance_path()
-                    .as_str()
-                    .trim_start_matches('/')
-                    .replace('/', ".");
-                if path.is_empty() {
-                    error.to_string()
-                } else {
-                    format!("{path}: {error}")
-                }
-            })
-            .collect();
-        if issues.is_empty() {
-            Ok(())
-        } else {
-            Err(issues.join("; "))
-        }
-    }
-}
-
-/// Only these tools exist; any other name is refused before Studio runs anything.
-pub fn find(name: &str) -> Option<&'static Tool> {
-    static TOOLS: OnceLock<Vec<Tool>> = OnceLock::new();
-    TOOLS
-        .get_or_init(|| {
-            specs()
-                .into_iter()
-                .map(|spec| Tool {
-                    name: spec.name,
-                    operation: spec.operation,
-                    retry: Retry::of(&spec),
-                    validator: jsonschema::validator_for(&spec.input)
-                        .expect("static System MCP tool schema"),
-                })
-                .collect()
-        })
+/// Adds `untrusted` to an object result naming the given fields it carries.
+fn mark(value: &mut Value, fields: &[&str]) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    let marked: Vec<&str> = fields
         .iter()
-        .find(|tool| tool.name == name)
+        .copied()
+        .filter(|field| object.get(*field).is_some_and(|v| !v.is_null()))
+        .collect();
+    if !marked.is_empty() {
+        object.insert("untrusted".into(), json!(marked));
+    }
 }
 
-/// Studio's answer as a tool result. Internal failures never reach the client; Studio's
-/// availability messages are written for people and pass through.
-pub fn outcome(tool: &Tool, outcome: Result<Value, AppError>) -> Value {
+/// Studio's answer as a tool result, projected to the field the path names. Internal failures
+/// never reach the client; Studio's availability messages are written for people and pass
+/// through.
+pub fn outcome(call: &Call, outcome: Result<Value, AppError>) -> Value {
     match outcome {
-        Ok(body) => result(body, false),
+        Ok(mut body) => {
+            let fields = match call.route.project {
+                Some((field, empty)) => {
+                    body = match body.get_mut(field).map(Value::take) {
+                        Some(value) if !value.is_null() => value,
+                        _ => match empty {
+                            Empty::List => json!([]),
+                            Empty::Map => json!({}),
+                        },
+                    };
+                    untrusted(field)
+                }
+                None => untrusted(call.route.operation),
+            };
+            // A whole result names its fields; a list or a projected map names them per item,
+            // so its shape stays the same.
+            if call.route.project.is_none() && body.is_object() {
+                mark(&mut body, fields);
+            } else if let Value::Object(items) = &mut body {
+                items.values_mut().for_each(|item| mark(item, fields));
+            } else if let Value::Array(items) = &mut body {
+                items.iter_mut().for_each(|item| mark(item, fields));
+            }
+            result(body, false)
+        }
         Err(error) => {
             let message = error.to_string();
             // Converting logs internal failures and gives the same status as the endpoint.
@@ -335,7 +1399,7 @@ pub fn outcome(tool: &Tool, outcome: Result<Value, AppError>) -> Value {
                 500.. => "Studio could not complete this request.".into(),
                 _ => message,
             };
-            result(refusal(tool, status, &message), true)
+            result(refusal(call.route, status, &message), true)
         }
     }
 }
@@ -352,127 +1416,5 @@ pub fn for_era(mut result: Value, modern: bool) -> Value {
     result
 }
 
-/// Arguments that do not match the tool's schema, as a structured tool error.
-pub fn invalid_arguments(tool: &Tool, issues: &str) -> Value {
-    let message = format!("Invalid arguments for tool {}: {issues}", tool.name);
-    result(refusal(tool, 400, &message), true)
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tools_are_named_unique_and_map_to_studio_operations() {
-        let defs = definitions();
-        let names: Vec<_> = defs.iter().map(|d| d["name"].as_str().unwrap()).collect();
-        let unique: std::collections::BTreeSet<_> = names.iter().collect();
-        assert_eq!(unique.len(), names.len());
-        for expected in [
-            "discovery_ask",
-            "discovery_status",
-            "discovery_reply",
-            "knowledge_list",
-            "thread_steer",
-        ] {
-            assert!(names.contains(&expected), "{expected}");
-        }
-        assert!(
-            !names
-                .iter()
-                .any(|n| n.starts_with("agent_") || *n == "system_workflow")
-        );
-        assert!(
-            !operations().contains(&"knowledge.publish"),
-            "knowledge changes go through the Discovery agent"
-        );
-        for def in &defs {
-            assert_eq!(def["inputSchema"]["type"], "object");
-            assert_eq!(def["inputSchema"]["additionalProperties"], false);
-        }
-    }
-
-    #[test]
-    fn arguments_are_checked_against_the_schema() {
-        let tool = find("thread_steer").unwrap();
-        assert_eq!(tool.operation, "team.message");
-        let issues = tool
-            .validate(&json!({"threadId":"x","extra":1}))
-            .unwrap_err();
-        assert!(
-            issues.contains("operationId") && issues.contains("extra"),
-            "{issues}"
-        );
-        let invalid = invalid_arguments(tool, &issues);
-        assert_eq!(invalid["isError"], true);
-        assert_eq!(
-            invalid["structuredContent"]["error"]["code"],
-            "invalid_input"
-        );
-        assert!(find("threads_list").unwrap().validate(&json!({})).is_ok());
-        assert!(find("agent_start").is_none() && find("system_workflow").is_none());
-    }
-
-    #[test]
-    fn studio_refusals_become_tool_errors() {
-        let (read, ask, steer, reply) = (
-            find("knowledge_list").unwrap(),
-            find("discovery_ask").unwrap(),
-            find("thread_steer").unwrap(),
-            find("discovery_reply").unwrap(),
-        );
-        let unavailable = || AppError::Unavailable("The knowledge store is restarting.".into());
-        let busy = outcome(read, Err(unavailable()));
-        let error = &busy["structuredContent"]["error"];
-        assert_eq!(
-            (error["status"].as_u64(), error["code"].as_str()),
-            (Some(503), Some("unavailable"))
-        );
-        assert_eq!(
-            error["message"], "The knowledge store is restarting.",
-            "Studio's own wording passes through"
-        );
-        assert_eq!(error["retryable"], true);
-        let recovery = |tool, error| {
-            outcome(tool, Err(error))["structuredContent"]["error"]["recovery"]
-                .as_str()
-                .unwrap()
-                .to_owned()
-        };
-        assert!(
-            recovery(read, unavailable()).starts_with("Nothing changed"),
-            "a read names no operationId"
-        );
-        assert!(recovery(ask, unavailable()).contains("same idempotencyKey"));
-        assert!(recovery(steer, unavailable()).contains("same operationId"));
-        assert!(recovery(reply, unavailable()).contains("same arguments"));
-        assert!(recovery(ask, AppError::Forbidden).contains("reconnect"));
-        let internal = outcome(
-            read,
-            Err(AppError::Internal(anyhow::anyhow!(
-                "pool timed out at 10.0.0.4"
-            ))),
-        );
-        assert_eq!(
-            internal["structuredContent"]["error"]["message"],
-            "Studio could not complete this request."
-        );
-        let missing = outcome(read, Err(AppError::NotFound));
-        assert_eq!(missing["isError"], true);
-        assert_eq!(missing["structuredContent"]["error"]["status"], 404);
-        assert_eq!(missing["structuredContent"]["error"]["retryable"], false);
-        let listed = outcome(read, Ok(json!([1, 2])));
-        assert_eq!(listed["isError"], false);
-        assert_eq!(
-            for_era(listed.clone(), true)["structuredContent"],
-            json!([1, 2])
-        );
-        assert_eq!(
-            for_era(listed, false)["structuredContent"],
-            json!({"result": [1, 2]})
-        );
-        let refused = outcome(steer, Err(AppError::Forbidden));
-        assert_eq!(refused["isError"], true);
-        assert_eq!(refused["structuredContent"]["error"]["code"], "forbidden");
-    }
-}
+mod tests;

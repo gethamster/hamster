@@ -1,5 +1,5 @@
-//! What a subscriber observes. Each event reduces the same stored status its read tool
-//! returns (`discovery_status`, `thread_status`) to a comparable key, derives the changes
+//! What a subscriber observes. Each event reduces the same stored status its read
+//! returns (`read discovery/<invocationId>`, `read threads/<threadId>`) to a comparable key, derives the changes
 //! between two keys, and shapes the delivered payload. Agent-written text is untrusted
 //! content: it is marked as such and truncated.
 use serde::{Deserialize, Serialize};
@@ -31,7 +31,7 @@ fn truncate_field(object: &mut Value, key: &str) {
     }
 }
 
-/// A Discovery ask as `discovery_status` reports it.
+/// A Discovery ask as `read discovery/<invocationId>` reports it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InvocationKey {
     pub status: String,
@@ -76,7 +76,7 @@ impl InvocationKey {
     }
 }
 
-/// The `discovery.updated` payload: the `discovery_status` result and the change.
+/// The `discovery.updated` payload: the `read discovery/<invocationId>` result and the change.
 pub fn invocation_payload(change: &str, status: &Value) -> Value {
     let mut data = status.clone();
     let Some(object) = data.as_object_mut() else {
@@ -119,7 +119,7 @@ pub fn invocation_payload(change: &str, status: &Value) -> Value {
     data
 }
 
-/// A delivery thread as `thread_status` reports it.
+/// A delivery thread as `read threads/<threadId>` reports it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadKey {
     pub state: String,
@@ -175,8 +175,8 @@ fn open_questions(status: &Value) -> impl Iterator<Item = &Value> {
         .filter(|q| q["answer"].is_null())
 }
 
-/// The `thread.updated` payload: the change and the parts of `thread_status` a client acts
-/// on. `thread_status` returns the rest.
+/// The `thread.updated` payload: the change and the parts of `read threads/<threadId>` a client
+/// acts on. `read threads/<threadId>` returns the rest.
 pub fn thread_payload(change: &str, status: &Value) -> Value {
     let (progress, cut) = truncated(status["progress"].as_str().unwrap_or_default());
     let questions: Vec<Value> = open_questions(status)

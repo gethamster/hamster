@@ -147,8 +147,8 @@ pub async fn changed_invocations(
     since: DateTime<Utc>,
 ) -> AppResult<Vec<(Uuid, DateTime<Utc>)>> {
     // An ask changes when an event is copied, a message is delivered or its session ends,
-    // and once more when its silence reaches `LOST_AFTER` and `discovery_status` reports it
-    // lost, measured as `discovery_status` measures it. The newest event and session are
+    // and once more when its silence reaches `LOST_AFTER` and `read discovery/<invocationId>`
+    // reports it lost, measured as that read measures it. The newest event and session are
     // primary-key probes; deliveries use the creator's (org_id, actor_id) key prefix.
     let lost = i32::try_from(crate::integrations::external_agents::LOST_AFTER.num_minutes())
         .unwrap_or(i32::MAX);
