@@ -354,6 +354,7 @@ fn base_fingerprint(recipe: &Path) -> Result<String> {
 }
 
 /// The ID of a local image, or `None` when the tag or ID is not present.
+#[cfg(test)]
 fn local_image_id(reference: &str) -> Option<String> {
     let output = Command::new("docker")
         .args(["image", "inspect", "--format", "{{.Id}}", reference])
@@ -365,37 +366,49 @@ fn local_image_id(reference: &str) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+/// Image label that records which recipe fingerprint built the sandbox base.
+const BASE_LABEL: &str = "system.dev.sandbox-base-fingerprint";
+
 /// Builds the `adam-sandbox-base:latest` image Chief's Docker sandbox backend needs, so
-/// Chief can draft knowledge and delegate on a fresh machine. Skipped while the sources
-/// are unchanged and the tag still names the image built from them.
+/// Chief can draft knowledge and delegate on a fresh machine.
 fn base_image(layout: &Layout) -> Result<()> {
+    ensure_base(&layout.system.join(BASE_RECIPE), BASE_TAG).map(|_| ())
+}
+
+/// Builds `tag` from `recipe` unless the tagged image already carries the recipe's
+/// fingerprint. The tag is machine-wide (Chief needs that exact name), so the record
+/// lives on the image, not in a stack slot's state: a second slot reuses the image
+/// instead of rebuilding it and moving the tag under the first slot. Returns whether
+/// it built.
+fn ensure_base(recipe: &Path, tag: &str) -> Result<bool> {
     const WHAT: &str = "Build sandbox base image";
-    let recipe = layout.system.join(BASE_RECIPE);
-    let digest = base_fingerprint(&recipe)?;
-    let record = layout.path("build/adam-sandbox-base.image");
-    if let Some((recorded, id)) = fs::read_to_string(&record)
-        .ok()
-        .as_deref()
-        .and_then(|r| r.trim().split_once(' '))
-        && recorded == digest
-        && local_image_id(BASE_TAG).as_deref() == Some(id)
-    {
-        eprintln!("==> {WHAT}: sources unchanged, reusing {BASE_TAG}");
-        return Ok(());
+    let digest = base_fingerprint(recipe)?;
+    if image_label(tag, BASE_LABEL).as_deref() == Some(digest.as_str()) {
+        eprintln!("==> {WHAT}: sources unchanged, reusing {tag}");
+        return Ok(false);
     }
-    let iid = layout.path("build/adam-sandbox-base.iid");
     let mut command = Command::new("docker");
     command
         .env("DOCKER_BUILDKIT", "1")
-        .args(["build", "--quiet", "-t", BASE_TAG, "--iidfile"])
-        .arg(&iid)
-        .arg(&recipe);
+        .args(["build", "--quiet", "-t", tag, "--label"])
+        .arg(format!("{BASE_LABEL}={digest}"))
+        .arg(recipe);
     step(WHAT, &mut command)?;
-    let id = fs::read_to_string(&iid)?.trim().to_owned();
-    if !id.starts_with("sha256:") {
-        bail!("{WHAT} produced no immutable image ID");
+    if image_label(tag, BASE_LABEL).as_deref() != Some(digest.as_str()) {
+        bail!("{WHAT} did not label {tag} with its recipe fingerprint");
     }
-    private_file(&record, format!("{digest} {id}\n").as_bytes())
+    Ok(true)
+}
+
+/// One label of a local image, if the image exists and has it.
+fn image_label(reference: &str, label: &str) -> Option<String> {
+    let format = format!("{{{{index .Config.Labels \"{label}\"}}}}");
+    let output = Command::new("docker")
+        .args(["image", "inspect", "--format", &format, reference])
+        .output()
+        .ok()?;
+    let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    (output.status.success() && !value.is_empty() && value != "<no value>").then_some(value)
 }
 
 /// Sandbox policies have no direct System egress; callbacks use gateway forwarding.
@@ -507,6 +520,30 @@ mod tests {
         assert_eq!(first, base_fingerprint(&dir).unwrap());
         fs::write(dir.join("Dockerfile"), "FROM debian:bookworm\n").unwrap();
         assert_ne!(first, base_fingerprint(&dir).unwrap());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Two slots share the machine-wide base tag. The second one must reuse the image
+    /// (no rebuild, tag unchanged), and only a recipe change may rebuild it. Before the
+    /// fix the "already built" record lived in each slot's state, so a new slot rebuilt
+    /// and moved the tag under the other slot.
+    #[test]
+    #[ignore = "needs Docker"]
+    fn a_second_slot_reuses_the_shared_base_image() {
+        let tag = "system-dev-base-probe:latest";
+        let dir = std::env::temp_dir().join(format!("base-probe-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Dockerfile"), "FROM scratch\nLABEL probe=1\n").unwrap();
+        let _ = Command::new("docker").args(["rmi", tag]).output();
+        // Slot 0 builds; slot 1 (no state of its own) reuses the same image.
+        assert!(ensure_base(&dir, tag).unwrap(), "first slot builds");
+        let built = local_image_id(tag).unwrap();
+        assert!(!ensure_base(&dir, tag).unwrap(), "second slot reuses");
+        assert_eq!(local_image_id(tag).unwrap(), built, "the tag did not move");
+        // A recipe change rebuilds.
+        fs::write(dir.join("Dockerfile"), "FROM scratch\nLABEL probe=2\n").unwrap();
+        assert!(ensure_base(&dir, tag).unwrap(), "a changed recipe rebuilds");
+        let _ = Command::new("docker").args(["rmi", tag]).output();
         fs::remove_dir_all(&dir).unwrap();
     }
 
