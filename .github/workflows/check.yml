@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   changes:
-    runs-on: oss-linux-small
+    runs-on: oss-ubuntu24-x64
     outputs:
       application: ${{ steps.scope.outputs.application }}
       release-tools: ${{ steps.scope.outputs.release_tools }}
@@ -65,7 +65,7 @@ jobs:
   release-tools:
     needs: changes
     if: needs.changes.outputs.release-tools == 'true'
-    runs-on: oss-linux-small
+    runs-on: oss-ubuntu24-x64
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -102,7 +102,7 @@ jobs:
   system:
     needs: [changes, release-tools, system-runtime]
     if: always()
-    runs-on: oss-linux-small
+    runs-on: oss-ubuntu24-x64
     steps:
       - name: Report relevant verification
         env:
@@ -124,7 +124,7 @@ jobs:
   studio:
     needs: [changes, release-tools, studio-runtime]
     if: always()
-    runs-on: oss-linux-small
+    runs-on: oss-ubuntu24-x64
     steps:
       - name: Report relevant verification
         env:
@@ -146,7 +146,7 @@ jobs:
   agent:
     needs: [changes, release-tools, agent-runtime]
     if: always()
-    runs-on: oss-linux-small
+    runs-on: oss-ubuntu24-x64
     steps:
       - name: Report relevant verification
         env:
@@ -339,7 +339,7 @@ jobs:
   agent-runtime:
     needs: changes
     if: needs.changes.outputs.application == 'true'
-    runs-on: oss-linux-small
+    runs-on: oss-ubuntu24-x64
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
