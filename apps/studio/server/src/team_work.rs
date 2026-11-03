@@ -258,7 +258,7 @@ pub(crate) async fn external(
             .fetch_one(&mut *tx)
             .await?;
             let changed = if work.get::<String, _>("state") == "failed" {
-                // A failed session is terminal. End it so the latest delivery is sent
+                // A failed session is terminal. End it so the latest message is sent
                 // again to a new session, which is seeded with the thread's earlier turns.
                 let conversation: Uuid = work.get("conversation_id");
                 sqlx::query("UPDATE conversation_sessions SET state='ended',ended_reason=$2,ended_at=now() WHERE conversation_id=$1 AND state='active'")
@@ -267,8 +267,11 @@ pub(crate) async fn external(
                     .bind(conversation)
                     .execute(&mut *tx)
                     .await?;
-                sqlx::query("UPDATE team_deliveries SET state='queued',retry_after_attempt=attempts,failure_code=NULL,next_attempt_at=now() WHERE id=$1 AND thread_id=$2 AND state='delivered' AND sequence=(SELECT max(sequence) FROM team_deliveries WHERE thread_id=$2)")
-                    .bind(delivery).bind(thread).execute(&mut *tx).await?
+                // Each delivery reaches the agent once under its own ID (a replay returns
+                // the stored receipt), so the latest message goes out as a new delivery
+                // under the thread owner's authority.
+                sqlx::query("INSERT INTO team_deliveries(id,thread_id,text) SELECT $3,thread_id,text FROM team_deliveries WHERE id=$1 AND thread_id=$2 AND state='delivered' AND sequence=(SELECT max(sequence) FROM team_deliveries WHERE thread_id=$2)")
+                    .bind(delivery).bind(thread).bind(Uuid::new_v4()).execute(&mut *tx).await?
             } else {
                 sqlx::query("UPDATE team_deliveries SET state='queued',retry_after_attempt=attempts,failure_code=NULL,next_attempt_at=now() WHERE id IN (SELECT id FROM team_deliveries WHERE id=$1 AND thread_id=$2 AND (state='exhausted' OR (state='blocked' AND failure_code='authority_or_session')) FOR UPDATE SKIP LOCKED)")
                     .bind(delivery).bind(thread).execute(&mut *tx).await?
