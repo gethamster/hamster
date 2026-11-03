@@ -22,8 +22,8 @@ export function TelemetrySettings({ orgId, signals = false }: { orgId: string; s
   const [environment, setEnvironment] = useState('development');
   const [token, setToken] = useState('');
   const [protocol, setProtocol] = useState('http/protobuf');
-  const [filterEnvironment, setFilterEnvironment] = useState('');
-  const [filterScope, setFilterScope] = useState('');
+  const [filterEnvironment, setFilterEnvironment] = useState('*');
+  const [filterScope, setFilterScope] = useState('*');
   const [detail, setDetail] = useState<IssueDetail | null>(null);
   const [selectedIssue, setSelectedIssue] = useState('');
   const [closing, setClosing] = useState('');
@@ -52,7 +52,7 @@ export function TelemetrySettings({ orgId, signals = false }: { orgId: string; s
     finally { if (current === generation.current) setBusy(false); }
   }
   const snippet = data && token ? `OTEL_EXPORTER_OTLP_ENDPOINT=${protocol === 'grpc' ? data.grpc_endpoint : data.endpoint}\nOTEL_EXPORTER_OTLP_PROTOCOL=${protocol}\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20${token}\nOTEL_SERVICE_NAME=${name || 'my-application'}` : '';
-  const visible = data?.items.filter(item => (!filterEnvironment || item.environment === filterEnvironment) && (!filterScope || item.scope === filterScope)) ?? [];
+  const visible = data?.items.filter(item => (filterEnvironment === '*' || item.environment === filterEnvironment) && (filterScope === '*' || item.scope === filterScope)) ?? [];
   const environments = [...new Set(data?.items.map(item => item.environment).filter((value): value is string => Boolean(value)))];
   async function openIssue(id: string) {
     setSelectedIssue(id); setDetail(null);
@@ -64,7 +64,7 @@ export function TelemetrySettings({ orgId, signals = false }: { orgId: string; s
     <PanelContentHeader title={signals ? 'Signals' : 'Telemetry'} actions={<Button variant="ghost" size="icon-sm" aria-label="Refresh telemetry" disabled={!project || busy} onClick={() => void act(refresh)}><RefreshCw size={16} /></Button>} />
     {projects.length === 0 ? <p className="text-sm text-muted-foreground">Connect a project to enable telemetry.</p> : <Choice label="Project" items={projects} value={project} onChange={event => setProject(event.target.value)} />}
     {signals && <div className="flex flex-wrap gap-2" role="group" aria-label="Signals view">{['issues', 'incidents', 'inference'].map(item => <Button key={item} size="sm" variant={view === item ? 'secondary' : 'ghost'} aria-pressed={view === item} onClick={() => setView(item)}>{item[0].toUpperCase() + item.slice(1)}</Button>)}</div>}
-    {data && <div className="flex flex-wrap gap-3"><Choice label="Environment filter" value={filterEnvironment} onChange={event => setFilterEnvironment(event.target.value)} items={[{id:'',name:'All environments'},...environments.map(id => ({id,name:id}))]} />{signals && <Choice label="Scope" value={filterScope} onChange={event => setFilterScope(event.target.value)} items={[{id:'',name:'All scopes'},...['system','delivery','product'].map(id => ({id,name:id}))]} />}</div>}
+    {data && <div className="flex flex-wrap gap-3"><Choice label="Environment filter" value={filterEnvironment} onChange={event => setFilterEnvironment(event.target.value)} items={[{id:'*',name:'All environments'},...environments.map(id => ({id,name:id}))]} />{signals && <Choice label="Scope" value={filterScope} onChange={event => setFilterScope(event.target.value)} items={[{id:'*',name:'All scopes'},...['system','delivery','product'].map(id => ({id,name:id}))]} />}</div>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {project && !data && !error && <p role="status" className="text-sm">Loading telemetry…</p>}
     {!signals && data && <>
