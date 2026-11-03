@@ -11,7 +11,6 @@ import { PageContent } from "./components/PageContent";
 import { artifactTimeline } from "./artifact-timeline.mjs";
 import { ArtifactMessageLinks } from "./components/ArtifactMessageLinks";
 import {
-  ThreadNavigation,
   ThreadBackButton,
   ThreadMessageAction,
 } from "./components/ThreadNavigation";
@@ -84,7 +83,6 @@ export function Detail({
   onSend,
   onMessage,
   onOpenRecord,
-  hierarchy,
   navigationNodes,
 }: {
   hierarchy?: ThreadHierarchyControl;
@@ -317,12 +315,6 @@ export function Detail({
             }
             actions={
               <>
-                <ThreadNavigation
-                  current={navigationNodes.find(node => node.id === conversation.id) || conversation}
-                  nodes={navigationNodes}
-                  hierarchy={hierarchy}
-                  onOpen={onOpenThread}
-                />
                 <PinButton pinned={pinned} onClick={togglePin} />
                 {view === "conversation" && (
                   <Button
