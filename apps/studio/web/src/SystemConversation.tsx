@@ -1,5 +1,5 @@
 import { agentStreamStart, type AgentStreamCursor, agentMessages, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, agentResponsePending, agentResponseStage, type AgentModel, type PendingMessage } from "./agent-events";
-import { agentDeliveryError } from "./agent-delivery.mjs";
+import { agentDeliveryError, agentResponseError } from "./agent-delivery.mjs";
 import { ApiError,apiSession,consumeNdjson,post,request } from "./api";
 import { useEffect,useRef,useState } from "react";
 import { History,Plus,MessageCircle,Bot } from "lucide-react";
@@ -48,7 +48,7 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
     const waiting=agentResponsePending(next,awaitingDelivery.current);
     setResponseStage(agentResponseStage(next,awaitingDelivery.current));
     setResponding(waiting);if(!waiting)awaitingDelivery.current=undefined;
-    setDeliveryError(agentDeliveryError(next,apiSession()?.user.id));
+    setDeliveryError(agentDeliveryError(next,apiSession()?.user.id)||(waiting?"":agentResponseError(next)));
   }
   function select(id:string|null){stream.current?.abort();generation.current++;setPending(false);setResponding(false);setOutbox(null);awaitingDelivery.current=undefined;followLatest.current=true;setMessages([]);events.current=[];streamCursor.current=null;setError("");setLoadError("");setDeliveryError("");setSessionEnded(false);setConversationId(id);setHistoryOpen(false);try{sessionStorage.setItem(storageKey,id||"");}catch{}}
   function startNew(transferDraft=false){

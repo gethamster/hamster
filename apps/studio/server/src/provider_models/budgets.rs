@@ -19,6 +19,17 @@ fn exhausted() -> AppError {
     AppError::Conflict("The model call or byte budget is exhausted.".into())
 }
 fn config() -> AppResult<studio_core::model_access_config::Config> {
+    if let Ok(policy) = studio_core::env::var("STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON") {
+        let policy = serde_json::from_str(&policy)
+            .map_err(|_| AppError::Invalid("Invalid provider model policy.".into()))?;
+        // Direct OpenShell calls use admission accounting without the hosted broker transport.
+        return studio_core::model_access_config::Config::new(
+            tenant()?,
+            studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")
+                .map_err(|_| AppError::Unavailable("Provider admission is unavailable.".into()))?,
+            policy,
+        );
+    }
     if let Some(config) = crate::model_access::vertex::from_env()? {
         return Ok(config.admission);
     }

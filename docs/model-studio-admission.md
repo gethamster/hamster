@@ -7,6 +7,13 @@ callback cannot call the new model claim, authorization or completion routes.
 
 ## Operator configuration
 
+Direct OpenShell providers use `STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON` for
+finite admission limits without enabling hosted model transport. It accepts the
+same policy shape below. `system dev` supplies the example limits when no explicit
+provider, hosted, or Vertex admission configuration is present. An operator can
+override the local limits with that variable; provider and model selection stays
+in Settings → Models.
+
 Hosted mode requires all three values:
 
 - `STUDIO_MODEL_TENANT_ID`: trusted placement, ASCII letters/digits/hyphen, 1–128 characters.

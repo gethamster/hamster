@@ -14,6 +14,18 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     // The repository runs each database case in its own process.
     unsafe {
         std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "model-settings-test");
+        // Direct-provider admission must not select the hosted broker transport.
+        std::env::set_var(
+            "STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON",
+            serde_json::json!({
+                "max_calls": 20, "max_input_bytes": 4_194_304,
+                "max_output_bytes": 1_048_576, "max_output_tokens": 4096,
+                "duration_seconds": 3600,
+                "aggregate": {"max_calls": 200, "max_input_bytes": 67_108_864,
+                    "max_output_bytes": 16_777_216, "window_seconds": 3600}
+            })
+            .to_string(),
+        );
         for name in [
             "STUDIO_MODEL_TENANT_ID",
             "STUDIO_MODEL_BROKER_AUTHORITY",
