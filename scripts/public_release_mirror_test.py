@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,6 +23,22 @@ def artifact(uri, value):
 
 
 class MirrorPlanTests(unittest.TestCase):
+    def test_writer_secret_is_bound_to_the_public_bucket(self):
+        valid = {
+            "account_id": mirror.R2_ACCOUNT_ID,
+            "access_key_id": "access",
+            "secret_access_key": "secret",
+            "bucket": mirror.R2_BUCKET,
+            "endpoint": mirror.R2_ENDPOINT,
+        }
+        with mock.patch.object(mirror.subprocess, "check_output", return_value=json.dumps(valid)):
+            self.assertEqual(mirror.credentials(), valid)
+        for name, value in (("bucket", "another-bucket"), ("endpoint", "https://other.example")):
+            with self.subTest(name=name), mock.patch.object(
+                    mirror.subprocess, "check_output", return_value=json.dumps({**valid, name: value})):
+                with self.assertRaisesRegex(ValueError, "unexpected account or bucket"):
+                    mirror.credentials()
+
     def test_plan_preserves_names_and_keeps_release_objects_immutable(self):
         catalog = {"tracks": {
             "general-release": {

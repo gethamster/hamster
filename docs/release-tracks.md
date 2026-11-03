@@ -617,7 +617,7 @@ or changing repository visibility. Repositories and artifacts remain private;
 this workflow makes no licensing decision.
 
 After qualified GCS publication, automation mirrors the exact verified catalog
-to the public `supabuild-dl` R2 bucket at `https://dl.tryhamster.dev`. It writes
+to the public `oss-downloads` R2 bucket at `https://dl.tryhamster.dev`. It writes
 `channels/tracks.json`, `channels/tracks.json.sig`, and the public verification
 key under `keys/`, then copies each track's downloadable target manifests and
 component artifacts to `releases/<release_id>/<original-file-name>`. Release
@@ -629,6 +629,10 @@ promotion.
 The protected workflow reads the JSON GCP Secret Manager secret
 `oss-r2-dl-writer` in project `oss-foundry`. It must contain exactly
 `account_id`, `access_key_id`, `secret_access_key`, `bucket`, and `endpoint`.
+The required public identifiers are account ID
+`c4f45ee61843660e3099d69196a2c1c6`, bucket `oss-downloads`, and endpoint
+`https://c4f45ee61843660e3099d69196a2c1c6.r2.cloudflarestorage.com`; the mirror
+rejects a secret that names another destination.
 The existing Workload Identity service account
 `system-release-automation@oss-foundry.iam.gserviceaccount.com` needs
 `secretmanager.versions.access` on that secret; the secret's R2 credentials need

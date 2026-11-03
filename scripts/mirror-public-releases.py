@@ -18,6 +18,9 @@ from datetime import datetime, timezone
 PUBLIC_ORIGIN = "https://dl.tryhamster.dev"
 SECRET_PROJECT = "oss-foundry"
 SECRET_NAME = "oss-r2-dl-writer"
+R2_ACCOUNT_ID = "c4f45ee61843660e3099d69196a2c1c6"
+R2_BUCKET = "oss-downloads"
+R2_ENDPOINT = f"https://{R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
 SHORT_CACHE = "public, max-age=60"
 INSTALL_CACHE = "public, max-age=300"
 SAFE_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,255}\Z")
@@ -123,9 +126,8 @@ def credentials():
     require(isinstance(value, dict) and set(value) == required
             and all(isinstance(value[name], str) and value[name] for name in required),
             "R2 writer secret has an invalid shape")
-    endpoint = urllib.parse.urlparse(value["endpoint"])
-    require(endpoint.scheme == "https" and endpoint.netloc and not endpoint.query
-            and not endpoint.fragment, "R2 writer endpoint must be an HTTPS origin")
+    require(value["account_id"] == R2_ACCOUNT_ID and value["bucket"] == R2_BUCKET
+            and value["endpoint"] == R2_ENDPOINT, "R2 writer secret targets an unexpected account or bucket")
     return value
 
 
