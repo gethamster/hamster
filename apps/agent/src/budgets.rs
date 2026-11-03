@@ -60,7 +60,7 @@ fn now_ms() -> u64 {
         .unwrap_or(u64::MAX)
 }
 
-fn vertex_policy(policy: &Policy) -> ModelResult<()> {
+fn vertex_policy(policy: &Policy, local: bool) -> ModelResult<()> {
     let id = |value: &Option<String>| {
         value
             .as_deref()
@@ -68,11 +68,16 @@ fn vertex_policy(policy: &Policy) -> ModelResult<()> {
             .is_some_and(|value| !value.is_nil())
     };
     if policy.kind != "bounded_calls"
-        || !id(&policy.budget_id)
-        || !id(&policy.connection_id)
-        || policy
-            .connection_revision
-            .is_none_or(|revision| revision == 0)
+        || !(id(&policy.budget_id)
+            && id(&policy.connection_id)
+            && policy
+                .connection_revision
+                .is_some_and(|revision| revision > 0)
+            || local
+                && id(&policy.invocation_id)
+                && policy.budget_id.is_none()
+                && policy.connection_id.is_none()
+                && policy.connection_revision.is_none())
         || !(1..=67_108_864).contains(&policy.max_input_bytes)
         || !(1..=16_777_216).contains(&policy.max_output_bytes)
         || !(1..=65_536).contains(&policy.max_tokens)
@@ -365,7 +370,13 @@ impl LanguageModel for BudgetedModel {
             }
             let original = policy(&scope).await?;
             if vertex {
-                vertex_policy(&original)?;
+                vertex_policy(
+                    &original,
+                    crate::execution::ExecutionConfig::from_env()
+                        .map_err(error)?
+                        .profile
+                        == crate::execution::ExecutionProfile::Local,
+                )?;
             }
             if original.kind == "unmetered" {
                 return self.inner.stream(request).await;
@@ -419,10 +430,22 @@ async fn metered_stream(
     observation.admitted(&call_id);
     if model.provider() == "google.vertex.chat" {
         request.max_output_tokens = Some(
-            receipt["outputTokens"]
-                .as_u64()
-                .filter(|limit| *limit > 0 && *limit <= original.max_tokens)
-                .ok_or_else(|| error("Invalid native Vertex output token ceiling"))?,
+            if original.budget_id.is_none()
+                && crate::execution::ExecutionConfig::from_env()
+                    .map_err(error)?
+                    .profile
+                    == crate::execution::ExecutionProfile::Local
+            {
+                request
+                    .max_output_tokens
+                    .unwrap_or(original.max_tokens)
+                    .min(original.max_tokens)
+            } else {
+                receipt["outputTokens"]
+                    .as_u64()
+                    .filter(|limit| *limit > 0 && *limit <= original.max_tokens)
+                    .ok_or_else(|| error("Invalid native Vertex output token ceiling"))?
+            },
         );
     }
     // Once reserved, no failure path refunds this call or its output allowance.
@@ -689,7 +712,7 @@ mod tests {
             "maxInputBytes":1024,"maxOutputBytes":4096,"maxTokens":16,
             "deadlineUnixMs":now_ms()+60_000});
         let original: Policy = serde_json::from_value(value.clone()).unwrap();
-        vertex_policy(&original).unwrap();
+        vertex_policy(&original, false).unwrap();
         let receipt = json!({"callId":"call","outputBytes":1024,"outputTokens":16,"policy":value});
         assert_eq!(
             reserved_output_bytes(&receipt, "call", &original).unwrap(),
@@ -725,8 +748,22 @@ mod tests {
             let mut changed = value.clone();
             changed[key] = invalid;
             let policy: Policy = serde_json::from_value(changed).unwrap();
-            assert!(vertex_policy(&policy).is_err(), "{key}");
+            assert!(vertex_policy(&policy, false).is_err(), "{key}");
         }
+    }
+    #[test]
+    fn local_vertex_still_requires_a_finite_invocation() {
+        let mut policy: Policy = serde_json::from_value(json!({"kind":"bounded_calls",
+            "invocationId":uuid::Uuid::new_v4(),"maxInputBytes":1024,"maxOutputBytes":4096,
+            "maxTokens":128,"deadlineUnixMs":now_ms()+60_000}))
+        .unwrap();
+        vertex_policy(&policy, true).unwrap();
+        assert!(vertex_policy(&policy, false).is_err());
+        policy.invocation_id = None;
+        assert!(vertex_policy(&policy, true).is_err());
+        policy.invocation_id = Some(uuid::Uuid::new_v4().to_string());
+        policy.kind = "unmetered".into();
+        assert!(vertex_policy(&policy, true).is_err());
     }
     #[test]
     fn bounded_calls_reject_opaque_custom_history_before_reservation() {
