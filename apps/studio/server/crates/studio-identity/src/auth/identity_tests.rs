@@ -2,7 +2,7 @@ use super::*;
 use crate::{authz::Authorization, config::Config};
 use std::sync::Arc;
 
-pub(super) async fn state(pool: sqlx::PgPool) -> AppResult<AppState> {
+pub(crate) async fn state(pool: sqlx::PgPool) -> AppResult<AppState> {
     Ok(AppState {
         authz: Arc::new(Authorization::new(pool.clone()).await?),
         pool,

@@ -685,4 +685,4 @@ async fn bootstrap_once(state: &AppState, user_id: Uuid) -> AppResult<()> {
 }
 
 #[cfg(test)]
-mod identity_tests;
+pub(crate) mod identity_tests;
