@@ -6,8 +6,6 @@
 .knowledge-meta { color: var(--muted-foreground); font-size: var(--text-meta); line-height: var(--text-meta--line-height); overflow-wrap: anywhere; }
 .knowledge-document h3 { margin: var(--space-5) 0 var(--space-1); font-size: var(--text-body); line-height: var(--text-body--line-height); font-weight: var(--weight-semibold); }
 
-.document-copy-id { color: var(--text-muted); opacity: .45; }
-.document-copy-id:hover, .document-copy-id:focus-visible { opacity: 1; color: var(--text-primary); }
 .document-activity { display: grid; gap: var(--space-5); list-style: none; margin: 0; padding: 0; }
 .document-activity li { display: flex; align-items: flex-start; gap: var(--space-3); }
 .document-activity li > svg { margin-top: var(--space-1); color: var(--text-muted); flex-shrink: 0; }

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check, Copy, FileCheck2, History, Link, Users } from "lucide-react";
+import { Check, createLucideIcon, FileCheck2, History, Link, Users } from "lucide-react";
 import { MarkdownView } from "./MarkdownView";
 import { DocumentToolbar } from "./components/DocumentToolbar";
 import { InlineDocumentField } from "./components/InlineDocumentField";
@@ -12,6 +12,9 @@ import { standingLabel } from "./knowledge.mjs";
 import type { DocumentView } from "./knowledge-types";
 
 type View = "document" | "activity" | "people" | "links" | "review";
+const DocumentIdIcon = createLucideIcon("DocumentId", [
+  ["path", { d: "M5 6v12M2 6h6M2 18h6M12 6v12h3a6 6 0 0 0 0-12z", key: "id" }],
+]);
 export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale, setRationale, pending, open, decide }: {
   view: DocumentView; projectId: string; onClose: () => void; onSaved: (view: DocumentView) => void;
   rationale: string; setRationale: (value: string) => void; pending: boolean;
@@ -34,14 +37,14 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
     <DocumentToolbar documentActive={section === "document"} onDocument={() => setSection("document")} onClose={onClose}
       leading={[{ label: "Links", icon: Link, active: section === "links", onClick: () => setSection("links") }]}
       trailing={[
+        { label: copied ? "Document ID copied" : "Copy document ID", icon: copied ? Check : DocumentIdIcon, active: copied, onClick: () => void copyId() },
         ...((decidable || retirable) ? [{ label: "Review", icon: FileCheck2, active: section === "review", onClick: () => setSection("review") }] : []),
         { label: "Activity", icon: History, active: section === "activity", onClick: () => setSection("activity") },
         { label: "People", icon: Users, active: section === "people", onClick: () => setSection("people") },
       ]} />
     {section === "document" && <>
       <PanelContentHeader title={<InlineDocumentField title value={draft.title} onChange={draft.setTitle} onCommit={() => void draft.save()}
-        label="Document title" placeholder="Untitled" readOnly={draft.locked} />}
-        titleAccessory={<Button className="document-copy-id" variant="ghost" size="icon-sm" aria-label={copied ? "Document ID copied" : "Copy document ID"} onClick={() => void copyId()}>{copied ? <Check size={14} /> : <Copy size={14} />}</Button>} />
+        label="Document title" placeholder="Untitled" readOnly={draft.locked} />} />
       {!atHead && <div className="document-history-notice"><span>Historical version</span><Button variant="ghost" size="sm" onClick={() => open(view.document.id)}>View current</Button></div>}
       <InlineDocumentField value={draft.content} onChange={draft.setContent} onCommit={() => void draft.save()} label="Document content" placeholder="Start writing"
         readOnly={draft.locked} renderValue={content => <MarkdownView content={content} showFrontmatter={false} />} />
