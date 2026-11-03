@@ -56,6 +56,12 @@ struct Message {
 }
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+struct HistoryQuery {
+    before: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 struct StreamQuery {
     start_index: Option<i64>,
     session_id: Option<String>,
@@ -916,9 +922,17 @@ async fn history(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(id): Path<Uuid>,
+    Query(query): Query<HistoryQuery>,
 ) -> AppResult<Json<Value>> {
     Ok(Json(
-        history_with(&state, user.user_id, id, Freshness::BestEffort).await?,
+        history_with(
+            &state,
+            user.user_id,
+            id,
+            Freshness::BestEffort,
+            query.before.as_deref(),
+        )
+        .await?,
     ))
 }
 
@@ -935,7 +949,7 @@ enum Freshness {
 /// The conversation's current history, copied from the harness into Studio first. A session the
 /// harness no longer has ends its generation; the stored transcript is then authoritative.
 pub async fn history_as(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Value> {
-    history_with(state, actor, id, Freshness::Required).await
+    history_with(state, actor, id, Freshness::Required, None).await
 }
 
 async fn history_with(
@@ -943,10 +957,11 @@ async fn history_with(
     actor: Uuid,
     id: Uuid,
     freshness: Freshness,
+    before: Option<&str>,
 ) -> AppResult<Value> {
     let conversation = load(state, actor, id, "read").await?;
     let mut projection = conversation.projection();
-    if conversation.session.is_some() {
+    if conversation.session.is_some() && before.is_none() {
         match transcripts::sync(state, &conversation, actor).await {
             Ok(_) => {}
             Err(error) if freshness == Freshness::BestEffort => {
@@ -962,7 +977,10 @@ async fn history_with(
             "nextIndex": generation.synced + 1,
         });
     }
-    projection["events"] = json!(transcripts::events(&state.pool, id).await?);
+    let page = transcripts::events(&state.pool, id, before).await?;
+    projection["events"] = json!(page.events);
+    // Older stored events remain; fetch them with `?before=` (never from the harness).
+    projection["before"] = json!(page.before);
     // A history read can wait on the harness while access or source audiences change.
     // Revalidate the owning conversation before publishing the collected output.
     load(state, actor, id, "read").await?;

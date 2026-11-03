@@ -536,3 +536,66 @@ async fn command(
     let body = axum::body::to_bytes(response.into_body(), 65536).await?;
     Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
 }
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real Pg, no harness reachable; no model calls"]
+async fn postgres_large_history_pages_from_the_store_alone() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("transcripts_paged", |pool| async move {
+        let (actor, conversation) = (Uuid::new_v4(), Uuid::new_v4());
+        let authz = crate::authz::Authorization::new(pool.clone()).await?;
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Person A')")
+            .bind(actor)
+            .execute(&mut *tx)
+            .await?;
+        let org = authz.bootstrap_org_in_tx(&mut tx, actor).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,parent_id,kind,creator_id) VALUES($1,$2,$2,'conversation',$3)")
+            .bind(conversation)
+            .bind(org)
+            .bind(actor)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,creator_id,creation_operation,application_id) VALUES($1,$2,$3,'paged','system-agent')")
+            .bind(conversation)
+            .bind(org)
+            .bind(actor)
+            .execute(&mut *tx)
+            .await?;
+        for generation in 1..=2_i64 {
+            sqlx::query("INSERT INTO conversation_sessions(conversation_id,generation,harness_session_id,state,ended_reason,ended_at) SELECT $1,$2,'lost-session',CASE WHEN $2=1 THEN 'ended' ELSE 'active' END,CASE WHEN $2=1 THEN 'sandbox_replaced' END,CASE WHEN $2=1 THEN now() END")
+                .bind(conversation)
+                .bind(generation)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        // 300 events of about 16 KiB each exceed the 2 MiB page budget across two generations.
+        // Random text, so TOAST compression cannot shrink it under the budget.
+        let filler: String = (0..512).map(|_| Uuid::new_v4().simple().to_string()).collect();
+        for n in 0..300_i64 {
+            let (generation, index) = (1 + n / 150, n % 150);
+            sqlx::query("INSERT INTO conversation_events(conversation_id,generation,harness_index,event) VALUES($1,$2,$3,$4)")
+                .bind(conversation)
+                .bind(generation)
+                .bind(index)
+                .bind(json!({"type":"message.completed","meta":{"id":format!("e{n}")},"data":{"n":n,"message":filler}}))
+                .execute(&pool)
+                .await?;
+        }
+        let mut page = events(&pool, conversation, None).await?;
+        assert_eq!(page.events.last().map(|e| e["data"]["n"].clone()), Some(json!(299)));
+        assert!(page.events.len() < 300 && page.before.is_some());
+        let mut seen = page.events.len();
+        let mut oldest = page.events[0]["data"]["n"].as_i64();
+        while let Some(cursor) = page.before.clone() {
+            page = events(&pool, conversation, Some(&cursor)).await?;
+            assert_eq!(page.events.last().and_then(|e| e["data"]["n"].as_i64()), oldest.map(|n| n - 1));
+            seen += page.events.len();
+            oldest = page.events[0]["data"]["n"].as_i64();
+        }
+        assert_eq!((seen, oldest), (300, Some(0)));
+        assert!(events(&pool, conversation, Some("bad")).await.is_err());
+        Ok(())
+    })
+    .await
+}
