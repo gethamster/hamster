@@ -764,7 +764,13 @@ impl Authorization {
     }
     pub async fn accessible_organizations(&self, user: Uuid) -> AppResult<Vec<Value>> {
         let rows=sqlx::query("SELECT o.id,o.name,m.kind FROM organizations o JOIN memberships m ON m.org_id=o.id WHERE m.user_id=$1 AND m.active AND authz_member_valid(o.id,m.user_id) ORDER BY o.name").bind(user).fetch_all(&self.pool).await?;
-        Ok(rows.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"name":r.get::<String,_>("name"),"membershipKind":r.get::<String,_>("kind")})).collect())
+        let mut values = Vec::new();
+        for r in rows {
+            let id = r.get::<Uuid, _>("id");
+            let manages = self.check(user, id, id, "manage_org").await.is_ok();
+            values.push(json!({"id":id,"name":r.get::<String,_>("name"),"membershipKind":r.get::<String,_>("kind"),"canManageOrganization":manages}));
+        }
+        Ok(values)
     }
     pub async fn accessible_projects(&self, user: Uuid) -> AppResult<Vec<Value>> {
         let rows=sqlx::query("SELECT p.id,p.org_id,p.name,p.backend_project_id FROM projects p JOIN memberships m ON m.org_id=p.org_id WHERE m.user_id=$1 AND m.active AND authz_member_valid(p.org_id,m.user_id) AND authz_permission_valid(p.org_id,m.user_id,p.id,'read',false,ARRAY[]::uuid[]) ORDER BY p.name LIMIT 500").bind(user).fetch_all(&self.pool).await?;

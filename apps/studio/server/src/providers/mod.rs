@@ -34,7 +34,7 @@ async fn instance_admin(state: &AppState, user: &CurrentUser) -> AppResult<bool>
     let Some(config) = crate::auth::identity::IdentityConfig::from_env()? else {
         return Ok(false);
     };
-    crate::system_updates::installation_admin(&state.pool, user, &config.issuer).await
+    crate::auth::identity::installation_admin(&state.pool, user, &config.issuer).await
 }
 async fn current_instance_admin(pool: &sqlx::PgPool, actor: Uuid) -> AppResult<bool> {
     let Some(config) = crate::auth::identity::IdentityConfig::from_env()? else {

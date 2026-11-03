@@ -37,7 +37,7 @@ async fn authorize(s: &AppState, u: &CurrentUser, org: Uuid) -> AppResult<Zitade
     ZitadelClient::for_state(s)
 }
 async fn manages_identity(s: &AppState, u: &CurrentUser, z: &ZitadelClient) -> AppResult<bool> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM identity_administrators a JOIN external_identities e ON e.id=a.identity_id JOIN browser_sessions b ON b.identity_id=e.id WHERE e.user_id=$1 AND e.issuer=$2 AND b.id=$3 AND b.login_kind IN ('oidc','recovery'))").bind(u.user_id).bind(&z.config.issuer).bind(u.session_id).fetch_one(&s.pool).await?)
+    super::identity::installation_admin(&s.pool, u, &z.config.issuer).await
 }
 pub(super) async fn authorize_identity(
     s: &AppState,

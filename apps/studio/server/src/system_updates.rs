@@ -21,19 +21,11 @@ async fn authorize(state: &AppState, user: &CurrentUser) -> AppResult<()> {
     let issuer = crate::auth::identity::IdentityConfig::from_env()?
         .ok_or(AppError::Forbidden)?
         .issuer;
-    let allowed = installation_admin(&state.pool, user, &issuer).await?;
+    let allowed = crate::auth::identity::installation_admin(&state.pool, user, &issuer).await?;
     if !allowed {
         return Err(AppError::Forbidden);
     }
     Ok(())
-}
-pub(crate) async fn installation_admin(
-    pool: &sqlx::PgPool,
-    user: &CurrentUser,
-    issuer: &str,
-) -> AppResult<bool> {
-    let allowed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM identity_administrators a JOIN external_identities e ON e.id=a.identity_id JOIN browser_sessions b ON b.identity_id=e.id WHERE e.user_id=$1 AND e.issuer=$2 AND b.id=$3 AND b.user_id=$1 AND b.login_kind IN ('oidc','recovery'))").bind(user.user_id).bind(issuer).bind(user.session_id).fetch_one(pool).await?;
-    Ok(allowed)
 }
 fn installation() -> AppResult<PathBuf> {
     std::env::var_os("STUDIO_SYSTEM_UPDATE_STATE").map(PathBuf::from).filter(|p| p.is_absolute()).ok_or_else(|| AppError::Unavailable("Updates are unavailable for this installation. Its launcher must supply the updater connection.".into()))
@@ -187,6 +179,7 @@ pub fn start_poller() -> Option<tokio::task::JoinHandle<()>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::identity::installation_admin;
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn postgres_update_authorization_uses_existing_installation_admin_binding()

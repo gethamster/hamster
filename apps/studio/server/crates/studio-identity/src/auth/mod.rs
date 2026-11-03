@@ -531,9 +531,13 @@ async fn session(State(state): State<AppState>, user: CurrentUser) -> AppResult<
         .bind(user.session_id).bind(user.user_id).fetch_one(&state.pool).await?;
     let organizations = state.authz.accessible_organizations(user.user_id).await?;
     let projects = state.authz.accessible_projects(user.user_id).await?;
+    let manages_instance = match identity::IdentityConfig::from_env()? {
+        Some(config) => identity::installation_admin(&state.pool, &user, &config.issuer).await?,
+        None => false,
+    };
     Ok(response(
         StatusCode::OK,
-        json!({"user":{"id":row.get::<Uuid,_>("id"),"name":row.get::<String,_>("name"),"email":row.get::<Option<String>,_>("email")},"csrfToken":row.get::<String,_>("csrf_token"),"organizations":organizations,"projects":projects,"federationMode":state.config.federation.mode}),
+        json!({"user":{"id":row.get::<Uuid,_>("id"),"name":row.get::<String,_>("name"),"email":row.get::<Option<String>,_>("email")},"csrfToken":row.get::<String,_>("csrf_token"),"organizations":organizations,"projects":projects,"canManageInstance":manages_instance,"federationMode":state.config.federation.mode}),
     ))
 }
 async fn logout(State(state): State<AppState>, user: CurrentUser) -> AppResult<Response> {

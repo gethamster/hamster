@@ -53,6 +53,16 @@ impl IdentityConfig {
         }))
     }
 }
+/// An installation administrator holds the configured issuer's administrator binding
+/// and signed in to this session through that identity.
+pub async fn installation_admin(
+    pool: &sqlx::PgPool,
+    user: &CurrentUser,
+    issuer: &str,
+) -> AppResult<bool> {
+    let allowed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM identity_administrators a JOIN external_identities e ON e.id=a.identity_id JOIN browser_sessions b ON b.identity_id=e.id WHERE e.user_id=$1 AND e.issuer=$2 AND b.id=$3 AND b.user_id=$1 AND b.login_kind IN ('oidc','recovery'))").bind(user.user_id).bind(issuer).bind(user.session_id).fetch_one(pool).await?;
+    Ok(allowed)
+}
 pub(super) fn validate_origin(value: &str, private: bool) -> AppResult<()> {
     let u =
         url::Url::parse(value).map_err(|_| AppError::Invalid("Invalid identity origin.".into()))?;
