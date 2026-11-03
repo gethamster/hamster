@@ -1,4 +1,5 @@
 import { hierarchyNavigation, threadTypeGroup } from "./thread-hierarchy-navigation.mjs";
+import { gitHubCallbackPending } from './github';
 import { useActionFeedback } from "./components/ActionFeedback";
 import { threadKind, threadParents, threadChildren, hierarchyChildCandidates } from "./thread-hierarchy.mjs";
 import { parseThreadCommand } from "./thread-command.mjs";
@@ -70,8 +71,8 @@ export default function App() {
 
 function WorkspaceApp() {
   const { session } = useAuth();
-  const [settingsOpen, setSettingsOpen] = useState(() => new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || Boolean(sessionStorage.getItem(pendingProviderConnectionKey)));
-  const [settingsInitialPage, setSettingsInitialPage] = useState<SettingsPage | undefined>(() => new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || sessionStorage.getItem(pendingProviderConnectionKey) ? 'security' : undefined);
+  const [settingsOpen, setSettingsOpen] = useState(() => gitHubCallbackPending() || new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || Boolean(sessionStorage.getItem(pendingProviderConnectionKey)));
+  const [settingsInitialPage, setSettingsInitialPage] = useState<SettingsPage | undefined>(() => gitHubCallbackPending() ? 'github' : new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || sessionStorage.getItem(pendingProviderConnectionKey) ? 'security' : undefined);
   const [section,setSection] = useState<Section | "System" | "Knowledge">(window.location.hash === "#system" ? "System" : isKnowledgeHash(window.location.hash) ? "Knowledge" : "Threads");
   const [orgId,setOrgId] = useState(session?.organizations[0]?.id || "");
   const organizationGeneration = useRef(0);

@@ -14,13 +14,14 @@ import "./settings-panel.css";
 import { ModelConnections } from "./ModelConnections";
 import { AgentConnections } from "./AgentConnections";
 import { CodingSubscriptions } from "./CodingSubscriptions";
+import { GitHubAccount, GitHubOrganization } from "./GitHubSettings";
 import { IntelligenceRoutines } from "./IntelligenceRecords";
 import { IdentitySettings } from "./admin/IdentitySettings";
 import { AccountSecurity } from "./AccountSecurity";
 
 import { SystemUpdates } from "./SystemUpdates";
 
-export type SettingsPage = "updates" | "appearance" | "security" | "identity" | "agents" | "coding" | "routines" | "models" | OrganizationPage;
+export type SettingsPage = "updates" | "appearance" | "security" | "identity" | "agents" | "coding" | "github" | "routines" | "models" | "github-organization" | OrganizationPage;
 type SettingsNavItem = { id: SettingsPage; label: string; icon: LucideIcon };
 const personalPages: SettingsNavItem[] = [
   { id: "appearance", label: "Appearance", icon: SunMoon },
@@ -99,6 +100,8 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
             {open && page === "models" && orgId && <ModelConnections orgId={orgId} />}
             {open && page === "agents" && <AgentConnections orgId={orgId} />}
             {open && page === "coding" && <CodingSubscriptions />}
+            {open && page === "github" && <GitHubAccount />}
+            {open && page === "github-organization" && orgId && <GitHubOrganization orgId={orgId} />}
             {open && page === "routines" && <IntelligenceRoutines orgId={orgId}/>}
             {page === "appearance" && <>
               <PanelContentHeader title="Appearance" />
