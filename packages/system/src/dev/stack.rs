@@ -407,7 +407,6 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
         .args([
             "--public-url",
             &format!("http://127.0.0.1:{}", ports::CHIEF),
-            "--no-schedules",
         ]);
     supervisor.spawn("chief", &mut chief_process)?;
     wait_for(&mut supervisor, "chief", || listening(ports::CHIEF))?;

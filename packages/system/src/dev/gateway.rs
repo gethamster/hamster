@@ -343,10 +343,11 @@ pub fn ensure_vertex(layout: &Layout) -> Result<bool> {
             cli(layout, &rotate)
         });
         if refreshed.is_err() {
-            eprintln!("[dev] Vertex credential refresh failed; Studio remains available for setup, but model access is not ready.");
+            eprintln!(
+                "[dev] Vertex credential refresh failed; Studio remains available for setup, but model access is not ready."
+            );
         }
         return Ok(refreshed.is_ok());
-
     }
     let (home, config) = gcloud_config()?;
     if !std::path::Path::new(&config)
