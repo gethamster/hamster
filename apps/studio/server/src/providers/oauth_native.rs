@@ -110,6 +110,15 @@ fn private_script(directory: &Path, name: &str, content: &[u8]) -> AppResult<Pat
     Ok(path)
 }
 
+/// Hosts `claude setup-token` may send the member to. Claude Code 2.1.3xx moved
+/// sign-in to `claude.com/cai/oauth/authorize`; older clients use the others.
+const CLAUDE_AUTHORIZATION_HOSTS: &[&str] = &[
+    "claude.com",
+    "claude.ai",
+    "console.anthropic.com",
+    "platform.claude.com",
+];
+
 fn authorization_url(value: &str, hosts: &[&str]) -> AppResult<String> {
     let url = url::Url::parse(value)
         .map_err(|_| unavailable("The sign-in client returned an invalid authorization URL."))?;
@@ -532,10 +541,7 @@ async fn claude() -> AppResult<NativeLogin> {
         if let Ok(value) = tokio::fs::read_to_string(&url_path).await
             && !value.is_empty()
         {
-            break authorization_url(
-                &value,
-                &["claude.ai", "console.anthropic.com", "platform.claude.com"],
-            )?;
+            break authorization_url(&value, CLAUDE_AUTHORIZATION_HOSTS)?;
         }
         if output.0.is_finished() {
             return Err(unavailable(
@@ -571,4 +577,32 @@ fn claude_token(bytes: &[u8]) -> Option<String> {
         .take_while(|value| value.is_ascii_alphanumeric() || matches!(value, '-' | '_' | '.'))
         .collect();
     (token.len() > "sk-ant-oat01-".len()).then_some(token)
+}
+
+#[cfg(test)]
+mod authorization_url_tests {
+    use super::*;
+
+    #[test]
+    fn claude_sign_in_accepts_current_and_older_hosts_only() {
+        for url in [
+            "https://claude.com/cai/oauth/authorize?code=true",
+            "https://claude.ai/oauth/authorize?code=true",
+        ] {
+            assert!(
+                authorization_url(url, CLAUDE_AUTHORIZATION_HOSTS).is_ok(),
+                "{url}"
+            );
+        }
+        for url in [
+            "http://claude.com/cai/oauth/authorize",
+            "https://evil.claude.com.example/cai/oauth/authorize",
+            "https://user@claude.com/cai/oauth/authorize",
+        ] {
+            assert!(
+                authorization_url(url, CLAUDE_AUTHORIZATION_HOSTS).is_err(),
+                "{url}"
+            );
+        }
+    }
 }
