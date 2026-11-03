@@ -355,7 +355,7 @@ pub fn ensure_vertex(layout: &Layout) -> Result<bool> {
     {
         return Ok(false);
     }
-    cli_with(
+    let created = cli_with(
         layout,
         &[
             "provider",
@@ -371,6 +371,11 @@ pub fn ensure_vertex(layout: &Layout) -> Result<bool> {
             "VERTEX_AI_REGION=global",
         ],
         &[("HOME", &home), ("CLOUDSDK_CONFIG", &config)],
-    )?;
-    Ok(true)
+    );
+    if created.is_err() {
+        eprintln!(
+            "[dev] Vertex authorization failed; Studio remains available for setup, but model access is not ready."
+        );
+    }
+    Ok(created.is_ok())
 }
