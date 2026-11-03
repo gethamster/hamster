@@ -362,10 +362,9 @@ function WorkspaceApp() {
                 disabled={pending || !orgId}
               />
             ) : thread ? (
-              <>
-              {(workIntelligence.decisions.some(decision=>decision.state==="pending")||workIntelligence.inputs.length>0||workIntelligence.automation.length>0)&&<PageContent width="conversation"><IntelligenceInbox orgId={orgId} conversationId={actualConversationId} decisions={workIntelligence.decisions} inputs={workIntelligence.inputs} automation={workIntelligence.automation} onReplied={workIntelligence.refresh}/></PageContent>}
               <Detail
                 key={conversation!.id}
+                inbox={<IntelligenceInbox orgId={orgId} conversationId={actualConversationId} decisions={workIntelligence.decisions} inputs={workIntelligence.inputs} automation={workIntelligence.automation} onReplied={workIntelligence.refresh}/>}
                 selectedRecordId={
                   conversation!.recordIds.includes(recordTarget?.id)
                     ? recordTarget?.id
@@ -411,7 +410,6 @@ function WorkspaceApp() {
                 }
                 command={(action,payload) => dispatch(thread.id,action,payload)}
               />
-              </>
             ) : (
               <div className="empty-detail">
                 Choose a thread or start something new.

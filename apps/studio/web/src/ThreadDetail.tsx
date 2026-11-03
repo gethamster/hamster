@@ -47,7 +47,7 @@ import {
 } from "./ThreadJobs";
 import { jobsFor, handoffContext } from "./jobs.mjs";
 import { normalizeThreadView } from "./thread-view.mjs";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { createThread } from "./workflow.mjs";
 import { PrototypePanel } from "./PrototypePanel";
@@ -87,8 +87,10 @@ export function Detail({
   onOpenRecord,
   hierarchy,
   navigationNodes,
+  inbox,
 }: {
   hierarchy?: ThreadHierarchyControl;
+  inbox?: ReactNode;
   navigationNodes: { id: string; title: string; parentId: string | null }[];
   navigationKey: number;
   selectedRecordId?: string;
@@ -357,6 +359,7 @@ export function Detail({
           />
           <section className="conversation" aria-label="Conversation">
             <div ref={scrollRef} className="messages">
+              {inbox}
               {conversation.handoff && (
                 <p className="thread-handoff">{conversation.handoff}</p>
               )}
