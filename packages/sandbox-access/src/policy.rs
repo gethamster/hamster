@@ -828,6 +828,35 @@ mod tests {
         }
     }
     #[test]
+    fn project_templates_are_placed_only_with_the_thread_minion_policy() {
+        let project = crate::config::ProjectPlacement::template_for(uuid::Uuid::new_v4());
+        let mut rules = owner_rules();
+        let thread = rules.policies[0].1.clone();
+        rules.policies.push((project.clone(), thread));
+        let project_owner = |method| {
+            Policy::for_caller(method, "mine", Caller::Owner, None, rules.clone())
+                .expect("test fixture succeeds")
+        };
+        let operation = project_owner("CreateSandbox")
+            .accept(&placement(&project, PINNED, &["vertex"]))
+            .expect("project template with the thread-minion policy");
+        assert_eq!(
+            operation.workload_template.as_deref(),
+            Some(project.as_str())
+        );
+        let wider = PINNED.replace("api.anthropic.com", "example.com");
+        for request in [
+            placement(&project, &wider, &[]),
+            placement(
+                &crate::config::ProjectPlacement::template_for(uuid::Uuid::new_v4()),
+                PINNED,
+                &[],
+            ),
+        ] {
+            assert!(project_owner("CreateSandbox").accept(&request).is_err());
+        }
+    }
+    #[test]
     fn studio_writes_only_member_subscription_credentials() {
         let studio = |method| {
             Policy::for_caller(method, "mine", Caller::Studio, None, OwnerRules::default())

@@ -743,7 +743,7 @@ async fn replacement_continuation(
 // ponytail: every live environment per poll; page by updated_at if a tenant
 // keeps thousands of them.
 async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
-    let rows = sqlx::query("SELECT e.thread_id,e.phase,e.generation,e.provider_revision,e.applied_provider_revision,e.sandbox_id,e.sandbox_name,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,s.claude_saved_at IS NOT NULL AS claude,CASE WHEN w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL THEN 'retire' WHEN e.phase IN ('requested','starting','active','suspend_requested','lost') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END AS want FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id WHERE e.phase<>'retired' ORDER BY e.updated_at")
+    let rows = sqlx::query("SELECT e.thread_id,e.phase,e.generation,e.provider_revision,e.applied_provider_revision,e.sandbox_id,e.sandbox_name,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.project_id,s.claude_saved_at IS NOT NULL AS claude,CASE WHEN w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL THEN 'retire' WHEN e.phase IN ('requested','starting','active','suspend_requested','lost') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END AS want FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id WHERE e.phase<>'retired' ORDER BY e.updated_at")
         .fetch_all(&state.pool).await?;
     let mut environments: Vec<Value> = rows
         .iter()
@@ -754,7 +754,7 @@ async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
                 "claudeSubscription":r.get::<bool,_>("claude"),
                 "generation":r.get::<i64,_>("generation"),"sandboxId":r.get::<Option<String>,_>("sandbox_id"),
                 "sandboxName":r.get::<Option<String>,_>("sandbox_name"),"workspaceId":r.get::<Uuid,_>("workspace_id"),
-                "conversationId":r.get::<Uuid,_>("conversation_id"),"organizationId":r.get::<Uuid,_>("org_id"),"actorId":r.get::<Uuid,_>("actor_id")})
+                "conversationId":r.get::<Uuid,_>("conversation_id"),"organizationId":r.get::<Uuid,_>("org_id"),"actorId":r.get::<Uuid,_>("actor_id"),"projectId":r.get::<Uuid,_>("project_id")})
         })
         .collect();
     with_model_providers(state, &mut environments).await?;

@@ -364,6 +364,37 @@ struct PreflightSpec {
     policy: Option<Vec<u8>>,
 }
 
+/// The Studio authorization request for one operation.
+///
+/// A placement from a project template names its project, taken from operator
+/// configuration and never from the request, so Studio can bind it to the thread.
+fn authorize_body(
+    config: &crate::config::Config,
+    binding: &Binding,
+    context: &ContextClaims,
+    operation: &Operation,
+) -> anyhow::Result<serde_json::Value> {
+    let mut body = context.value();
+    let object = body.as_object_mut().context("invalid context")?;
+    object.insert("action".into(), json!(operation.action));
+    object.insert("sandbox_ref".into(), json!(operation.sandbox_ref));
+    if !operation.providers.is_empty() {
+        object.insert("providers".into(), json!(operation.providers));
+    }
+    if let Some(project) = operation
+        .workload_template
+        .as_deref()
+        .and_then(|template| config.template_project(template))
+    {
+        object.insert(
+            "template_project".into(),
+            json!(project.hyphenated().to_string()),
+        );
+    }
+    object.insert("tenant_id".into(), json!(binding.tenant_id));
+    Ok(body)
+}
+
 /// Re-read enrollment and ask the owning Studio for current authorization.
 pub async fn authorize(
     app: &App,
@@ -377,14 +408,7 @@ pub async fn authorize(
         .binding(&binding.tenant_id)?
         .context("tenant no longer enrolled")?;
     ensure!(current == *binding, "tenant identity changed");
-    let mut body = context.value();
-    let object = body.as_object_mut().context("invalid context")?;
-    object.insert("action".into(), json!(operation.action));
-    object.insert("sandbox_ref".into(), json!(operation.sandbox_ref));
-    if !operation.providers.is_empty() {
-        object.insert("providers".into(), json!(operation.providers));
-    }
-    object.insert("tenant_id".into(), json!(binding.tenant_id));
+    let body = authorize_body(&app.config, binding, context, operation)?;
     let endpoint = studio_endpoint(&app.config, binding);
     let mut client = reqwest::Client::builder()
         .tls_built_in_root_certs(false)
@@ -572,5 +596,65 @@ mod deadline_tests {
             sender.is_closed(),
             "revocation drops pending upstream request"
         );
+    }
+}
+
+#[cfg(test)]
+mod authorize_body_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_project_template_placements_name_their_configured_project() {
+        let fixture = crate::test_fixture::fixture().await;
+        let project = uuid::Uuid::new_v4();
+        let placement = crate::config::test_project_placement(project);
+        let config = fixture
+            .app
+            .config
+            .as_ref()
+            .clone()
+            .with_project_placements(vec![placement.clone()]);
+        let binding = Binding::for_tenant("tenant-a").expect("valid test fixture");
+        let context = ContextClaims {
+            actor_id: uuid::Uuid::new_v4(),
+            organization_id: uuid::Uuid::new_v4(),
+            conversation_id: uuid::Uuid::new_v4(),
+            operation_id: uuid::Uuid::new_v4(),
+            project_id: Some("backend-label".into()),
+            external_grant_id: None,
+        };
+        let operation = |action, template: Option<&str>| Operation {
+            action,
+            sandbox_ref: "tm-0123456789ab".into(),
+            method: "CreateSandbox".into(),
+            request_id: None,
+            update_profile: None,
+            providers: Vec::new(),
+            workload_template: template.map(str::to_owned),
+        };
+        let body = authorize_body(
+            &config,
+            &binding,
+            &context,
+            &operation("create", Some(&placement.template)),
+        )
+        .expect("authorization body");
+        assert_eq!(body["template_project"], project.hyphenated().to_string());
+        assert_eq!(body["backend_project"], "backend-label");
+        for (action, template) in [
+            ("create", Some("thread-minion")),
+            ("create", Some("team-workspace")),
+            ("read", None),
+            ("execute", None),
+            ("delete", None),
+        ] {
+            let body = authorize_body(&config, &binding, &context, &operation(action, template))
+                .expect("authorization body");
+            assert!(
+                body.get("template_project").is_none(),
+                "{action} {template:?}"
+            );
+            assert_eq!(body["action"], action);
+        }
     }
 }

@@ -1,7 +1,9 @@
 # Local example projects
 
 `hello`, `calculator`, and `notes` are standalone Rust repository seeds. Each
-contains its own manifest, lockfile, toolchain pin, and source. Register them as
+contains its own manifest, lockfile, toolchain pin, and source. `hello-node` is
+a Node project with one npm dependency and `node --test` tests. It is a fixture
+for the project snapshot recipe; it has no HTTP server. Register them as
 separate WALGIT repositories and project grants; do not make their branches a
 shared source repository. Shared dependency versions allow the builder to reuse
 Cargo caches without sharing application data.
@@ -42,6 +44,61 @@ Use the system's explicit Local acceptance `publish` stage for project builds.
 It archives the committed Run checkpoint inside Deliver and publishes through
 Local's sandbox Docker daemon. The general `system build request.json` publisher
 is reserved for the external bootstrap stage. Neither is a deployment hook.
+
+## Project snapshot recipe
+
+A project can commit `.system/sandbox.Dockerfile`. It builds that project's
+sandbox snapshot: the thread image plus the toolchain and dependencies the
+project needs. See `notes/.system/sandbox.Dockerfile` (Rust) and
+`hello-node/.system/sandbox.Dockerfile` (Node).
+
+Rules:
+
+- Start with `ARG BASE` and `FROM ${BASE}`. The builder supplies the thread image.
+- The build context is the committed project tree (`git archive`), so ignored files such as `target/` and `node_modules/` are never sent. With `--allow-dirty` it is the working directory. Use `COPY` paths relative to the project root.
+- Put the project at `/usr/local/share/system-minion/app/`. Do not change the
+  base image's entrypoint (`/usr/local/bin/system-minion-entry`).
+- Install every tool the project needs. The thread image has `node` but not `npm`;
+  Hello Node installs the `npm` of that exact Node release.
+- Keep dependencies inside the app tree (Notes uses `cargo vendor` and
+  `.cargo/config.toml`; Hello Node runs `npm ci` and sets `offline=true` in its
+  `.npmrc`). Thread sandboxes are offline.
+- Do not assume an architecture. The builder builds for the platform of the
+  thread image (`linux/arm64` locally, `linux/amd64` in release), so download
+  tools for `uname -m`.
+- Copy the project's `.gitignore` and add the generated dependencies to it. The
+  thread commits the app tree to a local git repository on first boot, so
+  without it the commit holds build output and vendored dependencies.
+- Copy the lockfile and manifests first and install dependencies in that layer.
+  Copy source last. The dependency layer is then reused until the lockfile changes.
+- End with `WORKDIR /sandbox`, and do not set `USER`, `ENTRYPOINT`, `CMD` or `ENV`.
+  The sandbox policy makes the image's working directory writable, so a different
+  `WORKDIR` makes `/sandbox` read-only and the thread cannot start. Sandboxes keep
+  some image `ENV` (`PATH`) and drop the rest, so put tools on the default `PATH`
+  (Notes links its toolchain into `/usr/local/bin`). The builder refuses a snapshot
+  that starts differently from its base.
+
+Build a snapshot for the running dev stack:
+
+```sh
+cargo dev snapshot <project-uuid> examples/local-projects/notes
+```
+
+This uses the stack's thread image and writes `snapshots.json` in the dev state
+directory. The repository must be committed (or pass `--allow-dirty`). If the base
+image, recipe and source are unchanged, the command prints "snapshot up to date".
+Restart `cargo dev up` to apply the snapshot; there is no hot reload.
+
+Each registry entry records its base image ID and repository path. When
+`cargo dev up` builds a new thread image, it rebuilds each snapshot on that base
+before it starts the stack ("Rebuild snapshot `<template>`: base image changed").
+If a rebuild fails, or the entry has no recorded repository, `cargo dev up`
+stops: a thread must not run an old base image. Fix the recipe, or run
+`cargo dev snapshot` again, or remove the entry from `snapshots.json`.
+
+`--push <registry/repository>` also pushes the snapshot as
+`<repository>:<template>` and records the image as `<repository>@sha256:<digest>`.
+Hosted installations need this form; see `../../sandboxes/README.md`.
 
 ## Native verification
 
