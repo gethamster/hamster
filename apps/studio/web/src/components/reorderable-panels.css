@@ -1,5 +1,9 @@
 .reorderable-panels {
-  --dock-active: var(--info);
+  /* Drag standard, neutral like v1: the moving pane lifts and the landing edge is a
+     muted line, no colour, no label. */
+  --drag-source-opacity: 0.9;
+  --drag-source-shadow: var(--shadow-overlay);
+  --drop-zone-stroke: color-mix(in oklab, var(--muted-foreground) 50%, transparent);
   display: grid;
   grid-template-areas: "first";
   grid-template-columns: minmax(0, 1fr);
@@ -50,7 +54,11 @@
   border-color: transparent;
 }
 .reorderable-panel.is-dragging {
-  border-color: var(--dock-active);
+  opacity: var(--drag-source-opacity);
+  box-shadow: var(--drag-source-shadow);
+  transition:
+    opacity var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
 }
 .reorderable-panels.is-docking,
 .reorderable-panels.is-docking * {
@@ -70,7 +78,7 @@
 }
 .workspace-panes > .reorderable-panel[data-surface="page"].is-dragging {
   background: var(--surface-panel);
-  border-color: var(--dock-active);
+  border-color: var(--stroke-default);
 }
 .workspace-panes > .reorderable-panel[data-surface="page"]:has(> .panel-drag-handle:focus-visible) {
   background: var(--surface-panel);
@@ -150,7 +158,7 @@
 }
 .pane-drop-preview {
   position: absolute;
-  background: var(--dock-active);
+  background: var(--drop-zone-stroke);
   border-radius: var(--radius-pill);
   pointer-events: none;
   z-index: 4;
@@ -159,6 +167,9 @@
 .pane-drop-preview[data-side="right"] { inset: 0 0 0 auto; width: 3px; }
 .pane-drop-preview[data-side="top"] { inset: 0 0 auto; height: 3px; }
 .pane-drop-preview[data-side="bottom"] { inset: auto 0 0; height: 3px; }
+@media (prefers-reduced-motion: reduce) {
+  .reorderable-panel.is-dragging { transition: none; }
+}
 .page-shell:has(.reorderable-panels:not([hidden])) {
   max-width: none;
   height: var(--page-shell-height);
