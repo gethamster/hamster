@@ -63,7 +63,7 @@ pub async fn capture_native_inputs(state:&AppState,context:&ExecutionContext)->A
 }
 
 /// Eve's server-issued delivery hash binds exact native events to authenticated local receipts.
-fn eve_delivery(org: Uuid, conversation: Uuid, operation: &str) -> String {
+pub(crate) fn eve_delivery(org: Uuid, conversation: Uuid, operation: &str) -> String {
     let identity = json!([
         "eve:create-session:v1",
         "studio-service",
