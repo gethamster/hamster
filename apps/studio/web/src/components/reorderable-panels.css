@@ -1,10 +1,5 @@
 .reorderable-panels {
-  /* Drag standard, neutral like v1 (dimmed source, dashed muted drop zone): the moving
-     pane lifts, the landing area is a tinted zone at the panel radius, no colour, no label. */
-  --drag-source-opacity: 0.9;
-  --drag-source-shadow: var(--shadow-overlay);
-  --drop-zone-fill: color-mix(in oklab, var(--muted) 50%, transparent);
-  --drop-zone-stroke: color-mix(in oklab, var(--muted-foreground) 50%, transparent);
+  --dock-active: var(--info);
   display: grid;
   grid-template-areas: "first";
   grid-template-columns: minmax(0, 1fr);
@@ -55,11 +50,7 @@
   border-color: transparent;
 }
 .reorderable-panel.is-dragging {
-  opacity: var(--drag-source-opacity);
-  box-shadow: var(--drag-source-shadow);
-  transition:
-    opacity var(--duration-fast) var(--ease-standard),
-    box-shadow var(--duration-fast) var(--ease-standard);
+  border-color: var(--dock-active);
 }
 .reorderable-panels.is-docking,
 .reorderable-panels.is-docking * {
@@ -79,7 +70,7 @@
 }
 .workspace-panes > .reorderable-panel[data-surface="page"].is-dragging {
   background: var(--surface-panel);
-  border-color: var(--stroke-default);
+  border-color: var(--dock-active);
 }
 .workspace-panes > .reorderable-panel[data-surface="page"]:has(> .panel-drag-handle:focus-visible) {
   background: var(--surface-panel);
@@ -159,25 +150,15 @@
 }
 .pane-drop-preview {
   position: absolute;
-  background: var(--drop-zone-fill);
-  border: 1px dashed var(--drop-zone-stroke);
-  border-radius: var(--radius-panel);
+  background: var(--dock-active);
+  border-radius: var(--radius-pill);
   pointer-events: none;
   z-index: 4;
-  animation: pane-drop-in var(--duration-fast) var(--ease-out);
 }
-/* The zone covers the half the pane will take, less half the splitter. */
-.pane-drop-preview[data-side="left"] { inset: 0 calc(50% + 5px) 0 0; }
-.pane-drop-preview[data-side="right"] { inset: 0 0 0 calc(50% + 5px); }
-.pane-drop-preview[data-side="top"] { inset: 0 0 calc(50% + 5px) 0; }
-.pane-drop-preview[data-side="bottom"] { inset: calc(50% + 5px) 0 0 0; }
-@keyframes pane-drop-in {
-  from { opacity: 0; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .pane-drop-preview { animation: none; }
-  .reorderable-panel.is-dragging { transition: none; }
-}
+.pane-drop-preview[data-side="left"] { inset: 0 auto 0 0; width: 3px; }
+.pane-drop-preview[data-side="right"] { inset: 0 0 0 auto; width: 3px; }
+.pane-drop-preview[data-side="top"] { inset: 0 0 auto; height: 3px; }
+.pane-drop-preview[data-side="bottom"] { inset: auto 0 0; height: 3px; }
 .page-shell:has(.reorderable-panels:not([hidden])) {
   max-width: none;
   height: var(--page-shell-height);

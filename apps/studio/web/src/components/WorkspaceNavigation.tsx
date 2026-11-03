@@ -7,7 +7,6 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
   Library,
   Activity,
-  Menu,
   X,
   MessagesSquare,
   MessageCircle,
@@ -223,6 +222,7 @@ export function WorkspaceNavigation({
       <div className="mobile-navigation-header">
         <Button
           ref={mobileTrigger}
+          className="mr-auto"
           variant="ghost"
           size="icon"
           aria-label="Open navigation"
@@ -231,12 +231,8 @@ export function WorkspaceNavigation({
           aria-expanded={mobileOpen}
           onClick={() => setMobileOpen(true)}
         >
-          <Menu size={20} />
-        </Button>
-        <div className="nav-brand" role="img" aria-label="Hamster">
           <HamsterLogo className="nav-logo-icon size-5" size={20} aria-hidden="true" />
-        </div>
-        {projectPicker(true)}
+        </Button>
         <Button
           variant={creating ? "secondary" : "ghost"}
           size="icon"
