@@ -57,6 +57,25 @@ struct AttachedProviders {
     providers: Vec<AttachedProvider>,
 }
 #[derive(Clone, PartialEq, Message)]
+struct ProviderStatusRequest {
+    #[prost(string, tag = "1")]
+    sandbox: String,
+    #[prost(string, tag = "2")]
+    provider: String,
+    #[prost(message, optional, tag = "4")]
+    workspace_scope: Option<wire::Workspace>,
+}
+#[derive(Clone, PartialEq, Message)]
+struct ProviderStatusResponse {
+    #[prost(message, optional, tag = "1")]
+    status: Option<ProviderStatus>,
+}
+#[derive(Clone, PartialEq, Message)]
+struct ProviderStatus {
+    #[prost(int32, tag = "2")]
+    state: i32,
+}
+#[derive(Clone, PartialEq, Message)]
 struct IgnoredProviderResponse {}
 #[derive(Clone, PartialEq, Message)]
 struct PlacementCreate {
@@ -261,6 +280,38 @@ impl Placement for SandboxAccess {
                         &operation,
                     )
                     .await?;
+            }
+        }
+        // Attachment persistence precedes supervisor installation. A new exec
+        // must not publish an empty provider snapshot while that install races.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        for provider in desired {
+            loop {
+                let status: ProviderStatusResponse = self
+                    .rpc(authority, Some(id))
+                    .unary(
+                        "/openshell.v1.OpenShell/GetSandboxProviderStatus",
+                        ProviderStatusRequest {
+                            sandbox: name.into(),
+                            provider: provider.clone(),
+                            workspace_scope: self.rpc.scope(),
+                        },
+                        &uuid::Uuid::new_v4().to_string(),
+                    )
+                    .await?;
+                let state = status.status.context("provider readiness missing")?.state;
+                if state == 3 {
+                    break;
+                }
+                ensure!(
+                    !matches!(state, 5..=7),
+                    "provider installation did not become ready"
+                );
+                ensure!(
+                    tokio::time::Instant::now() < deadline,
+                    "provider installation timed out"
+                );
+                tokio::time::sleep(Duration::from_millis(200)).await;
             }
         }
         Ok(())
