@@ -30,7 +30,8 @@
 .knowledge-reader-meta { display: flex; align-items: center; gap: var(--space-2); min-width: 0; margin: 0; padding-inline-start: var(--space-3); color: var(--muted-foreground); font-size: var(--text-meta); line-height: var(--text-meta--line-height); white-space: nowrap; overflow: hidden; }
 .knowledge-reader-meta > .knowledge-standing { flex-shrink: 0; }
 .knowledge-reader-revision { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.knowledge-document > .knowledge-path { margin: 0 0 var(--space-4); }
+/* The reader is where the full path shows (touch users can't hover the list's title), so it wraps. */
+.knowledge-document > .knowledge-path { margin: 0 0 var(--space-4); white-space: normal; overflow-wrap: anywhere; }
 .knowledge-document h3 { margin: var(--space-5) 0 var(--space-1); font-size: var(--text-body); line-height: var(--text-body--line-height); font-weight: var(--weight-semibold); }
 .knowledge-document button:not([class]) { text-decoration: underline; background: none; border: 0; padding: 0; color: inherit; text-align: start; overflow-wrap: anywhere; }
 .knowledge-decision { display: grid; gap: var(--space-2); margin: var(--space-4) 0; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-panel); }
