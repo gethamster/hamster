@@ -820,10 +820,16 @@ async fn managed_work(request: ChannelRequest) -> anyhow::Result<Value> {
         Some(adam_protocol::AuthAttributeValue::One(v)) => Some(v.as_str()),
         _ => None,
     };
+    let invocation = if input.action == "cancel" {
+        input.operation_id.strip_prefix("cancel:")
+    } else {
+        Some(input.operation_id.as_str())
+    };
     ensure!(
         input.channel == "work"
             && Some(input.address.as_str()) == attribute("studio_conversation_id")
-            && Some(input.operation_id.as_str()) == attribute("studio_invocation_id"),
+            && invocation.is_some()
+            && invocation == attribute("studio_invocation_id"),
         "Managed work identity changed"
     );
     input.auth = auth;

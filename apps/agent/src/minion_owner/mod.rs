@@ -1018,6 +1018,15 @@ impl Owner {
                 .await;
             return false;
         };
+        // A replaced image cannot become current by waiting for its old sandbox.
+        if record.kind.as_deref() == Some("workspace")
+            && self.config.workspace_image_revision.is_some()
+            && record.workspace_image_revision != self.config.workspace_image_revision
+        {
+            self.report_lost(key, &record, generation, "workspace image revision changed")
+                .await;
+            return false;
+        }
         let observed = self.presence(&record).await;
         // An unanswered lookup says nothing about the sandbox: keep the window.
         if !matches!(
@@ -1063,14 +1072,6 @@ impl Owner {
                 {
                     let _ = self.start_relay(key, binding, generation);
                     let _ = self.publish_route(key);
-                }
-                if record.kind.as_deref() == Some("workspace")
-                    && self.config.workspace_image_revision.is_some()
-                    && record.workspace_image_revision != self.config.workspace_image_revision
-                {
-                    self.report_lost(key, &record, generation, "workspace image revision changed")
-                        .await;
-                    return false;
                 }
                 // A changed execution grant needs a new workspace generation.
                 if record.kind.as_deref() == Some("workspace")
