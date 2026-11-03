@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Cloud, Plug, RefreshCw, Search, Terminal } from 'lucide-react';
+import { ArrowLeft, Cloud, Plug, RefreshCw, Terminal } from 'lucide-react';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
 import { PageTabs } from './components/PageTabs';
+import { SearchInput } from './components/SearchInput';
 import { DetailRow } from './components/DetailRow';
 import { DividedList } from './components/DividedList';
 import { SettingsSection } from './components/SettingsSection';
@@ -76,7 +77,7 @@ export function Providers() {
       : <div className="flex items-center gap-2"><Button variant="ghost" size="icon-sm" aria-label="Refresh providers" disabled={busy} onClick={()=>void act(()=>refresh())}><RefreshCw size={16}/></Button><Button size="sm" disabled={busy||!data} onClick={()=>{setAdding(true);setSearch('');}}>Add provider</Button></div>}/>
     {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
     {adding&&!provider&&<>
-      <Field label="Search providers"><div className="relative"><Search size={16} className="pointer-events-none absolute left-3 top-2 text-muted-foreground"/><Input value={search} autoFocus className="pl-9" onChange={event=>setSearch(event.target.value)}/></div></Field>
+      <SearchInput label="Search providers" value={search} autoFocus onChange={setSearch}/>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" aria-label="Provider library">
         {data?.library.filter(item=>`${item.name} ${item.category}`.toLowerCase().includes(search.toLowerCase())).map(item=><Button key={item.id} variant="outline" className="h-auto justify-start gap-3 rounded-xl px-4 py-3 text-left" onClick={()=>choose(item)}>
           {icon(item.category)}<span className="grid gap-0.5"><span>{item.name}</span><span className="text-xs font-normal text-muted-foreground">{item.category}</span></span>

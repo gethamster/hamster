@@ -6,19 +6,20 @@ export function SearchInput({
   value,
   onChange,
   label,
-  placeholder = label,
+  autoFocus = false,
 }: {
   value: string;
   onChange: (value: string) => void;
   label: string;
-  placeholder?: string;
+  autoFocus?: boolean;
 }) {
   return (
     <FieldShell compact className="search-input">
       <Search className="search-input-icon" size={15} aria-hidden="true" />
       <input
         aria-label={label}
-        placeholder={placeholder}
+        placeholder="Search…"
+        autoFocus={autoFocus}
         value={value}
         onChange={(event) => onChange(event.target.value)}
       />

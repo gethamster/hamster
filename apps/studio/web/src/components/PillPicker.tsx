@@ -69,7 +69,7 @@ function SearchablePillPicker({value,defaultValue,onChange,options,ariaLabel,dis
     <Combobox.Portal container={portalContainer}>
       <Combobox.Positioner align="start" sideOffset={4} collisionPadding={16} className={`pill-picker-positioner${field ? " pill-picker-field-positioner" : ""}`}>
         <Combobox.Popup className="pill-picker-popup" aria-label={ariaLabel}>
-          <Combobox.Input render={<Input/>} aria-label={`Search ${ariaLabel.toLowerCase()}`} placeholder="Search models…" className="pill-picker-search"/>
+          <Combobox.Input render={<Input/>} aria-label={`Search ${ariaLabel.toLowerCase()}`} placeholder="Search…" className="pill-picker-search"/>
           <Combobox.Empty className="pill-picker-empty">No matching models</Combobox.Empty>
           <Combobox.List className="pill-picker-list">
             {(item: string)=><Combobox.Item key={item} value={item} disabled={options.find(option=>option.value===item)?.disabled} className="overlay-item pill-picker-option">{label(item)}<Combobox.ItemIndicator><Check size={14}/></Combobox.ItemIndicator></Combobox.Item>}

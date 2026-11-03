@@ -97,7 +97,7 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
   const retirable = view !== null && atHead && view.canDecide && view.document.standing === "accepted";
   return <PageContent className="knowledge-page">
         <PageHeader title="Knowledge" />
-        <ListToolbar align="right" searchPosition="start" actions={<>
+        <ListToolbar align="right" actions={<>
           {projects.length > 0 && <PillPicker ariaLabel="Project" value={route.project || ""} onChange={project => { window.location.hash = knowledgeHash({ project }); }} options={projects.map(p => ({ value: p.id, label: p.name }))} />}
           <PillPicker ariaLabel="Standing" value={standing} onChange={setStanding} options={standings.map(([value, label]) => ({ value, label }))} />
         </>} search={<SearchInput label="Search knowledge" value={query} onChange={setQuery} />} />

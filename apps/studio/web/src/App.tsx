@@ -278,7 +278,6 @@ function WorkspaceApp() {
             search={
               <SearchInput
                 label="Search threads"
-                placeholder="Search threads…"
                 value={query}
                 onChange={setQuery}
               />

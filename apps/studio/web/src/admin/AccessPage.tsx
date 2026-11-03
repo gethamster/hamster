@@ -3,6 +3,7 @@ import { Shield } from 'lucide-react';
 import { request } from '@/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { SearchInput } from '@/components/SearchInput';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { PanelAddAction } from '@/components/PanelAddAction';
 import { DividedList } from '@/components/DividedList';
@@ -86,7 +87,7 @@ export function AccessPage({ data, base, busy, mutate }: PageProps) {
   return <>
     <PanelContentHeader title="Access" actions={current && <PanelAddAction label="Add access" open={adding} disabled={busy} onToggle={() => { setAdding(!adding); setInheritance(false); setMoving(false); }} />} />
     {!resources.length ? <Empty>No resources available to inspect.</Empty> : <div className="grid gap-3">
-      <Field label="Find a resource"><Input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search by name" /></Field>
+      <SearchInput label="Search resources" value={query} onChange={setQuery} />
       <Choice label="Resource" items={visibleResources.map(resource => ({ id: resource.id, name: resourceLabel(resource) }))} value={selected} onValueChange={value => setSelected(value)} disabled={busy} empty="Choose a resource" />
     </div>}
     {loading && <p role="status" className="text-sm text-muted-foreground">Loading access…</p>}
