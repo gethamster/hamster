@@ -64,6 +64,8 @@ export function ThreadNavigation({
   const [open, setOpen] = useState(false);
   const [managing, setManaging] = useState<string | null>(null);
   const children = nodes.filter((node) => node.parentId === current.id);
+  const conversations = children.filter(child => !hierarchy?.children.some(member => member.id === child.id));
+  const empty = !hierarchy?.parents.length && !hierarchy?.children.length && !hierarchy?.availableChildren.length && !hierarchy?.onCreate && !conversations.length;
   useEffect(() => { setOpen(false); setManaging(null); }, [current.id]);
   return (
     <Popover.Root open={open && (!!hierarchy || children.length > 0)} onOpenChange={setOpen}>
@@ -76,7 +78,7 @@ export function ThreadNavigation({
         <Network aria-hidden="true" />
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Positioner sideOffset={6} align="end" className="thread-navigation-positioner">
+        <Popover.Positioner sideOffset={4} align="end" className="thread-navigation-positioner">
           <Popover.Popup className="thread-navigation-popover" aria-label={hierarchy ? "Thread structure" : "Sub-threads"}>
             {hierarchy?.parents.length ? <div className="thread-navigation-children">
               <div className="thread-navigation-label">Parents</div>
@@ -101,10 +103,11 @@ export function ThreadNavigation({
                 options={[{value: "", label: "Add existing…"}, ...hierarchy.availableChildren.map(child => ({value: child.id, label: child.title}))]}
                 onChange={id => { if (id) hierarchy.onAdd(id); }} />}
             </>}
-            {children.filter(child => !hierarchy?.children.some(member => member.id === child.id)).length > 0 && <div className="thread-navigation-children">
+            {conversations.length > 0 && <div className="thread-navigation-children">
               {hierarchy && <div className="thread-navigation-label">Conversations</div>}
-              {children.filter(child => !hierarchy?.children.some(member => member.id === child.id)).map(child => <ListRow key={child.id} icon={<Network size={16} />} title={child.title} onClick={() => { setOpen(false); onOpen(child.id); }} />)}
+              {conversations.map(child => <ListRow key={child.id} icon={<Network size={16} />} title={child.title} onClick={() => { setOpen(false); onOpen(child.id); }} />)}
             </div>}
+            {empty && <div className="thread-navigation-empty">No related threads.</div>}
             {hierarchy?.onCreate && <Button variant="ghost" size="sm" onClick={() => { setOpen(false); hierarchy.onCreate?.(); }}>Create {hierarchy.kind === "goal" ? "initiative" : "brief"}</Button>}
           </Popover.Popup>
         </Popover.Positioner>
