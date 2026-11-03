@@ -254,21 +254,47 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     ));
     let latest = json!({"threadId":threads[0],"deliveryId":second,"operationId":"retry-4"});
     external(&state, &grant, "team.retry", &latest).await?;
-    let (delivery_state, work_state, session_state, harness): (String, String, String, Option<String>) = sqlx::query_as(
-        "SELECT d.state,w.state,s.state,c.harness_session_id FROM team_deliveries d JOIN team_work w ON w.thread_id=d.thread_id JOIN agent_conversations c ON c.id=w.conversation_id JOIN conversation_sessions s ON s.conversation_id=c.id WHERE d.id=$1",
+    let (work_state, session_state, harness): (String, String, Option<String>) = sqlx::query_as(
+        "SELECT w.state,s.state,c.harness_session_id FROM team_work w JOIN agent_conversations c ON c.id=w.conversation_id JOIN conversation_sessions s ON s.conversation_id=c.id WHERE w.thread_id=$1",
     )
-    .bind(second)
+    .bind(threads[0])
     .fetch_one(pool)
     .await?;
     assert_eq!(
-        (
-            delivery_state.as_str(),
-            work_state.as_str(),
-            session_state.as_str(),
-            harness
-        ),
-        ("queued", "queued", "ended", None)
+        (work_state.as_str(), session_state.as_str(), harness),
+        ("queued", "ended", None)
     );
+    // The message goes out again as a new delivery: a replayed ID would return the
+    // stored receipt without reaching the new session.
+    let resent: (Uuid, String) = sqlx::query_as(
+        "SELECT id,text FROM team_deliveries WHERE thread_id=$1 ORDER BY sequence DESC LIMIT 1",
+    )
+    .bind(threads[0])
+    .fetch_one(pool)
+    .await?;
+    let original: String = sqlx::query_scalar("SELECT text FROM team_deliveries WHERE id=$1")
+        .bind(second)
+        .fetch_one(pool)
+        .await?;
+    assert_ne!(resent.0, second);
+    assert_eq!(resent.1, original);
+    let count = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM team_deliveries WHERE thread_id=$1")
+            .bind(threads[0])
+            .fetch_one(pool)
+            .await
+    };
+    let before = count().await?;
+    external(&state, &grant, "team.retry", &latest).await?;
+    assert_eq!(count().await?, before, "a replayed retry adds no delivery");
+    sqlx::query("DELETE FROM team_deliveries WHERE id=$1")
+        .bind(resent.0)
+        .execute(pool)
+        .await?;
+    sqlx::query("UPDATE team_deliveries SET state='queued',next_attempt_at=now() WHERE id=$1")
+        .bind(second)
+        .execute(pool)
+        .await?;
     sqlx::query("UPDATE team_deliveries SET state='blocked' WHERE id=$1")
         .bind(first)
         .execute(pool)
