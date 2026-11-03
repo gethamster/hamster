@@ -60,14 +60,15 @@ variant needs its own tag.
 
 Images are pushed to `us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/dashboard`,
 the repository the release catalog already references. The job signs in through
-GitHub OIDC with the `SYSTEM_IMAGE_SERVICE_ACCOUNT` service account, using the
-`SYSTEM_IMAGE_WORKLOAD_IDENTITY_PROVIDER` provider, or
-`SYSTEM_RELEASE_WORKLOAD_IDENTITY_PROVIDER` when that is unset, and logs
-Docker in with a short-lived token in a temporary `DOCKER_CONFIG`. Grant that
-account only `roles/artifactregistry.writer` on the target repository. Limit
-its `roles/iam.workloadIdentityUser` binding to this workflow on
-`refs/heads/main`. The workflow creates no other secret; the Adam read token
-comes from the existing `OSS_CI_APP` GitHub App.
+GitHub OIDC as `SYSTEM_IMAGE_SERVICE_ACCOUNT` via the
+`SYSTEM_IMAGE_WORKLOAD_IDENTITY_PROVIDER` provider. Both repository variables
+are required. Set them from the oss-sre `release-automation` outputs
+`image_service_account` and `image_workload_identity_provider`. That module
+grants the account only `roles/artifactregistry.writer` on the repository,
+through a separate `system-release-images` pool that admits only this workflow
+on `main` and never shares the signing provider. Docker logs in with a
+short-lived token in a temporary `DOCKER_CONFIG`. No other secret is added;
+the Adam read token comes from the existing `OSS_CI_APP` GitHub App.
 
 The `release-images` artifact, and the `images` output when the workflow is
 called, contains one record per image: its `reference`
