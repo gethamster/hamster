@@ -26,10 +26,12 @@ WORKDIR ${APP}
 RUN rm -rf ${APP} && mkdir -p ${APP}
 
 # Dependencies first: this layer is reused while Cargo.lock is unchanged.
-COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+# The thread commits the app tree to git, so git ignores the generated files.
+COPY Cargo.toml Cargo.lock rust-toolchain.toml .gitignore ./
 RUN mkdir -p src .cargo && echo 'fn main() {}' > src/main.rs \
  && CARGO_HOME=/tmp/cargo cargo vendor --locked vendor > .cargo/config.toml \
  && printf '\n[net]\noffline = true\n' >> .cargo/config.toml \
+ && printf '/vendor/\n/.cargo/\n' >> .gitignore \
  && rm -rf src /tmp/cargo
 
 # Source last, then a warm build so the first thread build is incremental.

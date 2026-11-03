@@ -66,6 +66,9 @@ Rules:
 - Do not assume an architecture. The builder builds for the platform of the
   thread image (`linux/arm64` locally, `linux/amd64` in release), so download
   tools for `uname -m`.
+- Copy the project's `.gitignore` and add the generated dependencies to it. The
+  thread commits the app tree to a local git repository on first boot, so
+  without it the commit holds build output and vendored dependencies.
 - Copy the lockfile and manifests first and install dependencies in that layer.
   Copy source last. The dependency layer is then reused until the lockfile changes.
 - End with `WORKDIR /sandbox`, and do not set `USER`, `ENTRYPOINT`, `CMD` or `ENV`.

@@ -23,10 +23,12 @@ WORKDIR ${APP}
 RUN rm -rf ${APP} && mkdir -p ${APP}
 
 # Dependencies first: this layer is reused while package-lock.json is unchanged.
-# The project .npmrc then keeps npm offline in the thread.
-COPY package.json package-lock.json ./
+# The .npmrc then keeps npm offline in the thread. The thread commits the app tree
+# to git, so git ignores the generated files.
+COPY package.json package-lock.json .gitignore ./
 RUN npm ci --no-audit --no-fund --cache /tmp/npm-cache && rm -rf /tmp/npm-cache \
- && printf 'offline=true\naudit=false\nfund=false\nupdate-notifier=false\n' > .npmrc
+ && printf 'offline=true\naudit=false\nfund=false\nupdate-notifier=false\n' > .npmrc \
+ && printf '/.npmrc\n' >> .gitignore
 
 # Source last.
 COPY index.js ./
