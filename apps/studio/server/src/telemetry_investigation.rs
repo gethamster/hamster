@@ -54,7 +54,16 @@ pub async fn execute(
     {
         state
             .authz
-            .check(*actor, context.organization_id, project, "read")
+            .check(
+                *actor,
+                context.organization_id,
+                if context.automation_grant_id.is_some() {
+                    target
+                } else {
+                    project
+                },
+                "read",
+            )
             .await?;
     }
     use sqlx::Row;

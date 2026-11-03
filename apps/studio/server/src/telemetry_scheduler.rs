@@ -135,7 +135,7 @@ async fn schedule(state: &AppState, binding: &Binding) -> AppResult<()> {
                 .fetch_one(&state.pool)
                 .await?;
         let prompt = format!(
-            "Investigate Signals investigation {id} with the signals-investigator specialist. Claim exactly this investigation using payload investigation_id={id} and use operationId=signals-claim:{id} for the claim and preserve it across retries. Use scoped telemetry tools and record evidence, hypotheses and limitations. Do not dispatch repairs, shell commands or releases. Finish this invocation after the investigation result has been recorded."
+            "Investigate Signals investigation {id} with the signals-investigator specialist. Claim exactly this investigation using payload investigation_id={id} and use operationId={id} for the claim and preserve it across retries. Use scoped telemetry tools and record evidence, hypotheses and limitations. Do not dispatch repairs, shell commands or releases. Finish this invocation after the investigation result has been recorded."
         );
         coordination::execute(state,&context,"invocation.create",json!({
    "grantId":binding.grant_id,"targetId":binding.target_id,"targetVersion":version,"action":"agent.invoke",

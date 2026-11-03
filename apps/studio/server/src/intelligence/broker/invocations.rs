@@ -845,9 +845,16 @@ pub(super) async fn execute(state: &AppState, operation: &str, args: Value) -> A
 
 /// Host dispatch reaches the conversation's current owned workspace through Studio.
 pub(super) async fn transport(state: &AppState, mut args: Value) -> AppResult<Value> {
-    let id = c::id(&args, "operationId")?;
-    crate::intelligence::runtime_affinity::require_invocation(state, &args, id).await?;
     let action = c::text(&args, "action", 16)?;
+    let operation_id = c::text(&args, "operationId", 128)?;
+    let id: Uuid = if action == "cancel" {
+        operation_id.strip_prefix("cancel:").unwrap_or(operation_id)
+    } else {
+        operation_id
+    }
+    .parse()
+    .map_err(|_| AppError::Forbidden)?;
+    crate::intelligence::runtime_affinity::require_invocation(state, &args, id).await?;
     if !["prewarm", "dispatch", "observe", "cancel"].contains(&action) || args["channel"] != "work"
     {
         return Err(AppError::Forbidden);
