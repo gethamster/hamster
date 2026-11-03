@@ -8,6 +8,9 @@ use sqlx::Row;
 use std::time::Duration;
 use tokio::time::Instant;
 
+mod liveness;
+pub(crate) use liveness::LOST_AFTER;
+
 const POLL_AFTER_MS: u64 = 2000;
 /// How long `discovery_ask` holds the call open for the turn to settle: below the 60 s
 /// tool-call timeout common MCP clients use, so a long turn returns `working` and the
@@ -63,13 +66,89 @@ async fn owned(state: &AppState, grant: &Grant, args: &Value) -> AppResult<Uuid>
     Ok(id)
 }
 
-/// Reduce a transcript (events after the first message) to an invocation status.
-pub(super) fn status(events: &[Value], requests: &[Value]) -> (&'static str, Option<Value>) {
-    let start = events
-        .iter()
-        .position(|e| e["type"] == "message.received")
-        .unwrap_or(events.len());
-    let turn = &events[start..];
+/// The ask's turn in the transcript: from the event that records its delivery (`ask`,
+/// Eve's delivery ID) to the one that records the next delivery (`later`). `None` until the
+/// agent records receiving it, so a just-sent follow-up never reports an earlier answer.
+/// Transcripts without delivery IDs use the latest received message, once there are as
+/// many as Studio delivered (`delivered`).
+fn turn_range(
+    events: &[Value],
+    ask: Option<&str>,
+    later: &[&str],
+    delivered: usize,
+) -> Option<(usize, usize)> {
+    let records = |e: &Value, id: &str| {
+        matches!(
+            e["type"].as_str(),
+            Some("message.received" | "turn.started")
+        ) && e["meta"]["deliveryIds"]
+            .as_array()
+            .is_some_and(|ids| ids.iter().any(|v| v == id))
+    };
+    let tagged = events.iter().any(|e| e["meta"]["deliveryIds"].is_array());
+    match ask.filter(|_| tagged) {
+        Some(id) => {
+            let start = events.iter().rposition(|e| records(e, id))?;
+            let end = events[start + 1..]
+                .iter()
+                .position(|e| later.iter().any(|l| records(e, l)))
+                .map_or(events.len(), |at| start + 1 + at);
+            Some((start, end))
+        }
+        None => {
+            let received = events
+                .iter()
+                .filter(|e| e["type"] == "message.received")
+                .count();
+            if received < delivered {
+                return None;
+            }
+            let start = events
+                .iter()
+                .rposition(|e| e["type"] == "message.received")?;
+            Some((start, events.len()))
+        }
+    }
+}
+
+/// The conversation a follow-up continues: the caller's own earlier ask, which must have
+/// finished unless this key already sent the follow-up (a retry delivers it at most once).
+async fn continuation(
+    state: &AppState,
+    grant: &Grant,
+    args: &Value,
+    send: &str,
+) -> AppResult<Uuid> {
+    let id = owned(state, grant, args).await?;
+    let retried: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM backend_operations WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND resource_id=$4)")
+        .bind(grant.org_id)
+        .bind(grant.actor_id)
+        .bind(send)
+        .bind(id)
+        .fetch_one(&state.pool)
+        .await?;
+    if !retried {
+        if liveness::deliveries(state, id).await?.unconfirmed() {
+            return Err(AppError::Conflict(
+                "An earlier message in that conversation is not confirmed yet. Retry that ask with its own idempotencyKey and message, then continue.".into(),
+            ));
+        }
+        let earlier = invocation(state, grant, id, None).await?;
+        if matches!(
+            earlier["status"].as_str(),
+            Some("working" | "input_required")
+        ) {
+            return Err(AppError::Conflict(
+                "That ask has not finished. Wait for it with discovery_status, or answer it with discovery_reply, before continuing its conversation.".into(),
+            ));
+        }
+    }
+    Ok(id)
+}
+
+/// Reduce one ask's turn (from `turn_range`) to an invocation status. A follow-up
+/// (`continueInvocationId`) is a new turn in the same conversation.
+pub(super) fn status(turn: &[Value], requests: &[Value]) -> (&'static str, Option<Value>) {
     // A failed turn ends the ask even though the session stays open for the next message.
     if let Some(failed) = turn
         .iter()
@@ -98,12 +177,7 @@ pub(super) fn status(events: &[Value], requests: &[Value]) -> (&'static str, Opt
 /// What a working turn has done so far, so a client that gets `working` back still learns
 /// the ask was accepted and is moving: completed steps and the most recent tools run.
 /// Tool names are Studio's identifiers, not agent-written text.
-pub(super) fn progress(events: &[Value]) -> Value {
-    let start = events
-        .iter()
-        .position(|e| e["type"] == "message.received")
-        .unwrap_or(events.len());
-    let turn = &events[start..];
+pub(super) fn progress(turn: &[Value]) -> Value {
     let steps = turn
         .iter()
         .filter(|e| e["type"] == "step.completed")
@@ -120,7 +194,7 @@ pub(super) fn progress(events: &[Value]) -> Value {
         .take(3)
         .collect();
     recent.reverse();
-    let summary = match (start < events.len(), recent.last()) {
+    let summary = match (!turn.is_empty(), recent.last()) {
         (false, _) => "The Discovery agent has the ask and is starting.".to_owned(),
         (true, None) => "The Discovery agent is thinking about the ask.".to_owned(),
         (true, Some(last)) => {
@@ -150,9 +224,27 @@ fn result(reply: Value, structured: bool) -> Value {
     json!({ "text": text })
 }
 
-async fn invocation(state: &AppState, grant: &Grant, id: Uuid) -> AppResult<Value> {
+/// One ask's status. `operation` names the ask's delivery when a key is retried; otherwise
+/// the conversation's latest ask is reported.
+async fn invocation(
+    state: &AppState,
+    grant: &Grant,
+    id: Uuid,
+    operation: Option<&str>,
+) -> AppResult<Value> {
     let history = super::super::conversations::history_as(state, grant.actor_id, id).await?;
-    let events = history["events"].as_array().cloned().unwrap_or_default();
+    let all = history["events"].as_array().cloned().unwrap_or_default();
+    let deliveries = liveness::deliveries(state, id).await?;
+    let ask = deliveries.ask(operation);
+    let later = ask.map(|a| deliveries.later(a)).unwrap_or_default();
+    let range = turn_range(
+        &all,
+        ask.map(|d| d.eve.as_str()),
+        &later,
+        deliveries.accepted.len(),
+    );
+    // The ask's turn; empty until the agent records receiving it.
+    let events = range.map_or(&[][..], |(start, end)| &all[start..end]);
     let requests =
         crate::intelligence::presentation::channel_requests(state, grant.actor_id, id).await?;
     let row =
@@ -161,8 +253,10 @@ async fn invocation(state: &AppState, grant: &Grant, id: Uuid) -> AppResult<Valu
             .fetch_one(&state.pool)
             .await?;
     let created: chrono::DateTime<chrono::Utc> = row.get("created_at");
-    let structured: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM backend_operations WHERE resource_id=$1 AND action='agent_message' AND request->>'text' LIKE '%matches this JSON Schema:%')")
+    // Whether this ask asked for a schema.
+    let structured: bool = sqlx::query_scalar("SELECT coalesce((SELECT o.request->>'text' LIKE '%matches this JSON Schema:%' FROM agent_conversations c JOIN backend_operations o ON o.org_id=c.org_id AND o.actor_id=c.creator_id AND o.resource_id=c.id WHERE c.id=$1 AND o.operation_id=$2 AND o.action='agent_message'),false)")
         .bind(id)
+        .bind(ask.map(|d| d.operation.as_str()))
         .fetch_one(&state.pool)
         .await
         .unwrap_or(false);
@@ -170,7 +264,7 @@ async fn invocation(state: &AppState, grant: &Grant, id: Uuid) -> AppResult<Valu
         "invocationId": id,
         "createdAt": created.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
     });
-    match status(&events, &requests) {
+    match status(events, &requests) {
         ("failed", error) => {
             value["status"] = json!("failed");
             value["error"] = error.unwrap_or_else(
@@ -191,9 +285,28 @@ async fn invocation(state: &AppState, grant: &Grant, id: Uuid) -> AppResult<Valu
             value["result"] = result(reply.unwrap_or(Value::Null), structured);
         }
         _ => {
-            value["status"] = json!("working");
-            value["progress"] = progress(&events);
-            value["pollAfterMs"] = json!(POLL_AFTER_MS);
+            let facts =
+                liveness::facts(state, id, &deliveries, ask, range.is_some(), created).await?;
+            match liveness::verdict(&facts, chrono::Utc::now()) {
+                liveness::Verdict::Failed(error) => {
+                    value["status"] = json!("failed");
+                    value["error"] = error;
+                }
+                liveness::Verdict::Working {
+                    last_activity,
+                    stalled,
+                } => {
+                    let mut report = progress(events);
+                    report["lastActivityAt"] =
+                        json!(last_activity.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+                    if let Some(stalled) = stalled {
+                        report["stalled"] = stalled;
+                    }
+                    value["status"] = json!("working");
+                    value["progress"] = report;
+                    value["pollAfterMs"] = json!(POLL_AFTER_MS);
+                }
+            }
         }
     }
     Ok(value)
@@ -246,24 +359,31 @@ pub(super) async fn execute(
                 .ok_or_else(|| AppError::Invalid("idempotencyKey is required.".into()))?;
             let (create, send) = operations(key)?;
             let text = message(args)?;
-            let conversation = super::super::conversations::ensure(
-                state,
-                grant.actor_id,
-                grant.org_id,
-                None,
-                Some(grant.project_id),
-                &create,
-            )
-            .await?;
+            let conversation = match args.get("continueInvocationId").filter(|v| !v.is_null()) {
+                Some(earlier) => {
+                    continuation(state, grant, &json!({ "invocationId": earlier }), &send).await?
+                }
+                None => {
+                    super::super::conversations::ensure(
+                        state,
+                        grant.actor_id,
+                        grant.org_id,
+                        None,
+                        Some(grant.project_id),
+                        &create,
+                    )
+                    .await?
+                }
+            };
             scoped(state, grant, conversation).await?;
             // Delivery goes through the team workspace route, as any Chief message does.
             super::super::conversations::send(state, grant.actor_id, conversation, &send, &text)
                 .await?;
-            invocation(state, grant, conversation).await
+            invocation(state, grant, conversation, Some(&send)).await
         }
         "chief.get" => {
             let id = owned(state, grant, args).await?;
-            invocation(state, grant, id).await
+            invocation(state, grant, id, None).await
         }
         "chief.update" => {
             let id = owned(state, grant, args).await?;
@@ -293,11 +413,11 @@ pub(super) async fn execute(
                 )
                 .await?;
             }
-            invocation(state, grant, id).await
+            invocation(state, grant, id, None).await
         }
         "chief.cancel" => {
             let id = owned(state, grant, args).await?;
-            let current = invocation(state, grant, id).await?;
+            let current = invocation(state, grant, id, None).await?;
             if matches!(
                 current["status"].as_str(),
                 Some("completed" | "failed" | "cancelled")
@@ -361,6 +481,47 @@ mod tests {
                 Some(json!({"code":-32000,"message":"model call aborted"}))
             )
         );
+    }
+
+    #[test]
+    fn each_ask_reports_its_own_turn() {
+        let turn = |id: &str, answer: &str| {
+            vec![
+                json!({"type":"message.received","meta":{"deliveryIds":[id]}}),
+                json!({"type":"message.completed","data":{"message":answer}}),
+                json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
+            ]
+        };
+        let first = turn("d1", "First");
+        let (a, b) = turn_range(&first, Some("d1"), &[], 1).unwrap();
+        assert_eq!(
+            status(&first[a..b], &[]),
+            ("completed", Some(json!("First")))
+        );
+        // A follow-up delivered but not yet recorded is working, never the earlier answer.
+        assert_eq!(turn_range(&first, Some("d2"), &[], 2), None);
+        assert_eq!(status(&[], &[]).0, "working");
+        let both = [first.clone(), turn("d2", "Second")].concat();
+        let (a, b) = turn_range(&both, Some("d2"), &[], 2).unwrap();
+        assert_eq!(
+            status(&both[a..b], &[]),
+            ("completed", Some(json!("Second")))
+        );
+        // Retrying the first ask's key still reports the first answer.
+        let (a, b) = turn_range(&both, Some("d1"), &["d2"], 2).unwrap();
+        assert_eq!(
+            status(&both[a..b], &[]),
+            ("completed", Some(json!("First")))
+        );
+        // Without delivery IDs, a follow-up waits until the agent records as many messages
+        // as Studio delivered.
+        let plain = vec![
+            json!({"type":"message.received"}),
+            json!({"type":"message.completed","data":{"message":"Old"}}),
+            json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
+        ];
+        assert_eq!(turn_range(&plain, Some("d2"), &[], 2), None);
+        assert_eq!(turn_range(&plain, Some("d1"), &[], 1), Some((0, 3)));
     }
 
     #[test]

@@ -25,7 +25,7 @@ fn config() -> crate::config::Config {
     }
 }
 
-async fn state_for(pool: PgPool) -> anyhow::Result<AppState> {
+pub(super) async fn state_for(pool: PgPool) -> anyhow::Result<AppState> {
     Ok(AppState {
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
         pool,
@@ -338,7 +338,7 @@ async fn initialize_advertises_events_and_lists_them() -> anyhow::Result<()> {
 }
 
 /// Org, project and agent connection for one member, as the delivery contract tests build them.
-async fn member(state: &AppState, name: &str) -> anyhow::Result<Grant> {
+pub(super) async fn member(state: &AppState, name: &str) -> anyhow::Result<Grant> {
     let pool = &state.pool;
     let actor = Uuid::new_v4();
     let mut tx = pool.begin().await?;
@@ -370,7 +370,7 @@ async fn member(state: &AppState, name: &str) -> anyhow::Result<Grant> {
 }
 
 /// A delivery thread with team work, and a `discovery_ask` invocation, both of `grant`.
-async fn work(pool: &PgPool, grant: &Grant) -> anyhow::Result<(Uuid, Uuid)> {
+pub(super) async fn work(pool: &PgPool, grant: &Grant) -> anyhow::Result<(Uuid, Uuid)> {
     let (thread, conversation, invocation) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     let mut tx = pool.begin().await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4),($6,$2,$3,$3,'conversation',$4)")
@@ -387,7 +387,11 @@ async fn work(pool: &PgPool, grant: &Grant) -> anyhow::Result<(Uuid, Uuid)> {
     Ok((thread, invocation))
 }
 
-async fn transcript(pool: &PgPool, conversation: Uuid, events: &[Value]) -> anyhow::Result<()> {
+pub(super) async fn transcript(
+    pool: &PgPool,
+    conversation: Uuid,
+    events: &[Value],
+) -> anyhow::Result<()> {
     let next: i64 =
         sqlx::query_scalar("SELECT count(*) FROM conversation_events WHERE conversation_id=$1")
             .bind(conversation)
