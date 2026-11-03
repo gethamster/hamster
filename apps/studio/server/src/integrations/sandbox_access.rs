@@ -105,12 +105,13 @@ async fn authorize_placement(
         let member = format!("claude-sub-{}", compact(input.actor_id));
         let models =
             crate::model_access::router_providers::selected(pool, input.organization_id).await?;
+        let github =
+            crate::team_work::minion::github_providers_in(pool, thread, input.actor_id).await?;
         if !environment_name(rest, thread)
             || (input.action == "create" && state == "completed")
-            || input
-                .providers
-                .iter()
-                .any(|provider| provider != &member && !models.contains(provider))
+            || input.providers.iter().any(|provider| {
+                provider != &member && !models.contains(provider) && !github.contains(provider)
+            })
         {
             return Err(AppError::Forbidden);
         }

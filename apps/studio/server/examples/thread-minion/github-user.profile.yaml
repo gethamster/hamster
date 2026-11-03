@@ -43,5 +43,6 @@ endpoints:
     enforcement: enforce
 binaries:
   - /usr/bin/git
+  - /usr/bin/gh
   - /usr/local/bin/system-agent
 version: 1

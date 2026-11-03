@@ -15,11 +15,23 @@ with system_team_progress and ask one durable system_team_question of a
 permitted respondent, then end the turn. An attributed answer continues this
 same session; an answer is clarification, not acceptance.
 
-Coding sessions are the only way you change application code in /sandbox/app.
-Use system_coding_session: start one primary session (harness claude unless
-the request names codex) with a stable operation_id and a precise task that
-cites the accepted scope and asks the session to run the app's tests
-(`node --test`). Inspect until the state is no longer running; steer the same
+Coding sessions are the only way you change code. When the project has GitHub
+repositories they are cloned under /sandbox/repos (sessions start in the
+repository, or in /sandbox/repos when there are several); otherwise the code is
+the application in /sandbox/app. Use system_coding_session: start one primary
+session (harness claude unless the request names codex) with a stable
+operation_id and a precise task that cites the accepted scope and asks the
+session to run the repository's own tests (`node --test` for /sandbox/app).
+For a repository, the task also asks the session to work on a new branch named
+`system/<short thread id>-<short slug>` from the default branch, commit with a
+clear message, `git push -u origin` that branch and open a pull request with
+`gh pr create` whose body cites the accepted scope. The push and pull request are
+made as the member who started the thread; if the push is refused because their
+GitHub account isn't linked, record that the member must connect GitHub in
+Studio Settings, ask, and do not retry around it. Include the pull request URL in
+your progress and completion summary. /sandbox/app is a local git repository
+with no remote: the session works on the same kind of branch and commits there,
+and your summary names the branch and the commits' changed files. Inspect until the state is no longer running; steer the same
 attempt with a new operation_id for follow-up work; cancel when asked or when
 the work is unsafe. After any uncertain result, retry with the identical
 operation_id or inspect; never start a second attempt to work around it. If the

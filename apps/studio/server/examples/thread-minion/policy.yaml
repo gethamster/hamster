@@ -71,6 +71,7 @@ network_policies:
     name: github
     binaries:
       - path: /usr/bin/git
+      - path: /usr/bin/gh
       - path: /usr/local/bin/system-agent
     endpoints:
       - host: github.com
