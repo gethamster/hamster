@@ -5,8 +5,9 @@ export type Session = {
   federationMode?: 'off' | 'dashboard' | 'tenant';
   user: { id: string; name: string; email: string | null };
   csrfToken: string;
-  organizations: { id: string; name: string }[];
+  organizations: { id: string; name: string; canManageOrganization: boolean }[];
   projects: { id: string; name: string; orgId: string; backendProjectId?: string | null; executionConfigured?: boolean }[];
+  canManageInstance: boolean;
 };
 export type ThreadCommand = (action: string, payload?: Record<string, unknown>) => Promise<any>;
 let session: Session | null = null;
