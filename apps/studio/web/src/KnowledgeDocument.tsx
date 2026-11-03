@@ -8,7 +8,6 @@ import { PeopleList } from "./components/PeopleList";
 import { useActionFeedback } from "./components/ActionFeedback";
 import { Button } from "./components/ui/button";
 import { useKnowledgeDraft } from "./useKnowledgeDraft";
-import { standingLabel } from "./knowledge.mjs";
 import type { DocumentView } from "./knowledge-types";
 
 type View = "document" | "activity" | "people" | "links" | "review";
@@ -20,14 +19,15 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
   rationale: string; setRationale: (value: string) => void; pending: boolean;
   open: (id: string, revision?: string) => void; decide: (action: "accept" | "reject" | "retire") => Promise<void>;
 }) {
-  const [section, setSection] = useState<View>("document");
+  const [requestedSection, setSection] = useState<View>("document");
   const [copied, setCopied] = useState(false);
   useEffect(() => { if (!copied) return; const timer = setTimeout(() => setCopied(false), 1800); return () => clearTimeout(timer); }, [copied]);
   const feedback = useActionFeedback();
   const draft = useKnowledgeDraft(projectId, view, onSaved);
   const atHead = view.revision === view.head;
-  const decidable = atHead && view.canDecide && !["accepted", "historical"].includes(view.document.standing);
+  const decidable = atHead && view.canDecide && view.document.standing === "proposed";
   const retirable = atHead && view.canDecide && view.document.standing === "accepted";
+  const section = requestedSection === "review" && !decidable && !retirable ? "document" : requestedSection;
   const contributors = view.contributors ?? [...new Map(view.history.filter(entry => entry.actorId).map(entry => [entry.actorId!, { id: entry.actorId!, name: entry.actor }])).values()];
   async function copyId() {
     try { await navigator.clipboard.writeText(view.document.id); setCopied(true); }
@@ -38,7 +38,7 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
       leading={[{ label: "Links", icon: Link, active: section === "links", onClick: () => setSection("links") }]}
       trailing={[
         { label: copied ? "Document ID copied" : "Copy document ID", icon: copied ? Check : DocumentIdIcon, active: copied, onClick: () => void copyId() },
-        ...((decidable || retirable) ? [{ label: "Review", icon: FileCheck2, active: section === "review", onClick: () => setSection("review") }] : []),
+        ...((decidable || retirable) ? [{ label: decidable ? "Review proposal" : "Guidance", icon: FileCheck2, active: section === "review", onClick: () => setSection("review") }] : []),
         { label: "Activity", icon: History, active: section === "activity", onClick: () => setSection("activity") },
         { label: "People", icon: Users, active: section === "people", onClick: () => setSection("people") },
       ]} />
@@ -57,7 +57,7 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
         <History size={16} aria-hidden="true" /><div><strong>{entry.actor}</strong><span>Updated this document</span><time dateTime={entry.at}>{new Date(entry.at).toLocaleString()}</time></div>
         <Button size="sm" variant="ghost" disabled={entry.revision === view.revision} onClick={() => open(view.document.id, entry.revision)}>View</Button>
       </li>)}</ol>
-      {view.receipts.length > 0 && <ol className="document-activity">{view.receipts.map(receipt => <li key={receipt.id}><FileCheck2 size={16} aria-hidden="true" /><div><strong>{receipt.actor}</strong><span>{receipt.action === "accept" ? "Accepted" : receipt.action === "retire" ? "Retired" : "Rejected"} this document</span><time dateTime={receipt.at}>{new Date(receipt.at).toLocaleString()}</time>{receipt.rationale && <p>{receipt.rationale}</p>}</div></li>)}</ol>}
+      {view.receipts.length > 0 && <ol className="document-activity">{view.receipts.map(receipt => <li key={receipt.id}><FileCheck2 size={16} aria-hidden="true" /><div><strong>{receipt.actor}</strong><span>{receipt.action === "accept" ? "Approved this version as project guidance" : receipt.action === "retire" ? "Stopped using this version as project guidance" : "Rejected this proposal"}</span><time dateTime={receipt.at}>{new Date(receipt.at).toLocaleString()}</time>{receipt.rationale && <p>{receipt.rationale}</p>}</div></li>)}</ol>}
     </>}
     {section === "links" && <><PanelContentHeader title="Links" /><ul className="knowledge-links">
       {view.links.outgoing.map(link => <li key={`out-${link.rel}-${link.document.id}`}><Button variant="ghost" onClick={() => open(link.document.id)}>{link.document.title || link.document.path}</Button><span>{link.rel}</span></li>)}
@@ -65,10 +65,13 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
       {view.links.unresolved.map(link => <li key={`missing-${link.rel}-${link.target}`}>{link.target}</li>)}
     </ul></>}
     {section === "review" && <>
-      <PanelContentHeader title="Review" /><p className="knowledge-meta">{standingLabel(view.document.standing)}</p>
-      <label className="document-review-note">Note<textarea value={rationale} maxLength={4000} onChange={event => setRationale(event.target.value)} /></label>
-      <div className="document-review-actions">{decidable && <><Button disabled={pending} onClick={() => void decide("accept")}>Accept</Button><Button variant="outline" disabled={pending} onClick={() => void decide("reject")}>Reject</Button></>}
-        {retirable && <Button variant="outline" disabled={pending} onClick={() => void decide("retire")}>Retire</Button>}</div>
+      <PanelContentHeader title={decidable ? "Review proposal" : "Agent guidance"} />
+      <p className="knowledge-meta">{decidable
+        ? "Accept this version as guidance for agents working on this project, or reject the proposal."
+        : "Agents follow this version as project guidance. You can stop using it while keeping its history."}</p>
+      <label className="document-review-note">Reason (optional)<textarea value={rationale} maxLength={4000} onChange={event => setRationale(event.target.value)} /></label>
+      <div className="document-review-actions">{decidable && <><Button disabled={pending} onClick={() => void decide("accept")}>Use as guidance</Button><Button variant="outline" disabled={pending} onClick={() => void decide("reject")}>Reject proposal</Button></>}
+        {retirable && <Button variant="outline" disabled={pending} onClick={() => void decide("retire")}>Stop using as guidance</Button>}</div>
     </>}
   </section>;
 }
