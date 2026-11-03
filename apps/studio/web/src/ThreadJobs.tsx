@@ -9,6 +9,7 @@ import { PageTabs } from "./components/PageTabs";
 import { FileList } from "./components/FileList";
 import { formatHistoryDate } from "./history-timeline.mjs";
 import { displayTitle } from "./display-title.mjs";
+import { memberName } from "./member-name.mjs";
 import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { ReleaseLifecycle } from "./ReleaseLifecycle";
@@ -168,8 +169,6 @@ function ArtifactDocument({
   const canRequestReview=record.permissions?.requestReview===true;
   const canApprove=record.permissions?.approve===true;
   const reviews = artifactReviews(historical || record).filter((review: { status: string }) => ["pending", "approved", "changes_requested"].includes(review.status));
-  const nameFor = (id?: string) =>
-    thread.members.find((member: { id: string }) => member.id === id)?.name;
   return (
     <PageContent className="artifact-document" spacing="responsive">
       <div className="artifact-document-scroll">
@@ -186,7 +185,7 @@ function ArtifactDocument({
           {reviews.map((review: ArtifactReview) => (
             <ArtifactReviewPill key={review.reviewerId} review={review}
               draftIdentity={[thread.id,"artifact",record.id,String(record.version || 1),review.reviewerId,"review"]}
-              name={nameFor(review.reviewerId) || "Reviewer"}
+              name={memberName(thread.members, review.reviewerId, "Reviewer")}
               own={review.reviewerId === currentUserId} editable={!historical && canApprove}
               onDecision={async (status,comment)=>{
                 try{await command(status === "pending"?"withdraw_review":"review",{artifactId:record.id,decision:status,comment,version:historical?.version||record.version||1});onError("");return true;}

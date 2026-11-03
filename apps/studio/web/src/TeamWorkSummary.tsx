@@ -4,6 +4,7 @@ import type { ThreadCommand } from "./api";
 import { MarkdownView } from "./MarkdownView";
 import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
 import { displayTitle } from "./display-title.mjs";
+import { memberName } from "./member-name.mjs";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import "./lifecycle-panel.css";
 /** Why the work is waiting, derived by Studio from stored state. */
@@ -43,7 +44,6 @@ export function TeamWorkSummary({ work, decisions = [], proposals = [], members 
     finally { setPending(false); }
   }
   if (!work?.state && decisions.length === 0 && proposals.length === 0) return null;
-  const member = (id?: string | null) => members.find(m => m.id === id)?.name || "Authorized teammate";
   return <section className="lifecycle-section" aria-label="Shared team work">
     <PanelContentHeader title="Shared work" />
     <div className="detail-row-body">
@@ -59,8 +59,8 @@ export function TeamWorkSummary({ work, decisions = [], proposals = [], members 
       {work?.questions.map(question => <div key={question.id} className="grid gap-1">
         <MarkdownView compact content={question.question} />
         {question.answer
-          ? <MarkdownView compact content={`${member(question.answeredBy)} answered: ${question.answer}`} />
-          : <p>Waiting for {members.find(m => m.id === question.respondentId)?.name ?? "an authorized teammate"}</p>}
+          ? <MarkdownView compact content={`${memberName(members, question.answeredBy)} answered: ${question.answer}`} />
+          : <p>Waiting for {memberName(members, question.respondentId, "an authorized teammate")}</p>}
       </div>)}
       {proposals.map(proposal => <EvidenceDisclosure key={`${proposal.fileId}:${proposal.revision}`} label={`Review decision: ${proposal.file.path.split("/").pop()}`}>
         <p>Path: {proposal.file.path}</p>
