@@ -91,7 +91,19 @@ async fn reserve_owned(
    .bind(budget).bind(context.organization_id).bind(conversation).bind(cfg.policy.max_calls).bind(cfg.policy.max_input_bytes).bind(cfg.policy.max_output_bytes).bind(cfg.policy.max_output_tokens).bind(Utc::now()+Duration::seconds(cfg.policy.duration_seconds)).execute(&mut *tx).await?;
         let row=sqlx::query("SELECT * FROM model_interactive_budgets WHERE org_id=$1 AND conversation_id=$2 FOR UPDATE").bind(context.organization_id).bind(conversation).fetch_one(&mut *tx).await?;
         let budget: Uuid = row.get("id");
-        let totals=sqlx::query("SELECT count(*) AS calls,coalesce(sum(coalesce(wire_input_bytes,input_reserved)),0)::bigint AS input,coalesce(sum(CASE WHEN completion->>'outcome'='completed' THEN (completion->>'output_bytes')::bigint ELSE output_reserved END),0)::bigint AS output FROM model_call_permits WHERE interactive_budget_id=$1").bind(budget).fetch_one(&mut *tx).await?;
+        // A conversation's interactive window rolls forward when it ends: long-lived
+        // conversations (delivery threads run for hours) keep a bounded rate instead of
+        // losing model access for good after their first window.
+        let row = if row.get::<DateTime<Utc>, _>("deadline") <= Utc::now() {
+            sqlx::query("UPDATE model_interactive_budgets SET deadline=now()+make_interval(secs=>$2),max_calls=$3,max_input_bytes=$4,max_output_bytes=$5,max_output_tokens=$6 WHERE id=$1 RETURNING *")
+                .bind(budget).bind(cfg.policy.duration_seconds as f64).bind(cfg.policy.max_calls).bind(cfg.policy.max_input_bytes).bind(cfg.policy.max_output_bytes).bind(cfg.policy.max_output_tokens)
+                .fetch_one(&mut *tx).await?
+        } else {
+            row
+        };
+        let window_start = row.get::<DateTime<Utc>, _>("deadline")
+            - Duration::seconds(cfg.policy.duration_seconds);
+        let totals=sqlx::query(&format!("SELECT {USAGE} FROM model_call_permits WHERE interactive_budget_id=$1 AND created_at>=$2")).bind(budget).bind(window_start).fetch_one(&mut *tx).await?;
         let input = row
             .get::<i64, _>("max_input_bytes")
             .checked_sub(totals.get("input"))
@@ -120,7 +132,12 @@ async fn reserve_owned(
         )
     };
     let aggregate = aggregate(&mut tx, cfg, context.organization_id).await?;
-    let totals=sqlx::query("SELECT count(*) AS calls,coalesce(sum(coalesce(wire_input_bytes,input_reserved)),0)::bigint AS input,coalesce(sum(CASE WHEN completion->>'outcome'='completed' THEN (completion->>'output_bytes')::bigint ELSE output_reserved END),0)::bigint AS output FROM model_call_permits WHERE aggregate_budget_id=$1").bind(aggregate.get::<Uuid,_>("id")).fetch_one(&mut *tx).await?;
+    let totals = sqlx::query(&format!(
+        "SELECT {USAGE} FROM model_call_permits WHERE aggregate_budget_id=$1"
+    ))
+    .bind(aggregate.get::<Uuid, _>("id"))
+    .fetch_one(&mut *tx)
+    .await?;
     if totals.get::<i64, _>("calls") >= aggregate.get::<i64, _>("max_calls") {
         return Err(exhausted());
     }
@@ -226,6 +243,14 @@ pub(super) async fn aggregate(
     .fetch_one(&mut *conn)
     .await?)
 }
+/// Budget usage: calls, plus bytes a call actually used or can still use. A reservation
+/// counts only while its call can still run (an unclaimed permit until it expires, a claimed
+/// call until its deadline); after that only measured usage counts, so an interrupted call
+/// does not hold the budget indefinitely.
+const USAGE: &str = "count(*) AS calls,\
+coalesce(sum(CASE WHEN wire_input_bytes IS NOT NULL THEN wire_input_bytes WHEN claimed_at IS NULL AND permit_expires_at<=now() THEN 0 ELSE input_reserved END),0)::bigint AS input,\
+coalesce(sum(CASE WHEN completion->>'outcome'='completed' THEN (completion->>'output_bytes')::bigint WHEN claimed_at IS NULL AND permit_expires_at<=now() THEN 0 WHEN deadline<=now() THEN 0 ELSE output_reserved END),0)::bigint AS output";
+
 fn exhausted() -> AppError {
     AppError::Conflict("The hosted model budget is exhausted.".into())
 }
