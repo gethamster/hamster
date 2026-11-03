@@ -14,20 +14,25 @@ export type FilterPillProps = {
   singularLabel: string;
   pluralLabel: string;
   ariaLabel: string;
+  multiple?: boolean;
 };
 const all = "__all__";
 
-export function FilterPill({ values, options, onChange, singularLabel, pluralLabel, ariaLabel }: FilterPillProps) {
+export function FilterPill({ values, options, onChange, singularLabel, pluralLabel, ariaLabel, multiple = true }: FilterPillProps) {
   const [search, setSearch] = useState("");
   const allLabel = `All ${pluralLabel.toLowerCase()}`;
-  const summary = values.length === 0 ? allLabel : values.length === 1
+  const summary = values.length === 0 ? (multiple ? allLabel : singularLabel) : values.length === 1
     ? options.find(option => option.value === values[0])?.label ?? singularLabel
     : `${values.length} ${pluralLabel.toLowerCase()}`;
   const label = (value: string) => value === all ? allLabel : options.find(option => option.value === value)?.label ?? value;
-  return <Combobox.Root multiple items={[all, ...options.map(option => option.value)]}
-    value={values.length ? values : [all]} inputValue={search} onInputValueChange={setSearch}
+  return <Combobox.Root multiple={multiple} items={[...(multiple ? [all] : []), ...options.map(option => option.value)]}
+    value={multiple ? (values.length ? values : [all]) : values[0] ?? null} inputValue={search} onInputValueChange={setSearch}
     itemToStringLabel={label} onOpenChange={open => { if (!open) setSearch(""); }}
-    onValueChange={next => onChange(values.length && next.includes(all) ? [] : next.filter(value => value !== all))}>
+    onValueChange={next => {
+      if (!multiple) { if (typeof next === "string") onChange([next]); return; }
+      const selected = Array.isArray(next) ? next : [];
+      onChange(values.length && selected.includes(all) ? [] : selected.filter(value => value !== all));
+    }}>
     <Combobox.Trigger aria-label={ariaLabel} className="filter-pill-trigger" render={<Button variant="outline" size="sm" />}>
       <span className="filter-pill-summary">{summary}</span><ChevronDown size={14} aria-hidden="true" />
     </Combobox.Trigger>

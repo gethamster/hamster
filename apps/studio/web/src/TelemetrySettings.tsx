@@ -29,8 +29,8 @@ export function TelemetrySettings({ orgId, signals = false, page = false }: { or
   const [environment, setEnvironment] = useState('development');
   const [token, setToken] = useState('');
   const [protocol, setProtocol] = useState('http/protobuf');
-  const [filterEnvironment, setFilterEnvironment] = useState('*');
-  const [filterScope, setFilterScope] = useState('*');
+  const [filterEnvironment, setFilterEnvironment] = useState<string[]>([]);
+  const [filterScope, setFilterScope] = useState<string[]>([]);
   const [detail, setDetail] = useState<IssueDetail | null>(null);
   const [selectedIssue, setSelectedIssue] = useState('');
   const [closing, setClosing] = useState('');
@@ -60,8 +60,8 @@ export function TelemetrySettings({ orgId, signals = false, page = false }: { or
     finally { if (current === generation.current) setBusy(false); }
   }
   const snippet = data && token ? `OTEL_EXPORTER_OTLP_ENDPOINT=${protocol === 'grpc' ? data.grpc_endpoint : data.endpoint}\nOTEL_EXPORTER_OTLP_PROTOCOL=${protocol}\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20${token}\nOTEL_SERVICE_NAME=${name || 'my-application'}` : '';
-  const visible = data?.items.filter(item => (filterEnvironment === '*' || item.environment === filterEnvironment) && (filterScope === '*' || item.scope === filterScope)) ?? [];
-  const environments = [...new Set([...(filterEnvironment === '*' ? [] : [filterEnvironment]), ...(data?.items.map(item => item.environment).filter((value): value is string => Boolean(value)) ?? [])])];
+  const visible = data?.items.filter(item => (!filterEnvironment.length || filterEnvironment.includes(item.environment ?? '')) && (!filterScope.length || filterScope.includes(item.scope ?? ''))) ?? [];
+  const environments = [...new Set([...filterEnvironment, ...(data?.items.map(item => item.environment).filter((value): value is string => Boolean(value)) ?? [])])];
   async function openIssue(id: string) {
     setSelectedIssue(id); setDetail(null);
     const current = generation.current;
@@ -73,15 +73,14 @@ export function TelemetrySettings({ orgId, signals = false, page = false }: { or
   return <section className="telemetry-view" aria-label={signals ? 'Signals' : 'Telemetry'} aria-busy={busy || loading}>
     {page ? <PageHeader title="Signals" /> : <PanelContentHeader title={signals ? 'Signals' : 'Telemetry'} />}
     {!signals && projects.length > 0 && <Choice label="Project" items={projects} value={project} onValueChange={setProject} />}
-    <ListToolbar pickers={[
-      ...(signals ? [{ ariaLabel: 'Signals view', value: view, onChange: setView, options: [
+    <ListToolbar filters={[
+      ...(signals ? [{ ariaLabel: 'Signals view', singularLabel: 'View', pluralLabel: 'Views', multiple: false, values: [view], onChange: (values: string[]) => { if (values[0]) setView(values[0]); }, options: [
         { value: 'issues', label: 'Issues' }, { value: 'incidents', label: 'Incidents' }, { value: 'inference', label: 'Inference' },
       ] }] : []),
-      { ariaLabel: 'Environment', value: filterEnvironment, onChange: setFilterEnvironment, disabled: !configured, options: [
-        { value: '*', label: 'All environments' }, ...environments.map(value => ({ value, label: value })),
-      ] },
-      ...(signals ? [{ ariaLabel: 'Telemetry source', value: filterScope, onChange: setFilterScope, disabled: !configured, options: [
-        { value: '*', label: 'All sources' }, { value: 'system', label: 'System' }, { value: 'delivery', label: 'Delivery' }, { value: 'product', label: 'Product' },
+      { ariaLabel: 'Environment', singularLabel: 'Environment', pluralLabel: 'Environments', values: filterEnvironment, onChange: setFilterEnvironment,
+        options: environments.map(value => ({ value, label: value })) },
+      ...(signals ? [{ ariaLabel: 'Telemetry source', singularLabel: 'Source', pluralLabel: 'Sources', values: filterScope, onChange: setFilterScope, options: [
+        { value: 'system', label: 'System' }, { value: 'delivery', label: 'Delivery' }, { value: 'product', label: 'Product' },
       ] }] : []),
     ]} />
     <div className="telemetry-results">
