@@ -12,6 +12,13 @@ Sandboxes owns the execution and deployment Docker daemons, workspace mounting a
 
 `environments/Dockerfile` is the one recipe for the two environments the System lifecycle owner places: `--target thread-minion` (one sandbox per thread: Delivery, the pinned Claude Code, Codex and Node harnesses) and `--target team-workspace` (one shared sandbox per project: Chief). It is always a release build for the native architecture (`linux/amd64` in release, `arm64` locally), with `MODEL_PROVIDER`/`MODEL_ID` build arguments baked into the compiled definitions and `model.env`. Release pipelines build it from the verified Git bundles (`SOURCE=bundles`, `distribution/tenant/cloudbuild-native.yaml`) and publish both images by digest; `cargo dev` builds it from the working tree (`SOURCE=checkout`). Sandbox access pins each published digest in its `owner_placements` templates. The thread image is a generic environment. Project-specific toolchains are per-project snapshots: each is a separate template (`snap-<first 14 hex of the project ID>`, within OpenShell's 19-character limit) built on the thread image, not a change to this recipe. A project describes its snapshot in `.system/sandbox.Dockerfile`; see "Project snapshot recipe" in `../examples/local-projects/README.md`. `system snapshot build` builds it and records it in `snapshots.json`; sandbox access pins it as a `project_placements` entry.
 
+A hosted installation places only images pinned by digest. To place a project snapshot there, an operator:
+
+1. Pulls the installation's published thread image (`docker pull <thread-minion image>@sha256:<digest>`).
+2. Runs `system snapshot build --project <uuid> --repo <checkout> --base <that image> --registry snapshots.json --push <registry>/<repository>` with Docker credentials for that registry. The builder builds for the base image's platform and records `image` as `<repository>@sha256:<digest>`.
+3. Copies `project`, `template` and `image` of that entry into `project_placements` in the sandbox access configuration. Access refuses other fields and any image that is not `<repository>@sha256:<64 hex>`. The gateway's Docker daemon must be able to pull that image.
+4. Repeats steps 1 to 3 when a release changes the thread image. A snapshot on an old base runs the old agent code.
+
 ## APIs and state
 
 Execution uses the existing Docker and AX/Substrate APIs. Delivery owns work and checkpoint records; Releases owns preview and promotion records. Sandboxes owns daemon storage and workspace mounts. Shared workspace/cache volume declarations are installation inputs, with consuming services declaring their mounts. Persistent data and credentials must remain outside the source checkout.
