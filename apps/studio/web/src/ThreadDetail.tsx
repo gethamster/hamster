@@ -87,9 +87,12 @@ export function Detail({
   onOpenRecord,
   navigationNodes,
   inbox,
+  needsYou = false,
 }: {
   hierarchy?: ThreadHierarchyControl;
   inbox?: ReactNode;
+  /** The inbox has items waiting on the reader. */
+  needsYou?: boolean;
   navigationNodes: { id: string; title: string; parentId: string | null }[];
   navigationKey: number;
   selectedRecordId?: string;
@@ -586,11 +589,14 @@ export function Detail({
                 ref={closePage}
                 variant="ghost"
                 size="icon-sm"
-                aria-label="Close page"
+                className="relative"
+                aria-label={stacked && needsYou ? "Close page: Needs you" : "Close page"}
                 title="Close page"
                 onClick={() => navigate("conversation")}
               >
                 <X size={16} />
+                {/* Stacked, the inbox sits in the hidden Chat pane; the dot says it has items. */}
+                {stacked && needsYou && <span className="absolute top-0.5 right-0.5 size-2 rounded-full bg-foreground" aria-hidden="true" />}
               </Button>
             </div>
           </div>
