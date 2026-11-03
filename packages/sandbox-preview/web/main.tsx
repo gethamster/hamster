@@ -44,8 +44,8 @@ function Previews(){
   return <PageContent align="start" aria-label="Sandbox previews"><PanelContentHeader title="Sandbox previews" actions={<a href="/">Back to System</a>}/>
     {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
     {!session?<a href="/auth/login">Sign in</a>:<form className="grid max-w-lg gap-4" onSubmit={event=>void open(event)}>
-      <Choice label="Organization" aria-label="Organization" items={session.organizations} value={org} disabled={busy} onChange={event=>setOrg(event.target.value)}/>
-      <Choice label="Conversation" aria-label="Conversation" items={conversations} value={conversation} disabled={busy} onChange={event=>setConversation(event.target.value)}/>
+      <Choice label="Organization" items={session.organizations} value={org} disabled={busy} onValueChange={setOrg}/>
+      <Choice label="Conversation" items={conversations} value={conversation} disabled={busy} onValueChange={setConversation}/>
       <Field label="Sandbox"><Input required maxLength={63} pattern="[a-z0-9](?:[a-z0-9]|-)*" value={sandbox} disabled={busy} onChange={event=>setSandbox(event.target.value)}/></Field>
       <Field label="Port"><Input required type="number" min={1} max={65535} value={port} disabled={busy} onChange={event=>setPort(event.target.value)}/></Field>
       <Button type="submit" disabled={busy||!conversation||!sandbox.trim()} className="justify-self-start">Open preview</Button>
