@@ -20,3 +20,16 @@ test("unsafe link schemes render as text", () => {
   assert.deepEqual(parseInline("[x](javascript:alert(1))")[0].kind, "text");
   assert.deepEqual(parseInline("see `code` and **b**").map(p => p.kind), ["text", "code", "text", "strong"]);
 });
+
+test("a double-backtick code span keeps the backticks inside it", () => {
+  assert.deepEqual(parseInline("returning `` `Hello, ${name}!` `` and `a.js` (`\"x\"`)"), [
+    { kind: "text", text: "returning " },
+    { kind: "code", text: "`Hello, ${name}!`" },
+    { kind: "text", text: " and " },
+    { kind: "code", text: "a.js" },
+    { kind: "text", text: " (" },
+    { kind: "code", text: "\"x\"" },
+    { kind: "text", text: ")" },
+  ]);
+  assert.deepEqual(parseInline("an unclosed ` stays text"), [{ kind: "text", text: "an unclosed ` stays text" }]);
+});
