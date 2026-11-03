@@ -2,7 +2,7 @@ import { agentStreamStart, type AgentStreamCursor, agentMessages, appendAgentEve
 import { agentDeliveryError } from "./agent-delivery.mjs";
 import { ApiError,apiSession,consumeNdjson,post,request } from "./api";
 import { useEffect,useLayoutEffect,useRef,useState } from "react";
-import { History,Plus,MessageCircle,Users,Lock } from "lucide-react";
+import { History,Plus,MessageCircle,Users,Lock,Bot } from "lucide-react";
 import { ChatComposer } from "./components/ChatComposer";
 import { MessageBubble } from "./components/MessageBubble";
 import { PageContent } from "./components/PageContent";
@@ -12,7 +12,6 @@ import { PanelActionMenu } from "./components/PanelActionMenu";
 import { ListPanel } from "./components/ListPanel";
 import { ListRow } from "./components/ListRow";
 import { useLocalDraft } from "./components/useLocalDraft";
-import { Button } from "./components/ui/button";
 import { durableAction,pendingOperation,useIntelligence } from "./agent-intelligence";
 import { IntelligenceInbox } from "./IntelligenceInbox";
 import { ConnectionRequests } from "./outbound/ConnectionRequests";
@@ -144,7 +143,7 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
   const creationRecovery=!conversationId&&organizationCreationDenied;
   const recoveryAction=creationRecovery?{label:"Start personal conversation",onSelect:()=>void create("personal",true)}:sessionEnded&&recoveryScope?{label:"Start new conversation",onSelect:recover}:undefined;
   const scopeLabel=(scope?:ConversationScope)=>scope==="organization"?"Organization":scope==="personal"?"Personal":undefined;
-  const actions=<div className="flex items-center gap-2"><div className="flex items-center gap-0.5"><PanelActions ariaLabel="Chief conversations" items={[{label:"Conversation history",icon:History,active:historyOpen,onClick:()=>setHistoryOpen(value=>!value)}]}/><PanelActionMenu label="New conversation" icon={Plus} disabled={pending} items={[{label:"New organization conversation",icon:Users,onSelect:()=>void create("organization")},{label:"New personal conversation",icon:Lock,onSelect:()=>void create("personal")}]}/></div><Button variant="ghost" size="sm" onClick={onConnectAgent}>Connect your agent</Button></div>;
+  const actions=<div className="flex items-center gap-2"><div className="flex items-center gap-0.5"><PanelActions ariaLabel="Chief conversations" items={[{label:"Conversation history",icon:History,active:historyOpen,onClick:()=>setHistoryOpen(value=>!value)}]}/><PanelActionMenu label="New conversation" icon={Plus} disabled={pending} items={[{label:"New organization conversation",icon:Users,onSelect:()=>void create("organization")},{label:"New personal conversation",icon:Lock,onSelect:()=>void create("personal")}]}/></div><PanelActions ariaLabel="Agent connections" items={[{label:"Connect your agent",icon:Bot,onClick:onConnectAgent}]}/></div>;
   if(historyOpen&&active)return <ListPanel title="Chief" actions={actions}>
     {catalog.map(item=><ListRow key={item.id} icon={<MessageCircle size={20}/>} title={item.title||`Chief conversation ${item.id.slice(0,8)}`} subtitle={[scopeLabel(item.scope),item.createdAt?new Date(item.createdAt).toLocaleString():undefined].filter(Boolean).join(" · ")} onClick={()=>select(item.id)}/>)}
     {!catalog.length&&<p>No conversations.</p>}{error&&<p role="alert">{error}</p>}
