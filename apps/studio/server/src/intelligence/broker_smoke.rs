@@ -394,6 +394,10 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     )
     .await?;
     let generic = &admitted["claims"][0];
+    let principal = crate::agent_access::local_principal()?;
+    assert_eq!(generic["auth"]["principalId"], principal.gateway_subject());
+    assert_eq!(generic["auth"]["issuer"], principal.issuer());
+    assert_eq!(generic["auth"]["subject"], principal.subject());
     assert_eq!(generic["invocationId"], invocation["id"]);
     let generic_binding = json!({"invocationId":generic["invocationId"],"leaseId":generic["leaseId"],"conversationId":generic["conversationId"],"sessionId":"native-generic-smoke"});
     ok(&state, "invocation.bind", generic_binding.clone()).await?;
