@@ -86,28 +86,28 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     setAdding(false); setAccess(null); setCopied(false); setConfirm(null); setError(''); setProvider('other');
   }
 
-  return <section aria-label="Agent connections" className="grid gap-5" aria-busy={busy}>
+  return <section aria-label="Agent connections" className="grid grid-cols-1 gap-5" aria-busy={busy}>
     <PanelContentHeader title={adding ? 'Connect agent' : 'Agents'} actions={<PanelAddAction label="Connect agent" open={adding} disabled={busy || !data?.mcpUrl} onToggle={() => { if (adding) closeSetup(); else { setAdding(true); setConfirm(null); setError(''); } }} />} />
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading connections…</p>}
     {!data && error && <Button variant="secondary" size="sm" className="justify-self-start" onClick={() => void act(refresh)}>Try again</Button>}
     {data && <>
-      {!data.mcpUrl ? <p role="status" className="text-sm">Agent connections are not configured for this instance.</p> : <div className="grid gap-4 text-sm">
-        <div className="grid justify-items-start gap-2">
+      {!data.mcpUrl ? <p role="status" className="text-sm">Agent connections are not configured for this instance.</p> : <div className="grid grid-cols-1 gap-4 text-sm">
+        <div className="grid grid-cols-1 justify-items-start gap-2">
           <span>MCP server</span>
           <Button variant="outline" size="sm" className="max-w-full gap-2 font-mono" aria-label={copiedUrl ? 'MCP server copied' : 'Copy MCP server'} title={copiedUrl ? 'Copied' : 'Copy MCP server'} onClick={async () => {
             try { await navigator.clipboard.writeText(data.mcpUrl!); if (mounted.current) { setCopiedUrl(true); setError(''); } }
             catch { if (mounted.current) setError('Could not copy the MCP server address.'); }
           }}><code className="min-w-0 truncate">{data.mcpUrl}</code>{copiedUrl ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}</Button>
         </div>
-        {adding && <div role="group" aria-label="Connect agent" className="grid gap-4">
+        {adding && <div role="group" aria-label="Connect agent" className="grid grid-cols-1 gap-4">
           {!access && clients.length > 1 && <div className="w-72 max-w-full"><Choice label="Agent client" items={clients.map(item => ({ id: item.value, name: item.label, icon: item.glyph }))} value={provider} disabled={busy} onValueChange={value => { if (!clients.some(client => client.value === value)) return; setProvider(value as AgentProvider); setCopied(false); }} /></div>}
           {!access && (provider !== 'other' ? <p>Add this MCP server in {selected.label}, sign in to your instance, and authorize a project.</p> : <>
             <div className="w-72 max-w-full"><Choice label="Project" items={projects} value={project?.id ?? ''} disabled={busy || !projects.length} empty={!projects.length ? 'No authorized projects' : undefined} onValueChange={setProjectId} /></div>
             <p className="text-muted-foreground">The agent uses your permissions in this project.</p>
             <Button className="justify-self-start" disabled={busy || !project} onClick={() => { if (project) void act(() => saveAccess(() => createAgentAccess(project.id, provider))); }}>Create token</Button>
           </>)}
-          {access && <div role="group" aria-label="New access token" className="grid gap-3">
+          {access && <div role="group" aria-label="New access token" className="grid grid-cols-1 gap-3">
             <div className="w-80 max-w-full"><Field label="Access token"><Input type="password" readOnly autoComplete="off" value={access.token} onFocus={event => event.currentTarget.select()} /></Field></div>
             <p className="text-muted-foreground">Save this token now; you won't see it again.</p>
             <div className="flex flex-wrap gap-2">
