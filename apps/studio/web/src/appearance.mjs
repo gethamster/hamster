@@ -18,7 +18,7 @@ function applyAppearance(mode, window, document) {
   const dark = mode === 'dark' || (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
   document.documentElement.classList.toggle('dark', dark)
   document.documentElement.style.colorScheme = dark ? 'dark' : 'light'
-  for (const meta of document.querySelectorAll?.('meta[name="theme-color"]') ?? []) meta.content = themeColors[dark ? 'dark' : 'light']
+  for (const meta of document.querySelectorAll('meta[name="theme-color"]')) meta.content = themeColors[dark ? 'dark' : 'light']
 }
 
 export function setAppearance(mode, window, document) {
