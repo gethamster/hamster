@@ -2,6 +2,39 @@
 export type AgentModel = {provider?:string;modelId:string};
 export type AgentMessage = {id:string;role:string;author?:string;text:string;model?:AgentModel};
 
+const eventKey=(event:any)=>event.meta?.id||JSON.stringify(event);
+/** History is ordered by the server; retain streamed events it has not copied yet. */
+export function mergeAgentHistory(current:any[],history:any[]):any[]{
+  const known=new Set(history.map(eventKey));
+  const merged=[...history,...current.filter(event=>!known.has(eventKey(event)))];
+  return merged.length===current.length&&merged.every((event,index)=>eventKey(event)===eventKey(current[index]))?current:merged;
+}
+export function appendAgentEvent(current:any[],event:any):any[]{
+  if(event.$eve||current.some(value=>eventKey(value)===eventKey(event)))return current;
+  return [...current,event];
+}
+export type PendingMessage={text:string;seen:string[]};
+export function pendingMessage(events:any[],text:string):PendingMessage {
+  return {text,seen:events.map(eventKey)};
+}
+export function receivedPendingMessage(events:any[],pending:PendingMessage):boolean {
+  const seen=new Set(pending.seen);
+  return events.some(event=>event.type==="message.received"&&!event.data?.kind&&event.data?.message===pending.text&&!seen.has(eventKey(event)));
+}
+export function agentResponsePending(events:any[],pending?:PendingMessage):boolean {
+  let session="";const active=new Set<string>();
+  for(const event of events){
+    if(event.$eve)continue;
+    const data=event.data||{};
+    if(event.type==="session.started"){session=data.sessionId||eventKey(event);active.clear();}
+    const turn=`${session}:${data.turnId}`;
+    if(event.type==="turn.started")active.add(turn);
+    if(["turn.completed","turn.failed","turn.cancelled"].includes(event.type))active.delete(turn);
+    if(["session.completed","session.failed","session.cancelled"].includes(event.type))active.clear();
+  }
+  return (!!pending&&!receivedPendingMessage(events,pending))||active.size>0;
+}
+
 /** The runtime records its provider/model reference, including the outer router. */
 function modelReference(value:unknown):AgentModel|undefined {
   if(typeof value!=="string"||!value||value==="dynamic"||value.length>512||/[\u0000-\u001f\u007f]/.test(value))return;

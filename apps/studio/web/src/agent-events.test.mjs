@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { agentMessages } from "./agent-events.ts";
+import { agentMessages, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, agentResponsePending } from "./agent-events.ts";
 
 const step=(modelId,stepIndex=0)=>({type:"step.started",data:{turnId:"turn_0",stepIndex,modelId}});
 const reply=(text,stepIndex=0)=>({type:"message.completed",data:{turnId:"turn_0",stepIndex,message:text}});
@@ -35,4 +35,29 @@ test("streaming and replay preserve model metadata without inventing missing pro
   assert.deepEqual(messages[0].model,{provider:"Tuara",modelId:"example/model"});
   assert.equal(messages[1].model,undefined);
   assert.equal(agentMessages([step("dynamic"),reply("No recorded model")])[0].model,undefined);
+});
+
+test("stale history cannot remove streamed text or change message order",()=>{
+  const first={...reply("First"),meta:{id:"first"}};
+  const user={type:"message.received",meta:{id:"user"},data:{message:"Next",turnId:"turn_1"}};
+  const delta={type:"message.appended",meta:{id:"delta"},data:{turnId:"turn_1",messageDelta:"Partial"}};
+  const current=[first,user,delta];
+  assert.equal(mergeAgentHistory(current,[first]),current);
+  assert.equal(appendAgentEvent(current,user),current);
+  const complete={...reply("Final"),meta:{id:"complete"},data:{turnId:"turn_1",message:"Final"}};
+  assert.deepEqual(agentMessages(mergeAgentHistory(appendAgentEvent(current,complete),[first,user])).map(message=>message.text),["First","Next","Final"]);
+});
+
+test("an accepted message waits for its own turn, while repeated text remains distinct",()=>{
+  const oldUser={type:"message.received",meta:{id:"old-user"},data:{message:"Again",turnId:"turn_0"}};
+  const oldEnd={type:"turn.completed",data:{turnId:"turn_0"}};
+  const before=[oldUser,oldEnd];
+  const waiting=pendingMessage(before,"Again");
+  assert.equal(receivedPendingMessage(before,waiting),false);
+  assert.equal(agentResponsePending(before,waiting),true);
+  const active=[...before,{type:"turn.started",data:{turnId:"turn_1"}},{type:"message.received",meta:{id:"new-user"},data:{message:"Again",turnId:"turn_1"}}];
+  assert.equal(receivedPendingMessage(active,waiting),true);
+  assert.equal(agentResponsePending(active,waiting),true);
+  assert.equal(agentResponsePending([...active,{type:"turn.completed",data:{turnId:"turn_1"}}],waiting),false);
+  assert.equal(agentResponsePending([...active,{type:"session.failed",data:{}}]),false);
 });

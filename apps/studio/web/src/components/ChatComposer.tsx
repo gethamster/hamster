@@ -22,6 +22,7 @@ type ChatComposerProps = {
   onSubmit: () => void;
   submitLabel?: string;
   disabled?: boolean;
+  submitDisabled?: boolean;
   textareaRef?: Ref<HTMLTextAreaElement>;
   textareaProps?: Omit<
     TextareaHTMLAttributes<HTMLTextAreaElement>,
@@ -43,6 +44,7 @@ export function ChatComposer({
   onSubmit,
   submitLabel = "Send message",
   disabled = false,
+  submitDisabled = false,
   textareaRef,
   textareaProps,
   actions = [],
@@ -152,7 +154,7 @@ export function ChatComposer({
       className={`chat-composer${sticky ? " chat-composer-sticky" : ""}`}
       onSubmit={(event) => {
         event.preventDefault();
-        if (!disabled && !recoveryAction && value.trim()) {
+        if (!disabled && !submitDisabled && !recoveryAction && value.trim()) {
           focusAfterSubmit.current = true;
           if (focusFrame.current !== undefined) cancelAnimationFrame(focusFrame.current);
           focusFrame.current = requestAnimationFrame(restoreInputFocus);
@@ -206,7 +208,7 @@ export function ChatComposer({
             }
           }}
         />
-        <FieldSubmit label={submitLabel} disabled={disabled || !!recoveryAction || !value.trim()} />
+        <FieldSubmit label={submitLabel} disabled={disabled || submitDisabled || !!recoveryAction || !value.trim()} />
       </FieldShell>
       {hint && (
         <span id={hintId} className="sr-only">
