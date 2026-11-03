@@ -292,8 +292,8 @@
 .artifact-approver-positioner {
   z-index: 100;
 }
-/* Surface and option rows come from components/overlay.css; options are select-like (v1 rounded-md rows). */
-.artifact-approver-option { border-radius: var(--radius-control); white-space: normal; height: auto; }
+/* Option rows are overlay-item buttons (components/overlay.css); select-like rounding, as on pill picker options. */
+.artifact-approver-option { border-radius: var(--radius-control); }
 
 .artifact-approval-toolbar { flex-wrap: wrap; justify-content: flex-end; }
 .artifact-reviewer-badge {

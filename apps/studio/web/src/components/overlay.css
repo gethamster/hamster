@@ -21,7 +21,7 @@
 /* Full-width option rows: v1 dropdown-menu.tsx:89 / select.tsx:130 (px-2 py-1.5
    text-sm, rounded-xs, highlight bg-hover). Select-like lists use rounded-md like
    v1 command.tsx:103 (the status filter). */
-:where(.overlay-item, .action-menu-item, .artifact-approver-option) {
+:where(.overlay-item, .action-menu-item) {
   box-sizing: border-box;
   display: flex;
   align-items: center;
@@ -44,12 +44,12 @@
   outline: none;
   transition: background-color var(--duration-fast) var(--ease-standard);
 }
-:where(.overlay-item, .action-menu-item, .artifact-approver-option) > svg { flex-shrink: 0; }
+:where(.overlay-item, .action-menu-item) > svg { flex-shrink: 0; }
 /* Pointer hover, the active highlight and keyboard focus share the v1 hover fill; no ring. */
-:is(.overlay-item, .action-menu-item, .artifact-approver-option):is([data-highlighted], :hover, :focus-visible):not([data-disabled], :disabled) {
+:is(.overlay-item, .action-menu-item):is([data-highlighted], :hover, :focus-visible):not([data-disabled], :disabled) {
   background: var(--hover);
 }
-:is(.overlay-item, .action-menu-item, .artifact-approver-option):is([data-disabled], :disabled) {
+:is(.overlay-item, .action-menu-item):is([data-disabled], :disabled) {
   opacity: 0.5;
   pointer-events: none;
 }
