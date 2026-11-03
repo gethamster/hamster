@@ -15,13 +15,9 @@
 /* Option rows wrap to the width the View row sets instead of stretching the panel. */
 .list-display-chips { display: flex; flex-wrap: wrap; gap: var(--space-1); width: 0; min-width: 100%; }
 .list-display-chips-view { flex-wrap: nowrap; width: auto; }
-.list-display-chip { display: inline-flex; align-items: center; gap: var(--space-1_5); height: var(--height-control-xs); padding-inline: var(--space-2); border: 1px solid var(--stroke-default); border-radius: var(--radius-pill); background: var(--surface-control); color: var(--text-primary); font: inherit; font-size: var(--text-meta); line-height: var(--text-meta--line-height); font-weight: var(--weight-medium); white-space: nowrap; cursor: pointer; transition: background-color var(--duration-fast) var(--ease-standard); }
-.list-display-chips-view .list-display-chip { height: var(--height-control-sm); padding-inline: var(--space-3); }
-.list-display-chip:is(:hover, :focus-visible) { background: var(--hover-solid); }
-.list-display-chip:focus-visible { border-color: var(--stroke-strong); }
-.list-display-chip[aria-pressed="true"] { border-color: transparent; background: var(--surface-selected); }
-.list-display-chip[aria-pressed="true"]:is(:hover, :focus-visible) { background: var(--hover-secondary); }
-.list-display-chip[aria-pressed="true"]:focus-visible { border-color: var(--stroke-strong); }
+/* Chips are Button (outline / secondary, xs); the View row's chips are v1's h-7 px-3. */
+.list-display-chips > button { gap: var(--space-1_5); }
+.list-display-chips-view > button { height: var(--height-control-sm); padding-inline: var(--space-3); line-height: var(--text-meta--line-height); }
 /* Group headings inside a list use the v1 small uppercase label. */
 .thread-list-group h2 {
   margin: 0;

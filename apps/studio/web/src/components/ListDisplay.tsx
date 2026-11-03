@@ -8,6 +8,8 @@ import "./overlay.css";
 type Option = { value: string; label: string; icon?: LucideIcon };
 const viewOptions: Option[] = [{ value: "list", label: "List", icon: List }, { value: "tree", label: "Tree", icon: ListTree }];
 
+/* v1 display-settings chips: outline when idle, secondary when chosen. This stays apart
+   from PageTabs, whose muted ghost tabs are a different v1 control; both use Button. */
 function ChipGroup({ label, ariaLabel, value, onChange, options, size }: {
   label?: string; ariaLabel: string; value: string; onChange: (value: string) => void;
   options: Option[]; size: "view" | "option";
@@ -16,10 +18,10 @@ function ChipGroup({ label, ariaLabel, value, onChange, options, size }: {
     {label && <div className="list-display-label">{label}</div>}
     <div className={`list-display-chips list-display-chips-${size}`} role="group" aria-label={ariaLabel}>
       {options.map(({ value: option, label, icon: Icon }) =>
-        <button key={option} type="button" className="list-display-chip" aria-pressed={option === value}
-          onClick={() => onChange(option)}>
-          {Icon && <Icon size={14} aria-hidden="true" />}{label}
-        </button>)}
+        <Button key={option} type="button" size={size === "view" ? "sm" : "xs"} variant={option === value ? "secondary" : "outline"}
+          aria-pressed={option === value} onClick={() => onChange(option)}>
+          {Icon && <Icon aria-hidden="true" />}{label}
+        </Button>)}
     </div>
   </div>;
 }
@@ -28,7 +30,7 @@ function ChipGroup({ label, ariaLabel, value, onChange, options, size }: {
 function moveFocus(event: KeyboardEvent<HTMLDivElement>) {
   const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
   if (!step) return;
-  const chips = [...event.currentTarget.querySelectorAll<HTMLButtonElement>(".list-display-chip")];
+  const chips = [...event.currentTarget.querySelectorAll<HTMLButtonElement>(".list-display-chips > button")];
   const index = chips.indexOf(document.activeElement as HTMLButtonElement);
   event.preventDefault();
   chips[(index + step + chips.length) % chips.length]?.focus();
