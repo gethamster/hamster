@@ -386,6 +386,11 @@ impl LanguageModel for BudgetedModel {
                 return crate::model_broker::stream(self.inner.clone(), request, scope, bytes)
                     .await;
             }
+            let observation = crate::telemetry::inference::Observation::new(
+                self.inner.provider(),
+                self.inner.model_id(),
+                &scope,
+            );
             let original = policy(&scope).await?;
             if vertex {
                 vertex_policy(
@@ -397,9 +402,17 @@ impl LanguageModel for BudgetedModel {
                 )?;
             }
             if original.kind == "unmetered" {
-                return self.inner.stream(request).await;
+                return Ok(observation.stream(self.inner.stream(request).await?));
             }
-            metered_stream(self.inner.clone(), request, scope, auth, original).await
+            metered_stream(
+                self.inner.clone(),
+                request,
+                scope,
+                auth,
+                original,
+                observation,
+            )
+            .await
         })
     }
 }
@@ -410,9 +423,8 @@ async fn metered_stream(
     scope: Value,
     auth: adam_protocol::SessionAuthContext,
     original: Policy,
+    mut observation: crate::telemetry::inference::Observation,
 ) -> ModelResult<ModelStream> {
-    let mut observation =
-        crate::telemetry::inference::Observation::new(model.provider(), model.model_id(), &scope);
     if !["bounded_calls", "strict_tokens"].contains(&original.kind.as_str()) {
         return Err(error("Unknown native budget policy"));
     }

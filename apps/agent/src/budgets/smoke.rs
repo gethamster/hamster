@@ -137,6 +137,7 @@ async fn run_model(
         json!({"sessionId":"root","rootSessionId":"root","conversationId":"fixture"}),
         auth(),
         serde_json::from_value(policy).unwrap(),
+        crate::telemetry::inference::Observation::new("fixture", "fixture", &json!({})),
     )
     .await
     .unwrap();
@@ -260,6 +261,7 @@ async fn native_byte_receipts_bound_streams_and_reconcile_lost_replies() -> anyh
         json!({"sessionId":"root"}),
         auth(),
         serde_json::from_value(original.clone())?,
+        crate::telemetry::inference::Observation::new("fixture", "fixture", &json!({})),
     )
     .await?;
     assert!(stream.next().await.unwrap().is_ok());

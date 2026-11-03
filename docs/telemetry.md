@@ -75,6 +75,8 @@ Sandboxed native inference exports through its existing signed Studio callback,
 fixed timing fields and supplies authenticated correlation identities; no
 producer token enters the sandbox. The host dispatcher runs with native budget
 admission enabled, while sandbox workers keep their own schedules disabled.
+Native admission timing starts before the policy lookup; rejected admission is
+also exported as a failed span, without a model-call identity or request payload.
 
 
 ## Diagnosis authority
