@@ -31,6 +31,7 @@ import "./workspace-navigation.css";
 export function WorkspaceNavigation({
   creating,
   systemActive,
+  knowledgeActive = false,
   threadsActive,
   pins,
   onNewThread,
@@ -45,6 +46,7 @@ export function WorkspaceNavigation({
 }: {
   creating: boolean;
   systemActive: boolean;
+  knowledgeActive?: boolean;
   threadsActive: boolean;
   pins: {
     target: PinTarget;
@@ -171,7 +173,8 @@ export function WorkspaceNavigation({
         <Button className="nav-row"
           aria-label="Knowledge"
           title={compact ? "Knowledge" : undefined}
-          variant="ghost"
+          variant={knowledgeActive ? "secondary" : "ghost"}
+          aria-current={knowledgeActive ? "page" : undefined}
           onClick={() => navigate(onKnowledge)}
         >
           <Library size={16} aria-hidden="true" />

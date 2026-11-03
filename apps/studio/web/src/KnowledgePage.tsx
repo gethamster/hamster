@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft } from "lucide-react";
 import { request, post, operationId } from "./api";
 import { MarkdownView } from "./MarkdownView";
-import { PageShell } from "./components/PageShell";
+import { PageHeader } from "./components/PageHeader";
+import { ListToolbar } from "./components/ListToolbar";
 import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { PillPicker } from "./components/PillPicker";
@@ -94,17 +94,14 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
   const atHead = view !== null && view.revision === view.head;
   const decidable = view !== null && atHead && view.canDecide && view.document.standing !== "accepted" && view.document.standing !== "historical";
   const retirable = view !== null && atHead && view.canDecide && view.document.standing === "accepted";
-  return <div className="app-shell">
-    <PageShell screenKey="knowledge">
-      <PageContent className="knowledge-page" spacing="responsive">
-        <div className="knowledge-toolbar">
-          <Button variant="ghost" size="sm" onClick={() => { window.location.hash = ""; }}><ArrowLeft size={15} aria-hidden="true" /> Workspace</Button>
+  return <PageContent className="knowledge-page">
+        <PageHeader title="Knowledge" />
+        <ListToolbar align="right" filters={<>
           {projects.length > 0 && <PillPicker ariaLabel="Project" value={route.project || ""} onChange={project => { window.location.hash = knowledgeHash({ project }); }} options={projects.map(p => ({ value: p.id, label: p.name }))} />}
           <PillPicker ariaLabel="Standing" value={standing} onChange={setStanding} options={standings.map(([value, label]) => ({ value, label }))} />
-        </div>
+        </>} search={<SearchInput label="Search knowledge" value={query} onChange={setQuery} />} />
         <div className="knowledge-layout">
           <section aria-label="Knowledge search" className="knowledge-results">
-            <SearchInput label="Search knowledge" value={query} onChange={setQuery} />
             <p className="knowledge-meta">{corpusRevision ? `Published revision ${corpusRevision.slice(0, 8)}` : "No published knowledge yet"}</p>
             <ul>
               {results.map(item => <li key={item.id}>
@@ -157,7 +154,5 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
             </> : <p className="knowledge-meta">Select a document to read it.</p>}
           </section>
         </div>
-      </PageContent>
-    </PageShell>
-  </div>;
+      </PageContent>;
 }

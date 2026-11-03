@@ -52,13 +52,11 @@ export default function App() {
   const [documentId, setDocumentId] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("document"));
   const [decisionId, setDecisionId] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("decision"));
   const [emails, setEmails] = useState(() => window.location.hash === "#email");
-  const [knowledge, setKnowledge] = useState(() => isKnowledgeHash(window.location.hash));
   useEffect(() => {
     const route = () => {
       const parameters = new URLSearchParams(window.location.hash.slice(1));
       setDocumentId(parameters.get("document"));
       setDecisionId(parameters.get("decision"));
-      setKnowledge(isKnowledgeHash(window.location.hash));
       setEmails(window.location.hash === "#email");
     };
     window.addEventListener("hashchange", route);
@@ -67,7 +65,6 @@ export default function App() {
   if (emails) return <EmailConfirmations />;
   if (session.federationMode === 'dashboard') return <HostedDashboard />;
   if (decisionId !== null) return <DecisionRequest key={decisionId} decisionId={decisionId} />;
-  if (knowledge) return <KnowledgePage orgId={session?.organizations[0]?.id} />;
   return documentId === null ? <WorkspaceApp /> : <SharedDocument key={documentId} documentId={documentId} />;
 }
 
@@ -75,7 +72,7 @@ function WorkspaceApp() {
   const { session } = useAuth();
   const [settingsOpen, setSettingsOpen] = useState(() => new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || Boolean(sessionStorage.getItem(pendingProviderConnectionKey)));
   const [settingsInitialPage, setSettingsInitialPage] = useState<SettingsPage | undefined>(() => new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || sessionStorage.getItem(pendingProviderConnectionKey) ? 'security' : undefined);
-  const [section,setSection] = useState<Section | "System">(window.location.hash === "#system" ? "System" : "Threads");
+  const [section,setSection] = useState<Section | "System" | "Knowledge">(isKnowledgeHash(window.location.hash) ? "Knowledge" : window.location.hash === "#system" ? "System" : "Threads");
   const [orgId,setOrgId] = useState(session?.organizations[0]?.id || "");
   const organizationGeneration = useRef(0);
   const [items,setItems] = useState<Thread[]>([]);
@@ -119,7 +116,7 @@ function WorkspaceApp() {
     return ()=>{disposed=true;window.clearInterval(timer);};
   },[orgId]);
   useEffect(()=>{
-    const route=()=>{setNativeRecordId(new URLSearchParams(window.location.hash.slice(1)).get("record"));setSelected(new URLSearchParams(window.location.hash.slice(1)).get("thread"));setSection(window.location.hash === "#system"?"System":"Threads");setCreating(false);};
+    const route=()=>{setNativeRecordId(new URLSearchParams(window.location.hash.slice(1)).get("record"));setSelected(new URLSearchParams(window.location.hash.slice(1)).get("thread"));setSection(isKnowledgeHash(window.location.hash)?"Knowledge":window.location.hash === "#system"?"System":"Threads");setCreating(false);};
     window.addEventListener("hashchange",route);return()=>window.removeEventListener("hashchange",route);
   },[]);
   const conversations = useMemo(()=>{
@@ -225,6 +222,7 @@ function WorkspaceApp() {
         onKnowledge={() => { window.location.hash = "knowledge"; }}
         creating={creating}
         systemActive={section === "System"}
+        knowledgeActive={section === "Knowledge"}
         threadsActive={section === "Threads" && !selected && !creating && !nativeRecordId}
         pins={availablePins.map((target) => {
           const node = conversations.find((node) => node.id === target.id);
@@ -270,6 +268,7 @@ function WorkspaceApp() {
         screenKey={`${section}:${creating ? "new" : nativeRecordId || selected || "list"}:${recordTarget?.id || ""}`}
       >
         <SystemConversation key={orgId} active={section === "System"} orgId={orgId} threads={items} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} />
+        {section === "Knowledge" && <KnowledgePage key={orgId} orgId={orgId} />}
         {section === "Threads" && !creating && !thread && !nativeRecordId && (
           <ListPanel
             className="thread-inbox"
