@@ -8,6 +8,8 @@ publish = false
 [package.metadata.adam]
 
 [dependencies]
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 system-identity = { path = "../../packages/identity" }
 libc = "0.2"
 bytes = "1"
@@ -41,6 +43,7 @@ native-tls = "0.2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 schemars = "1"
 sha2 = "0.10"
+tempfile = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 tokio = { version = "1", features = ["full"] }
@@ -81,3 +84,11 @@ object_store = { path = "vendor/object_store" }
 [[test]]
 name = "model_federation"
 path = "evals/model_federation.rs"
+
+[[test]]
+name = "validation_evidence"
+path = "evals/validation_evidence.rs"
+
+[[test]]
+name = "thread_code_recovery"
+path = "evals/thread_code_recovery.rs"

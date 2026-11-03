@@ -9,6 +9,10 @@ Chief, implemented in `apps/agent` with the Adam SDK, coordinates work through
 Studio's authorized interfaces. Upstream runtime services contribute evidence
 and durable operations; their names do not define separate product navigation.
 
+Chief chats are private to their creator. Shared team work lives in threads, where
+thread permissions govern participation. Starting a Chief chat does not offer a
+separate organization-wide conversation mode.
+
 ## Jobs and ownership
 
 | Job | Studio surface | Owning operation or service |

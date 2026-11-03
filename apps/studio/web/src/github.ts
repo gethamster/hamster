@@ -31,11 +31,15 @@ export function takeGitHubCallbackResult(): { connected: boolean; error: string 
   const params = new URLSearchParams(window.location.search);
   if (!params.has('githubConnected') && !params.has('githubConnectionError')) return null;
   const result = { connected: params.has('githubConnected'), error: params.get('githubConnectionError') };
-  params.delete('githubConnected'); params.delete('githubConnectionError');
+  params.delete('githubConnected'); params.delete('githubConnectionError'); params.delete('githubScope');
   const query = params.toString();
   window.history.replaceState(null, '', `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`);
   return result;
 }
+
+/** The settings page a pending callback returns to. */
+export const gitHubCallbackPage = (): 'github' | 'github-organization' =>
+  new URLSearchParams(window.location.search).get('githubScope') === 'organization' ? 'github-organization' : 'github';
 
 export const gitHubCallbackPending = () => {
   const params = new URLSearchParams(window.location.search);

@@ -59,6 +59,16 @@ pub type Inbound = adam::BoxStream<'static, Result<bytes::Bytes, adam::BoxError>
 
 #[async_trait]
 pub trait Placement: Send + Sync {
+    async fn sync_providers(
+        &self,
+        _authority: &Authority,
+        _name: &str,
+        _id: &str,
+        _desired: &[String],
+        _installation: Option<&str>,
+    ) -> Result<()> {
+        anyhow::bail!("provider reconciliation is not implemented")
+    }
     async fn sandbox(&self, authority: &Authority, name: &str) -> Result<Option<Sandbox>>;
     /// Creates a new environment and waits until it serves; never adopts a name.
     async fn create(&self, authority: &Authority, spec: &Create<'_>) -> Result<Sandbox>;

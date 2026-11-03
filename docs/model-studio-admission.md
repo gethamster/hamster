@@ -7,6 +7,13 @@ callback cannot call the new model claim, authorization or completion routes.
 
 ## Operator configuration
 
+Direct OpenShell providers use `STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON` for
+finite admission limits without enabling hosted model transport. It accepts the
+same policy shape below. `system dev` supplies the example limits when no explicit
+provider, hosted, or Vertex admission configuration is present. An operator can
+override the local limits with that variable; provider and model selection stays
+in Settings → Models.
+
 Hosted mode requires all three values:
 
 - `STUDIO_MODEL_TENANT_ID`: trusted placement, ASCII letters/digits/hyphen, 1–128 characters.
@@ -38,10 +45,18 @@ hosted configuration fails startup; hosted admission never grants unmetered call
 
 ## Connections
 
-Organization administrators use Settings → Models to request a customer API
-connection, select an active connection per provider, or revoke one. Creating a
-record stores only a label/provider and returns its setup reference. It cannot
-activate an identity or accept cloud/provider account IDs as authority.
+The user-facing connection manager is **Settings → Providers**, with personal
+and instance-wide access through the
+[Provider Library](../apps/studio/server/examples/THREAD_MINION.md#provider-connections).
+Those connections store credentials and refresh material in OpenShell.
+
+The `/api/v1/organizations/{org}/model-connections` endpoints remain the retained
+hosted admission interface for operator-managed model bindings. They are not a
+second Settings tab. An organization administrator can request a customer API
+admission record, select an active binding per provider, or revoke one. Creating
+a record stores only a label/provider and returns its setup reference; it cannot
+activate an identity or accept cloud/provider account IDs as authority. An
+OpenShell connection does not itself attest hosted exchange or inference.
 
 A separate broker-authenticated `POST /internal/models/connections/enroll`
 attests a broker-owned verified connection binding:

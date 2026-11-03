@@ -12,7 +12,9 @@ use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
 mod attention;
+mod code_checkpoint;
 mod completion;
+mod validation;
 
 // A locked, delayed, blocked or exhausted predecessor remains an ordering barrier.
 // SKIP LOCKED can select another thread, never a later message of the same thread.
@@ -101,7 +103,7 @@ pub(crate) async fn status(
     }
     let attention = attention::attention(state, thread, actor).await?;
     Ok(
-        json!({"threadId":thread,"attention":attention,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":work.as_ref().map(|r|r.get::<String,_>("progress")),"questions":questions.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
+        json!({"threadId":thread,"attention":attention,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":work.as_ref().map(|r|r.get::<String,_>("progress")),"questions":questions.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
     )
 }
 pub(crate) async fn external(
@@ -366,6 +368,8 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 "team.workspace"
                     | "team.suspend"
                     | "team.coding"
+                    | "team.validation"
+                    | "team.code_checkpoint"
                     | "team.progress"
                     | "team.complete"
                     | "team.question"
@@ -401,6 +405,8 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 | "team.workspace"
                 | "team.suspend"
                 | "team.coding"
+                | "team.validation"
+                | "team.code_checkpoint"
         )
     });
     Ok(())
@@ -429,6 +435,11 @@ pub(crate) async fn native(
     if operation == "team.get" {
         return status(state, context.actor_id, context.organization_id, thread).await;
     }
+    // Uploads run outside the thread lock: they touch only checkpoint receipts.
+    if operation == "team.code_checkpoint" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        return code_checkpoint::save(state, binding, &args).await;
+    }
     let mut tx = state.pool.begin().await?;
     state
         .authz
@@ -456,6 +467,9 @@ pub(crate) async fn native(
     } else if operation == "team.suspend" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         minion::request_suspension(&mut tx, binding, &args).await?;
+    } else if operation == "team.validation" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        validation::record(&mut tx, binding, &args).await?;
     } else if operation == "team.coding" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         minion::record_coding(&mut tx, binding, &args).await?;
@@ -521,11 +535,12 @@ pub(crate) async fn native(
                 .fetch_one(&mut *tx)
                 .await?;
         if let Some(prior) = prior {
-            if prior["sessionId"] != session
-                || prior["sandboxId"] != sandbox
-                || prior["provider"] != provider
-                || prior["generation"].as_u64().is_none_or(|g| g > generation)
-            {
+            // The session is the conversation's current one and a thread sandbox matches
+            // its active owner binding (both checked above). So a newer generation (a
+            // replaced sandbox) or a new session in the same sandbox (a retried thread)
+            // supersedes the prior observation; an older generation, or a different
+            // sandbox under the same generation, is stale or contradictory.
+            if !observation_supersedes(&prior, sandbox, provider, generation) {
                 return Err(AppError::Conflict(
                     "Workspace identity changed; reconcile through its owning runtime.".into(),
                 ));
@@ -989,6 +1004,18 @@ pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
     Ok(true)
 }
 
+/// Whether a thread's workspace observation may replace `prior`: a newer generation,
+/// or the same generation in the same sandbox and provider (a new session there).
+fn observation_supersedes(prior: &Value, sandbox: &str, provider: &str, generation: u64) -> bool {
+    match prior["generation"].as_u64() {
+        Some(g) if g < generation => true,
+        Some(g) if g == generation => {
+            prior["sandboxId"] == sandbox && prior["provider"] == provider
+        }
+        _ => false,
+    }
+}
+
 fn observed_lifecycle(history: &Value, delivered: usize) -> &'static str {
     let received = history["events"].as_array().map_or(0, |events| {
         events
@@ -1020,6 +1047,20 @@ fn observed_lifecycle(history: &Value, delivered: usize) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn workspace_observations_follow_replacements_and_new_sessions() {
+        let prior =
+            json!({"sessionId":"s1","provider":"openshell","sandboxId":"sb1","generation":1});
+        // A replaced sandbox reports a newer generation.
+        assert!(observation_supersedes(&prior, "sb2", "openshell", 2));
+        // A retried thread reports from a new session in the same sandbox.
+        assert!(observation_supersedes(&prior, "sb1", "openshell", 1));
+        // Stale or contradictory reports stay refused.
+        assert!(!observation_supersedes(&prior, "sb0", "openshell", 0));
+        assert!(!observation_supersedes(&prior, "sb2", "openshell", 1));
+        assert!(!observation_supersedes(&prior, "sb1", "docker", 1));
+        assert!(!observation_supersedes(&json!({}), "sb1", "openshell", 1));
+    }
     #[test]
     fn accepted_delivery_cannot_reuse_previous_waiting_event() {
         let history = json!({"events":[{"type":"message.received"},{"type":"session.waiting"}]});

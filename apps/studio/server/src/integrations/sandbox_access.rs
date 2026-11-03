@@ -24,6 +24,10 @@ struct AuthorizationRequest {
     /// Member subscription providers an owner placement attaches.
     #[serde(default)]
     providers: Vec<String>,
+    /// Project whose source a per-project workload template boots. Access sets
+    /// it from its own operator configuration, never from the caller.
+    #[serde(default)]
+    template_project: Option<Uuid>,
 }
 
 /// System's own actor for a project's team workspace placement (matches the owner).
@@ -89,29 +93,51 @@ async fn authorize_placement(
         || input.external_grant_id.is_some()
         || !matches!(
             input.action.as_str(),
-            "create" | "read" | "execute" | "delete"
+            "create" | "read" | "execute" | "delete" | "attach_provider" | "detach_provider"
         )
     {
         return Err(AppError::Forbidden);
     }
     if let Some(rest) = input.sandbox_ref.strip_prefix("tm-") {
-        let thread: Option<(Uuid, String)> = sqlx::query_as("SELECT thread_id,state FROM team_work WHERE conversation_id=$1 AND org_id=$2 AND actor_id=$3")
+        let thread: Option<(Uuid, String, Uuid)> = sqlx::query_as("SELECT thread_id,state,project_id FROM team_work WHERE conversation_id=$1 AND org_id=$2 AND actor_id=$3")
             .bind(input.conversation_id).bind(input.organization_id).bind(input.actor_id)
             .fetch_optional(pool).await?;
-        let Some((thread, state)) = thread else {
+        let Some((thread, state, project)) = thread else {
             return Err(AppError::Forbidden);
         };
         // A member's subscription is attached only to threads that member started.
-        let member = format!("claude-sub-{}", compact(input.actor_id));
-        let models =
-            crate::model_access::router_providers::selected(pool, input.organization_id).await?;
+        let models = crate::providers::selected(pool, input.organization_id, Some(input.actor_id))
+            .await?
+            .into_values()
+            .collect::<Vec<_>>();
         let github =
             crate::team_work::minion::github_providers_in(pool, thread, input.actor_id).await?;
         if !environment_name(rest, thread)
             || (input.action == "create" && state == "completed")
-            || input.providers.iter().any(|provider| {
-                provider != &member && !models.contains(provider) && !github.contains(provider)
-            })
+            || (input.action != "detach_provider"
+                && input
+                    .providers
+                    .iter()
+                    .any(|provider| !models.contains(provider) && !github.contains(provider)))
+            || input
+                .template_project
+                .is_some_and(|source| source != project)
+        {
+            return Err(AppError::Forbidden);
+        }
+        if input.action == "detach_provider"
+            && !crate::providers::can_detach(
+                pool,
+                input.organization_id,
+                Some(input.actor_id),
+                &input
+                    .providers
+                    .iter()
+                    .filter(|provider| !github.contains(provider))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            )
+            .await?
         {
             return Err(AppError::Forbidden);
         }
@@ -127,15 +153,25 @@ async fn authorize_placement(
         .bind(input.organization_id)
         .fetch_one(pool)
         .await?;
-        let models =
-            crate::model_access::router_providers::selected(pool, input.organization_id).await?;
+        let models = crate::providers::selected(pool, input.organization_id, None)
+            .await?
+            .into_values()
+            .collect::<Vec<_>>();
         if input.actor_id != SYSTEM_PLACEMENT_ACTOR
             || !replacement
             || !exists
-            || input
-                .providers
-                .iter()
-                .any(|provider| !models.contains(provider))
+            || (input.action != "detach_provider"
+                && input
+                    .providers
+                    .iter()
+                    .any(|provider| !models.contains(provider)))
+            || input.template_project.is_some()
+        {
+            return Err(AppError::Forbidden);
+        }
+        if input.action == "detach_provider"
+            && !crate::providers::can_detach(pool, input.organization_id, None, &input.providers)
+                .await?
         {
             return Err(AppError::Forbidden);
         }
@@ -152,6 +188,20 @@ async fn authorize_credential(
 ) -> AppResult<Value> {
     if input.sandbox_ref.starts_with("github-repo-") {
         return authorize_repository_credential(pool, tenant, input).await;
+    }
+    if system_provider_library::connection_id(&input.sandbox_ref).is_some()
+        || system_provider_library::profile_id(&input.sandbox_ref).is_some()
+    {
+        if input.tenant_id != tenant
+            || input.action != "credential"
+            || input.conversation_id != input.organization_id
+            || input.external_grant_id.is_some()
+            || !input.providers.is_empty()
+        {
+            return Err(AppError::Forbidden);
+        }
+        crate::providers::authorize_credential(pool, input.actor_id, &input.sandbox_ref).await?;
+        return Ok(json!({"authorized":true}));
     }
     let member: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.org_id=$1 AND m.user_id=$2 AND m.active AND u.active)")
         .bind(input.organization_id).bind(input.actor_id).fetch_one(pool).await?;
@@ -337,6 +387,90 @@ mod tests {
         scratch.drop().await?;
         result
     }
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; uses an isolated PostgreSQL schema"]
+    async fn postgres_placement_template_belongs_to_the_thread_project() -> anyhow::Result<()> {
+        let scratch = studio_db::test_util::TestSchema::create("sandbox_template", 5).await?;
+        let result = template_placement(scratch.pool()).await;
+        scratch.drop().await?;
+        result
+    }
+
+    /// One thread of `project`, plus `other` with a team workspace.
+    async fn template_placement(pool: sqlx::PgPool) -> anyhow::Result<()> {
+        let actor = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Template owner')")
+            .bind(actor)
+            .execute(&pool)
+            .await?;
+        let authz = crate::authz::Authorization::new(pool.clone()).await?;
+        let org = authz.bootstrap_org(actor).await?;
+        let (project, other) = (Uuid::new_v4(), Uuid::new_v4());
+        for (id, slug) in [(project, "template-a"), (other, "template-b")] {
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,$3,$3)")
+                .bind(id)
+                .bind(org)
+                .bind(slug)
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+                .bind(id).bind(org).bind(actor).execute(&pool).await?;
+        }
+        sqlx::query("INSERT INTO team_workspaces(project_id,org_id) VALUES($1,$2)")
+            .bind(other)
+            .bind(org)
+            .execute(&pool)
+            .await?;
+        let (thread, conversation, grant) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
+            .bind(thread).bind(org).bind(project).bind(actor).bind(conversation).execute(&pool).await?;
+        sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Template','Contract')")
+            .bind(thread).execute(&pool).await?;
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,application_id) VALUES($1,$2,$3,$4,$5,$6,'system-agent')")
+            .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).bind(thread.to_string()).execute(&pool).await?;
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Template',$5,now()+interval '1 hour')")
+            .bind(grant).bind(actor).bind(org).bind(project).bind(Uuid::new_v4().to_string()).execute(&pool).await?;
+        sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256) VALUES($1,$2,$3,$4,$5,$6,'start','fixture')")
+            .bind(thread).bind(org).bind(project).bind(conversation).bind(actor).bind(grant).execute(&pool).await?;
+
+        let request =
+            |actor: Uuid, conversation: Uuid, sandbox_ref: String, template: Option<Uuid>| {
+                serde_json::from_value::<AuthorizationRequest>(json!({
+                "tenant_id":"tenant-a","actor_id":actor,"organization_id":org,
+                "conversation_id":conversation,"operation_id":Uuid::new_v4(),
+                "action":"create","sandbox_ref":sandbox_ref,"template_project":template}))
+                .expect("placement request fixture")
+            };
+        let thread_ref = format!("tm-{}", compact(thread));
+        let place = |template| {
+            let input = request(actor, conversation, thread_ref.clone(), template);
+            let pool = pool.clone();
+            async move { authorize_placement(&pool, "tenant-a", input).await }
+        };
+        assert_eq!(place(None).await?["thread_id"], json!(thread));
+        assert_eq!(place(Some(project)).await?["thread_id"], json!(thread));
+        assert!(
+            matches!(place(Some(other)).await, Err(AppError::Forbidden)),
+            "another project's template must not boot this thread"
+        );
+        let workspace = |template| {
+            let input = request(
+                SYSTEM_PLACEMENT_ACTOR,
+                other,
+                format!("tw-{}", compact(other)),
+                template,
+            );
+            let pool = pool.clone();
+            async move { authorize_placement(&pool, "tenant-a", input).await }
+        };
+        assert_eq!(workspace(None).await?["project_id"], json!(other));
+        assert!(
+            matches!(workspace(Some(other)).await, Err(AppError::Forbidden)),
+            "project templates are thread-only"
+        );
+        Ok(())
+    }
+
     async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         let identity = crate::identity_fixture::Fixture::start().await?;
         studio_db::migrate(&pool).await?;

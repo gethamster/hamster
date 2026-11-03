@@ -182,9 +182,37 @@ fn compile_chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> R
     Ok(())
 }
 
+fn local_model_policy() -> String {
+    serde_json::json!({
+        "max_calls": 20, "max_input_bytes": 4_194_304,
+        "max_output_bytes": 1_048_576, "max_output_tokens": 4096,
+        "duration_seconds": 3600,
+        "aggregate": { "max_calls": 200, "max_input_bytes": 67_108_864,
+            "max_output_bytes": 16_777_216, "window_seconds": 3600 }
+    })
+    .to_string()
+}
+
 fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command {
     let mut studio = command(&artifacts.studio);
-    for name in [
+    let model_settings = [
+        "STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON",
+        "STUDIO_MODEL_TENANT_ID",
+        "STUDIO_MODEL_BROKER_AUTHORITY",
+        "STUDIO_MODEL_INTERACTIVE_POLICY_JSON",
+        "STUDIO_VERTEX_BINDING_JSON",
+        "STUDIO_VERTEX_POLICY_JSON",
+    ];
+    if !model_settings
+        .iter()
+        .any(|name| env::var_os(name).is_some())
+    {
+        studio.env(
+            "STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON",
+            local_model_policy(),
+        );
+    }
+    for name in model_settings.into_iter().chain([
         "STUDIO_BACKEND_CREDENTIALS_JSON",
         "STUDIO_SIGNALS_URL",
         "STUDIO_SIGNALS_DIAGNOSIS_BINDINGS_JSON",
@@ -208,7 +236,7 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         "STUDIO_GITHUB_CLIENT_SECRET",
         "STUDIO_GITHUB_CLIENT_SECRET_FILE",
         "STUDIO_GITHUB_PRIVATE_KEY_FILE",
-    ] {
+    ]) {
         if let Some(value) = env::var_os(name) {
             studio.env(name, value);
         }
@@ -261,9 +289,11 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
             secrets::execution(secrets, Some(agent)).to_string(),
         ),
         ("SYSTEM_TEAM_RENEW_GRANTS", "1".into()),
+        ("SYSTEM_TEAM_BOOTSTRAP_INSTANCE_OWNER", "1".into()),
         // Studio holds no OpenShell configuration: only its sandbox access and tenant.
         ("STUDIO_SANDBOX_ACCESS_URL", access::origin()),
         ("STUDIO_SANDBOX_ACCESS_TENANT", slot().tenant()),
+        ("SYSTEM_PROVIDER_EXECUTION_SCOPE", "process".into()),
     ]);
     // Optional shorter idle window for exercising workspace sleep and wake.
     if let Some(idle) = env::var_os("STUDIO_WORKSPACE_IDLE_SECONDS") {
@@ -297,6 +327,8 @@ fn owner(layout: &Layout, _secrets: &Secrets, artifacts: &Artifacts) -> Command 
         .arg("--workspace-policy")
         .arg(layout.path("policies/team-workspace.yaml"))
         .args(["--model-provider", "vertex-local"])
+        .arg("--snapshots")
+        .arg(layout.path("snapshots.json"))
         .args([
             "--workspace-image-revision",
             &artifacts.workspace_image,
@@ -369,7 +401,7 @@ fn banner(layout: &Layout, secrets: &Secrets, model: bool) -> Result<String> {
          \n  Sign in (founder) {founder}\
          \n  Teammate          run `cargo dev login --teammate`\
          \n  System MCP        {}/mcp  (grants: {})\
-         \n  Claude coding     Studio Settings > Coding subscriptions\
+         \n  Providers         Studio Settings > Providers\
          \n  Logs and state    {}\
          \n\n  Ctrl-C stops everything; data and sandboxes persist.\n",
         login::origin(),
@@ -388,6 +420,8 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     let secrets = secrets::ensure(layout)?;
     secrets::write_runtime_files(layout, &secrets)?;
     let artifacts = build::all(layout)?;
+    // Snapshots are built on the thread image; place none on an old one.
+    crate::snapshot::rebuild_stale(&layout.path("snapshots.json"), &artifacts.minion_image)?;
     let mut vite = web(layout)?;
     eprintln!("==> Start Postgres and RustFS");
     services::ensure_all(layout, &secrets)?;
@@ -531,4 +565,31 @@ fn remove_state(state: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_model_policy_is_finite() {
+        let policy: Value = serde_json::from_str(&local_model_policy()).unwrap();
+        for key in [
+            "max_calls",
+            "max_input_bytes",
+            "max_output_bytes",
+            "max_output_tokens",
+            "duration_seconds",
+        ] {
+            assert!(policy[key].as_i64().unwrap() > 0);
+        }
+        for key in [
+            "max_calls",
+            "max_input_bytes",
+            "max_output_bytes",
+            "window_seconds",
+        ] {
+            assert!(policy["aggregate"][key].as_i64().unwrap() > 0);
+        }
+    }
 }

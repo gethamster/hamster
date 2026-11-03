@@ -3,6 +3,7 @@ import type { ReactNode, Ref } from "react";
 
 export function PageHeader({
   title,
+  titleAccessory,
   subtitle,
   count,
   actions,
@@ -14,6 +15,7 @@ export function PageHeader({
   leading?: ReactNode;
   align?: "start" | "center";
   title: string;
+  titleAccessory?: ReactNode;
   subtitle?: ReactNode;
   count?: number;
   actions?: ReactNode;
@@ -29,6 +31,7 @@ export function PageHeader({
             {title}
           </h1>
           {count !== undefined && <span className="page-count">{count}</span>}
+          {titleAccessory}
         </div>
         {actions && <div className="page-actions">{actions}</div>}
       </div>

@@ -54,9 +54,9 @@ bearer token and this JSON shape:
 
 ```json
 {
-  "tenant_id": "1h31c",
+  "tenant_id": "example-tenant",
   "organization_id": "00000000-0000-4000-8000-000000000001",
-  "origin": "https://1h31c.tryhamster.dev",
+  "origin": "https://example-tenant.tryhamster.dev",
   "service_token": "privately-generated-unique-tenant-token",
   "bootstrap_provider": "google",
   "bootstrap_issuer": "https://accounts.google.com",

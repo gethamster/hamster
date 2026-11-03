@@ -98,7 +98,9 @@ pub fn manifest(options: &Options) -> Value {
         // one of them; each Studio connects installations through OAuth.
         "request_oauth_on_install": false,
         "public": false,
-        "hook_attributes": {"url": format!("{}/api/v1/github/webhook", options.origins[0]), "active": false},
+        // No webhook: System polls nothing and receives no events. GitHub rejects a
+        // manifest whose hook URL is not on the public Internet, even an inactive one,
+        // so a local-only App (`--local`, origin localhost) failed to create.
         "default_permissions": {"contents": "write", "pull_requests": "write", "metadata": "read"},
         "default_events": [],
     })
@@ -272,7 +274,10 @@ mod tests {
         );
         assert_eq!(manifest["request_oauth_on_install"], false);
         assert!(manifest.get("setup_url").is_none());
-        assert_eq!(manifest["hook_attributes"]["active"], false);
+        // GitHub refuses a hook URL it cannot reach (localhost), active or not.
+        assert!(manifest.get("hook_attributes").is_none());
+        let local_only = super::manifest(&Options::parse(&["--local"], local.clone()).unwrap());
+        assert!(!local_only.to_string().contains("/webhook"));
         assert_eq!(
             manifest["default_permissions"],
             json!({"contents": "write", "pull_requests": "write", "metadata": "read"})

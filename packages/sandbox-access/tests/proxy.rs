@@ -294,12 +294,14 @@ pub(crate) async fn fixture() -> Fixture {
         gateway_endpoint: base.clone(),
         sandbox_image: format!("registry.example/guest@sha256:{}", "a".repeat(64)),
         deployment_profile: Default::default(),
+        provider_execution_scope: Default::default(),
         instance_id: None,
         sandbox_resource_profile: Default::default(),
         network_profile_file: None,
         network_profile: None,
         owner_placements: system_sandbox_access::config::test_owner_placements().0,
         owner_policies: system_sandbox_access::config::test_owner_placements().1,
+        project_placements: Vec::new(),
         owner_installation_providers: Default::default(),
         studio_endpoint_template: format!("{base}/tenant/{{tenant}}/internal/sandbox/authorize"),
         google_audience: base,
@@ -1251,6 +1253,7 @@ async fn standalone_studio_keeps_request_identity_and_workspace_checks() {
     let state_dir = f._dir.path().join("standalone");
     let config = Config {
         deployment_profile: DeploymentProfile::Standalone,
+        provider_execution_scope: Default::default(),
         instance_id: Some("studio".into()),
         listen: "127.0.0.1:17320".parse().expect("loopback"),
         google_audience: "https://127.0.0.1:17321".into(),

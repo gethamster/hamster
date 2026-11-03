@@ -28,6 +28,21 @@ export function standingLabel(standing) {
   return LABELS[standing] || "Reference";
 }
 
+export function knowledgeListPaths(project, query, standings) {
+  const base = `/api/v1/projects/${encodeURIComponent(project)}/knowledge`;
+  return (standings.length ? [...new Set(standings)] : [""]).map(standing => {
+    const params = new URLSearchParams();
+    if (query.trim()) params.set("q", query);
+    if (standing) params.set("standing", standing);
+    return `${base}/${query.trim() ? "search" : "documents"}${params.size ? `?${params}` : ""}`;
+  });
+}
+
+export function mergeKnowledgeResults(responses, search) {
+  const items = [...new Map(responses.flatMap(value => value.results ?? value.documents ?? []).map(item => [item.id, item])).values()];
+  return search ? items.sort((a, b) => (b.score ?? 0) - (a.score ?? 0)) : items;
+}
+
 // List or Cards, per user (App passes storage already scoped to the signed-in user).
 export const KNOWLEDGE_VIEW_KEY = "studio.knowledge-view";
 const VIEWS = ["list", "cards"];

@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { Plug, RefreshCw } from 'lucide-react';
+import { Check, Copy, Plug } from 'lucide-react';
 import { useAuth } from './auth/AuthBoundary';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
-import { PageTabs } from './components/PageTabs';
+import { PanelAddAction } from './components/PanelAddAction';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { Choice, Field } from './admin/AdminControls';
@@ -22,20 +22,24 @@ const statuses = { pending: 'Waiting for agent handshake', connected: 'Connected
 export function AgentConnections({ orgId }: { orgId: string }) {
   const { session } = useAuth();
   const [data, setData] = useState<AgentConnectionsData | null>(null);
-  const [provider, setProvider] = useState<AgentProvider>('claude');
+  const [provider, setProvider] = useState<AgentProvider>('other');
+  const [adding, setAdding] = useState(false);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [access, setAccess] = useState<AgentAccess | null>(null);
   const [confirm, setConfirm] = useState<{ connection: AgentConnection; action: 'reconnect' | 'revoke' } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState(false);
   const mounted = useRef(false);
   const mutating = useRef(false);
   const loadGeneration = useRef(0);
   const projects = session.projects.filter(project => project.orgId === orgId);
   const project = projectId === null ? projects[0] : projects.find(item => item.id === projectId);
   const selected = providers.find(item => item.value === provider)!;
-  const oauthConfigured = data?.oauthClients.some(client => client.provider === provider);
+  const clients = providers.filter(item => item.value === 'other' || data?.oauthClients.some(client => client.provider === item.value));
+
+  useEffect(() => { if (!copiedUrl) return; const timer = window.setTimeout(() => setCopiedUrl(false), 1800); return () => window.clearTimeout(timer); }, [copiedUrl]);
 
   useEffect(() => {
     mounted.current = true;
@@ -73,38 +77,51 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     setAccess(null); setCopied(false);
     const next = await operation();
     if (!mounted.current) return;
-    setAccess(next); setConfirm(null);
+    setAccess(next); setConfirm(null); setAdding(true);
     await refresh();
   }
 
+  function closeSetup() {
+    setAdding(false); setAccess(null); setCopied(false); setConfirm(null); setError(''); setProvider('other');
+  }
+
   return <section aria-label="Agent connections" className="grid gap-5" aria-busy={busy}>
-    <PanelContentHeader title="Agents" actions={<Button variant="ghost" size="icon-sm" aria-label="Refresh connections" disabled={busy} onClick={() => void act(refresh)}><RefreshCw size={16} /></Button>} />
+    <PanelContentHeader title={adding ? 'Connect agent' : 'Agents'} actions={<PanelAddAction label="Connect agent" open={adding} disabled={busy || !data?.mcpUrl} onToggle={() => { if (adding) closeSetup(); else { setAdding(true); setConfirm(null); setError(''); } }} />} />
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading connections…</p>}
+    {!data && error && <Button variant="secondary" size="sm" className="justify-self-start" onClick={() => void act(refresh)}>Try again</Button>}
     {data && <>
-      <PageTabs ariaLabel="Agent client" value={provider} onChange={value => { setProvider(value as AgentProvider); setAccess(null); setConfirm(null); }} items={providers.map(item => ({ ...item, disabled: busy }))} />
       {!data.mcpUrl ? <p role="status" className="text-sm">Agent connections are not configured for this instance.</p> : <div className="grid gap-4 text-sm">
-        <Field label="MCP server"><Input readOnly value={data.mcpUrl} /></Field>
-        {provider !== 'other' ? oauthConfigured ? <p>Add this MCP server in {selected.label}, sign in to your instance, and authorize a project.</p> : <p>Native OAuth setup for {selected.label} is not configured on this instance. Choose Other MCP client to connect with a bearer token.</p> : <>
-          <Choice label="Project" items={projects} value={project?.id ?? ''} disabled={busy || !projects.length} empty={!projects.length ? 'No authorized projects' : undefined} onChange={event => { setProjectId(event.target.value); setAccess(null); }} />
-          <p>The agent can use your existing permissions in this project. Use a client that accepts a bearer token.</p>
-          {!access && <Button className="justify-self-start" disabled={busy || !project} onClick={() => { if (project) void act(() => saveAccess(() => createAgentAccess(project.id, provider))); }}>Create MCP access token</Button>}
-        </>}
-        {access && <div role="group" aria-label="New access token" className="grid gap-3">
-          <Field label="Access token"><Input type="password" readOnly autoComplete="off" value={access.token} /></Field>
-          <p>Copy this token into your MCP client. It is shown once and cleared when you leave this page.</p>
-          <div className="flex flex-wrap gap-2">
-            <Button variant="secondary" disabled={busy} onClick={() => void act(async () => {
-              try { await navigator.clipboard.writeText(access.token); if (mounted.current) setCopied(true); }
-              catch { throw new Error('Could not copy the token. Select it and copy manually.'); }
-            })}>{copied ? 'Copied' : 'Copy token'}</Button>
-            <Button variant="ghost" disabled={busy} onClick={() => setAccess(null)}>Done</Button>
-          </div>
+        <div className="grid justify-items-start gap-2">
+          <span>MCP server</span>
+          <Button variant="outline" size="sm" className="max-w-full gap-2 font-mono" aria-label={copiedUrl ? 'MCP server copied' : 'Copy MCP server'} title={copiedUrl ? 'Copied' : 'Copy MCP server'} onClick={async () => {
+            try { await navigator.clipboard.writeText(data.mcpUrl!); if (mounted.current) { setCopiedUrl(true); setError(''); } }
+            catch { if (mounted.current) setError('Could not copy the MCP server address.'); }
+          }}><code className="min-w-0 truncate">{data.mcpUrl}</code>{copiedUrl ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}</Button>
+        </div>
+        {adding && <div role="group" aria-label="Connect agent" className="grid gap-4">
+          {!access && clients.length > 1 && <div className="w-72 max-w-full"><Choice label="Agent client" items={clients.map(item => ({ id: item.value, name: item.label }))} value={provider} disabled={busy} onValueChange={value => { if (!clients.some(client => client.value === value)) return; setProvider(value as AgentProvider); setCopied(false); }} /></div>}
+          {!access && (provider !== 'other' ? <p>Add this MCP server in {selected.label}, sign in to your instance, and authorize a project.</p> : <>
+            <div className="w-72 max-w-full"><Choice label="Project" items={projects} value={project?.id ?? ''} disabled={busy || !projects.length} empty={!projects.length ? 'No authorized projects' : undefined} onValueChange={setProjectId} /></div>
+            <p className="text-muted-foreground">The agent uses your permissions in this project.</p>
+            <Button className="justify-self-start" disabled={busy || !project} onClick={() => { if (project) void act(() => saveAccess(() => createAgentAccess(project.id, provider))); }}>Create token</Button>
+          </>)}
+          {access && <div role="group" aria-label="New access token" className="grid gap-3">
+            <div className="w-80 max-w-full"><Field label="Access token"><Input type="password" readOnly autoComplete="off" value={access.token} onFocus={event => event.currentTarget.select()} /></Field></div>
+            <p className="text-muted-foreground">Save this token now; you won't see it again.</p>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="secondary" disabled={busy} onClick={() => void act(async () => {
+                try { await navigator.clipboard.writeText(access.token); if (mounted.current) setCopied(true); }
+                catch { throw new Error('Could not copy the token. Select it and copy manually.'); }
+              })}>{copied ? 'Copied' : 'Copy token'}</Button>
+              <Button variant="ghost" disabled={busy} onClick={closeSetup}>Done</Button>
+            </div>
+          </div>}
         </div>}
       </div>}
-      <DividedList>{data.connections.filter(connection => connection.orgId === orgId).map(connection => <DetailRow key={connection.id} icon={<Plug size={16} />} title={connection.label} meta={`${statuses[connection.status]} · ${connection.projectName}`} actions={connection.status !== 'revoked' && <>
-        {connection.clientId === 'other' && <Button variant="ghost" size="sm" disabled={busy || !data.mcpUrl} onClick={() => { setAccess(null); setConfirm({ connection, action: 'reconnect' }); }}>Reconnect</Button>}
-        <Button variant="ghost" size="sm" disabled={busy} onClick={() => { setAccess(null); setConfirm({ connection, action: 'revoke' }); }}>Revoke</Button>
+      {!adding && <DividedList>{data.connections.filter(connection => connection.orgId === orgId).map(connection => <DetailRow key={connection.id} icon={<Plug size={16} />} title={connection.label} meta={`${statuses[connection.status]} · ${connection.projectName}`} actions={connection.status !== 'revoked' && <>
+        {connection.clientId === 'other' && <Button variant="secondary" size="sm" disabled={busy || !data.mcpUrl} onClick={() => { setAccess(null); setConfirm({ connection, action: 'reconnect' }); }}>Reconnect</Button>}
+        <Button variant="secondary" size="sm" disabled={busy} onClick={() => { setAccess(null); setConfirm({ connection, action: 'revoke' }); }}>Revoke</Button>
       </>}>
         {connection.lastUsedAt && <p className="text-sm text-muted-foreground">Last used {new Date(connection.lastUsedAt).toLocaleString()}</p>}
         {confirm?.connection.id === connection.id && <div className="grid gap-3 text-sm">
@@ -114,7 +131,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
             else { await revokeAgentAccess(connection.id); if (mounted.current) setConfirm(null); await refresh(); }
           })}>{confirm.action === 'reconnect' ? 'Replace token' : 'Revoke access'}</Button><Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm(null)}>Cancel</Button></div>
         </div>}
-      </DetailRow>)}</DividedList>
+      </DetailRow>)}</DividedList>}
     </>}
   </section>;
 }

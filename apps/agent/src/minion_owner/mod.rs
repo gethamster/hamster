@@ -12,6 +12,7 @@ mod ingress;
 mod model_relay;
 mod placement;
 mod presence;
+mod providers;
 #[cfg(test)]
 mod recovery_tests;
 mod relay;
@@ -69,6 +70,14 @@ struct Owner {
     backoff: backoff::Backoff,
 }
 
+/// A project with a snapshot gets its own template; otherwise the shared one.
+fn thread_template<'a>(snapshots: &'a HashMap<String, String>, work: &Value) -> &'a str {
+    work["projectId"]
+        .as_str()
+        .and_then(|project| snapshots.get(&project.to_ascii_lowercase()))
+        .map_or(placement::THREAD_TEMPLATE, String::as_str)
+}
+
 /// A sandbox that has not served within this window is not serving.
 const STARTUP_WINDOW: Duration = Duration::from_secs(180);
 /// A serving environment is checked against the provider this often.
@@ -102,6 +111,35 @@ fn text<'a>(work: &'a Value, field: &str) -> Result<&'a str> {
     work[field]
         .as_str()
         .with_context(|| format!("pending work omitted {field}"))
+}
+
+/// The providers a thread sandbox attaches: the installation model credential and
+/// the organization's selected model providers (neither when a model broker serves
+/// models), the member's coding subscription (ADR 0006: coding sessions bill the
+/// member who started the thread, whatever serves the thread's own model calls),
+/// and the GitHub providers Studio names for this thread.
+fn thread_providers(
+    installation: Option<String>,
+    selected: Vec<String>,
+    member: Option<&str>,
+    work: &Value,
+) -> Vec<String> {
+    installation
+        .into_iter()
+        .chain(member.map(str::to_owned))
+        .chain(selected)
+        // The project's installation token and the member's GitHub token, as
+        // Studio names them for this thread; access and Studio authorize both.
+        .chain(
+            work["githubProviders"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|name| name.starts_with("github-user-") || name.starts_with("github-repo-"))
+                .map(str::to_owned),
+        )
+        .collect()
 }
 
 fn compact(id: &str) -> String {
@@ -226,7 +264,16 @@ impl Owner {
                 "error": error.to_string()}));
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
+        let mut next_provider_migration = Instant::now();
         loop {
+            if Instant::now() >= next_provider_migration {
+                if let Err(error) = self.migrate_legacy_providers().await {
+                    self.store.record(
+                        json!({"event":"provider_migration_pending","error":format!("{error:#}")}),
+                    );
+                }
+                next_provider_migration = Instant::now() + Duration::from_secs(60);
+            }
             match self.api(json!({"action": "desired"})).await {
                 Ok(desired) => {
                     for env in desired["environments"]
@@ -299,7 +346,10 @@ impl Owner {
             (Want::Run, true, "suspended") => self.wake_workspace(env).await,
             (Want::Run, _, _) => {
                 let generation = env["generation"].as_i64().context("generation")?;
-                self.check(&key, generation).await;
+                let providers_changed = providers::bindings_changed(env);
+                if self.check(&key, generation).await && providers_changed {
+                    self.refresh_provider_bindings(env).await?;
+                }
                 Ok(())
             }
             (Want::Stop, false, "quiesced" | "suspending") => self.stop(env).await,
@@ -436,6 +486,25 @@ impl Owner {
         self.start_thread(thread, &sandbox, generation).await
     }
 
+    fn installation_model_provider(&self, work: &Value) -> Option<String> {
+        use crate::execution::ModelProvider;
+        let slot = crate::execution::ExecutionConfig::from_env()
+            .ok()
+            .map(|config| match config.provider {
+                ModelProvider::Vertex => "gcp",
+                ModelProvider::OpenRouter => "openrouter",
+                ModelProvider::Tuara => "tuara",
+                ModelProvider::OpenAi => "openai",
+                ModelProvider::Anthropic => "anthropic",
+                ModelProvider::ChatGpt => "codex",
+            });
+        if slot.is_some_and(|slot| work["providerSlots"][slot].is_string()) {
+            None
+        } else {
+            self.model_provider()
+        }
+    }
+
     /// ADR 0010: a launch that failed or went unanswered leaves its journaled name
     /// without a sandbox ID, and the provider may still hold a sandbox under it
     /// (for example one that failed readiness). Recording that sandbox lets
@@ -476,9 +545,6 @@ impl Owner {
     }
 
     fn selected_model_providers(&self, work: &Value) -> Vec<String> {
-        if self.model_broker {
-            return Vec::new();
-        }
         work["modelProviders"]
             .as_array()
             .into_iter()
@@ -499,33 +565,21 @@ impl Owner {
         // Studio records whether the member saved a subscription; access and
         // Studio authorize attaching it to this actor's thread only.
         let member = format!("claude-sub-{}", compact(&authority.actor));
-        let subscribed = !self.model_broker && work["claudeSubscription"].as_bool() == Some(true);
-        let providers: Vec<String> = self
-            .model_provider()
-            .into_iter()
-            .chain(subscribed.then_some(member.clone()))
-            .chain(self.selected_model_providers(work))
-            // The project's installation token and the member's GitHub token, as
-            // Studio names them for this thread; access and Studio authorize both.
-            .chain(
-                work["githubProviders"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .filter(|name| {
-                        name.starts_with("github-user-") || name.starts_with("github-repo-")
-                    })
-                    .map(str::to_owned),
-            )
-            .collect();
+        let subscribed = work["claudeSubscription"].as_bool() == Some(true);
+        let providers = thread_providers(
+            self.installation_model_provider(work),
+            self.selected_model_providers(work),
+            subscribed.then_some(member.as_str()),
+            work,
+        );
+        let template = thread_template(&self.config.snapshots, work).to_owned();
         let sandbox = self
             .placement
             .create(
                 &authority,
                 &Create {
                     name: &record.name,
-                    template: placement::THREAD_TEMPLATE,
+                    template: &template,
                     policy: &self.config.policy,
                     providers: &providers,
                     command: &[ENTRY],
@@ -539,7 +593,7 @@ impl Owner {
         })?;
         self.store
             .record(json!({"event": "created", "threadId": thread,
-            "sandboxName": record.name, "sandboxId": sandbox.id, "template": placement::THREAD_TEMPLATE,
+            "sandboxName": record.name, "sandboxId": sandbox.id, "template": template,
             "claudeSubscription": subscribed.then_some(member)}));
         Ok(sandbox.id)
     }
@@ -639,20 +693,18 @@ impl Owner {
             record.name.as_str(),
             record.sandbox_id.as_deref().unwrap_or(binding.sandbox_id()),
         );
-        // A sandbox without the member's Codex sign-in receives it once: on a fresh
-        // sandbox, or on a later boot after the member connected it.
-        let codex = match (binding.thread_id(), &record.member_id) {
-            (Some(_), Some(member)) => boot::codex_sign_in(&self.config.root, member, activation)?
-                .filter(|_| record.binding_id.is_none() || record.codex_sign_in != Some(true)),
-            _ => None,
-        };
-        let files = boot::prepare(&self.config, binding, activation, codex.as_deref())?;
+        let files = boot::prepare(&self.config, binding, activation)?;
         // The ready marker is uploaded last; the entry consumes this boot once.
         let (ready, rest) = files.names().split_last().context("boot files")?;
         for file in rest {
             let remote = format!("/sandbox/.system-minion/boot/{file}");
             self.placement
                 .upload(&authority, name, id, &files.path(file), &remote)
+                .await?;
+        }
+        // A replacement sandbox continues the thread's code from its last checkpoint.
+        if let Some(thread) = binding.thread_id() {
+            self.place_code_checkpoint(thread, &authority, name, id, &files, activation)
                 .await?;
         }
         // A thread minion starts with the published knowledge tree at its delegation's bound
@@ -682,12 +734,55 @@ impl Owner {
                 &format!("/sandbox/.system-minion/boot/{ready}"),
             )
             .await?;
-        if codex.is_some() {
-            self.store.update(key, |r| Record {
-                codex_sign_in: Some(true),
-                ..r
-            })?;
+        Ok(())
+    }
+
+    /// System names a checkpoint only when it came from another sandbox, so this
+    /// one is fresh. Parts are fetched and uploaded one by one, before `ready`.
+    async fn place_code_checkpoint(
+        &self,
+        thread: &str,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        files: &boot::Files,
+        activation: &Value,
+    ) -> Result<()> {
+        let Some(checkpoint) = activation.get("codeCheckpoint").filter(|c| c.is_object()) else {
+            return Ok(());
+        };
+        let checkpoint_id = text(checkpoint, "id")?;
+        let count = checkpoint["parts"]
+            .as_u64()
+            .context("checkpoint part count")?;
+        anyhow::ensure!(
+            (1..=crate::code_checkpoint::MAX_PARTS as u64).contains(&count),
+            "checkpoint part count out of range"
+        );
+        let mut parts = Vec::new();
+        for part in 0..count {
+            parts.push(
+                self.api(
+                    json!({"action": "thread_code_checkpoint", "threadId": thread,
+                    "checkpointId": checkpoint_id, "part": part}),
+                )
+                .await?,
+            );
         }
+        boot::write_code_checkpoint(files, checkpoint, &parts)?;
+        self.placement
+            .upload_tree(
+                authority,
+                name,
+                id,
+                &files.path("code"),
+                "/sandbox/.system-minion/boot/code",
+            )
+            .await?;
+        self.store.record(
+            json!({"event": "code_checkpoint_placed", "threadId": thread,
+            "checkpointId": checkpoint_id, "bytes": checkpoint["size"], "parts": count}),
+        );
         Ok(())
     }
 
@@ -842,7 +937,7 @@ impl Owner {
         };
         self.store.put(&key, record.clone())?;
         let providers: Vec<String> = self
-            .model_provider()
+            .installation_model_provider(work)
             .into_iter()
             .chain(self.selected_model_providers(work))
             .collect();
@@ -1014,13 +1109,13 @@ impl Owner {
     /// Checks one serving environment when it is due: every CHECK_INTERVAL while
     /// it serves, every RECHECK_INTERVAL while it does not. The first check after
     /// an owner restart reopens its tunnels and routes.
-    async fn check(&mut self, key: &str, generation: i64) {
+    async fn check(&mut self, key: &str, generation: i64) -> bool {
         if self
             .next_check
             .get(key)
             .is_some_and(|at| Instant::now() < *at)
         {
-            return;
+            return false;
         }
         let serving = self.observe(key, generation).await;
         let wait = if serving {
@@ -1030,6 +1125,7 @@ impl Owner {
         };
         self.next_check
             .insert(key.to_owned(), Instant::now() + wait);
+        serving
     }
 
     async fn presence(&self, record: &Record) -> Presence {
@@ -1276,5 +1372,56 @@ impl Owner {
         if let Some(record) = self.store.records.get(key) {
             self.routes.remove(&record.name);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_projects_snapshot_chooses_its_template() {
+        let snapshots = HashMap::from([("p1".to_owned(), "project-p1".to_owned())]);
+        assert_eq!(
+            thread_template(&snapshots, &json!({"projectId": "P1"})),
+            "project-p1"
+        );
+        assert_eq!(
+            thread_template(&snapshots, &json!({"projectId": "p2"})),
+            placement::THREAD_TEMPLATE
+        );
+        assert_eq!(
+            thread_template(&snapshots, &json!({})),
+            placement::THREAD_TEMPLATE
+        );
+    }
+}
+
+#[cfg(test)]
+mod thread_provider_tests {
+    use super::*;
+
+    #[test]
+    fn brokered_threads_keep_the_member_subscription() {
+        let work = json!({"githubProviders":["github-repo-0123456789ab","vertex","github-user-0123456789ab"]});
+        // A model broker serves the thread's own calls: no model credentials, but the
+        // member's coding subscription and GitHub providers still attach.
+        assert_eq!(
+            thread_providers(None, Vec::new(), Some("claude-sub-0123456789ab"), &work),
+            [
+                "claude-sub-0123456789ab",
+                "github-repo-0123456789ab",
+                "github-user-0123456789ab"
+            ]
+        );
+        assert_eq!(
+            thread_providers(
+                Some("vertex-local".into()),
+                vec!["openrouter-0123456789ab".into()],
+                None,
+                &json!({})
+            ),
+            ["vertex-local", "openrouter-0123456789ab"]
+        );
     }
 }

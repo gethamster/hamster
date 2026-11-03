@@ -211,7 +211,7 @@ pub(crate) async fn converge_named(
     ensure_named(client, binding, name, image, profile).await
 }
 
-/// Converges the named owner placement before the owner creates a sandbox from it.
+/// Converges the named owner or project placement before the owner creates a sandbox from it.
 /// Serialized with enrollment so concurrent placements never delete a fresh template.
 pub(crate) async fn converge_owner_placement(
     app: &crate::App,
@@ -220,8 +220,7 @@ pub(crate) async fn converge_owner_placement(
 ) -> Result<(), ApiError> {
     let placement = app
         .config
-        .owner_placements
-        .iter()
+        .placements()
         .find(|placement| placement.template == template)
         .ok_or(ApiError(StatusCode::FORBIDDEN, "template_denied"))?;
     let _guard = app.store.mutation.lock().await;
@@ -229,8 +228,8 @@ pub(crate) async fn converge_owner_placement(
     converge_named(
         &mut client,
         binding,
-        &placement.template,
-        &placement.image,
+        placement.template,
+        placement.image,
         placement.resources,
     )
     .await
@@ -448,6 +447,48 @@ mod tests {
             .await
             .expect("owned stale template removed");
         assert!(!fixture.state.templates.lock().await.contains_key(&key));
+    }
+
+    #[tokio::test]
+    async fn project_placements_converge_with_their_image_and_thread_resources() {
+        let mut fixture = crate::test_fixture::fixture().await;
+        let project = crate::config::test_project_placement(uuid::Uuid::new_v4());
+        let config = fixture
+            .app
+            .config
+            .as_ref()
+            .clone()
+            .with_project_placements(vec![project.clone()]);
+        let thread = config.owner_placements[0].clone();
+        fixture.app.config = std::sync::Arc::new(config);
+        let binding = fixture
+            .app
+            .store
+            .prepare("tenant-a")
+            .expect("private fixture binding");
+        converge_owner_placement(&fixture.app, &binding, &project.template)
+            .await
+            .expect("project template converged at placement");
+        let key = format!("tenant-a/{}", project.template);
+        let template = fixture.state.templates.lock().await[&key].clone();
+        let workload = template
+            .spec
+            .as_ref()
+            .and_then(|spec| spec.workload.as_ref())
+            .expect("workload");
+        assert_eq!(workload.image, project.image);
+        assert_eq!(workload.resources, Some(thread.resources.resources()));
+        assert_eq!(
+            converge_owner_placement(
+                &fixture.app,
+                &binding,
+                &crate::config::ProjectPlacement::template_for(uuid::Uuid::new_v4())
+            )
+            .await
+            .expect_err("unknown project template")
+            .0,
+            StatusCode::FORBIDDEN
+        );
     }
 
     #[test]

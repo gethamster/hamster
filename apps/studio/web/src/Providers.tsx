@@ -1,0 +1,120 @@
+import { useEffect, useRef, useState } from 'react';
+import { ArrowLeft, Cloud, Plug, Terminal } from 'lucide-react';
+import { Button } from './components/ui/button';
+import { Input } from './components/ui/input';
+import { PanelContentHeader } from './components/PanelContentHeader';
+import { PanelAddAction } from './components/PanelAddAction';
+import { PageTabs } from './components/PageTabs';
+import { SearchInput } from './components/SearchInput';
+import { DetailRow } from './components/DetailRow';
+import { DividedList } from './components/DividedList';
+import { SettingsSection } from './components/SettingsSection';
+import { Field } from './admin/AdminControls';
+import { cancelProviderSignIn, changeProvider, connectProvider, loadProviders, providerSignInStatus, startProviderSignIn, type LibraryProvider, type ProviderConnection, type ProviderScope, type ProviderSignIn } from './provider-connections';
+
+const icon = (category: string) => category === 'Subscription' ? <Terminal size={18}/> : category === 'Cloud' ? <Cloud size={18}/> : <Plug size={18}/>;
+export function Providers() {
+  const [data,setData] = useState<Awaited<ReturnType<typeof loadProviders>>|null>(null);
+  const [adding,setAdding] = useState(false);
+  const [search,setSearch] = useState('');
+  const [provider,setProvider] = useState<LibraryProvider|null>(null);
+  const [existing,setExisting] = useState<ProviderConnection>();
+  const [method,setMethod] = useState('');
+  const [scope,setScope] = useState<ProviderScope>('personal');
+  const [name,setName] = useState('');
+  const [values,setValues] = useState<Record<string,string>>({});
+  const [busy,setBusy] = useState(false);
+  const [error,setError] = useState('');
+  const [removing,setRemoving] = useState<string>();
+  const [signIn,setSignIn] = useState<ProviderSignIn>();
+  const signInWindow = useRef<Window|null>(null);
+  const operation = useRef(crypto.randomUUID());
+  const mounted = useRef(true);
+  const busyRef = useRef(false);
+  const loadGeneration = useRef(0);
+  useEffect(()=>{ const controller=new AbortController(); mounted.current=true;
+    const load=()=>{if(!document.hidden && !busyRef.current)void refresh(controller.signal).catch(failure=>{if(!controller.signal.aborted)setError((failure as Error).message);});};
+    void refresh(controller.signal).catch(failure=>{if(!controller.signal.aborted)setError((failure as Error).message);});
+    const timer=window.setInterval(load,10000); document.addEventListener('visibilitychange',load);
+    return()=>{mounted.current=false;controller.abort();window.clearInterval(timer);document.removeEventListener('visibilitychange',load);};},[]);
+  useEffect(()=>{
+    if(!signIn)return;
+    const controller=new AbortController();
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    async function poll(){
+      try {
+        const result=await providerSignInStatus(signIn!.attemptId,controller.signal);
+        if(controller.signal.aborted)return;
+        if(result.status==='connected') {signInWindow.current?.close();setSignIn(undefined);close();await refresh();return;}
+        if(result.status==='cancelled') {signInWindow.current?.close();setSignIn(undefined);return;}
+        if(result.status==='error')throw new Error(result.message||'Sign-in did not finish. Please try again.');
+        timer=setTimeout(()=>void poll(),1000);
+      }catch(failure){if(!controller.signal.aborted){setSignIn(undefined);signInWindow.current?.close();setError((failure as Error).message);}}
+    }
+    void poll();
+    return()=>{controller.abort();clearTimeout(timer);signInWindow.current?.close();void cancelProviderSignIn(signIn.attemptId).catch(()=>{});};
+  },[signIn]);
+  async function refresh(signal?: AbortSignal) {const generation=++loadGeneration.current;const next=await loadProviders(signal);if(mounted.current&&!signal?.aborted&&generation===loadGeneration.current){setData(next);setExisting(current=>current?next.connections.find(connection=>connection.id===current.id)??current:undefined);}}
+  async function act(work:()=>Promise<void>) {if(busyRef.current)return;busyRef.current=true;setBusy(true);setError('');try{await work();}catch(failure){if(mounted.current)setError((failure as Error).message);try{await refresh();}catch{if(mounted.current)setError(`${(failure as Error).message} Could not refresh provider status.`);}}finally{busyRef.current=false;if(mounted.current)setBusy(false);}}
+  async function disconnect(connection:ProviderConnection) { await act(async()=>{try{await changeProvider(connection,'revoke');await refresh();}finally{setRemoving(undefined);}}); }
+  function close() {setProvider(null);setAdding(false);setExisting(undefined);setValues({});setRemoving(undefined);setError('');}
+  function choose(item:LibraryProvider, connection?:ProviderConnection) {
+    const selected=item.methods.find(method=>method.id===connection?.method)??item.methods[0];
+    setProvider(item);setExisting(connection);setMethod(selected.id);setName(connection?.name??item.name);
+    setScope(connection?.scope==='instance'?'instance':'personal');
+    setValues(Object.fromEntries(selected.fields.map(field=>[field.id,connection?.configuration[field.id]??field.defaultValue])));
+    operation.current=crypto.randomUUID();setError('');
+  }
+  const selectedMethod=provider?.methods.find(item=>item.id===method);
+  const signingIn=!!signIn;
+  async function beginSignIn(){
+    const popup=window.open('about:blank','_blank');
+    if(popup)popup.opener=null;
+    signInWindow.current=popup;
+    await act(async()=>{try{
+      const attempt=await startProviderSignIn(provider!,method,scope,name,operation.current,existing);
+      if(popup)popup.location.href=attempt.authorizationUrl;
+      setSignIn(attempt);
+    }catch(failure){popup?.close();throw failure;}});
+  }
+  async function cancelSignIn(){if(signIn)await cancelProviderSignIn(signIn.attemptId);signInWindow.current?.close();setSignIn(undefined);}
+  return <section aria-label="Providers" className="grid gap-5" aria-busy={busy}>
+    <PanelContentHeader title={provider ? `${existing?(existing.reconnect||existing.state!=='active'?'Reconnect':'Update'):'Connect'} ${provider.name}` : adding?'Provider library':'Providers'} actions={provider||adding
+      ? <Button variant="ghost" size="icon-sm" aria-label="Back to providers" disabled={busy||signingIn} onClick={close}><ArrowLeft size={16}/></Button>
+      : <PanelAddAction label="Add provider" open={false} navigation disabled={busy||!data} onToggle={()=>{setAdding(true);setSearch('');}} />}/>
+    {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
+    {!data && error && <Button variant="secondary" size="sm" className="justify-self-start" onClick={()=>void act(refresh)}>Try again</Button>}
+    {adding&&!provider&&<>
+      <SearchInput label="Search providers" value={search} autoFocus onChange={setSearch}/>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" aria-label="Provider library">
+        {data?.library.filter(item=>`${item.name} ${item.category}`.toLowerCase().includes(search.toLowerCase())).map(item=><Button key={item.id} variant="outline" className="h-auto justify-start gap-3 rounded-xl px-4 py-3 text-left" onClick={()=>choose(item)}>
+          {icon(item.category)}<span className="grid gap-0.5"><span>{item.name}</span><span className="text-xs font-normal text-muted-foreground">{item.category}</span></span>
+        </Button>)}
+      </div>
+    </>}
+    {provider&&selectedMethod&&<form className="settings-form-card grid gap-5" autoComplete="off" onSubmit={event=>{event.preventDefault();if(selectedMethod.flow==='oauth'){void beginSignIn();return;}void act(async()=>{await connectProvider(provider,method,scope,name,values,operation.current,existing);close();await refresh();});}}>
+      {provider.methods.length>1&&!existing&&<PageTabs ariaLabel="Connection method" value={method} onChange={value=>{const next=provider.methods.find(item=>item.id===value)!;setMethod(value);setValues(Object.fromEntries(next.fields.map(field=>[field.id,field.defaultValue])));operation.current=crypto.randomUUID();}} items={provider.methods.map(item=>({value:item.id,label:item.name,disabled:busy||signingIn}))}/>}
+      <Field label="Name"><Input value={name} maxLength={120} disabled={busy||signingIn} readOnly={!!existing} required onChange={event=>setName(event.target.value)}/></Field>
+      <div className="grid gap-1.5 text-sm"><span>Access</span><PageTabs ariaLabel="Provider access" value={scope} onChange={setScope} items={[
+        {value:'personal',label:'Just me',disabled:busy||signingIn||!!existing&&!existing.reconnect},
+        {value:'instance',label:'Entire instance',disabled:busy||signingIn||!!existing&&!existing.reconnect||!data?.canManageInstance},
+      ]}/></div>
+      {selectedMethod.instruction&&<p className="text-sm text-muted-foreground">{selectedMethod.instruction}</p>}
+      {selectedMethod.flow!=='oauth'&&selectedMethod.fields.map(field=><Field key={field.id} label={field.label}>{field.multiline
+        ? <div className="grid gap-2"><textarea aria-label={field.label} value={values[field.id]??''} rows={5} spellCheck={false} autoComplete="off" required={field.required} disabled={busy} className="w-full resize-y rounded-lg border border-input bg-transparent px-3 py-2 font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring" onChange={event=>setValues({...values,[field.id]:event.target.value})}/><label className="justify-self-start text-sm"><span className="cursor-pointer underline underline-offset-4">Choose JSON file</span><input type="file" accept=".json,application/json" className="sr-only" disabled={busy} onChange={event=>{const file=event.target.files?.[0];if(file){if(file.size>65536){setError('Choose a JSON file smaller than 64 KiB.');return;}void file.text().then(text=>setValues(current=>({...current,[field.id]:text})));}}}/></label></div>
+        : <Input value={values[field.id]??''} type={field.secret?'password':'text'} required={field.required} disabled={busy} readOnly={!!existing&&!existing.reconnect&&!field.secret} maxLength={65536} autoComplete="off" spellCheck={false} onChange={event=>setValues({...values,[field.id]:event.target.value})}/>}</Field>)}
+      {signIn&&<div className="grid gap-2"><p role="status" className="text-sm">Finish signing in with {provider.name}.</p>{signIn.userCode&&<code className="text-sm">{signIn.userCode}</code>}<a href={signIn.authorizationUrl} target="_blank" rel="noopener noreferrer" className="w-fit text-sm underline underline-offset-4">Open sign-in</a></div>}
+      <div className="flex gap-2">{!signingIn&&<Button type="submit" size="sm" disabled={busy}>{busy?'Connecting…':selectedMethod.flow==='oauth'?`Sign in with ${provider.name}`:existing&&!existing.reconnect?'Save':'Connect'}</Button>}<Button type="button" size="sm" variant="ghost" disabled={busy} onClick={()=>signingIn?void cancelSignIn().catch(failure=>setError((failure as Error).message)):close()}>Cancel</Button></div>
+    </form>}
+    {!adding&&!provider&&<SettingsSection><DividedList card>{data?.connections.map(connection=>{
+      const item=data.library.find(item=>item.id===connection.libraryId);
+      return <DetailRow key={connection.id} icon={icon(item?.category??'API')} title={connection.name} meta={<>{item?.name??connection.libraryId} · {connection.scope==='personal'?'Just me':connection.scope==='instance'?'Entire instance':'Team'} · {connection.state==='active'?(connection.selected?'Connected':'Available'):connection.state==='revoking'?'Disconnect pending':'Reconnect required'}</>} actions={connection.canManage&&removing!==connection.id&&<>
+        {connection.state==='active'&&!connection.selected&&<Button variant="secondary" size="sm" disabled={busy} onClick={()=>void act(async()=>{await changeProvider(connection,'select');await refresh();})}>Use provider</Button>}
+        {connection.state!=='revoking'&&item&&<Button variant="secondary" size="sm" disabled={busy} onClick={()=>choose(item,connection)}>{connection.reconnect||connection.state!=='active'||item.methods.find(method=>method.id===connection.method)?.flow==='oauth'?'Reconnect':'Replace credentials'}</Button>}
+        <Button variant="secondary" size="sm" disabled={busy} onClick={()=>connection.state==='revoking'?void disconnect(connection):setRemoving(connection.id)}>{connection.state==='revoking'?'Retry disconnect':'Disconnect'}</Button>
+      </>}>
+        {removing===connection.id&&<div className="grid gap-3"><p className="text-sm">Disconnect {connection.name}?</p><div className="flex gap-2"><Button variant="destructive" size="sm" disabled={busy} onClick={()=>void disconnect(connection)}>{busy?'Disconnecting…':'Disconnect'}</Button><Button variant="ghost" size="sm" disabled={busy} onClick={()=>setRemoving(undefined)}>Cancel</Button></div></div>}
+      </DetailRow>;
+    })}</DividedList></SettingsSection>}
+  </section>;
+}

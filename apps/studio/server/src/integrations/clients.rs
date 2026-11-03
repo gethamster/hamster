@@ -429,8 +429,8 @@ pub async fn json_response(
                 // Eve guarantees these rejections have not delivered this message.
                 // A starting session must retain its original delivery identity.
                 Some("session_not_ready") => return Err(AppError::AgentSessionStarting),
-                // A terminal session cannot accept a retry. Keep its history and
-                // let the caller explicitly choose a new conversation.
+                // A terminal runtime session cannot accept a retry. The owning
+                // conversation may preserve its history and start a new generation.
                 Some("session_not_active") => return Err(AppError::AgentSessionEnded),
                 _ => {}
             }

@@ -10,8 +10,12 @@ export function MessageBubble({
   assistant = false,
   children,
   actions,
+  metadata,
+  showAuthor = true,
 }: {
   actions?: ReactNode;
+  metadata?: ReactNode;
+  showAuthor?: boolean;
   author: string;
   outgoing?: boolean;
   assistant?: boolean;
@@ -20,13 +24,12 @@ export function MessageBubble({
   const name = author.replace(/\s*·\s*demo$/i, "");
   return (
     <article
+      aria-label={showAuthor ? undefined : author}
       className={`chat-message${outgoing ? " chat-message-outgoing" : ""}${assistant ? " chat-message-assistant" : ""}`}
     >
-      {outgoing ? <>
-        <span className="sr-only">{name}</span>
-        {actions && <div className="chat-message-author">{actions}</div>}
-      </> : <div className="chat-message-author">
-        {name}
+      {(showAuthor || actions) && <div className={`chat-message-author${showAuthor ? "" : " chat-message-actions-only"}`}>
+        {showAuthor && name}
+        {showAuthor && metadata && <span className="chat-message-metadata"> · {metadata}</span>}
         {actions}
       </div>}
       <div className="chat-message-body" dir="auto">{children}</div>

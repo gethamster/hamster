@@ -34,6 +34,13 @@ fn workspace(repositories: &Path, app: &Path) -> PathBuf {
         _ => repositories.into(),
     }
 }
+/// The sandbox's supervised-work state directory and code workspace.
+pub(crate) fn sandbox_dirs() -> (PathBuf, PathBuf) {
+    (
+        ROOT.into(),
+        workspace(Path::new(REPOSITORIES), Path::new(APP)),
+    )
+}
 const OUTPUT_LIMIT: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -41,6 +48,7 @@ const OUTPUT_LIMIT: u64 = 64 * 1024 * 1024;
 pub enum Harness {
     Claude,
     Codex,
+    Cursor,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -70,7 +78,7 @@ pub fn tool_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["action"],"properties":{
         "action":{"type":"string","enum":["start","steer","inspect","cancel"]},
         "operation_id":{"type":"string","description":"Stable ID for start/steer/cancel; retry an uncertain result with the same ID and arguments."},
-        "harness":{"type":"string","enum":["claude","codex"],"description":"Required for start."},
+        "harness":{"type":"string","enum":["claude","codex","cursor"],"description":"Required for start."},
         "prompt":{"type":"string","description":"Required for start: the coding task against /sandbox/app."},
         "attempt_id":{"type":"string","description":"Required for steer/inspect/cancel; returned by start."},
         "message":{"type":"string","description":"Required for steer: the next instruction in the same native session."}
@@ -149,8 +157,8 @@ impl Supervisor {
             .filter(|b| b.kind == "thread")
             .context("Coding sessions run only inside a thread environment")?;
         Ok(Self {
-            root: ROOT.into(),
-            app: workspace(Path::new(REPOSITORIES), Path::new(APP)),
+            root: sandbox_dirs().0,
+            app: sandbox_dirs().1,
             generation: binding.generation,
         })
     }
@@ -269,7 +277,8 @@ impl Supervisor {
                 command.args([if resume { "--resume" } else { "--session-id" }, session]);
             }
             Harness::Codex => {
-                command = tokio::process::Command::new("/usr/local/bin/codex");
+                command = tokio::process::Command::new("/usr/local/bin/system-agent");
+                command.args(["coding-exec", "codex"]);
                 command.arg("exec");
                 if resume {
                     command.args([
@@ -283,6 +292,27 @@ impl Supervisor {
                     "--dangerously-bypass-approvals-and-sandbox",
                     text,
                 ]);
+            }
+            Harness::Cursor => {
+                command = tokio::process::Command::new("/usr/local/bin/system-agent");
+                command.args([
+                    "coding-exec",
+                    "cursor",
+                    "--print",
+                    "--output-format",
+                    "json",
+                    "--force",
+                    "--trust",
+                    "--workspace",
+                ]);
+                command.arg(&self.app);
+                if resume {
+                    command.args([
+                        "--resume",
+                        session.context("Cursor has not reported its session")?,
+                    ]);
+                }
+                command.arg(text);
             }
         }
         let home = self.root.join("home");
@@ -332,17 +362,15 @@ impl Supervisor {
         }
         // The coding process uses the member's subscription only; never the
         // installation API key that the minion's own model client uses.
-        if harness == Harness::Claude {
-            let token = std::env::var("CLAUDE_CODE_OAUTH_TOKEN")
-                .ok()
-                .filter(|t| !t.is_empty())
-                .context("The member's Claude subscription is not configured for this thread")?;
-            command.env("CLAUDE_CODE_OAUTH_TOKEN", token);
-        } else {
-            ensure!(
-                self.root.join("codex-home/auth.json").is_file(),
-                "The member's Codex sign-in is not configured for this thread"
-            );
+        for key in [
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "SYSTEM_CODEX_ACCESS_TOKEN",
+            "CODEX_ACCOUNT_ID",
+            "CURSOR_AUTH_TOKEN",
+        ] {
+            if let Ok(value) = std::env::var(key) {
+                command.env(key, value);
+            }
         }
         Ok(command)
     }
@@ -676,6 +704,9 @@ fn summarize(path: &Path) -> anyhow::Result<Summary> {
                 summary.session = event["session_id"].as_str().map(Into::into)
             }
             Some("result") => {
+                if summary.session.is_none() {
+                    summary.session = event["session_id"].as_str().map(Into::into);
+                }
                 summary.completed = true;
                 summary.error = event["is_error"] == true;
                 summary.last_message = text(&event["result"]).or(summary.last_message);
@@ -726,6 +757,14 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
         "harness":result["harness"],"nativeSessionId":result["nativeSessionId"],"turn":result["turn"],
         "state":result["state"],"generation":generation,"exitCode":result["exitCode"],
         "cancelled":result["cancelled"]})).await?;
+    // Code leaves the sandbox after every supervised step, so a replacement
+    // continues from here. A failed checkpoint is reported, never fatal.
+    let settled = result["state"] != "running";
+    let checkpoint = crate::code_checkpoint::save(&client, settled)
+        .await
+        .unwrap_or_else(|error| json!({"saved":false,"error":format!("{error:#}")}));
+    let mut result = result;
+    result["codeCheckpoint"] = checkpoint;
     if !matches!(input, Input::Inspect { .. }) && result["state"] == "uncertain_launch" {
         bail!(
             "Coding launch outcome is uncertain; inspect attempt {} instead of starting new work",

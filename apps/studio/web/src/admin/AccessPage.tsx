@@ -3,6 +3,7 @@ import { Shield } from 'lucide-react';
 import { request } from '@/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { SearchInput } from '@/components/SearchInput';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { PanelAddAction } from '@/components/PanelAddAction';
 import { DividedList } from '@/components/DividedList';
@@ -86,8 +87,8 @@ export function AccessPage({ data, base, busy, mutate }: PageProps) {
   return <>
     <PanelContentHeader title="Access" actions={current && <PanelAddAction label="Add access" open={adding} disabled={busy} onToggle={() => { setAdding(!adding); setInheritance(false); setMoving(false); }} />} />
     {!resources.length ? <Empty>No resources available to inspect.</Empty> : <div className="grid gap-3">
-      <Field label="Find a resource"><Input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search by name" /></Field>
-      <Choice label="Resource" items={visibleResources.map(resource => ({ id: resource.id, name: resourceLabel(resource) }))} value={selected} onChange={event => setSelected(event.target.value)} disabled={busy} empty="Choose a resource" />
+      <SearchInput label="Search resources" value={query} onChange={setQuery} />
+      <Choice label="Resource" items={visibleResources.map(resource => ({ id: resource.id, name: resourceLabel(resource) }))} value={selected} onValueChange={value => setSelected(value)} disabled={busy} empty="Choose a resource" />
     </div>}
     {loading && <p role="status" className="text-sm text-muted-foreground">Loading access…</p>}
     {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive"><p>{error}</p><Button size="sm" variant="secondary" onClick={() => void reload()}>Try again</Button></div>}
@@ -116,16 +117,16 @@ export function AccessPage({ data, base, busy, mutate }: PageProps) {
         {moving && <form className="grid gap-3 border-l-2 border-border pl-4" onSubmit={async event => {
           event.preventDefault(); const values = new FormData(event.currentTarget);
           if (await mutate(`${base}/resources/${selected}/parent`, { parentId: formValue(values, 'parent') }) && alive.current) { setMoving(false); await reload(); }
-        }}><fieldset disabled={busy} className="grid gap-3"><Choice label="New parent" name="parent" items={parentChoices.map(resource => ({ id: resource.id, name: resourceLabel(resource) }))} defaultValue={current.resource.parentId || ''} />
+        }}><fieldset disabled={busy} className="grid gap-3"><Choice label="New parent" name="parent" items={parentChoices.map(resource => ({ id: resource.id, name: resourceLabel(resource) }))} defaultValue={current.resource.parentId || ''} disabled={busy} />
           <p className="text-sm text-muted-foreground">Inherited permissions and denials will follow the new parent.</p><FormActions busy={busy} label="Change parent" /></fieldset></form>}
       </section>
       {adding && <form onSubmit={submit} className={formClass}>
         <fieldset disabled={busy} className="grid gap-4">
-          <Choice label="Share with" items={[{ id: 'user', name: 'Person' }, { id: 'group', name: 'Group' }]} value={subjectType} onChange={event => setSubjectType(event.target.value)} />
-          <Choice key={subjectType} label={subjectType === 'user' ? 'Person' : 'Group'} name="subject" items={subjectType === 'user' ? data.members.filter(person => person.active).map(person => ({ id: person.id, name: personLabel(person) })) : data.groups} />
-          <Choice label="Role" name="role" items={data.roles.filter(item => !item.name.startsWith('Owner:'))} value={roleId} onChange={event => setRoleId(event.target.value)} />
+          <Choice label="Share with" items={[{ id: 'user', name: 'Person' }, { id: 'group', name: 'Group' }]} value={subjectType} onValueChange={value => setSubjectType(value)} disabled={busy} />
+          <Choice key={subjectType} label={subjectType === 'user' ? 'Person' : 'Group'} name="subject" items={subjectType === 'user' ? data.members.filter(person => person.active).map(person => ({ id: person.id, name: personLabel(person) })) : data.groups} disabled={busy} />
+          <Choice label="Role" name="role" items={data.roles.filter(item => !item.name.startsWith('Owner:'))} value={roleId} onValueChange={value => setRoleId(value)} disabled={busy} />
           {role && <p className="text-sm text-muted-foreground">{permissions(role.actions)}</p>}
-          <Choice label="Permissions" items={[{ id: 'allow', name: 'Allow this role' }, { id: 'deny', name: 'Deny this role' }]} value={effect} onChange={event => setEffect(event.target.value)} />
+          <Choice label="Permissions" items={[{ id: 'allow', name: 'Allow this role' }, { id: 'deny', name: 'Deny this role' }]} value={effect} onValueChange={value => setEffect(value)} disabled={busy} />
           {effect === 'deny' && <p className="text-sm text-muted-foreground">Denials override other allowed permissions, including on child resources.</p>}
           <label className="flex items-center gap-2 text-sm"><input name="delegable" type="checkbox" />Allow further sharing of these permissions</label>
           <Field label="Expires (optional)"><Input name="expiry" type="datetime-local" /></Field>
@@ -138,7 +139,7 @@ export function AccessPage({ data, base, busy, mutate }: PageProps) {
         const scope = grant.scopeName || resources.find(resource => resource.id === grant.resource_id)?.name || 'Parent resource';
         return <DetailRow key={grant.id} icon={<Shield size={16} />} title={<>{subject} · {roleLabel(grant.roleName)}</>}
           meta={<>{grant.effect === 'deny' ? 'Denied' : 'Allowed'}{grant.depth > 0 ? ` · Inherited from ${scope}` : ' · Direct access'}{grant.delegable && ' · May share'}{grant.expires_at && ` · ${new Date(grant.expires_at).getTime() <= Date.now() ? 'Expired' : 'Expires'} ${new Date(grant.expires_at).toLocaleString()}`}</>}
-          actions={grant.depth === 0 && <Button size="sm" variant="ghost" disabled={busy} aria-label={`Revoke ${roleLabel(grant.roleName)} for ${subject}`} onClick={async () => { if (await mutate(`${base}/grants/${grant.id}`, {}, 'DELETE') && alive.current) await reload(); }}>Revoke</Button>} />;
+          actions={grant.depth === 0 && <Button size="sm" variant="secondary" disabled={busy} aria-label={`Revoke ${roleLabel(grant.roleName)} for ${subject}`} onClick={async () => { if (await mutate(`${base}/grants/${grant.id}`, {}, 'DELETE') && alive.current) await reload(); }}>Revoke</Button>} />;
       })}</DividedList>
     </>}
   </>;

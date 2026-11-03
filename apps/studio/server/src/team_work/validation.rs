@@ -1,0 +1,268 @@
+//! Validation evidence a Delivery completion may cite.
+//!
+//! `team.validation` records a command the thread environment's runtime actually
+//! executed: its argv, exit code, the code revisions it ran against and the
+//! toolchain that ran it. The model never supplies these fields; it names a
+//! command and the runtime reports what happened. A completion then cites runs by
+//! operation ID and is refused unless every cited run passed.
+use super::*;
+
+const MAX_ARGS: usize = 64;
+const MAX_REVISIONS: usize = 32;
+const MAX_CITED: usize = 20;
+const MAX_JSON: usize = 16 * 1024;
+const MAX_OUTPUT: usize = 8000;
+
+fn bounded_json(value: &Value, key: &str) -> AppResult<()> {
+    if value.to_string().len() > MAX_JSON {
+        return Err(AppError::Invalid(format!("{key} is too large.")));
+    }
+    Ok(())
+}
+
+fn command(args: &Value) -> AppResult<Value> {
+    let parts = args["command"]
+        .as_array()
+        .filter(|parts| !parts.is_empty() && parts.len() <= MAX_ARGS)
+        .ok_or_else(|| AppError::Invalid("Provide the executed command as argv.".into()))?;
+    if !parts
+        .iter()
+        .all(|p| p.as_str().is_some_and(|s| !s.contains('\0')))
+        || parts[0].as_str().is_some_and(|s| s.trim().is_empty())
+    {
+        return Err(AppError::Invalid(
+            "Validation command arguments must be strings.".into(),
+        ));
+    }
+    bounded_json(&args["command"], "command")?;
+    Ok(args["command"].clone())
+}
+
+/// `{ "<repository path>": { "commit": "<hex>", "dirty": bool } }`
+fn revisions(args: &Value) -> AppResult<Value> {
+    let map = args["revisions"]
+        .as_object()
+        .filter(|m| m.len() <= MAX_REVISIONS)
+        .ok_or_else(|| {
+            AppError::Invalid("Provide the code revisions the command ran against.".into())
+        })?;
+    for (path, revision) in map {
+        let commit = revision["commit"].as_str().unwrap_or_default();
+        if path.is_empty()
+            || path.len() > 512
+            || !matches!(commit.len(), 40 | 64)
+            || !commit.bytes().all(|b| b.is_ascii_hexdigit())
+            || !revision["dirty"].is_boolean()
+        {
+            return Err(AppError::Invalid("Invalid recorded code revision.".into()));
+        }
+    }
+    Ok(args["revisions"].clone())
+}
+
+fn timestamp(args: &Value, key: &str) -> AppResult<chrono::DateTime<chrono::Utc>> {
+    args[key]
+        .as_i64()
+        .and_then(|s| chrono::DateTime::from_timestamp(s, 0))
+        .ok_or_else(|| AppError::Invalid(format!("Provide {key}.")))
+}
+
+/// `team.validation`: one executed command, immutable under its operation ID.
+pub(super) async fn record(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    binding: &minion::Binding,
+    args: &Value,
+) -> AppResult<()> {
+    let op = text(args, "operationId", 128)?;
+    crate::integrations::operations::validate_operation(op)?;
+    if args["generation"].as_i64() != Some(binding.generation) {
+        return Err(AppError::Conflict("Stale minion generation.".into()));
+    }
+    let command = command(args)?;
+    let revisions = revisions(args)?;
+    let environment = args["environment"]
+        .as_object()
+        .map(|_| args["environment"].clone())
+        .ok_or_else(|| AppError::Invalid("Provide the execution environment.".into()))?;
+    bounded_json(&environment, "environment")?;
+    let exit = match &args["exitCode"] {
+        Value::Null => None,
+        value => Some(
+            value
+                .as_i64()
+                .and_then(|c| i32::try_from(c).ok().map(i64::from))
+                .ok_or_else(|| AppError::Invalid("Invalid exit code.".into()))?,
+        ),
+    };
+    let missing = match &args["missingToolchain"] {
+        Value::Null => None,
+        _ => Some(text(args, "missingToolchain", 256)?),
+    };
+    if missing.is_some() && exit.is_some() {
+        return Err(AppError::Invalid(
+            "A command whose toolchain is missing did not run.".into(),
+        ));
+    }
+    let output = args["outputTail"].as_str().unwrap_or_default();
+    if output.len() > MAX_OUTPUT || output.contains('\0') {
+        return Err(AppError::Invalid("Output tail is too large.".into()));
+    }
+    let (started, finished) = (
+        timestamp(args, "startedAt")?,
+        timestamp(args, "finishedAt")?,
+    );
+    let inserted = sqlx::query("INSERT INTO team_validation_runs(thread_id,operation_id,generation,member_id,command,exit_code,missing_toolchain,revisions,environment,output_tail,started_at,finished_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT(thread_id,operation_id) DO NOTHING")
+        .bind(binding.thread).bind(op).bind(binding.generation).bind(binding.actor).bind(&command)
+        .bind(exit).bind(missing).bind(&revisions).bind(&environment).bind(output)
+        .bind(started).bind(finished).execute(&mut **tx).await?;
+    if inserted.rows_affected() == 0 {
+        // A replay reports the same execution; anything else is a different run.
+        let same: bool = sqlx::query_scalar("SELECT command=$3 AND exit_code IS NOT DISTINCT FROM $4 AND missing_toolchain IS NOT DISTINCT FROM $5 AND revisions=$6 FROM team_validation_runs WHERE thread_id=$1 AND operation_id=$2")
+            .bind(binding.thread).bind(op).bind(&command).bind(exit).bind(missing).bind(&revisions)
+            .fetch_one(&mut **tx).await?;
+        if !same {
+            return Err(AppError::Conflict(
+                "Validation operation already names a different run.".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn evidence(row: &sqlx::postgres::PgRow) -> Value {
+    json!({
+        "operationId": row.get::<String,_>("operation_id"),
+        "command": row.get::<Value,_>("command"),
+        "exitCode": row.get::<Option<i64>,_>("exit_code"),
+        "missingToolchain": row.get::<Option<String>,_>("missing_toolchain"),
+        "revisions": row.get::<Value,_>("revisions"),
+        "environment": row.get::<Value,_>("environment"),
+        "generation": row.get::<i64,_>("generation"),
+        "startedAt": row.get::<chrono::DateTime<chrono::Utc>,_>("started_at"),
+        "finishedAt": row.get::<chrono::DateTime<chrono::Utc>,_>("finished_at"),
+    })
+}
+
+const COLUMNS: &str = "operation_id,command,exit_code,missing_toolchain,revisions,environment,generation,started_at,finished_at";
+
+/// Every recorded run on a thread, oldest first, for status.
+pub(super) async fn list(state: &AppState, thread: Uuid) -> AppResult<Vec<Value>> {
+    let rows = sqlx::query(&format!(
+        "SELECT {COLUMNS} FROM team_validation_runs WHERE thread_id=$1 ORDER BY recorded_at,operation_id"
+    ))
+    .bind(thread)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(rows.iter().map(evidence).collect())
+}
+
+fn quoted(command: &Value) -> String {
+    command
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The cited runs, in citation order. Refuses a completion that cites no run,
+/// an unrecorded run, a run whose toolchain was missing, or a failed run.
+pub(super) async fn cited(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    thread: Uuid,
+    args: &Value,
+) -> AppResult<Vec<Value>> {
+    let ids: Vec<&str> = args["validationRuns"]
+        .as_array()
+        .filter(|ids| !ids.is_empty() && ids.len() <= MAX_CITED)
+        .ok_or_else(|| {
+            AppError::Invalid(
+                "Cite the passing validation runs System recorded (validationRuns).".into(),
+            )
+        })?
+        .iter()
+        .map(|id| {
+            id.as_str()
+                .filter(|id| !id.is_empty() && id.len() <= 128)
+                .ok_or_else(|| AppError::Invalid("Invalid validation run ID.".into()))
+        })
+        .collect::<AppResult<_>>()?;
+    let mut runs = Vec::with_capacity(ids.len());
+    for id in ids {
+        let row = sqlx::query(&format!(
+            "SELECT {COLUMNS} FROM team_validation_runs WHERE thread_id=$1 AND operation_id=$2"
+        ))
+        .bind(thread)
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(|| {
+            AppError::Conflict(format!(
+                "Validation run {id} was not recorded by this thread's environment."
+            ))
+        })?;
+        let run = evidence(&row);
+        if let Some(tool) = run["missingToolchain"].as_str() {
+            return Err(AppError::Conflict(format!(
+                "Validation run {id} did not run: `{tool}` is not installed in this thread's environment. Record the missing toolchain and ask; do not complete."
+            )));
+        }
+        if run["exitCode"] != json!(0) {
+            return Err(AppError::Conflict(format!(
+                "Validation run {id} (`{}`) did not pass: exit code {}.",
+                quoted(&run["command"]),
+                run["exitCode"]
+            )));
+        }
+        if run["revisions"].as_object().is_none_or(|r| r.is_empty()) {
+            return Err(AppError::Conflict(format!(
+                "Validation run {id} names no code revision; run it in the committed workspace."
+            )));
+        }
+        runs.push(run);
+    }
+    Ok(runs)
+}
+
+/// Markdown evidence for the published result. Values come from recorded runs.
+pub(super) fn markdown(runs: &[Value]) -> String {
+    let cell = |s: &str| s.replace('|', "\\|").replace('\n', " ");
+    let mut out = String::from(
+        "| Command | Exit | Revisions | Environment | Finished |\n|---|---|---|---|---|\n",
+    );
+    for run in runs {
+        let revisions = run["revisions"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(path, r)| {
+                format!(
+                    "{path}@{}{}",
+                    r["commit"].as_str().unwrap_or_default(),
+                    if r["dirty"] == true {
+                        " (uncommitted changes)"
+                    } else {
+                        ""
+                    }
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let env = &run["environment"];
+        let environment = [&env["toolchain"], &env["toolchainVersion"], &env["os"]]
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect::<Vec<_>>()
+            .join("; ");
+        out.push_str(&format!(
+            "| `{}` | {} | {} | {} | {} |\n",
+            cell(&quoted(&run["command"])),
+            run["exitCode"],
+            cell(&revisions),
+            cell(&environment),
+            run["finishedAt"].as_str().unwrap_or_default()
+        ));
+    }
+    out
+}

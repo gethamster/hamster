@@ -1,7 +1,10 @@
 //! Owner configuration. Paths and ports come from arguments; the lifecycle
 //! bearer comes only from the environment, never argv.
 use anyhow::{Context, Result, bail, ensure};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::{Path, PathBuf},
+};
 use system_sandbox_placement_policy::SandboxPolicy;
 
 pub struct Config {
@@ -28,12 +31,14 @@ pub struct Config {
     pub interval_ms: u64,
     pub identity_file: PathBuf,
     pub identity: system_identity::ServiceClient,
+    /// Project id (lowercase) to the sandbox template built for that project.
+    pub snapshots: HashMap<String, String>,
 }
 
 const USAGE: &str = "system-agent minion-owner --runtime DIR --sandbox-access URL --workspace NAME \
 --policy PATH --workspace-policy PATH \
 --system-url URL --ingress-listen ADDR --ingress-url URL [--sandbox-access-ca PATH] [--model-provider NAME] \
-[--first-port N] [--relay-first-port N] [--interval-ms N]  \
+[--snapshots PATH] [--first-port N] [--relay-first-port N] [--interval-ms N]  \
 (SYSTEM_SERVICE_IDENTITY_FILE names the sandbox-owner principal's private OIDC configuration)";
 
 fn absolute(value: String, what: &str) -> Result<PathBuf> {
@@ -103,6 +108,13 @@ impl Config {
             interval_ms: values
                 .remove("interval-ms")
                 .map_or(Ok(1000), |v| v.parse())?,
+            snapshots: load_snapshots(
+                values
+                    .remove("snapshots")
+                    .map(|p| absolute(p, "--snapshots"))
+                    .transpose()?
+                    .as_deref(),
+            )?,
             identity: system_identity::ServiceClient::load(&identity_file)?,
             identity_file,
         };
@@ -136,5 +148,75 @@ impl Config {
             "--ingress-url must be an origin"
         );
         Ok(config)
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct SnapshotFile {
+    snapshots: Vec<SnapshotEntry>,
+}
+
+#[derive(serde::Deserialize)]
+struct SnapshotEntry {
+    project: String,
+    template: String,
+}
+
+/// Reads the project snapshot registry. No path or no file means no snapshots;
+/// a file that cannot be parsed is a startup error.
+pub fn load_snapshots(path: Option<&Path>) -> Result<HashMap<String, String>> {
+    let Some(path) = path else {
+        return Ok(HashMap::new());
+    };
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(error) => {
+            return Err(error).with_context(|| format!("reading snapshots {}", path.display()));
+        }
+    };
+    let file: SnapshotFile = serde_json::from_slice(&bytes)
+        .with_context(|| format!("--snapshots {} is malformed", path.display()))?;
+    Ok(file
+        .snapshots
+        .into_iter()
+        .map(|entry| (entry.project.to_ascii_lowercase(), entry.template))
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(name: &str, text: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("snapshots-{}-{name}", uuid::Uuid::new_v4()));
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    #[test]
+    fn snapshots_map_projects_to_templates_and_ignore_other_fields() {
+        let path = file(
+            "ok",
+            r#"{"snapshots":[{"project":"AAAA","template":"project-a","image":"r","fingerprint":"f"}]}"#,
+        );
+        let map = load_snapshots(Some(&path)).unwrap();
+        assert_eq!(map.get("aaaa").map(String::as_str), Some("project-a"));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn missing_flag_or_file_means_no_snapshots() {
+        assert!(load_snapshots(None).unwrap().is_empty());
+        let absent = std::env::temp_dir().join(format!("absent-{}", uuid::Uuid::new_v4()));
+        assert!(load_snapshots(Some(&absent)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_malformed_file_is_a_startup_error() {
+        let path = file("bad", "{not json");
+        let error = load_snapshots(Some(&path)).unwrap_err();
+        assert!(format!("{error:#}").contains("malformed"));
+        std::fs::remove_file(path).unwrap();
     }
 }

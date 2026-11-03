@@ -303,10 +303,9 @@ export function RecordsView({
     <ListPanel className="records-page"
         title={section}
         count={rows.length}
-        actions={
+        search={
           <SearchInput
             label={`Search ${section.toLowerCase()}`}
-            placeholder={`Search ${section.toLowerCase()}…`}
             value={query}
             onChange={setQuery}
           />

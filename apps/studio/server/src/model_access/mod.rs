@@ -4,10 +4,11 @@ mod automation_smoke;
 pub use studio_core::model_access_config as config;
 mod connections;
 mod permits;
+pub(crate) use permits::{aggregate, interactive_window, reserve_output};
 pub(crate) mod router_providers;
 mod routes;
 #[cfg(test)]
-mod smoke;
+pub(crate) mod smoke;
 pub mod vertex;
 use crate::{
     AppState,

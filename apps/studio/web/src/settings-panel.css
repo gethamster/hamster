@@ -1,5 +1,5 @@
-.settings-backdrop { position: fixed; inset: 0; z-index: 100; background: var(--scrim); }
-.settings-panel { position: fixed; z-index: 101; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(68rem, calc(100vw - var(--space-8))); height: min(46rem, calc(100dvh - var(--space-8))); display: grid; grid-template-columns: 200px minmax(0, 1fr); overflow: hidden; border: 1px solid var(--stroke-default); border-radius: var(--radius-panel); background: var(--surface-control); color: var(--text-primary); }
+.settings-backdrop { position: fixed; inset: 0; z-index: 100; background: oklch(0 0 0 / .8); }
+.settings-panel { position: fixed; z-index: 101; inset: calc(3 * var(--space-4)); display: grid; grid-template-columns: 200px minmax(0, 1fr); overflow: hidden; border: 1px solid var(--stroke-default); border-radius: var(--radius-panel); background: var(--surface-control); color: var(--text-primary); }
 .settings-navigation { min-height: 0; overflow-y: auto; padding: var(--space-6) var(--space-4); background: var(--surface-page); }
 .settings-navigation h2 { display: flex; align-items: center; min-height: var(--height-control); margin: 0 var(--space-2) var(--space-6); font: var(--font-section-heading); }
 /* Nav rows are the shared .nav-row (components/nav-row.css), the same as the sidebar. */
@@ -18,14 +18,12 @@
 .settings-content .panel-content-header:first-child .panel-title-typography { font-size: var(--text-title-compact); line-height: var(--text-title-compact--line-height); }
 .settings-mobile-pages { display: none; }
 @media (max-width: 600px) {
- .settings-panel { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); width: calc(100vw - var(--space-4)); height: calc(100dvh - var(--space-4)); }
+ .settings-panel { inset: calc(3 * var(--space-2)); grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
  .settings-navigation { padding: var(--space-4); }
  .settings-navigation h2 { margin: 0 var(--space-10) var(--space-4) 0; }
  .settings-close { top: var(--space-4); right: var(--space-4); }
  .settings-page-links { display: none; }
  .settings-mobile-pages { display: block; }
- /* 16px (--text-prose) keeps iOS Safari from zooming the page when the select gains focus. */
- .settings-mobile-pages select { width: 100%; min-height: max(var(--height-control-lg), var(--target-min)); padding: var(--space-2) var(--space-3); border: 1px solid var(--stroke-default); border-radius: var(--radius-pill); background: var(--surface-control); color: var(--text-primary); font: inherit; font-size: var(--text-prose); line-height: var(--text-body--line-height); }
  .settings-panel .settings-content > .page-content[data-spacing="responsive"] { padding: var(--space-4); }
  .settings-content .panel-content-header:first-child { padding-right: 0; }
 }

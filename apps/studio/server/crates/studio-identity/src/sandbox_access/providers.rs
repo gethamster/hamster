@@ -1,0 +1,328 @@
+use super::*;
+use bytes::{Buf, BufMut};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use system_provider_library::{Resolved, wire};
+use tonic::codec::{Codec, DecodeBuf, Decoder, EncodeBuf, Encoder};
+
+#[derive(Default)]
+struct RawCodec;
+struct RawEncoder;
+struct RawDecoder;
+impl Codec for RawCodec {
+    type Encode = Vec<u8>;
+    type Decode = Vec<u8>;
+    type Encoder = RawEncoder;
+    type Decoder = RawDecoder;
+    fn encoder(&mut self) -> RawEncoder {
+        RawEncoder
+    }
+    fn decoder(&mut self) -> RawDecoder {
+        RawDecoder
+    }
+}
+impl Encoder for RawEncoder {
+    type Item = Vec<u8>;
+    type Error = tonic::Status;
+    fn encode(&mut self, item: Vec<u8>, dst: &mut EncodeBuf<'_>) -> Result<(), Self::Error> {
+        dst.put_slice(&item);
+        Ok(())
+    }
+}
+impl Decoder for RawDecoder {
+    type Item = Vec<u8>;
+    type Error = tonic::Status;
+    fn decode(&mut self, src: &mut DecodeBuf<'_>) -> Result<Option<Vec<u8>>, Self::Error> {
+        if src.remaining() > 131_072 {
+            return Err(tonic::Status::resource_exhausted(
+                "Provider response exceeds limit",
+            ));
+        }
+        Ok(Some(src.copy_to_bytes(src.remaining()).to_vec()))
+    }
+}
+impl SandboxAccess {
+    async fn provider_rpc(
+        &self,
+        method: &'static str,
+        request_name: &str,
+        response_name: &str,
+        mut body: Value,
+        nonce: &str,
+        member: Uuid,
+        organization: Uuid,
+    ) -> Result<Value, Error> {
+        let digest = Sha256::digest(format!("{nonce}:{method}"));
+        let operation = Uuid::from_slice(&digest[..16]).map_err(|_| Error::NotConfigured)?;
+        body["workspaceScope"] = json!({"workspace":self.workspace});
+        if !matches!(method, "GetProviderProfile" | "GetProviderRefreshStatus") {
+            body["requestId"] = json!(operation);
+        }
+        let data = wire::encode(request_name, &body).map_err(|_| Error::NotConfigured)?;
+        let identity = system_identity::ServiceClient::load(&self.identity_file)
+            .map_err(|_| Error::NotConfigured)?;
+        let mut request = Request::new(data);
+        for (key, value) in [
+            (
+                "authorization",
+                format!(
+                    "Bearer {}",
+                    identity.bearer().await.map_err(|_| Error::Unavailable)?
+                ),
+            ),
+            ("x-studio-actor-id", member.to_string()),
+            ("x-studio-organization-id", organization.to_string()),
+            ("x-studio-conversation-id", organization.to_string()),
+            ("x-studio-operation-id", operation.to_string()),
+        ] {
+            let mut value: tonic::metadata::MetadataValue<_> =
+                value.parse().map_err(|_| Error::Unavailable)?;
+            value.set_sensitive(true);
+            request.metadata_mut().insert(key, value);
+        }
+        let mut client = Grpc::new(self.channel().await?);
+        client.ready().await.map_err(|_| Error::Unavailable)?;
+        let path = http::uri::PathAndQuery::try_from(format!("/openshell.v1.OpenShell/{method}"))
+            .map_err(|_| Error::NotConfigured)?;
+        let response = client
+            .unary(request, path, RawCodec)
+            .await
+            .map_err(|status| Error::Status(status.code()))?;
+        wire::decode(response_name, &response.into_inner()).map_err(|_| Error::Unavailable)
+    }
+
+    /// Create an exact library profile, then store credentials and refresh material at the gateway.
+    pub async fn connect_provider(
+        &self,
+        name: &str,
+        resolved: &Resolved,
+        credentials: BTreeMap<String, String>,
+        material: BTreeMap<String, String>,
+        expires_at: Option<i64>,
+        revision: i64,
+        member: Uuid,
+        organization: Uuid,
+    ) -> Result<(), Error> {
+        let fingerprint = Sha256::digest(
+            serde_json::to_vec(&(&resolved.profile, &resolved.config, &credentials, &material))
+                .map_err(|_| Error::NotConfigured)?,
+        );
+        let nonce = format!("{name}:{revision}:{}", hex::encode(fingerprint));
+        let profile = resolved.profile["id"]
+            .as_str()
+            .ok_or(Error::NotConfigured)?;
+        match self
+            .provider_rpc(
+                "GetProviderProfile",
+                "GetProviderProfileRequest",
+                "ProviderProfileResponse",
+                json!({"id":profile}),
+                &nonce,
+                member,
+                organization,
+            )
+            .await
+        {
+            Ok(mut existing) => {
+                let version = existing["profile"]["resourceVersion"].as_u64().or_else(|| {
+                    existing["profile"]["resourceVersion"]
+                        .as_str()?
+                        .parse()
+                        .ok()
+                });
+                if let Some(object) = existing["profile"].as_object_mut() {
+                    for key in ["resourceVersion", "source", "scope"] {
+                        object.remove(key);
+                    }
+                }
+                let bytes = wire::encode("ProviderProfile", &existing["profile"])
+                    .map_err(|_| Error::Unavailable)?;
+                if existing["profile"]["annotations"]["system.provider-execution-scope"]
+                    .as_str()
+                    .unwrap_or("process")
+                    != resolved.execution_scope.as_str()
+                {
+                    return Err(Error::ExecutionScopeMismatch);
+                }
+                if existing["profile"]["annotations"] != resolved.profile["annotations"] {
+                    return Err(Error::NotConfigured);
+                }
+                if wire::is_previous_codex_profile(&bytes, resolved.execution_scope)
+                    .map_err(|_| Error::Unavailable)?
+                {
+                    let version = version
+                        .filter(|version| *version > 0)
+                        .ok_or(Error::Unavailable)?;
+                    let result = self.provider_rpc(
+                        "UpdateProviderProfiles", "UpdateProviderProfilesRequest",
+                        "UpdateProviderProfilesResponse",
+                        json!({"id":profile,"expectedResourceVersion":version,"profile":{"profile":resolved.profile}}),
+                        &nonce, member, organization,
+                    ).await?;
+                    if result["updated"] != true {
+                        return Err(Error::Unavailable);
+                    }
+                } else {
+                    wire::validate_profile_for_scope(&bytes, resolved.execution_scope)
+                        .map_err(|_| Error::Unavailable)?;
+                }
+            }
+            Err(Error::Status(tonic::Code::NotFound)) => {
+                let result = self
+                    .provider_rpc(
+                        "ImportProviderProfiles",
+                        "ImportProviderProfilesRequest",
+                        "ImportProviderProfilesResponse",
+                        json!({"profiles":[{"profile":resolved.profile}]}),
+                        &nonce,
+                        member,
+                        organization,
+                    )
+                    .await?;
+                if result["imported"] != true {
+                    return Err(Error::Unavailable);
+                }
+            }
+            Err(error) => return Err(error),
+        }
+        let unmanaged_expiry = material.is_empty().then_some(expires_at).flatten();
+        if unmanaged_expiry.is_some()
+            && let Some(refresh) = &resolved.refresh
+        {
+            match self
+                .provider_rpc(
+                    "DeleteProviderRefresh",
+                    "DeleteProviderRefreshRequest",
+                    "DeleteProviderRefreshResponse",
+                    json!({"provider":name,"credentialKey":refresh.credential,"allowMissing":true}),
+                    &nonce,
+                    member,
+                    organization,
+                )
+                .await
+            {
+                Ok(_) | Err(Error::Status(tonic::Code::NotFound)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let expirations = unmanaged_expiry
+            .map(|expiry| {
+                let timestamp = chrono::DateTime::from_timestamp(expiry, 0)
+                    .ok_or(Error::NotConfigured)?
+                    .to_rfc3339();
+                Ok::<_, Error>(
+                    credentials
+                        .keys()
+                        .map(|key| (key.clone(), json!(timestamp)))
+                        .collect::<serde_json::Map<_, _>>(),
+                )
+            })
+            .transpose()?;
+        let provider = json!({"metadata":{"name":name},"type":profile,"profileWorkspace":self.workspace,"credentials":credentials,"config":resolved.config});
+        let update = |mut provider: Value| {
+            provider["type"] = json!("");
+            let mut body = json!({"provider":provider});
+            if let Some(expirations) = &expirations {
+                body["credentialExpirationTimes"] = json!(expirations);
+            }
+            body
+        };
+        match self
+            .provider_rpc(
+                "CreateProvider",
+                "CreateProviderRequest",
+                "ProviderResponse",
+                json!({"provider":provider}),
+                &nonce,
+                member,
+                organization,
+            )
+            .await
+        {
+            Ok(_) => {
+                if expirations.is_some() {
+                    self.provider_rpc(
+                        "UpdateProvider",
+                        "UpdateProviderRequest",
+                        "ProviderResponse",
+                        update(provider.clone()),
+                        &nonce,
+                        member,
+                        organization,
+                    )
+                    .await?;
+                }
+            }
+            Err(Error::Status(tonic::Code::AlreadyExists)) => {
+                self.provider_rpc(
+                    "UpdateProvider",
+                    "UpdateProviderRequest",
+                    "ProviderResponse",
+                    update(provider),
+                    &nonce,
+                    member,
+                    organization,
+                )
+                .await?;
+            }
+            Err(error) => return Err(error),
+        }
+        if let Some(refresh) = resolved.refresh.as_ref().filter(|_| !material.is_empty()) {
+            let mut input = json!({"provider":name,"credentialKey":refresh.credential,"strategy":refresh.strategy,"material":material,"secretMaterialKeys":refresh.material});
+            if let Some(expiry) = expires_at {
+                input["expirationTime"] = json!(
+                    chrono::DateTime::from_timestamp(expiry, 0)
+                        .ok_or(Error::NotConfigured)?
+                        .to_rfc3339()
+                );
+            }
+            self.provider_rpc(
+                "ConfigureProviderRefresh",
+                "ConfigureProviderRefreshRequest",
+                "ConfigureProviderRefreshResponse",
+                input,
+                &nonce,
+                member,
+                organization,
+            )
+            .await?;
+            if expires_at.is_none_or(|expiry| expiry <= chrono::Utc::now().timestamp()) {
+                self.provider_rpc(
+                    "RotateProviderCredential",
+                    "RotateProviderCredentialRequest",
+                    "RotateProviderCredentialResponse",
+                    json!({"provider":name,"credentialKey":refresh.credential}),
+                    &nonce,
+                    member,
+                    organization,
+                )
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn revoke_provider(
+        &self,
+        name: &str,
+        profile: &str,
+        revision: i64,
+        member: Uuid,
+        organization: Uuid,
+    ) -> Result<(), Error> {
+        let nonce = format!("{name}:{revision}:revoke");
+        self.delete(name, member, organization).await?;
+        self.provider_rpc(
+            "DeleteProviderProfile",
+            "DeleteProviderProfileRequest",
+            "DeleteProviderProfileResponse",
+            json!({"id":profile,"allowMissing":true}),
+            &nonce,
+            member,
+            organization,
+        )
+        .await?;
+        Ok(())
+    }
+}

@@ -15,3 +15,17 @@ export function agentDeliveryError(events, actorId) {
   }
   return "";
 }
+
+/** Chief's authorized transcript reports terminal failures without exposing upstream details. */
+export function agentResponseError(events) {
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index];
+    if (["turn.started", "turn.completed", "turn.cancelled", "session.completed"].includes(event.type)) return "";
+    if (["turn.failed", "session.failed"].includes(event.type)) {
+      return ["MODEL_CALL_FAILED", "MODEL_SELECTION_FAILED"].includes(event.data?.code)
+        ? "Chief couldn’t get a response from the selected model. Try again."
+        : "Chief couldn’t complete this reply. Try again.";
+    }
+  }
+  return "";
+}

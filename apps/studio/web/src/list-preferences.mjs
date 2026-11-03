@@ -1,11 +1,11 @@
 export const LIST_LAYOUT_KEY = 'studio.artifact-layout';
-export const normalizeListLayout = value => ['grid', 'list', 'cloud'].includes(value) ? value : 'cloud';
-export function readListLayout(storage) {
-  try { return normalizeListLayout(storage?.getItem(LIST_LAYOUT_KEY)); }
-  catch { return 'cloud'; }
+export const normalizeListLayout = (value, fallback = 'cloud') => ['grid', 'list', 'cloud', 'table'].includes(value) ? value : fallback;
+export function readListLayout(storage, key = LIST_LAYOUT_KEY, fallback = 'cloud') {
+  try { return normalizeListLayout(storage?.getItem(key), fallback); }
+  catch { return fallback; }
 }
-export function saveListLayout(storage, value) {
-  if (!['grid', 'list', 'cloud'].includes(value)) return false;
-  try { storage.setItem(LIST_LAYOUT_KEY, value); return true; }
+export function saveListLayout(storage, value, key = LIST_LAYOUT_KEY) {
+  if (!['grid', 'list', 'cloud', 'table'].includes(value)) return false;
+  try { storage.setItem(key, value); return true; }
   catch { return false; }
 }

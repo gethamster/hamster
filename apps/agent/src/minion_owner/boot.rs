@@ -100,6 +100,34 @@ pub fn write_knowledge(files: &Files, bundle: &Value) -> Result<bool> {
     Ok(written)
 }
 
+/// Writes a thread's code checkpoint under `code/`: System's receipt and each part,
+/// checked against its own digest. The entry's restore verifies the whole archive.
+pub fn write_code_checkpoint(files: &Files, receipt: &Value, parts: &[Value]) -> Result<()> {
+    use base64::Engine;
+    use sha2::Digest;
+    let count = receipt["parts"].as_u64().context("checkpoint part count")?;
+    anyhow::ensure!(
+        (1..=crate::code_checkpoint::MAX_PARTS as u64).contains(&count)
+            && parts.len() as u64 == count,
+        "checkpoint part count differs"
+    );
+    let root = files.path("code");
+    std::fs::create_dir_all(&root)?;
+    for (index, part) in parts.iter().enumerate() {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(part["data"].as_str().context("checkpoint part data")?)?;
+        anyhow::ensure!(
+            bytes.len() <= crate::code_checkpoint::PART_BYTES
+                && Some(format!("{:x}", sha2::Sha256::digest(&bytes)).as_str())
+                    == part["sha256"].as_str(),
+            "checkpoint part {index} is corrupt"
+        );
+        std::fs::write(root.join(format!("part-{index:04}")), bytes)?;
+    }
+    std::fs::write(root.join("checkpoint.json"), serde_json::to_vec(receipt)?)?;
+    Ok(())
+}
+
 /// A private directory of boot files, removed when dropped.
 pub struct Files {
     directory: PathBuf,
@@ -107,6 +135,15 @@ pub struct Files {
 }
 
 impl Files {
+    /// An empty private directory, for evals of what the owner places in a boot.
+    #[cfg(test)]
+    pub fn scratch(directory: PathBuf) -> Self {
+        std::fs::create_dir_all(&directory).unwrap();
+        Self {
+            directory,
+            names: vec![],
+        }
+    }
     /// Upload order; `ready` is always last.
     pub fn names(&self) -> &[&'static str] {
         &self.names
@@ -151,39 +188,6 @@ fn model_relay_environment(config: &ExecutionConfig) -> String {
     .iter()
     .map(|(name, value)| format!("{name}={}\n", shell_quote(value)))
     .collect()
-}
-
-/// The owner's private copy of a member's Codex sign-in, collected once from System.
-/// Returns the sign-in to place in a thread's first generation, if the member has one.
-pub fn codex_sign_in(
-    root: &std::path::Path,
-    member: &str,
-    activation: &Value,
-) -> Result<Option<Vec<u8>>> {
-    anyhow::ensure!(uuid::Uuid::parse_str(member).is_ok(), "invalid member");
-    let directory = root.join("credentials").join(member);
-    let revision = activation["codexRevision"].as_i64().unwrap_or(0);
-    if revision == 0 {
-        let _ = std::fs::remove_dir_all(&directory);
-        return Ok(None);
-    }
-    if let Some(auth) = activation["codexAuth"].as_str() {
-        use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&directory)?;
-        private_file(&directory.join("codex-auth.json"), auth.as_bytes())?;
-        private_file(
-            &directory.join("codex-revision"),
-            revision.to_string().as_bytes(),
-        )?;
-    }
-    let stored = std::fs::read_to_string(directory.join("codex-revision")).unwrap_or_default();
-    if stored.trim() != revision.to_string() {
-        return Ok(None);
-    }
-    Ok(Some(std::fs::read(directory.join("codex-auth.json"))?))
 }
 
 /// Public material the private ingress uses to verify Studio for one generation.
@@ -239,12 +243,7 @@ fn repository_environment(activation: &Value) -> String {
     environment
 }
 
-pub fn prepare(
-    config: &Config,
-    binding: &Binding,
-    activation: &Value,
-    codex: Option<&[u8]>,
-) -> Result<Files> {
+pub fn prepare(config: &Config, binding: &Binding, activation: &Value) -> Result<Files> {
     let key = activation["key"].as_str().context("activation key")?;
     let system: system_identity::Principal =
         serde_json::from_value(activation["systemPrincipal"].clone())?;
@@ -304,11 +303,6 @@ pub fn prepare(
     private_file(&files.path("binding.json"), &serde_json::to_vec(binding)?)?;
     private_file(&files.path("minion.env"), environment.as_bytes())?;
     let mut names = vec!["binding.json", "minion.env"];
-    if let Some(codex) = codex {
-        // Uploaded once per sandbox; Codex refreshes its sign-in there afterwards.
-        private_file(&files.path("codex-auth.json"), codex)?;
-        names.push("codex-auth.json");
-    }
     private_file(
         &files.path("ready"),
         binding.generation.to_string().as_bytes(),

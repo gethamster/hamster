@@ -1,0 +1,539 @@
+use super::*;
+use axum::{
+    Json,
+    extract::{Path, State},
+    response::Response,
+};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+
+static MUTATIONS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+pub(super) async fn guard() -> AppResult<tokio::sync::SemaphorePermit<'static>> {
+    MUTATIONS
+        .acquire()
+        .await
+        .map_err(|_| AppError::Unavailable("Providers are unavailable.".into()))
+}
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Create {
+    pub(super) operation_id: Uuid,
+    pub(super) library_id: String,
+    pub(super) method: String,
+    pub(super) scope: String,
+    pub(super) name: String,
+    pub(super) values: BTreeMap<String, String>,
+}
+pub(super) async fn authorize_scope(
+    state: &AppState,
+    user: &CurrentUser,
+    scope: &str,
+) -> AppResult<()> {
+    match scope {
+        "personal" => Ok(()),
+        "instance" if instance_admin(state, user).await? => Ok(()),
+        _ => Err(AppError::Forbidden),
+    }
+}
+pub(super) async fn create(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Json(args): Json<Create>,
+) -> AppResult<Response> {
+    reject_oauth_fields(&args.library_id, &args.method)?;
+    create_connection(&state, &user, args).await
+}
+
+pub(super) fn reject_oauth_fields(library: &str, method: &str) -> AppResult<()> {
+    let entry = system_provider_library::entry(library).ok_or(AppError::NotFound)?;
+    let method = entry
+        .methods
+        .iter()
+        .find(|item| item.id == method)
+        .ok_or(AppError::Forbidden)?;
+    if method.flow == "oauth" {
+        return Err(invalid("Use Sign in to connect this provider."));
+    }
+    Ok(())
+}
+
+enum CredentialSource {
+    Form,
+    OAuth,
+}
+impl CredentialSource {
+    fn prepare(
+        &self,
+        library: &str,
+        method: &str,
+        values: &BTreeMap<String, String>,
+    ) -> AppResult<credentials::Prepared> {
+        match self {
+            Self::Form => credentials::prepare(library, method, values),
+            Self::OAuth => credentials::prepare_oauth(library, method, values),
+        }
+    }
+}
+pub(super) async fn create_connection(
+    state: &AppState,
+    user: &CurrentUser,
+    args: Create,
+) -> AppResult<Response> {
+    create_with_source(state, user, args, CredentialSource::Form).await
+}
+pub(super) async fn create_oauth_connection(
+    state: &AppState,
+    user: &CurrentUser,
+    args: Create,
+) -> AppResult<Response> {
+    create_with_source(state, user, args, CredentialSource::OAuth).await
+}
+async fn create_with_source(
+    state: &AppState,
+    user: &CurrentUser,
+    args: Create,
+    source: CredentialSource,
+) -> AppResult<Response> {
+    let _guard = guard().await?;
+    authorize_scope(state, user, &args.scope).await?;
+    import_legacy(&state.pool, user.user_id).await?;
+    if args.name.trim().is_empty() || args.name.len() > 120 {
+        return Err(invalid("Enter a provider name."));
+    }
+    let prepared = source.prepare(&args.library_id, &args.method, &args.values)?;
+    let entry = system_provider_library::entry(&args.library_id).ok_or(AppError::NotFound)?;
+    let id = args.operation_id;
+    let name = system_provider_library::connection_name(&id.simple().to_string());
+    let profile = system_provider_library::profile_name(&id.simple().to_string());
+    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,created_by,label,provider_name,profile_name,public_config) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT(id) DO NOTHING")
+        .bind(id).bind(tenant()?).bind(&args.library_id).bind(&args.method).bind(entry.slot).bind(&args.scope)
+        .bind((args.scope=="personal").then_some(user.user_id)).bind(user.user_id).bind(args.name.trim()).bind(name).bind(profile)
+        .bind(serde_json::to_value(&prepared.public).map_err(|_|AppError::Forbidden)?).execute(&state.pool).await?;
+    let mut tx = state.pool.begin().await?;
+    let row = sqlx::query("SELECT * FROM provider_connections WHERE id=$1 FOR UPDATE")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if row.get::<String, _>("tenant_id") != tenant()?
+        || row.get::<Option<Uuid>, _>("created_by") != Some(user.user_id)
+        || row.get::<String, _>("library_id") != args.library_id
+        || row.get::<String, _>("scope") != args.scope
+        || row.get::<String, _>("method") != args.method
+        || row.get::<String, _>("label") != args.name.trim()
+        || row.get::<Value, _>("public_config") != json!(prepared.public)
+        || matches!(
+            row.get::<String, _>("state").as_str(),
+            "revoked" | "revoking"
+        )
+    {
+        return Err(AppError::Conflict(
+            "Provider operation identity was reused.".into(),
+        ));
+    }
+    let new = row.get::<String, _>("state") != "active";
+    if new {
+        connect(state, user.user_id, &row, prepared).await?;
+    }
+    tx.commit().await?;
+    if new {
+        activate(state, id, false).await?;
+    }
+    let row = sqlx::query("SELECT * FROM provider_connections WHERE id=$1")
+        .bind(id)
+        .fetch_one(&state.pool)
+        .await?;
+    Ok(routes::response(repository::projection(&row, true)))
+}
+pub(super) async fn connect(
+    state: &AppState,
+    actor: Uuid,
+    row: &PgRow,
+    prepared: credentials::Prepared,
+) -> AppResult<()> {
+    let id = row.get::<Uuid, _>("id").simple().to_string();
+    let resolved = system_provider_library::resolve_for_scope(
+        &row.get::<String, _>("library_id"),
+        &row.get::<String, _>("method"),
+        &id,
+        &prepared.public,
+        execution_scope()?,
+    )
+    .map_err(invalid)?;
+    let name = system_provider_library::connection_name(&id);
+    let org = match row.get::<Option<Uuid>, _>("org_id") {
+        Some(org) => org,
+        None => context_org(&state.pool, actor).await?,
+    };
+    let access = crate::sandbox_access::SandboxAccess::from_env()
+        .ok_or_else(|| AppError::Unavailable("OpenShell is unavailable.".into()))?;
+    access
+        .connect_provider(
+            &name,
+            &resolved,
+            prepared.credentials,
+            prepared.material,
+            prepared.expires_at,
+            row.get("revision"),
+            actor,
+            org,
+        )
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error,"provider connection failed");
+            if matches!(error, crate::sandbox_access::Error::ExecutionScopeMismatch) {
+                return AppError::Unavailable("This provider uses a different execution scope. Disconnect it and create a new connection for this installation.".into());
+            }
+            AppError::Unavailable(
+                "Could not connect this provider. Check the credentials and retry.".into(),
+            )
+        })
+}
+pub(super) async fn select(state: &AppState, id: Uuid) -> AppResult<()> {
+    activate(state, id, false).await
+}
+pub(super) async fn activate_migrated(state: &AppState, id: Uuid) -> AppResult<()> {
+    activate(state, id, true).await
+}
+async fn activate(state: &AppState, id: Uuid, preserve_selection: bool) -> AppResult<()> {
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(734901)")
+        .execute(&mut *tx)
+        .await?;
+    let row = sqlx::query("SELECT * FROM provider_connections WHERE id=$1 FOR UPDATE")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if matches!(
+        row.get::<String, _>("state").as_str(),
+        "revoked" | "revoking"
+    ) {
+        return Err(AppError::Conflict("Provider was disconnected.".into()));
+    }
+    if preserve_selection {
+        let selected: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM provider_connections WHERE tenant_id=$1 AND slot=$2 AND scope=$3 AND owner_user_id IS NOT DISTINCT FROM $4 AND org_id IS NOT DISTINCT FROM $5 AND selected AND id<>$6)")
+            .bind(row.get::<String,_>("tenant_id")).bind(row.get::<String,_>("slot")).bind(row.get::<String,_>("scope"))
+            .bind(row.get::<Option<Uuid>,_>("owner_user_id")).bind(row.get::<Option<Uuid>,_>("org_id")).bind(id).fetch_one(&mut *tx).await?;
+        if selected {
+            tx.commit().await?;
+            return Ok(());
+        }
+    }
+    sqlx::query("UPDATE provider_connections SET selected=false WHERE tenant_id=$1 AND slot=$2 AND scope=$3 AND owner_user_id IS NOT DISTINCT FROM $4 AND org_id IS NOT DISTINCT FROM $5 AND selected")
+        .bind(row.get::<String,_>("tenant_id")).bind(row.get::<String,_>("slot")).bind(row.get::<String,_>("scope"))
+        .bind(row.get::<Option<Uuid>,_>("owner_user_id")).bind(row.get::<Option<Uuid>,_>("org_id")).execute(&mut *tx).await?;
+    sqlx::query(
+        "UPDATE provider_connections SET state='active',selected=true,updated_at=now() WHERE id=$1",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    changed(&mut tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn changed(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> AppResult<()> {
+    sqlx::query("UPDATE team_delivery_environments SET provider_revision=provider_revision+1")
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("UPDATE team_workspaces SET provider_revision=provider_revision+1")
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Replace {
+    pub(super) revision: i64,
+    pub(super) values: BTreeMap<String, String>,
+    pub(super) scope: Option<String>,
+}
+pub(super) async fn replace(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+    Json(args): Json<Replace>,
+) -> AppResult<Response> {
+    let row = sqlx::query(
+        "SELECT library_id,method FROM provider_connections WHERE id=$1 AND tenant_id=$2",
+    )
+    .bind(id)
+    .bind(tenant()?)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    reject_oauth_fields(
+        &row.get::<String, _>("library_id"),
+        &row.get::<String, _>("method"),
+    )?;
+    replace_connection(&state, &user, id, args).await
+}
+
+pub(super) async fn replace_connection(
+    state: &AppState,
+    user: &CurrentUser,
+    id: Uuid,
+    args: Replace,
+) -> AppResult<Response> {
+    replace_with_source(state, user, id, args, CredentialSource::Form).await
+}
+pub(super) async fn replace_oauth_connection(
+    state: &AppState,
+    user: &CurrentUser,
+    id: Uuid,
+    args: Replace,
+) -> AppResult<Response> {
+    replace_with_source(state, user, id, args, CredentialSource::OAuth).await
+}
+async fn replace_with_source(
+    state: &AppState,
+    user: &CurrentUser,
+    id: Uuid,
+    args: Replace,
+    source: CredentialSource,
+) -> AppResult<Response> {
+    let _guard = guard().await?;
+    let before = sqlx::query("SELECT * FROM provider_connections WHERE id=$1 AND tenant_id=$2")
+        .bind(id)
+        .bind(tenant()?)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if !repository::can_manage(state, user, &before).await? {
+        return Err(AppError::Forbidden);
+    }
+    if before.get::<i64, _>("revision") != args.revision
+        || matches!(
+            before.get::<String, _>("state").as_str(),
+            "revoked" | "revoking"
+        )
+    {
+        return Err(AppError::Conflict("Reload the changed provider.".into()));
+    }
+    let old_scope = before.get::<String, _>("scope");
+    let scope = args.scope.as_deref().unwrap_or(&old_scope);
+    authorize_scope(state, user, scope).await?;
+    let prepared = source.prepare(
+        &before.get::<String, _>("library_id"),
+        &before.get::<String, _>("method"),
+        &args.values,
+    )?;
+    let legacy = before.get::<Option<String>, _>("legacy_kind").is_some();
+    if !legacy && scope != old_scope {
+        return Err(invalid("Create a new provider to change who can use it."));
+    }
+    if !legacy && before.get::<Value, _>("public_config") != json!(prepared.public) {
+        return Err(invalid(
+            "Create a new provider to change its endpoint or account.",
+        ));
+    }
+    if legacy {
+        let draining = begin_drain(state, &before, "pending").await?;
+        drop(_guard);
+        if !delete_drained(state, user, &draining).await? {
+            return Ok(routes::response(repository::projection(&draining, true)));
+        }
+        let _guard = guard().await?;
+        return save_replacement(state, user, &draining, prepared, scope).await;
+    }
+    save_replacement(state, user, &before, prepared, scope).await
+}
+
+async fn save_replacement(
+    state: &AppState,
+    user: &CurrentUser,
+    before: &PgRow,
+    prepared: credentials::Prepared,
+    scope: &str,
+) -> AppResult<Response> {
+    let id: Uuid = before.get("id");
+    let mut tx = state.pool.begin().await?;
+    let row = sqlx::query("SELECT * FROM provider_connections WHERE id=$1 FOR UPDATE")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if row.get::<i64, _>("revision") != before.get::<i64, _>("revision")
+        || matches!(
+            row.get::<String, _>("state").as_str(),
+            "revoked" | "revoking"
+        )
+    {
+        return Err(AppError::Conflict("Reload the changed provider.".into()));
+    }
+    if !repository::can_manage(state, user, &row).await? {
+        return Err(AppError::Forbidden);
+    }
+    let config = json!(prepared.public);
+    connect(state, user.user_id, &row, prepared).await?;
+    clear_legacy(&mut tx, user, &row).await?;
+    sqlx::query("UPDATE provider_connections SET provider_name=$2,profile_name=$3,public_config=$4,scope=$5,owner_user_id=$6,org_id=NULL,selected=false,legacy_kind=NULL,revision=revision+1,updated_at=now() WHERE id=$1")
+        .bind(id).bind(system_provider_library::connection_name(&id.simple().to_string())).bind(system_provider_library::profile_name(&id.simple().to_string()))
+        .bind(config).bind(scope).bind((scope=="personal").then_some(user.user_id)).execute(&mut *tx).await?;
+    tx.commit().await?;
+    activate(state, id, false).await?;
+    let row = sqlx::query("SELECT * FROM provider_connections WHERE id=$1")
+        .bind(id)
+        .fetch_one(&state.pool)
+        .await?;
+    Ok(routes::response(repository::projection(&row, true)))
+}
+
+/// Publish the deselection before waiting for OpenShell's attachment drain.
+/// A retry of a revocation resumes the same revision rather than re-notifying every owner.
+async fn begin_drain(state: &AppState, before: &PgRow, phase: &str) -> AppResult<PgRow> {
+    let mut tx = state.pool.begin().await?;
+    let row = sqlx::query("SELECT * FROM provider_connections WHERE id=$1 FOR UPDATE")
+        .bind(before.get::<Uuid, _>("id"))
+        .fetch_one(&mut *tx)
+        .await?;
+    if row.get::<i64, _>("revision") != before.get::<i64, _>("revision") {
+        return Err(AppError::Conflict("Reload the changed provider.".into()));
+    }
+    let current: String = row.get("state");
+    let staged_reconnect = phase == "pending"
+        && current == "pending"
+        && !row.get::<bool, _>("selected")
+        && row.get::<i64, _>("revision") > 1
+        && row.get::<Option<String>, _>("legacy_kind").is_some();
+    if current == "revoked" || (phase == "revoking" && current == "revoking") || staged_reconnect {
+        tx.commit().await?;
+        return Ok(row);
+    }
+    if current == "revoking" {
+        return Err(AppError::Conflict("Provider is disconnecting.".into()));
+    }
+    let row = sqlx::query("UPDATE provider_connections SET state=$2,selected=false,revision=revision+1,updated_at=now() WHERE id=$1 RETURNING *")
+        .bind(row.get::<Uuid, _>("id")).bind(phase).fetch_one(&mut *tx).await?;
+    changed(&mut tx).await?;
+    tx.commit().await?;
+    Ok(row)
+}
+
+/// Every retry rechecks the initiating user's authority. No row transaction or
+/// mutation permit survives the delay, so the owner can detach this provider.
+async fn delete_drained(state: &AppState, user: &CurrentUser, draining: &PgRow) -> AppResult<bool> {
+    use std::time::Duration;
+    use studio_identity::sandbox_access::Error;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(40);
+    loop {
+        let attempt = async {
+            let _guard = guard().await?;
+            let row =
+                sqlx::query("SELECT * FROM provider_connections WHERE id=$1 AND tenant_id=$2")
+                    .bind(draining.get::<Uuid, _>("id"))
+                    .bind(tenant()?)
+                    .fetch_one(&state.pool)
+                    .await?;
+            if row.get::<i64, _>("revision") != draining.get::<i64, _>("revision")
+                || row.get::<String, _>("state") != draining.get::<String, _>("state")
+            {
+                return Err(AppError::Conflict("Reload the changed provider.".into()));
+            }
+            if !repository::can_manage(state, user, &row).await? {
+                return Err(AppError::Forbidden);
+            }
+            if row.get::<Option<String>, _>("legacy_kind").as_deref() == Some("codex") {
+                return Ok(Ok(()));
+            }
+            let access = crate::sandbox_access::SandboxAccess::from_env()
+                .ok_or_else(|| AppError::Unavailable("OpenShell is unavailable.".into()))?;
+            let org = match row.get::<Option<Uuid>, _>("org_id") {
+                Some(org) => org,
+                None => context_org(&state.pool, user.user_id).await?,
+            };
+            let name: String = row.get("provider_name");
+            let result = if row.get::<Option<String>, _>("legacy_kind").is_some() {
+                access.delete(&name, user.user_id, org).await
+            } else {
+                access
+                    .revoke_provider(
+                        &name,
+                        &row.get::<String, _>("profile_name"),
+                        row.get("revision"),
+                        user.user_id,
+                        org,
+                    )
+                    .await
+            };
+            Ok::<Result<(), Error>, AppError>(result)
+        };
+        match tokio::time::timeout_at(deadline, attempt).await {
+            Ok(Ok(Ok(()))) => return Ok(true),
+            Ok(Ok(Err(Error::Status(tonic::Code::FailedPrecondition)))) => {}
+            Ok(Ok(Err(error))) => {
+                tracing::warn!(%error, "provider deletion failed");
+                return Err(AppError::Unavailable(
+                    "Could not disconnect this provider. Retry the action.".into(),
+                ));
+            }
+            Ok(Err(error)) => return Err(error),
+            Err(_) => return Ok(false),
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Ok(false);
+        }
+        tokio::time::sleep_until(
+            (tokio::time::Instant::now() + Duration::from_secs(2)).min(deadline),
+        )
+        .await;
+    }
+}
+
+async fn clear_legacy(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user: &CurrentUser,
+    row: &PgRow,
+) -> AppResult<()> {
+    match row.get::<Option<String>, _>("legacy_kind").as_deref() {
+        Some("claude") => {
+            sqlx::query(
+                "UPDATE member_coding_subscriptions SET claude_saved_at=NULL WHERE user_id=$1",
+            )
+            .bind(user.user_id)
+            .execute(&mut **tx)
+            .await?;
+        }
+        Some("codex") => {
+            sqlx::query("UPDATE member_coding_subscriptions SET codex_saved_at=NULL,codex_handoff=NULL,codex_revision=codex_revision+1 WHERE user_id=$1")
+                .bind(user.user_id).execute(&mut **tx).await?;
+        }
+        Some("model") => {
+            sqlx::query("UPDATE model_connections SET state='revoked',is_default=false,revision=revision+1 WHERE id=$1")
+                .bind(row.get::<Uuid, _>("id")).execute(&mut **tx).await?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub(super) async fn revoke(state: &AppState, user: &CurrentUser, before: PgRow) -> AppResult<()> {
+    let guard = guard().await?;
+    let draining = begin_drain(state, &before, "revoking").await?;
+    drop(guard);
+    if draining.get::<String, _>("state") == "revoked"
+        || !delete_drained(state, user, &draining).await?
+    {
+        return Ok(());
+    }
+    let _guard = self::guard().await?;
+    let mut tx = state.pool.begin().await?;
+    let row = sqlx::query("SELECT * FROM provider_connections WHERE id=$1 FOR UPDATE")
+        .bind(draining.get::<Uuid, _>("id"))
+        .fetch_one(&mut *tx)
+        .await?;
+    if row.get::<i64, _>("revision") != draining.get::<i64, _>("revision")
+        || row.get::<String, _>("state") != "revoking"
+    {
+        return Err(AppError::Conflict("Reload the changed provider.".into()));
+    }
+    if !repository::can_manage(state, user, &row).await? {
+        return Err(AppError::Forbidden);
+    }
+    clear_legacy(&mut tx, user, &row).await?;
+    sqlx::query("UPDATE provider_connections SET state='revoked',updated_at=now() WHERE id=$1")
+        .bind(row.get::<Uuid, _>("id"))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}

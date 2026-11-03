@@ -42,7 +42,7 @@ type PanelProps = {
   hidden?: boolean;
   contentWidth?: "standard" | "wide" | "full" | "conversation";
   /** "page" blends the pane into the page (no fill or border at rest), for a workspace's main pane. */
-  surface?: "panel" | "page";
+  surface?: "panel" | "page" | "plain";
   /** Pixel constraints; defaults are 240px wide, 180px tall, and no maximum. */
   minWidth?: number;
   maxWidth?: number;

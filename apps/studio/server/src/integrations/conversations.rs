@@ -36,7 +36,6 @@ pub fn router() -> Router<AppState> {
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum ChiefScope {
-    Organization,
     Personal,
 }
 
@@ -59,6 +58,7 @@ struct Message {
 #[serde(rename_all = "camelCase")]
 struct StreamQuery {
     start_index: Option<i64>,
+    session_id: Option<String>,
     include_tail_index: Option<u8>,
 }
 
@@ -81,7 +81,6 @@ pub struct Conversation {
 impl Conversation {
     fn projection(&self) -> Value {
         let scope = match self.thread {
-            Some(id) if id == self.org && self.project.is_none() => Some("organization"),
             None => Some("personal"),
             _ => None,
         };
@@ -94,8 +93,14 @@ pub async fn load(
     id: Uuid,
     action: &str,
 ) -> AppResult<Conversation> {
-    let row=sqlx::query("SELECT c.id,c.org_id,c.thread_id,c.project_id,c.harness_session_id,c.application_id,c.runtime_url,c.application_revision,c.execution_tenant,c.execution_project,p.backend_tenant_id,p.backend_project_id,b.external_grant_id AS native_external_grant,b.root_session_id AS native_external_root,b.actor_id AS native_external_actor FROM agent_conversations c LEFT JOIN projects p ON p.id=c.project_id AND p.org_id=c.org_id LEFT JOIN intelligence_external_native_sessions b ON b.conversation_id=c.id WHERE c.id=$1").bind(id).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
+    let row=sqlx::query("SELECT c.id,c.org_id,c.creator_id,c.thread_id,c.project_id,c.harness_session_id,c.application_id,c.runtime_url,c.application_revision,c.execution_tenant,c.execution_project,p.backend_tenant_id,p.backend_project_id,b.external_grant_id AS native_external_grant,b.root_session_id AS native_external_root,b.actor_id AS native_external_actor FROM agent_conversations c LEFT JOIN projects p ON p.id=c.project_id AND p.org_id=c.org_id LEFT JOIN intelligence_external_native_sessions b ON b.conversation_id=c.id WHERE c.id=$1").bind(id).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
     let org = row.get("org_id");
+    let creator: Uuid = row.get("creator_id");
+    let thread: Option<Uuid> = row.get("thread_id");
+    // Chief belongs to its user. Team participation belongs to thread conversations.
+    if (thread.is_none() || thread == Some(org)) && creator != actor {
+        return Err(AppError::Forbidden);
+    }
     // Shared participation never grants access to the coordinating transcript.
     if let Some(owner) =
         sqlx::query_scalar::<_, Uuid>("SELECT actor_id FROM team_work WHERE conversation_id=$1")
@@ -107,6 +112,9 @@ pub async fn load(
         return Err(AppError::Forbidden);
     }
     state.authz.check(actor, org, id, action).await?;
+    if thread == Some(org) {
+        make_chief_private(state, actor, org, id).await?;
+    }
     let native_external_grant: Option<Uuid> = row.get("native_external_grant");
     if let Some(grant) = native_external_grant {
         if row.get::<Uuid, _>("native_external_actor") != actor
@@ -165,7 +173,7 @@ pub async fn load(
     Ok(Conversation {
         id,
         org,
-        thread: row.get("thread_id"),
+        thread: thread.filter(|thread| *thread != org),
         project: row.get("project_id"),
         session: row.get("harness_session_id"),
         tenant,
@@ -180,6 +188,43 @@ pub async fn load(
         },
     })
 }
+/// Convert the former organization-level Chief chat on first authorized use. Its
+/// transcript and runtime identity stay intact; the normal owner grants retain
+/// their parent-policy lineage and shared access is removed atomically.
+async fn make_chief_private(state: &AppState, actor: Uuid, org: Uuid, id: Uuid) -> AppResult<()> {
+    let mut tx = state.pool.begin().await?;
+    let thread: Option<Uuid> =
+        sqlx::query_scalar("SELECT thread_id FROM agent_conversations WHERE id=$1 FOR UPDATE")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if thread == Some(org) {
+        state
+            .authz
+            .grant_owner_in_tx(&mut tx, org, id, actor)
+            .await?;
+        sqlx::query("UPDATE authz_grants SET expires_at=LEAST(coalesce(expires_at,now()),now()) WHERE org_id=$1 AND resource_id=$2 AND (subject_type<>'user' OR subject_id<>$3)")
+            .bind(org).bind(id).bind(actor).execute(&mut *tx).await?;
+        sqlx::query("UPDATE resources SET private=true,updated_at=now(),version=version+1 WHERE org_id=$1 AND id=$2")
+            .bind(org).bind(id).execute(&mut *tx).await?;
+        sqlx::query("UPDATE agent_conversations SET thread_id=NULL WHERE id=$1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        crate::authz::Authorization::bump_in_tx(
+            &mut tx,
+            org,
+            actor,
+            id,
+            "conversation.private",
+            json!({}),
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ListQuery {
@@ -218,6 +263,11 @@ async fn create(
     user: CurrentUser,
     Json(input): Json<Create>,
 ) -> AppResult<Json<Value>> {
+    if input.thread_id == Some(input.org_id) {
+        return Err(AppError::Invalid(
+            "Chief conversations are private; use a thread for team work.".into(),
+        ));
+    }
     let id = match input.scope {
         Some(scope) => create_chief(&state, user.user_id, &input, scope).await?,
         None => {
@@ -248,10 +298,8 @@ async fn create_chief(
         ));
     }
     operations::validate_operation(&input.operation_id)?;
-    let thread = match scope {
-        ChiefScope::Organization => Some(input.org_id),
-        ChiefScope::Personal => None,
-    };
+    let ChiefScope::Personal = scope;
+    let thread = None;
     let project = team_workspace_project(state, input.org_id).await?;
     let previous:Option<Uuid>=sqlx::query_scalar("SELECT id FROM agent_conversations WHERE org_id=$1 AND creator_id=$2 AND creation_operation=$3").bind(input.org_id).bind(actor).bind(&input.operation_id).fetch_optional(&state.pool).await?;
     if let Some(id) = previous {
@@ -263,30 +311,15 @@ async fn create_chief(
         }
         return Ok(id);
     }
-    match scope {
-        ChiefScope::Organization => {
-            ensure_isolated(
-                state,
-                actor,
-                input.org_id,
-                thread,
-                project,
-                &input.operation_id,
-            )
-            .await
-        }
-        ChiefScope::Personal => {
-            ensure(
-                state,
-                actor,
-                input.org_id,
-                None,
-                project,
-                &input.operation_id,
-            )
-            .await
-        }
-    }
+    ensure(
+        state,
+        actor,
+        input.org_id,
+        None,
+        project,
+        &input.operation_id,
+    )
+    .await
 }
 /// Chief serves members from a project's team workspace (ADR 0006). When the
 /// organization has exactly one, Chief panel conversations belong to that project
@@ -449,9 +482,12 @@ async fn message(
     Path(id): Path<Uuid>,
     Json(input): Json<Message>,
 ) -> AppResult<Json<Value>> {
-    Ok(Json(
-        send(&state, user.user_id, id, &input.operation_id, &input.text).await?,
-    ))
+    let started = std::time::Instant::now();
+    let result = send(&state, user.user_id, id, &input.operation_id, &input.text).await;
+    tracing::info!(target: "studio::timing", phase="message_admitted", conversation_id=%id,
+        operation_id=%input.operation_id, success=result.is_ok(),
+        elapsed_ms=started.elapsed().as_secs_f64()*1000.0);
+    result.map(Json)
 }
 pub async fn send(
     state: &AppState,
@@ -565,8 +601,11 @@ async fn send_scoped(
 /// Result of one delivery attempt to the harness.
 enum Upstream {
     Sent(Value),
-    /// The harness no longer has this session (its sandbox was replaced or lost).
-    SessionMissing(String),
+    /// The runtime session cannot accept another turn; the conversation stays durable.
+    SessionUnavailable {
+        session: String,
+        reason: &'static str,
+    },
 }
 async fn send_upstream(
     state: &AppState,
@@ -592,19 +631,13 @@ async fn send_upstream(
     };
     match attempt().await? {
         Upstream::Sent(receipt) => Ok(receipt),
-        Upstream::SessionMissing(session) => {
-            // The transcript is already Studio's; end the lost generation and continue the
+        Upstream::SessionUnavailable { session, reason } => {
+            // The transcript is already Studio's; end the old generation and continue the
             // conversation on a new session seeded with its recent turns.
-            transcripts::end(
-                &state.pool,
-                conversation.id,
-                &session,
-                transcripts::SESSION_MISSING,
-            )
-            .await?;
+            transcripts::end(&state.pool, conversation.id, &session, reason).await?;
             match attempt().await? {
                 Upstream::Sent(receipt) => Ok(receipt),
-                Upstream::SessionMissing(_) => Err(AppError::Unavailable(
+                Upstream::SessionUnavailable { .. } => Err(AppError::Unavailable(
                     "The agent session could not be restored; retry with the same operation ID."
                         .into(),
                 )),
@@ -683,7 +716,10 @@ async fn send_upstream_once(
                 .await?
                 .is_some_and(|generation| generation.replaced(route))
             {
-                return Ok(Upstream::SessionMissing(session));
+                return Ok(Upstream::SessionUnavailable {
+                    session,
+                    reason: transcripts::SANDBOX_REPLACED,
+                });
             }
             Some(session)
         }
@@ -801,7 +837,19 @@ async fn send_upstream_once(
         .json(&body);
     let receipt = match deliver(request).await {
         Err(AppError::NotFound) if has_session => {
-            return Ok(Upstream::SessionMissing(session.unwrap_or_default()));
+            return Ok(Upstream::SessionUnavailable {
+                session: session.unwrap_or_default(),
+                reason: transcripts::SESSION_MISSING,
+            });
+        }
+        Err(AppError::AgentSessionEnded) if has_session => {
+            // This rejection guarantees no delivery. Preserve the final transcript
+            // before continuing the durable conversation with a fresh session.
+            transcripts::sync(state, conversation, actor).await?;
+            return Ok(Upstream::SessionUnavailable {
+                session: session.unwrap_or_default(),
+                reason: transcripts::SESSION_ENDED,
+            });
         }
         other => other?,
     };
@@ -907,6 +955,13 @@ async fn history_with(
             Err(error) => return Err(error),
         }
     }
+    // Read the cursor before history, so concurrent syncing can only cause harmless replay.
+    if let Some(generation) = transcripts::active(&state.pool, id).await? {
+        projection["streamCursor"] = json!({
+            "sessionId": generation.session,
+            "nextIndex": generation.synced + 1,
+        });
+    }
     projection["events"] = json!(transcripts::events(&state.pool, id).await?);
     // A history read can wait on the harness while access or source audiences change.
     // Revalidate the owning conversation before publishing the collected output.
@@ -928,6 +983,12 @@ async fn stream(
     let clients = Clients::configured(conversation.org)?;
     let mut params = vec![("streamControlVersion".to_owned(), "1".to_owned())];
     if let Some(index) = query.start_index {
+        // A cursor from a replaced session must never skip the new session's events.
+        let index = if query.session_id.as_deref().is_none_or(|id| id == session) {
+            index
+        } else {
+            0
+        };
         params.push(("startIndex".into(), index.to_string()))
     }
     if query.include_tail_index == Some(1) {
@@ -957,29 +1018,37 @@ async fn stream(
             "Agent stream could not be opened.".into(),
         ));
     }
-    let stream = response.bytes_stream().then(move |chunk| {
-        let state = state.clone();
-        let conversation = conversation.clone();
-        async move {
-            let active = crate::auth::session_active(&state, user.session_id, user.user_id)
-                .await
-                .map_err(std::io::Error::other)?;
-            if !active
-                || load(&state, user.user_id, id, "read").await.is_err()
-                || work::identity(&state, user.user_id, &conversation, false)
+    // Reauthorize each outgoing batch. Reading already-ready chunks together prevents the
+    // database checks from throttling token delivery; ready_chunks never waits to fill a batch.
+    let stream = response
+        .bytes_stream()
+        .ready_chunks(16)
+        .then(move |chunks| {
+            let state = state.clone();
+            let conversation = conversation.clone();
+            async move {
+                let active = crate::auth::session_active(&state, user.session_id, user.user_id)
                     .await
-                    .is_err()
-            {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "Access revoked",
-                ));
+                    .map_err(std::io::Error::other)?;
+                if !active
+                    || load(&state, user.user_id, id, "read").await.is_err()
+                    || work::identity(&state, user.user_id, &conversation, false)
+                        .await
+                        .is_err()
+                {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "Access revoked",
+                    ));
+                }
+                chunks
+                    .into_iter()
+                    .try_fold(Vec::new(), |mut output, chunk| {
+                        output.extend_from_slice(&chunk.map_err(std::io::Error::other)?);
+                        Ok(output)
+                    })
             }
-            chunk
-                .map(|bytes| bytes.to_vec())
-                .map_err(std::io::Error::other)
-        }
-    });
+        });
     let stream = crate::intelligence::outbound_connections::redacted_stream(stream);
     let mut output = (StatusCode::OK, Body::from_stream(stream)).into_response();
     output.headers_mut().insert(

@@ -17,7 +17,23 @@ fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     // Host-side provider lifecycle for thread minions and team workspaces.
     match arguments.first().map(String::as_str) {
+        Some("provider-environment") => {
+            if let Err(error) = system_agent::provider_environment::main() {
+                eprintln!("{error:#}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        Some("coding-exec") => {
+            if let Err(error) = system_agent::coding_auth::main(&arguments[1..]) {
+                eprintln!("{error:#}");
+                std::process::exit(1);
+            }
+        }
         Some("system-relay") => std::process::exit(system_agent::system_relay::main()),
+        Some("code-restore") => {
+            std::process::exit(system_agent::code_checkpoint::main(&arguments[1..]))
+        }
         Some("minion-owner") => {
             std::process::exit(system_agent::minion_owner::main(&arguments[1..]))
         }
@@ -70,7 +86,7 @@ fn main() {
             .and_then(|_| {
                 match std::env::var("SYSTEM_AGENT_NATIVE_BUDGETS").as_deref() {
                     Ok("1") => system_agent::budgets::install(),
-                    Ok("0") | Err(_) => {}
+                    Ok("0") | Err(_) => system_agent::budgets::install_timing(),
                     Ok(_) => anyhow::bail!("SYSTEM_AGENT_NATIVE_BUDGETS must be0 or1"),
                 }
                 Ok(())

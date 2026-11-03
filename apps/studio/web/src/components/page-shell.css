@@ -30,9 +30,8 @@ html {
   .page-shell { --page-shell-height: calc(100dvh - var(--navigation-top) - var(--shell-inset)); }
 }
 
-@media (min-width: 801px) {
-  .workspace-panes > .reorderable-panel[data-surface="page"]:not(.is-dragging):not(:has(> .panel-drag-handle:focus-visible)) {
-    background: transparent;
-    border-color: transparent;
-  }
+/* Main panes share the page surface at every width, including stacked layouts. */
+.workspace-panes > .reorderable-panel[data-surface="page"]:not(.is-dragging):not(:has(> .panel-drag-handle:focus-visible)) {
+  background: transparent;
+  border-color: transparent;
 }
