@@ -124,7 +124,7 @@ export function AccountSecurity() {
       {providers.map(provider => <Button key={provider.id} variant="secondary" className="justify-self-start" disabled={busy || provider.connected} onClick={() => void connectProvider(provider)}>{provider.connected ? `${provider.name} connected` : `Connect ${provider.name}`}</Button>)}
     </section>}
     {tab === 'passkeys' && <section className="grid gap-3" aria-label="Passkeys">
-      <Field label="Name"><Input placeholder="Studio passkey" value={passkeyName} onChange={e => setPasskeyName(e.target.value)} maxLength={100} disabled={busy} /></Field>
+      <div className="w-72 max-w-full"><Field label="Name"><Input placeholder="Studio passkey" value={passkeyName} onChange={e => setPasskeyName(e.target.value)} maxLength={100} disabled={busy} /></Field></div>
       <Button variant="secondary" className="justify-self-start" disabled={busy} onClick={() => void addPasskey()}>Register</Button>
       {passkeyPending && <><p role="status" className="text-sm">Complete the passkey prompt in your browser. Registration expires after five minutes.</p><Button variant="ghost" className="justify-self-start" onClick={() => passkeyAbort.current?.abort()}>Cancel passkey registration</Button></>}
     </section>}
