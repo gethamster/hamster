@@ -15,7 +15,8 @@
   font-weight: var(--weight-regular);
   text-align: left;
 }
-.list-row-icon { display: flex; flex: 0 0 var(--space-5); justify-content: center; padding-top: var(--space-0_5); color: var(--text-muted); }
+/* The icon slot is one title line tall, so any icon size centres on the first line of a wrapped title. */
+.list-row-icon { display: flex; flex: 0 0 var(--space-5); height: var(--text-body--line-height); align-items: center; justify-content: center; color: var(--text-muted); }
 .list-row-content { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--space-0_5); }
 .list-row-title { font-weight: var(--weight-medium); white-space: normal; overflow-wrap: anywhere; }
 .list-row-subtitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-meta); line-height: var(--text-meta--line-height); color: var(--text-muted); }
