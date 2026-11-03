@@ -13,7 +13,7 @@ export function ActionMenuContent({ children, label, className = "", side = "top
 }) {
   return <Menu.Portal>
     <Menu.Positioner side={side} align={align} {...overlayPositioning} className="action-menu-positioner">
-      <Menu.Popup className={`action-menu ${className}`} aria-label={label}>
+      <Menu.Popup className={`overlay-surface action-menu ${className}`} aria-label={label}>
         {children}
       </Menu.Popup>
     </Menu.Positioner>

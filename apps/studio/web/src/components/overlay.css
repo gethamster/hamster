@@ -1,9 +1,9 @@
-/* One surface for every select, menu and popover: v1 popover.tsx:16-17 (rounded-xl
-   border bg-card shadow-lg), :35 (p-1, max-w 100vw-32px), select.tsx:82 (min-w 8rem,
-   min-w trigger width). :where() keeps it at zero specificity so each popup's own
-   layout rules (width, padding for form popovers) win without ordering games. */
-:where(.pill-picker-popup, .list-display-popup, .action-menu, .editor-choice-menu,
-  .artifact-approver-popup, .artifact-review-details, .thread-navigation-popover) {
+/* One surface for every select, menu and popover (each popup carries
+   .overlay-surface): v1 popover.tsx:16-17 (rounded-xl border bg-card shadow-lg),
+   :35 (p-1, max-w 100vw-32px), select.tsx:82 (min-w 8rem, min-w trigger width).
+   :where() keeps it at zero specificity so each popup's own layout rules
+   (width, padding for form popovers) win without ordering games. */
+:where(.overlay-surface) {
   box-sizing: border-box;
   min-width: max(8rem, var(--anchor-width, 0px));
   max-width: calc(100vw - var(--space-8));

@@ -80,7 +80,7 @@ export function ThreadNavigation({
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Positioner {...overlayPositioning} align="end" className="thread-navigation-positioner">
-          <Popover.Popup className="thread-navigation-popover" aria-label={hierarchy ? "Thread structure" : "Sub-threads"}>
+          <Popover.Popup className="overlay-surface thread-navigation-popover" aria-label={hierarchy ? "Thread structure" : "Sub-threads"}>
             {hierarchy?.parents.length ? <div className="thread-navigation-children">
               <div className="thread-navigation-label">Parents</div>
               {hierarchy.parents.map(parent => <ListRow key={parent.id} icon={<ArrowLeft size={14} />} title={parent.title}

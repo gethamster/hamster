@@ -27,7 +27,7 @@ export function ArtifactApprovalAction({
         </Popover.Trigger>
         <Popover.Portal>
           <Popover.Positioner {...overlayPositioning} align="end" className="artifact-approver-positioner">
-            <Popover.Popup className="artifact-approver-popup">
+            <Popover.Popup className="overlay-surface artifact-approver-popup">
               <div role="group" aria-label="Choose approver">
                 {!reviewers.length && (
                   <Button type="button" variant="ghost" className="artifact-approver-option"

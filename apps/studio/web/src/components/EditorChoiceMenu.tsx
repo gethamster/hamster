@@ -18,7 +18,7 @@ export function EditorChoiceMenu({ container, label, value, placeholder, options
     </Popover.Trigger>
     <Popover.Portal container={container}>
     <Popover.Positioner {...overlayPositioning} align="start" className="editor-choice-positioner">
-      <Popover.Popup finalFocus={false} className="editor-choice-menu" aria-label={label}>
+      <Popover.Popup finalFocus={false} className="overlay-surface editor-choice-menu" aria-label={label}>
         {options.map(option => <button key={option.value} type="button" className="overlay-item editor-choice-option"
           aria-pressed={value === option.value} onMouseDown={event => event.preventDefault()}
           onClick={() => { setOpen(false); onChange(option.value); }}>

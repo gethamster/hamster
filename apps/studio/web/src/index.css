@@ -351,26 +351,19 @@
    `translate` properties so each popup keeps its own positioning transform.
    Modal dialogs (Settings, the mobile drawer, the thread-message dialog) and
    their backdrops have no motion: they appear and disappear instantly. */
-:is(.list-display-popup, .pill-picker-popup, .editor-choice-menu, .artifact-approver-popup,
-  .artifact-review-details, .thread-navigation-popover, .action-menu),
+.overlay-surface,
 .action-feedback {
   transition-property: opacity, scale, translate;
   transition-duration: var(--duration-base);
   transition-timing-function: var(--ease-out);
 }
-:is(.list-display-popup, .pill-picker-popup, .editor-choice-menu, .artifact-approver-popup,
-  .artifact-review-details, .thread-navigation-popover, .action-menu, .action-feedback)[data-ending-style] {
+:is(.overlay-surface, .action-feedback)[data-ending-style] {
   transition-duration: var(--duration-fast);
   transition-timing-function: var(--ease-standard);
 }
-/* Popovers and menus fade and slide 4px away from their anchor side. */
-:is(.list-display-popup, .pill-picker-popup, .editor-choice-menu, .artifact-approver-popup,
-  .artifact-review-details, .thread-navigation-popover, .action-menu):is([data-starting-style], [data-ending-style]) {
+/* Popovers, menus and selects fade and slide 4px away from their anchor side. */
+.overlay-surface:is([data-starting-style], [data-ending-style]) {
   opacity: 0;
-}
-/* PillPicker opens beside its trigger now (alignItemWithTrigger off), so it slides too. */
-:is(.list-display-popup, .pill-picker-popup, .editor-choice-menu, .artifact-approver-popup, .artifact-review-details,
-  .thread-navigation-popover, .action-menu):is([data-starting-style], [data-ending-style]) {
   &[data-side="bottom"] { translate: 0 calc(var(--space-1) * -1); }
   &[data-side="top"] { translate: 0 var(--space-1); }
   &[data-side="left"], &[data-side="inline-start"] { translate: var(--space-1) 0; }

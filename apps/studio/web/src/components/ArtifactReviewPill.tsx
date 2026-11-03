@@ -42,7 +42,7 @@ export function ArtifactReviewPill({ draftIdentity, review, name, own, editable,
     </Popover.Trigger>
     <Popover.Portal>
       <Popover.Positioner {...overlayPositioning} align="end" className="artifact-approver-positioner">
-        <Popover.Popup className="artifact-review-details">
+        <Popover.Popup className="overlay-surface artifact-review-details">
           {own && editable ? <>
             <FieldShell><textarea aria-label="Review comment" placeholder="Add a comment…" maxLength={5000}
               value={comment} onChange={(event) => setComment(event.target.value)} /></FieldShell>

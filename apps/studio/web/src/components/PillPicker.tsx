@@ -25,7 +25,7 @@ export function PillPicker({ value, onChange, options, ariaLabel, disabled = fal
       </Select.Trigger>
       <Select.Portal container={portalContainer}>
         <Select.Positioner alignItemWithTrigger={false} align="start" {...overlayPositioning} className="pill-picker-positioner">
-          <Select.Popup className="pill-picker-popup" aria-label={ariaLabel}>
+          <Select.Popup className="overlay-surface pill-picker-popup" aria-label={ariaLabel}>
             <Select.List className="pill-picker-list">
               {options.map((option) => (
                 <Select.Item key={option.value} value={option.value} className="overlay-item pill-picker-option">

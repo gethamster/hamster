@@ -45,7 +45,7 @@ export function ListDisplay({ group, onGroup, groups, view, onView, label = "", 
     </Popover.Trigger>
     <Popover.Portal>
       <Popover.Positioner side="bottom" align="end" {...overlayPositioning} className="list-display-positioner">
-        <Popover.Popup className="list-display-popup" onKeyDown={moveFocus}>
+        <Popover.Popup className="overlay-surface list-display-popup" onKeyDown={moveFocus}>
           {view && onView && <ChipGroup label="View" ariaLabel="Thread view" value={view} onChange={onView} options={viewOptions} size="view" />}
           <ChipGroup label={label || (view ? "Group by" : "")} ariaLabel={ariaLabel} value={group} onChange={onGroup} options={groups} size="option" />
         </Popover.Popup>
