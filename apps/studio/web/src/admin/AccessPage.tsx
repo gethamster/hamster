@@ -3,7 +3,6 @@ import { Shield } from 'lucide-react';
 import { isTransientError, request } from '@/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { SearchInput } from '@/components/SearchInput';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { PanelAddAction } from '@/components/PanelAddAction';
 import { DividedList } from '@/components/DividedList';
@@ -12,9 +11,8 @@ import { Choice, Empty, Field, FormActions, formClass, formValue } from './Admin
 import { kindLabels, personLabel, permissions, type Access, type PageProps, type Resource } from './admin-types';
 
 const roleLabel = (name: string) => name.startsWith('Owner:') ? 'Owner' : name;
-export function AccessPage({ data, base, busy, mutate }: PageProps) {
-  const [selected, setSelected] = useState('');
-  const [query, setQuery] = useState('');
+// Access is granted only on the project the member is working in; finer-grained resources are not offered here.
+export function AccessPage({ data, base, busy, mutate, projectId }: PageProps & { projectId: string }) {
   const [access, setAccess] = useState<Access | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -25,14 +23,13 @@ export function AccessPage({ data, base, busy, mutate }: PageProps) {
   const [effect, setEffect] = useState('allow');
   const [inheritance, setInheritance] = useState(false);
   const [moving, setMoving] = useState(false);
-  const [copied, setCopied] = useState(false);
   const generation = useRef(0);
   const alive = useRef(true);
   const resources = data.resources || [];
+  const selected = resources.some(resource => resource.id === projectId && resource.kind === 'project') ? projectId : '';
   const current = access?.resource.id === selected ? access : null;
   const chosen = resources.find(resource => resource.id === selected);
   const role = data.roles.find(item => item.id === roleId);
-  const visibleResources = resources.filter(resource => resource.id === selected || `${resource.name} ${kindLabels[resource.kind] || ''}`.toLowerCase().includes(query.toLowerCase()));
   const resourceLabel = (resource: Resource) => {
     const project = data.projects.find(item => item.id === resource.projectId);
     return `${resource.name} · ${kindLabels[resource.kind] || 'Resource'}${resource.context ? ` · ${resource.context}` : project && project.id !== resource.id ? ` · ${project.name}` : ''}`;
@@ -44,7 +41,7 @@ export function AccessPage({ data, base, busy, mutate }: PageProps) {
   useEffect(() => {
     const controller = new AbortController();
     const version = ++generation.current;
-    setAccess(null); setError(''); setAdding(false); setInheritance(false); setMoving(false); setCopied(false);
+    setAccess(null); setError(''); setAdding(false); setInheritance(false); setMoving(false);
     if (!selected) { setLoading(false); return; }
     setLoading(true);
     void request<Access>(`${base}/resources/${selected}/access`, { signal: controller.signal }).then(value => {
@@ -87,20 +84,13 @@ export function AccessPage({ data, base, busy, mutate }: PageProps) {
   }) : [];
   return <>
     <PanelContentHeader title="Access" actions={current && <PanelAddAction label="Add access" open={adding} disabled={busy} onToggle={() => { setAdding(!adding); setInheritance(false); setMoving(false); }} />} />
-    {!resources.length ? <Empty>No resources available to inspect.</Empty> : <div className="grid gap-3">
-      <SearchInput label="Search resources" value={query} onChange={setQuery} />
-      <Choice label="Resource" items={visibleResources.map(resource => ({ id: resource.id, name: resourceLabel(resource) }))} value={selected} onValueChange={value => setSelected(value)} disabled={busy} empty="Choose a resource" />
-    </div>}
+    {!selected && <Empty>Open a project to manage its access.</Empty>}
     {loading && <p role="status" className="text-sm text-muted-foreground">Loading access…</p>}
     {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive"><p>{error}</p>{retryable && <Button size="sm" variant="secondary" onClick={() => void reload()}>Try again</Button>}</div>}
     {current && <>
       <section className="grid gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h3 className="text-sm font-medium">{chosen?.name || current.resource.name || 'Selected resource'}</h3>
-          {current.resource.kind === 'document' && <Button variant="ghost" size="sm" onClick={async () => {
-            try { await navigator.clipboard.writeText(`${window.location.origin}/#document=${encodeURIComponent(selected)}`); if (alive.current) setCopied(true); }
-            catch { if (alive.current) { setError('The document link could not be copied.'); setRetryable(false); } }
-          }}>{copied ? 'Link copied' : 'Copy document link'}</Button>}
         </div>
         <p className="text-sm text-muted-foreground">Your permissions: {permissions(current.effectiveActions) || 'None'}</p>
         <div className="flex flex-wrap items-center gap-3 text-sm">

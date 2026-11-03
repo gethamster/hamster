@@ -47,10 +47,11 @@ const organizationPages: SettingsNavItem[] = [
 ];
 const installationPages: SettingsNavItem[] = [{ id: "updates", label: "Updates", icon: CloudDownload }];
 
-export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
+export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPage }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   orgId: string;
+  projectId: string;
   initialPage?: SettingsPage;
 }) {
   const { session } = useAuth();
@@ -106,7 +107,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
         </aside>
         <div className="settings-content" key={`${orgId}:${page}`}>
           <PageContent spacing="responsive" align="start">
-            {isOrganizationPage(page) && orgId && <OrganizationAdmin orgId={orgId} page={page} />}
+            {isOrganizationPage(page) && orgId && <OrganizationAdmin orgId={orgId} projectId={projectId} page={page} />}
             {open && page === "telemetry" && orgId && <TelemetrySettings orgId={orgId} />}
             {open && page === "updates" && <SystemUpdates />}
             {open && page === "security" && <AccountSecurity />}

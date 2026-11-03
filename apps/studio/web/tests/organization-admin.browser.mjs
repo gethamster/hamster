@@ -14,7 +14,7 @@ const forbidden = { error: 'You do not have access to this action.' };
 const admin = {
   units: [], projects: [], groups: [], members: [], audit: [], actions: ['read', 'manage_org'],
   roles: [{ id: 'role-1', name: 'Organization administrator', actions: ['manage_org'], builtin: true }],
-  resources: [{ id: 'org-1', name: 'Acme', kind: 'organization' }],
+  resources: [{ id: 'org-1', name: 'Acme', kind: 'organization' }, { id: 'project-1', name: 'Foundry', kind: 'project', projectId: 'project-1' }],
 };
 let overview = route => reply(route, forbidden, 403);
 let access = route => reply(route, forbidden, 403);
@@ -40,10 +40,9 @@ try {
   assert.equal(await page.getByRole('alert').count(), 0);
 
   await open('access');
-  await page.getByRole('combobox', { name: 'Resource' }).click();
-  await page.getByRole('option', { name: /^Acme/ }).click();
+  assert.equal(await page.getByRole('combobox', { name: 'Resource' }).count(), 0, 'Access is managed on the current project only');
   await page.getByRole('alert').getByText(forbidden.error).waitFor();
-  assert.equal(await tryAgain().count(), 0, 'A permission error on one resource cannot be retried');
+  assert.equal(await tryAgain().count(), 0, 'A permission error on the project cannot be retried');
 
   assert.deepEqual(errors, []);
   console.log('organization admin retry checks passed');
