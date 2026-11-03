@@ -110,3 +110,15 @@ export function markdownBlocks(body) {
   flush();
   return blocks;
 }
+
+/** Parses Markdown for display. Files may open with YAML frontmatter; chat text never does,
+ * so `frontmatter: false` keeps a leading `---` block as part of the body. `omitTitle` drops a
+ * leading H1 that exactly repeats the title a surrounding header already shows. */
+export function markdownDocument(content, { frontmatter = true, omitTitle } = {}) {
+  const { meta, body } = frontmatter ? splitFrontmatter(content) : { meta: [], body: String(content ?? "") };
+  const blocks = markdownBlocks(body);
+  const [first] = blocks;
+  const repeatsTitle = !!omitTitle?.trim() && first?.kind === "heading" && first.level === 1 &&
+    first.inline.map((part) => part.text).join("").trim() === omitTitle.trim();
+  return { meta, blocks: repeatsTitle ? blocks.slice(1) : blocks };
+}

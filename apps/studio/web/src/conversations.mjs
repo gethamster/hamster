@@ -1,5 +1,6 @@
 import { lifecycleFor } from "./lifecycle.mjs";
 import { lifecycleAttention } from "./lifecycle-attention.mjs";
+import { displayTitle } from "./display-title.mjs";
 /** Conversation ancestry is independent of workflow ownership and approvals. */
 export const conversationsStorageKey = "studio-conversations-v1";
 const text = (value, limit = 20000) =>
@@ -262,7 +263,7 @@ export function reconcileConversations(
               ? {
                   ...node,
                   object,
-                  title: (spec.title || spec.record.path || spec.kind).replace(
+                  title: displayTitle({ title: spec.title, path: spec.record.path }, spec.kind).replace(
                     /\s*·\s*v\d+\s*$/i,
                     "",
                   ),
@@ -276,7 +277,7 @@ export function reconcileConversations(
               id,
               ownerId: item.id,
               parentId: validParent?.id ?? item.id,
-              title: (spec.title || spec.record.path || spec.kind).replace(/\s*·\s*v\d+\s*$/i, ""),
+              title: displayTitle({ title: spec.title, path: spec.record.path }, spec.kind).replace(/\s*·\s*v\d+\s*$/i, ""),
               object,
               messages: [],
               handoff: spec.handoff.slice(0, 20000),
@@ -414,7 +415,7 @@ export function conversationRows(graph, items, actorId) {
             ...(owner.jobs?.artifacts ?? []),
           ].find((item) => item.id === node.object.recordId)
         : null;
-    const title = (artifact?.title || artifact?.path || node.title).replace(
+    const title = (artifact ? displayTitle(artifact, node.title) : node.title).replace(
       /\s*·\s*v\d+\s*$/i,
       "",
     );

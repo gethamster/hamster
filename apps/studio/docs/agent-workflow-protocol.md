@@ -5,8 +5,20 @@ installation's public origin (for example `https://<tenant>.tryhamster.dev/mcp`)
 with a member's grant. Studio answers it directly (MCP Streamable HTTP through the
 `rmcp` SDK, protocol revisions 2024-11-05 through 2026-07-28, no server sessions) and
 resolves the grant on every request. Every tool runs its Studio operation as that member
-under current authorization; no caller supplies an actor, organization or credential. A refused
-call returns `isError` with `structuredContent.error`.
+under current authorization; no caller supplies an actor, organization or credential.
+
+A refused call returns `isError` with `structuredContent.error`:
+`{code, status, message, retryable, recovery}`. `code` is `invalid_input`,
+`unauthorized`, `forbidden`, `not_found`, `conflict`, `gone`, `unavailable` or
+`internal`; `message` is Studio's wording (internal failures are never described);
+`recovery` is the next step for that tool. For an unavailable change it names the
+argument that makes a retry safe (`idempotencyKey` for `discovery_ask`, `operationId`
+for the others); a read simply runs again.
+
+Results that name a knowledge document (`knowledge_get`, `knowledge_search`,
+`knowledge_list`) or a delivery thread (`threads_list`, `thread_status`) carry a
+`studioUrl` on Studio's public origin. Some steps are a person's, such as accepting a
+proposal; a client hands them that link. It grants nothing by itself.
 
 ## Discovery agent
 
@@ -15,9 +27,16 @@ knowledge on disk. Studio only delivers the ask there; it never runs the agent i
 
 | Tool | Use |
 | --- | --- |
-| `discovery_ask` | `{message, idempotencyKey, outputSchema?}`: ask and wait for the turn: returns `invocationId` with `completed` (`result`), `failed` (`error`) or `input_required` (`inputRequests`) as soon as the turn settles, or `working` (with `pollAfterMs`) after about 50 seconds. A request with `_meta.progressToken` receives `notifications/progress` while it waits. Reusing the key with the same message returns the same ask and, once finished, its answer. |
-| `discovery_status` | `{invocationId}`: for an ask returned as `working`: `working` (poll after `pollAfterMs`), `input_required` (`inputRequests`), `completed` (`result`) or `failed` (`error`). Reads stored state. |
+| `discovery_ask` | `{message, idempotencyKey, continueInvocationId?, outputSchema?}`: ask and wait for the turn: returns `invocationId` with `completed` (`result`), `failed` (`error`) or `input_required` (`inputRequests`) as soon as the turn settles, or `working` (with `pollAfterMs`) after about 50 seconds. A request with `_meta.progressToken` receives `notifications/progress` while it waits. Reusing the key with the same message returns the same ask and, once finished, its answer, and redelivers an ask whose delivery was uncertain. `continueInvocationId` sends a follow-up into a finished ask's conversation so the agent keeps its context; the result keeps that `invocationId` and reports the follow-up's turn, and `discovery_status` reports the conversation's latest ask. A follow-up is refused while an earlier message there is unconfirmed. |
+| `discovery_status` | `{invocationId}`: for an ask returned as `working`: `working` (poll after `pollAfterMs`; `progress` has `stepsCompleted`, `recentTools`, `lastActivityAt` and, after 10 minutes of silence or an unconfirmed delivery, `stalled: {reason, recovery}`), `input_required` (`inputRequests`), `completed` (`result`) or `failed` (`error`). Reads stored state. |
 | `discovery_reply` | `{invocationId, responses:[{requestId, optionId? , text?}]}`: answer the agent's questions; the same ask continues. |
+
+An ask does not stay `working` forever. It fails with `error.reason` and
+`error.recovery` when its session ends before answering (`session_ended`), when
+Studio could not deliver it or the agent never confirmed it within an hour
+(`not_delivered`; retry with the same `idempotencyKey`), or after an hour with no
+recorded activity (`stalled`). If a stalled ask later finishes, `discovery_status`
+shows the answer.
 
 Knowledge changes (drafting, publishing, proposing decisions) go through the
 Discovery agent; acceptance is a human decision in Studio.
@@ -28,7 +47,7 @@ Discovery agent; acceptance is a human decision in Studio.
 | --- | --- |
 | `knowledge_search` | `{query, standing?, limit?, revision?}` lexical search |
 | `knowledge_list` | `{types?, standing?, limit?, revision?}`, e.g. `types: ["decision"]`, `standing: "accepted"` |
-| `knowledge_get` | `{id | path, revision?}` content, standing, rationale, links and backlinks |
+| `knowledge_get` | `{id | path, revision?}` content, standing, rationale, links and backlinks. A decided record's `decided_revision` is the proposal revision the person reviewed; recording the decision published a newer one. |
 | `knowledge_links` | `{id, depth?, rels?, direction?, limit?, revision?}` typed link traversal; `complete` is false when the depth bound or result limit cut the walk short |
 | `knowledge_context` | `{request, seeds?, revision?}` required decisions and methods with reasons, selection completeness, proposals, documents, questions and related work |
 
@@ -52,7 +71,7 @@ superseded) or `reference`. Every result names its exact revision.
 
 | Tool | Use |
 | --- | --- |
-| `threads_list` | `{}` |
+| `threads_list` | `{}`; threads are started by asking the Discovery agent |
 | `thread_status` | `{threadId}` state, progress, bound baseline, coding attempts, open questions |
 | `thread_steer` | `{threadId, operationId, message}` guidance to the thread's delivery agent |
 | `thread_answer` | `{threadId, questionId, operationId, answer}` answer the agent's question |

@@ -28,7 +28,7 @@ import {
   PanelRightOpen,
   History,
 } from "lucide-react";
-import { Panel, ReorderablePanels } from "./components/ReorderablePanels";
+import { Panel, ReorderablePanels, useStackedPanes } from "./components/ReorderablePanels";
 import { usePageScrollReset } from "./components/PageShell";
 import { ChatComposer } from "./components/ChatComposer";
 import { handleListboxKey } from "./components/listbox-keys";
@@ -47,7 +47,7 @@ import {
 } from "./ThreadJobs";
 import { jobsFor, handoffContext } from "./jobs.mjs";
 import { normalizeThreadView } from "./thread-view.mjs";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { createThread } from "./workflow.mjs";
 import { PrototypePanel } from "./PrototypePanel";
@@ -87,8 +87,10 @@ export function Detail({
   onOpenRecord,
   hierarchy,
   navigationNodes,
+  inbox,
 }: {
   hierarchy?: ThreadHierarchyControl;
+  inbox?: ReactNode;
   navigationNodes: { id: string; title: string; parentId: string | null }[];
   navigationKey: number;
   selectedRecordId?: string;
@@ -213,6 +215,8 @@ export function Detail({
   const [memberName, setMemberName] = useState("");
   const [destination, setDestination] = useState("ChatGPT");
   const heading = useRef<HTMLHeadingElement>(null);
+  const closePage = useRef<HTMLButtonElement>(null);
+  const stacked = useStackedPanes();
   usePageScrollReset(view);
   useEffect(() => {
     if (view === "conversation" && pendingCaret.current !== null) {
@@ -222,7 +226,7 @@ export function Detail({
         pendingCaret.current,
       );
       pendingCaret.current = null;
-    } else heading.current?.focus({ preventScroll: true });
+    } else (stacked && view !== "conversation" ? closePage : heading).current?.focus({ preventScroll: true });
   }, [view]);
   function navigate(next: View) {
     if (next === "conversation") {
@@ -318,7 +322,7 @@ export function Detail({
         scope={`thread-panes:${thread.id}`}
         className="workspace-panes"
       >
-        <Panel id="chat" label="Chat" minWidth={320} contentWidth="conversation" surface="page">
+        <Panel id="chat" label="Chat" minWidth={320} contentWidth="conversation" surface="page" hidden={stacked && view !== "conversation"}>
           <PageHeader
             title={conversation.title}
             titleRef={heading}
@@ -355,6 +359,7 @@ export function Detail({
           />
           <section className="conversation" aria-label="Conversation">
             <div ref={scrollRef} className="messages">
+              {inbox}
               {conversation.handoff && (
                 <p className="thread-handoff">{conversation.handoff}</p>
               )}
@@ -409,7 +414,7 @@ export function Detail({
                       </button>
                     )}
                     {m.assistant ? (
-                      <MarkdownView compact showFrontmatter={false} content={m.text} />
+                      <MarkdownView compact frontmatter={false} content={m.text} />
                     ) : (
                       mentionSegments(m.text, thread.members).map(
                         (
@@ -585,6 +590,7 @@ export function Detail({
                 { label: "People", icon: Users, active: view === "people", onClick: () => navigate("people") },
               ]} />
               <Button
+                ref={closePage}
                 variant="ghost"
                 size="icon-sm"
                 aria-label="Close page"

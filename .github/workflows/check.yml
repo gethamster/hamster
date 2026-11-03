@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   changes:
-    runs-on: oss-linux-small
+    runs-on: ubuntu-24.04
     outputs:
       application: ${{ steps.scope.outputs.application }}
       release-tools: ${{ steps.scope.outputs.release_tools }}
@@ -32,6 +32,7 @@ jobs:
 
           base, head = os.environ['BASE_SHA'], os.environ['HEAD_SHA']
           release_paths = {'distribution/tracks.json', '.github/workflows/release-tracks.yml',
+                           'scripts/release-track-automation.py', 'scripts/update-release-tracks-test.py',
                            'scripts/release_production_tests.py', 'scripts/release_production_tests_test.py',
                            'scripts/release_tenant_setup.py', 'scripts/release_fixture_kubernetes.py',
                            'scripts/test_release_fixture_kubernetes.py',
@@ -65,7 +66,7 @@ jobs:
   release-tools:
     needs: changes
     if: needs.changes.outputs.release-tools == 'true'
-    runs-on: oss-linux-small
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -102,7 +103,7 @@ jobs:
   system:
     needs: [changes, release-tools, system-runtime]
     if: always()
-    runs-on: oss-linux-small
+    runs-on: ubuntu-24.04
     steps:
       - name: Report relevant verification
         env:
@@ -124,7 +125,7 @@ jobs:
   studio:
     needs: [changes, release-tools, studio-runtime]
     if: always()
-    runs-on: oss-linux-small
+    runs-on: ubuntu-24.04
     steps:
       - name: Report relevant verification
         env:
@@ -146,7 +147,7 @@ jobs:
   agent:
     needs: [changes, release-tools, agent-runtime]
     if: always()
-    runs-on: oss-linux-small
+    runs-on: ubuntu-24.04
     steps:
       - name: Report relevant verification
         env:
@@ -185,7 +186,7 @@ jobs:
   system-runtime:
     needs: changes
     if: needs.changes.outputs.application == 'true'
-    runs-on: oss-ubuntu24-x64
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       CARGO_INCREMENTAL: '0'
@@ -248,7 +249,7 @@ jobs:
   studio-runtime:
     needs: changes
     if: needs.changes.outputs.application == 'true'
-    runs-on: oss-ubuntu24-x64
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -275,7 +276,7 @@ jobs:
   studio-database:
     needs: changes
     if: needs.changes.outputs.application == 'true'
-    runs-on: oss-ubuntu24-x64
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     services:
       postgres:
@@ -339,7 +340,7 @@ jobs:
   agent-runtime:
     needs: changes
     if: needs.changes.outputs.application == 'true'
-    runs-on: oss-linux-small
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -378,7 +379,7 @@ jobs:
   sandbox-access:
     needs: changes
     if: needs.changes.outputs.application == 'true'
-    runs-on: oss-ubuntu24-x64
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       CARGO_INCREMENTAL: '0'
@@ -397,7 +398,7 @@ jobs:
   model-broker:
     needs: changes
     if: needs.changes.outputs.application == 'true'
-    runs-on: oss-ubuntu24-x64
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       CARGO_INCREMENTAL: '0'

@@ -482,6 +482,9 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
     if action == "thread_knowledge" {
         return super::knowledge_bundle::bundle(state, id(input, "threadId")?).await;
     }
+    if action == "thread_code_checkpoint" {
+        return super::code_checkpoint::owner_part(state, input).await;
+    }
     let thread = id(input, "threadId")?;
     let generation = input["generation"]
         .as_i64()
@@ -558,6 +561,9 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                     .await?;
             let (repositories, author) =
                 thread_repositories(&mut tx, thread, env.get::<Uuid, _>("actor_id")).await?;
+            // Only a sandbox other than the checkpoint's own restores it.
+            activation["codeCheckpoint"] =
+                super::code_checkpoint::for_sandbox(&mut tx, thread, sandbox).await?;
             activation["repositories"] = repositories;
             activation["gitAuthor"] = author;
             activation["codexRevision"] = coding["codexRevision"].clone();
@@ -676,10 +682,17 @@ async fn replacement_continuation(
         .unwrap_or_default();
     // The same sandbox means it still existed and restarted in place.
     let restarted = lost_sandbox == sandbox;
+    let checkpoint = super::code_checkpoint::for_sandbox(tx, thread, sandbox).await?;
     let files = if restarted {
-        "The sandbox restarted in place, so its files are kept, but the turn in progress when it stopped was interrupted: check the state of your work on disk and rerun validation before completing."
+        "The sandbox restarted in place, so its files are kept, but the turn in progress when it stopped was interrupted: check the state of your work on disk and rerun validation before completing.".to_owned()
+    } else if checkpoint.is_null() {
+        "No code checkpoint was saved from the lost sandbox, so its files are not recovered: re-establish them, rerun validation, and record any loss with system_team_progress before completing.".to_owned()
     } else {
-        "Files that were not committed, pushed or published from the lost sandbox are not recovered: re-establish them, rerun validation, and record any loss with system_team_progress before completing."
+        format!(
+            "The repositories were restored from the code checkpoint saved at {} (generation {}): branches, commits and uncommitted changes as they were then. Read /sandbox/.coding/restore.json for what was restored and anything that was not, run git status in each repository, redo work done after that checkpoint, and rerun validation before completing. Coding sessions from the lost sandbox are gone: start new ones with new operation IDs.",
+            checkpoint["savedAt"].as_str().unwrap_or("an earlier time"),
+            checkpoint["generation"]
+        )
     };
     let text = format!(
         "System {} this thread's environment after generation {lost_generation} ({lost_sandbox}) stopped serving: {}. Continue the same accepted scope from the bound knowledge baseline on disk and this conversation's history. {files} Open shared questions still awaiting an answer (do not ask them again; answers arrive as messages): {questions}. Last recorded progress: {}",
@@ -724,7 +737,7 @@ async fn replacement_continuation(
 // ponytail: every live environment per poll; page by updated_at if a tenant
 // keeps thousands of them.
 async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
-    let rows = sqlx::query("SELECT e.thread_id,e.phase,e.generation,e.sandbox_id,e.sandbox_name,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,s.claude_saved_at IS NOT NULL AS claude,CASE WHEN w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL THEN 'retire' WHEN e.phase IN ('requested','starting','active','suspend_requested','lost') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END AS want FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id WHERE e.phase<>'retired' ORDER BY e.updated_at")
+    let rows = sqlx::query("SELECT e.thread_id,e.phase,e.generation,e.sandbox_id,e.sandbox_name,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.project_id,s.claude_saved_at IS NOT NULL AS claude,CASE WHEN w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL THEN 'retire' WHEN e.phase IN ('requested','starting','active','suspend_requested','lost') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END AS want FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id WHERE e.phase<>'retired' ORDER BY e.updated_at")
         .fetch_all(&state.pool).await?;
     let mut environments: Vec<Value> = rows
         .iter()
@@ -734,7 +747,7 @@ async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
                 "claudeSubscription":r.get::<bool,_>("claude"),
                 "generation":r.get::<i64,_>("generation"),"sandboxId":r.get::<Option<String>,_>("sandbox_id"),
                 "sandboxName":r.get::<Option<String>,_>("sandbox_name"),"workspaceId":r.get::<Uuid,_>("workspace_id"),
-                "conversationId":r.get::<Uuid,_>("conversation_id"),"organizationId":r.get::<Uuid,_>("org_id"),"actorId":r.get::<Uuid,_>("actor_id")})
+                "conversationId":r.get::<Uuid,_>("conversation_id"),"organizationId":r.get::<Uuid,_>("org_id"),"actorId":r.get::<Uuid,_>("actor_id"),"projectId":r.get::<Uuid,_>("project_id")})
         })
         .collect();
     with_model_providers(state, &mut environments).await?;

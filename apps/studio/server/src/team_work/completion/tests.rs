@@ -32,7 +32,16 @@ async fn postgres_completion_publishes_once_and_preserves_thread_visibility() ->
     outcome
 }
 
-async fn exercise(state: &AppState, issuer: &str) -> anyhow::Result<()> {
+struct Fixture {
+    context: ExecutionContext,
+    binding: Uuid,
+    thread: Uuid,
+    org: Uuid,
+    project: Uuid,
+    reader: Uuid,
+}
+
+async fn fixture(state: &AppState, issuer: &str) -> anyhow::Result<Fixture> {
     // The fixture supplies a live generation; the separate minion contract
     // exercises bearer and assertion verification before this owning operation.
     // SAFETY: this ignored integration test runs alone with process-wide fixture settings.
@@ -100,12 +109,51 @@ async fn exercise(state: &AppState, issuer: &str) -> anyhow::Result<()> {
     context.conversation_id = Some(conversation);
     context.project_id = Some(project);
     context.external_grant_id = Some(grant);
-    let args = json!({"operationId":"complete-result","summary":"137 * 29 = 3973","validation":"Independent arithmetic check.","_minionBinding":binding});
+    Ok(Fixture {
+        context,
+        binding,
+        thread,
+        org,
+        project,
+        reader,
+    })
+}
+
+async fn exercise(state: &AppState, issuer: &str) -> anyhow::Result<()> {
+    let Fixture {
+        context,
+        binding,
+        thread,
+        org,
+        project,
+        reader,
+    } = fixture(state, issuer).await?;
+    refuses_unrecorded_or_failed_validation(state, &context, binding).await?;
+    let commit = "a".repeat(40);
+    record(
+        state,
+        &context,
+        binding,
+        "arithmetic-check",
+        json!(0),
+        Value::Null,
+        &commit,
+    )
+    .await?;
+    let args = json!({"operationId":"complete-result","summary":"137 * 29 = 3973","validationRuns":["arithmetic-check"],"_minionBinding":binding});
     let first = super::super::native(state, &context, "team.complete", args.clone()).await?;
     assert_eq!(first["state"], "completed");
     assert_eq!(first["results"].as_array().unwrap().len(), 1);
     let receipt = &first["results"][0];
     assert_eq!(receipt["deliveryPrincipal"]["issuer"], issuer);
+    let evidence = &receipt["validationRuns"][0];
+    assert_eq!(evidence["operationId"], "arithmetic-check");
+    assert_eq!(evidence["exitCode"], 0);
+    assert_eq!(
+        evidence["revisions"]["/sandbox/app"]["commit"],
+        json!(commit)
+    );
+    assert_eq!(evidence["environment"]["toolchain"], "/usr/bin/python3");
     let replay = super::super::native(state, &context, "team.complete", args.clone()).await?;
     assert_eq!(first["results"], replay["results"]);
     let mut changed = args.clone();
@@ -140,5 +188,125 @@ async fn exercise(state: &AppState, issuer: &str) -> anyhow::Result<()> {
             .await
             .is_err()
     );
+    Ok(())
+}
+
+/// Records a run through the same operation the thread environment's runtime uses.
+async fn record(
+    state: &AppState,
+    context: &ExecutionContext,
+    binding: Uuid,
+    id: &str,
+    exit: Value,
+    missing: Value,
+    commit: &str,
+) -> AppResult<Value> {
+    let args = json!({"operationId":id,"generation":1,"command":["python3","-m","pytest","-q"],
+        "exitCode":exit,"missingToolchain":missing,
+        "revisions":{"/sandbox/app":{"commit":commit,"dirty":false}},
+        "environment":{"toolchain":"/usr/bin/python3","toolchainVersion":"Python 3.12.3","os":"Ubuntu 24.04"},
+        "outputTail":"12 passed","startedAt":1_800_000_000,"finishedAt":1_800_000_009,"_minionBinding":binding});
+    super::super::native(state, context, "team.validation", args).await
+}
+
+/// The reported failure: Delivery said pytest passed in a sandbox without Python.
+async fn refuses_unrecorded_or_failed_validation(
+    state: &AppState,
+    context: &ExecutionContext,
+    binding: Uuid,
+) -> anyhow::Result<()> {
+    let complete = |runs: Value| json!({"operationId":"complete-unverified","summary":"Added the parser.","validationRuns":runs,"_minionBinding":binding});
+    let claim = json!({"operationId":"complete-unverified","summary":"Added the parser.","validation":"pytest: 12 passed","_minionBinding":binding});
+    assert!(matches!(
+        super::super::native(state, context, "team.complete", claim).await,
+        Err(AppError::Invalid(_))
+    ));
+    assert!(matches!(
+        super::super::native(
+            state,
+            context,
+            "team.complete",
+            complete(json!(["never-ran"]))
+        )
+        .await,
+        Err(AppError::Conflict(_))
+    ));
+    let commit = "b".repeat(40);
+    record(
+        state,
+        context,
+        binding,
+        "no-python",
+        Value::Null,
+        json!("python3"),
+        &commit,
+    )
+    .await?;
+    match super::super::native(
+        state,
+        context,
+        "team.complete",
+        complete(json!(["no-python"])),
+    )
+    .await
+    {
+        Err(AppError::Conflict(message)) => {
+            assert!(message.contains("`python3` is not installed"), "{message}")
+        }
+        other => panic!("missing toolchain completed: {other:?}"),
+    }
+    record(
+        state,
+        context,
+        binding,
+        "pytest-failed",
+        json!(1),
+        Value::Null,
+        &commit,
+    )
+    .await?;
+    assert!(matches!(
+        super::super::native(
+            state,
+            context,
+            "team.complete",
+            complete(json!(["pytest-failed"]))
+        )
+        .await,
+        Err(AppError::Conflict(_))
+    ));
+    // A replayed record is accepted; the same ID cannot name a different outcome.
+    record(
+        state,
+        context,
+        binding,
+        "pytest-failed",
+        json!(1),
+        Value::Null,
+        &commit,
+    )
+    .await?;
+    assert!(matches!(
+        record(
+            state,
+            context,
+            binding,
+            "pytest-failed",
+            json!(0),
+            Value::Null,
+            &commit
+        )
+        .await,
+        Err(AppError::Conflict(_))
+    ));
+    let status = super::super::native(
+        state,
+        context,
+        "team.get",
+        json!({"_minionBinding":binding}),
+    )
+    .await?;
+    assert_ne!(status["state"], "completed");
+    assert_eq!(status["validationRuns"].as_array().map(Vec::len), Some(2));
     Ok(())
 }

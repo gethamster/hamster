@@ -308,7 +308,26 @@ pub fn attach_route(base: Channel, name: &'static str) -> Channel {
         ..base.adapter.clone()
     };
     let mut extended = CompiledChannel::new(
-        base.routes.iter().cloned().chain(routes).collect(),
+        base.routes
+            .iter()
+            .cloned()
+            .chain(routes)
+            .chain((name == "work").then(|| {
+                post(
+                    "/internal/channels/work/session/transport",
+                    |request, _| async move {
+                        let result = managed_work(request).await;
+                        Ok(match result {
+                            Ok(value) => ChannelResponse::ok_json(&value),
+                            Err(_) => ChannelResponse::json(
+                                http::StatusCode::SERVICE_UNAVAILABLE,
+                                &json!({"error":"Managed work transport unavailable"}),
+                            ),
+                        })
+                    },
+                )
+            }))
+            .collect(),
         adapter,
         base.cors.clone(),
         base.receive.clone(),
@@ -389,7 +408,9 @@ async fn handle(
             .then(|| ("dispatchStage".into(), json!("prewarmed"))),
         )
         .collect();
-    crate::client::StudioClient::broker_execute(
+    work_callback(
+        &input.auth,
+        &session.id,
         &input.bind_capability,
         Value::Object(binding.clone()),
     )
@@ -415,7 +436,9 @@ async fn handle(
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .chain([("operationId".into(), json!(input.operation_id))])
                 .collect();
-            crate::client::StudioClient::broker_execute(
+            work_callback(
+                &input.auth,
+                &session.id,
                 "invocation.dispatching",
                 Value::Object(fence),
             )
@@ -639,6 +662,16 @@ pub async fn observe_session(
 }
 
 async fn request_native(input: PrewarmRequest) -> anyhow::Result<Value> {
+    if input.channel == "work"
+        && !crate::minion::active()
+        && std::env::var("SYSTEM_AGENT_WORKSPACE_WORK").as_deref() == Ok("1")
+    {
+        return crate::client::StudioClient::broker_execute(
+            "invocation.transport",
+            serde_json::to_value(input)?,
+        )
+        .await;
+    }
     let body = serde_json::to_vec(&input)?;
     ensure!(body.len() <= MAX_BODY, "Prewarm body exceeds bound");
     let key = secret()?;
@@ -769,4 +802,54 @@ fn verify(
         at,
         &system_identity::Principal::new("https://identity.example", "runtime")?,
     )
+}
+
+async fn managed_work(request: ChannelRequest) -> anyhow::Result<Value> {
+    ensure!(
+        crate::minion::active(),
+        "Managed work requires a bound workspace"
+    );
+    let auth = crate::conversation_auth::authenticate_work(&request)
+        .map_err(|_| anyhow::anyhow!("Managed work authentication failed"))?;
+    ensure!(
+        request.body.len() <= MAX_BODY,
+        "Managed work exceeds bounds"
+    );
+    let mut input: PrewarmRequest = serde_json::from_slice(&request.body)?;
+    let attribute = |key: &str| match auth.attributes.get(key) {
+        Some(adam_protocol::AuthAttributeValue::One(v)) => Some(v.as_str()),
+        _ => None,
+    };
+    let invocation = if input.action == "cancel" {
+        input.operation_id.strip_prefix("cancel:")
+    } else {
+        Some(input.operation_id.as_str())
+    };
+    ensure!(
+        input.channel == "work"
+            && Some(input.address.as_str()) == attribute("studio_conversation_id")
+            && invocation.is_some()
+            && invocation == attribute("studio_invocation_id"),
+        "Managed work identity changed"
+    );
+    input.auth = auth;
+    request_native(input).await
+}
+
+async fn work_callback(
+    auth: &SessionAuthContext,
+    session: &str,
+    operation: &str,
+    arguments: Value,
+) -> anyhow::Result<Value> {
+    if crate::minion::active() {
+        crate::client::StudioClient::from_session(auth, session)?
+            .execute(
+                "runtime.work",
+                json!({"operation":operation,"arguments":arguments}),
+            )
+            .await
+    } else {
+        crate::client::StudioClient::broker_execute(operation, arguments).await
+    }
 }

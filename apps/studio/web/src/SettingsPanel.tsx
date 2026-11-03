@@ -2,7 +2,7 @@ import { OrganizationAdmin, type OrganizationPage } from "./admin/OrganizationAd
 import { isOrganizationPage, pageTitles } from "./admin/admin-types";
 import { useEffect, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
-import { BadgeCheck, Building2, Clock, CloudDownload, Cpu, Fingerprint, Folder, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, Terminal, UserRound, Users, X, type LucideIcon } from "lucide-react";
+import { Activity, Radio, BadgeCheck, Building2, Clock, CloudDownload, Cpu, Fingerprint, Folder, GitBranch, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, Terminal, UserRound, Users, X, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -19,15 +19,17 @@ import { IntelligenceRoutines } from "./IntelligenceRecords";
 import { IdentitySettings } from "./admin/IdentitySettings";
 import { AccountSecurity } from "./AccountSecurity";
 
+import { TelemetrySettings } from "./TelemetrySettings";
 import { SystemUpdates } from "./SystemUpdates";
 
-export type SettingsPage = "updates" | "appearance" | "security" | "identity" | "agents" | "coding" | "github" | "routines" | "models" | "github-organization" | OrganizationPage;
+export type SettingsPage = "telemetry" | "signals" | "updates" | "appearance" | "security" | "identity" | "agents" | "coding" | "github" | "routines" | "models" | "github-organization" | OrganizationPage;
 type SettingsNavItem = { id: SettingsPage; label: string; icon: LucideIcon };
 const personalPages: SettingsNavItem[] = [
   { id: "appearance", label: "Appearance", icon: SunMoon },
   { id: "security", label: "Security", icon: Shield },
   { id: "agents", label: "Agents", icon: Plug },
   { id: "coding", label: "Coding subscriptions", icon: Terminal },
+  { id: "github", label: "GitHub", icon: GitBranch },
   { id: "routines", label: "Routines", icon: Clock },
 ];
 const adminIcons: Record<OrganizationPage, LucideIcon> = {
@@ -36,6 +38,9 @@ const adminIcons: Record<OrganizationPage, LucideIcon> = {
 const organizationPages: SettingsNavItem[] = [
   { id: "identity", label: "Identity", icon: Fingerprint },
   { id: "models", label: "Models", icon: Cpu },
+  { id: "github-organization", label: "GitHub", icon: GitBranch },
+  { id: "telemetry", label: "Telemetry", icon: Radio },
+  { id: "signals", label: "Signals", icon: Activity },
   // Admin pages and their labels come from admin-types.ts, which OrganizationAdmin also titles from.
   ...(Object.entries(pageTitles) as [OrganizationPage, string][]).map(([id, label]) => ({ id, label, icon: adminIcons[id] })),
 ];
@@ -59,7 +64,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
     return () => window.removeEventListener(APPEARANCE_EVENT, change);
   }, []);
   const navItem = ({ id, label, icon: Icon }: SettingsNavItem) => <Button key={id} variant="ghost" className="nav-row"
-    aria-current={page === id ? "page" : undefined} onClick={() => setPage(id)}><Icon size={16} aria-hidden="true" />{label}</Button>;
+    aria-current={page === id ? "page" : undefined} onClick={() => setPage(id)}><Icon size={16} aria-hidden="true" /><span className="min-w-0 truncate" title={label}>{label}</span></Button>;
   const options = (items: SettingsNavItem[]) => items.map(({ id, label }) => <option key={id} value={id}>{label}</option>);
 
   return <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -94,6 +99,8 @@ export function SettingsPanel({ open, onOpenChange, orgId, initialPage }: {
         <div className="settings-content" key={`${orgId}:${page}`}>
           <PageContent spacing="responsive" align="start">
             {isOrganizationPage(page) && orgId && <OrganizationAdmin orgId={orgId} page={page} />}
+            {open && page === "telemetry" && orgId && <TelemetrySettings orgId={orgId} />}
+            {open && page === "signals" && orgId && <TelemetrySettings orgId={orgId} signals />}
             {open && page === "updates" && <SystemUpdates />}
             {open && page === "security" && <AccountSecurity />}
             {open && page === "identity" && orgId && <IdentitySettings orgId={orgId} />}

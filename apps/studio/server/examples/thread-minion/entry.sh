@@ -23,17 +23,6 @@ if [ -d "$state/current/knowledge" ]; then
   find /sandbox/knowledge -type f -exec chmod 444 {} +
 fi
 find "$state/current" -maxdepth 1 -type f -exec chmod 600 {} +
-# The example application persists in the thread environment after first
-# preparation. It is a local git repository, so a project without GitHub
-# repositories still delivers on a branch with reviewable commits.
-if [ -d /usr/local/share/system-minion/app ] && [ ! -d /sandbox/app ]; then
-  # Keep file times: a prepared build (a warm target/) looks stale to cargo after a plain copy.
-  cp -R --preserve=mode,timestamps /usr/local/share/system-minion/app /sandbox/app
-  git -C /sandbox/app init --quiet --initial-branch=main
-  git -C /sandbox/app add -A
-  git -C /sandbox/app -c user.name=System -c user.email=system@localhost \
-    commit --quiet -m "Example application"
-fi
 # A member's Codex sign-in (when provided for this generation) reaches only Codex.
 mkdir -p /sandbox/.coding/codex-home && chmod 700 /sandbox/.coding /sandbox/.coding/codex-home
 if [ -f "$state/current/codex-auth.json" ]; then
@@ -70,16 +59,36 @@ if [ -n "${SYSTEM_REPOSITORIES:-}" ]; then
     fi
   done
 fi
+# A replacement sandbox continues from the thread's last code checkpoint, which
+# the owner placed in this boot. Restore only writes into pristine clones and an
+# absent application, and reports to /sandbox/.coding/restore.json; a failed
+# restore is reported there, never fatal.
+if [ -d "$state/current/code" ]; then
+  "$agent" code-restore "$state/current/code" || echo "code checkpoint restore failed" >&2
+fi
+# The example application persists in the thread environment after first
+# preparation (or its restore). It is a local git repository, so a project without GitHub
+# repositories still delivers on a branch with reviewable commits.
+if [ -d /usr/local/share/system-minion/app ] && [ ! -d /sandbox/app ]; then
+  # Keep file times: a prepared build (a warm target/) looks stale to cargo after a plain copy.
+  cp -R --preserve=mode,timestamps /usr/local/share/system-minion/app /sandbox/app
+  git -C /sandbox/app init --quiet --initial-branch=main
+  git -C /sandbox/app add -A
+  git -C /sandbox/app -c user.name=System -c user.email=system@localhost \
+    commit --quiet -m "Example application"
+fi
 SYSTEM_MINION_CONFIG="$state/current/binding.json"
 SYSTEM_AGENT_INTERNAL_SECRET=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
 SYSTEM_AGENT_PROFILE=${SYSTEM_AGENT_PROFILE:-local}
+# Native calls retain Studio invocation budgets for local providers too.
+SYSTEM_AGENT_NATIVE_BUDGETS=${SYSTEM_AGENT_NATIVE_BUDGETS:-1}
 # The model profile this image was compiled for (build arguments MODEL_PROVIDER/MODEL_ID).
 . /usr/local/share/system-minion/model.env
 SYSTEM_AGENT_SANDBOX_BACKEND=process
 SYSTEM_OBSERVATION_SPOOL="$state/observations"
 ADAM_FROZEN_ARTIFACTS=1
 ADAM_COMPATIBLE_DEPLOYMENTS_JSON='[]'
-export SYSTEM_MINION_CONFIG SYSTEM_AGENT_INTERNAL_SECRET SYSTEM_AGENT_PROFILE \
+export SYSTEM_MINION_CONFIG SYSTEM_AGENT_INTERNAL_SECRET SYSTEM_AGENT_PROFILE SYSTEM_AGENT_NATIVE_BUDGETS \
   SYSTEM_AGENT_MODEL_PROVIDER SYSTEM_AGENT_MODEL_ID SYSTEM_AGENT_SANDBOX_BACKEND \
   SYSTEM_OBSERVATION_SPOOL ADAM_FROZEN_ARTIFACTS ADAM_COMPATIBLE_DEPLOYMENTS_JSON
 "$agent" system-relay &

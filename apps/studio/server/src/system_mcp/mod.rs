@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 mod capabilities;
 pub mod events;
+mod links;
 mod server;
 mod tools;
 

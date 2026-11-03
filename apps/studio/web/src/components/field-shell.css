@@ -21,6 +21,10 @@
   --field-line-height: var(--text-meta--line-height);
   gap: var(--space-1_5);
 }
+/* 16px (--text-prose) keeps iOS Safari from zooming the page when the field gains focus. */
+@media (pointer: coarse) {
+  .field-shell { --field-font-size: var(--text-prose); }
+}
 .field-shell > input,
 .field-shell > textarea {
   display: block;
@@ -63,3 +67,5 @@
 }
 .field-shell > svg { flex-shrink: 0; margin-left: var(--space-2); color: var(--text-muted); }
 .field-form { margin: 0 0 var(--space-6); }
+/* A field's inline error, placed directly under the field it describes (linked with aria-describedby). */
+.field-error { margin: 0; color: var(--destructive); font-size: var(--text-meta); line-height: var(--text-meta--line-height); }

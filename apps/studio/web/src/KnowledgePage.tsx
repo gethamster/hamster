@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { flushSync } from "react-dom";
 import { History, Link, X } from "lucide-react";
 import { request, post, operationId } from "./api";
 import { MarkdownView } from "./MarkdownView";
@@ -6,14 +7,17 @@ import { PageHeader } from "./components/PageHeader";
 import { ListDisplay, cardViews } from "./components/ListDisplay";
 import { ListToolbar } from "./components/ListToolbar";
 import { PanelActions } from "./components/PanelActions";
-import { Panel, ReorderablePanels } from "./components/ReorderablePanels";
+import { Panel, ReorderablePanels, useStackedPanes } from "./components/ReorderablePanels";
 import { useActionFeedback } from "./components/ActionFeedback";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { PillPicker } from "./components/PillPicker";
 import { SearchInput } from "./components/SearchInput";
 import { Button } from "./components/ui/button";
 import { EmptyList } from "./components/EmptyList";
+import { displayTitle } from "./display-title.mjs";
+import { TEXT_LIMIT_BYTES, withinTextLimit } from "./text-limit.mjs";
 import { knowledgeRoute, knowledgeHash, moveIndex, readKnowledgeView, saveKnowledgeView, standingLabel, type KnowledgeView, type Standing } from "./knowledge.mjs";
+import "./components/field-shell.css";
 import "./knowledge.css";
 
 type Summary = { id: string; path: string; revision: string; type?: string | null; title?: string | null; status?: string | null; standing: Standing; appliesTo?: string[]; snippet?: string; score?: number };
@@ -41,12 +45,17 @@ type UserStorage = Pick<Storage, "getItem" | "setItem">;
 export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: UserStorage }) {
   const [route, setRoute] = useState(() => knowledgeRoute(window.location.hash));
   const [projects, setProjects] = useState<{ id: string; name: string }[]>([]);
+  const stacked = useStackedPanes();
   const [query, setQuery] = useState("");
   const [standing, setStanding] = useState("");
+  // The query and standing the current results answer; the search is debounced, so they can lag the inputs.
+  const [resultsFor, setResultsFor] = useState<{ query: string; standing: string } | null>(null);
   const [results, setResults] = useState<Summary[]>([]);
   const [corpusRevision, setCorpusRevision] = useState<string | null>(null);
   const [view, setView] = useState<DocumentView | null>(null);
   const [rationale, setRationale] = useState("");
+  const [noteError, setNoteError] = useState("");
+  const noteErrorId = useId();
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const [reload, setReload] = useState(0);
@@ -79,7 +88,7 @@ export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: Use
       : `${base}/documents${standing ? `?standing=${standing}` : ""}`;
     const timer = setTimeout(() => {
       void request<{ revision: string | null; results?: Summary[]; documents?: Summary[] }>(path, { signal: controller.signal })
-        .then(value => { setResults(value.results ?? value.documents ?? []); setCorpusRevision(value.revision); setError(""); })
+        .then(value => { setResults(value.results ?? value.documents ?? []); setResultsFor({ query, standing }); setCorpusRevision(value.revision); setError(""); })
         .catch(failure => { if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Search failed."); });
     }, 200);
     return () => { clearTimeout(timer); controller.abort(); };
@@ -99,6 +108,8 @@ export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: Use
   function close() {
     const doc = route.doc;
     window.location.hash = knowledgeHash({ project: project });
+    // Render the closed route now: when panes stack, the row being focused is in the pane this unhides.
+    flushSync(() => setRoute(knowledgeRoute(window.location.hash)));
     if (doc) items.current.get(doc)?.focus({ preventScroll: true });
   }
   useEffect(() => {
@@ -139,9 +150,8 @@ export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: Use
   }
   async function decide(action: "accept" | "reject" | "retire") {
     if (!view || !project) return;
-    // The server limits the note to 4,000 UTF-8 bytes; maxLength only counts characters.
-    if (new TextEncoder().encode(rationale).length > 4000) { setError("Keep the note under 4,000 bytes."); return; }
-    setPending(true); setError("");
+    if (!withinTextLimit(rationale)) { setNoteError("Keep the note to 4,000 bytes or fewer."); return; }
+    setPending(true); setError(""); setNoteError("");
     try {
       await post(`/api/v1/projects/${project}/knowledge/decisions`, { operationId: operationId(), fileId: view.document.id, revision: view.revision, action, rationale });
       setRationale("");
@@ -157,7 +167,8 @@ export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: Use
   const showingHistory = view !== null && historyFor === view.document.id;
   const reading = view && view.document.id === route.doc ? view : null;
   return <ReorderablePanels scope="knowledge-panes" className="workspace-panes knowledge-page">
-    <Panel id="collection" label="Knowledge" minWidth={320} surface="page">
+    {/* Stacked panes give the reader the whole screen; close (X or Escape) returns to the list. */}
+    <Panel id="collection" label="Knowledge" minWidth={320} surface="page" hidden={stacked && !!route.doc}>
       <PageHeader title="Knowledge" />
       <ListToolbar
         filters={<>
@@ -176,7 +187,7 @@ export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: Use
             tabIndex={item.id === tabId ? 0 : -1}
             ref={button => { if (button) items.current.set(item.id, button); else items.current.delete(item.id); }}
             onFocus={() => setFocusId(item.id)} onClick={() => open(item.id)}>
-            <span className="knowledge-title" dir="auto" title={display === "cards" ? item.title?.trim() || item.path : undefined}>{item.title?.trim() || item.path}</span>
+            <span className="knowledge-title" dir="auto" title={display === "cards" ? displayTitle(item) : undefined}>{displayTitle(item)}</span>
             <span className={`knowledge-standing standing-${item.standing}`}>{standingLabel(item.standing)}</span>
             {display === "cards" && item.snippet
               ? <span className="knowledge-snippet">{item.snippet}</span>
@@ -187,7 +198,7 @@ export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: Use
           </button>
         </li>)}
       </ul>
-      {corpusRevision && results.length === 0 && !error && (query.trim() || standing) &&
+      {corpusRevision && results.length === 0 && !error && (query.trim() || standing) && resultsFor?.query === query && resultsFor.standing === standing &&
         <EmptyList message="No matching documents." action={{ label: "Reset filters", onClick: () => { setQuery(""); setStanding(""); } }} />}
     </Panel>
     <Panel id="reader" label="Document" minWidth={320} hidden={!route.doc}>
@@ -214,7 +225,7 @@ export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: Use
         <section aria-label="Knowledge document" className="knowledge-document">
           {error && <p role="alert">{error}</p>}
           {reading && <>
-            <PanelContentHeader title={showingHistory ? "History" : reading.document.title?.trim() || reading.document.path} />
+            <PanelContentHeader title={showingHistory ? "History" : displayTitle(reading.document)} />
             {showingHistory ? <>
               <h3>Revisions</h3>
               <ul className="knowledge-history">
@@ -230,20 +241,22 @@ export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: Use
               {reading.document.rationale && <p className="knowledge-rationale"><strong>Rationale:</strong> {reading.document.rationale}</p>}
               <MarkdownView content={reading.document.content} omitTitle={reading.document.title ?? undefined} />
               {decidable && <div className="knowledge-decision" aria-label="Decision">
-                <label>Decision note<textarea value={rationale} maxLength={4000} onChange={event => setRationale(event.target.value)} /></label>
+                <label>Decision note<textarea value={rationale} maxLength={TEXT_LIMIT_BYTES} aria-invalid={!!noteError || undefined} aria-describedby={noteError ? noteErrorId : undefined} onChange={event => { setRationale(event.target.value); setNoteError(""); }} /></label>
+                {noteError && <p id={noteErrorId} className="field-error" role="alert">{noteError}</p>}
                 <p>Deciding records your choice on revision {reading.revision.slice(0, 8)} exactly. Accepting supersedes any accepted record this proposal names.</p>
                 <Button disabled={pending} onClick={() => void decide("accept")}>Accept this revision</Button>{" "}
                 <Button variant="outline" disabled={pending} onClick={() => void decide("reject")}>Reject</Button>
               </div>}
               {retirable && <div className="knowledge-decision" aria-label="Retirement">
-                <label>Retirement note<textarea value={rationale} maxLength={4000} onChange={event => setRationale(event.target.value)} /></label>
+                <label>Retirement note<textarea value={rationale} maxLength={TEXT_LIMIT_BYTES} aria-invalid={!!noteError || undefined} aria-describedby={noteError ? noteErrorId : undefined} onChange={event => { setRationale(event.target.value); setNoteError(""); }} /></label>
+                {noteError && <p id={noteErrorId} className="field-error" role="alert">{noteError}</p>}
                 <p>Retiring withdraws this accepted revision {reading.revision.slice(0, 8)} from future guidance. Its text and decisions stay in history.</p>
                 <Button variant="outline" disabled={pending} onClick={() => void decide("retire")}>Retire this revision</Button>
               </div>}
               <h3>Links</h3>
               <ul className="knowledge-links">
-                {reading.links.outgoing.map(link => <li key={`o-${link.rel}-${link.document.id}`}>{link.rel} → <button type="button" onClick={() => open(link.document.id)}>{link.document.title?.trim() || link.document.path}</button> <em>{standingLabel(link.document.standing)}</em></li>)}
-                {reading.links.backlinks.map(link => <li key={`b-${link.rel}-${link.document.id}`}><button type="button" onClick={() => open(link.document.id)}>{link.document.title?.trim() || link.document.path}</button> {link.rel} → this <em>{standingLabel(link.document.standing)}</em></li>)}
+                {reading.links.outgoing.map(link => <li key={`o-${link.rel}-${link.document.id}`}>{link.rel} → <button type="button" onClick={() => open(link.document.id)}>{displayTitle(link.document)}</button> <em>{standingLabel(link.document.standing)}</em></li>)}
+                {reading.links.backlinks.map(link => <li key={`b-${link.rel}-${link.document.id}`}><button type="button" onClick={() => open(link.document.id)}>{displayTitle(link.document)}</button> {link.rel} → this <em>{standingLabel(link.document.standing)}</em></li>)}
                 {reading.links.unresolved.map(link => <li key={`u-${link.rel}-${link.target}`}>{link.rel} → {link.target} <em>unresolved</em></li>)}
                 {reading.links.outgoing.length + reading.links.backlinks.length + reading.links.unresolved.length === 0 && <li>No links.</li>}
               </ul>

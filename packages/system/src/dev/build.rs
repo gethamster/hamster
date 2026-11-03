@@ -19,6 +19,10 @@ use std::{
 const ADAM_GIT: &str = "git+https://github.com/gethamster/adam.git";
 /// The one recipe for thread and team environment images, shared with release builds.
 const RECIPE: &str = "sandboxes/environments";
+/// The recipe for the image Chief's Docker sandbox backend starts sessions from.
+const BASE_RECIPE: &str = "sandboxes/native-agent";
+/// The tag Chief's Docker sandbox backend looks for; installations bind it at install time.
+const BASE_TAG: &str = "adam-sandbox-base:latest";
 
 pub struct Artifacts {
     pub studio: PathBuf,
@@ -338,6 +342,62 @@ fn image(layout: &Layout, adam: &Path, what: &str, folder: &str, tag: &str) -> R
     Ok(id)
 }
 
+/// A digest of the base image recipe folder (its Dockerfile and anything beside it).
+fn base_fingerprint(recipe: &Path) -> Result<String> {
+    let mut hasher = Sha256::new();
+    hash_tree(&mut hasher, recipe, recipe)?;
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+/// The ID of a local image, or `None` when the tag or ID is not present.
+fn local_image_id(reference: &str) -> Option<String> {
+    let output = Command::new("docker")
+        .args(["image", "inspect", "--format", "{{.Id}}", reference])
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// Builds the `adam-sandbox-base:latest` image Chief's Docker sandbox backend needs, so
+/// Chief can draft knowledge and delegate on a fresh machine. Skipped while the sources
+/// are unchanged and the tag still names the image built from them.
+fn base_image(layout: &Layout) -> Result<()> {
+    const WHAT: &str = "Build sandbox base image";
+    let recipe = layout.system.join(BASE_RECIPE);
+    let digest = base_fingerprint(&recipe)?;
+    let record = layout.path("build/adam-sandbox-base.image");
+    if let Some((recorded, id)) = fs::read_to_string(&record)
+        .ok()
+        .as_deref()
+        .and_then(|r| r.trim().split_once(' '))
+        && recorded == digest
+        && local_image_id(BASE_TAG).as_deref() == Some(id)
+    {
+        eprintln!("==> {WHAT}: sources unchanged, reusing {BASE_TAG}");
+        return Ok(());
+    }
+    let iid = layout.path("build/adam-sandbox-base.iid");
+    let mut command = Command::new("docker");
+    command
+        .env("DOCKER_BUILDKIT", "1")
+        .args(["build", "--quiet", "-t", BASE_TAG, "--iidfile"])
+        .arg(&iid)
+        .arg(&recipe);
+    step(WHAT, &mut command)?;
+    let id = fs::read_to_string(&iid)?.trim().to_owned();
+    if !id.starts_with("sha256:") {
+        bail!("{WHAT} produced no immutable image ID");
+    }
+    private_file(&record, format!("{digest} {id}\n").as_bytes())
+}
+
 /// Sandbox policies have no direct System egress; callbacks use gateway forwarding.
 /// The owner and sandbox access both read these exact files; access admits only them.
 fn render_policies(layout: &Layout) -> Result<()> {
@@ -348,6 +408,22 @@ fn render_policies(layout: &Layout) -> Result<()> {
         private_file(&dir.join(format!("{folder}.yaml")), source.as_bytes())?;
     }
     Ok(())
+}
+
+/// The thread minion image the last `cargo dev up` built, from its build record.
+pub fn minion_image(layout: &Layout) -> Result<String> {
+    let record = layout.path("build/thread-minion.image");
+    fs::read_to_string(&record)
+        .ok()
+        .as_deref()
+        .and_then(|r| r.trim().split_once(' '))
+        .map(|(_, id)| id.to_owned())
+        .with_context(|| {
+            format!(
+                "no thread minion image recorded at {}; run `cargo dev up` once first",
+                record.display()
+            )
+        })
 }
 
 pub fn all(layout: &Layout) -> Result<Artifacts> {
@@ -389,6 +465,7 @@ pub fn all(layout: &Layout) -> Result<Artifacts> {
         "team-workspace",
         "supabuild-dev/team-workspace:latest",
     )?;
+    base_image(layout)?;
     render_policies(layout)?;
     Ok(Artifacts {
         studio: system.join("apps/studio/server/target/debug/examples/local_team"),
@@ -418,6 +495,24 @@ mod tests {
         assert!(text.contains(
             "adam-sandbox-openshell = { path = \"/src/adam/crates/adam-sandbox-openshell\" }"
         ));
+    }
+
+    #[test]
+    fn base_fingerprint_follows_the_recipe_folder() {
+        let dir = std::env::temp_dir().join(format!("base-fp-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Dockerfile"), "FROM debian\n").unwrap();
+        let first = base_fingerprint(&dir).unwrap();
+        assert_eq!(first, base_fingerprint(&dir).unwrap());
+        fs::write(dir.join("Dockerfile"), "FROM debian:bookworm\n").unwrap();
+        assert_ne!(first, base_fingerprint(&dir).unwrap());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn base_recipe_is_a_dockerfile_folder_in_the_checkout() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        assert!(root.join(BASE_RECIPE).join("Dockerfile").is_file());
     }
 
     #[test]

@@ -87,6 +87,16 @@ impl Storage {
             sha256,
         })
     }
+    /// Removes an object's current version; exact earlier versions stay readable.
+    pub async fn delete(&self, reference: &ObjectRef) -> AppResult<()> {
+        if reference.store != self.identity {
+            return Ok(());
+        }
+        self.store
+            .delete(&Path::from(reference.key.as_str()))
+            .await
+            .map_err(|_| AppError::Unavailable("Object deletion failed.".into()))
+    }
     pub async fn read(&self, reference: &ObjectRef) -> AppResult<Vec<u8>> {
         if reference.store != self.identity {
             return Err(AppError::Unavailable(

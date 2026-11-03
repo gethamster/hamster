@@ -6,7 +6,7 @@ export function EmptyList({ message, action }: {
   message: string;
   action?: { label: string; onClick: () => void; disabled?: boolean };
 }) {
-  return <div className="empty-list">
+  return <div className="empty-list" role="status">
     <p>{message}</p>
     {action && <Button variant="outline" disabled={action.disabled} onClick={action.onClick}>{action.label}</Button>}
   </div>;

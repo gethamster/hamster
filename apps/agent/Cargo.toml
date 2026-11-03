@@ -26,6 +26,7 @@ adam-connections = { git = "https://github.com/gethamster/adam.git", rev = "0ea9
 adam-channel-slack = { git = "https://github.com/gethamster/adam.git", rev = "0ea9cbb5533f16528c63270803d2a74d3442d3cf" }
 adam = { git = "https://github.com/gethamster/adam.git", rev = "0ea9cbb5533f16528c63270803d2a74d3442d3cf", default-features = false, features = ["channel-mcp"] }
 adam-protocol = { git = "https://github.com/gethamster/adam.git", rev = "0ea9cbb5533f16528c63270803d2a74d3442d3cf" }
+adam-tracing = { git = "https://github.com/gethamster/adam.git", rev = "0ea9cbb5533f16528c63270803d2a74d3442d3cf" }
 adam-sandbox = { git = "https://github.com/gethamster/adam.git", rev = "0ea9cbb5533f16528c63270803d2a74d3442d3cf" }
 anyhow = "1"
 futures = "0.3"
@@ -40,6 +41,8 @@ native-tls = "0.2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 schemars = "1"
 sha2 = "0.10"
+base64 = "0.22"
+tempfile = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 tokio = { version = "1", features = ["full"] }
@@ -80,3 +83,11 @@ object_store = { path = "vendor/object_store" }
 [[test]]
 name = "model_federation"
 path = "evals/model_federation.rs"
+
+[[test]]
+name = "validation_evidence"
+path = "evals/validation_evidence.rs"
+
+[[test]]
+name = "thread_code_recovery"
+path = "evals/thread_code_recovery.rs"

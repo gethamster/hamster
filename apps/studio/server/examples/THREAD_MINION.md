@@ -117,6 +117,32 @@ Private Adam history lives in the sleeping sandbox; a transcript read returns
 unavailable rather than waking it. The lifecycle contract itself is covered by
 `team_work::minion_tests` (run with `TEST_DATABASE_URL`).
 
+## Code checkpoints
+
+A thread's code survives the loss of its sandbox. After every
+`system_coding_session` call (at most once a minute while a session is still
+writing, always once it settles) and before suspension, the minion captures
+`/sandbox/repos/*` and `/sandbox/app`: per repository, a git bundle of every
+local branch plus a snapshot commit of the working tree (tracked and untracked
+files, honouring `.gitignore`), excluding what `origin/HEAD` already has. It
+uploads the archive to System as `team.code_checkpoint` parts of at most 1 MiB
+(16 MiB in all) and commits it; System verifies the digest, keeps the latest
+three per thread (migration 0074) and stores the bytes in knowledge object
+storage. Unchanged work is not uploaded again.
+
+When a generation activates in a sandbox other than the one the latest
+checkpoint came from, `activate` returns `codeCheckpoint`. The owner fetches each
+part (`thread_code_checkpoint`), checks it, and uploads it to `boot/code/` before
+`ready`. The entry runs `system-agent code-restore` after cloning: it applies the
+checkpoint only to a pristine clone or an absent `/sandbox/app`, so a restarted
+sandbox, a repeated boot or work done since restore is never overwritten. Commits
+pushed after the checkpoint win over it; the superseded working tree stays in
+`refs/system/checkpoint`. The outcome is in `/sandbox/.coding/restore.json`, and
+the replacement continuation tells the agent to read it. Uncommitted work done
+after the last checkpoint, in-progress merges and the staged/unstaged split are
+not recovered; nested repositories (submodules) are recorded only as their
+commit. The eval is `apps/agent/evals/thread_code_recovery.rs`.
+
 ## Coding subscriptions and the team workspace
 
 Members connect their own Claude Code or Codex sign-in in Studio (Settings,

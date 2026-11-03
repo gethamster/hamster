@@ -1,4 +1,5 @@
 import { useListLayout } from "./useListLayout";
+import { displayTitle } from "../display-title.mjs";
 import { DividedList } from "./DividedList";
 import { FileText } from "lucide-react";
 import { ListRow } from "./ListRow";
@@ -21,7 +22,7 @@ export function FileList({
         <li key={file.id}>
           <ListRow
             icon={<FileText size={20} strokeWidth={view === "grid" ? 1 : 1.5} aria-hidden="true" />}
-            title={file.title || file.path || "Untitled"}
+            title={displayTitle(file)}
             onClick={() => onOpen(file.id)}
           />
         </li>

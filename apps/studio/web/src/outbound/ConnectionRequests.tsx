@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Plug } from "lucide-react";
-import { post, request } from "../api";
+import { isTransientError, post, request } from "../api";
 import { DetailRow } from "../components/DetailRow";
 import { DividedList } from "../components/DividedList";
 import { Button } from "../components/ui/button";
@@ -25,8 +25,9 @@ export function ConnectionRequests({ conversationId, active }: { conversationId?
       try {
         const value = await request<{ requests: Connection[] }>(`/api/v1/conversations/${encodeURIComponent(conversationId)}/outbound-connections`, { signal: abort.signal });
         if (!abort.signal.aborted) { setConnections(value.requests.filter(item => owningChallenge(item))); setError(""); }
-      } catch {
-        // A failed poll keeps the last good list and the next poll retries; only revoke reports errors.
+      } catch (cause) {
+        // A failed poll keeps the last good list. Transient failures retry quietly on the next poll; others are shown.
+        if (!abort.signal.aborted && !isTransientError(cause)) setError((cause as Error).message);
       }
     };
     void load(); const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 3000);

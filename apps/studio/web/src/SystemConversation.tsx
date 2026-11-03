@@ -1,10 +1,12 @@
 import { agentMessages } from "./agent-events";
 import { agentDeliveryError } from "./agent-delivery.mjs";
+import { isNearBottom } from "./scroll-pin.mjs";
 import { ApiError,apiSession,consumeNdjson,post,request } from "./api";
 import { useEffect,useRef,useState } from "react";
 import { History,Plus,MessageCircle,Users,Lock,Plug } from "lucide-react";
 import { ChatComposer } from "./components/ChatComposer";
 import { MarkdownView } from "./MarkdownView";
+import { CHIEF_MESSAGE_LIMIT_BYTES, withinTextLimit } from "./text-limit.mjs";
 import { MessageBubble } from "./components/MessageBubble";
 import { PageHeader } from "./components/PageHeader";
 import { Panel,ReorderablePanels } from "./components/ReorderablePanels";
@@ -81,9 +83,17 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
     void load();const timer=window.setInterval(()=>{if(!document.hidden)void load();},3000);
     return()=>{abort.abort();window.clearInterval(timer);stream.current?.abort();};
   },[active,conversationId,historyOpen]);
-  useEffect(()=>{if(active&&container.current&&pinned.current)container.current.scrollTop=container.current.scrollHeight;},[active,messages]);
+  // Stay at the bottom while pinned, whatever grows: new messages, the inbox, an error line or a resize.
+  useEffect(()=>{
+    const el=container.current;if(!active||!el)return;
+    const stick=()=>{if(pinned.current)el.scrollTop=el.scrollHeight;};
+    stick();const observer=new ResizeObserver(stick);observer.observe(el);for(const child of el.children)observer.observe(child);
+    return()=>observer.disconnect();
+  },[active,messages]);
   async function send(){
-    if(!conversationId||pending||sessionEnded||!draft.trim())return;pinned.current=true;setPending(true);setError("");setDeliveryError("");
+    if(!conversationId||pending||sessionEnded||!draft.trim())return;
+    if(!withinTextLimit(draft,CHIEF_MESSAGE_LIMIT_BYTES)){setError("Keep the message to 32,000 bytes or fewer.");return;}
+    pinned.current=true;setPending(true);setError("");setDeliveryError("");
     const current=generation.current;stream.current?.abort();const controller=new AbortController();stream.current=controller;
     const ownsDelivery=()=>generation.current===current&&stream.current===controller;
     const isCurrent=()=>!controller.signal.aborted&&ownsDelivery();
@@ -125,13 +135,13 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
       <PageHeader title="Chief" subtitle={scopeLabel(selected?.scope)} actions={actions}/>
       <ConnectionRequests key={conversationId||"new"} conversationId={conversationId||undefined} active={active&&!historyOpen}/>
       <section className="conversation" aria-label="Chief conversation" data-empty={messages.length===0||undefined}>
-        <div className="messages" ref={container} role="log" aria-label="Conversation" aria-live="polite" onScroll={event=>{const el=event.currentTarget;pinned.current=el.scrollHeight-el.scrollTop-el.clientHeight<48;}}>
+        <div className="messages" ref={container} role="log" aria-label="Conversation" aria-live="polite" onScroll={event=>{pinned.current=isNearBottom(event.currentTarget);}}>
           {messages.length===0&&<p className="conversation-empty">What’s on your mind?</p>}
-          {messages.map((message,index)=><MessageBubble key={message.id||index} author={message.role==="user"?"You":message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<MarkdownView compact showFrontmatter={false} content={message.text||message.content||""}/>:message.text||message.content}</MessageBubble>)}
+          {messages.map((message,index)=><MessageBubble key={message.id||index} author={message.role==="user"?"You":message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<MarkdownView compact frontmatter={false} content={message.text||message.content||""}/>:message.text||message.content}</MessageBubble>)}
           <IntelligenceInbox orgId={orgId} conversationId={conversationId||undefined} decisions={intelligence.decisions} inputs={intelligence.inputs} automation={intelligence.automation} onReplied={intelligence.refresh}/>
           {intelligence.error&&intelligence.error!==(error||loadError)&&<p role="alert">{intelligence.error}</p>}
         </div>
-        <ChatComposer label="Message Chief" value={draft} error={error||loadError||deliveryError} disabled={pending||(!conversationId&&!creationRecovery)||(sessionEnded&&!recoveryScope)} submitLabel={pendingOperation(`chief-message:${conversationId}`)?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",readOnly:!!pendingOperation(`chief-message:${conversationId}`),onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} onSubmit={()=>void send()}/>
+        <ChatComposer label="Message Chief" value={draft} error={error||loadError||deliveryError} disabled={pending||(!conversationId&&!creationRecovery)||(sessionEnded&&!recoveryScope)} submitLabel={pendingOperation(`chief-message:${conversationId}`)?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,readOnly:!!pendingOperation(`chief-message:${conversationId}`),onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} onSubmit={()=>void send()}/>
       </section>
     </Panel>
   </ReorderablePanels>;

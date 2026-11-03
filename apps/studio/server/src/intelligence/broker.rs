@@ -48,6 +48,7 @@ const CAPABILITIES: &[&str] = &[
     "channel.deliveries",
     "invocation.completions",
     "invocation.claim",
+    "invocation.transport",
     "invocation.bind",
     "invocation.recover",
     "invocation.dispatching",
@@ -568,6 +569,7 @@ async fn execute_scoped(state: &AppState, operation: &str, mut args: Value) -> A
         map.remove("_runtimeOwner");
     }
     match operation {
+        "invocation.transport" => invocations::transport(state, args).await,
         "conversation.work" => {
             let profile = conversation_profile.as_ref().ok_or(AppError::Forbidden)?;
             let org: Uuid =
@@ -793,4 +795,15 @@ mod smoke;
 /// Model-visible only through the authenticated native context, never through a broker claim.
 pub async fn finish(state: &AppState, context: &ExecutionContext, args: Value) -> AppResult<Value> {
     completion::request(state, context, args).await
+}
+
+pub(super) async fn work_callback(
+    state: &AppState,
+    org: Uuid,
+    actor: Uuid,
+    conversation: Uuid,
+    session: &str,
+    args: Value,
+) -> AppResult<Value> {
+    invocations::callback(state, org, actor, conversation, session, args).await
 }

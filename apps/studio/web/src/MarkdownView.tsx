@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { markdownBlocks, splitFrontmatter, type Inline } from "./markdown.mjs";
+import { markdownDocument, type Inline } from "./markdown.mjs";
 import "./markdown-view.css";
 import "./artifact-view.css";
 
@@ -17,16 +17,13 @@ function inline(parts: Inline[]): ReactNode[] {
 
 /** Read-only OKF Markdown. Raw HTML is never interpreted; agents author the files.
  * `compact` renders a snippet (agent progress, questions) at UI body size instead of as a document.
+ * `frontmatter={false}` is for chat text: a leading `---` block stays in the body instead of being parsed.
  * `omitTitle` drops a leading H1 that repeats the title the surrounding header already shows. */
-export function MarkdownView({ content, showFrontmatter = true, compact = false, omitTitle }: { content: string; showFrontmatter?: boolean; compact?: boolean; omitTitle?: string }) {
-  const { meta, body } = splitFrontmatter(content);
-  const parsed = markdownBlocks(body);
-  const first = parsed[0];
-  const repeatsTitle = !!omitTitle?.trim() && first?.kind === "heading" && first.level === 1 && first.inline.map(part => part.text).join("").trim() === omitTitle.trim();
-  const blocks = repeatsTitle ? parsed.slice(1) : parsed;
+export function MarkdownView({ content, frontmatter = true, compact = false, omitTitle }: { content: string; frontmatter?: boolean; compact?: boolean; omitTitle?: string }) {
+  const { meta, blocks } = markdownDocument(content, { frontmatter, omitTitle });
   const Root = compact ? "div" : "article";
   return <Root className={compact ? "markdown-view markdown-view-compact" : "markdown-view"}>
-    {showFrontmatter && meta.length > 0 && <dl className="markdown-frontmatter">
+    {meta.length > 0 && <dl className="markdown-frontmatter">
       {meta.map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}
     </dl>}
     {blocks.map((block, index) => {

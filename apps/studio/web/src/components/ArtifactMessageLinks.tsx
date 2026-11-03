@@ -1,9 +1,10 @@
 import { FileText, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { displayTitle } from '../display-title.mjs';
 import './artifact-message-links.css';
 
 export function ArtifactMessageLinks({ files, onOpen, icon: Icon = FileText }: {
-  files: { id: string; title: string }[];
+  files: { id: string; title: string; path?: string }[];
   onOpen: (id: string) => void;
   icon?: LucideIcon;
 }) {
@@ -14,7 +15,7 @@ export function ArtifactMessageLinks({ files, onOpen, icon: Icon = FileText }: {
         <Button key={file.id} variant="ghost" size="sm"
           className="artifact-message-link" onClick={() => onOpen(file.id)}>
           <Icon size={16} aria-hidden="true" />
-          <span>{file.title}</span>
+          <span>{displayTitle(file)}</span>
         </Button>
       ))}
     </span>

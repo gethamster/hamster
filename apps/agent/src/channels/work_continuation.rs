@@ -15,7 +15,7 @@ use adam_protocol::{
 use anyhow::{Context, ensure};
 use futures::StreamExt;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 pub fn attach(base: Channel) -> Channel {
     let routes = [
@@ -90,8 +90,7 @@ async fn handle(
         .context("Missing original session")?;
     let attributes = json!({"automationGrantId":attr(&signed,"studio_automation_grant_id")?,"invocationId":attr(&signed,"studio_invocation_id")?,"initiatingActorId":attr(&signed,"studio_initiating_actor_id")?});
     let mut scope = json!({"mode":if history{"history"}else{"context"},"organizationId":attr(&signed,"studio_organization_id")?,"actorId":attr(&signed,"studio_actor_id")?,"conversationId":conversation,"sessionId":session_id,"attributes":attributes});
-    let admitted =
-        crate::client::StudioClient::broker_execute("conversation.work", scope.clone()).await?;
+    let admitted = request_work(&signed, session_id, scope.clone()).await?;
     let auth: SessionAuthContext = serde_json::from_value(admitted["auth"].clone())?;
     let runs = args
         .extensions
@@ -131,7 +130,7 @@ async fn handle(
                 "Work history exceeds byte bound"
             );
         }
-        crate::client::StudioClient::broker_execute("conversation.work", scope).await?;
+        request_work(&auth, session_id, scope).await?;
         return Ok(ChannelResponse::new(http::StatusCode::OK).with_body(body));
     }
     ensure!(
@@ -167,8 +166,7 @@ async fn handle(
     scope["text"] = json!(input.message);
     scope["input"] = content.clone();
     scope["delivery"] = serde_json::to_value(&metadata)?;
-    let fence =
-        crate::client::StudioClient::broker_execute("conversation.work", scope.clone()).await?;
+    let fence = request_work(&auth, session_id, scope.clone()).await?;
     let original = &fence["fence"];
     ensure!(
         original["sessionId"] == *session_id
@@ -195,8 +193,7 @@ async fn handle(
                 .map_err(anyhow::Error::from_boxed)?;
             if accepted_delivery(&event, delivery_id) {
                 scope["mode"] = json!("validate");
-                crate::client::StudioClient::broker_execute("conversation.work", scope.clone())
-                    .await?;
+                request_work(&auth, session_id, scope.clone()).await?;
                 return Ok(ChannelResponse::ok_json(
                     &json!({"sessionId":session_id,"deliveryId":delivery_id,"reconciled":true}),
                 ));
@@ -225,14 +222,14 @@ async fn handle(
         "Work is not waiting for continuation"
     );
     scope["mode"] = json!("validate");
-    crate::client::StudioClient::broker_execute("conversation.work", scope.clone()).await?;
+    request_work(&auth, session_id, scope.clone()).await?;
     let sent = session
         .runtime()
         .send_to_session(
             session_id,
             SendCommand {
                 delivery_id: Some(input.delivery_id),
-                auth: Some(Some(auth)),
+                auth: Some(Some(auth.clone())),
                 delivery: Some(metadata.clone()),
                 payload: DeliverPayload {
                     message: Some(message),
@@ -249,10 +246,27 @@ async fn handle(
         matches!(sent,SessionSendCommandResult::Accepted{ref session_id,ref delivery_id} if session_id==&session.id&&delivery_id.as_deref()==Some(metadata.delivery_id.as_str())),
         "Work acceptance is uncertain"
     );
-    crate::client::StudioClient::broker_execute("conversation.work", scope).await?;
+    request_work(&auth, session_id, scope).await?;
     Ok(ChannelResponse::ok_json(
         &json!({"sessionId":session_id,"deliveryId":metadata.delivery_id}),
     ))
+}
+
+async fn request_work(
+    auth: &SessionAuthContext,
+    session: &str,
+    scope: Value,
+) -> anyhow::Result<Value> {
+    if crate::minion::active() {
+        crate::client::StudioClient::from_session(auth, session)?
+            .execute(
+                "runtime.work",
+                json!({"operation":"conversation.work","arguments":scope}),
+            )
+            .await
+    } else {
+        crate::client::StudioClient::broker_execute("conversation.work", scope).await
+    }
 }
 
 fn user_waiting(event: &serde_json::Value) -> bool {

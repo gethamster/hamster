@@ -178,6 +178,8 @@ where
                     );
                     if name == "system_coding_session" {
                         crate::coding::execute(client, serde_json::from_value(args)?).await
+                    } else if name == "system_validation_run" {
+                        crate::validation::execute(client, serde_json::from_value(args)?).await
                     } else if name == "system_knowledge_files" {
                         crate::knowledge_files::execute(
                             client,
@@ -189,6 +191,16 @@ where
                         anyhow::ensure!(specialist.is_none(), "Chief owns teammate coordination");
                         crate::channels::outreach::prepare(client, args).await
                     } else {
+                        if name == "system_team_complete" {
+                            let input: crate::knowledge_files::Complete =
+                                serde_json::from_value(args.clone())?;
+                            let (root, workspace) = crate::coding::sandbox_dirs();
+                            crate::validation::ensure_current(
+                                &root,
+                                &workspace,
+                                &input.validation_runs,
+                            )?;
+                        }
                         client
                             .execute(capability, args)
                             .await
@@ -366,14 +378,21 @@ pub async fn native_tools(
             "system_team_complete",
             "team.complete",
             Collaboration,
-            "Complete this thread's accepted scope with the actual result and validation evidence. System atomically publishes an attributed result into team knowledge with this thread's visibility. Use a stable operationId and retry identical arguments after uncertainty. Do not complete blocked or unvalidated work; this does not approve or release it. After the publication receipt, suspend."
+            "Complete this thread's accepted scope with the actual result. validationRuns cites the operation IDs of passing system_validation_run records on the current code revision; System refuses a completion without them, with a failed run, or with a missing toolchain, and publishes the recorded commands, exit codes, revisions and environment with the result. System atomically publishes an attributed result into team knowledge with this thread's visibility. Use a stable operationId and retry identical arguments after uncertainty. Do not complete blocked or unvalidated work; this does not approve or release it. After the publication receipt, suspend."
+        );
+        tool!(
+            crate::validation::Run,
+            "system_validation_run",
+            "team.validation",
+            Collaboration,
+            "Run one validation command (argv, e.g. [\"npm\",\"test\"] or [\"python3\",\"-m\",\"pytest\"]) in this thread's code workspace. The runtime executes it and records the command, exit code, git revision, toolchain and output tail in System; a missing toolchain is recorded without running. Run it after the final commit. Only passing records validate a completion; a coding session's own report of tests does not."
         );
         tool!(
             crate::coding::Input,
             "system_coding_session",
             "team.coding",
             Collaboration,
-            "Supervise this thread's one primary Claude Code or Codex session against /sandbox/app: start, steer the same native session, inspect state and heartbeat, or cancel. Use stable operation IDs and retry uncertain results with identical arguments. A finished or heartbeating process is not validation or delivery."
+            "Supervise this thread's one primary Claude Code or Codex session against /sandbox/app: start, steer the same native session, inspect state and heartbeat, or cancel. Use stable operation IDs and retry uncertain results with identical arguments. A finished or heartbeating process is not validation or delivery. Each result reports codeCheckpoint: the repositories saved to System for recovery, or why they were not."
         );
     }
     tool!(
@@ -396,6 +415,13 @@ pub async fn native_tools(
         "workspace.context",
         Orientation,
         "Read an authorized project, thread, document, revision or event page. Do not infer completion from missing evidence."
+    );
+    tool!(
+        SignalsInvestigation,
+        "system_signals_investigate",
+        "signals.investigate",
+        Signals,
+        "Claim one scoped investigation, query read-only ClickStack tools, or record an evidence-backed result. Preserve operation IDs across retries. This capability cannot initiate repairs or releases."
     );
     tool!(
         SignalsInspect,

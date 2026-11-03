@@ -1,5 +1,5 @@
 import { compareTypeGroups, hierarchyNavigation, recordTypeGroup, threadTypeGroup } from "./thread-hierarchy-navigation.mjs";
-import { gitHubCallbackPending } from './github';
+import { gitHubCallbackPage, gitHubCallbackPending } from './github';
 import { useActionFeedback } from "./components/ActionFeedback";
 import { threadKind, threadParents, threadChildren, hierarchyChildCandidates } from "./thread-hierarchy.mjs";
 import { parseThreadCommand } from "./thread-command.mjs";
@@ -8,7 +8,8 @@ import { PillPicker } from "./components/PillPicker";
 import { SettingsPanel, type SettingsPage } from "./SettingsPanel";
 import { pendingProviderConnectionKey } from "./auth/identity-client";
 import { conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
-import { descriptionLine, recordStateLabels, statusGroupOrder, threadListPresentation } from "./thread-list-presentation.mjs";
+import { descriptionLine, recordAttentionState, recordStateLabels, recordStatusGroup, statusGroupOrder, threadListPresentation } from "./thread-list-presentation.mjs";
+import { withinTextLimit } from "./text-limit.mjs";
 import { ListRow } from "./components/ListRow";
 import { EmptyList } from "./components/EmptyList";
 import { ListPanel } from "./components/ListPanel";
@@ -31,6 +32,7 @@ import { filterThreads } from "./threads.mjs";
 import { request, post, command as apiCommand, operationId } from "./api";
 import { useAuth } from "./auth/AuthBoundary";
 import { SharedDocument } from "./SharedDocument";
+import { TelemetrySettings } from "./TelemetrySettings";
 import { KnowledgePage } from "./KnowledgePage";
 import { isKnowledgeHash } from "./knowledge.mjs";
 import { DecisionRequest } from "./DecisionRequest";
@@ -73,8 +75,9 @@ export default function App() {
 function WorkspaceApp() {
   const { session } = useAuth();
   const [settingsOpen, setSettingsOpen] = useState(() => gitHubCallbackPending() || new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || Boolean(sessionStorage.getItem(pendingProviderConnectionKey)));
-  const [settingsInitialPage, setSettingsInitialPage] = useState<SettingsPage | undefined>(() => gitHubCallbackPending() ? 'github' : new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || sessionStorage.getItem(pendingProviderConnectionKey) ? 'security' : undefined);
-  const [section,setSection] = useState<Section | "System" | "Knowledge">(window.location.hash === "#system" ? "System" : isKnowledgeHash(window.location.hash) ? "Knowledge" : "Threads");
+  const [settingsInitialPage, setSettingsInitialPage] = useState<SettingsPage | undefined>(() => gitHubCallbackPending() ? gitHubCallbackPage() : new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || sessionStorage.getItem(pendingProviderConnectionKey) ? 'security' : undefined);
+  const [section,setSection] = useState<Section | "System" | "Knowledge" | "Signals">(window.location.hash === "#signals" ? "Signals" : window.location.hash === "#system" ? "System" : isKnowledgeHash(window.location.hash) ? "Knowledge" : "Threads");
+
   const [orgId,setOrgId] = useState(session?.organizations[0]?.id || "");
   const organizationGeneration = useRef(0);
   const [items,setItems] = useState<Thread[]>([]);
@@ -120,7 +123,7 @@ function WorkspaceApp() {
     return ()=>{disposed=true;window.clearInterval(timer);};
   },[orgId]);
   useEffect(()=>{
-    const route=()=>{setNativeRecordId(new URLSearchParams(window.location.hash.slice(1)).get("record"));setSelected(new URLSearchParams(window.location.hash.slice(1)).get("thread"));setSection(window.location.hash === "#system"?"System":isKnowledgeHash(window.location.hash)?"Knowledge":"Threads");setCreating(false);};
+    const route=()=>{setNativeRecordId(new URLSearchParams(window.location.hash.slice(1)).get("record"));setSelected(new URLSearchParams(window.location.hash.slice(1)).get("thread"));setSection(window.location.hash === "#signals"?"Signals":window.location.hash === "#system"?"System":isKnowledgeHash(window.location.hash)?"Knowledge":"Threads");setCreating(false);};
     window.addEventListener("hashchange",route);return()=>window.removeEventListener("hashchange",route);
   },[]);
   const conversations = useMemo(()=>{
@@ -192,9 +195,11 @@ function WorkspaceApp() {
   const matchingIds=new Set<string>(filterThreads(listItems,filter,query).map((row:any)=>row.id));
   const visible:any[]=projectThreadList(listItems,"list",listPreference.type,matchingIds).map((entry:any)=>entry.row);
   const grouped:Map<string,any[]>=visible.reduce((result:Map<string,any[]>,item:any)=>{const label=group==="Status"?item.status:group==="Type"?threadTypeGroup(item):"";result.set(label,[...(result.get(label)||[]),item]);return result;},new Map());
-  // Under Type, goals and initiatives join their type groups; otherwise they follow the threads.
-  const recordsInTypeGroups=group==="Type"&&listPreference.view!=="tree";
-  const groupLabels=group==="Status"?statusGroupOrder(grouped):group==="Type"?[...new Set([...grouped.keys(),...(recordsInTypeGroups?visibleNativeRecords.map(recordTypeGroup):[])])].sort(compareTypeGroups):[...grouped.keys()];
+  // Goals and initiatives join the chosen groups (their type, or their status); otherwise they follow the threads.
+  const recordGroup=listPreference.view==="tree"?null:group==="Type"?recordTypeGroup:group==="Status"?recordStatusGroup:null;
+  const statusRanking=new Map(grouped);
+  if(recordGroup===recordStatusGroup)for(const record of visibleNativeRecords){const label=recordStatusGroup(record);statusRanking.set(label,[...(statusRanking.get(label)||[]),{state:recordAttentionState(record)}]);}
+  const groupLabels=group==="Status"?statusGroupOrder(statusRanking):group==="Type"?[...new Set([...grouped.keys(),...(recordGroup?visibleNativeRecords.map(recordTypeGroup):[])])].sort(compareTypeGroups):[...grouped.keys()];
   const nativeRow=(record:any)=><ListRow key={record.id} icon={intelligenceRecordIcon(record.kind)} title={record.title} subtitle={descriptionLine(record.body,record.title)} trailing={recordStateLabels[record.data?.state as keyof typeof recordStateLabels]??""} onClick={()=>openNativeRecord(record.id)}/>;
   function startThread(kind:ThreadKind="work",parent:string|null=null){setNativeRecordId(null);setIdea(kind==="work"&&!parent?"":`/${kind==="work"?"brief":kind} `);setCreateError("");setNewParent(parent);history.replaceState(null,"",window.location.pathname);setSection("Threads");setCreating(true);setSelected(null);setRecordTarget(null);}
   async function create(){
@@ -202,8 +207,7 @@ function WorkspaceApp() {
     const generation = organizationGeneration.current;
     try{
       const parsed=parseThreadCommand(idea);
-      // The server limits the idea to 4,000 UTF-8 bytes; maxLength only counts characters.
-      if(new TextEncoder().encode(parsed.idea).length>4000)throw new Error("Keep the idea under 4,000 bytes.");
+      if(!withinTextLimit(parsed.idea))throw new Error("Keep the idea to 4,000 bytes or fewer.");
       setPending(true);setCreateError("");
       const next=await post("/api/v1/threads",{orgId,projectId:projectId||undefined,idea:parsed.idea,threadKind:parsed.threadKind,parentThreadIds:newParent?[newParent]:[],operationId:operationId()});if(generation !== organizationGeneration.current)return;setItems(previous=>[next,...previous]);openThread(next.id);setQuery("");setFilter("All");setIdea("");
     }
@@ -235,6 +239,8 @@ function WorkspaceApp() {
         onSettings={() => setSettingsOpen(true)}
         onKnowledge={() => { window.location.hash = "knowledge"; }}
         creating={creating}
+        onSignals={() => { setSection("Signals"); setCreating(false); setSelected(null); setNativeRecordId(null); window.location.hash="signals"; }}
+        signalsActive={section === "Signals"}
         systemActive={section === "System"}
         threadsActive={section === "Threads" && !availablePins.some(target => !creating && selected === target.id)}
         knowledgeActive={section === "Knowledge"}
@@ -281,7 +287,9 @@ function WorkspaceApp() {
       <PageShell
         screenKey={`${section}:${creating ? "new" : nativeRecordId || selected || "list"}:${recordTarget?.id || ""}`}
       >
+        {section === "Signals" && <PageContent><TelemetrySettings orgId={orgId} signals /></PageContent>}
         {section === "Knowledge" && <KnowledgePage orgId={orgId} storage={userStorage} />}
+
         <SystemConversation key={orgId} active={section === "System"} orgId={orgId} threads={items} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} />
         {section === "Threads" && !creating && !thread && !nativeRecordId && (
           <ListPanel
@@ -322,10 +330,9 @@ function WorkspaceApp() {
                   /></div>
                 );
               })}
-              {recordsInTypeGroups && visibleNativeRecords.filter(record => recordTypeGroup(record) === label).map(nativeRow)}
+              {recordGroup && visibleNativeRecords.filter(record => recordGroup(record) === label).map(nativeRow)}
               </section>)}
-              {!recordsInTypeGroups && visibleNativeRecords.length > 0 && <section className="thread-list-group">
-                {group === "Status" && listPreference.view !== "tree" && <h2>Goals and initiatives</h2>}
+              {!recordGroup && visibleNativeRecords.length > 0 && <section className="thread-list-group">
                 {visibleNativeRecords.map(nativeRow)}
               </section>}
               {intelligence.error&&<p role="alert">{intelligence.error}</p>}
@@ -355,10 +362,9 @@ function WorkspaceApp() {
                 disabled={pending || !orgId}
               />
             ) : thread ? (
-              <>
-              {(workIntelligence.decisions.some(decision=>decision.state==="pending")||workIntelligence.inputs.length>0||workIntelligence.automation.length>0)&&<PageContent width="conversation"><IntelligenceInbox orgId={orgId} conversationId={actualConversationId} decisions={workIntelligence.decisions} inputs={workIntelligence.inputs} automation={workIntelligence.automation} onReplied={workIntelligence.refresh}/></PageContent>}
               <Detail
                 key={conversation!.id}
+                inbox={<IntelligenceInbox orgId={orgId} conversationId={actualConversationId} decisions={workIntelligence.decisions} inputs={workIntelligence.inputs} automation={workIntelligence.automation} onReplied={workIntelligence.refresh}/>}
                 selectedRecordId={
                   conversation!.recordIds.includes(recordTarget?.id)
                     ? recordTarget?.id
@@ -404,7 +410,6 @@ function WorkspaceApp() {
                 }
                 command={(action,payload) => dispatch(thread.id,action,payload)}
               />
-              </>
             ) : (
               <div className="empty-detail">
                 Choose a thread or start something new.

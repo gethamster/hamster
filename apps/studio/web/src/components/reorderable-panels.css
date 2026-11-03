@@ -197,6 +197,7 @@
   min-height: 0;
 }
 .workspace-panes .messages {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -227,6 +228,12 @@
   }
   .pane-content {
     --pane-content-inset: var(--space-4);
+  }
+  /* Stacked panes scroll with the page, so a swipe at a pane's end must reach it. */
+  .pane-content,
+  .workspace-panes .messages,
+  .workspace-panes .artifact-document-scroll {
+    overscroll-behavior: auto;
   }
   .page-shell:has(.workspace-panes:not([hidden])) {
     padding: var(--space-2);

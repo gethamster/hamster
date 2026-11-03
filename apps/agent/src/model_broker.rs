@@ -281,6 +281,11 @@ fn now_ms() -> u64 {
         .try_into()
         .unwrap_or(u64::MAX)
 }
+/// Studio bounds a call at 30 minutes from its own clock (`permits::call_deadline`).
+const MAX_CALL_MS: u64 = 30 * 60 * 1000;
+/// Studio stamps the deadline on the host; a sandbox guest that has just booted can
+/// trail the host clock briefly, so its first reservation must not look over-long.
+const CLOCK_SKEW_MS: u64 = 60 * 1000;
 fn validate_receipt(receipt: &Receipt, call: &str, input: usize) -> ModelResult<()> {
     if receipt.call_id != call
         || receipt.connection_id.is_nil()
@@ -289,7 +294,7 @@ fn validate_receipt(receipt: &Receipt, call: &str, input: usize) -> ModelResult<
         || !receipt.call_permit.bytes().all(|b| b.is_ascii_graphic())
         || receipt.policy.kind != "bounded_calls"
         || receipt.policy.deadline_unix_ms <= now_ms()
-        || receipt.policy.deadline_unix_ms > now_ms().saturating_add(30 * 60 * 1000)
+        || receipt.policy.deadline_unix_ms > now_ms().saturating_add(MAX_CALL_MS + CLOCK_SKEW_MS)
         || receipt.policy.max_input_bytes < input as u64
         || receipt.output_bytes == 0
         || receipt.output_bytes > receipt.policy.max_output_bytes
@@ -320,6 +325,8 @@ pub(crate) async fn stream(
             "Hosted inference requires supported stateless transport and host-owned headers.",
         ));
     }
+    let mut observation =
+        crate::telemetry::inference::Observation::new(model.provider(), model.model_id(), &scope);
     let call = uuid::Uuid::new_v4().to_string();
     let args = json!({"scope":scope,"hostedBroker":true,"callId":call,"requestHash":format!("{:x}",Sha256::digest(&bytes)),"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":null,"requestedOutputTokens":request.max_output_tokens.unwrap_or(4096).min(64_000)});
     let receipt: Receipt = serde_json::from_value(
@@ -329,6 +336,7 @@ pub(crate) async fn stream(
     )
     .map_err(|_| ModelError::config("Invalid hosted model reservation."))?;
     validate_receipt(&receipt, &call, bytes.len())?;
+    observation.admitted(&call);
     request.max_output_tokens = Some(receipt.output_tokens);
     let abort = CancelToken::any(request.abort.clone());
     request.abort = Some(abort.clone());
@@ -374,7 +382,9 @@ pub(crate) async fn stream(
     };
     let deadline = Duration::from_millis(receipt.policy.deadline_unix_ms.saturating_sub(now_ms()));
     // No replay or local settlement: broker owns single admission and wire accounting.
-    tokio::select! {biased;_=abort.cancelled()=>Err(ModelError::Aborted),_=tokio::time::sleep(deadline)=>{abort.cancel();Err(ModelError::Aborted)},result=remote.stream(request)=>result,}
+    let stream = tokio::select! {biased;_=abort.cancelled()=>Err(ModelError::Aborted),_=tokio::time::sleep(deadline)=>{abort.cancel();Err(ModelError::Aborted)},result=remote.stream(request)=>result,}?;
+    observation.headers();
+    Ok(observation.stream(stream))
 }
 
 #[cfg(test)]
@@ -438,11 +448,16 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
         assert!(
             validate_receipt(&serde_json::from_value(valid.clone()).unwrap(), "call", 128).is_ok()
         );
+        // A host-stamped 30-minute deadline seen from a guest a few seconds behind.
+        let mut skewed = valid.clone();
+        skewed["policy"]["deadlineUnixMs"] = json!(now_ms() + MAX_CALL_MS + 5_000);
+        assert!(validate_receipt(&serde_json::from_value(skewed).unwrap(), "call", 128).is_ok());
         for patch in [
             json!({"callId":"wrong"}),
             json!({"outputTokens":0}),
             json!({"connectionRevision":0}),
             json!({"policy":{"kind":"unmetered","deadlineUnixMs":now_ms()+60_000,"maxInputBytes":4096,"maxOutputBytes":4096}}),
+            json!({"policy":{"kind":"bounded_calls","deadlineUnixMs":now_ms()+MAX_CALL_MS+CLOCK_SKEW_MS+1_000,"maxInputBytes":4096,"maxOutputBytes":4096}}),
         ] {
             let mut value = valid.clone();
             value

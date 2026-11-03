@@ -19,3 +19,14 @@ Signals depends on Discovery and Delivery telemetry and Foundations for shared s
 ## Verification
 
 Run `node --test signals/tests/native_listeners.test.mjs` from the repository root to verify native private listeners, named pipes, and invalid configuration. Run `go test -race -cover ./...` in `probes/clickstack-sdk-canary/` for the telemetry client. The root `../scripts/check.sh` checks both observability charts and integrated Signals regressions. Live qualification verifies that a finding leads to a repair of the original Run and a new verified release.
+
+## Resource ownership
+
+The deployment resources in this module are generated from the exact
+`oss-signals` revision in `bundle.lock.json`. Change their owning `bundle/`
+files in Signals, commit them, then run
+`python3 scripts/sync-signals-bundle.py --source /path/to/oss-signals`.
+Run that command without `--source` to verify the imported hashes offline.
+System owns the integration tests and installation bindings.
+
+See [Telemetry and Signals](../docs/telemetry.md) for ingestion, producer identities, diagnosis authority, and qualification.

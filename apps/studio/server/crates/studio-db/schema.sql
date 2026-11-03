@@ -1807,7 +1807,6 @@ CREATE TABLE public.intelligence_specialists (
     specialist text NOT NULL,
     state text DEFAULT 'active'::text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT intelligence_specialists_specialist_check CHECK ((specialist = ANY (ARRAY['researcher'::text, 'product-author'::text, 'architect'::text, 'planner'::text, 'delivery-steward'::text, 'knowledge-curator'::text]))),
     CONSTRAINT intelligence_specialists_state_check CHECK ((state = ANY (ARRAY['active'::text, 'cancelled'::text, 'retired'::text])))
 );
 
@@ -2188,6 +2187,44 @@ CREATE TABLE public.sandbox_access_bindings (
 );
 
 --
+-- Name: team_code_checkpoint_parts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.team_code_checkpoint_parts (
+    thread_id uuid NOT NULL,
+    digest text NOT NULL,
+    part bigint NOT NULL,
+    sha256 text NOT NULL,
+    size bigint NOT NULL,
+    object jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT team_code_checkpoint_parts_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT team_code_checkpoint_parts_part_check CHECK (((part >= 0) AND (part < 16))),
+    CONSTRAINT team_code_checkpoint_parts_sha256_check CHECK ((sha256 ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT team_code_checkpoint_parts_size_check CHECK (((size > 0) AND (size <= 1048576)))
+);
+
+--
+-- Name: team_code_checkpoints; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.team_code_checkpoints (
+    id uuid NOT NULL,
+    thread_id uuid NOT NULL,
+    digest text NOT NULL,
+    size bigint NOT NULL,
+    parts bigint NOT NULL,
+    generation bigint NOT NULL,
+    sandbox_id text NOT NULL,
+    repositories jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT team_code_checkpoints_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT team_code_checkpoints_generation_check CHECK ((generation > 0)),
+    CONSTRAINT team_code_checkpoints_parts_check CHECK (((parts >= 1) AND (parts <= 16))),
+    CONSTRAINT team_code_checkpoints_size_check CHECK (((size > 0) AND (size <= 16777216)))
+);
+
+--
 -- Name: team_coding_attempts; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2348,6 +2385,29 @@ CREATE TABLE public.team_questions (
     answered_by uuid,
     answer_operation text,
     answered_at timestamp with time zone
+);
+
+--
+-- Name: team_validation_runs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.team_validation_runs (
+    thread_id uuid NOT NULL,
+    operation_id text NOT NULL,
+    generation bigint NOT NULL,
+    member_id uuid NOT NULL,
+    command jsonb NOT NULL,
+    exit_code bigint,
+    missing_toolchain text,
+    revisions jsonb NOT NULL,
+    environment jsonb NOT NULL,
+    output_tail text DEFAULT ''::text NOT NULL,
+    started_at timestamp with time zone NOT NULL,
+    finished_at timestamp with time zone NOT NULL,
+    recorded_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT team_validation_runs_check CHECK (((missing_toolchain IS NULL) OR (exit_code IS NULL))),
+    CONSTRAINT team_validation_runs_command_check CHECK (((jsonb_typeof(command) = 'array'::text) AND (jsonb_array_length(command) > 0))),
+    CONSTRAINT team_validation_runs_revisions_check CHECK ((jsonb_typeof(revisions) = 'object'::text))
 );
 
 --
@@ -3344,6 +3404,13 @@ ALTER TABLE ONLY public.intelligence_specialists
     ADD CONSTRAINT intelligence_specialists_pkey PRIMARY KEY (conversation_id, session_id);
 
 --
+-- Name: intelligence_specialists intelligence_specialists_specialist_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.intelligence_specialists
+    ADD CONSTRAINT intelligence_specialists_specialist_check CHECK ((specialist = ANY (ARRAY['researcher'::text, 'product-author'::text, 'architect'::text, 'planner'::text, 'delivery-steward'::text, 'knowledge-curator'::text, 'signals-investigator'::text]))) NOT VALID;
+
+--
 -- Name: knowledge_draft_checkpoints knowledge_draft_checkpoints_conversation_id_operation_id_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3621,6 +3688,27 @@ ALTER TABLE ONLY public.sandbox_access_bindings
     ADD CONSTRAINT sandbox_access_bindings_pkey PRIMARY KEY (tenant_id, sandbox_ref);
 
 --
+-- Name: team_code_checkpoint_parts team_code_checkpoint_parts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_code_checkpoint_parts
+    ADD CONSTRAINT team_code_checkpoint_parts_pkey PRIMARY KEY (thread_id, digest, part);
+
+--
+-- Name: team_code_checkpoints team_code_checkpoints_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_code_checkpoints
+    ADD CONSTRAINT team_code_checkpoints_pkey PRIMARY KEY (id);
+
+--
+-- Name: team_code_checkpoints team_code_checkpoints_thread_id_digest_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_code_checkpoints
+    ADD CONSTRAINT team_code_checkpoints_thread_id_digest_key UNIQUE (thread_id, digest);
+
+--
 -- Name: team_coding_attempts team_coding_attempts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3724,6 +3812,13 @@ ALTER TABLE ONLY public.team_questions
 
 ALTER TABLE ONLY public.team_questions
     ADD CONSTRAINT team_questions_thread_id_operation_id_key UNIQUE (thread_id, operation_id);
+
+--
+-- Name: team_validation_runs team_validation_runs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_validation_runs
+    ADD CONSTRAINT team_validation_runs_pkey PRIMARY KEY (thread_id, operation_id);
 
 --
 -- Name: team_work team_work_conversation_id_key; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4120,6 +4215,12 @@ CREATE INDEX resources_project_kind ON public.resources USING btree (org_id, pro
 --
 
 CREATE UNIQUE INDEX routine_source_event_identity ON public.intelligence_routine_occurrences USING btree (routine_id, source_event_id) WHERE (source_event_id IS NOT NULL);
+
+--
+-- Name: team_code_checkpoints_latest; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX team_code_checkpoints_latest ON public.team_code_checkpoints USING btree (thread_id, created_at DESC);
 
 --
 -- Name: team_delivery_one_active; Type: INDEX; Schema: public; Owner: -
@@ -5879,6 +5980,20 @@ ALTER TABLE ONLY public.sandbox_access_bindings
     ADD CONSTRAINT sandbox_access_bindings_org_id_resource_id_fkey FOREIGN KEY (org_id, resource_id) REFERENCES public.resources(org_id, id);
 
 --
+-- Name: team_code_checkpoint_parts team_code_checkpoint_parts_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_code_checkpoint_parts
+    ADD CONSTRAINT team_code_checkpoint_parts_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.team_delivery_environments(thread_id) ON DELETE CASCADE;
+
+--
+-- Name: team_code_checkpoints team_code_checkpoints_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_code_checkpoints
+    ADD CONSTRAINT team_code_checkpoints_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.team_delivery_environments(thread_id) ON DELETE CASCADE;
+
+--
 -- Name: team_coding_attempts team_coding_attempts_member_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6017,6 +6132,20 @@ ALTER TABLE ONLY public.team_questions
 
 ALTER TABLE ONLY public.team_questions
     ADD CONSTRAINT team_questions_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.team_work(thread_id);
+
+--
+-- Name: team_validation_runs team_validation_runs_member_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_validation_runs
+    ADD CONSTRAINT team_validation_runs_member_id_fkey FOREIGN KEY (member_id) REFERENCES public.users(id);
+
+--
+-- Name: team_validation_runs team_validation_runs_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_validation_runs
+    ADD CONSTRAINT team_validation_runs_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.team_delivery_environments(thread_id);
 
 --
 -- Name: team_work team_work_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

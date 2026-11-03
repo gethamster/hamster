@@ -135,6 +135,7 @@ async fn serve() -> anyhow::Result<()> {
     let event_sweep = tokio::spawn(studio::system_mcp::events::run(state.clone()));
     // Installation tokens for project repositories, renewed before they expire.
     let github_rotation = tokio::spawn(studio::github::tokens::run(state.clone()));
+    let diagnosis = studio::telemetry_scheduler::start(state.clone());
     let update_poller = studio::system_updates::start_poller();
     let shutdown = shutdown()?;
     let listener = tokio::net::TcpListener::bind(config.bind).await?;
@@ -145,6 +146,9 @@ async fn serve() -> anyhow::Result<()> {
     )
     .with_graceful_shutdown(shutdown)
     .await?;
+    if let Some(worker) = diagnosis {
+        worker.abort();
+    }
     team_dispatch.abort();
     workspace_sweep.abort();
     owner_move.abort();

@@ -1,3 +1,4 @@
+import { memberName } from './member-name.mjs';
 const policies = ['auto', 'hold', 'manual'];
 const previewStates = ['preparing', 'ready', 'updating', 'failed'];
 const releaseStates = ['awaiting-approval', 'held', 'ready', 'deploying', 'verifying', 'verified', 'recovery-required'];
@@ -149,7 +150,7 @@ export function updateLifecycle(thread, action) {
     default: throw new Error('Unknown lifecycle action.');
   }
   lifecycle = reconcile(lifecycle);
-  return {...thread,lifecycle:{...lifecycle,events:[...lifecycle.events,{id:action.eventId || crypto.randomUUID(),type:action.type,versionId:action.type === 'version/create' ? lifecycle.currentVersionId : versionId,actorId:action.actorId,text:`${action.actorId ? `${thread.members?.find(member => member.id === action.actorId)?.name || action.actorId}: ` : ''}${summary} · ${action.type === 'version/create' || action.type === 'finding/fix' ? lifecycle.currentVersionId : versionId}`,comment:text(action.comment),at}]}};
+  return {...thread,lifecycle:{...lifecycle,events:[...lifecycle.events,{id:action.eventId || crypto.randomUUID(),type:action.type,versionId:action.type === 'version/create' ? lifecycle.currentVersionId : versionId,actorId:action.actorId,text:`${action.actorId ? `${memberName(thread.members, action.actorId)}: ` : ''}${summary} · ${action.type === 'version/create' || action.type === 'finding/fix' ? lifecycle.currentVersionId : versionId}`,comment:text(action.comment),at}]}};
 }
 export function validateLifecycle(lifecycle) {
   if (!lifecycle || !Array.isArray(lifecycle.versions) || lifecycle.versions.length === 0 || lifecycle.versions.length > 1000 || !Array.isArray(lifecycle.questions) || !Array.isArray(lifecycle.reviews) || !Array.isArray(lifecycle.findings) || !Array.isArray(lifecycle.events)) return false;

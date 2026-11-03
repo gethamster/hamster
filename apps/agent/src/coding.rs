@@ -34,6 +34,13 @@ fn workspace(repositories: &Path, app: &Path) -> PathBuf {
         _ => repositories.into(),
     }
 }
+/// The sandbox's supervised-work state directory and code workspace.
+pub(crate) fn sandbox_dirs() -> (PathBuf, PathBuf) {
+    (
+        ROOT.into(),
+        workspace(Path::new(REPOSITORIES), Path::new(APP)),
+    )
+}
 const OUTPUT_LIMIT: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -149,8 +156,8 @@ impl Supervisor {
             .filter(|b| b.kind == "thread")
             .context("Coding sessions run only inside a thread environment")?;
         Ok(Self {
-            root: ROOT.into(),
-            app: workspace(Path::new(REPOSITORIES), Path::new(APP)),
+            root: sandbox_dirs().0,
+            app: sandbox_dirs().1,
             generation: binding.generation,
         })
     }
@@ -726,6 +733,14 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
         "harness":result["harness"],"nativeSessionId":result["nativeSessionId"],"turn":result["turn"],
         "state":result["state"],"generation":generation,"exitCode":result["exitCode"],
         "cancelled":result["cancelled"]})).await?;
+    // Code leaves the sandbox after every supervised step, so a replacement
+    // continues from here. A failed checkpoint is reported, never fatal.
+    let settled = result["state"] != "running";
+    let checkpoint = crate::code_checkpoint::save(&client, settled)
+        .await
+        .unwrap_or_else(|error| json!({"saved":false,"error":format!("{error:#}")}));
+    let mut result = result;
+    result["codeCheckpoint"] = checkpoint;
     if !matches!(input, Input::Inspect { .. }) && result["state"] == "uncertain_launch" {
         bail!(
             "Coding launch outcome is uncertain; inspect attempt {} instead of starting new work",

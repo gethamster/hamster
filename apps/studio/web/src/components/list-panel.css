@@ -6,7 +6,8 @@
 .list-panel-toolbar { display: flex; align-items: center; justify-content: flex-start; flex-wrap: wrap; gap: var(--space-3); margin: var(--space-4) 0; }
 .list-panel-toolbar .page-tabs { margin-block: 0; }
 .list-panel-toolbar .search-input { width: 240px; }
-.list-panel-toolbar-right { justify-content: flex-start; gap: var(--space-2); }
+/* Wrapped rows start on the page edge; the tools keep their own auto margin. */
+.list-panel-toolbar-right { gap: var(--space-2); }
 .list-panel-tools { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .list-panel-toolbar-right .list-panel-tools { margin-left: auto; }
 /* v1 display-settings.tsx:73-158: outline trigger, p-3 panel at least 16rem wide,
@@ -34,8 +35,6 @@
   color: var(--muted-foreground);
 }
 @media (max-width: 800px) {
-  /* Wrapped rows start on the page edge; the tools keep their own auto margin. */
-  .list-panel-toolbar-right { flex-wrap: wrap; }
   /* The mobile top bar already carries New thread. */
   .thread-inbox .page-actions { display: none; }
   .list-panel-toolbar-right .list-panel-tools { flex: 1 1 260px; }

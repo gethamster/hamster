@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { statusGroupOrder, threadListPresentation } from './thread-list-presentation.mjs';
+import { recordAttentionState, recordStatusGroup, statusGroupOrder, threadListPresentation } from './thread-list-presentation.mjs';
 import { compareTypeGroups, recordTypeGroup } from './thread-hierarchy-navigation.mjs';
 const owner = { title: 'Calculator', brief: 'Calculate everyday sums.', phase: 'discovery' };
 const row = { title: 'Calculator', parentId: null, state: 'Needs you' };
@@ -47,4 +47,16 @@ test('type groups follow the type table; records join goals and initiatives', ()
   assert.deepEqual(['Threads', 'Briefs', 'Initiatives', 'Goals'].sort(compareTypeGroups), ['Goals', 'Initiatives', 'Briefs', 'Threads']);
   assert.equal(recordTypeGroup({ kind: 'measure' }), 'Goals');
   assert.equal(recordTypeGroup({ kind: 'initiative' }), 'Initiatives');
+});
+test('records join status groups by their state and rank with the threads', () => {
+  const active = { data: { state: 'active' } }, achieved = { data: { state: 'achieved' } };
+  assert.equal(recordStatusGroup(active), 'In progress');
+  assert.equal(recordStatusGroup(achieved), 'Achieved');
+  assert.equal(recordStatusGroup({ data: {} }), 'No action needed');
+  const grouped = new Map([
+    ['In progress', [{ state: 'Working' }, { state: recordAttentionState(active) }]],
+    ['Achieved', [{ state: recordAttentionState(achieved) }]],
+    ['Question for you', [{ state: 'Needs you' }]],
+  ]);
+  assert.deepEqual(statusGroupOrder(grouped), ['Question for you', 'In progress', 'Achieved']);
 });

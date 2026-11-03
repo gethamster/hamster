@@ -8,6 +8,7 @@ import { PanelAddAction } from "./components/PanelAddAction";
 import { ChatComposer } from "./components/ChatComposer";
 import { DetailRow } from "./components/DetailRow";
 import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
+import { memberName } from "./member-name.mjs";
 import { PillPicker } from "./components/PillPicker";
 import { StatusPill } from "./components/StatusPill";
 import { lifecycleFor, updateLifecycle } from "./lifecycle.mjs";
@@ -60,7 +61,7 @@ export function LifecyclePanel({ thread, command, currentUserId, context = "prot
 }
 function Question({threadId,question:q,members,currentUserId,apply,enabled}:{threadId:string;question:any;members:any[];currentUserId:string;apply:Apply;enabled:boolean}) {
   const [answer,setAnswer,clearAnswer]=useLocalDraft([threadId,"question",q.versionId,q.id,currentUserId,"answer"]);
-  const assignee = members.find(m=>m.id===q.assigneeId)?.name || q.assigneeId;
+  const assignee = memberName(members, q.assigneeId, "an authorized teammate");
   return <DetailRow icon={<MessageCircle size={16}/>} title={q.text} meta={q.status === "answered" ? `Answered by ${assignee}` : undefined} actions={q.status !== "answered" && <PillPicker value={q.assigneeId} ariaLabel="Assign question" disabled={!enabled} onChange={assigneeId=>apply({type:"question/reassign",id:q.id,assigneeId})} options={members.map(m=>({value:m.id,label:m.name}))}/>}>
     {q.evidence && <EvidenceDisclosure label="Context"><p>{q.evidence}</p></EvidenceDisclosure>}
     {q.status === "answered" ? <p>{q.answer}</p> : q.assigneeId === currentUserId && enabled && <ChatComposer label="Answer" value={answer} submitLabel="Answer" textareaProps={{placeholder:"Your answer…",onChange:e=>setAnswer(e.target.value)}} onSubmit={async ()=>{if(await apply({type:"question/answer",id:q.id,actorId:currentUserId,answer})) clearAnswer();}}/>}
