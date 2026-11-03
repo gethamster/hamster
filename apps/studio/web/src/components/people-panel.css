@@ -8,3 +8,24 @@
 .people-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
 .people-heading h2 { margin: 0; font: var(--font-section-heading); }
 .people-heading .panel-add-action { margin: 0; }
+/* "Add person" search popover: v1 thread-invite-dropdown.tsx (:532 md:w-80 surface, :104 h-11 rows,
+   :112-139 28px avatar + name over email, :617-625 "In thread" badge). Layout follows the
+   "Send to thread" search menu (thread-navigation.css). */
+.action-menu.people-picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  overflow: hidden;
+  width: min(320px, calc(100vw - var(--space-8)));
+  max-width: min(320px, calc(100vw - var(--space-8)));
+}
+.people-picker .search-input { flex-shrink: 0; }
+/* v1 :109-110 caps the list at max-h-72, so a long directory scrolls under the trigger instead of covering it. */
+.people-picker-list { min-height: 0; max-height: 18rem; overflow-y: auto; }
+/* The keyboard's active option (the search keeps focus), as in the composer suggestions. */
+.people-picker-list .overlay-item[aria-selected="true"] { background: var(--hover); }
+.people-picker-list .person-avatar { width: 28px; height: 28px; }
+.people-picker-person { display: grid; flex: 1; min-width: 0; }
+.people-picker-person > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.people-picker-person > small { color: var(--text-muted); font-size: var(--text-meta); line-height: var(--text-meta--line-height); }
+.people-picker-list .status-pill { flex: none; }

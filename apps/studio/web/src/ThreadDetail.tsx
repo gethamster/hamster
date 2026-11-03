@@ -211,7 +211,6 @@ export function Detail({
   }
   const setError = useActionFeedback();
   const [copied, setCopied] = useState("");
-  const [memberName, setMemberName] = useState("");
   const [destination, setDestination] = useState("ChatGPT");
   const heading = useRef<HTMLHeadingElement>(null);
   const closePage = useRef<HTMLButtonElement>(null);
@@ -292,13 +291,13 @@ export function Detail({
       navigate("handoff");
     }
   }
-  async function invite() {
+  async function invite(userId: string) {
     try {
-      const updated = await command("add_participant", {userId:memberName,role:"member"});
-      const added = updated.members.find((member:{id:string})=>member.id===memberName);
+      const updated = await command("add_participant", {userId,role:"member"});
+      const added = updated.members.find((member:{id:string})=>member.id===userId);
       const insertion = pendingMention.current && added ? insertMention(draft,pendingMention.current,added.name) : null;
       if(insertion){setDraft(insertion.text);setCursor(insertion.cursor);pendingCaret.current=insertion.cursor;navigate("conversation");setMentionDismissed(true);}
-      setMemberName("");setError("");return true;
+      setError("");return true;
     }catch(error){setError((error as Error).message);return false;}
   }
   const pageTitle =
@@ -659,12 +658,9 @@ export function Detail({
               orgId={(thread as any).orgId}
               members={thread.members}
               secondApprover={jobsFor(thread).secondApprover}
-              name={memberName}
-              onNameChange={setMemberName}
               onAdd={invite}
               key={peopleAddRequest}
               initiallyAdding={!!pendingMention.current}
-
             />
             </PageContent>
           )}
