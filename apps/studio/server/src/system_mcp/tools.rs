@@ -38,11 +38,12 @@ fn specs() -> Vec<Spec> {
         Spec {
             name: "discovery_ask",
             operation: "chief.start",
-            description: "Ask the Discovery agent. It runs in your team's persistent workspace with the team knowledge on disk, and can research, draft and publish knowledge and start delivery threads. Waits for the answer and usually returns it in this call: completed (result), failed, or input_required (answer with discovery_reply). A long turn returns working with an invocationId after about 50 seconds; then follow it with discovery_status. Reuse the same idempotencyKey to recover a lost response without starting twice.",
+            description: "Ask the Discovery agent. It runs in your team's persistent workspace with the team knowledge on disk, and can research, draft and publish proposed knowledge and start delivery threads; this is the way to start work. Waits for the answer and usually returns it in this call: completed (result), failed (error.recovery says what to do), or input_required (answer with discovery_reply). A long turn returns working with an invocationId after about 50 seconds; then follow it with discovery_status. Pass continueInvocationId to ask a follow-up in the same conversation, so Discovery keeps what it already knows. Reuse the same idempotencyKey to recover a lost response without asking twice; a new key is a new ask.",
             input: object(
                 json!({
                     "message":{"type":"string","minLength":1},
-                    "idempotencyKey":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9._:-]+$"},
+                    "idempotencyKey":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9._:-]+$","description":"Stable ID for this ask; retry an uncertain result with the same key and message."},
+                    "continueInvocationId":{"type":"string","format":"uuid","description":"Optional invocationId of an earlier ask to continue its conversation. That ask must have finished."},
                     "outputSchema":{"type":"object","description":"Optional JSON Schema the final answer should match."}
                 }),
                 &["message", "idempotencyKey"],
@@ -52,7 +53,7 @@ fn specs() -> Vec<Spec> {
         Spec {
             name: "discovery_status",
             operation: "chief.get",
-            description: "Read a Discovery agent ask that discovery_ask returned as working: working (poll again after pollAfterMs), input_required (answer with discovery_reply), completed (result) or failed. Reads stored state.",
+            description: "Read a Discovery agent ask that discovery_ask returned as working: working (poll again after pollAfterMs; progress shows steps done, recent tools and lastActivityAt, and progress.stalled explains a long silence), input_required (answer with discovery_reply), completed (result) or failed (error.recovery says what to do, for example when the agent's session ended before answering). Reads stored state.",
             input: object(json!({"invocationId":uuid()}), &["invocationId"]),
             read_only: true,
         },
@@ -75,7 +76,7 @@ fn specs() -> Vec<Spec> {
         Spec {
             name: "knowledge_search",
             operation: "knowledge.search",
-            description: "Search the team's published knowledge (OKF Markdown) by words. Results give each document's stable id, path, type, standing and the exact revision.",
+            description: "Search the team's published knowledge (OKF Markdown) by words. Results give each document's stable id, path, type, standing, the exact revision and a studioUrl where a person can open it.",
             input: object(
                 json!({"query":{"type":"string","minLength":1},"standing":standing,"limit":{"type":"integer","minimum":1,"maximum":50},"revision":revision()}),
                 &["query"],
@@ -85,7 +86,7 @@ fn specs() -> Vec<Spec> {
         Spec {
             name: "knowledge_list",
             operation: "knowledge.list",
-            description: "List published knowledge, optionally by type (for example decision, scope, method, goal) and standing. Use standing accepted for current guidance.",
+            description: "List published knowledge, optionally by type (for example decision, scope, method, goal) and standing. Use standing accepted for current guidance. An empty list with revision null means nothing has been published yet.",
             input: object(
                 json!({"types":{"type":"array","items":{"type":"string"}},"standing":standing,"limit":{"type":"integer","minimum":1,"maximum":500},"revision":revision()}),
                 &[],
@@ -95,7 +96,7 @@ fn specs() -> Vec<Spec> {
         Spec {
             name: "knowledge_get",
             operation: "knowledge.get",
-            description: "Read one published document by id or path: its Markdown content, standing, rationale, links and backlinks, at an exact revision.",
+            description: "Read one published document by id or path: its Markdown content, standing, rationale, links and backlinks, at an exact revision. A proposal is accepted or rejected only by a person in Studio, never through this connector or an agent: to move one forward, give the person its studioUrl. A decided record's decided_revision is the proposal revision the person reviewed; recording the decision published a newer revision.",
             input: object(
                 json!({"id":uuid(),"path":{"type":"string"},"revision":revision()}),
                 &[],
@@ -125,14 +126,14 @@ fn specs() -> Vec<Spec> {
         Spec {
             name: "threads_list",
             operation: "threads.list",
-            description: "List the delivery threads in your project.",
+            description: "List the delivery threads in your project, each with a studioUrl. To start a thread, ask the Discovery agent with discovery_ask.",
             input: object(json!({}), &[]),
             read_only: true,
         },
         Spec {
             name: "thread_status",
             operation: "team.get",
-            description: "Read a delivery thread's state, progress, its bound baseline, coding attempts and any questions waiting for an answer. attention.waitingFor says what the thread is waiting for and whether a person must act. Reads stored state.",
+            description: "Read a delivery thread's state, progress, its bound baseline, coding attempts and any questions waiting for an answer. attention.waitingFor says what the thread is waiting for and whether a person must act; studioUrl opens the thread for them. Reads stored state.",
             input: object(json!({"threadId":uuid()}), &["threadId"]),
             read_only: true,
         },
@@ -159,7 +160,7 @@ fn specs() -> Vec<Spec> {
         Spec {
             name: "thread_retry",
             operation: "team.retry",
-            description: "Retry a message delivery to a thread that exhausted its attempts or was blocked on authority (deliveryId from thread_status). The thread owner's grant must still be active.",
+            description: "Retry a thread whose message delivery exhausted its attempts or was blocked on authority, or whose execution failed (deliveryId from thread_status). A failed execution continues in a new session. The thread owner's grant must still be active.",
             input: object(
                 json!({"threadId":uuid(),"deliveryId":uuid(),"operationId":operation_id()}),
                 &["threadId", "deliveryId", "operationId"],
@@ -190,25 +191,86 @@ pub fn definitions() -> Vec<Value> {
         .collect()
 }
 
-/// A Studio answer as an MCP tool result: the body on success, an error otherwise.
-fn result(status: u16, body: Value) -> Value {
-    let ok = (200..300).contains(&status);
-    let structured = if ok {
-        body
-    } else {
-        json!({"error":{"status":status,"message":body["error"].as_str().unwrap_or("The operation was refused.")}})
-    };
+/// A structured content value as an MCP tool result.
+fn result(structured: Value, error: bool) -> Value {
     json!({
         "content": [{"type":"text","text":structured.to_string()}],
         "structuredContent": structured,
-        "isError": !ok,
+        "isError": error,
     })
+}
+
+/// A refusal a client can act on: a stable code, whether retrying can help, and the next step
+/// for this tool. `message` is Studio's own wording for the person.
+fn refusal(tool: &Tool, status: u16, message: &str) -> Value {
+    let code = match status {
+        400 => "invalid_input",
+        401 => "unauthorized",
+        403 => "forbidden",
+        404 => "not_found",
+        409 => "conflict",
+        410 => "gone",
+        503 => "unavailable",
+        _ if status >= 500 => "internal",
+        _ => "refused",
+    };
+    let retryable = status >= 500;
+    let recovery: String = match (code, tool.retry) {
+        ("unavailable" | "internal", Retry::Read) => {
+            "Nothing changed. Retry this read shortly.".into()
+        }
+        ("unavailable" | "internal", Retry::Key("idempotencyKey")) => format!(
+            "The ask may not have reached the Discovery agent. Retry {} with the same idempotencyKey and message: it is delivered at most once. A new key starts a separate ask.",
+            tool.name
+        ),
+        ("unavailable" | "internal", Retry::Key(key)) => format!(
+            "The change may or may not have applied. Retry {} with the same {key} and arguments: it applies at most once.",
+            tool.name
+        ),
+        ("unavailable" | "internal", Retry::Replay) => format!(
+            "Retry {} with the same arguments; repeating it has no further effect.",
+            tool.name
+        ),
+        ("forbidden", _) => "This connector's sign-in does not allow this in its project. If your access just changed, reconnect the System connector; otherwise ask a project administrator.".into(),
+        ("unauthorized", _) => "Reconnect the System connector to sign in again.".into(),
+        ("not_found", _) => "Check the ID. Only items in this connector's project, that you can read, are visible.".into(),
+        ("conflict", _) => "Read the current state (for example with thread_status, knowledge_get or discovery_status) and retry with up-to-date arguments, or a new key if this one named a different request.".into(),
+        ("gone", _) => "That conversation has ended. Start a new ask with discovery_ask and a new idempotencyKey.".into(),
+        _ => "Correct the arguments as the message describes and call again.".into(),
+    };
+    json!({"error":{"code":code,"status":status,"message":message,"retryable":retryable,"recovery":recovery}})
+}
+
+/// How a client safely retries a tool after an uncertain or failed call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Retry {
+    /// A read changes nothing; it can simply run again.
+    Read,
+    /// A change keyed by this argument applies at most once per key.
+    Key(&'static str),
+    /// Repeating the same arguments has no further effect.
+    Replay,
+}
+
+impl Retry {
+    fn of(spec: &Spec) -> Self {
+        if spec.read_only {
+            Self::Read
+        } else if spec.input["properties"].get("idempotencyKey").is_some() {
+            Self::Key("idempotencyKey")
+        } else if spec.input["properties"].get("operationId").is_some() {
+            Self::Key("operationId")
+        } else {
+            Self::Replay
+        }
+    }
 }
 
 /// A tool as `tools/call` runs it: its Studio operation and compiled input schema.
 pub struct Tool {
     pub name: &'static str,
     pub operation: &'static str,
+    retry: Retry,
     validator: jsonschema::Validator,
 }
 
@@ -249,6 +311,7 @@ pub fn find(name: &str) -> Option<&'static Tool> {
                 .map(|spec| Tool {
                     name: spec.name,
                     operation: spec.operation,
+                    retry: Retry::of(&spec),
                     validator: jsonschema::validator_for(&spec.input)
                         .expect("static System MCP tool schema"),
                 })
@@ -258,20 +321,21 @@ pub fn find(name: &str) -> Option<&'static Tool> {
         .find(|tool| tool.name == name)
 }
 
-/// Studio's answer as a tool result. Infrastructure failures never reach the agent.
-pub fn outcome(outcome: Result<Value, AppError>) -> Value {
+/// Studio's answer as a tool result. Internal failures never reach the client; Studio's
+/// availability messages are written for people and pass through.
+pub fn outcome(tool: &Tool, outcome: Result<Value, AppError>) -> Value {
     match outcome {
-        Ok(body) => result(200, body),
+        Ok(body) => result(body, false),
         Err(error) => {
             let message = error.to_string();
             // Converting logs internal failures and gives the same status as the endpoint.
             let status = error.into_response().status().as_u16();
-            let message = if status >= 500 {
-                "Studio unavailable; reconcile with the original operationId before retrying".into()
-            } else {
-                message
+            let message = match status {
+                503 => message,
+                500.. => "Studio could not complete this request.".into(),
+                _ => message,
             };
-            result(status, json!({"error": message}))
+            result(refusal(tool, status, &message), true)
         }
     }
 }
@@ -289,13 +353,9 @@ pub fn for_era(mut result: Value, modern: bool) -> Value {
 }
 
 /// Arguments that do not match the tool's schema, as a structured tool error.
-pub fn invalid_arguments(name: &str, issues: &str) -> Value {
-    let message = format!("Invalid arguments for tool {name}: {issues}");
-    json!({
-        "content": [{"type":"text","text":message}],
-        "structuredContent": {"error":{"code":"invalid_input","message":message,"retryable":false}},
-        "isError": true,
-    })
+pub fn invalid_arguments(tool: &Tool, issues: &str) -> Value {
+    let message = format!("Invalid arguments for tool {}: {issues}", tool.name);
+    result(refusal(tool, 400, &message), true)
 }
 
 #[cfg(test)]
@@ -343,7 +403,7 @@ mod tests {
             issues.contains("operationId") && issues.contains("extra"),
             "{issues}"
         );
-        let invalid = invalid_arguments("thread_steer", &issues);
+        let invalid = invalid_arguments(tool, &issues);
         assert_eq!(invalid["isError"], true);
         assert_eq!(
             invalid["structuredContent"]["error"]["code"],
@@ -355,18 +415,53 @@ mod tests {
 
     #[test]
     fn studio_refusals_become_tool_errors() {
-        let busy = outcome(Err(AppError::Unavailable("busy".into())));
-        assert_eq!(busy["structuredContent"]["error"]["status"], 503);
-        assert!(
-            busy["structuredContent"]["error"]["message"]
+        let (read, ask, steer, reply) = (
+            find("knowledge_list").unwrap(),
+            find("discovery_ask").unwrap(),
+            find("thread_steer").unwrap(),
+            find("discovery_reply").unwrap(),
+        );
+        let unavailable = || AppError::Unavailable("The knowledge store is restarting.".into());
+        let busy = outcome(read, Err(unavailable()));
+        let error = &busy["structuredContent"]["error"];
+        assert_eq!(
+            (error["status"].as_u64(), error["code"].as_str()),
+            (Some(503), Some("unavailable"))
+        );
+        assert_eq!(
+            error["message"], "The knowledge store is restarting.",
+            "Studio's own wording passes through"
+        );
+        assert_eq!(error["retryable"], true);
+        let recovery = |tool, error| {
+            outcome(tool, Err(error))["structuredContent"]["error"]["recovery"]
                 .as_str()
                 .unwrap()
-                .starts_with("Studio unavailable")
+                .to_owned()
+        };
+        assert!(
+            recovery(read, unavailable()).starts_with("Nothing changed"),
+            "a read names no operationId"
         );
-        let missing = outcome(Err(AppError::NotFound));
+        assert!(recovery(ask, unavailable()).contains("same idempotencyKey"));
+        assert!(recovery(steer, unavailable()).contains("same operationId"));
+        assert!(recovery(reply, unavailable()).contains("same arguments"));
+        assert!(recovery(ask, AppError::Forbidden).contains("reconnect"));
+        let internal = outcome(
+            read,
+            Err(AppError::Internal(anyhow::anyhow!(
+                "pool timed out at 10.0.0.4"
+            ))),
+        );
+        assert_eq!(
+            internal["structuredContent"]["error"]["message"],
+            "Studio could not complete this request."
+        );
+        let missing = outcome(read, Err(AppError::NotFound));
         assert_eq!(missing["isError"], true);
         assert_eq!(missing["structuredContent"]["error"]["status"], 404);
-        let listed = outcome(Ok(json!([1, 2])));
+        assert_eq!(missing["structuredContent"]["error"]["retryable"], false);
+        let listed = outcome(read, Ok(json!([1, 2])));
         assert_eq!(listed["isError"], false);
         assert_eq!(
             for_era(listed.clone(), true)["structuredContent"],
@@ -376,12 +471,8 @@ mod tests {
             for_era(listed, false)["structuredContent"],
             json!({"result": [1, 2]})
         );
-        assert_eq!(result(200, json!({"ok":1}))["isError"], false);
-        let refused = result(403, json!({"error":"Forbidden"}));
+        let refused = outcome(steer, Err(AppError::Forbidden));
         assert_eq!(refused["isError"], true);
-        assert_eq!(
-            refused["structuredContent"]["error"]["message"],
-            "Forbidden"
-        );
+        assert_eq!(refused["structuredContent"]["error"]["code"], "forbidden");
     }
 }

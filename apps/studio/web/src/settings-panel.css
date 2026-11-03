@@ -6,9 +6,12 @@
 .settings-page-links, .settings-navigation-group { display: grid; gap: var(--space-0_5); }
 .settings-navigation-group + .settings-navigation-group { margin-top: var(--space-6); }
 .settings-navigation-group h3 { margin: 0 var(--space-2) var(--space-2); color: var(--text-muted); font-size: var(--text-label); line-height: var(--text-label--line-height); letter-spacing: var(--text-label--letter-spacing); text-transform: uppercase; font-weight: var(--weight-medium); }
-.settings-content { overflow: auto; min-width: 0; min-height: 0; }
-/* The close button (Button size="icon", 32px) centres on the page title's line: both start at --space-6. */
-.settings-close { position: absolute; top: var(--space-6); right: var(--space-6); z-index: 1; }
+/* Release ids, flag names, URLs and other unbroken strings wrap instead of widening the page (inherited by every Settings page). */
+.settings-content { overflow: auto; min-width: 0; min-height: 0; overflow-wrap: anywhere; }
+/* The close button (Button size="icon", 32px) centres on the page title's line: both start at --space-6.
+   It floats over the scrolling page, so it carries the panel surface (rows don't show through) and the touch target size. */
+.settings-close { position: absolute; top: var(--space-6); right: var(--space-6); z-index: 1; min-width: var(--target-min); min-height: var(--target-min); background: var(--surface-control); }
+.settings-close:is(:hover, :focus-visible) { background: var(--hover-solid); }
 .settings-panel .settings-content > .page-content[data-spacing="responsive"] { width: 100%; max-width: none; padding: var(--space-6) var(--space-8) var(--space-8); }
 .settings-content .panel-content-header:first-child { padding-right: var(--space-10); }
 .settings-content .panel-content-header:first-child .panel-content-heading { align-self: center; }

@@ -49,6 +49,8 @@ pub struct Record {
     /// SHA-256 of the organization execution grant this generation booted with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_image_revision: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replaced: Vec<Value>,
     /// Fields written by earlier owners are kept, not discarded.

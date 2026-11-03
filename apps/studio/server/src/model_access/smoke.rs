@@ -571,7 +571,17 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         StatusCode::OK
     );
     let scope2 = conversation(&state, actor, org).await?;
+    // An ended window stays as it was; the next call opens a new one.
+    let conversation2: Uuid = scope2["conversationId"].as_str().unwrap().parse()?;
+    let ended = Uuid::new_v4();
+    sqlx::query("INSERT INTO model_interactive_budgets(id,org_id,conversation_id,max_calls,max_input_bytes,max_output_bytes,max_output_tokens,deadline) VALUES($1,$2,$3,1,1024,1024,1,now()-interval '1 minute')")
+        .bind(ended).bind(org).bind(conversation2).execute(&pool).await?;
     let _third = permits::reserve(&state, &cfg, &reserve(&scope2)).await?;
+    let windows: Vec<(Uuid, i64)> = sqlx::query_as("SELECT b.id,count(p.call_id) FROM model_interactive_budgets b LEFT JOIN model_call_permits p ON p.interactive_budget_id=b.id WHERE b.conversation_id=$1 GROUP BY b.id ORDER BY b.deadline")
+        .bind(conversation2).fetch_all(&pool).await?;
+    assert_eq!(windows.len(), 2);
+    assert_eq!(windows[0], (ended, 0));
+    assert_eq!(windows[1].1, 1);
     let scope3 = conversation(&state, actor, org).await?;
     assert!(
         permits::reserve(&state, &cfg, &reserve(&scope3))

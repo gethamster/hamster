@@ -1,9 +1,10 @@
+import { withinTextLimit } from './text-limit.mjs';
 export const validDecisionId = value => typeof value === 'string' && /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(value);
 const text = value => typeof value === 'string' && value.length > 0 && value.length <= 10000;
 export function parseDecisionRequest(value, id) {
   if (!value || !validDecisionId(id) || value.id !== id || !text(value.respondentId) || !['review','accept','release'].includes(value.action) || !['pending','approved','admitted','completed','declined','expired','rejected'].includes(value.state) || typeof value.canRespond !== 'boolean' || !value.payload || typeof value.payload !== 'object' || Array.isArray(value.payload) || (value.receipt !== null && (typeof value.receipt !== 'object' || Array.isArray(value.receipt)))) throw Error('This decision request is unavailable.');
   const p=value.payload;
-  if (value.action==='review' && (!text(p.artifactId) || !Number.isSafeInteger(p.version) || p.version<0 || !['approved','changes_requested'].includes(p.decision) || (p.comment != null && (typeof p.comment !== 'string' || new TextEncoder().encode(p.comment).length>4000 || p.comment.includes('\0'))))) throw Error('The requested revision is unavailable.');
+  if (value.action==='review' && (!text(p.artifactId) || !Number.isSafeInteger(p.version) || p.version<0 || !['approved','changes_requested'].includes(p.decision) || (p.comment != null && (typeof p.comment !== 'string' || !withinTextLimit(p.comment) || p.comment.includes('\0'))))) throw Error('The requested revision is unavailable.');
   if(value.action==='review' && p.decision==='changes_requested' && !p.comment?.trim()) throw Error('The requested review comment is unavailable.');
   if(value.expiresAt != null && (typeof value.expiresAt !== 'string' || !/^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/.test(value.expiresAt) || !Number.isFinite(Date.parse(value.expiresAt)))) throw Error('The request expiration is unavailable.');
   if (value.action==='accept' && !['commit','validationId','previewId','artifactDigest'].every(k=>text(p[k]))) throw Error('The requested acceptance evidence is unavailable.');

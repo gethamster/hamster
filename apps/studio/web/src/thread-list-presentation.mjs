@@ -1,4 +1,21 @@
-function descriptionLine(value, title) {
+/** Goal and initiative states, worded like the thread statuses beside them. */
+export const recordStateLabels = { active: 'In progress', achieved: 'Achieved', abandoned: 'Abandoned', at_risk: 'At risk' };
+/** A record's attention state, as the filter tabs read it (Working = active, Done = achieved or abandoned). */
+export const recordAttentionState = (record) => ({ active: 'Working', at_risk: 'Working', achieved: 'Done', abandoned: 'Done' })[record.data?.state] ?? 'Done';
+/** The status group a record joins: its state label, else the threads' own fallback status. */
+export const recordStatusGroup = (record) => recordStateLabels[record.data?.state] ?? 'No action needed';
+
+// Attention states in the order the filter tabs present them (lifecycleAttention and conversationState emit these).
+const stateOrder = ['Needs you', 'Working', 'Done'];
+const stateRank = (state) => (stateOrder.indexOf(state) + 1 || stateOrder.length + 1);
+/** Status groups ordered by the most urgent attention state among their rows; ties keep list order. */
+export function statusGroupOrder(grouped) {
+  const rank = (rows) => Math.min(...rows.map((row) => stateRank(row.state)));
+  return [...grouped.entries()].sort(([, left], [, right]) => rank(left) - rank(right)).map(([label]) => label);
+}
+
+/** The first prose line of Markdown, without headings, list markers or link syntax. */
+export function descriptionLine(value, title) {
   if (typeof value !== 'string') return '';
   return value.split('\n').filter((line) => !/^\s*#{1,6}\s+/.test(line)).map((line) => line
     .replace(/^\s*(?:#{1,6}\s+|[-*]\s+|\d+\.\s+)/, '')

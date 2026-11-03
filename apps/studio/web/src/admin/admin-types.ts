@@ -17,4 +17,4 @@ export const isOrganizationPage = (page: string): page is OrganizationPage => pa
 export const actionLabels: Record<string, string> = { read: 'View', create: 'Create work', comment: 'Comment', edit: 'Edit', review: 'Review', approve: 'Approve', execute: 'Run agents and builds', release: 'Publish releases', manage_access: 'Manage access', manage_org: 'Manage organization', delegate: 'Delegate permissions' };
 export const kindLabels: Record<string, string> = { organization: 'Organization', business_unit: 'Business unit', project: 'Project', thread: 'Thread', document: 'Document', conversation: 'Conversation', attachment: 'Attachment', run: 'Run', preview: 'Preview', release: 'Release', finding: 'Finding' };
 export const personLabel = (person: Member) => person.email ? `${person.name} · ${person.email}` : person.name;
-export const permissions = (actions: string[]) => actions.map(action => actionLabels[action] || action.replaceAll('_', ' ')).join(', ');
+export const permissions = (actions: string[]) => [...new Set(actions)].map(action => actionLabels[action] || action.replaceAll('_', ' ')).join(', ');

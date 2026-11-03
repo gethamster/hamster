@@ -49,6 +49,9 @@ impl Supervisor {
     }
 
     pub fn spawn(&mut self, name: &str, command: &mut Command) -> Result<()> {
+        if let Some(state) = self.logs.parent() {
+            crate::telemetry::apply(command, state, name)?;
+        }
         command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -60,6 +63,9 @@ impl Supervisor {
         pump(name, colour, &log, child.stdout.take());
         pump(name, colour, &log, child.stderr.take());
         self.children.push((name.to_owned(), child));
+        if let Some(state) = self.logs.parent() {
+            crate::telemetry::event(state, name, "service.started", true);
+        }
         Ok(())
     }
 
@@ -71,6 +77,9 @@ impl Supervisor {
             }
             for (name, child) in &mut self.children {
                 if let Some(status) = child.try_wait()? {
+                    if let Some(state) = self.logs.parent() {
+                        crate::telemetry::event(state, name, "service.exited", status.success());
+                    }
                     return Ok(Some((name.clone(), status)));
                 }
             }

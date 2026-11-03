@@ -6,8 +6,8 @@ import { PageContent } from "./components/PageContent";
 import { handleListboxKey } from "./components/listbox-keys";
 import { matchingThreadCommands, threadCommands } from "./thread-command.mjs";
 
-export function NewThreadPage({ value, onChange, onSubmit, disabled = false, projects, projectId, onProjectChange }: {
-  value: string; onChange: (value: string) => void; onSubmit: () => void; disabled?: boolean; projects:Session["projects"];projectId:string;onProjectChange:(id:string)=>void;
+export function NewThreadPage({ value, onChange, onSubmit, disabled = false, error, projects, projectId, onProjectChange }: {
+  value: string; onChange: (value: string) => void; onSubmit: () => void; disabled?: boolean; error?: string; projects:Session["projects"];projectId:string;onProjectChange:(id:string)=>void;
 }) {
   const [active, setActive] = useState(0);
   const [dismissed, setDismissed] = useState(false);
@@ -22,7 +22,7 @@ export function NewThreadPage({ value, onChange, onSubmit, disabled = false, pro
   return <PageContent aria-label="Start a thread" width="conversation" centered className="new-thread-page">
     <h1 className="sr-only">Start a thread</h1>
     <ChatComposer value={value} label="What do you want to work on?" submitLabel="Start thread"
-      onSubmit={onSubmit} disabled={disabled} textareaRef={input}
+      onSubmit={onSubmit} disabled={disabled} error={error} textareaRef={input}
       controls={projects.length>0&&<PillPicker ariaLabel="Project" value={projectId} onChange={onProjectChange} options={projects.map(project=>({value:project.id,label:project.name}))}/>}
       actions={threadCommands.map(option => ({ label: option.command, onSelect: () => choose(option.command) }))}
       suggestions={options.length > 0 && <div id={id} role="listbox" aria-label="Thread commands" className="overlay-surface new-thread-commands">

@@ -8,8 +8,13 @@ pub(super) async fn exercise(
     let conversation = ctx.conversation_id.unwrap();
     sqlx::query("UPDATE intelligence_invocations SET work_ref=work_ref || '{\"dispatchAccepted\":true}'::jsonb WHERE id=$1").bind(invocation).execute(&state.pool).await?;
     let args = json!({"mode":"context","organizationId":ctx.organization_id,"actorId":ctx.actor_id,"conversationId":conversation,"sessionId":"native-routine-smoke","attributes":{"automationGrantId":ctx.automation_grant_id,"invocationId":invocation,"initiatingActorId":ctx.initiating_actor_id}});
+    let auth = ok(state, "conversation.work", args.clone()).await?["auth"].clone();
     assert_eq!(
-        ok(state, "conversation.work", args.clone()).await?["auth"]["subject"],
+        auth["subject"],
+        crate::agent_access::local_principal()?.subject()
+    );
+    assert_eq!(
+        auth["attributes"]["studio_actor_id"],
         ctx.actor_id.to_string()
     );
     for (key, value) in [

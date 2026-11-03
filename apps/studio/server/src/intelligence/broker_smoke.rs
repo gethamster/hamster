@@ -394,9 +394,51 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     )
     .await?;
     let generic = &admitted["claims"][0];
+    let principal = crate::agent_access::local_principal()?;
+    assert_eq!(generic["auth"]["principalId"], principal.gateway_subject());
+    assert_eq!(generic["auth"]["issuer"], principal.issuer());
+    assert_eq!(generic["auth"]["subject"], principal.subject());
     assert_eq!(generic["invocationId"], invocation["id"]);
     let generic_binding = json!({"invocationId":generic["invocationId"],"leaseId":generic["leaseId"],"conversationId":generic["conversationId"],"sessionId":"native-generic-smoke"});
     ok(&state, "invocation.bind", generic_binding.clone()).await?;
+    let callback = json!({"operation":"invocation.bind","arguments":generic_binding});
+    super::invocations::callback(
+        &state,
+        context.organization_id,
+        context.actor_id,
+        c::id(generic, "conversationId")?,
+        "native-generic-smoke",
+        callback.clone(),
+    )
+    .await?;
+    assert!(
+        super::invocations::callback(
+            &state,
+            context.organization_id,
+            Uuid::new_v4(),
+            c::id(generic, "conversationId")?,
+            "native-generic-smoke",
+            callback
+        )
+        .await
+        .is_err()
+    );
+    assert!(matches!(
+        super::invocations::callback(
+            &state,
+            context.organization_id,
+            context.actor_id,
+            c::id(generic, "conversationId")?,
+            "native-generic-smoke",
+            json!({"operation":"conversation.work","arguments":{
+                "mode":"history","organizationId":context.organization_id,
+                "actorId":Uuid::new_v4(),"conversationId":generic["conversationId"],
+                "sessionId":"native-generic-smoke"}}),
+        )
+        .await,
+        Err(AppError::Forbidden)
+    ));
+
     let mut changed = generic_binding.clone();
     changed["sessionId"] = json!("replacement-session");
     assert_eq!(

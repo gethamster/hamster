@@ -16,17 +16,31 @@ pub(super) async fn exercise(
 ) -> anyhow::Result<()> {
     let grant = c::execute(state, context, "automation.grant.create", json!({
         "targetId":target,"action":"agent.invoke","operationId":"native-stage-recovery-grant",
-        "expiresAt":Utc::now()+chrono::Duration::hours(1),"maxInvocations":3,"tokenBudget":300,
+        "expiresAt":Utc::now()+chrono::Duration::hours(1),"maxInvocations":4,"tokenBudget":400,
         "maxAttempts":1,"budgetKind":"bounded_calls","maxModelCalls":2,"maxInputBytes":4096,"maxOutputBytes":4096
     })).await?;
     let mut invocations = Vec::new();
-    for stage in ["absent", "prewarmed", "sending"] {
+    for stage in ["absent", "prewarmed", "sending", "unprepared"] {
         invocations.push(c::execute(state, context, "invocation.create", json!({
             "grantId":grant["id"],"targetId":target,"targetVersion":1,"action":"agent.invoke",
             "operationId":format!("native-stage-recovery-{stage}"),"arguments":{"prompt":"Bounded recovery smoke"},
             "maxTokens":100,"maxAttempts":1,"deadline":Utc::now()+chrono::Duration::minutes(5)
         })).await?);
     }
+    // Reproduce a committed claim whose conversation preparation was interrupted.
+    c::execute(
+        state,
+        context,
+        "invocation.claim",
+        json!({"id":invocations[3]["id"],"leaseSeconds":1}),
+    )
+    .await?;
+    sqlx::query(
+        "UPDATE intelligence_invocations SET lease_until=now()-interval '1 second' WHERE id=$1",
+    )
+    .bind(c::id(&invocations[3], "id")?)
+    .execute(&state.pool)
+    .await?;
     let claimed = ok(
         state,
         "invocation.claim",
@@ -45,6 +59,11 @@ pub(super) async fn exercise(
                 .clone()
         })
         .collect();
+    assert_eq!(claims[3]["reconcileOnly"], true);
+    assert!(
+        claims[3]["conversationId"].is_string(),
+        "interrupted preparation keeps the original invocation and creates its conversation"
+    );
     for (index, session) in [(1, "native-prewarmed-smoke"), (2, "native-sending-smoke")] {
         let binding = json!({"invocationId":claims[index]["invocationId"],"conversationId":claims[index]["conversationId"],"leaseId":claims[index]["leaseId"],"sessionId":session,"dispatchStage":"prewarmed"});
         ok(state, "invocation.bind", binding.clone()).await?;
@@ -82,6 +101,14 @@ pub(super) async fn exercise(
             .unwrap();
         assert_eq!(observed["reconcileOnly"], true);
     }
+    let unprepared = ok(
+        state,
+        "invocation.recover",
+        recovery_args(&claims[3], Value::Null),
+    )
+    .await?;
+    assert_eq!(unprepared["invocationId"], invocations[3]["id"]);
+    assert_eq!(unprepared["attempts"], 1);
     let absent = recovery_args(&claims[0], Value::Null);
     let bad_identity = changed_observation(&absent, "operationId", json!(Uuid::new_v4()));
     assert_eq!(
@@ -324,7 +351,7 @@ pub(super) async fn exercise(
         .bind(c::id(&grant, "id")?)
         .fetch_one(&state.pool)
         .await?,
-        3
+        4
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>(

@@ -64,6 +64,27 @@ fn main() -> anyhow::Result<()> {
     resources.push_str("pub const ADDITIONAL_FILES: &[(&str, &[u8])] = &[\n");
     for (name, source) in [
         (
+            "signals/compose/telemetry.yaml",
+            "signals/compose/telemetry.yaml",
+        ),
+        (
+            "signals/collector/config.yaml",
+            "signals/collector/config.yaml",
+        ),
+        (
+            "signals/runtime/configure-telemetry.py",
+            "signals/runtime/configure-telemetry.py",
+        ),
+        (
+            "signals/runtime/bootstrap-clickstack.py",
+            "signals/runtime/bootstrap-clickstack.py",
+        ),
+        (
+            "signals/runtime/observe-openshell.py",
+            "signals/runtime/observe-openshell.py",
+        ),
+        ("signals/bundle.lock.json", "signals/bundle.lock.json"),
+        (
             "compose/studio-postgres.yaml",
             "foundations/compose/studio-postgres.yaml",
         ),

@@ -59,7 +59,15 @@ async fn context_mode(
         &row.get::<String, _>("action"),
         &row.get::<Value, _>("arguments"),
     )? {
-        crate::intelligence::read_only::narrow(&mut ctx);
+        if row
+            .get::<Value, _>("arguments")
+            .get("signalsDiagnosis")
+            .is_some()
+        {
+            crate::intelligence::read_only::narrow_diagnosis(&mut ctx);
+        } else {
+            crate::intelligence::read_only::narrow(&mut ctx);
+        }
     }
     let closing = if require_grant {
         crate::intelligence::routines::ceiling::apply(&scoped, &mut ctx).await?
@@ -193,6 +201,29 @@ async fn claim(state: &AppState, args: &Value) -> AppResult<Value> {
         };
         let action: String = row.get("action");
         let reference: Value = row.get("work_ref");
+        if ["running", "unknown"].contains(&row.get::<String, _>("state").as_str())
+            && ["agent.invoke", "agent.continue"].contains(&action.as_str())
+            && ctx.conversation_id.is_none()
+        {
+            // A claim can commit before creating its isolated conversation. No
+            // input can have been dispatched without that durable binding.
+            if !recovery::safe_stage(&reference, None, false) {
+                continue;
+            }
+            let used: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intelligence_model_calls WHERE invocation_id=$1) OR EXISTS(SELECT 1 FROM model_call_permits WHERE invocation_id=$1)")
+                .bind(id).fetch_one(&state.pool).await?;
+            if used {
+                continue;
+            }
+            let guard = match ctx.external_grant_id {
+                Some(g) => Some(crate::agent_access::operation_guard(&scoped, g).await?),
+                None => None,
+            };
+            prepare_conversation(&scoped, &mut ctx, &row).await?;
+            if let Some(guard) = guard {
+                guard.commit().await?;
+            }
+        }
         if ["running", "unknown"].contains(&row.get::<String, _>("state").as_str()) {
             // Accepted sessions still need terminal observation. Keep their live policy active
             // until that evidence arrives; a reconcile claim never sends input or renews an attempt.
@@ -224,43 +255,7 @@ async fn claim(state: &AppState, args: &Value) -> AppResult<Value> {
             Err(e) => return Err(e),
         };
         if ["agent.invoke", "agent.continue"].contains(&action.as_str()) {
-            let conversation = match ctx.conversation_id {
-                Some(v) => v,
-                None => {
-                    crate::integrations::conversations::ensure_isolated_on(
-                        &scoped,
-                        ctx.actor_id,
-                        ctx.organization_id,
-                        ctx.resource_id,
-                        None,
-                        &format!("invocation:{id}"),
-                        &crate::intelligence::runtime_affinity::invocation(state, id).await?,
-                    )
-                    .await?
-                }
-            };
-            let mut tx = scoped.pool.begin().await?;
-            c::grant_authorized(
-                &scoped,
-                &mut tx,
-                &ctx,
-                row.get("grant_id"),
-                row.get("target_id"),
-                &action,
-            )
-            .await?;
-            sqlx::query("UPDATE agent_conversations SET automation_grant_id=$2 WHERE id=$1 AND (automation_grant_id IS NULL OR automation_grant_id=$2)").bind(conversation).bind(row.get::<Uuid,_>("grant_id")).execute(&mut *tx).await?;
-            crate::intelligence::guidance::capture_automation_sources_in_tx(
-                &scoped,
-                &mut tx,
-                &ctx,
-                row.get("grant_id"),
-                conversation,
-            )
-            .await?;
-            sqlx::query("UPDATE intelligence_invocations SET work_ref=work_ref || jsonb_build_object('conversationId',$2::text) WHERE id=$1").bind(id).bind(conversation.to_string()).execute(&mut *tx).await?;
-            tx.commit().await?;
-            ctx.conversation_id = Some(conversation);
+            prepare_conversation(&scoped, &mut ctx, &row).await?;
         }
         claims.push(dispatch_claim(&scoped, &ctx, &row, receipt).await?);
         if let Some(g) = guard {
@@ -268,6 +263,53 @@ async fn claim(state: &AppState, args: &Value) -> AppResult<Value> {
         }
     }
     Ok(json!({"claims":claims}))
+}
+
+async fn prepare_conversation(
+    state: &AppState,
+    ctx: &mut ExecutionContext,
+    row: &PgRow,
+) -> AppResult<()> {
+    let id: Uuid = row.get("id");
+    let action: String = row.get("action");
+    let conversation = match ctx.conversation_id {
+        Some(v) => v,
+        None => {
+            crate::integrations::conversations::ensure_isolated_on(
+                state,
+                ctx.actor_id,
+                ctx.organization_id,
+                ctx.resource_id,
+                None,
+                &format!("invocation:{id}"),
+                &crate::intelligence::runtime_affinity::invocation(state, id).await?,
+            )
+            .await?
+        }
+    };
+    let mut tx = state.pool.begin().await?;
+    c::grant_authorized(
+        state,
+        &mut tx,
+        ctx,
+        row.get("grant_id"),
+        row.get("target_id"),
+        &action,
+    )
+    .await?;
+    sqlx::query("UPDATE agent_conversations SET automation_grant_id=$2 WHERE id=$1 AND (automation_grant_id IS NULL OR automation_grant_id=$2)").bind(conversation).bind(row.get::<Uuid,_>("grant_id")).execute(&mut *tx).await?;
+    crate::intelligence::guidance::capture_automation_sources_in_tx(
+        state,
+        &mut tx,
+        ctx,
+        row.get("grant_id"),
+        conversation,
+    )
+    .await?;
+    sqlx::query("UPDATE intelligence_invocations SET work_ref=work_ref || jsonb_build_object('conversationId',$2::text) WHERE id=$1").bind(id).bind(conversation.to_string()).execute(&mut *tx).await?;
+    tx.commit().await?;
+    ctx.conversation_id = Some(conversation);
+    Ok(())
 }
 async fn dispatch_claim(
     state: &AppState,
@@ -799,4 +841,105 @@ pub(super) async fn execute(state: &AppState, operation: &str, args: Value) -> A
         "invocation.observe" => observe(state, &args).await,
         _ => Err(AppError::Forbidden),
     }
+}
+
+/// Host dispatch reaches the conversation's current owned workspace through Studio.
+pub(super) async fn transport(state: &AppState, mut args: Value) -> AppResult<Value> {
+    let action = c::text(&args, "action", 16)?;
+    let operation_id = c::text(&args, "operationId", 128)?;
+    let id: Uuid = if action == "cancel" {
+        operation_id.strip_prefix("cancel:").unwrap_or(operation_id)
+    } else {
+        operation_id
+    }
+    .parse()
+    .map_err(|_| AppError::Forbidden)?;
+    crate::intelligence::runtime_affinity::require_invocation(state, &args, id).await?;
+    if !["prewarm", "dispatch", "observe", "cancel"].contains(&action) || args["channel"] != "work"
+    {
+        return Err(AppError::Forbidden);
+    }
+    let (scoped, ctx, row) =
+        context_mode(state, id, !matches!(action, "observe" | "cancel")).await?;
+    let conversation = ctx.conversation_id.ok_or(AppError::Forbidden)?;
+    if args["address"] != conversation.to_string() {
+        return Err(AppError::Forbidden);
+    }
+    if matches!(action, "prewarm" | "dispatch") {
+        dispatchable(&row)?;
+        super::valid_lease(&row, ctx.actor_id, c::id(&args["binding"], "leaseId")?)?;
+        if args["binding"]["invocationId"] != id.to_string() {
+            return Err(AppError::Forbidden);
+        }
+    }
+    if let Some(session) = args["sessionId"].as_str()
+        && row.get::<Value, _>("work_ref")["sessionId"] != session
+    {
+        return Err(AppError::Forbidden);
+    }
+    let conversation =
+        crate::integrations::conversations::load(&scoped, ctx.actor_id, conversation, "read")
+            .await?;
+    if conversation.minion.is_none() {
+        return Err(AppError::Unavailable(
+            "The project workspace is not ready.".into(),
+        ));
+    }
+    args.as_object_mut()
+        .ok_or(AppError::Forbidden)?
+        .remove("_runtimeOwner");
+    args["auth"] = channels::auth(&scoped, &ctx, conversation.id).await?;
+    let attributes = json!({"automationGrantId":row.get::<Uuid,_>("grant_id"),"invocationId":id,"initiatingActorId":ctx.initiating_actor_id});
+    let request = crate::integrations::clients::Clients::configured(ctx.organization_id)?
+        .conversation_request_with_attributes(
+            reqwest::Method::POST,
+            &["internal", "channels", "work", "session", "transport"],
+            &conversation,
+            ctx.actor_id,
+            ctx.external_grant_id,
+            Some(&attributes),
+        )?;
+    crate::integrations::clients::json_response(request.json(&args).send().await).await
+}
+
+/// A generation-bound runtime may bind/fence only its own recorded invocation.
+pub(super) async fn callback(
+    state: &AppState,
+    org: Uuid,
+    actor: Uuid,
+    conversation: Uuid,
+    session: &str,
+    args: Value,
+) -> AppResult<Value> {
+    let operation = c::text(&args, "operation", 64)?;
+    if operation == "conversation.work" {
+        let input = args["arguments"].clone();
+        if input["organizationId"] != org.to_string()
+            || input["actorId"] != actor.to_string()
+            || input["conversationId"] != conversation.to_string()
+            || input["sessionId"] != session
+        {
+            return Err(AppError::Forbidden);
+        }
+        return crate::integrations::conversations::work::broker(state, input).await;
+    }
+    if !["invocation.bind", "invocation.dispatching", "routine.bind"].contains(&operation) {
+        return Err(AppError::Forbidden);
+    }
+    let mut input = args["arguments"].clone();
+    let id = c::id(&input, "invocationId")?;
+    let (_, ctx, row) = context(state, id).await?;
+    if ctx.organization_id != org
+        || ctx.actor_id != actor
+        || ctx.conversation_id != Some(conversation)
+        || input["sessionId"] != session
+        || input["conversationId"] != conversation.to_string()
+    {
+        return Err(AppError::Forbidden);
+    }
+    dispatchable(&row)?;
+    super::valid_lease(&row, actor, c::id(&input, "leaseId")?)?;
+    let profile = crate::intelligence::runtime_affinity::invocation(state, id).await?;
+    input["_runtimeOwner"] = serde_json::to_value(profile.owner()?).map_err(anyhow::Error::from)?;
+    super::execute(state, operation, input).await
 }

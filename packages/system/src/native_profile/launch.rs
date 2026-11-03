@@ -70,6 +70,9 @@ fn command_checked(
     for (name, value) in &service.environment {
         environment.insert(name.clone(), expand(value, &root, state, service)?.into());
     }
+    for (key, value) in crate::telemetry::environment(state, name)? {
+        environment.insert(key, value.into());
+    }
     let settings_enabled = cfg!(target_os = "macos")
         || std::fs::read(state.join("host-service.json"))
             .ok()

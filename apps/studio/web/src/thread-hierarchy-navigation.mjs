@@ -8,11 +8,16 @@ export function hierarchyNavigation(conversations, threads) {
       : node;
   });
 }
+// One table for type groups: it names each group and sets their order.
+const typeGroups = { goal: 'Goals', initiative: 'Initiatives', work: 'Briefs', artifact: 'Artifacts', prototype: 'Prototypes', release: 'Releases', thread: 'Threads' };
+const typeGroupOrder = Object.values(typeGroups);
 export function threadTypeGroup(row) {
-  const artifactType = { artifact: 'Artifacts', prototype: 'Prototypes', release: 'Releases' }[row.object?.kind];
-  return artifactType || (row.id === row.ownerId
-    ? { goal: 'Goals', initiative: 'Initiatives', work: 'Briefs' }[threadKind(row)]
-    : 'Threads');
+  return typeGroups[row.object?.kind] || (row.id === row.ownerId ? typeGroups[threadKind(row)] : typeGroups.thread);
+}
+/** Native records: measures belong with goals. */
+export const recordTypeGroup = (record) => record.kind === 'initiative' ? typeGroups.initiative : typeGroups.goal;
+export function compareTypeGroups(left, right) {
+  return (typeGroupOrder.indexOf(left) + 1 || typeGroupOrder.length + 1) - (typeGroupOrder.indexOf(right) + 1 || typeGroupOrder.length + 1);
 }
 
 // A filtered tree retains the ancestors needed to locate each match. Every

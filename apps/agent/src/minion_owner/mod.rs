@@ -339,6 +339,7 @@ impl Owner {
     async fn recover(&mut self, env: &Value) -> Result<()> {
         let thread = text(env, "threadId")?;
         let generation = env["generation"].as_i64().context("generation")? + 1;
+        self.reconcile_thread_launch(thread).await?;
         if let Some(prior) = self.store.records.get(thread).cloned()
             && let Some(sandbox) = prior.sandbox_id.clone()
         {
@@ -441,6 +442,45 @@ impl Owner {
                 "lostSandboxId": lost, "sandboxId": sandbox, "generation": generation}));
         }
         self.start_thread(thread, &sandbox, generation).await
+    }
+
+    /// ADR 0010: a launch that failed or went unanswered leaves its journaled name
+    /// without a sandbox ID, and the provider may still hold a sandbox under it
+    /// (for example one that failed readiness). Recording that sandbox lets
+    /// `recover` treat it like any recorded one: adopt it, restart it in place,
+    /// or replace it, instead of re-creating a name that already exists.
+    async fn reconcile_thread_launch(&mut self, thread: &str) -> Result<()> {
+        let Some(record) = self
+            .store
+            .records
+            .get(thread)
+            .filter(|record| record.sandbox_id.is_none())
+            .cloned()
+        else {
+            return Ok(());
+        };
+        let lookup = self
+            .placement
+            .sandbox(&self.authority(thread)?, &record.name)
+            .await
+            .map_err(|error| format!("{error:#}"));
+        let found = match presence::classify(None, lookup.clone()) {
+            Presence::Missing(_) => return Ok(()),
+            Presence::Unknown(error) => bail!("cannot reconcile the earlier launch: {error}"),
+            _ => lookup
+                .map_err(anyhow::Error::msg)?
+                .context("reconciled sandbox vanished")?,
+        };
+        self.store.update(thread, |r| Record {
+            sandbox_id: Some(found.id.clone()),
+            ..r
+        })?;
+        self.store.record(
+            json!({"event": "thread_launch_reconciled", "threadId": thread,
+            "sandboxName": record.name, "sandboxId": found.id,
+            "phase": format!("{:?}", found.phase)}),
+        );
+        Ok(())
     }
 
     fn selected_model_providers(&self, work: &Value) -> Vec<String> {
@@ -666,7 +706,14 @@ impl Owner {
         let key = workspace_key(project);
         let generation = work["generation"].as_i64().context("generation")? + 1;
         let prior = self.store.records.get(&key).cloned();
-        if let Some(sandbox) = prior.as_ref().and_then(|p| p.sandbox_id.clone()) {
+        if let Some(sandbox) = prior
+            .as_ref()
+            .filter(|record| {
+                self.config.workspace_image_revision.is_none()
+                    || record.workspace_image_revision == self.config.workspace_image_revision
+            })
+            .and_then(|p| p.sandbox_id.clone())
+        {
             // A lost agent in a surviving sandbox boots its next generation in
             // place, keeping its identity and drafts.
             match self.wake_workspace_in_place(&key, &sandbox).await {
@@ -792,6 +839,7 @@ impl Owner {
                     name: format!("tw-{}{suffix}", compact(project)),
                     port: self.free_port(self.config.first_port + 40),
                     kind: Some("workspace".into()),
+                    workspace_image_revision: self.config.workspace_image_revision.clone(),
                     replaced,
                     model_provider: Some(self.model_provider().is_some()),
                     ..Record::default()
@@ -889,6 +937,15 @@ impl Owner {
                 continue;
             };
             let authority = old.authority.clone().or(record.authority.clone());
+            if self.config.retain_replaced_workspaces {
+                if let (Some(id), Some(authority)) = (&old.sandbox_id, authority.as_ref())
+                    && self.placement.stop(authority, &old.name, id).await.is_ok()
+                {
+                    self.store.record(json!({"event":"workspace_replaced_retained", "sandboxName":old.name,"sandboxId":id}));
+                }
+                kept.push(value);
+                continue;
+            }
             let deleted = match (&old.sandbox_id, authority) {
                 (Some(id), Some(authority)) => {
                     self.placement.delete(&authority, &old.name, id).await
@@ -1010,6 +1067,15 @@ impl Owner {
                 .await;
             return false;
         };
+        // A replaced image cannot become current by waiting for its old sandbox.
+        if record.kind.as_deref() == Some("workspace")
+            && self.config.workspace_image_revision.is_some()
+            && record.workspace_image_revision != self.config.workspace_image_revision
+        {
+            self.report_lost(key, &record, generation, "workspace image revision changed")
+                .await;
+            return false;
+        }
         let observed = self.presence(&record).await;
         // An unanswered lookup says nothing about the sandbox: keep the window.
         if !matches!(

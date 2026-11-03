@@ -131,7 +131,7 @@ export function SystemUpdates() {
       {available && <p className="text-sm">{available.no_change ? 'This installation is up to date.' : `Available release: ${available.release_id}`}</p>}
       {artifacts.length > 0 && <div className="overflow-x-auto"><table className="w-full text-left text-sm">
         <thead><tr><th scope="col">Component</th><th scope="col">Installed</th><th scope="col">Available</th></tr></thead>
-        <tbody>{artifacts.map(name => <tr key={name}><th scope="row" className="py-1 font-medium">{name}</th><td className="break-all pr-3">{status?.installed?.artifacts[name] ?? '—'}</td><td className="break-all">{available?.versions[name] ?? '—'}</td></tr>)}</tbody>
+        <tbody>{artifacts.map(name => <tr key={name}><th scope="row" className="py-1 font-medium">{name}</th><td className="break-all pr-3">{status?.installed?.artifacts[name] || '—'}</td><td className="break-all">{available?.versions[name] || '—'}</td></tr>)}</tbody>
       </table></div>}
       <div className="flex flex-wrap gap-2">
         <Button variant="secondary" disabled={busy || status?.phase === 'recovery_required'} onClick={() => void act({ action: 'check' })}>Check for updates</Button>

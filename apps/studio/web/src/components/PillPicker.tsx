@@ -18,10 +18,10 @@ export function PillPicker({ value, onChange, options, ariaLabel, disabled = fal
   return (
     <Select.Root value={value} items={options} disabled={disabled}
       onValueChange={(next) => { if (next !== null) onChange(next); }}>
-      <Select.Trigger className="pill-picker-trigger" aria-label={ariaLabel} autoFocus={autoFocus}
+      <Select.Trigger className="pill-picker-trigger" aria-label={ariaLabel} autoFocus={autoFocus} title={options.find((option) => option.value === value)?.label}
         render={<Button size="sm" variant="secondary" />}>
-        <Select.Value />
-        <Select.Icon><ChevronDown size={14} /></Select.Icon>
+        <Select.Value className="pill-picker-value" />
+        <Select.Icon className="pill-picker-icon"><ChevronDown size={14} /></Select.Icon>
       </Select.Trigger>
       <Select.Portal container={portalContainer}>
         <Select.Positioner alignItemWithTrigger={false} align="start" {...overlayPositioning} className="pill-picker-positioner">

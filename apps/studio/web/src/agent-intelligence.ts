@@ -31,7 +31,7 @@ export function useIntelligence(orgId:string,resourceId?:string,conversationId?:
     if(resourceId)params.set("resourceId",resourceId);
     if(conversationId)params.set("conversationId",conversationId);
     const load=async()=>{
-      try {const result=await request<IntelligencePresentation>(`/api/v1/intelligence/presentation?${params}`,{signal:abort.signal});if(!abort.signal.aborted){setValue({...empty(),...result});setError("");}}
+      try {const result=await request<IntelligencePresentation>(`/api/v1/intelligence/presentation?${params}`,{signal:abort.signal});if(!abort.signal.aborted){const next={...empty(),...result};setValue(previous=>JSON.stringify(previous)===JSON.stringify(next)?previous:next);setError("");}}
       catch(cause){if(!abort.signal.aborted){setValue(empty());setError((cause as Error).message);}}
     };
     void load();const timer=window.setInterval(()=>{if(!document.hidden)void load();},3000);
