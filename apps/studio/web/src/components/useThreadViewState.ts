@@ -8,6 +8,7 @@ type ViewState = {
   recordId?: string;
 };
 const sessions = new Map<string, ViewState>();
+const userScrollIntents = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
 
 /** Keep a conversation's UI position independent from its ancestors and siblings. */
 export function useThreadViewState<T extends string>(
@@ -40,15 +41,33 @@ export function useThreadViewState<T extends string>(
   const scrollRef = useRef<HTMLDivElement>(null);
   const latest = useRef({ view, draft, recordId, scroll: initial.scroll });
   latest.current = { ...latest.current, view, draft, recordId };
+  const pendingScroll = useRef<number | null>(null);
   useLayoutEffect(() => {
     const element = scrollRef.current;
     if (element) element.scrollTop = initial.scroll;
+    // A thread's inbox renders into the scroller after this first restore, so a short
+    // thread clamps it; the effect below re-applies it until it lands or the reader scrolls.
+    pendingScroll.current =
+      element && element.scrollTop < initial.scroll - 1 ? initial.scroll : null;
     const remember = () => {
       latest.current.scroll = element?.scrollTop || 0;
     };
+    const cancel = () => {
+      pendingScroll.current = null;
+    };
     element?.addEventListener("scroll", remember);
-    return () => element?.removeEventListener("scroll", remember);
+    for (const type of userScrollIntents) element?.addEventListener(type, cancel, { passive: true });
+    return () => {
+      element?.removeEventListener("scroll", remember);
+      for (const type of userScrollIntents) element?.removeEventListener(type, cancel);
+    };
   }, [initial.scroll]);
+  useLayoutEffect(() => {
+    const element = scrollRef.current;
+    if (!element || pendingScroll.current === null) return;
+    element.scrollTop = pendingScroll.current;
+    if (element.scrollTop >= pendingScroll.current - 1) pendingScroll.current = null;
+  });
   useEffect(() => {
     const save = () => {
       sessions.set(scopedId, { ...latest.current });
