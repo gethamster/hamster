@@ -6,6 +6,7 @@ import { useEffect,useRef,useState } from "react";
 import { History,Plus,MessageCircle,Users,Lock,Plug } from "lucide-react";
 import { ChatComposer } from "./components/ChatComposer";
 import { MarkdownView } from "./MarkdownView";
+import { CHIEF_MESSAGE_LIMIT_BYTES, withinTextLimit } from "./text-limit.mjs";
 import { MessageBubble } from "./components/MessageBubble";
 import { PageHeader } from "./components/PageHeader";
 import { Panel,ReorderablePanels } from "./components/ReorderablePanels";
@@ -90,7 +91,9 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
     return()=>observer.disconnect();
   },[active,messages]);
   async function send(){
-    if(!conversationId||pending||sessionEnded||!draft.trim())return;pinned.current=true;setPending(true);setError("");setDeliveryError("");
+    if(!conversationId||pending||sessionEnded||!draft.trim())return;
+    if(!withinTextLimit(draft,CHIEF_MESSAGE_LIMIT_BYTES)){setError("Keep the message to 32,000 bytes or fewer.");return;}
+    pinned.current=true;setPending(true);setError("");setDeliveryError("");
     const current=generation.current;stream.current?.abort();const controller=new AbortController();stream.current=controller;
     const ownsDelivery=()=>generation.current===current&&stream.current===controller;
     const isCurrent=()=>!controller.signal.aborted&&ownsDelivery();
@@ -138,7 +141,7 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
           <IntelligenceInbox orgId={orgId} conversationId={conversationId||undefined} decisions={intelligence.decisions} inputs={intelligence.inputs} automation={intelligence.automation} onReplied={intelligence.refresh}/>
           {intelligence.error&&intelligence.error!==(error||loadError)&&<p role="alert">{intelligence.error}</p>}
         </div>
-        <ChatComposer label="Message Chief" value={draft} error={error||loadError||deliveryError} disabled={pending||(!conversationId&&!creationRecovery)||(sessionEnded&&!recoveryScope)} submitLabel={pendingOperation(`chief-message:${conversationId}`)?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",readOnly:!!pendingOperation(`chief-message:${conversationId}`),onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} onSubmit={()=>void send()}/>
+        <ChatComposer label="Message Chief" value={draft} error={error||loadError||deliveryError} disabled={pending||(!conversationId&&!creationRecovery)||(sessionEnded&&!recoveryScope)} submitLabel={pendingOperation(`chief-message:${conversationId}`)?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,readOnly:!!pendingOperation(`chief-message:${conversationId}`),onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} onSubmit={()=>void send()}/>
       </section>
     </Panel>
   </ReorderablePanels>;
