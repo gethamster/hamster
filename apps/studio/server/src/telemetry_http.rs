@@ -162,3 +162,163 @@ pub(crate) fn operation(name: &str, context: &crate::intelligence::ExecutionCont
     }
     record("system.operation", start, attributes, false);
 }
+
+/// A signed native callback relays only fixed inference metadata, never guest credentials.
+fn native_span(
+    context: &crate::intelligence::ExecutionContext,
+    session: &str,
+    invocation: Option<Uuid>,
+    binding: Option<Uuid>,
+    mut span: Value,
+) -> crate::error::AppResult<Value> {
+    use crate::error::AppError;
+    let deny = || AppError::Forbidden;
+    let hex = |key: &str, len: usize| {
+        span[key]
+            .as_str()
+            .is_some_and(|s| s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    if span["name"] != "gen_ai.client.inference" || !hex("traceId", 32) || !hex("spanId", 16) {
+        return Err(deny());
+    }
+    let time = |key: &str| {
+        span[key]
+            .as_str()
+            .and_then(|v| v.parse::<u128>().ok())
+            .ok_or_else(deny)
+    };
+    let (start, end) = (time("startTimeUnixNano")?, time("endTimeUnixNano")?);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    if end < start
+        || end - start > 3_600_000_000_000
+        || end > now + 60_000_000_000
+        || start < now.saturating_sub(86_400_000_000_000)
+    {
+        return Err(deny());
+    }
+    let attributes = span["attributes"]
+        .as_array()
+        .filter(|v| v.len() <= 20)
+        .ok_or_else(deny)?;
+    let mut accepted = Vec::new();
+    for attr in attributes {
+        let key = attr["key"].as_str().ok_or_else(deny)?;
+        let value = &attr["value"];
+        match key {
+            "conversation.id"
+            | "agent.session.id"
+            | "agent.invocation.id"
+            | "app.organization_id" => continue,
+            "model.admission.duration_ms"
+            | "model.upstream_headers.duration_ms"
+            | "inference.max_chunk_gap_ms"
+            | "inference.downstream_wait_ms"
+            | "inference.first_token_ms"
+            | "inference.waiting_first_token_ms" => {
+                let n = value["doubleValue"].as_f64().ok_or_else(deny)?;
+                if !n.is_finite() || !(0.0..=3_600_000.0).contains(&n) {
+                    return Err(deny());
+                }
+                accepted.push(json!({"key":key,"value":{"doubleValue":n}}));
+            }
+            "gen_ai.provider.name"
+            | "gen_ai.request.model"
+            | "model.call_id"
+            | "inference.outcome" => {
+                let s = value["stringValue"]
+                    .as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control))
+                    .ok_or_else(deny)?;
+                if key == "inference.outcome"
+                    && !["completed", "failed", "cancelled", "incomplete"].contains(&s)
+                {
+                    return Err(deny());
+                }
+                accepted.push(json!({"key":key,"value":{"stringValue":s}}));
+            }
+            _ => return Err(deny()),
+        }
+    }
+    for (key, value) in [
+        ("app.organization_id", Some(context.organization_id)),
+        ("app.project_id", context.project_id),
+        ("conversation.id", context.conversation_id),
+    ] {
+        if let Some(value) = value {
+            accepted.push(json!({"key":key,"value":{"stringValue":value.to_string()}}));
+        }
+    }
+    accepted.push(json!({"key":"agent.session.id","value":{"stringValue":session}}));
+    if let Some(id) = invocation {
+        accepted.push(json!({"key":"agent.invocation.id","value":{"stringValue":id.to_string()}}));
+    }
+    if let Some(id) = binding {
+        accepted.push(json!({"key":"service.instance.id","value":{"stringValue":id.to_string()}}));
+    }
+    span["attributes"] = json!(accepted);
+    // Reconstruct the span so unrecognized fields cannot carry payloads into telemetry.
+    let safe = json!({"name":"gen_ai.client.inference","traceId":span["traceId"],"spanId":span["spanId"],
+        "kind":3,"startTimeUnixNano":start.to_string(),"endTimeUnixNano":end.to_string(),"attributes":span["attributes"]});
+    Ok(safe)
+}
+
+pub(crate) fn native_inference(
+    context: &crate::intelligence::ExecutionContext,
+    session: &str,
+    invocation: Option<Uuid>,
+    binding: Option<Uuid>,
+    span: Value,
+) -> crate::error::AppResult<()> {
+    let safe = native_span(context, session, invocation, binding, span)?;
+    if let Some(exporter) = exporter()
+        && exporter.try_send(json!({"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"system-agent"}}]},"scopeSpans":[{"scope":{"name":"system.native.inference"},"spans":[safe]}]}]})).is_err() {
+        tracing::warn!("Studio native telemetry queue full; sample dropped");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod native_tests {
+    use super::*;
+    #[test]
+    fn native_telemetry_replaces_claimed_identity_and_rejects_payloads() {
+        let org = Uuid::new_v4();
+        let project = Uuid::new_v4();
+        let conversation = Uuid::new_v4();
+        let context = crate::intelligence::ExecutionContext {
+            organization_id: org,
+            actor_id: Uuid::new_v4(),
+            initiating_actor_id: Uuid::new_v4(),
+            conversation_id: Some(conversation),
+            audience: vec![],
+            project_id: Some(project),
+            resource_id: None,
+            policy_revision: 1,
+            automation_grant_id: None,
+            external_grant_id: None,
+            capabilities: vec![],
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let mut input = json!({"name":"gen_ai.client.inference","traceId":"a".repeat(32),"spanId":"b".repeat(16),
+            "startTimeUnixNano":(now-1_000_000).to_string(),"endTimeUnixNano":now.to_string(),
+            "attributes":[{"key":"conversation.id","value":{"stringValue":"forged"}},
+            {"key":"inference.first_token_ms","value":{"doubleValue":1.0}}],"private":"never export"});
+        let safe = native_span(&context, "session", None, None, input.clone()).unwrap();
+        let encoded = safe.to_string();
+        assert!(
+            encoded.contains(&conversation.to_string()) && encoded.contains(&project.to_string())
+        );
+        assert!(!encoded.contains("forged") && !encoded.contains("never export"));
+        input["attributes"][0]["key"] = json!("prompt");
+        assert!(native_span(&context, "session", None, None, input.clone()).is_err());
+        input["attributes"] =
+            json!([{"key":"inference.first_token_ms","value":{"doubleValue":-1}}]);
+        assert!(native_span(&context, "session", None, None, input).is_err());
+    }
+}

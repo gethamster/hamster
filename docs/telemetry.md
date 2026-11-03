@@ -70,6 +70,12 @@ setup. Correlation uses existing conversation, invocation, session, and model-ca
 IDs. Studio also exports committed operation and model-accounting metadata.
 Built-in producers exclude prompts, completions, tool bodies, and credentials.
 Telemetry export failures do not stop application requests.
+Sandboxed native inference exports through its existing signed Studio callback,
+`telemetry.inference`, with a bounded asynchronous queue. Studio accepts only
+fixed timing fields and supplies authenticated correlation identities; no
+producer token enters the sandbox. The host dispatcher runs with native budget
+admission enabled, while sandbox workers keep their own schedules disabled.
+
 
 ## Diagnosis authority
 

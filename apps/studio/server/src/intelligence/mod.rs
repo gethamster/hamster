@@ -170,6 +170,7 @@ fn minion_permits(capability: &str) -> bool {
     matches!(
         capability,
         "context"
+            | "telemetry.inference"
             | "budget.reserve"
             | "budget.policy"
             | "budget.settle"
@@ -733,7 +734,26 @@ async fn native_operation(
             serde_json::to_value(context).map_err(anyhow::Error::from)?,
         ));
     }
-    if matches!(input.capability.as_str(), "budget.policy" | "budget.reserve" | "budget.settle") {
+    if input.capability == "telemetry.inference" {
+        let invocation = budgets::active(&state, &context)
+            .await?
+            .map(|row| row.get::<Uuid, _>("id"));
+        crate::telemetry_http::native_inference(
+            &context,
+            &claims.session_id,
+            invocation,
+            crate::team_work::minion::requested_binding(&headers)?,
+            input.arguments,
+        )?;
+        if let Some(guard) = guard {
+            guard.commit().await?;
+        }
+        return Ok(Json(serde_json::json!({"accepted":true})));
+    }
+    if matches!(
+        input.capability.as_str(),
+        "budget.policy" | "budget.reserve" | "budget.settle"
+    ) {
         // Budget admission is runtime plumbing, never an advertised model tool.
         // Require the same current sandbox principal and signed conversation as
         // callbacks, and refuse a caller-selected funding or actor scope.

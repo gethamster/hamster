@@ -65,6 +65,7 @@ fn exporter() -> Option<&'static mpsc::Sender<Value>> {
 }
 
 pub(crate) struct Observation {
+    callback: Option<crate::client::StudioClient>,
     started: Instant,
     timestamp: u128,
     attributes: Vec<Value>,
@@ -93,6 +94,9 @@ impl Observation {
             }
         }
         Self {
+            callback: crate::minion::active()
+                .then(|| crate::budgets::scope().ok().map(|(client, _)| client))
+                .flatten(),
             started: Instant::now(),
             timestamp: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -184,15 +188,49 @@ impl Observation {
         json!({"resourceSpans":[{"resource":{"attributes":[string("service.name", "system-agent")]},"scopeSpans":[{"scope":{"name":"system.native.inference"},"spans":[{"name":"gen_ai.client.inference","traceId":trace,"spanId":&span[..16],"kind":3,"startTimeUnixNano":self.timestamp.to_string(),"endTimeUnixNano":(self.timestamp+self.started.elapsed().as_nanos()).to_string(),"attributes":attributes,"status":{"code":if self.outcome=="completed"{1}else{2}}}]}]}]})
     }
 }
+type CallbackSample = (crate::client::StudioClient, Value);
+fn callback_exporter() -> &'static mpsc::Sender<CallbackSample> {
+    static CALLBACK: OnceLock<mpsc::Sender<CallbackSample>> = OnceLock::new();
+    CALLBACK.get_or_init(|| {
+        let (send, mut receive) = mpsc::channel::<CallbackSample>(128);
+        tokio::spawn(async move {
+            while let Some((client, sample)) = receive.recv().await {
+                if !matches!(
+                    tokio::time::timeout(
+                        Duration::from_secs(5),
+                        client.execute("telemetry.inference", sample)
+                    )
+                    .await,
+                    Ok(Ok(_))
+                ) {
+                    eprintln!("native inference telemetry callback failed");
+                }
+            }
+        });
+        send
+    })
+}
 impl Drop for Observation {
     fn drop(&mut self) {
-        if let Some(export) = exporter()
-            && export.try_send(self.body()).is_err()
-        {
+        let body = self.body();
+        let sent = if let Some(client) = self.callback.take() {
+            callback_exporter()
+                .try_send((
+                    client,
+                    body["resourceSpans"][0]["scopeSpans"][0]["spans"][0].clone(),
+                ))
+                .is_ok()
+        } else if let Some(export) = exporter() {
+            export.try_send(body).is_ok()
+        } else {
+            return;
+        };
+        if !sent {
             eprintln!("native inference telemetry queue full; sample dropped");
         }
     }
 }
+
 fn string(key: &str, value: &str) -> Value {
     json!({"key":key,"value":{"stringValue":value}})
 }

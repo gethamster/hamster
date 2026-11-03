@@ -98,7 +98,7 @@ fn same_policy_identity(current: &Policy, original: &Policy) -> bool {
                 && current.max_output_bytes == original.max_output_bytes
                 && current.max_tokens == original.max_tokens))
 }
-fn scope() -> ModelResult<(StudioClient, adam_protocol::SessionAuthContext)> {
+pub(crate) fn scope() -> ModelResult<(StudioClient, adam_protocol::SessionAuthContext)> {
     let ctx = adam::context::load_context().map_err(error)?;
     let guard = ctx.lock();
     let session = guard.require(&SESSION_KEY).map_err(error)?;
@@ -133,7 +133,10 @@ fn scope() -> ModelResult<(StudioClient, adam_protocol::SessionAuthContext)> {
 /// Bound sandboxes use their signed callback; host runtimes retain broker authority.
 pub(crate) async fn execute(capability: &str, args: Value) -> anyhow::Result<Value> {
     anyhow::ensure!(
-        matches!(capability, "budget.policy" | "budget.reserve" | "budget.settle"),
+        matches!(
+            capability,
+            "budget.policy" | "budget.reserve" | "budget.settle"
+        ),
         "unsupported budget operation"
     );
     if crate::minion::active() {
