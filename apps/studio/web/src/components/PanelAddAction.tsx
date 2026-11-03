@@ -10,9 +10,11 @@ export function PanelAddAction({
   onToggle,
   compact = false,
   disabled = false,
+  navigation = false,
 }: {
   compact?: boolean;
   disabled?: boolean;
+  navigation?: boolean;
   label: string;
   open: boolean;
   onToggle: () => void;
@@ -29,7 +31,7 @@ export function PanelAddAction({
         variant={compact ? "ghost" : "secondary"}
         aria-label={open ? "Cancel" : label}
         title={compact ? (open ? "Cancel" : label) : undefined}
-        aria-expanded={open}
+        aria-expanded={navigation ? undefined : open}
         onClick={onToggle}
       >
         {(!open || compact) && <Icon size={14} aria-hidden="true" />}

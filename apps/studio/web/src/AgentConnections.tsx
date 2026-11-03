@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Plug, RefreshCw } from 'lucide-react';
+import { Plug } from 'lucide-react';
 import { useAuth } from './auth/AuthBoundary';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
@@ -78,9 +78,10 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   }
 
   return <section aria-label="Agent connections" className="grid gap-5" aria-busy={busy}>
-    <PanelContentHeader title="Agents" actions={<Button variant="ghost" size="icon-sm" aria-label="Refresh connections" disabled={busy} onClick={() => void act(refresh)}><RefreshCw size={16} /></Button>} />
+    <PanelContentHeader title="Agents" />
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading connections…</p>}
+    {!data && error && <Button variant="secondary" size="sm" className="justify-self-start" onClick={() => void act(refresh)}>Try again</Button>}
     {data && <>
       <PageTabs variant="tabs" ariaLabel="Agent client" value={provider} onChange={value => { setProvider(value as AgentProvider); setAccess(null); setConfirm(null); }} items={providers.map(item => ({ ...item, disabled: busy }))}>
       {!data.mcpUrl ? <p role="status" className="text-sm">Agent connections are not configured for this instance.</p> : <div className="grid gap-4 text-sm">

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Cloud, Plug, RefreshCw, Terminal } from 'lucide-react';
+import { ArrowLeft, Cloud, Plug, Terminal } from 'lucide-react';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
+import { PanelAddAction } from './components/PanelAddAction';
 import { PageTabs } from './components/PageTabs';
 import { SearchInput } from './components/SearchInput';
 import { DetailRow } from './components/DetailRow';
@@ -29,7 +30,13 @@ export function Providers() {
   const signInWindow = useRef<Window|null>(null);
   const operation = useRef(crypto.randomUUID());
   const mounted = useRef(true);
-  useEffect(()=>{ const controller=new AbortController(); mounted.current=true; void refresh(controller.signal).catch(failure=>{if(!controller.signal.aborted)setError((failure as Error).message);});return()=>{mounted.current=false;controller.abort();};},[]);
+  const busyRef = useRef(false);
+  const loadGeneration = useRef(0);
+  useEffect(()=>{ const controller=new AbortController(); mounted.current=true;
+    const load=()=>{if(!document.hidden && !busyRef.current)void refresh(controller.signal).catch(failure=>{if(!controller.signal.aborted)setError((failure as Error).message);});};
+    void refresh(controller.signal).catch(failure=>{if(!controller.signal.aborted)setError((failure as Error).message);});
+    const timer=window.setInterval(load,10000); document.addEventListener('visibilitychange',load);
+    return()=>{mounted.current=false;controller.abort();window.clearInterval(timer);document.removeEventListener('visibilitychange',load);};},[]);
   useEffect(()=>{
     if(!signIn)return;
     const controller=new AbortController();
@@ -47,8 +54,8 @@ export function Providers() {
     void poll();
     return()=>{controller.abort();clearTimeout(timer);signInWindow.current?.close();void cancelProviderSignIn(signIn.attemptId).catch(()=>{});};
   },[signIn]);
-  async function refresh(signal?: AbortSignal) {const next=await loadProviders(signal);if(mounted.current&&!signal?.aborted){setData(next);setExisting(current=>current?next.connections.find(connection=>connection.id===current.id)??current:undefined);}}
-  async function act(work:()=>Promise<void>) {if(busy)return;setBusy(true);setError('');try{await work();}catch(failure){if(mounted.current)setError((failure as Error).message);try{await refresh();}catch{if(mounted.current)setError(`${(failure as Error).message} Could not refresh provider status.`);}}finally{if(mounted.current)setBusy(false);}}
+  async function refresh(signal?: AbortSignal) {const generation=++loadGeneration.current;const next=await loadProviders(signal);if(mounted.current&&!signal?.aborted&&generation===loadGeneration.current){setData(next);setExisting(current=>current?next.connections.find(connection=>connection.id===current.id)??current:undefined);}}
+  async function act(work:()=>Promise<void>) {if(busyRef.current)return;busyRef.current=true;setBusy(true);setError('');try{await work();}catch(failure){if(mounted.current)setError((failure as Error).message);try{await refresh();}catch{if(mounted.current)setError(`${(failure as Error).message} Could not refresh provider status.`);}}finally{busyRef.current=false;if(mounted.current)setBusy(false);}}
   async function disconnect(connection:ProviderConnection) { await act(async()=>{try{await changeProvider(connection,'revoke');await refresh();}finally{setRemoving(undefined);}}); }
   function close() {setProvider(null);setAdding(false);setExisting(undefined);setValues({});setRemoving(undefined);setError('');}
   function choose(item:LibraryProvider, connection?:ProviderConnection) {
@@ -74,8 +81,9 @@ export function Providers() {
   return <section aria-label="Providers" className="grid gap-5" aria-busy={busy}>
     <PanelContentHeader title={provider ? `${existing?(existing.reconnect||existing.state!=='active'?'Reconnect':'Update'):'Connect'} ${provider.name}` : adding?'Provider library':'Providers'} actions={provider||adding
       ? <Button variant="ghost" size="icon-sm" aria-label="Back to providers" disabled={busy||signingIn} onClick={close}><ArrowLeft size={16}/></Button>
-      : <div className="flex items-center gap-2"><Button variant="ghost" size="icon-sm" aria-label="Refresh providers" disabled={busy} onClick={()=>void act(()=>refresh())}><RefreshCw size={16}/></Button><Button size="sm" disabled={busy||!data} onClick={()=>{setAdding(true);setSearch('');}}>Add provider</Button></div>}/>
+      : <PanelAddAction label="Add provider" open={false} navigation disabled={busy||!data} onToggle={()=>{setAdding(true);setSearch('');}} />}/>
     {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
+    {!data && error && <Button variant="secondary" size="sm" className="justify-self-start" onClick={()=>void act(refresh)}>Try again</Button>}
     {adding&&!provider&&<>
       <SearchInput label="Search providers" value={search} autoFocus onChange={setSearch}/>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" aria-label="Provider library">
