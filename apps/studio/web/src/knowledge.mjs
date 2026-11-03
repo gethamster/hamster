@@ -27,3 +27,27 @@ const LABELS = { accepted: "Accepted guidance", proposed: "Proposal", historical
 export function standingLabel(standing) {
   return LABELS[standing] || "Reference";
 }
+
+// List or Cards, per user (App passes storage already scoped to the signed-in user).
+export const KNOWLEDGE_VIEW_KEY = "studio.knowledge-view";
+const VIEWS = ["list", "cards"];
+export function readKnowledgeView(storage) {
+  try { const value = storage?.getItem(KNOWLEDGE_VIEW_KEY); return VIEWS.includes(value) ? value : "list"; }
+  catch { return "list"; }
+}
+export function saveKnowledgeView(storage, value) {
+  if (!VIEWS.includes(value)) return false;
+  try { storage.setItem(KNOWLEDGE_VIEW_KEY, value); return true; }
+  catch { return false; }
+}
+
+// Arrow-key movement through `count` items laid out `columns` wide; null when the key doesn't move.
+export function moveIndex(key, index, count, columns = 1) {
+  if (count < 1) return null;
+  const step = { ArrowDown: columns, ArrowUp: -columns, ...(columns > 1 ? { ArrowRight: 1, ArrowLeft: -1 } : {}) }[key];
+  if (key === "Home") return 0;
+  if (key === "End") return count - 1;
+  if (step === undefined) return null;
+  const next = index + step;
+  return next < 0 || next >= count ? index : next;
+}

@@ -5,25 +5,24 @@
 }
 .wp-disclosure {
   color: var(--muted-foreground);
-  font-size: 12px;
-}
-.wp-disclosure {
-  margin: 16px 0 0;
-  line-height: 1.6;
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  margin: var(--space-4) 0 0;
 }
 .wp-form {
   display: grid;
-  gap: 14px;
-  padding: 16px;
-  margin-bottom: 20px;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  margin-bottom: var(--space-5);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-panel);
 }
 .wp-form label,
 .wp-release-action label {
   display: grid;
-  gap: 6px;
-  font-size: 12px;
+  gap: var(--space-1_5);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
   min-width: 0;
 }
 .wp-form > button {
@@ -34,16 +33,15 @@
   width: 100%;
   min-width: 0;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   background: var(--background);
   color: inherit;
-  padding: 8px 10px;
+  padding: var(--space-2) var(--space-3);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
 }
-.work-panel-ui select {
-  border-radius: 999px;
-}
+.work-panel-ui select { border-radius: var(--radius-pill); }
 .work-panel-ui textarea:not(.field-shell *) {
   resize: vertical;
 }
@@ -52,57 +50,58 @@
 }
 .wp-empty {
   color: var(--muted-foreground);
-  font-size: 13px;
-  line-height: 1.7;
-  padding: 20px 0;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
+  padding: var(--space-5) 0;
 }
 .wp-documents, .wp-document-reader { min-width: 0; }
 .wp-document-body {
-  padding: 0 0 16px;
+  padding: 0 0 var(--space-4);
   min-height: 220px;
 }
 .wp-document-body p {
-  font-size: 14px;
-  line-height: 1.85;
-  margin: 16px 0;
+  font-size: var(--text-prose);
+  line-height: var(--text-prose--line-height);
+  margin: var(--space-4) 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .wp-inline {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .wp-release-heading {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 12px;
-  padding-bottom: 24px;
+  gap: var(--space-3);
+  padding-bottom: var(--space-6);
 }
 .wp-release-heading h3 {
-  margin: 0 0 5px;
-  font-size: 24px;
-  font-weight: 600;
-  letter-spacing: -0.6px;
+  margin: 0 0 var(--space-1);
+  font-family: var(--font-heading);
+  font-size: var(--text-title);
+  line-height: var(--text-title--line-height);
+  font-weight: var(--weight-semibold);
 }
 .wp-release-heading > div > span {
-  font-size: 12px;
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
   color: var(--muted-foreground);
 }
 .wp-release-section {
   border-top: 1px solid var(--border);
-  padding: 20px 0;
+  padding: var(--space-5) 0;
 }
 .wp-release-section h4 {
-  font-size: 13px;
-  font-weight: 600;
-  margin: 0 0 16px;
+  font: var(--font-section-heading);
+  margin: 0 0 var(--space-4);
   display: flex;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .wp-release-section h4 span {
-  font-weight: 400;
+  font-weight: var(--weight-regular);
   color: var(--muted-foreground);
 }
 .wp-evidence details {
@@ -113,11 +112,11 @@
 }
 .wp-evidence summary {
   display: flex;
-  gap: 8px;
+  gap: var(--space-2);
   align-items: center;
-  padding: 12px 0;
-  font-size: 12px;
-  cursor: pointer;
+  padding: var(--space-3) 0;
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
 }
 .wp-evidence summary svg {
   flex-shrink: 0;
@@ -128,22 +127,24 @@
 }
 .wp-evidence summary small {
   color: var(--muted-foreground);
-  font-size: 10px;
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
 }
 .wp-evidence p {
-  font-size: 13px;
-  line-height: 1.8;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  padding: 0 0 12px;
+  padding: 0 0 var(--space-3);
 }
 .wp-policy {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 16px;
-  font-size: 12px;
-  margin-bottom: 12px;
+  gap: var(--space-4);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  margin-bottom: var(--space-3);
 }
 .wp-policy select {
   width: auto;
@@ -152,9 +153,10 @@
 .wp-approvers > div {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 10px 0;
-  font-size: 12px;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
 }
 .wp-avatar {
   display: grid;
@@ -171,14 +173,15 @@
 }
 .wp-approvers small {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
 }
 .wp-release-action {
   display: flex;
   align-items: end;
   justify-content: space-between;
-  gap: 16px;
-  padding-top: 16px;
+  gap: var(--space-4);
+  padding-top: var(--space-4);
   border-top: 1px solid var(--border);
 }
 @container (max-width: 480px) {
@@ -195,7 +198,7 @@
   .wp-policy {
     align-items: stretch;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--space-1_5);
   }
   .wp-policy select {
     max-width: none;
@@ -246,7 +249,7 @@
 .workspace-panes .docked-page-heading {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
-  grid-template-rows: minmax(32px, auto);
+  grid-template-rows: minmax(var(--height-control), auto);
   align-items: center;
 }
 .docked-page-heading > [role="group"] {
@@ -272,7 +275,7 @@
 @container work-pane (max-width: 620px) {
   .workspace-panes .docked-page-heading {
     grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-rows: repeat(2, minmax(32px, auto));
+    grid-template-rows: repeat(2, minmax(var(--height-control), auto));
   }
   .docked-page-heading > .panel-toolbar-actions { grid-column: 2; }
   .artifact-toolbar-slot { grid-column: 1 / -1; grid-row: 2; }
@@ -281,68 +284,38 @@
 .artifact-approval-action {
   display: flex;
   align-items: center;
-  gap: 4px;
-  font-size: 12px;
-}
-.artifact-approval-action > button {
-  border-radius: 999px;
+  gap: var(--space-1);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
 }
 .artifact-approver-positioner {
   z-index: 100;
 }
-.artifact-approver-popup {
-  width: max-content;
-  min-width: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  box-shadow: none;
-}
-.artifact-approver-popup > [role="group"] {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 4px;
-}
-.artifact-approver-option {
-  width: auto;
-  min-width: 0;
-  justify-content: flex-start;
-  border-radius: 999px;
-  padding-inline: 12px;
-  background: var(--secondary);
-}
-.artifact-approver-option:hover,
-.artifact-approver-option:focus-visible {
-  background: var(--surface-hover);
-}
+/* Surface and option rows come from components/overlay.css; options are select-like (v1 rounded-md rows). */
+.artifact-approver-option { border-radius: var(--radius-control); }
 
 .artifact-approval-toolbar { flex-wrap: wrap; justify-content: flex-end; }
 .artifact-reviewer-badge {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  min-height: 28px;
-  padding: 3px 10px;
-  border-radius: 999px;
+  gap: var(--space-1);
+  min-height: var(--height-control-sm);
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-pill);
   background: var(--secondary);
   white-space: nowrap;
 }
 
+/* Shared surface from components/overlay.css; this one holds a form, so it keeps v1 p-3. */
 .artifact-review-details {
-  width: min(320px, calc(100vw - 32px));
-  padding: 12px;
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  background: var(--popover);
-  color: var(--popover-foreground);
+  width: min(320px, calc(100vw - var(--space-8)));
+  padding: var(--space-3);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-2);
 }
-.artifact-review-decision { font-size: 13px; color: var(--muted-foreground); }
+.artifact-review-decision { font-size: var(--text-body); line-height: var(--text-body--line-height); color: var(--muted-foreground); }
 .artifact-review-details p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.artifact-review-actions { display: flex; gap: 6px; flex-wrap: wrap; }
-.artifact-review-details button { border-radius: 999px; }
+.artifact-review-actions { display: flex; gap: var(--space-1_5); flex-wrap: wrap; }
 
-.artifact-reviewer-static { height: 32px; font-size: 12px; font-weight: 500; line-height: 18px; }
+.artifact-reviewer-static { height: var(--height-control); font-size: var(--text-meta); font-weight: var(--weight-medium); line-height: var(--text-meta--line-height); }

@@ -1,69 +1,55 @@
 .thread-navigation-positioner { z-index: 100; }
+/* Surface comes from overlay.css. */
 .thread-navigation-popover {
-  width: min(280px, calc(100vw - 32px));
-  padding: 8px;
-  border: 1px solid var(--stroke-default);
-  border-radius: 14px;
-  background: var(--surface-control);
-  color: var(--text-primary);
-  box-shadow: 0 8px 28px #00000012;
+  width: min(280px, calc(100vw - var(--space-8)));
   text-align: left;
-  font-size: 13px;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
 }
 .thread-navigation-label {
-  padding: 6px 8px;
-  font-weight: 550;
+  padding: var(--space-1_5) var(--space-2);
+  font-weight: var(--weight-medium);
 }
 .thread-navigation-children {
   max-height: 220px;
   overflow-y: auto;
 }
 .thread-navigation-empty {
-  padding: 8px;
+  padding: var(--space-2);
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
 }
 .thread-message-action {
   display: inline-flex;
-  margin-left: 4px;
+  margin-left: var(--space-1);
   vertical-align: middle;
   opacity: 0;
-  transition: opacity 120ms ease;
+  transition: opacity var(--duration-fast) var(--ease-standard);
 }
 .chat-message:hover .thread-message-action,
 .chat-message:focus-within .thread-message-action,
 .thread-message-action:hover,
-.thread-message-action:focus-within {
+.thread-message-action:focus-within,
+.thread-message-action:has([data-popup-open]) {
   opacity: 1;
 }
-.thread-message-dialog {
-  margin: auto;
-  padding: 20px;
-  width: min(440px, calc(100vw - 32px));
-  max-height: calc(100dvh - 32px);
-  overflow-y: auto;
-  border: 1px solid var(--stroke-default);
-  border-radius: 16px;
-  background: var(--surface-control);
-  color: var(--text-primary);
+/* Surface and rows come from overlay.css. */
+.action-menu.thread-send-menu {
+  max-width: min(320px, calc(100vw - var(--space-8)));
 }
-.thread-message-dialog::backdrop {
-  background: #0006;
+.thread-send-title,
+.thread-send-detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.thread-message-dialog-content {
-  display: grid;
-  gap: 10px;
-}
-.thread-message-dialog-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-.thread-message-dialog-heading h2 {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 550;
+/* The parent thread (or "Sending…") keeps up to 40% so a long title truncates first. */
+.thread-send-detail {
+  flex: none;
+  max-width: 40%;
+  color: var(--text-muted);
 }
 @media (hover: none) {
   .thread-message-action {
@@ -72,35 +58,35 @@
 }
 
 .thread-handoff {
-  margin: 0 0 20px;
+  margin: 0 0 var(--space-5);
   color: var(--text-secondary);
-  font-size: 14px;
-  line-height: 1.6;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
   white-space: pre-wrap;
 }
 .thread-message-link {
   display: block;
   border: 0;
-  padding: 0 0 6px;
+  padding: 0 0 var(--space-1_5);
   background: none;
   color: inherit;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
   text-decoration: underline;
-  cursor: pointer;
 }
 .chat-message-author {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1_5);
 }
 
 /* Offset the 28px button’s 16px icon while preserving its hit area. */
 .thread-back-flush {
-  margin-inline-start: -6px;
+  margin-inline-start: calc(-1 * var(--space-1_5));
 }
 
-.thread-membership-row { display: flex; align-items: center; gap: 4px; }
+.thread-membership-row { display: flex; align-items: center; gap: var(--space-1); }
 .thread-membership-row > :first-child { flex: 1; min-width: 0; }
-.thread-membership-row > button:last-child { flex: 0 0 auto; width: 28px; }
-.thread-membership-actions { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 8px 8px; }
+.thread-membership-row > button:last-child { flex: 0 0 auto; width: var(--height-control-sm); }
+.thread-membership-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); padding: var(--space-1) var(--space-2) var(--space-2); }

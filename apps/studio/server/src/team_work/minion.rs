@@ -528,6 +528,18 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                     .bind(thread).execute(&mut *tx).await?;
                 sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,$3,$4,$5,$6)")
                     .bind(binding).bind(thread).bind(generation).bind(sandbox).bind(name).bind(route).execute(&mut *tx).await?;
+                // A new generation boots with the organization's current execution grant,
+                // and its agent accepts only conversations stamped with that grant's
+                // revision. Stamp the thread's conversation to match, or an Agent update
+                // that restarts the thread leaves every delivery refused.
+                let execution =
+                    crate::integrations::clients::organization_execution(env.get("org_id"))?;
+                sqlx::query("UPDATE agent_conversations SET application_revision=$2,runtime_url=$3 WHERE id=$1")
+                    .bind(env.get::<Uuid, _>("conversation_id"))
+                    .bind(&execution.revision)
+                    .bind(&execution.runtime_url)
+                    .execute(&mut *tx)
+                    .await?;
                 // Deliveries wait until the owner confirms this generation's process is serving.
                 sqlx::query("UPDATE team_delivery_environments SET phase='starting',generation=$2,sandbox_id=$3,sandbox_name=$4,route_url=$5,wake_requested_at=NULL,updated_at=now() WHERE thread_id=$1")
                     .bind(thread).bind(generation).bind(sandbox).bind(name).bind(route).execute(&mut *tx).await?;
@@ -544,6 +556,10 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
             let coding =
                 crate::coding_subscriptions::owner_handoff(&mut tx, env.get::<Uuid, _>("actor_id"))
                     .await?;
+            let (repositories, author) =
+                thread_repositories(&mut tx, thread, env.get::<Uuid, _>("actor_id")).await?;
+            activation["repositories"] = repositories;
+            activation["gitAuthor"] = author;
             activation["codexRevision"] = coding["codexRevision"].clone();
             activation["codexAuth"] = coding["codexAuth"].clone();
             activation
@@ -722,7 +738,64 @@ async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
         })
         .collect();
     with_model_providers(state, &mut environments).await?;
+    for environment in &mut environments {
+        let thread: Uuid = serde_json::from_value(environment["threadId"].clone())
+            .map_err(|_| AppError::Invalid("Environment thread is missing.".into()))?;
+        let actor: Uuid = serde_json::from_value(environment["actorId"].clone())
+            .map_err(|_| AppError::Invalid("Environment actor is missing.".into()))?;
+        environment["githubProviders"] =
+            json!(github_providers_in(&state.pool, thread, actor).await?);
+    }
     Ok(environments)
+}
+
+/// The GitHub providers a thread's environment attaches: its project's
+/// installation token while the project has repositories, and the starter's
+/// own GitHub token once they linked their account.
+pub(crate) async fn github_providers_in(
+    pool: &sqlx::PgPool,
+    thread: Uuid,
+    actor: Uuid,
+) -> AppResult<Vec<String>> {
+    let row = sqlx::query("SELECT r.project_id,EXISTS(SELECT 1 FROM project_repositories p WHERE p.project_id=r.project_id) AS repositories,EXISTS(SELECT 1 FROM member_github_accounts g WHERE g.user_id=$2) AS linked FROM resources r WHERE r.id=$1")
+        .bind(thread)
+        .bind(actor)
+        .fetch_optional(pool)
+        .await?;
+    let Some(row) = row else {
+        return Ok(Vec::new());
+    };
+    let mut providers = Vec::new();
+    if row.get::<bool, _>("repositories") {
+        providers.push(crate::github::tokens::repo_provider(row.get("project_id")));
+        if row.get::<bool, _>("linked") {
+            providers.push(crate::github::tokens::user_provider(actor));
+        }
+    }
+    Ok(providers)
+}
+
+/// The repositories a thread clones and the git author its commits carry.
+async fn thread_repositories(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    thread: Uuid,
+    actor: Uuid,
+) -> AppResult<(Value, Value)> {
+    let repositories: Vec<(String, String)> = sqlx::query_as("SELECT p.full_name,p.default_branch FROM project_repositories p JOIN resources r ON r.project_id=p.project_id WHERE r.id=$1 ORDER BY p.full_name")
+        .bind(thread)
+        .fetch_all(&mut **tx)
+        .await?;
+    let author: Option<(i64, String)> =
+        sqlx::query_as("SELECT github_user_id,login FROM member_github_accounts WHERE user_id=$1")
+            .bind(actor)
+            .fetch_optional(&mut **tx)
+            .await?;
+    Ok((
+        json!(repositories.iter().map(|(name, branch)| json!({"fullName": name, "defaultBranch": branch})).collect::<Vec<_>>()),
+        author.map_or(Value::Null, |(id, login)| {
+            json!({"name": login, "email": format!("{id}+{login}@users.noreply.github.com")})
+        }),
+    ))
 }
 
 /// Attaches each organization's selected model providers to its environments,

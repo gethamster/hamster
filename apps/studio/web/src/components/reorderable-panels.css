@@ -1,5 +1,10 @@
 .reorderable-panels {
-  --dock-active: var(--info);
+  /* Drag standard, neutral like v1 (dimmed source, dashed muted drop zone): the moving
+     pane lifts, the landing area is a tinted zone at the panel radius, no colour, no label. */
+  --drag-source-opacity: 0.9;
+  --drag-source-shadow: var(--shadow-overlay);
+  --drop-zone-fill: color-mix(in oklab, var(--muted) 50%, transparent);
+  --drop-zone-stroke: color-mix(in oklab, var(--muted-foreground) 50%, transparent);
   display: grid;
   grid-template-areas: "first";
   grid-template-columns: minmax(0, 1fr);
@@ -7,6 +12,9 @@
   min-width: 0;
   min-height: 0;
   position: relative;
+}
+.reorderable-panels[hidden] {
+  display: none;
 }
 .reorderable-panels.is-split[data-orientation="horizontal"] {
   grid-template-areas: "first splitter second";
@@ -23,7 +31,7 @@
 .reorderable-panel {
   background: var(--surface-panel);
   border: 1px solid var(--stroke-default);
-  border-radius: 12px;
+  border-radius: var(--radius-panel);
   position: relative;
   min-width: 0;
   min-height: 0;
@@ -42,40 +50,52 @@
 .reorderable-panel:hover {
   border-color: var(--stroke-hover);
 }
-.reorderable-panel:has(> .panel-drag-handle:focus-visible),
 .reorderable-panel.is-dragging {
-  border-color: var(--dock-active);
+  opacity: var(--drag-source-opacity);
+  box-shadow: var(--drag-source-shadow);
+  transition:
+    opacity var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
 }
-.workspace-panes > .reorderable-panel[data-panel-id="chat"] {
+.reorderable-panels.is-docking,
+.reorderable-panels.is-docking * {
+  cursor: grabbing;
+}
+/* Keyboard focus on the drag handle: a stroke-strong border, never the blue drag colour. */
+.reorderable-panel:has(> .panel-drag-handle:focus-visible) {
+  border-color: var(--stroke-strong);
+}
+/* A workspace's main pane (Panel surface="page") reads as the page until it is moved. */
+.workspace-panes > .reorderable-panel[data-surface="page"] {
   background: var(--surface-page);
   border-color: var(--surface-page);
   transition:
     background-color 160ms ease,
     border-color 160ms ease;
 }
-.workspace-panes > .reorderable-panel[data-panel-id="chat"].is-dragging,
-.workspace-panes
-  > .reorderable-panel[data-panel-id="chat"]:has(
-    > .panel-drag-handle:focus-visible
-  ) {
+.workspace-panes > .reorderable-panel[data-surface="page"].is-dragging {
   background: var(--surface-panel);
-  border-color: var(--dock-active);
+  border-color: var(--stroke-default);
+}
+.workspace-panes > .reorderable-panel[data-surface="page"]:has(> .panel-drag-handle:focus-visible) {
+  background: var(--surface-panel);
+  border-color: var(--stroke-strong);
 }
 @media (hover: hover) {
   .workspace-panes
-    > [data-panel-id="chat"]:not(:hover):not(.is-dragging)
+    > [data-surface="page"]:not(:hover):not(.is-dragging)
     > .panel-drag-handle:not(:focus-visible)
     span {
     background: var(--surface-page);
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .workspace-panes > .reorderable-panel[data-panel-id="chat"] {
+  .workspace-panes > .reorderable-panel[data-surface="page"] {
     transition: none;
   }
 }
 .pane-content {
-  --pane-content-inset: 24px;
+  --pane-content-inset: var(--space-6);
   padding: var(--pane-content-inset);
   flex: 1;
   min-height: 0;
@@ -92,9 +112,9 @@
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding-top: 5px;
+  padding-top: var(--space-1);
   border: 0;
-  border-radius: 0 0 8px 8px;
+  border-radius: 0 0 var(--radius-control) var(--radius-control);
   background: transparent;
   cursor: grab;
   touch-action: none;
@@ -104,7 +124,7 @@
 .panel-drag-handle span {
   width: 24px;
   height: 2px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--surface-panel);
 }
 .reorderable-panel:hover > .panel-drag-handle span {
@@ -114,7 +134,7 @@
   background: var(--stroke-hover);
 }
 .reorderable-panel > .panel-drag-handle:focus-visible span {
-  background: var(--dock-active);
+  background: var(--stroke-strong);
 }
 .reorderable-panel.is-dragging .panel-drag-handle {
   cursor: grabbing;
@@ -135,62 +155,32 @@
 }
 .pane-drop-preview {
   position: absolute;
-  background: var(--dock-active);
+  background: var(--drop-zone-fill);
+  border: 1px dashed var(--drop-zone-stroke);
+  border-radius: var(--radius-panel);
   pointer-events: none;
   z-index: 4;
-  border-radius: 999px;
+  animation: pane-drop-in var(--duration-fast) var(--ease-out);
 }
-.pane-drop-preview[data-side="left"] {
-  inset: 0 auto 0 0;
-  width: 3px;
+/* The zone covers the half the pane will take, less half the splitter. */
+.pane-drop-preview[data-side="left"] { inset: 0 calc(50% + 5px) 0 0; }
+.pane-drop-preview[data-side="right"] { inset: 0 0 0 calc(50% + 5px); }
+.pane-drop-preview[data-side="top"] { inset: 0 0 calc(50% + 5px) 0; }
+.pane-drop-preview[data-side="bottom"] { inset: calc(50% + 5px) 0 0 0; }
+@keyframes pane-drop-in {
+  from { opacity: 0; }
 }
-.pane-drop-preview[data-side="right"] {
-  inset: 0 0 0 auto;
-  width: 3px;
+@media (prefers-reduced-motion: reduce) {
+  .pane-drop-preview { animation: none; }
+  .reorderable-panel.is-dragging { transition: none; }
 }
-.pane-drop-preview[data-side="top"] {
-  inset: 0 0 auto;
-  height: 3px;
-}
-.pane-drop-preview[data-side="bottom"] {
-  inset: auto 0 0;
-  height: 3px;
-}
-.pane-drop-preview span {
-  position: absolute;
-  background: var(--surface-control);
-  border: 1px solid var(--dock-active);
-  color: var(--text-primary);
-  border-radius: 7px;
-  padding: 5px 9px;
-  font-size: 12px;
-  white-space: nowrap;
-}
-.pane-drop-preview[data-side="left"] span {
-  left: 8px;
-  top: 50%;
-}
-.pane-drop-preview[data-side="right"] span {
-  right: 8px;
-  top: 50%;
-}
-.pane-drop-preview[data-side="top"] span {
-  top: 8px;
-  left: 50%;
-  transform: translateX(-50%);
-}
-.pane-drop-preview[data-side="bottom"] span {
-  bottom: 8px;
-  left: 50%;
-  transform: translateX(-50%);
-}
-.page-shell:has(.workspace-panes) {
+.page-shell:has(.workspace-panes:not([hidden])) {
   max-width: none;
-  height: calc(100dvh - var(--navigation-top));
+  height: var(--page-shell-height);
   min-height: 0;
-  padding: 12px 14px 14px;
+  padding: var(--space-3) var(--space-4) var(--space-4);
 }
-.page-shell:has(.workspace-panes) > .detail-pane,
+.page-shell:has(.workspace-panes:not([hidden])) > .detail-pane,
 .thread-detail:has(> .workspace-panes),
 .workspace-panes {
   height: 100%;
@@ -221,29 +211,29 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 4px;
-  margin: -12px -12px var(--pane-content-inset);
+  gap: var(--space-1);
+  margin: calc(-1 * var(--space-3)) calc(-1 * var(--space-3)) var(--pane-content-inset);
 }
 .workspace-panes .page-header {
-  margin: -12px -12px 18px;
+  margin: calc(-1 * var(--space-3)) calc(-1 * var(--space-3)) var(--space-4);
 }
+/* Stacked panes: keep in step with STACKED_PANES_QUERY in ReorderablePanels.tsx. */
 @media (max-width: 700px) {
   .docked-page-heading {
-    margin: -6px -6px var(--pane-content-inset);
+    margin: calc(-1 * var(--space-1_5)) calc(-1 * var(--space-1_5)) var(--pane-content-inset);
   }
   .workspace-panes .page-header {
-    margin: -6px -6px 18px;
+    margin: calc(-1 * var(--space-1_5)) calc(-1 * var(--space-1_5)) var(--space-4);
   }
-}
-@media (max-width: 700px) {
   .pane-content {
-    --pane-content-inset: 18px;
+    --pane-content-inset: var(--space-4);
   }
-  .page-shell:has(.workspace-panes) {
-    padding: 8px;
+  .page-shell:has(.workspace-panes:not([hidden])) {
+    padding: var(--space-2);
   }
   .workspace-panes [data-panel-id="chat"] .page-heading h1 {
-    font-size: 20px;
+    font-size: var(--text-heading);
+    line-height: var(--text-heading--line-height);
   }
 }
 @media (hover: none) {
@@ -253,7 +243,7 @@
 }
 
 .workspace-panes [data-panel-id="chat"] > .pane-content {
-  --chat-content-inset: 12px;
+  --chat-content-inset: var(--space-3);
   padding-inline: var(--chat-content-inset);
   padding-bottom: 0;
 }
@@ -267,7 +257,7 @@
 .panel-toolbar-actions {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-0_5);
   flex-shrink: 0;
 }
 
@@ -276,7 +266,7 @@
 .reorderable-panel .page-actions,
 .reorderable-panel .panel-muted-actions {
   opacity: 0.4;
-  transition: opacity 150ms ease;
+  transition: opacity var(--duration-fast) var(--ease-standard);
 }
 .reorderable-panel:hover .docked-page-heading,
 .reorderable-panel:hover .page-actions,

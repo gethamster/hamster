@@ -1,0 +1,67 @@
+/* One surface for every select, menu and popover (each popup carries
+   .overlay-surface): v1 popover.tsx:16-17 (rounded-xl border bg-card shadow-lg),
+   :35 (p-1, max-w 100vw-32px), select.tsx:82 (min-w 8rem, min-w trigger width).
+   :where() keeps it at zero specificity so each popup's own layout rules
+   (width, padding for form popovers) win without ordering games. */
+:where(.overlay-surface) {
+  box-sizing: border-box;
+  min-width: max(8rem, var(--anchor-width, 0px));
+  max-width: calc(100vw - var(--space-8));
+  max-height: var(--available-height);
+  overflow-y: auto;
+  padding: var(--overlay-padding);
+  border: 1px solid var(--stroke-default);
+  border-radius: var(--radius-panel);
+  background: var(--surface-control);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-overlay);
+  outline: none;
+}
+
+/* Full-width option rows: v1 dropdown-menu.tsx:89 / select.tsx:130 (px-2 py-1.5
+   text-sm, rounded-xs, highlight bg-hover). Select-like lists use rounded-md like
+   v1 command.tsx:103 (the status filter). */
+:where(.overlay-item, .action-menu-item, .artifact-approver-option) {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: var(--height-control);
+  padding: var(--space-1_5) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
+  font-weight: var(--weight-regular);
+  text-align: start;
+  justify-content: flex-start;
+  cursor: default;
+  user-select: none;
+  outline: none;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+:where(.overlay-item, .action-menu-item, .artifact-approver-option) > svg { flex-shrink: 0; }
+/* Pointer hover, the active highlight and keyboard focus share the v1 hover fill; no ring. */
+:is(.overlay-item, .action-menu-item, .artifact-approver-option):is([data-highlighted], :hover, :focus-visible):not([data-disabled], :disabled) {
+  background: var(--hover);
+}
+:is(.overlay-item, .action-menu-item, .artifact-approver-option):is([data-disabled], :disabled) {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+/* Fixed leading 16px slot (v1 select/dropdown check, size-4) keeps labels aligned
+   whether or not the row is selected, and lines up with 16px menu icons. */
+.overlay-item-check {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--space-4);
+  height: var(--space-4);
+}
+.overlay-item-label { flex: 1; min-width: 0; overflow-wrap: anywhere; }

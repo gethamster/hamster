@@ -1,7 +1,8 @@
 .app-preview-label {
   color: var(--text-muted);
-  font-size: 12px;
-  margin-bottom: 10px;
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  margin-bottom: var(--space-2);
 }
 .app-preview-canvas {
   color-scheme: light;
@@ -14,9 +15,8 @@
   --preview-action: oklch(0.4 0.065 220);
   --surface-control: var(--preview-control);
   --surface-panel: var(--preview-control);
-  --surface-hover: var(--preview-soft);
+  --hover-solid: var(--preview-soft);
   --surface-selected: var(--preview-soft);
-  --control-hover: var(--preview-soft);
   --text-primary: var(--preview-ink);
   --text-secondary: var(--preview-muted);
   --text-muted: var(--preview-muted);
@@ -39,11 +39,10 @@
   --muted-foreground: var(--preview-muted);
   --border: var(--preview-stroke);
   --input: var(--preview-stroke);
-  --ring: var(--preview-action);
   color: var(--preview-ink);
   background: var(--preview-canvas);
-  padding: 20px 24px;
-  border-radius: 10px;
+  padding: var(--space-5) var(--space-6);
+  border-radius: var(--radius-panel);
   min-height: 350px;
 }
 .app-preview-canvas .preview-app {
@@ -54,27 +53,26 @@
   width: 320px;
   max-width: 100%;
   margin: 0 auto;
-  padding: 16px;
+  padding: var(--space-4);
   background: var(--preview-control);
   border: 1px solid var(--preview-stroke);
-  border-radius: 16px;
+  border-radius: var(--radius-panel);
   box-shadow: none;
 }
 .calculator-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--space-3);
 }
 .calculator-header h2 {
-  font-size: 16px;
-  font-weight: 600;
+  font: var(--font-section-heading);
   margin: 0;
 }
 .calculator-display {
   display: block;
   text-align: right;
-  padding: 14px 0;
+  padding: var(--space-3) 0;
   color: var(--preview-ink);
   font-size: clamp(24px, 4vw, 38px);
   line-height: 1.2;
@@ -84,10 +82,10 @@
 .calculator-keys {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
+  gap: var(--space-2);
 }
 .calculator-keys button {
-  height: 42px;
+  height: var(--space-10);
   font-size: 20px;
   border-color: var(--preview-stroke);
 }
@@ -100,11 +98,11 @@
   color: var(--preview-control);
   border-color: var(--preview-action);
 }
-@media (max-width: 540px) {
+@media (max-width: 600px) {
   .app-preview-canvas {
-    padding: 24px 12px;
+    padding: var(--space-6) var(--space-3);
   }
   .calculator {
-    padding: 16px;
+    padding: var(--space-4);
   }
 }

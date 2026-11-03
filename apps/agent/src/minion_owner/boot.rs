@@ -196,6 +196,49 @@ pub fn verifier(activation: &Value) -> Result<(String, system_identity::Principa
     ))
 }
 
+/// The project's GitHub repositories (`owner/name:branch`, space separated) and
+/// the git author for the member who started the thread. Names were validated
+/// by Studio; anything else is dropped rather than passed to the shell.
+fn repository_environment(activation: &Value) -> String {
+    let safe = |value: &str, extra: &[u8]| {
+        !value.is_empty()
+            && value.len() <= 255
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b) || extra.contains(&b))
+    };
+    let repositories: Vec<String> = activation["repositories"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|repository| {
+            let name = repository["fullName"].as_str()?;
+            let branch = repository["defaultBranch"].as_str()?;
+            (safe(name, b"/") && name.matches('/').count() == 1 && safe(branch, b"/"))
+                .then(|| format!("{name}:{branch}"))
+        })
+        .collect();
+    if repositories.is_empty() {
+        return String::new();
+    }
+    let mut environment = format!(
+        "SYSTEM_REPOSITORIES={}\n",
+        shell_quote(&repositories.join(" "))
+    );
+    let author = &activation["gitAuthor"];
+    if let (Some(name), Some(email)) = (author["name"].as_str(), author["email"].as_str())
+        && safe(name, b"")
+        && safe(email, b"@+")
+    {
+        environment.push_str(&format!(
+            "SYSTEM_GIT_AUTHOR_NAME={}\nSYSTEM_GIT_AUTHOR_EMAIL={}\n",
+            shell_quote(name),
+            shell_quote(email)
+        ));
+    }
+    environment
+}
+
 pub fn prepare(
     config: &Config,
     binding: &Binding,
@@ -257,6 +300,7 @@ pub fn prepare(
     if crate::model_broker::owner_config()?.is_some() {
         environment.push_str(&model_relay_environment(&ExecutionConfig::from_env()?));
     }
+    environment.push_str(&repository_environment(activation));
     private_file(&files.path("binding.json"), &serde_json::to_vec(binding)?)?;
     private_file(&files.path("minion.env"), environment.as_bytes())?;
     let mut names = vec!["binding.json", "minion.env"];
@@ -274,7 +318,6 @@ pub fn prepare(
     Ok(files)
 }
 
-/// Any HTTP answer from the forwarded agent port means the agent is serving.
 /// Digest of the organization execution grant a generation boots with. The agent
 /// accepts only conversations stamped with this grant's application revision.
 pub fn execution_sha256(root: &std::path::Path) -> anyhow::Result<String> {
@@ -290,14 +333,18 @@ pub fn grant_changed(booted: Option<&str>, current: &str) -> bool {
     booted != Some(current)
 }
 
+/// The agent serves once its Eve health route answers successfully through the
+/// forwarded port. Any other answer (including the 404 of a route the agent does not
+/// serve, or a tunnel error status) is not readiness: Studio starts delivering as soon
+/// as the owner reports a generation ready.
 pub async fn healthy(http: &reqwest::Client, port: u16, attempts: u32) -> Result<()> {
     for _ in 0..attempts {
         let probe = http
-            .get(format!("http://127.0.0.1:{port}/healthz"))
+            .get(format!("http://127.0.0.1:{port}/eve/v1/health"))
             .timeout(Duration::from_secs(2))
             .send()
             .await;
-        if probe.is_ok() {
+        if probe.is_ok_and(|response| response.status().is_success()) {
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -307,6 +354,57 @@ pub async fn healthy(http: &reqwest::Client, port: u16, attempts: u32) -> Result
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test]
+    async fn readiness_requires_a_successful_eve_health_answer() {
+        use axum::{Router, http::StatusCode, routing::get};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                Router::new().route(
+                    "/eve/v1/health",
+                    get(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+                ),
+            )
+            .await
+            .unwrap()
+        });
+        let http = reqwest::Client::new();
+        assert!(
+            super::healthy(&http, port, 2).await.is_err(),
+            "an error status is not ready"
+        );
+        server.abort();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                Router::new().route("/eve/v1/health", get(|| async { "ok" })),
+            )
+            .await
+            .unwrap()
+        });
+        assert!(super::healthy(&http, port, 2).await.is_ok());
+        server.abort();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                Router::new().route("/healthz", get(|| async { "ok" })),
+            )
+            .await
+            .unwrap()
+        });
+        assert!(
+            super::healthy(&http, port, 2).await.is_err(),
+            "a 404 health route is not ready"
+        );
+        server.abort();
+    }
 
     #[test]
     fn a_workspace_boots_again_when_its_execution_grant_changes() {
@@ -408,5 +506,31 @@ mod tests {
                 .unwrap();
         assert_eq!(workspace["threadId"], Value::Null);
         assert_eq!(workspace["workspaceId"], "p");
+    }
+}
+
+#[cfg(test)]
+mod repository_tests {
+    use super::*;
+
+    #[test]
+    fn repositories_reach_the_entry_only_when_shell_safe() {
+        let activation = serde_json::json!({
+            "repositories": [
+                {"fullName": "acme/web", "defaultBranch": "main"},
+                {"fullName": "acme/api", "defaultBranch": "release/2026"},
+                {"fullName": "acme/x;rm -rf /", "defaultBranch": "main"},
+                {"fullName": "noslash", "defaultBranch": "main"},
+            ],
+            "gitAuthor": {"name": "octo-cat", "email": "42+octo-cat@users.noreply.github.com"},
+        });
+        assert_eq!(
+            repository_environment(&activation),
+            "SYSTEM_REPOSITORIES='acme/web:main acme/api:release/2026'\nSYSTEM_GIT_AUTHOR_NAME='octo-cat'\nSYSTEM_GIT_AUTHOR_EMAIL='42+octo-cat@users.noreply.github.com'\n"
+        );
+        assert_eq!(
+            repository_environment(&serde_json::json!({"repositories": []})),
+            ""
+        );
     }
 }

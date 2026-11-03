@@ -1027,6 +1027,35 @@ CREATE TABLE public.federation_tenants (
 );
 
 --
+-- Name: github_flows; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.github_flows (
+    state_hash text NOT NULL,
+    user_id uuid NOT NULL,
+    org_id uuid,
+    purpose text NOT NULL,
+    installation_id bigint,
+    return_to text DEFAULT 'github'::text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    CONSTRAINT github_flows_check CHECK (((purpose = 'install'::text) = (org_id IS NOT NULL))),
+    CONSTRAINT github_flows_purpose_check CHECK ((purpose = ANY (ARRAY['link'::text, 'install'::text])))
+);
+
+--
+-- Name: github_installations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.github_installations (
+    org_id uuid NOT NULL,
+    installation_id bigint NOT NULL,
+    account_login text NOT NULL,
+    account_type text NOT NULL,
+    connected_by uuid,
+    connected_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
 -- Name: identity_administrators; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1891,6 +1920,41 @@ CREATE TABLE public.local_credentials (
 );
 
 --
+-- Name: mcp_event_observations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.mcp_event_observations (
+    subscription_id text NOT NULL,
+    resource_id uuid NOT NULL,
+    state_key text NOT NULL,
+    revision bigint DEFAULT 1 NOT NULL,
+    observed_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT mcp_event_observations_revision_check CHECK ((revision > 0))
+);
+
+--
+-- Name: mcp_event_subscriptions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.mcp_event_subscriptions (
+    id text NOT NULL,
+    grant_id uuid NOT NULL,
+    event text NOT NULL,
+    arguments jsonb NOT NULL,
+    url text NOT NULL,
+    secret text NOT NULL,
+    expires_at timestamp with time zone,
+    observed_through timestamp with time zone DEFAULT now() NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT mcp_event_subscriptions_arguments_check CHECK ((jsonb_typeof(arguments) = 'object'::text)),
+    CONSTRAINT mcp_event_subscriptions_event_check CHECK ((event = ANY (ARRAY['discovery.updated'::text, 'thread.updated'::text]))),
+    CONSTRAINT mcp_event_subscriptions_id_check CHECK ((id ~ '^sub_[0-9a-f]{32}$'::text)),
+    CONSTRAINT mcp_event_subscriptions_secret_check CHECK (((secret ~ '^whsec_'::text) AND (char_length(secret) <= 128))),
+    CONSTRAINT mcp_event_subscriptions_url_check CHECK ((char_length(url) <= 2048))
+);
+
+--
 -- Name: member_coding_subscriptions; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1902,6 +1966,17 @@ CREATE TABLE public.member_coding_subscriptions (
     codex_handoff text,
     CONSTRAINT member_coding_subscriptions_codex_handoff_check CHECK (((codex_handoff IS NULL) OR (length(codex_handoff) <= 32768))),
     CONSTRAINT member_coding_subscriptions_codex_revision_check CHECK ((codex_revision >= 0))
+);
+
+--
+-- Name: member_github_accounts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.member_github_accounts (
+    user_id uuid NOT NULL,
+    github_user_id bigint NOT NULL,
+    login text NOT NULL,
+    linked_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 --
@@ -2044,6 +2119,23 @@ CREATE TABLE public.organizations (
     slug text NOT NULL,
     auth_revision bigint DEFAULT 1 NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: project_repositories; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.project_repositories (
+    project_id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    installation_id bigint NOT NULL,
+    repository_id bigint NOT NULL,
+    full_name text NOT NULL,
+    default_branch text NOT NULL,
+    added_by uuid,
+    added_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT project_repositories_default_branch_check CHECK (((length(default_branch) >= 1) AND (length(default_branch) <= 255))),
+    CONSTRAINT project_repositories_full_name_check CHECK ((full_name ~ '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'::text))
 );
 
 --
@@ -2888,6 +2980,20 @@ ALTER TABLE ONLY public.federation_tenants
     ADD CONSTRAINT federation_tenants_token_hash_key UNIQUE (token_hash);
 
 --
+-- Name: github_flows github_flows_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.github_flows
+    ADD CONSTRAINT github_flows_pkey PRIMARY KEY (state_hash);
+
+--
+-- Name: github_installations github_installations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.github_installations
+    ADD CONSTRAINT github_installations_pkey PRIMARY KEY (org_id, installation_id);
+
+--
 -- Name: identity_administrators identity_administrators_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3329,11 +3435,32 @@ ALTER TABLE ONLY public.local_credentials
     ADD CONSTRAINT local_credentials_username_key UNIQUE (username);
 
 --
+-- Name: mcp_event_observations mcp_event_observations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mcp_event_observations
+    ADD CONSTRAINT mcp_event_observations_pkey PRIMARY KEY (subscription_id, resource_id);
+
+--
+-- Name: mcp_event_subscriptions mcp_event_subscriptions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mcp_event_subscriptions
+    ADD CONSTRAINT mcp_event_subscriptions_pkey PRIMARY KEY (id);
+
+--
 -- Name: member_coding_subscriptions member_coding_subscriptions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.member_coding_subscriptions
     ADD CONSTRAINT member_coding_subscriptions_pkey PRIMARY KEY (user_id);
+
+--
+-- Name: member_github_accounts member_github_accounts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.member_github_accounts
+    ADD CONSTRAINT member_github_accounts_pkey PRIMARY KEY (user_id);
 
 --
 -- Name: memberships memberships_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -3443,6 +3570,13 @@ ALTER TABLE ONLY public.organizations
 
 ALTER TABLE ONLY public.intelligence_outbound_connections
     ADD CONSTRAINT outbound_organization_identity UNIQUE (org_id, id);
+
+--
+-- Name: project_repositories project_repositories_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_repositories
+    ADD CONSTRAINT project_repositories_pkey PRIMARY KEY (project_id, repository_id);
 
 --
 -- Name: projects projects_org_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
@@ -3929,6 +4063,12 @@ CREATE INDEX knowledge_draft_tree_latest ON public.knowledge_draft_checkpoints U
 CREATE INDEX knowledge_file_acceptances_file ON public.knowledge_file_acceptances USING btree (project_id, file_id, accepted_at);
 
 --
+-- Name: mcp_event_subscriptions_grant; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX mcp_event_subscriptions_grant ON public.mcp_event_subscriptions USING btree (grant_id);
+
+--
 -- Name: model_connection_default; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -3951,6 +4091,12 @@ CREATE INDEX model_permit_interactive_budget ON public.model_call_permits USING 
 --
 
 CREATE INDEX organization_outbound_provider ON public.intelligence_organization_outbound_connections USING btree (org_id, provider_id, state);
+
+--
+-- Name: project_repositories_installation; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX project_repositories_installation ON public.project_repositories USING btree (org_id, installation_id);
 
 --
 -- Name: resources_authorized_listing; Type: INDEX; Schema: public; Owner: -
@@ -4619,6 +4765,34 @@ ALTER TABLE ONLY public.federation_tenant_sessions
 
 ALTER TABLE ONLY public.federation_tenants
     ADD CONSTRAINT federation_tenants_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: github_flows github_flows_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.github_flows
+    ADD CONSTRAINT github_flows_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: github_flows github_flows_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.github_flows
+    ADD CONSTRAINT github_flows_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: github_installations github_installations_connected_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.github_installations
+    ADD CONSTRAINT github_installations_connected_by_fkey FOREIGN KEY (connected_by) REFERENCES public.users(id) ON DELETE SET NULL;
+
+--
+-- Name: github_installations github_installations_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.github_installations
+    ADD CONSTRAINT github_installations_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
 
 --
 -- Name: identity_administrators identity_administrators_identity_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -5489,11 +5663,32 @@ ALTER TABLE ONLY public.local_credentials
     ADD CONSTRAINT local_credentials_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
 
 --
+-- Name: mcp_event_observations mcp_event_observations_subscription_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mcp_event_observations
+    ADD CONSTRAINT mcp_event_observations_subscription_id_fkey FOREIGN KEY (subscription_id) REFERENCES public.mcp_event_subscriptions(id) ON DELETE CASCADE;
+
+--
+-- Name: mcp_event_subscriptions mcp_event_subscriptions_grant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mcp_event_subscriptions
+    ADD CONSTRAINT mcp_event_subscriptions_grant_id_fkey FOREIGN KEY (grant_id) REFERENCES public.agent_connections(id) ON DELETE CASCADE;
+
+--
 -- Name: member_coding_subscriptions member_coding_subscriptions_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.member_coding_subscriptions
     ADD CONSTRAINT member_coding_subscriptions_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: member_github_accounts member_github_accounts_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.member_github_accounts
+    ADD CONSTRAINT member_github_accounts_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 --
 -- Name: memberships memberships_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -5599,6 +5794,27 @@ ALTER TABLE ONLY public.model_interactive_budgets
 
 ALTER TABLE ONLY public.intelligence_outbound_connections
     ADD CONSTRAINT outbound_organization_connection FOREIGN KEY (org_id, organization_connection_id) REFERENCES public.intelligence_organization_outbound_connections(org_id, id) DEFERRABLE INITIALLY DEFERRED;
+
+--
+-- Name: project_repositories project_repositories_added_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_repositories
+    ADD CONSTRAINT project_repositories_added_by_fkey FOREIGN KEY (added_by) REFERENCES public.users(id) ON DELETE SET NULL;
+
+--
+-- Name: project_repositories project_repositories_org_id_installation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_repositories
+    ADD CONSTRAINT project_repositories_org_id_installation_id_fkey FOREIGN KEY (org_id, installation_id) REFERENCES public.github_installations(org_id, installation_id) ON DELETE CASCADE;
+
+--
+-- Name: project_repositories project_repositories_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_repositories
+    ADD CONSTRAINT project_repositories_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
 
 --
 -- Name: projects projects_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

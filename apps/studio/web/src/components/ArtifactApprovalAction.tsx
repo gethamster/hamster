@@ -2,6 +2,7 @@ import { Popover } from "@base-ui/react/popover";
 import { useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { overlayPositioning } from "./overlay";
 
 type Props = {
   members: { id: string; name: string }[];
@@ -25,8 +26,8 @@ export function ArtifactApprovalAction({
           Request approval <ChevronDown size={14} aria-hidden="true" />
         </Popover.Trigger>
         <Popover.Portal>
-          <Popover.Positioner sideOffset={6} align="end" className="artifact-approver-positioner">
-            <Popover.Popup className="artifact-approver-popup">
+          <Popover.Positioner {...overlayPositioning} align="end" className="artifact-approver-positioner">
+            <Popover.Popup className="overlay-surface artifact-approver-popup">
               <div role="group" aria-label="Choose approver">
                 {!reviewers.length && (
                   <Button type="button" variant="ghost" className="artifact-approver-option"

@@ -69,6 +69,44 @@ pub(crate) async fn perform(
     result
 }
 
+/// Run one MCP tool operation. A Discovery ask (`chief.start`) then holds the call until the
+/// turn completes, fails or asks for input, up to `wait` (`chief::ASK_WAIT`, or
+/// `chief::ASK_WAIT_WITH_PROGRESS` when the client receives progress), so clients usually get
+/// the answer without polling. Each re-read is its own admitted `chief.get` call with a fresh
+/// revocation guard and grant, exactly as `discovery_status` is: a held ask pins no guard slot
+/// and a revocation takes effect at the next re-read. `report(elapsed)` runs before each one.
+pub(crate) async fn call<P, PF>(
+    state: &AppState,
+    guard: OperationGuard,
+    grant: &Grant,
+    operation: &str,
+    arguments: &Value,
+    wait: std::time::Duration,
+    mut report: P,
+) -> AppResult<Value>
+where
+    P: FnMut(std::time::Duration) -> PF,
+    PF: std::future::Future<Output = ()>,
+{
+    let started = tokio::time::Instant::now();
+    let first = perform(state, guard, grant, operation, arguments).await?;
+    if operation != "chief.start" {
+        return Ok(first);
+    }
+    let invocation = json!({ "invocationId": first["invocationId"] });
+    let reread = || async {
+        let guard = agent_access::operation_guard(state, grant.id).await?;
+        let grant = agent_access::active_grant(state, grant.id).await?;
+        perform(state, guard, &grant, "chief.get", &invocation).await
+    };
+    Ok(
+        chief::settle(first, started + wait, chief::ASK_RECHECK, reread, || {
+            report(started.elapsed())
+        })
+        .await,
+    )
+}
+
 fn id(args: &Value, key: &str) -> AppResult<Uuid> {
     workspace::payload_id(args, key)
 }
@@ -292,5 +330,6 @@ pub(crate) async fn execute(
 }
 
 mod chief;
+pub(crate) use chief::{ASK_WAIT, ASK_WAIT_WITH_PROGRESS};
 #[cfg(test)]
 mod smoke;

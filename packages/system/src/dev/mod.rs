@@ -5,6 +5,7 @@
 mod access;
 mod build;
 mod gateway;
+mod github_app;
 mod identity;
 mod layout;
 mod leftovers;
@@ -28,6 +29,8 @@ Credentials come from a gitignored .env there; see .env.example.
   cargo dev snapshot <project-uuid> <repo-path> [--allow-dirty] [--push <registry/repository>]
                                Build the project's sandbox snapshot (.system/sandbox.Dockerfile)
   cargo dev status             Show ports and sandboxes
+  cargo dev github-app [--org ORG] [--origin URL]... [--local] [--name NAME]
+                               Create a GitHub App for the local stack and/or hosted Studio origins
   cargo dev reset              Delete all local data (asks first)
 ";
 
@@ -51,6 +54,10 @@ pub fn run(args: &[String]) -> Result<()> {
             Ok(())
         }
         Some("snapshot") => snapshot(&args[1..]),
+        Some("github-app") => {
+            let layout = layout::Layout::discover()?;
+            github_app::run(&layout, login::origin(), &args[1..])
+        }
         Some("status") => stack::status(&layout::Layout::discover()?),
         Some("reset") => {
             let layout = layout::Layout::discover()?;

@@ -1,0 +1,284 @@
+//! Signed webhook delivery to endpoints outside Studio, following Standard Webhooks
+//! (`webhook-id`, `webhook-timestamp`, `webhook-signature`), with the SSRF guards MCP Events
+//! requires: HTTPS only, every resolved address public, the vetted address pinned for the
+//! connection, redirects refused. One request carries one event of at most 256 KiB; a failed
+//! delivery is retried with the same message ID, `410` means the receiver is gone and `413`
+//! that it refuses this event. MCP Events subscriptions use it today; other Studio-configured
+//! webhooks reuse it unchanged.
+use anyhow::{Context, Result, bail};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
+use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
+
+pub const MAX_BODY: usize = 256 * 1024;
+const TIMEOUT: Duration = Duration::from_secs(10);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Waits before each retry after the first attempt: up to three retries.
+const RETRY_WAITS: [Duration; 3] = [
+    Duration::from_secs(2),
+    Duration::from_secs(8),
+    Duration::from_secs(30),
+];
+/// A receiver's answer is only read for the verification challenge; bound what is buffered.
+const MAX_RESPONSE: usize = 64 * 1024;
+
+/// A receiver's signing secret: `whsec_` + base64 of 24–64 bytes.
+#[derive(Clone)]
+pub struct Secret(Vec<u8>);
+
+impl Secret {
+    pub fn parse(value: &str) -> Result<Self> {
+        let key = value
+            .strip_prefix("whsec_")
+            .context("secret must start with whsec_")?;
+        let bytes = STANDARD.decode(key).context("secret is not base64")?;
+        if !(24..=64).contains(&bytes.len()) {
+            bail!("secret must decode to 24-64 bytes");
+        }
+        Ok(Self(bytes))
+    }
+
+    /// The `webhook-signature` value: `v1,` + base64 HMAC-SHA256 over `{id}.{timestamp}.{body}`.
+    pub fn sign(&self, id: &str, timestamp: i64, body: &[u8]) -> String {
+        let mut mac = Hmac::<Sha256>::new_from_slice(&self.0).expect("HMAC accepts any key length");
+        mac.update(format!("{id}.{timestamp}.").as_bytes());
+        mac.update(body);
+        format!("v1,{}", STANDARD.encode(mac.finalize().into_bytes()))
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(..)")
+    }
+}
+
+/// One signed request's answer.
+#[derive(Debug)]
+pub enum Outcome {
+    /// 2xx, with the (bounded) response body.
+    Delivered(Vec<u8>),
+    /// The receiver is gone (410) or refuses this event's size (413): never retried.
+    Rejected(u16),
+}
+
+/// What a delivery with retries came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    Delivered,
+    /// 410: drop whatever routes events to this receiver.
+    Gone,
+    /// 413: drop this event only.
+    TooLarge,
+    /// Every attempt failed or the request could not be sent safely.
+    Failed,
+}
+
+/// Which callback addresses may be contacted. Production is always [`AddressPolicy::Public`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AddressPolicy {
+    Public,
+    /// Tests only: plain HTTP to a loopback listener.
+    #[cfg(test)]
+    Loopback,
+}
+
+#[derive(Debug, Clone)]
+pub struct Sender {
+    policy: AddressPolicy,
+    retry_waits: [Duration; 3],
+}
+
+impl Default for Sender {
+    fn default() -> Self {
+        Self {
+            policy: AddressPolicy::Public,
+            retry_waits: RETRY_WAITS,
+        }
+    }
+}
+
+impl Sender {
+    /// Tests only: deliver to a loopback HTTP listener without waiting between retries.
+    #[cfg(test)]
+    pub fn loopback() -> Self {
+        Self {
+            policy: AddressPolicy::Loopback,
+            retry_waits: [Duration::ZERO; 3],
+        }
+    }
+
+    /// The URL must be usable before any address is resolved: HTTPS, a host, no credentials.
+    pub fn check_url(&self, url: &str) -> Result<url::Url> {
+        let parsed = url::Url::parse(url).context("invalid callback URL")?;
+        let scheme_ok = match self.policy {
+            AddressPolicy::Public => parsed.scheme() == "https",
+            #[cfg(test)]
+            AddressPolicy::Loopback => parsed.scheme() == "http",
+        };
+        if !scheme_ok {
+            bail!("callback must be https");
+        }
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            bail!("callback URL must not carry credentials");
+        }
+        if parsed.host_str().is_none_or(str::is_empty) {
+            bail!("callback has no host");
+        }
+        Ok(parsed)
+    }
+
+    /// One signed POST. `headers` are added beside the Standard Webhooks headers.
+    pub async fn post(
+        &self,
+        url: &str,
+        id: &str,
+        secret: &Secret,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Result<Outcome> {
+        if body.len() > MAX_BODY {
+            bail!("event body exceeds 256 KiB");
+        }
+        let url = self.check_url(url)?;
+        let port = url
+            .port_or_known_default()
+            .context("callback has no port")?;
+        let mut client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(TIMEOUT)
+            .connect_timeout(CONNECT_TIMEOUT);
+        match url.host().context("callback has no host")? {
+            url::Host::Domain(host) => {
+                let address = self.vetted_address(host, port).await?;
+                // Connect to the vetted address only; TLS still verifies the host name.
+                client = client.resolve(host, address);
+            }
+            url::Host::Ipv4(ip) => self.vet(&ip.to_string(), &[IpAddr::V4(ip)])?,
+            url::Host::Ipv6(ip) => self.vet(&ip.to_string(), &[IpAddr::V6(ip)])?,
+        }
+        let client = client.build()?;
+        let timestamp = chrono::Utc::now().timestamp();
+        let mut request = client
+            .post(url)
+            .header("content-type", "application/json")
+            .header("webhook-id", id)
+            .header("webhook-timestamp", timestamp.to_string())
+            .header("webhook-signature", secret.sign(id, timestamp, body));
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let mut response = request.body(body.to_vec()).send().await?;
+        let status = response.status().as_u16();
+        match status {
+            410 | 413 => Ok(Outcome::Rejected(status)),
+            200..=299 => {
+                let mut read = Vec::new();
+                while let Some(chunk) = response.chunk().await? {
+                    if read.len() + chunk.len() > MAX_RESPONSE {
+                        bail!("callback response is too large");
+                    }
+                    read.extend_from_slice(&chunk);
+                }
+                Ok(Outcome::Delivered(read))
+            }
+            _ => bail!("callback answered {status}"),
+        }
+    }
+
+    /// Up to three retries with the same message ID; 410 and 413 end the delivery at once.
+    pub async fn deliver(
+        &self,
+        url: &str,
+        id: &str,
+        secret: &Secret,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Delivery {
+        if body.len() > MAX_BODY {
+            tracing::warn!(
+                id,
+                size = body.len(),
+                "webhook event exceeds 256 KiB; dropped"
+            );
+            return Delivery::TooLarge;
+        }
+        let waits = std::iter::once(Duration::ZERO).chain(self.retry_waits);
+        for (attempt, wait) in waits.enumerate() {
+            tokio::time::sleep(wait).await;
+            match self.post(url, id, secret, headers, body).await {
+                Ok(Outcome::Delivered(_)) => return Delivery::Delivered,
+                Ok(Outcome::Rejected(410)) => return Delivery::Gone,
+                Ok(Outcome::Rejected(_)) => return Delivery::TooLarge,
+                Err(error) => tracing::warn!(id, attempt, %error, "webhook delivery failed"),
+            }
+        }
+        Delivery::Failed
+    }
+
+    async fn vetted_address(&self, host: &str, port: u16) -> Result<SocketAddr> {
+        let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host, port)).await?.collect();
+        let Some(first) = addresses.first().copied() else {
+            bail!("callback host {host} does not resolve");
+        };
+        let ips: Vec<IpAddr> = addresses.iter().map(SocketAddr::ip).collect();
+        self.vet(host, &ips)?;
+        Ok(first)
+    }
+
+    /// Every address the host resolves to must be allowed, not just the first.
+    fn vet(&self, host: &str, ips: &[IpAddr]) -> Result<()> {
+        let allowed = |ip: IpAddr| match self.policy {
+            AddressPolicy::Public => is_public(ip),
+            #[cfg(test)]
+            AddressPolicy::Loopback => ip.is_loopback(),
+        };
+        if let Some(bad) = ips.iter().find(|ip| !allowed(**ip)) {
+            bail!("callback host {host} resolves to non-public address {bad}");
+        }
+        Ok(())
+    }
+}
+
+/// Whether an address is globally routable: never private, loopback, link-local, shared,
+/// reserved, documentation, multicast or an IPv6 form of one of those.
+pub fn is_public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            !(v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_multicast()
+                || a == 0
+                || (a == 100 && (64..128).contains(&b))
+                || (a == 192 && b == 0)
+                || (a == 198 && (18..20).contains(&b))
+                || a >= 240)
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_public(IpAddr::V4(v4));
+            }
+            let segments = v6.segments();
+            let first = segments[0];
+            // NAT64 (64:ff9b::/96) can reach any IPv4 address, private ones included.
+            let nat64 = first == 0x64 && segments[1] == 0xff9b;
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || nat64
+                || (first & 0xfe00) == 0xfc00
+                || (first & 0xffc0) == 0xfe80
+                || (first == 0x2001 && segments[1] == 0x0db8))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

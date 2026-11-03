@@ -14,10 +14,10 @@ export function PanelActionMenu({ label, icon: Icon, disabled, items }: {
       title={label} aria-label={label} disabled={disabled}>
       <Icon size={17} aria-hidden="true" />
     </Menu.Trigger>
-    <ActionMenuContent label={label}>
+    <ActionMenuContent label={label} side="bottom" align="end">
       {items.map(({ label, icon: ItemIcon, onSelect }) =>
         <Menu.Item key={label} className="action-menu-item" onClick={onSelect}>
-          <ItemIcon size={17} aria-hidden="true" /><span>{label}</span>
+          <ItemIcon size={16} aria-hidden="true" /><span>{label}</span>
         </Menu.Item>)}
     </ActionMenuContent>
   </Menu.Root>;

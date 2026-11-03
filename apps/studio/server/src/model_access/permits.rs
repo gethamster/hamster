@@ -79,7 +79,7 @@ async fn reserve_owned(
         (
             Some(invocation),
             None,
-            deadline,
+            Some(deadline),
             number(policy, "maxInputBytes")?,
             number(&legacy, "outputBytes")?,
             cfg.policy.max_output_tokens,
@@ -91,7 +91,19 @@ async fn reserve_owned(
    .bind(budget).bind(context.organization_id).bind(conversation).bind(cfg.policy.max_calls).bind(cfg.policy.max_input_bytes).bind(cfg.policy.max_output_bytes).bind(cfg.policy.max_output_tokens).bind(Utc::now()+Duration::seconds(cfg.policy.duration_seconds)).execute(&mut *tx).await?;
         let row=sqlx::query("SELECT * FROM model_interactive_budgets WHERE org_id=$1 AND conversation_id=$2 FOR UPDATE").bind(context.organization_id).bind(conversation).fetch_one(&mut *tx).await?;
         let budget: Uuid = row.get("id");
-        let totals=sqlx::query("SELECT count(*) AS calls,coalesce(sum(coalesce(wire_input_bytes,input_reserved)),0)::bigint AS input,coalesce(sum(CASE WHEN completion->>'outcome'='completed' THEN (completion->>'output_bytes')::bigint ELSE output_reserved END),0)::bigint AS output FROM model_call_permits WHERE interactive_budget_id=$1").bind(budget).fetch_one(&mut *tx).await?;
+        // A conversation's interactive window rolls forward when it ends: long-lived
+        // conversations (delivery threads run for hours) keep a bounded rate instead of
+        // losing model access for good after their first window.
+        let row = if row.get::<DateTime<Utc>, _>("deadline") <= Utc::now() {
+            sqlx::query("UPDATE model_interactive_budgets SET deadline=now()+make_interval(secs=>$2),max_calls=$3,max_input_bytes=$4,max_output_bytes=$5,max_output_tokens=$6 WHERE id=$1 RETURNING *")
+                .bind(budget).bind(cfg.policy.duration_seconds as f64).bind(cfg.policy.max_calls).bind(cfg.policy.max_input_bytes).bind(cfg.policy.max_output_bytes).bind(cfg.policy.max_output_tokens)
+                .fetch_one(&mut *tx).await?
+        } else {
+            row
+        };
+        let window_start = row.get::<DateTime<Utc>, _>("deadline")
+            - Duration::seconds(cfg.policy.duration_seconds);
+        let totals=sqlx::query(&format!("SELECT {USAGE} FROM model_call_permits WHERE interactive_budget_id=$1 AND created_at>=$2")).bind(budget).bind(window_start).fetch_one(&mut *tx).await?;
         let input = row
             .get::<i64, _>("max_input_bytes")
             .checked_sub(totals.get("input"))
@@ -108,17 +120,24 @@ async fn reserve_owned(
         {
             return Err(exhausted());
         }
+        // The interactive window decides admission (checked above); an admitted
+        // call is not cut short when the window ends.
         (
             None,
             Some(budget),
-            row.get("deadline"),
+            None,
             input,
             output,
             row.get("max_output_tokens"),
         )
     };
     let aggregate = aggregate(&mut tx, cfg, context.organization_id).await?;
-    let totals=sqlx::query("SELECT count(*) AS calls,coalesce(sum(coalesce(wire_input_bytes,input_reserved)),0)::bigint AS input,coalesce(sum(CASE WHEN completion->>'outcome'='completed' THEN (completion->>'output_bytes')::bigint ELSE output_reserved END),0)::bigint AS output FROM model_call_permits WHERE aggregate_budget_id=$1").bind(aggregate.get::<Uuid,_>("id")).fetch_one(&mut *tx).await?;
+    let totals = sqlx::query(&format!(
+        "SELECT {USAGE} FROM model_call_permits WHERE aggregate_budget_id=$1"
+    ))
+    .bind(aggregate.get::<Uuid, _>("id"))
+    .fetch_one(&mut *tx)
+    .await?;
     if totals.get::<i64, _>("calls") >= aggregate.get::<i64, _>("max_calls") {
         return Err(exhausted());
     }
@@ -149,9 +168,7 @@ async fn reserve_owned(
     } else {
         i64::MAX
     });
-    let deadline = deadline
-        .min(aggregate.get("deadline"))
-        .min(native_deadline.unwrap_or_else(|| Utc::now() + Duration::minutes(30)));
+    let deadline = call_deadline(Utc::now(), deadline, native_deadline);
     let requested = number(args, "requestedOutputTokens")?;
     let max_tokens = if requested > 0 {
         max_tokens.min(requested)
@@ -159,6 +176,7 @@ async fn reserve_owned(
         max_tokens
     };
     let max_tokens = max_tokens.min(64_000);
+    let output = reserve_output(output, max_tokens);
     let permit = random()?;
     let expires = (Utc::now() + Duration::seconds(60)).min(deadline);
     sqlx::query("INSERT INTO model_call_permits(aggregate_budget_id,call_id,tenant_id,org_id,actor_id,conversation_id,session_id,scope,invocation_id,interactive_budget_id,connection_id,connection_revision,provider,model_id,permit_hash,permit_expires_at,deadline,input_reserved,output_reserved,max_output_tokens,request_hash,native_call) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)")
@@ -168,6 +186,34 @@ async fn reserve_owned(
         json!({"callId":call,"callPermit":permit,"connectionId":connection.get::<Uuid,_>("id"),"connectionRevision":connection.get::<i64,_>("revision"),"outputTokens":max_tokens,"outputBytes":output,"policy":{"kind":"bounded_calls","invocationId":invocation,"deadlineUnixMs":deadline.timestamp_millis(),"maxInputBytes":input,"maxOutputBytes":output}}),
     )
 }
+/// Output bytes reserved for one call: what its token limit can produce, within what the
+/// budgets have left. Reserving everything left let one unsettled call (in flight, or
+/// interrupted before completing) starve every concurrent or later call in the
+/// conversation of output budget.
+fn reserve_output(remaining: i64, max_tokens: i64) -> i64 {
+    /// The broker meters the provider's raw stream, so this covers text plus stream
+    /// framing: observed Vertex streams carry 23-40 bytes per token, plus fixed framing.
+    const BYTES_PER_TOKEN: i64 = 64;
+    const FRAMING_BYTES: i64 = 16 * 1024;
+    remaining.min(FRAMING_BYTES.saturating_add(max_tokens.max(1).saturating_mul(BYTES_PER_TOKEN)))
+}
+
+/// How long an admitted model call may run.
+///
+/// Budget windows (a conversation's interactive window, the organization's aggregate
+/// accounting window) decide whether a call is admitted and which window it is charged
+/// to; they never shorten a call already admitted. Otherwise a call made near the end
+/// of an hour-aligned aggregate window received a deadline of a few seconds and was
+/// aborted mid-response. An automation invocation keeps its own deadline.
+fn call_deadline(
+    now: DateTime<Utc>,
+    invocation_deadline: Option<DateTime<Utc>>,
+    native_deadline: Option<DateTime<Utc>>,
+) -> DateTime<Utc> {
+    let limit = native_deadline.unwrap_or(now + Duration::minutes(30));
+    invocation_deadline.map_or(limit, |deadline| deadline.min(limit))
+}
+
 pub(super) async fn aggregate(
     conn: &mut PgConnection,
     cfg: &config::Config,
@@ -197,6 +243,14 @@ pub(super) async fn aggregate(
     .fetch_one(&mut *conn)
     .await?)
 }
+/// Budget usage: calls, plus bytes a call actually used or can still use. A reservation
+/// counts only while its call can still run (an unclaimed permit until it expires, a claimed
+/// call until its deadline); after that only measured usage counts, so an interrupted call
+/// does not hold the budget indefinitely.
+const USAGE: &str = "count(*) AS calls,\
+coalesce(sum(CASE WHEN wire_input_bytes IS NOT NULL THEN wire_input_bytes WHEN claimed_at IS NULL AND permit_expires_at<=now() THEN 0 ELSE input_reserved END),0)::bigint AS input,\
+coalesce(sum(CASE WHEN completion->>'outcome'='completed' THEN (completion->>'output_bytes')::bigint WHEN claimed_at IS NULL AND permit_expires_at<=now() THEN 0 WHEN deadline<=now() THEN 0 ELSE output_reserved END),0)::bigint AS output";
+
 fn exhausted() -> AppError {
     AppError::Conflict("The hosted model budget is exhausted.".into())
 }
@@ -420,4 +474,48 @@ pub(super) async fn complete(
         .await?;
     tx.commit().await?;
     Ok(json!({"settled":true}))
+}
+
+#[cfg(test)]
+mod call_deadline_tests {
+    use super::{call_deadline, reserve_output};
+
+    #[test]
+    fn a_call_reserves_what_its_token_limit_can_produce() {
+        // A 4096-token call covers 64 bytes per token plus framing, and three such calls
+        // still fit concurrently in a 1 MiB output budget.
+        let one = reserve_output(1_048_576, 4096);
+        assert_eq!(one, 16 * 1024 + 4096 * 64);
+        assert!(3 * one <= 1_048_576);
+        // Never more than the budgets have left.
+        assert_eq!(reserve_output(10_000, 4096), 10_000);
+        assert_eq!(reserve_output(1_048_576, 0), 16 * 1024 + 64);
+    }
+    use chrono::{Duration, TimeZone, Utc};
+
+    #[test]
+    fn an_admitted_interactive_call_gets_the_full_call_limit() {
+        let now = Utc.with_ymd_and_hms(2026, 11, 2, 21, 59, 55).unwrap();
+        // Five seconds before the aggregate window ends, the call still gets 30 minutes.
+        assert_eq!(call_deadline(now, None, None), now + Duration::minutes(30));
+    }
+
+    #[test]
+    fn a_native_deadline_bounds_the_call() {
+        let now = Utc::now();
+        let native = now + Duration::minutes(5);
+        assert_eq!(call_deadline(now, None, Some(native)), native);
+    }
+
+    #[test]
+    fn an_automation_invocation_keeps_its_own_deadline() {
+        let now = Utc::now();
+        let invocation = now + Duration::minutes(2);
+        assert_eq!(call_deadline(now, Some(invocation), None), invocation);
+        let later = now + Duration::hours(2);
+        assert_eq!(
+            call_deadline(now, Some(later), None),
+            now + Duration::minutes(30)
+        );
+    }
 }

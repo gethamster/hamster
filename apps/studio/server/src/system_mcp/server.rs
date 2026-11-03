@@ -5,8 +5,9 @@ use crate::{AppState, integrations::external_agents};
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
     model::{
-        CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, ListToolsResult,
-        PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+        CallToolRequestParams, CallToolResponse, CallToolResult, CustomRequest, CustomResult,
+        Implementation, ListToolsResult, PaginatedRequestParams, ProgressNotificationParam,
+        ServerCapabilities, ServerConfig, Tool,
     },
     service::RequestContext,
 };
@@ -15,7 +16,8 @@ use serde_json::Value;
 /// Sent in the handshake: what System offers and how to use it.
 pub const INSTRUCTIONS: &str = concat!(
     "Your team's System. Ask the Discovery agent with discovery_ask: it researches, drafts and publishes team knowledge and starts delivery threads. ",
-    "Keep the returned invocationId and poll discovery_status, waiting pollAfterMs, until status is completed or failed. ",
+    "discovery_ask waits for the answer and usually returns it directly as completed, failed or input_required. ",
+    "Only if it returns status working (a long turn), keep the invocationId and poll discovery_status, waiting pollAfterMs, until the status changes. ",
     "If status is input_required, answer every request with discovery_reply. ",
     "Reuse the same idempotencyKey to recover a lost response without asking twice. ",
     "Read published knowledge directly with knowledge_search, knowledge_list, knowledge_get, knowledge_links and knowledge_context. ",
@@ -77,13 +79,38 @@ impl ServerHandler for SystemMcp {
                 let guard = access.guard.lock().await.take().ok_or_else(|| {
                     ErrorData::internal_error("Verified agent grant unavailable", None)
                 })?;
+                // A held Discovery ask reports progress on the request's stream when the
+                // client asked for it; the SDK then answers over SSE instead of JSON.
+                let token = context.meta.get_progress_token();
+                // Progress keeps the stream alive, so a client receiving it waits for the answer.
+                let wait = if token.is_some() {
+                    external_agents::ASK_WAIT_WITH_PROGRESS
+                } else {
+                    external_agents::ASK_WAIT
+                };
+                let peer = context.peer.clone();
+                let report = |elapsed: std::time::Duration| {
+                    let (token, peer) = (token.clone(), peer.clone());
+                    async move {
+                        if let Some(token) = token {
+                            let progress =
+                                ProgressNotificationParam::new(token, elapsed.as_secs_f64())
+                                    .with_message("The Discovery agent is working.");
+                            if let Err(error) = peer.notify_progress(progress).await {
+                                tracing::debug!(%error, "System MCP progress notification not sent");
+                            }
+                        }
+                    }
+                };
                 tools::outcome(
-                    external_agents::perform(
+                    external_agents::call(
                         &self.state,
                         guard,
                         &access.grant,
                         tool.operation,
                         &arguments,
+                        wait,
+                        report,
                     )
                     .await,
                 )
@@ -98,6 +125,15 @@ impl ServerHandler for SystemMcp {
                 ErrorData::internal_error("The server could not complete this tool call.", None)
             })?;
         Ok(result.into())
+    }
+
+    /// MCP Events: `events/list`, `events/subscribe` and `events/unsubscribe`.
+    async fn on_custom_request(
+        &self,
+        request: CustomRequest,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CustomResult, ErrorData> {
+        super::events::handle(&self.state, request, context).await
     }
 }
 

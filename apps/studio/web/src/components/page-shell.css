@@ -2,36 +2,36 @@ html {
   scrollbar-gutter: stable;
 }
 
+/* Studio v1 inset surface: the page is a raised, rounded card offset from
+   the canvas the sidebar sits on. The card carries the page gutter; the
+   window still scrolls. */
 .page-shell {
-  background: var(--surface-page);
-  min-height: calc(100dvh - var(--navigation-top));
-  --page-top: 25px;
-  --page-bottom: 40px;
   --navigation-top: 0px;
+  --page-top: var(--page-header-top);
+  --page-bottom: var(--space-8);
+  /* The card's height when it fills the window between its insets. Pages
+     that scroll inside themselves (thread and Chief panes) take it as a fixed height. */
+  --page-shell-height: calc(100dvh - var(--navigation-top) - 2 * var(--shell-inset));
+  --page-shell-border: 1px;
   box-sizing: border-box;
-  width: 100%;
+  width: auto;
   min-width: 0;
-  padding: var(--page-top) 28px var(--page-bottom);
+  min-height: var(--page-shell-height);
+  margin: var(--shell-inset);
+  padding: var(--page-top) var(--page-gutter) var(--page-bottom);
+  border: var(--page-shell-border) solid color-mix(in oklab, var(--stroke-default) 50%, transparent);
+  border-radius: var(--radius-panel);
+  /* Flat card surface. v1's horizontal wash banded across wide panels. */
+  background: var(--surface-panel);
 }
 
 @media (max-width: 800px) {
-  .page-shell {
-    --page-top: 30px;
-    --page-bottom: 24px;
-    --navigation-top: 112px;
-    padding-inline: 20px;
-  }
+  .has-navigation:has(.workspace-nav) .page-shell { margin-top: 0; }
+  .page-shell { --page-shell-height: calc(100dvh - var(--navigation-top) - var(--shell-inset)); }
 }
 
 @media (min-width: 801px) {
-  .has-navigation .page-shell {
-    background: linear-gradient(
-      to right,
-      var(--surface-edge),
-      var(--surface-page) 24px
-    );
-  }
-  .workspace-panes > .reorderable-panel[data-panel-id="chat"]:not(.is-dragging):not(:has(> .panel-drag-handle:focus-visible)) {
+  .workspace-panes > .reorderable-panel[data-surface="page"]:not(.is-dragging):not(:has(> .panel-drag-handle:focus-visible)) {
     background: transparent;
     border-color: transparent;
   }

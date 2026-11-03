@@ -60,6 +60,17 @@ setting for a new chosen organization; it is not synthetic user creation.
 `STUDIO_SMOKE_TOKEN` is rejected in the cloud profile. Do not commit Secret
 values or model credentials.
 
+Optional GitHub App settings let organizations connect GitHub repositories to
+projects and members link their GitHub accounts. Create the App with
+`cargo dev github-app --origin https://<studio host> --org <github org>` and copy
+its `studio.env` into the Secret: `STUDIO_GITHUB_APP_ID`,
+`STUDIO_GITHUB_APP_SLUG`, `STUDIO_GITHUB_CLIENT_ID`,
+`STUDIO_GITHUB_CLIENT_SECRET` and `STUDIO_GITHUB_PRIVATE_KEY` (the PEM, inline or
+as a mounted `*_FILE`). All five are set together or not at all. The tenant
+workspace also needs the `github-user` and `github-installation` provider
+profiles from `apps/studio/server/examples/thread-minion/` imported, as for the
+other profiles.
+
 The chart sets private module URLs for the Horde bridge, Releases and
 Signals; credentials and the legacy Adam session endpoint come from the environment Secret.
 The legacy endpoint must already support Studio's native session API and

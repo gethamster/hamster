@@ -1,18 +1,18 @@
-.release-header-actions, .release-version, .release-approval-pills { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.release-version { margin-bottom: 16px; gap: 12px; }
-.release-status-pill { display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; padding: 6px 10px; background: var(--surface-hover); font-size: 12px; line-height: 18px; }
-.release-brief { font-size: 14px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 24px; color: var(--text-muted); }
-.release-reviewers { display: grid; gap: 16px; padding-bottom: 24px; }
+.release-header-actions, .release-version, .release-approval-pills { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+.release-version { margin-bottom: var(--space-4); gap: var(--space-3); }
+.release-status-pill { display: inline-flex; align-items: center; gap: var(--space-1_5); border-radius: var(--radius-pill); padding: var(--space-1_5) var(--space-3); background: var(--hover-solid); font-size: var(--text-meta); line-height: var(--text-meta--line-height); }
+.release-brief { font-size: var(--text-body); line-height: var(--text-body--line-height); white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 var(--space-6); color: var(--text-muted); }
+.release-reviewers { display: grid; gap: var(--space-4); padding-bottom: var(--space-6); }
 .release-reviewers .page-tabs { flex-wrap: wrap; }
-.wp-release .release-signals { border: 0; padding: 24px 0 32px; }
-.release-signals .panel-content-header { margin-bottom: 16px; }
+.wp-release .release-signals { border: 0; padding: var(--space-6) 0 var(--space-8); }
+.release-signals .panel-content-header { margin-bottom: var(--space-4); }
 .release-signal-list { list-style: none; padding: 0; margin: 0; }
-.release-signal-list li { padding: 18px 0; }
-.release-signal-list p { font-size: 15px; line-height: 1.65; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.release-signal-meta { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 12px; margin-top: 8px; color: var(--text-muted); font-size: 12px; }
+.release-signal-list li { padding: var(--space-4) 0; }
+.release-signal-list p { font-size: var(--text-prose); line-height: var(--text-prose--line-height); margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.release-signal-meta { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: var(--space-3); margin-top: var(--space-2); color: var(--text-muted); font-size: var(--text-meta); line-height: var(--text-meta--line-height); }
 
-.release-summary { margin-bottom: 24px; }
+.release-summary { margin-bottom: var(--space-6); }
 .release-summary .release-brief { margin-bottom: 0; }
 
-.release-artifacts { padding-top: 20px; }
+.release-artifacts { padding-top: var(--space-5); }
 .release-header-actions { justify-content: flex-end; }

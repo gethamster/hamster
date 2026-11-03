@@ -42,14 +42,16 @@ export function safeHref(href) {
 /** @returns {Inline[]} */
 export function parseInline(text) {
   const out = [];
-  const pattern = /(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^*\s][^*]*\*|_[^_\s][^_]*_)|(\[[^\]]+\]\([^)\s]+\))/g;
+  // Code spans follow CommonMark: a run of N backticks closes only on a run of exactly N,
+  // so `` `x` `` keeps its inner backticks.
+  const pattern = /((?<!`)(`+)(?!`)[\s\S]*?(?<!`)\2(?!`))|(\*\*[^*]+\*\*)|(\*[^*\s][^*]*\*|_[^_\s][^_]*_)|(\[[^\]]+\]\([^)\s]+\))/g;
   let last = 0;
   for (const match of text.matchAll(pattern)) {
     if (match.index > last) out.push({ kind: "text", text: text.slice(last, match.index) });
     const token = match[0];
-    if (match[1]) out.push({ kind: "code", text: token.slice(1, -1) });
-    else if (match[2]) out.push({ kind: "strong", text: token.slice(2, -2) });
-    else if (match[3]) out.push({ kind: "em", text: token.slice(1, -1) });
+    if (match[1]) out.push({ kind: "code", text: codeSpanText(token.slice(match[2].length, -match[2].length)) });
+    else if (match[3]) out.push({ kind: "strong", text: token.slice(2, -2) });
+    else if (match[4]) out.push({ kind: "em", text: token.slice(1, -1) });
     else {
       const link = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(token);
       const href = link && safeHref(link[2]);
@@ -59,6 +61,11 @@ export function parseInline(text) {
   }
   if (last < text.length) out.push({ kind: "text", text: text.slice(last) });
   return out;
+}
+
+/** CommonMark: strip one space from each side when both are present and the span isn't all spaces. */
+function codeSpanText(text) {
+  return text.length > 2 && text.startsWith(" ") && text.endsWith(" ") && text.trim() ? text.slice(1, -1) : text;
 }
 
 export function markdownBlocks(body) {

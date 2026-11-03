@@ -1,29 +1,5 @@
-.action-menu-positioner {
-  z-index: 100;
-}
-.action-menu {
-  min-width: 188px;
-  max-width: calc(100vw - 24px);
-  border: 1px solid var(--stroke-default);
-  border-radius: 14px;
-  padding: 5px;
-  background: var(--surface-control);
-  color: var(--text-primary);
-  outline: none;
-}
-.action-menu-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: 999px;
-  font-size: 13px;
-  cursor: pointer;
-  outline: none;
-}
-.action-menu-item[data-highlighted] {
-  background: var(--surface-hover);
-}
-.action-menu { max-height: var(--available-height); overflow-y: auto; }
-.action-menu-item[data-disabled] { opacity: 0.5; cursor: default; }
-.action-menu-separator { height: 1px; margin: 5px; background: var(--stroke-default); }
+/* Surface and row styles come from overlay.css. */
+.action-menu-positioner { z-index: 100; }
+.action-menu-separator { height: 1px; margin: var(--space-1) calc(var(--overlay-padding) * -1); background: var(--stroke-default); }
+/* Inline failure under the rows; shares their inline padding so the left edges line up. */
+.action-menu-error { padding: var(--space-1_5) var(--space-2); color: var(--destructive); font-size: var(--text-body); line-height: var(--text-body--line-height); }

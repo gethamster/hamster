@@ -1,0 +1,640 @@
+use super::*;
+use axum::{Json, Router, extract::State, http::HeaderMap, http::StatusCode, routing::post};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use sqlx::PgPool;
+use std::sync::Mutex;
+
+type Seen = Arc<Mutex<Vec<(HeaderMap, Value, Vec<u8>)>>>;
+
+fn config() -> crate::config::Config {
+    crate::config::Config {
+        local_auth: Default::default(),
+        federation: Default::default(),
+        bind: "127.0.0.1:0".parse().unwrap(),
+        database_url: "test-only".into(),
+        public_origin: "http://localhost".into(),
+        web_dir: "/nonexistent".into(),
+        google_client_id: None,
+        google_client_secret: None,
+        bootstrap_subject: None,
+        installation: "mcp-events".into(),
+        smoke_token: None,
+        local_container: false,
+        agent_oauth_clients: vec![],
+        harness_service_secret: None,
+    }
+}
+
+async fn state_for(pool: PgPool) -> anyhow::Result<AppState> {
+    Ok(AppState {
+        authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+        pool,
+        config: Arc::new(config()),
+    })
+}
+
+fn secret() -> String {
+    format!("whsec_{}", STANDARD.encode([5u8; 32]))
+}
+
+fn some_grant() -> Grant {
+    Grant {
+        id: Uuid::new_v4(),
+        actor_id: Uuid::new_v4(),
+        org_id: Uuid::new_v4(),
+        project_id: Uuid::new_v4(),
+        client_id: "other".into(),
+    }
+}
+
+fn params(event: &str, arguments: Value, url: &str, secret: &str) -> Value {
+    json!({"name": event, "arguments": arguments, "delivery": {"mode": "webhook", "url": url, "secret": secret}})
+}
+
+/// A subscriber callback: echoes verification challenges (unless told not to), records
+/// every event and answers it with the next scripted status (200 once the script ends).
+#[derive(Clone, Default)]
+struct Callback {
+    echo: bool,
+    statuses: Arc<Mutex<Vec<u16>>>,
+    seen: Seen,
+}
+
+async fn callback(
+    State(callback): State<Callback>,
+    headers: HeaderMap,
+    raw: axum::body::Bytes,
+) -> (StatusCode, Json<Value>) {
+    let body: Value = serde_json::from_slice(&raw).unwrap_or_default();
+    if body["type"] == "verification" {
+        let challenge = if callback.echo {
+            body["challenge"].clone()
+        } else {
+            json!("wrong")
+        };
+        return (StatusCode::OK, Json(json!({"challenge": challenge})));
+    }
+    callback
+        .seen
+        .lock()
+        .unwrap()
+        .push((headers, body, raw.to_vec()));
+    let mut statuses = callback.statuses.lock().unwrap();
+    let status = if statuses.is_empty() {
+        200
+    } else {
+        statuses.remove(0)
+    };
+    (StatusCode::from_u16(status).unwrap(), Json(json!({})))
+}
+
+async fn listen(echo: bool) -> (String, Callback) {
+    let state = Callback {
+        echo,
+        ..Default::default()
+    };
+    let app = Router::new()
+        .route("/hook", post(callback))
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{address}/hook"), state)
+}
+
+#[test]
+fn subscription_ids_are_deterministic_per_grant_url_event_and_arguments() {
+    let grant = Uuid::new_v4();
+    let url = "https://hooks.example/cb";
+    let args = json!({"threadId": Uuid::nil()});
+    let id = subscription_id(grant, url, THREAD_UPDATED, &args);
+    assert!(id.starts_with("sub_") && id.len() == 36);
+    assert_eq!(id, subscription_id(grant, url, THREAD_UPDATED, &args));
+    assert_ne!(
+        id,
+        subscription_id(Uuid::new_v4(), url, THREAD_UPDATED, &args)
+    );
+    assert_ne!(
+        id,
+        subscription_id(grant, "https://hooks.example/other", THREAD_UPDATED, &args)
+    );
+    assert_ne!(id, subscription_id(grant, url, DISCOVERY_UPDATED, &args));
+    assert_ne!(id, subscription_id(grant, url, THREAD_UPDATED, &json!({})));
+    // Spelling a UUID differently still names the same subscription.
+    let offer = offer(THREAD_UPDATED).unwrap();
+    let upper = arguments(
+        offer,
+        &json!({"arguments":{"threadId":"6C1B1F2E-0000-4000-8000-000000000001"}}),
+    )
+    .unwrap();
+    let lower = arguments(
+        offer,
+        &json!({"arguments":{"threadId":"6c1b1f2e-0000-4000-8000-000000000001"}}),
+    )
+    .unwrap();
+    assert_eq!(upper, lower);
+    assert_ne!(
+        event_id("sub_a", Uuid::nil(), 1, "started"),
+        event_id("sub_a", Uuid::nil(), 2, "started")
+    );
+}
+
+#[test]
+fn both_events_are_listed_for_webhook_delivery() {
+    let listed = definitions();
+    let names: Vec<_> = listed["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec![DISCOVERY_UPDATED, THREAD_UPDATED]);
+    for event in listed["events"].as_array().unwrap() {
+        assert_eq!(event["delivery"], json!(["webhook"]));
+        assert_eq!(event["inputSchema"]["additionalProperties"], false);
+    }
+}
+
+#[tokio::test]
+async fn subscribe_refuses_invalid_requests_before_any_state_changes() -> anyhow::Result<()> {
+    let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
+    let state = state_for(pool).await?;
+    let grant = some_grant();
+    let production = Sender::default();
+    let url = "https://hooks.example/cb";
+    let cases = [
+        (json!({"delivery":{}}), "name is required"),
+        (
+            params("session.updated", json!({}), url, &secret()),
+            "unknown event",
+        ),
+        (
+            params(THREAD_UPDATED, json!({"task":"x"}), url, &secret()),
+            "unknown argument task",
+        ),
+        (
+            params(THREAD_UPDATED, json!({"threadId":"nope"}), url, &secret()),
+            "must be a UUID",
+        ),
+        (
+            params(THREAD_UPDATED, json!([]), url, &secret()),
+            "must be an object",
+        ),
+        (
+            json!({"name":THREAD_UPDATED,"delivery":{"mode":"sse","url":url}}),
+            "only webhook",
+        ),
+        (
+            params(
+                THREAD_UPDATED,
+                json!({}),
+                "http://hooks.example/cb",
+                &secret(),
+            ),
+            "https",
+        ),
+        (
+            params(THREAD_UPDATED, json!({}), "not a url", &secret()),
+            "invalid callback URL",
+        ),
+        (
+            json!({"name":THREAD_UPDATED,"delivery":{"mode":"webhook","url":url}}),
+            "delivery.secret is required",
+        ),
+        (
+            params(THREAD_UPDATED, json!({}), url, "whsec_c2hvcnQ="),
+            "24-64 bytes",
+        ),
+        (
+            params(
+                THREAD_UPDATED,
+                json!({}),
+                url,
+                &format!("whsec_{}", STANDARD.encode([1u8; 65])),
+            ),
+            "24-64 bytes",
+        ),
+        (
+            params(THREAD_UPDATED, json!({}), url, "plain-secret"),
+            "whsec_",
+        ),
+    ];
+    for (request, expected) in cases {
+        let error = subscribe(&state, &grant, &request, &production)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::INVALID_PARAMS, "{request}");
+        assert!(
+            error.message.contains(expected),
+            "{request}: {}",
+            error.message
+        );
+    }
+    let mut bad_ttl = params(THREAD_UPDATED, json!({}), url, &secret());
+    bad_ttl["ttlMs"] = json!("soon");
+    assert!(
+        subscribe(&state, &grant, &bad_ttl, &production)
+            .await
+            .unwrap_err()
+            .message
+            .contains("ttlMs")
+    );
+    // A callback that resolves to a private address fails the challenge before activation.
+    for private in [
+        "https://127.0.0.1/cb",
+        "https://10.0.0.8/cb",
+        "https://localhost/cb",
+    ] {
+        let error = subscribe(
+            &state,
+            &grant,
+            &params(THREAD_UPDATED, json!({}), private, &secret()),
+            &production,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode(CALLBACK_ENDPOINT_ERROR), "{private}");
+        assert_eq!(
+            error.data,
+            Some(json!({"reason": "unreachable"})),
+            "{private}"
+        );
+        assert!(error.message.contains("non-public"), "{}", error.message);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_callback_that_does_not_echo_the_challenge_is_not_activated() -> anyhow::Result<()> {
+    let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
+    let state = state_for(pool).await?;
+    let (url, _) = listen(false).await;
+    let error = subscribe(
+        &state,
+        &some_grant(),
+        &params(THREAD_UPDATED, json!({}), &url, &secret()),
+        &Sender::loopback(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, ErrorCode(CALLBACK_ENDPOINT_ERROR));
+    assert_eq!(error.data, Some(json!({"reason": "challenge_failed"})));
+    assert_eq!(expiry(&json!({})).unwrap(), Some(DEFAULT_TTL_MS));
+    assert_eq!(expiry(&json!({"ttlMs": null})).unwrap(), None);
+    assert_eq!(expiry(&json!({"ttlMs": 1})).unwrap(), Some(MIN_TTL_MS));
+    assert_eq!(
+        expiry(&json!({"ttlMs": i64::MAX})).unwrap(),
+        Some(DEFAULT_TTL_MS)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn initialize_advertises_events_and_lists_them() -> anyhow::Result<()> {
+    use tower::ServiceExt;
+    let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
+    let state = state_for(pool).await?;
+    let app = Router::new()
+        .route_service("/mcp", super::super::service(state))
+        .route_layer(axum::middleware::from_fn(
+            super::super::capabilities::advertise_events,
+        ));
+    let request = |body: &str, version: Option<&str>| {
+        let mut request = axum::http::Request::builder()
+            .method("POST")
+            .uri("/mcp")
+            .header("host", "localhost")
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream");
+        if let Some(version) = version {
+            request = request.header("mcp-protocol-version", version);
+        }
+        request
+            .body(axum::body::Body::from(body.to_owned()))
+            .unwrap()
+    };
+    let response = app
+        .clone()
+        .oneshot(request(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#, None))
+        .await?;
+    let body: Value =
+        serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 1 << 20).await?)?;
+    assert_eq!(
+        body["result"]["capabilities"]["events"],
+        json!({}),
+        "{body}"
+    );
+    assert!(body["result"]["capabilities"]["tools"].is_object());
+    let response = app
+        .oneshot(request(
+            r#"{"jsonrpc":"2.0","id":2,"method":"events/list"}"#,
+            Some("2025-06-18"),
+        ))
+        .await?;
+    let body: Value =
+        serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 1 << 20).await?)?;
+    assert_eq!(body["result"], definitions(), "{body}");
+    Ok(())
+}
+
+/// Org, project and agent connection for one member, as the delivery contract tests build them.
+async fn member(state: &AppState, name: &str) -> anyhow::Result<Grant> {
+    let pool = &state.pool;
+    let actor = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+        .bind(actor)
+        .bind(name)
+        .execute(&mut *tx)
+        .await?;
+    let org = state.authz.personal_org_in_tx(&mut tx, actor).await?;
+    let project = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug,backend_tenant_id,backend_project_id) VALUES($1,$2,'Events','events','tenant-events','project-events')")
+        .bind(project)
+        .bind(org)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(project).bind(org).bind(actor).execute(&mut *tx).await?;
+    let grant = Grant {
+        id: Uuid::new_v4(),
+        actor_id: actor,
+        org_id: org,
+        project_id: project,
+        client_id: "other".into(),
+    };
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Events',$5,now()+interval '1 hour')")
+        .bind(grant.id).bind(actor).bind(org).bind(project).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(grant)
+}
+
+/// A delivery thread with team work, and a `discovery_ask` invocation, both of `grant`.
+async fn work(pool: &PgPool, grant: &Grant) -> anyhow::Result<(Uuid, Uuid)> {
+    let (thread, conversation, invocation) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4),($6,$2,$3,$3,'conversation',$4)")
+        .bind(thread).bind(grant.org_id).bind(grant.project_id).bind(grant.actor_id).bind(conversation).bind(invocation).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Events','Contract')")
+        .bind(thread).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,$6),($7,$2,NULL,$4,$5,'mcp-invocation-0123456789abcdef0123456789abcdef')")
+        .bind(conversation).bind(grant.org_id).bind(thread).bind(grant.project_id).bind(grant.actor_id).bind(thread.to_string()).bind(invocation).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256) VALUES($1,$2,$3,$4,$5,$6,'start','fixture')")
+        .bind(thread).bind(grant.org_id).bind(grant.project_id).bind(conversation).bind(grant.actor_id).bind(grant.id).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO conversation_sessions(conversation_id,generation,harness_session_id) VALUES($1,1,'fixture-session')")
+        .bind(invocation).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok((thread, invocation))
+}
+
+async fn transcript(pool: &PgPool, conversation: Uuid, events: &[Value]) -> anyhow::Result<()> {
+    let next: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM conversation_events WHERE conversation_id=$1")
+            .bind(conversation)
+            .fetch_one(pool)
+            .await?;
+    for (offset, event) in events.iter().enumerate() {
+        sqlx::query("INSERT INTO conversation_events(conversation_id,generation,harness_index,event) VALUES($1,1,$2,$3)")
+            .bind(conversation).bind(next + offset as i64).bind(event).execute(pool).await?;
+    }
+    Ok(())
+}
+
+/// Wait for the callback to have received `count` events.
+async fn received(callback: &Callback, count: usize) -> Vec<(HeaderMap, Value, Vec<u8>)> {
+    for _ in 0..100 {
+        if callback.seen.lock().unwrap().len() >= count {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    callback.seen.lock().unwrap().clone()
+}
+
+async fn sweep_and_settle(state: &AppState) -> anyhow::Result<()> {
+    sweep::sweep(state, &Sender::loopback()).await?;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_events_reach_only_authorized_subscribers() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_events", exercise).await
+}
+
+async fn exercise(pool: PgPool) -> anyhow::Result<()> {
+    let state = state_for(pool.clone()).await?;
+    let sender = Sender::loopback();
+    let owner = member(&state, "Owner").await?;
+    let outsider = member(&state, "Outsider").await?;
+    let (thread, invocation) = work(&pool, &owner).await?;
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    // Reading an invocation resolves the configured agent connection; nothing is contacted.
+    // SAFETY: database smokes run one at a time.
+    unsafe {
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "w".repeat(48));
+        std::env::set_var("STUDIO_HARNESS_URL", "http://127.0.0.1:1/");
+        std::env::set_var(
+            "STUDIO_BACKEND_CREDENTIALS_JSON",
+            json!({"events":{"organizationId":owner.org_id,"tenantId":"tenant-events"}})
+                .to_string(),
+        );
+    }
+    let owner_state = scoped(&state, &owner);
+    let outsider_state = scoped(&state, &outsider);
+
+    // Subscribing activates only after the challenge, and is idempotent per identity.
+    let (url, callback) = listen(true).await;
+    let discovery = subscribe(
+        &owner_state,
+        &owner,
+        &params(
+            DISCOVERY_UPDATED,
+            json!({"invocationId": invocation}),
+            &url,
+            &secret(),
+        ),
+        &sender,
+    )
+    .await?;
+    let again = subscribe(
+        &owner_state,
+        &owner,
+        &params(
+            DISCOVERY_UPDATED,
+            json!({"invocationId": invocation}),
+            &url,
+            &secret(),
+        ),
+        &sender,
+    )
+    .await?;
+    assert_eq!(discovery["id"], again["id"]);
+    assert!(discovery["refreshBefore"].is_string());
+    assert_eq!(discovery["cursor"], Value::Null);
+    let mut forever = params(THREAD_UPDATED, json!({}), &url, &secret());
+    forever["ttlMs"] = Value::Null;
+    let threads = subscribe(&owner_state, &owner, &forever, &sender).await?;
+    assert_eq!(threads["refreshBefore"], Value::Null);
+
+    // Another tenant's grant cannot name the owner's work, and sees none of it.
+    for (event, arguments) in [
+        (DISCOVERY_UPDATED, json!({"invocationId": invocation})),
+        (THREAD_UPDATED, json!({"threadId": thread})),
+    ] {
+        let error = subscribe(
+            &outsider_state,
+            &outsider,
+            &params(event, arguments, &url, &secret()),
+            &sender,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.message.contains("not one you can read"),
+            "{}",
+            error.message
+        );
+    }
+    let (outsider_url, outsider_callback) = listen(true).await;
+    subscribe(
+        &outsider_state,
+        &outsider,
+        &params(THREAD_UPDATED, json!({}), &outsider_url, &secret()),
+        &sender,
+    )
+    .await?;
+    subscribe(
+        &outsider_state,
+        &outsider,
+        &params(DISCOVERY_UPDATED, json!({}), &outsider_url, &secret()),
+        &sender,
+    )
+    .await?;
+
+    // discovery.updated: the stored transcript completes the ask.
+    transcript(
+        &pool,
+        invocation,
+        &[
+            json!({"type":"message.received","data":{"message":"Question"}}),
+            json!({"type":"message.completed","data":{"message":"The answer"}}),
+            json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
+        ],
+    )
+    .await?;
+    sweep_and_settle(&state).await?;
+    let seen = received(&callback, 1).await;
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    let (headers, body, raw) = &seen[0];
+    assert_eq!(body["name"], DISCOVERY_UPDATED);
+    assert_eq!(body["data"]["change"], "completed");
+    assert_eq!(body["data"]["invocationId"], invocation.to_string());
+    assert_eq!(body["data"]["result"], json!({"text":"The answer"}));
+    assert_eq!(body["data"]["untrusted"], json!(["result"]));
+    assert_eq!(body["cursor"], Value::Null);
+    assert_eq!(headers["webhook-id"], body["eventId"].as_str().unwrap());
+    assert_eq!(
+        headers[SUBSCRIPTION_HEADER],
+        discovery["id"].as_str().unwrap()
+    );
+    let timestamp: i64 = headers["webhook-timestamp"].to_str()?.parse()?;
+    assert_eq!(
+        headers["webhook-signature"].to_str()?,
+        Secret::parse(&secret())?.sign(body["eventId"].as_str().unwrap(), timestamp, raw)
+    );
+    // Nothing changed: a second sweep repeats nothing.
+    sweep_and_settle(&state).await?;
+    assert_eq!(received(&callback, 1).await.len(), 1);
+
+    // thread.updated: the stored team-work state moves through real transitions.
+    sqlx::query("UPDATE team_work SET state='running',progress='Working',updated_at=now() WHERE thread_id=$1")
+        .bind(thread).execute(&pool).await?;
+    sweep_and_settle(&state).await?;
+    let question = Uuid::new_v4();
+    sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,'ask-1','Which database?',$3)")
+        .bind(question).bind(thread).bind(owner.actor_id).execute(&pool).await?;
+    sqlx::query("UPDATE team_work SET state='waiting',updated_at=now() WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    sweep_and_settle(&state).await?;
+    let seen = received(&callback, 3).await;
+    let changes: Vec<_> = seen[1..]
+        .iter()
+        .map(|(_, b, _)| (b["name"].clone(), b["data"]["change"].clone()))
+        .collect();
+    assert_eq!(
+        changes,
+        vec![
+            (json!(THREAD_UPDATED), json!("started")),
+            (json!(THREAD_UPDATED), json!("question")),
+        ]
+    );
+    let asked = &seen[2].1["data"];
+    assert_eq!(asked["threadId"], thread.to_string());
+    assert_eq!(
+        asked["questions"],
+        json!([{"id": question, "question": "Which database?"}])
+    );
+    assert_eq!(
+        seen[1].0[SUBSCRIPTION_HEADER],
+        threads["id"].as_str().unwrap()
+    );
+    assert!(
+        outsider_callback.seen.lock().unwrap().is_empty(),
+        "no cross-tenant events"
+    );
+
+    // 410 ends the subscription; 413 drops only the event.
+    callback.statuses.lock().unwrap().push(413);
+    sqlx::query("UPDATE team_work SET state='ready',updated_at=now() WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    sweep_and_settle(&state).await?;
+    assert_eq!(received(&callback, 4).await.len(), 4);
+    let live: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM mcp_event_subscriptions WHERE grant_id=$1")
+            .bind(owner.id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(live, 2);
+    callback.statuses.lock().unwrap().push(410);
+    sqlx::query("UPDATE team_work SET state='completed',updated_at=now() WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    sweep_and_settle(&state).await?;
+    let seen = received(&callback, 5).await;
+    assert_eq!(seen[4].1["data"]["change"], "completed");
+    let remaining: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM mcp_event_subscriptions WHERE grant_id=$1")
+            .bind(owner.id)
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(
+        remaining,
+        vec![discovery["id"].as_str().unwrap().to_owned()]
+    );
+
+    // Unsubscribing names the same subscription; revoking the connection ends the rest.
+    unsubscribe(&owner_state, &owner, &json!({"name": DISCOVERY_UPDATED, "arguments": {"invocationId": invocation}, "delivery": {"url": url}})).await?;
+    let live: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM mcp_event_subscriptions WHERE grant_id=$1")
+            .bind(owner.id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(live, 0);
+    sqlx::query("UPDATE agent_connections SET revoked_at=now() WHERE id=$1")
+        .bind(outsider.id)
+        .execute(&pool)
+        .await?;
+    sweep_and_settle(&state).await?;
+    let live: i64 = sqlx::query_scalar("SELECT count(*) FROM mcp_event_subscriptions")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(live, 0);
+    Ok(())
+}

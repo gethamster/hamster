@@ -177,6 +177,8 @@ async fn main() -> anyhow::Result<()> {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
     });
+    studio::github::require()?;
+    tokio::spawn(studio::github::tokens::run(state.clone()));
     let listener = tokio::net::TcpListener::bind(state.config.bind).await?;
     println!("Local team fixture ready on {bind}; client grants retained privately.");
     axum::serve(listener, studio::router(state))

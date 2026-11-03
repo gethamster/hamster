@@ -1,23 +1,43 @@
 .list-panel-items { min-width: 0; }
 
-.list-panel-toolbar { display: flex; align-items: center; justify-content: flex-start; flex-wrap: wrap; gap: 12px; margin: 18px 0; }
-.list-panel-toolbar .page-tabs { margin: 0; }
+.list-panel-toolbar { display: flex; align-items: center; justify-content: flex-start; flex-wrap: wrap; gap: var(--space-3); margin: var(--space-4) 0; }
+.list-panel-toolbar .page-tabs { margin-block: 0; }
 .list-panel-toolbar .search-input { width: 240px; }
+.list-panel-toolbar-right { justify-content: flex-end; gap: var(--space-2); }
+.list-panel-tools { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.list-panel-toolbar-right .list-panel-tools { margin-left: auto; }
+/* v1 display-settings.tsx:73-158: outline trigger, p-3 panel at least 16rem wide,
+   space-y-4 groups, text-sm medium labels (mb-2), gap-1 chip rows; View chips h-7 px-3
+   with icons, option chips h-6 px-2; selected = secondary fill, others outline. */
+.list-display-positioner { z-index: 100; }
+.list-display-popup { display: flex; flex-direction: column; gap: var(--space-4); width: max-content; min-width: 16rem; padding: var(--space-3); }
+.list-display-label { margin-bottom: var(--space-2); font-size: var(--text-body); line-height: var(--text-body--line-height); font-weight: var(--weight-medium); color: var(--text-primary); }
+/* Option rows wrap to the width the View row sets instead of stretching the panel. */
+.list-display-chips { display: flex; flex-wrap: wrap; gap: var(--space-1); width: 0; min-width: 100%; }
+.list-display-chips-view { flex-wrap: nowrap; width: auto; }
+/* Chips are Button (outline / secondary, xs); the View row's chips are v1's h-7 px-3. */
+.list-display-chips > button { gap: var(--space-1_5); }
+.list-display-chips-view > button { height: var(--height-control-sm); padding-inline: var(--space-3); line-height: var(--text-meta--line-height); }
+/* Group headings inside a list use the v1 small uppercase label. */
+.thread-list-group h2 {
+  margin: 0;
+  padding: var(--space-4) 0 var(--space-2);
+  font-family: inherit;
+  font-size: var(--text-label);
+  line-height: var(--text-label--line-height);
+  font-weight: var(--text-label--font-weight);
+  letter-spacing: var(--text-label--letter-spacing);
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+@media (max-width: 800px) {
+  /* Wrapped rows start on the page edge; the tools keep their own auto margin. */
+  .list-panel-toolbar-right { flex-wrap: wrap; justify-content: flex-start; }
+  /* The mobile top bar already carries New thread. */
+  .thread-inbox .page-actions { display: none; }
+  .list-panel-toolbar-right .list-panel-tools { flex: 1 1 260px; }
+}
 @media (max-width: 600px) {
   .list-panel-toolbar .search-input { width: 100%; }
-}
-.list-panel-toolbar-right { justify-content: flex-end; gap: 8px; }
-.list-display-trigger { border-radius: 999px; }
-.list-display-positioner { z-index: 100; }
-.list-display-popup { padding: 6px; border: 1px solid var(--border); border-radius: 24px; background: var(--popover); color: var(--popover-foreground); max-width: calc(100vw - 24px); }
-.list-display-popup > span { display: block; font-size: 12px; color: var(--muted-foreground); margin: 8px 10px 6px; }
-.list-display-popup .page-tabs { margin: 0 0 8px; flex-wrap: wrap; }
-.list-display-popup .page-tabs:last-child { margin-bottom: 0; }
-.thread-list-group h2 { font-size: 13px; font-weight: 500; color: var(--muted-foreground); padding: 16px 0 8px; }
-@media (max-width: 600px) { .list-panel-toolbar-right { flex-wrap: nowrap; } .list-panel-toolbar-right .search-input { flex: 1; min-width: 0; } }
-.list-panel-tools { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.list-panel-toolbar-right .list-panel-tools { margin-left: auto; }
-@media (max-width: 800px) {
-  .list-panel-toolbar-right { flex-wrap: wrap; }
-  .list-panel-toolbar-right .list-panel-tools { flex: 1 1 260px; }
+  .list-panel-toolbar-right .search-input { flex: 1; min-width: 0; }
 }

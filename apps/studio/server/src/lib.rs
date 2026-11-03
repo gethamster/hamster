@@ -4,6 +4,7 @@ pub use studio_core::{error, http};
 pub use studio_identity::{
     AppState, agent_access, auth, authz, coding_subscriptions, config, sandbox_access,
 };
+pub mod github;
 pub mod integrations;
 pub mod intelligence;
 pub mod knowledge_files;
@@ -11,6 +12,7 @@ pub mod model_access;
 mod release_health;
 pub mod system_mcp;
 pub mod system_updates;
+pub mod webhooks;
 pub mod workspace;
 
 use axum::{Router, extract::DefaultBodyLimit, routing::get};
@@ -75,6 +77,7 @@ pub fn router(state: AppState) -> Router {
         .merge(integrations::external_agents::router())
         .merge(authz::router())
         .merge(coding_subscriptions::router())
+        .merge(github::router())
         .merge(model_access::router())
         .merge(knowledge_files::router())
         .merge(team_work::minion::router())

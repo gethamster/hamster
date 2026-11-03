@@ -1,14 +1,18 @@
-import { useEffect, useState } from "react";
-import { ArrowLeft } from "lucide-react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { History, Link, X } from "lucide-react";
 import { request, post, operationId } from "./api";
 import { MarkdownView } from "./MarkdownView";
-import { PageShell } from "./components/PageShell";
-import { PageContent } from "./components/PageContent";
+import { PageHeader } from "./components/PageHeader";
+import { ListDisplay, cardViews } from "./components/ListDisplay";
+import { ListToolbar } from "./components/ListToolbar";
+import { PanelActions } from "./components/PanelActions";
+import { Panel, ReorderablePanels } from "./components/ReorderablePanels";
+import { useActionFeedback } from "./components/ActionFeedback";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { PillPicker } from "./components/PillPicker";
 import { SearchInput } from "./components/SearchInput";
 import { Button } from "./components/ui/button";
-import { knowledgeRoute, knowledgeHash, standingLabel, type Standing } from "./knowledge.mjs";
+import { knowledgeRoute, knowledgeHash, moveIndex, readKnowledgeView, saveKnowledgeView, standingLabel, type KnowledgeView, type Standing } from "./knowledge.mjs";
 import "./knowledge.css";
 
 type Summary = { id: string; path: string; revision: string; type?: string | null; title?: string | null; status?: string | null; standing: Standing; appliesTo?: string[]; snippet?: string; score?: number };
@@ -27,8 +31,13 @@ type DocumentView = {
 
 const standings = [["", "All"], ["accepted", "Accepted guidance"], ["proposed", "Proposals"], ["historical", "Historical"], ["reference", "Reference"]];
 
-/** Knowledge is agent-authored OKF files; Studio shows it and records human decisions. */
-export function KnowledgePage({ orgId }: { orgId?: string }) {
+type UserStorage = Pick<Storage, "getItem" | "setItem">;
+
+/**
+ * Knowledge is agent-authored OKF files; Studio shows it and records human decisions.
+ * The collection and the open document are the same work panes as a thread and its panels.
+ */
+export function KnowledgePage({ orgId, storage }: { orgId?: string; storage: UserStorage }) {
   const [route, setRoute] = useState(() => knowledgeRoute(window.location.hash));
   const [projects, setProjects] = useState<{ id: string; name: string }[]>([]);
   const [query, setQuery] = useState("");
@@ -40,6 +49,13 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const [reload, setReload] = useState(0);
+  const [display, setDisplay] = useState<KnowledgeView>(() => readKnowledgeView(storage));
+  const [historyFor, setHistoryFor] = useState<string | null>(null);
+  const [focusId, setFocusId] = useState<string | null>(null);
+  const items = useRef(new Map<string, HTMLButtonElement>());
+  const feedback = useActionFeedback();
+  // A bare #knowledge (the sidebar link) reads the first project.
+  const project = route.project || projects[0]?.id || null;
 
   useEffect(() => {
     const onHash = () => setRoute(knowledgeRoute(window.location.hash));
@@ -50,14 +66,13 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
     void request<{ id: string; name: string }[]>(`/api/v1/projects${orgId ? `?orgId=${encodeURIComponent(orgId)}` : ""}`)
       .then(items => {
         setProjects(items);
-        if (!route.project && items[0]) window.location.hash = knowledgeHash({ project: items[0].id });
       })
       .catch(failure => setError(failure instanceof Error ? failure.message : "Projects are unavailable."));
   }, [orgId]);
   useEffect(() => {
-    if (!route.project) return;
+    if (!project) return;
     const controller = new AbortController();
-    const base = `/api/v1/projects/${route.project}/knowledge`;
+    const base = `/api/v1/projects/${project}/knowledge`;
     const path = query.trim()
       ? `${base}/search?q=${encodeURIComponent(query)}${standing ? `&standing=${standing}` : ""}`
       : `${base}/documents${standing ? `?standing=${standing}` : ""}`;
@@ -67,25 +82,67 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
         .catch(failure => { if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Search failed."); });
     }, 200);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [route.project, query, standing, reload]);
+  }, [project, query, standing, reload]);
   useEffect(() => {
-    if (!route.project || !route.doc) { setView(null); return; }
+    if (!project || !route.doc) { setView(null); return; }
     const controller = new AbortController();
     const revision = route.revision ? `?revision=${route.revision}` : "";
-    void request<DocumentView>(`/api/v1/projects/${route.project}/knowledge/documents/${route.doc}${revision}`, { signal: controller.signal })
+    void request<DocumentView>(`/api/v1/projects/${project}/knowledge/documents/${route.doc}${revision}`, { signal: controller.signal })
       .then(value => { setView(value); setError(""); })
       .catch(failure => { if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "The document is unavailable."); });
     return () => controller.abort();
-  }, [route.project, route.doc, route.revision, reload]);
+  }, [project, route.doc, route.revision, reload]);
 
-  const open = (doc: string, revision?: string) => { window.location.hash = knowledgeHash({ project: route.project, doc, revision }); };
+  const open = (doc: string, revision?: string) => { window.location.hash = knowledgeHash({ project: project, doc, revision }); };
+  /** Closing returns focus to the item that was open, so the keyboard picks up where it left off. */
+  function close() {
+    const doc = route.doc;
+    window.location.hash = knowledgeHash({ project: project });
+    if (doc) items.current.get(doc)?.focus({ preventScroll: true });
+  }
+  useEffect(() => {
+    if (!route.doc) return;
+    const escape = (event: globalThis.KeyboardEvent) => {
+      // Panel drags and popovers handle their own Escape; text fields keep theirs.
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest("input, textarea, select, [role='dialog'], [data-base-ui-popup], .list-display-popup")) return;
+      event.preventDefault();
+      close();
+    };
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [project, route.doc]);
+  function changeDisplay(next: string) {
+    if (next !== "list" && next !== "cards") return;
+    setDisplay(next);
+    if (!saveKnowledgeView(storage, next)) feedback("Your display preference could not be saved.");
+  }
+  async function copyLink() {
+    const url = `${window.location.origin}${window.location.pathname}#${knowledgeHash({ ...route, project })}`;
+    try { await navigator.clipboard.writeText(url); feedback("Link copied."); }
+    catch { feedback("The link could not be copied."); }
+  }
+  /** One tab stop for the collection; arrows move it, by row in a list and by column in cards. */
+  const tabId = results.some(item => item.id === focusId) ? focusId : results.find(item => item.id === route.doc)?.id ?? results[0]?.id;
+  function rove(event: KeyboardEvent<HTMLUListElement>) {
+    const index = results.findIndex(item => item.id === tabId);
+    const buttons = results.map(item => items.current.get(item.id));
+    const tops = buttons.map(button => button?.offsetTop);
+    const columns = display === "cards" ? Math.max(1, tops.filter(top => top === tops[0]).length) : 1;
+    const next = moveIndex(event.key, index, results.length, columns);
+    if (next === null) return;
+    event.preventDefault();
+    setFocusId(results[next].id);
+    buttons[next]?.focus();
+  }
   async function decide(action: "accept" | "reject" | "retire") {
-    if (!view || !route.project) return;
+    if (!view || !project) return;
     setPending(true); setError("");
     try {
-      await post(`/api/v1/projects/${route.project}/knowledge/decisions`, { operationId: operationId(), fileId: view.document.id, revision: view.revision, action, rationale });
+      await post(`/api/v1/projects/${project}/knowledge/decisions`, { operationId: operationId(), fileId: view.document.id, revision: view.revision, action, rationale });
       setRationale("");
-      window.location.hash = knowledgeHash({ project: route.project, doc: view.document.id });
+      window.location.hash = knowledgeHash({ project: project, doc: view.document.id });
       setReload(value => value + 1);
     } catch (failure) { setError(failure instanceof Error ? failure.message : "The decision was not recorded."); }
     finally { setPending(false); }
@@ -94,70 +151,100 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
   const atHead = view !== null && view.revision === view.head;
   const decidable = view !== null && atHead && view.canDecide && view.document.standing !== "accepted" && view.document.standing !== "historical";
   const retirable = view !== null && atHead && view.canDecide && view.document.standing === "accepted";
-  return <div className="app-shell">
-    <PageShell screenKey="knowledge">
-      <PageContent className="knowledge-page" spacing="responsive">
-        <div className="knowledge-toolbar">
-          <Button variant="ghost" size="sm" onClick={() => { window.location.hash = ""; }}><ArrowLeft size={15} aria-hidden="true" /> Workspace</Button>
-          {projects.length > 0 && <PillPicker ariaLabel="Project" value={route.project || ""} onChange={project => { window.location.hash = knowledgeHash({ project }); }} options={projects.map(p => ({ value: p.id, label: p.name }))} />}
+  const showingHistory = view !== null && historyFor === view.document.id;
+  const reading = view && view.document.id === route.doc ? view : null;
+  return <ReorderablePanels scope="knowledge-panes" className="workspace-panes knowledge-page">
+    <Panel id="collection" label="Knowledge" minWidth={320} surface="page">
+      <PageHeader title="Knowledge" />
+      <ListToolbar
+        filters={<>
+          {projects.length > 0 && <PillPicker ariaLabel="Project" value={project || ""} onChange={next => { window.location.hash = knowledgeHash({ project: next }); }} options={projects.map(p => ({ value: p.id, label: p.name }))} />}
           <PillPicker ariaLabel="Standing" value={standing} onChange={setStanding} options={standings.map(([value, label]) => ({ value, label }))} />
+        </>}
+        search={<SearchInput label="Search knowledge" value={query} onChange={setQuery} />}
+        actions={<ListDisplay view={display} onView={changeDisplay} views={cardViews} viewLabel="Knowledge view" />}
+      />
+      {error && !route.doc && <p role="alert">{error}</p>}
+      <p className="knowledge-meta">{corpusRevision ? `Published revision ${corpusRevision.slice(0, 8)}` : "No published knowledge yet"}</p>
+      <ul className="knowledge-collection" data-view={display} aria-label="Knowledge documents" onKeyDown={rove}>
+        {results.map(item => <li key={item.id}>
+          <button type="button" className="knowledge-result" aria-current={route.doc === item.id || undefined}
+            tabIndex={item.id === tabId ? 0 : -1}
+            ref={button => { if (button) items.current.set(item.id, button); else items.current.delete(item.id); }}
+            onFocus={() => setFocusId(item.id)} onClick={() => open(item.id)}>
+            <span className="knowledge-title">{item.title || item.path}</span>
+            <span className={`knowledge-standing standing-${item.standing}`}>{standingLabel(item.standing)}</span>
+            {display === "cards" && item.snippet
+              ? <span className="knowledge-snippet">{item.snippet}</span>
+              : <>
+                <span className="knowledge-path" title={item.path}>{item.type ? `${item.type} · ` : ""}{item.path}</span>
+                {item.snippet && <span className="knowledge-snippet">{item.snippet}</span>}
+              </>}
+          </button>
+        </li>)}
+      </ul>
+    </Panel>
+    <Panel id="reader" label="Document" minWidth={320} hidden={!route.doc}>
+      {route.doc && <>
+        <div className="docked-page-heading">
+          <p className="knowledge-reader-meta">
+            {reading && <>
+              <span className={`knowledge-standing standing-${reading.document.standing}`}>{standingLabel(reading.document.standing)}</span>
+              <span>Revision {reading.revision.slice(0, 8)}{atHead ? "" : " (historical)"}</span>
+            </>}
+          </p>
+          <div className="panel-toolbar-actions">
+            <Button variant="ghost" size="icon-sm" aria-label="Copy link" title="Copy link" onClick={() => void copyLink()}>
+              <Link size={17} aria-hidden="true" />
+            </Button>
+            {reading && <PanelActions ariaLabel="Document context" items={[
+              { label: "History", icon: History, active: showingHistory, onClick: () => setHistoryFor(showingHistory ? null : reading.document.id) },
+            ]} />}
+            <Button variant="ghost" size="icon-sm" aria-label="Close document" title="Close document" onClick={close}>
+              <X size={16} />
+            </Button>
+          </div>
         </div>
-        <div className="knowledge-layout">
-          <section aria-label="Knowledge search" className="knowledge-results">
-            <SearchInput label="Search knowledge" value={query} onChange={setQuery} />
-            <p className="knowledge-meta">{corpusRevision ? `Published revision ${corpusRevision.slice(0, 8)}` : "No published knowledge yet"}</p>
-            <ul>
-              {results.map(item => <li key={item.id}>
-                <button type="button" className="knowledge-result" aria-current={route.doc === item.id || undefined} onClick={() => open(item.id)}>
-                  <span className="knowledge-title">{item.title || item.path}</span>
-                  <span className={`knowledge-standing standing-${item.standing}`}>{standingLabel(item.standing)}</span>
-                  <span className="knowledge-path">{item.type ? `${item.type} · ` : ""}{item.path}</span>
-                  {item.snippet && <span className="knowledge-snippet">{item.snippet}</span>}
-                </button>
-              </li>)}
-            </ul>
-          </section>
-          <section aria-label="Knowledge document" className="knowledge-document">
-            {error && <p role="alert">{error}</p>}
-            {view ? <>
-              <PanelContentHeader title={view.document.title || view.document.path} />
-              <p className="knowledge-meta">
-                <span className={`knowledge-standing standing-${view.document.standing}`}>{standingLabel(view.document.standing)}</span>
-                {" "}{view.document.path} · revision {view.revision.slice(0, 8)}{atHead ? " (current)" : " (historical revision)"}
-              </p>
-              {!atHead && view.head && <Button variant="outline" size="sm" onClick={() => open(view.document.id)}>View current revision</Button>}
-              {view.document.rationale && <p className="knowledge-rationale"><strong>Rationale:</strong> {view.document.rationale}</p>}
-              <MarkdownView content={view.document.content} />
+        <section aria-label="Knowledge document" className="knowledge-document">
+          {error && <p role="alert">{error}</p>}
+          {reading && <>
+            <PanelContentHeader title={showingHistory ? "History" : reading.document.title || reading.document.path} />
+            {showingHistory ? <>
+              <h3>Revisions</h3>
+              <ul className="knowledge-history">
+                {reading.history.map(entry => <li key={entry.revision}><button type="button" aria-current={entry.revision === reading.revision || undefined} onClick={() => { setHistoryFor(null); open(reading.document.id, entry.revision); }}>{entry.revision.slice(0, 8)}</button> {entry.actor} · {new Date(entry.at).toLocaleString()} · {entry.path}</li>)}
+              </ul>
+              {reading.receipts.length > 0 && <><h3>Decisions</h3>
+                <ul className="knowledge-history">
+                  {reading.receipts.map(receipt => <li key={receipt.id}>{receipt.actor} {receipt.action === "accept" ? "accepted" : receipt.action === "retire" ? "retired" : "rejected"} revision {receipt.reviewedRevision.slice(0, 8)} · {new Date(receipt.at).toLocaleString()}{receipt.rationale ? ` · “${receipt.rationale}”` : ""}</li>)}
+                </ul></>}
+            </> : <>
+              <p className="knowledge-path" title={reading.document.path}>{reading.document.type ? `${reading.document.type} · ` : ""}{reading.document.path}</p>
+              {!atHead && reading.head && <Button variant="outline" size="sm" onClick={() => open(reading.document.id)}>View current revision</Button>}
+              {reading.document.rationale && <p className="knowledge-rationale"><strong>Rationale:</strong> {reading.document.rationale}</p>}
+              <MarkdownView content={reading.document.content} />
               {decidable && <div className="knowledge-decision" aria-label="Decision">
                 <label>Decision note<textarea value={rationale} maxLength={4000} onChange={event => setRationale(event.target.value)} /></label>
-                <p>Deciding records your choice on revision {view.revision.slice(0, 8)} exactly. Accepting supersedes any accepted record this proposal names.</p>
+                <p>Deciding records your choice on revision {reading.revision.slice(0, 8)} exactly. Accepting supersedes any accepted record this proposal names.</p>
                 <Button disabled={pending} onClick={() => void decide("accept")}>Accept this revision</Button>{" "}
                 <Button variant="outline" disabled={pending} onClick={() => void decide("reject")}>Reject</Button>
               </div>}
               {retirable && <div className="knowledge-decision" aria-label="Retirement">
                 <label>Retirement note<textarea value={rationale} maxLength={4000} onChange={event => setRationale(event.target.value)} /></label>
-                <p>Retiring withdraws this accepted revision {view.revision.slice(0, 8)} from future guidance. Its text and decisions stay in history.</p>
+                <p>Retiring withdraws this accepted revision {reading.revision.slice(0, 8)} from future guidance. Its text and decisions stay in history.</p>
                 <Button variant="outline" disabled={pending} onClick={() => void decide("retire")}>Retire this revision</Button>
               </div>}
               <h3>Links</h3>
               <ul className="knowledge-links">
-                {view.links.outgoing.map(link => <li key={`o-${link.rel}-${link.document.id}`}>{link.rel} → <button type="button" onClick={() => open(link.document.id)}>{link.document.title || link.document.path}</button> <em>{standingLabel(link.document.standing)}</em></li>)}
-                {view.links.backlinks.map(link => <li key={`b-${link.rel}-${link.document.id}`}><button type="button" onClick={() => open(link.document.id)}>{link.document.title || link.document.path}</button> {link.rel} → this <em>{standingLabel(link.document.standing)}</em></li>)}
-                {view.links.unresolved.map(link => <li key={`u-${link.rel}-${link.target}`}>{link.rel} → {link.target} <em>unresolved</em></li>)}
-                {view.links.outgoing.length + view.links.backlinks.length + view.links.unresolved.length === 0 && <li>No links.</li>}
+                {reading.links.outgoing.map(link => <li key={`o-${link.rel}-${link.document.id}`}>{link.rel} → <button type="button" onClick={() => open(link.document.id)}>{link.document.title || link.document.path}</button> <em>{standingLabel(link.document.standing)}</em></li>)}
+                {reading.links.backlinks.map(link => <li key={`b-${link.rel}-${link.document.id}`}><button type="button" onClick={() => open(link.document.id)}>{link.document.title || link.document.path}</button> {link.rel} → this <em>{standingLabel(link.document.standing)}</em></li>)}
+                {reading.links.unresolved.map(link => <li key={`u-${link.rel}-${link.target}`}>{link.rel} → {link.target} <em>unresolved</em></li>)}
+                {reading.links.outgoing.length + reading.links.backlinks.length + reading.links.unresolved.length === 0 && <li>No links.</li>}
               </ul>
-              <h3>Revision history</h3>
-              <ul className="knowledge-history">
-                {view.history.map(entry => <li key={entry.revision}><button type="button" aria-current={entry.revision === view.revision || undefined} onClick={() => open(view.document.id, entry.revision)}>{entry.revision.slice(0, 8)}</button> {entry.actor} · {new Date(entry.at).toLocaleString()} · {entry.path}</li>)}
-              </ul>
-              {view.receipts.length > 0 && <><h3>Decisions</h3>
-                <ul className="knowledge-history">
-                  {view.receipts.map(receipt => <li key={receipt.id}>{receipt.actor} {receipt.action === "accept" ? "accepted" : receipt.action === "retire" ? "retired" : "rejected"} revision {receipt.reviewedRevision.slice(0, 8)} · {new Date(receipt.at).toLocaleString()}{receipt.rationale ? ` · “${receipt.rationale}”` : ""}</li>)}
-                </ul></>}
-            </> : <p className="knowledge-meta">Select a document to read it.</p>}
-          </section>
-        </div>
-      </PageContent>
-    </PageShell>
-  </div>;
+            </>}
+          </>}
+        </section>
+      </>}
+    </Panel>
+  </ReorderablePanels>;
 }

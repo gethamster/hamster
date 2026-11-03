@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
+mod attention;
 mod completion;
 
 // A locked, delayed, blocked or exhausted predecessor remains an ordering barrier.
@@ -96,8 +97,9 @@ pub(crate) async fn status(
             respondents.push(member);
         }
     }
+    let attention = attention::attention(state, thread, actor).await?;
     Ok(
-        json!({"threadId":thread,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":work.as_ref().map(|r|r.get::<String,_>("progress")),"questions":questions.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
+        json!({"threadId":thread,"attention":attention,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":work.as_ref().map(|r|r.get::<String,_>("progress")),"questions":questions.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
     )
 }
 pub(crate) async fn external(
@@ -242,12 +244,17 @@ pub(crate) async fn external(
                     .bind(thread)
                     .fetch_one(&mut *tx)
                     .await?;
+            // Reconciling an authority block is exactly these checks: the retrying member
+            // may execute the thread, and the owner's grant is active and still authorized.
+            // Delivery re-checks both on every attempt, so a block that is still real recurs.
             let owner = agent_access::active_grant(state, owner_id).await?;
             authorize(state, &owner, thread, "execute").await?;
-            let changed = sqlx::query("UPDATE team_deliveries SET state='queued',retry_after_attempt=attempts,failure_code=NULL,next_attempt_at=now() WHERE id IN (SELECT id FROM team_deliveries WHERE id=$1 AND thread_id=$2 AND state='exhausted' FOR UPDATE SKIP LOCKED)")
+            let changed = sqlx::query("UPDATE team_deliveries SET state='queued',retry_after_attempt=attempts,failure_code=NULL,next_attempt_at=now() WHERE id IN (SELECT id FROM team_deliveries WHERE id=$1 AND thread_id=$2 AND (state='exhausted' OR (state='blocked' AND failure_code='authority_or_session')) FOR UPDATE SKIP LOCKED)")
                 .bind(delivery).bind(thread).execute(&mut *tx).await?;
             if changed.rows_affected() != 1 {
-                return Err(AppError::Conflict("Only an exhausted delivery can be retried; authority or terminal-session blocks require reconciliation.".into()));
+                return Err(AppError::Conflict(
+                    "Only an exhausted or authority-blocked delivery can be retried.".into(),
+                ));
             }
             sqlx::query("INSERT INTO team_delivery_retries(thread_id,actor_id,operation_id,delivery_id,grant_id) VALUES($1,$2,$3,$4,$5)")
                 .bind(thread).bind(grant.actor_id).bind(op).bind(delivery).bind(grant.id).execute(&mut *tx).await?;
@@ -560,7 +567,8 @@ pub(crate) async fn native(
 }
 /// `team.delegate`: Chief starts thread work for its member, bound at one exact
 /// revision to an accepted scope, every applicable accepted decision and the
-/// accepted method (ADR 0007). Replays return the same thread.
+/// accepted method (ADR 0007). Without scopeId the request becomes the scope.
+/// Replays return the same thread.
 pub(crate) async fn delegate(
     state: &AppState,
     context: &ExecutionContext,
@@ -571,9 +579,16 @@ pub(crate) async fn delegate(
     crate::integrations::operations::validate_operation(op)?;
     let title = text(args, "title", 200)?;
     let message = text(args, "message", 12000)?;
-    let scope: Uuid = serde_json::from_value(args["scopeId"].clone()).map_err(|_| {
-        AppError::Invalid("Provide scopeId, the accepted scope document's stable ID.".into())
-    })?;
+    // Without scopeId, System drafts the scope from this request (see below).
+    let scope: Option<Uuid> = match args.get("scopeId").filter(|v| !v.is_null()) {
+        Some(value) => Some(serde_json::from_value(value.clone()).map_err(|_| {
+            AppError::Invalid(
+                "scopeId must be the accepted scope document's stable ID; omit it to scope this request."
+                    .into(),
+            )
+        })?),
+        None => None,
+    };
     let references = knowledge_bundle::requested(args)?;
     // The member's own live grant: the session's, or their single active grant in
     // this project. Ambiguity is refused rather than choosing another authority.
@@ -634,9 +649,26 @@ pub(crate) async fn delegate(
         }
         return receipt(state, row.get("thread_id"), true).await;
     }
-    let mut binding =
-        crate::knowledge_files::context::bind(state, &grant, scope, &format!("{title}\n{message}"))
-            .await?;
+    // A small, clear request is its own scope: System publishes it as the
+    // member's proposal and accepts it with their approve authority, keeping the
+    // accepted-scope record delivery binds to. Replays reuse the same document.
+    let (scope, request) = match scope {
+        Some(scope) => (scope, format!("{title}\n{message}")),
+        None => (
+            crate::knowledge_files::request_scope::accepted(
+                state,
+                &grant,
+                context.automation_grant_id.is_some(),
+                &format!("{conversation}:{op}"),
+                title,
+                message,
+            )
+            .await?,
+            // The scope document already carries the message.
+            title.to_owned(),
+        ),
+    };
+    let mut binding = crate::knowledge_files::context::bind(state, &grant, scope, &request).await?;
     let revision: Uuid = serde_json::from_value(binding["revision"].clone())
         .map_err(|_| AppError::Unavailable("The knowledge binding has no revision.".into()))?;
     binding["references"] =
@@ -973,6 +1005,8 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod delegation_tests;
 #[cfg(test)]
 mod delivery_tests;
 pub(crate) mod knowledge_bundle;

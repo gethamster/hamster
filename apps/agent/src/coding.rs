@@ -15,6 +15,25 @@ use std::path::{Path, PathBuf};
 
 const ROOT: &str = "/sandbox/.coding";
 const APP: &str = "/sandbox/app";
+/// The project's GitHub repositories, cloned by the entry before the agent starts.
+const REPOSITORIES: &str = "/sandbox/repos";
+
+/// Where coding sessions work: the project's only repository, the directory of
+/// its repositories when there are several, or the prepared application.
+fn workspace(repositories: &Path, app: &Path) -> PathBuf {
+    let cloned: Vec<PathBuf> = std::fs::read_dir(repositories)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.join(".git").is_dir())
+        .collect();
+    match cloned.as_slice() {
+        [] => app.into(),
+        [only] => only.clone(),
+        _ => repositories.into(),
+    }
+}
 const OUTPUT_LIMIT: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -131,7 +150,7 @@ impl Supervisor {
             .context("Coding sessions run only inside a thread environment")?;
         Ok(Self {
             root: ROOT.into(),
-            app: APP.into(),
+            app: workspace(Path::new(REPOSITORIES), Path::new(APP)),
             generation: binding.generation,
         })
     }
@@ -297,6 +316,20 @@ impl Supervisor {
                 command.env(key, value);
             }
         }
+        // Git reaches GitHub with credential placeholders only: the gateway
+        // substitutes the project's installation token or the member's own.
+        for key in [
+            "GITHUB_USER_TOKEN",
+            "GITHUB_INSTALLATION_TOKEN",
+            "GIT_CONFIG_GLOBAL",
+        ] {
+            if let Ok(value) = std::env::var(key) {
+                command.env(key, value);
+            }
+        }
+        if let Ok(token) = std::env::var("GITHUB_USER_TOKEN") {
+            command.env("GH_TOKEN", token);
+        }
         // The coding process uses the member's subscription only; never the
         // installation API key that the minion's own model client uses.
         if harness == Harness::Claude {
@@ -393,7 +426,7 @@ impl Supervisor {
         );
         ensure!(
             self.app.is_dir(),
-            "Application source is not prepared in this thread environment"
+            "Neither project repositories nor application source are prepared in this thread environment"
         );
         let attempt_id = format!("att-{}", &fingerprint(&json!([operation_id]))[..16]);
         let fp = fingerprint(&json!({"harness":harness,"prompt":prompt}));
@@ -704,6 +737,19 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn coding_works_in_the_project_repositories_when_cloned() {
+        let root = std::env::temp_dir().join(format!("coding-workspace-{}", std::process::id()));
+        let (repos, app) = (root.join("repos"), root.join("app"));
+        assert_eq!(super::workspace(&repos, &app), app);
+        std::fs::create_dir_all(repos.join("web/.git")).unwrap();
+        std::fs::create_dir_all(repos.join("partial")).unwrap();
+        assert_eq!(super::workspace(&repos, &app), repos.join("web"));
+        std::fs::create_dir_all(repos.join("api/.git")).unwrap();
+        assert_eq!(super::workspace(&repos, &app), repos);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 

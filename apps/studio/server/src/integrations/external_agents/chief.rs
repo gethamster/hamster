@@ -5,8 +5,20 @@
 use super::*;
 use sha2::{Digest, Sha256};
 use sqlx::Row;
+use std::time::Duration;
+use tokio::time::Instant;
 
 const POLL_AFTER_MS: u64 = 2000;
+/// How long `discovery_ask` holds the call open for the turn to settle: below the 60 s
+/// tool-call timeout common MCP clients use, so a long turn returns `working` and the
+/// client continues with `discovery_status`.
+pub(crate) const ASK_WAIT: Duration = Duration::from_secs(50);
+/// How long a held `discovery_ask` waits when the client asked for progress: a
+/// notification on every re-read keeps the stream alive, so long turns still answer in
+/// the same call instead of falling back to `discovery_status` polling.
+pub(crate) const ASK_WAIT_WITH_PROGRESS: Duration = Duration::from_secs(600);
+/// How often a held `discovery_ask` re-reads the stored transcript.
+pub(super) const ASK_RECHECK: Duration = Duration::from_secs(1);
 
 /// Stable operation IDs derived from the client's key; retries reuse the same run.
 fn operations(key: &str) -> AppResult<(String, String)> {
@@ -58,7 +70,12 @@ pub(super) fn status(events: &[Value], requests: &[Value]) -> (&'static str, Opt
         .position(|e| e["type"] == "message.received")
         .unwrap_or(events.len());
     let turn = &events[start..];
-    if let Some(failed) = turn.iter().rev().find(|e| e["type"] == "session.failed") {
+    // A failed turn ends the ask even though the session stays open for the next message.
+    if let Some(failed) = turn
+        .iter()
+        .rev()
+        .find(|e| matches!(e["type"].as_str(), Some("session.failed" | "turn.failed")))
+    {
         let text = failed["data"]["error"]["message"]
             .as_str()
             .or(failed["data"]["message"].as_str())
@@ -76,6 +93,41 @@ pub(super) fn status(events: &[Value], requests: &[Value]) -> (&'static str, Opt
         Some(reply) if waiting => ("completed", Some(reply["data"]["message"].clone())),
         _ => ("working", None),
     }
+}
+
+/// What a working turn has done so far, so a client that gets `working` back still learns
+/// the ask was accepted and is moving: completed steps and the most recent tools run.
+/// Tool names are Studio's identifiers, not agent-written text.
+pub(super) fn progress(events: &[Value]) -> Value {
+    let start = events
+        .iter()
+        .position(|e| e["type"] == "message.received")
+        .unwrap_or(events.len());
+    let turn = &events[start..];
+    let steps = turn
+        .iter()
+        .filter(|e| e["type"] == "step.completed")
+        .count();
+    let mut recent: Vec<&str> = turn
+        .iter()
+        .rev()
+        .filter(|e| e["type"] == "action.input.appended")
+        .filter_map(|e| {
+            e["data"]["name"]
+                .as_str()
+                .or(e["data"]["toolName"].as_str())
+        })
+        .take(3)
+        .collect();
+    recent.reverse();
+    let summary = match (start < events.len(), recent.last()) {
+        (false, _) => "The Discovery agent has the ask and is starting.".to_owned(),
+        (true, None) => "The Discovery agent is thinking about the ask.".to_owned(),
+        (true, Some(last)) => {
+            format!("The Discovery agent is working: {steps} step(s) done, most recently {last}.")
+        }
+    };
+    json!({"summary": summary, "stepsCompleted": steps, "recentTools": recent})
 }
 
 /// The final reply as a result object; structured when the caller asked for a schema.
@@ -140,10 +192,45 @@ async fn invocation(state: &AppState, grant: &Grant, id: Uuid) -> AppResult<Valu
         }
         _ => {
             value["status"] = json!("working");
+            value["progress"] = progress(&events);
             value["pollAfterMs"] = json!(POLL_AFTER_MS);
         }
     }
     Ok(value)
+}
+
+/// Re-read an invocation until it leaves `working` or `deadline` passes, and return the latest
+/// result. `report` runs before each re-read. A failed re-read ends the wait with the last
+/// result: the ask was accepted, so the client continues with `discovery_status`.
+pub(super) async fn settle<R, RF, P, PF>(
+    mut current: Value,
+    deadline: Instant,
+    interval: Duration,
+    mut reread: R,
+    mut report: P,
+) -> Value
+where
+    R: FnMut() -> RF,
+    RF: Future<Output = AppResult<Value>>,
+    P: FnMut() -> PF,
+    PF: Future<Output = ()>,
+{
+    while current["status"] == "working" {
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        tokio::time::sleep(interval.min(deadline - now)).await;
+        report().await;
+        match reread().await {
+            Ok(next) => current = next,
+            Err(error) => {
+                tracing::warn!(%error, "returning a working Discovery ask for the client to poll");
+                break;
+            }
+        }
+    }
+    current
 }
 
 pub(super) async fn execute(
@@ -230,6 +317,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_working_ask_reports_its_progress() {
+        let events = vec![
+            json!({"type":"message.received"}),
+            json!({"type":"action.input.appended","data":{"name":"system_orient"}}),
+            json!({"type":"step.completed"}),
+            json!({"type":"action.input.appended","data":{"name":"system_create_thread"}}),
+            json!({"type":"step.completed"}),
+            json!({"type":"step.started"}),
+        ];
+        let progress = progress(&events);
+        assert_eq!(progress["stepsCompleted"], 2);
+        assert_eq!(
+            progress["recentTools"],
+            json!(["system_orient", "system_create_thread"])
+        );
+        assert!(
+            progress["summary"]
+                .as_str()
+                .unwrap()
+                .contains("system_create_thread")
+        );
+        assert_eq!(
+            super::progress(&[])["summary"],
+            "The Discovery agent has the ask and is starting."
+        );
+    }
+
+    #[test]
+    fn a_failed_turn_fails_the_ask_while_the_session_waits() {
+        // The sequence a Discovery turn records when its model call is aborted.
+        let events = vec![
+            json!({"type":"message.received"}),
+            json!({"type":"step.started"}),
+            json!({"type":"step.failed","data":{"code":"MODEL_CALL_FAILED","message":"model call aborted"}}),
+            json!({"type":"turn.failed","data":{"code":"MODEL_CALL_FAILED","message":"model call aborted"}}),
+            json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
+        ];
+        assert_eq!(
+            status(&events, &[]),
+            (
+                "failed",
+                Some(json!({"code":-32000,"message":"model call aborted"}))
+            )
+        );
+    }
+
+    #[test]
     fn transcript_reduces_to_invocation_status() {
         let working = vec![
             json!({"type":"message.received"}),
@@ -255,6 +389,98 @@ mod tests {
             json!({"type":"session.failed","data":{"error":{"message":"boom"}}}),
         ];
         assert_eq!(status(&failed, &[]).1.unwrap()["message"], "boom");
+    }
+
+    /// Drive `settle` with a scripted sequence of re-read results; count reports.
+    async fn settle_with(
+        first: Value,
+        script: Vec<AppResult<Value>>,
+        wait: Duration,
+    ) -> (Value, usize, usize) {
+        let script = std::sync::Mutex::new(script.into_iter());
+        let reads = std::sync::atomic::AtomicUsize::new(0);
+        let reports = std::sync::atomic::AtomicUsize::new(0);
+        let settled = settle(
+            first,
+            Instant::now() + wait,
+            Duration::from_millis(1),
+            || async {
+                reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                script.lock().unwrap().next().unwrap_or_else(|| {
+                    Ok(json!({"invocationId":"i","status":"working","pollAfterMs":POLL_AFTER_MS}))
+                })
+            },
+            || async {
+                reports.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            },
+        )
+        .await;
+        (settled, reads.into_inner(), reports.into_inner())
+    }
+
+    #[tokio::test]
+    async fn held_ask_returns_as_soon_as_the_turn_settles() {
+        let working = || Ok(json!({"invocationId":"i","status":"working","pollAfterMs":2000}));
+        let done = json!({"invocationId":"i","status":"completed","result":{"text":"Answer"}});
+        let (value, reads, reports) = settle_with(
+            json!({"invocationId":"i","status":"working"}),
+            vec![working(), working(), Ok(done.clone())],
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!((value, reads, reports), (done, 3, 3));
+        for state in ["failed", "input_required"] {
+            let end = json!({"invocationId":"i","status":state});
+            let (value, reads, _) = settle_with(
+                json!({"status":"working"}),
+                vec![Ok(end.clone())],
+                Duration::from_secs(5),
+            )
+            .await;
+            assert_eq!((value, reads), (end, 1));
+        }
+    }
+
+    #[tokio::test]
+    async fn settled_or_retried_asks_return_without_waiting() {
+        let done = json!({"invocationId":"i","status":"completed","result":{"text":"A"}});
+        let (value, reads, reports) =
+            settle_with(done.clone(), vec![], Duration::from_secs(5)).await;
+        assert_eq!((value, reads, reports), (done, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn long_turns_return_working_at_the_deadline() {
+        let started = Instant::now();
+        let (value, reads, _) = settle_with(
+            json!({"invocationId":"i","status":"working","pollAfterMs":2000}),
+            vec![],
+            Duration::from_millis(30),
+        )
+        .await;
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(value["status"], "working");
+        assert_eq!(value["invocationId"], "i");
+        assert_eq!(value["pollAfterMs"], POLL_AFTER_MS);
+        assert!(reads >= 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_reread_returns_the_last_working_result() {
+        let first = json!({"invocationId":"i","status":"working","pollAfterMs":2000});
+        let (value, reads, _) = settle_with(
+            first.clone(),
+            vec![Err(AppError::Unauthorized)],
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!((value, reads), (first, 1));
+    }
+
+    #[test]
+    fn the_held_ask_stays_below_client_tool_timeouts() {
+        assert!(ASK_WAIT < Duration::from_secs(60) && ASK_RECHECK < ASK_WAIT);
+        assert!(ASK_WAIT_WITH_PROGRESS > ASK_WAIT);
     }
 
     #[test]

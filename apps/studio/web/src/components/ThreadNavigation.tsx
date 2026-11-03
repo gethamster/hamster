@@ -1,12 +1,14 @@
+import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
-import { useEffect, useId, useRef, useState } from "react";
-import { createPortal } from "react-dom";
-import { ArrowLeft, Ellipsis, Network, Send, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ArrowLeft, Ellipsis, Network, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { ChatComposer } from "./ChatComposer";
+import { ActionMenuContent } from "./ActionMenuContent";
+import { useActionFeedback } from "./ActionFeedback";
 import "./thread-navigation.css";
 import { PillPicker } from "./PillPicker";
 import { ListRow } from "./ListRow";
+import { overlayPositioning } from "./overlay";
 
 type HierarchyChoice = { id: string; title: string };
 export type ThreadHierarchyControl = {
@@ -64,6 +66,8 @@ export function ThreadNavigation({
   const [open, setOpen] = useState(false);
   const [managing, setManaging] = useState<string | null>(null);
   const children = nodes.filter((node) => node.parentId === current.id);
+  const conversations = children.filter(child => !hierarchy?.children.some(member => member.id === child.id));
+  const empty = !hierarchy?.parents.length && !hierarchy?.children.length && !hierarchy?.availableChildren.length && !hierarchy?.onCreate && !conversations.length;
   useEffect(() => { setOpen(false); setManaging(null); }, [current.id]);
   return (
     <Popover.Root open={open && (!!hierarchy || children.length > 0)} onOpenChange={setOpen}>
@@ -76,8 +80,8 @@ export function ThreadNavigation({
         <Network aria-hidden="true" />
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Positioner sideOffset={6} align="end" className="thread-navigation-positioner">
-          <Popover.Popup className="thread-navigation-popover" aria-label={hierarchy ? "Thread structure" : "Sub-threads"}>
+        <Popover.Positioner {...overlayPositioning} align="end" className="thread-navigation-positioner">
+          <Popover.Popup className="overlay-surface thread-navigation-popover" aria-label={hierarchy ? "Thread structure" : "Sub-threads"}>
             {hierarchy?.parents.length ? <div className="thread-navigation-children">
               <div className="thread-navigation-label">Parents</div>
               {hierarchy.parents.map(parent => <ListRow key={parent.id} icon={<ArrowLeft size={14} />} title={parent.title}
@@ -101,10 +105,11 @@ export function ThreadNavigation({
                 options={[{value: "", label: "Add existing…"}, ...hierarchy.availableChildren.map(child => ({value: child.id, label: child.title}))]}
                 onChange={id => { if (id) hierarchy.onAdd(id); }} />}
             </>}
-            {children.filter(child => !hierarchy?.children.some(member => member.id === child.id)).length > 0 && <div className="thread-navigation-children">
+            {conversations.length > 0 && <div className="thread-navigation-children">
               {hierarchy && <div className="thread-navigation-label">Conversations</div>}
-              {children.filter(child => !hierarchy?.children.some(member => member.id === child.id)).map(child => <ListRow key={child.id} icon={<Network size={16} />} title={child.title} onClick={() => { setOpen(false); onOpen(child.id); }} />)}
+              {conversations.map(child => <ListRow key={child.id} icon={<Network size={16} />} title={child.title} onClick={() => { setOpen(false); onOpen(child.id); }} />)}
             </div>}
+            {empty && <div className="thread-navigation-empty">No related threads.</div>}
             {hierarchy?.onCreate && <Button variant="ghost" size="sm" onClick={() => { setOpen(false); hierarchy.onCreate?.(); }}>Create {hierarchy.kind === "goal" ? "initiative" : "brief"}</Button>}
           </Popover.Popup>
         </Popover.Positioner>
@@ -125,117 +130,68 @@ export function ThreadMessageAction({
   text: string;
 }) {
   const [open, setOpen] = useState(false);
-  const [destination, setDestination] = useState("");
-  const [message, setMessage] = useState(text);
+  const [sending, setSending] = useState<string | null>(null);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const dialog = useRef<HTMLDialogElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const id = useId();
+  const feedback = useActionFeedback();
   const targets = nodes.filter((node) => node.id !== currentId);
-  useEffect(() => {
-    if (open) dialog.current?.showModal();
-  }, [open]);
-  const close = () => {
-    if (!busy) {
+  const message = text.trim();
+  if (!targets.length || !message) return null;
+  async function send(target: ThreadNode) {
+    setSending(target.id);
+    setError("");
+    try {
+      await onSend(target.id, message);
       setOpen(false);
-      trigger.current?.focus();
+      feedback(`Sent to “${target.title}”.`);
+    } catch (caught) {
+      setError(errorText(caught));
+    } finally {
+      setSending(null);
     }
-  };
+  }
   return (
     <span className="thread-message-action">
-      <Button
-        ref={trigger}
-        type="button"
-        variant="ghost"
-        size="icon-xs"
-        aria-label="Send to thread"
-        title="Send to thread"
-        onClick={() => {
-          setMessage(text);
-          setDestination("");
+      <Menu.Root
+        modal={false}
+        open={open}
+        onOpenChange={(next) => {
+          if (sending) return;
+          setOpen(next);
           setError("");
-          setOpen(true);
         }}
       >
-        <Send aria-hidden="true" />
-      </Button>
-      {open &&
-        createPortal(
-          <dialog
-            ref={dialog}
-            className="thread-message-dialog"
-            aria-labelledby={`${id}-heading`}
-            onCancel={(event) => {
-              event.preventDefault();
-              close();
-            }}
-            onClick={(event) => {
-              if (event.target === event.currentTarget) close();
-            }}
-          >
-            <div className="thread-message-dialog-content">
-              <div className="thread-message-dialog-heading">
-                <h2 id={`${id}-heading`}>Send to thread</h2>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label="Close"
-                  disabled={busy}
-                  onClick={close}
-                >
-                  <X aria-hidden="true" />
-                </Button>
-              </div>
-              <PillPicker ariaLabel="Thread" value={destination} onChange={setDestination}
-                disabled={busy} autoFocus portalContainer={dialog}
-                options={[{value: "", label: "Choose a thread"}, ...targets.map(node => ({
-                  value: node.id, label: node.title + (node.parentId ? ` · ${nodes.find(parent => parent.id === node.parentId)?.title ?? "Sub-thread"}` : ""),
-                }))]} />
-              {!targets.length && (
-                <div className="thread-navigation-empty">
-                  Create another thread to send a message.
-                </div>
-              )}
-              <ChatComposer
-                label="Message"
-                value={message}
-                submitLabel={busy ? "Sending…" : "Send to thread"}
-                disabled={busy || !targets.length}
-                error={error}
-                textareaProps={{
-                  id: `${id}-message`,
-                  placeholder: "Message…",
-                  onChange: (event) => setMessage(event.target.value),
-                  maxLength: 20000,
-                }}
-                onSubmit={async () => {
-                  if (!targets.some((node) => node.id === destination)) {
-                    setError("Choose a destination thread.");
-                    return;
-                  }
-                  if (!message.trim()) {
-                    setError("Enter a message to send.");
-                    return;
-                  }
-                  setBusy(true);
-                  setError("");
-                  try {
-                    await onSend(destination, message.trim());
-                    setOpen(false);
-                    trigger.current?.focus();
-                  } catch (caught) {
-                    setError(errorText(caught));
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-              />
-            </div>
-          </dialog>,
-          document.body,
-        )}
+        <Menu.Trigger
+          render={<Button type="button" variant="ghost" size="icon-xs" />}
+          aria-label="Send to thread"
+          title="Send to thread"
+        >
+          <Send aria-hidden="true" />
+        </Menu.Trigger>
+        <ActionMenuContent label="Send to thread" className="thread-send-menu" side="bottom">
+          {targets.map((node) => {
+            const parent = node.parentId
+              ? nodes.find((candidate) => candidate.id === node.parentId)?.title
+              : undefined;
+            const detail = sending === node.id ? "Sending…" : parent;
+            return (
+              <Menu.Item
+                key={node.id}
+                className="action-menu-item"
+                label={node.title}
+                title={parent ? `${node.title} · ${parent}` : node.title}
+                closeOnClick={false}
+                disabled={!!sending}
+                onClick={() => void send(node)}
+              >
+                <Network size={16} aria-hidden="true" />
+                <span className="thread-send-title">{node.title}</span>
+                {detail && <span className="thread-send-detail">{detail}</span>}
+              </Menu.Item>
+            );
+          })}
+          {error && <p className="action-menu-error" role="alert">{error}</p>}
+        </ActionMenuContent>
+      </Menu.Root>
     </span>
   );
 }

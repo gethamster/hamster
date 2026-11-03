@@ -1,0 +1,195 @@
+use super::*;
+use axum::{Router, extract::State, http::HeaderMap, http::StatusCode, routing::post};
+use std::sync::{Arc, Mutex};
+
+#[test]
+fn signs_the_standard_webhooks_test_vector() {
+    let secret = Secret::parse("whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw").unwrap();
+    let signature = secret.sign(
+        "msg_p5jXN8AQM9LWM0D4loKWxJek",
+        1614265330,
+        br#"{"test": 2432232314}"#,
+    );
+    assert_eq!(signature, "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=");
+}
+
+#[test]
+fn secrets_need_the_prefix_and_24_to_64_bytes() {
+    assert!(Secret::parse("MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw").is_err());
+    assert!(Secret::parse("whsec_not base64!").is_err());
+    assert!(Secret::parse(&format!("whsec_{}", STANDARD.encode([7u8; 23]))).is_err());
+    assert!(Secret::parse(&format!("whsec_{}", STANDARD.encode([7u8; 65]))).is_err());
+    assert!(Secret::parse(&format!("whsec_{}", STANDARD.encode([7u8; 24]))).is_ok());
+    assert!(Secret::parse(&format!("whsec_{}", STANDARD.encode([7u8; 64]))).is_ok());
+    assert_eq!(format!("{:?}", Secret(vec![1])), "Secret(..)");
+}
+
+#[test]
+fn private_and_special_addresses_are_not_public() {
+    for ip in [
+        "10.0.0.1",
+        "127.0.0.1",
+        "169.254.169.254",
+        "100.64.0.1",
+        "192.168.1.1",
+        "172.16.0.1",
+        "0.0.0.0",
+        "198.18.0.1",
+        "240.0.0.1",
+        "::1",
+        "::",
+        "fd00::1",
+        "fe80::1",
+        "::ffff:10.0.0.1",
+        "64:ff9b::a00:1",
+        "2001:db8::1",
+    ] {
+        assert!(!is_public(ip.parse().unwrap()), "{ip}");
+    }
+    for ip in ["136.69.86.22", "8.8.8.8", "2606:4700::1111"] {
+        assert!(is_public(ip.parse().unwrap()), "{ip}");
+    }
+}
+
+#[tokio::test]
+async fn production_refuses_plain_http_private_addresses_and_credentials() {
+    let sender = Sender::default();
+    let secret = Secret::parse(&format!("whsec_{}", STANDARD.encode([1u8; 32]))).unwrap();
+    for (url, expected) in [
+        ("http://example.com/hook", "https"),
+        ("https://user:pw@example.com/hook", "credentials"),
+        ("https://127.0.0.1/hook", "non-public"),
+        ("https://10.1.2.3:8443/hook", "non-public"),
+        ("https://[::1]/hook", "non-public"),
+        ("https://localhost/hook", "non-public"),
+    ] {
+        let error = sender
+            .post(url, "msg_1", &secret, &[], b"{}")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(expected), "{url}: {error}");
+    }
+    let oversized = vec![b'x'; MAX_BODY + 1];
+    assert_eq!(
+        sender
+            .deliver(
+                "https://example.com/hook",
+                "msg_1",
+                &secret,
+                &[],
+                &oversized
+            )
+            .await,
+        Delivery::TooLarge
+    );
+}
+
+type Seen = Arc<Mutex<Vec<(HeaderMap, Vec<u8>)>>>;
+
+/// A receiver that answers a scripted sequence of statuses and records each request.
+#[derive(Clone, Default)]
+struct Receiver {
+    statuses: Arc<Mutex<Vec<u16>>>,
+    seen: Seen,
+}
+
+async fn receive(
+    State(receiver): State<Receiver>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> StatusCode {
+    receiver.seen.lock().unwrap().push((headers, body.to_vec()));
+    let mut statuses = receiver.statuses.lock().unwrap();
+    let status = if statuses.is_empty() {
+        200
+    } else {
+        statuses.remove(0)
+    };
+    StatusCode::from_u16(status).unwrap()
+}
+
+async fn serve(statuses: Vec<u16>) -> (String, Receiver) {
+    let receiver = Receiver {
+        statuses: Arc::new(Mutex::new(statuses)),
+        ..Default::default()
+    };
+    let app = Router::new()
+        .route("/hook", post(receive))
+        .with_state(receiver.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{address}/hook"), receiver)
+}
+
+#[tokio::test]
+async fn retries_keep_the_message_id_and_stop_on_410_or_413() {
+    let secret = Secret::parse(&format!("whsec_{}", STANDARD.encode([9u8; 32]))).unwrap();
+    let sender = Sender::loopback();
+    let extra = [("x-mcp-subscription-id", "sub_1")];
+
+    let (url, receiver) = serve(vec![500, 503, 502]).await;
+    let delivered = sender
+        .deliver(&url, "evt_1", &secret, &extra, br#"{"a":1}"#)
+        .await;
+    assert_eq!(delivered, Delivery::Delivered);
+    let seen = receiver.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 4, "the first attempt and three retries");
+    for (headers, body) in &seen {
+        assert_eq!(headers["webhook-id"], "evt_1");
+        assert_eq!(headers["x-mcp-subscription-id"], "sub_1");
+        let timestamp: i64 = headers["webhook-timestamp"]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(
+            headers["webhook-signature"].to_str().unwrap(),
+            secret.sign("evt_1", timestamp, body)
+        );
+    }
+
+    let (url, receiver) = serve(vec![500, 500, 500, 500, 200]).await;
+    assert_eq!(
+        sender.deliver(&url, "evt_2", &secret, &[], b"{}").await,
+        Delivery::Failed
+    );
+    assert_eq!(receiver.seen.lock().unwrap().len(), 4);
+
+    let (url, receiver) = serve(vec![410]).await;
+    assert_eq!(
+        sender.deliver(&url, "evt_3", &secret, &[], b"{}").await,
+        Delivery::Gone
+    );
+    assert_eq!(receiver.seen.lock().unwrap().len(), 1);
+
+    let (url, receiver) = serve(vec![413]).await;
+    assert_eq!(
+        sender.deliver(&url, "evt_4", &secret, &[], b"{}").await,
+        Delivery::TooLarge
+    );
+    assert_eq!(receiver.seen.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn redirects_are_not_followed() {
+    let app = Router::new().route(
+        "/hook",
+        post(|| async {
+            (
+                StatusCode::TEMPORARY_REDIRECT,
+                [("location", "http://127.0.0.1:9/")],
+            )
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let secret = Secret::parse(&format!("whsec_{}", STANDARD.encode([3u8; 32]))).unwrap();
+    let error = Sender::loopback()
+        .post(&format!("http://{address}/hook"), "m", &secret, &[], b"{}")
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("307"), "{error}");
+}

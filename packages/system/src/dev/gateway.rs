@@ -226,6 +226,8 @@ pub fn ensure_profiles(layout: &Layout) -> Result<()> {
         ("claude-subscription", "claude-subscription.profile.yaml"),
         ("openrouter", "openrouter.profile.yaml"),
         ("tuara", "tuara.profile.yaml"),
+        ("github-user", "github-user.profile.yaml"),
+        ("github-installation", "github-installation.profile.yaml"),
     ] {
         if !profiles
             .lines()
@@ -254,39 +256,56 @@ pub fn has_provider(layout: &Layout, name: &str) -> Result<bool> {
         .any(|line| line.split_whitespace().next() == Some(name)))
 }
 
-/// The developer's HOME and gcloud config directory, where the ADC file lives.
-fn adc_dirs() -> Result<(String, String)> {
+/// Local model credentials stay in OpenShell, which refreshes the authorized-user ADC grant.
+fn gcloud_config() -> Result<(String, String)> {
     let home = env::var("HOME").context("HOME is required for Google ADC")?;
     let config = env::var("CLOUDSDK_CONFIG").unwrap_or_else(|_| format!("{home}/.config/gcloud"));
     Ok((home, config))
 }
 
-/// The authorized-user grant in the developer's current ADC file.
-#[derive(serde::Deserialize)]
-struct Adc {
-    client_id: String,
-    client_secret: String,
-    refresh_token: String,
+/// Replace the gateway's ADC refresh material with the developer's current ADC.
+fn reseed_vertex(layout: &Layout) -> Result<()> {
+    let (_, config) = gcloud_config()?;
+    let adc: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::path::Path::new(&config).join("application_default_credentials.json"))
+            .context("Google ADC is missing; run `gcloud auth application-default login`")?,
+    )?;
+    let field = |name: &str| {
+        adc[name].as_str().map(str::to_owned).with_context(|| {
+            format!("Google ADC has no {name}; run `gcloud auth application-default login`")
+        })
+    };
+    let (client_id, client_secret, refresh_token) = (
+        field("client_id")?,
+        field("client_secret")?,
+        field("refresh_token")?,
+    );
+    cli_with(
+        layout,
+        &[
+            "provider",
+            "refresh",
+            "configure",
+            "vertex-local",
+            "--credential-key",
+            "GOOGLE_VERTEX_AI_TOKEN",
+            "--strategy",
+            "oauth2-refresh-token",
+            "--material",
+            &format!("client_id={client_id}"),
+            "--secret-material-env",
+            "client_secret=SUPABUILD_ADC_CLIENT_SECRET",
+            "--secret-material-env",
+            "refresh_token=SUPABUILD_ADC_REFRESH_TOKEN",
+        ],
+        &[
+            ("SUPABUILD_ADC_CLIENT_SECRET", &client_secret),
+            ("SUPABUILD_ADC_REFRESH_TOKEN", &refresh_token),
+        ],
+    )?;
+    Ok(())
 }
 
-fn current_adc() -> Result<Adc> {
-    let (_, config) = adc_dirs()?;
-    let path = std::path::Path::new(&config).join("application_default_credentials.json");
-    let text = std::fs::read_to_string(&path).with_context(|| {
-        format!(
-            "{} is missing; run `gcloud auth application-default login`",
-            path.display()
-        )
-    })?;
-    serde_json::from_str(&text).with_context(|| {
-        format!(
-            "{} is not an authorized-user grant; run `gcloud auth application-default login`",
-            path.display()
-        )
-    })
-}
-
-/// Local model credentials stay in OpenShell, which refreshes the authorized-user ADC grant.
 pub fn ensure_vertex(layout: &Layout) -> Result<bool> {
     let project =
         env::var("GOOGLE_CLOUD_PROJECT").unwrap_or_else(|_| "oss-tenant-team-systems".into());
@@ -311,41 +330,15 @@ pub fn ensure_vertex(layout: &Layout) -> Result<bool> {
             "--credential-key",
             "GOOGLE_VERTEX_AI_TOKEN",
         ];
-        if let Err(error) = cli(layout, &rotate) {
-            // A grant from before `gcloud auth application-default login` cannot
-            // refresh. Re-read the current ADC into the same provider (sandboxes
-            // stay attached), then rotate again.
-            eprintln!("==> Reload vertex-local from current ADC ({error:#})");
-            let adc = current_adc()?;
-            let client_id = format!("client_id={}", adc.client_id);
-            cli_with(
-                layout,
-                &[
-                    "provider",
-                    "refresh",
-                    "configure",
-                    "vertex-local",
-                    "--credential-key",
-                    "GOOGLE_VERTEX_AI_TOKEN",
-                    "--strategy",
-                    "oauth2-refresh-token",
-                    "--material",
-                    &client_id,
-                    "--secret-material-env",
-                    "client_secret=ADC_CLIENT_SECRET",
-                    "--secret-material-env",
-                    "refresh_token=ADC_REFRESH_TOKEN",
-                ],
-                &[
-                    ("ADC_CLIENT_SECRET", &adc.client_secret),
-                    ("ADC_REFRESH_TOKEN", &adc.refresh_token),
-                ],
-            )?;
+        if cli(layout, &rotate).is_err() {
+            // The stored grant expired (for example after `gcloud auth
+            // application-default login` again): re-seed it from the current ADC.
+            reseed_vertex(layout)?;
             cli(layout, &rotate)?;
         }
         return Ok(true);
     }
-    let (home, config) = adc_dirs()?;
+    let (home, config) = gcloud_config()?;
     if !std::path::Path::new(&config)
         .join("application_default_credentials.json")
         .is_file()

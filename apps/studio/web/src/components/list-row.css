@@ -1,8 +1,25 @@
-.list-row { border-radius: 12px; width: 100%; height: auto; min-height: 48px; padding: 12px 8px; justify-content: flex-start; gap: 12px; font-weight: 400; text-align: left; }
-.list-row-icon { display: flex; flex: 0 0 20px; justify-content: center; color: var(--text-secondary); }
-.list-row-content { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.list-row-title { white-space: normal; overflow-wrap: anywhere; }
-.list-row-subtitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--text-muted); }
-.list-row-trailing { flex: 0 0 auto; max-width: 35%; white-space: normal; text-align: right; font-size: 12px; color: var(--text-muted); }
+/* The row's content (icon) sits on the page edge; its hover fill bleeds
+   into the gutter by --space-2, like v1's list chrome (px-2 -mx-2). */
+.list-row {
+  width: calc(100% + 2 * var(--space-2));
+  height: auto;
+  min-height: var(--space-12);
+  margin-inline: calc(var(--space-2) * -1);
+  padding: var(--space-3) var(--space-2);
+  justify-content: flex-start;
+  gap: var(--space-3);
+  border-radius: var(--radius-control);
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
+  font-weight: var(--weight-regular);
+  text-align: left;
+}
+.list-row-icon { display: flex; flex: 0 0 var(--space-5); justify-content: center; color: var(--text-muted); }
+.list-row-content { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--space-0_5); }
+.list-row-title { font-weight: var(--weight-medium); white-space: normal; overflow-wrap: anywhere; }
+.list-row-subtitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-meta); line-height: var(--text-meta--line-height); color: var(--text-muted); }
+.list-row-trailing { flex: 0 0 auto; max-width: 35%; white-space: normal; text-align: right; font-size: var(--text-meta); line-height: var(--text-meta--line-height); color: var(--text-muted); }
 
 .list-row-single-line .list-row-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* v1 list rows hover on the opaque soft fill, not the translucent ghost hover. */
+.list-row:hover { background: var(--hover-solid); }

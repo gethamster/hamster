@@ -1,0 +1,15 @@
+<!doctype html><html><body><div id="root"></div><script type="module">
+  // Visual fixture for MessageBubble: another person, your own message and an assistant reply.
+  // ?theme=dark renders the dark theme.
+  import '/src/index.css';
+  import React from 'react';
+  import { createRoot } from 'react-dom/client';
+  import { MessageBubble } from '/src/components/MessageBubble.tsx';
+  if (new URLSearchParams(location.search).get('theme') === 'dark') document.documentElement.classList.add('dark');
+  const h = React.createElement;
+  createRoot(document.getElementById('root')).render(h('main', { style: { maxWidth: '42rem', margin: '0 auto', padding: '32px 16px', minHeight: '100vh', boxSizing: 'border-box' } },
+    h(MessageBubble, { author: 'Local Founder' }, 'Can you add a greet.py with a pytest suite?'),
+    h(MessageBubble, { author: 'You', outgoing: true }, 'Yes, and keep the tests under tests/.'),
+    h(MessageBubble, { author: 'Chief', assistant: true }, 'Added greet.py with a greet(name) function and tests/test_greet.py covering the default and a custom name. Both tests pass.'),
+  ));
+</script></body></html>

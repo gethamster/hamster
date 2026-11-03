@@ -8,6 +8,7 @@ pub(crate) mod graph;
 #[cfg(test)]
 mod lifecycle_smoke;
 pub(crate) mod okf;
+pub(crate) mod request_scope;
 mod retrieval;
 mod selection;
 pub(crate) mod storage;

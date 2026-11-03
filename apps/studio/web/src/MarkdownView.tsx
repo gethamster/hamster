@@ -15,11 +15,13 @@ function inline(parts: Inline[]): ReactNode[] {
   });
 }
 
-/** Read-only OKF Markdown. Raw HTML is never interpreted; agents author the files. */
-export function MarkdownView({ content, showFrontmatter = true }: { content: string; showFrontmatter?: boolean }) {
+/** Read-only OKF Markdown. Raw HTML is never interpreted; agents author the files.
+ * `compact` renders a snippet (agent progress, questions) at UI body size instead of as a document. */
+export function MarkdownView({ content, showFrontmatter = true, compact = false }: { content: string; showFrontmatter?: boolean; compact?: boolean }) {
   const { meta, body } = splitFrontmatter(content);
   const blocks = markdownBlocks(body);
-  return <article className="markdown-view">
+  const Root = compact ? "div" : "article";
+  return <Root className={compact ? "markdown-view markdown-view-compact" : "markdown-view"}>
     {showFrontmatter && meta.length > 0 && <dl className="markdown-frontmatter">
       {meta.map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}
     </dl>}
@@ -39,5 +41,5 @@ export function MarkdownView({ content, showFrontmatter = true }: { content: str
         default: return <p key={index}>{inline(block.inline)}</p>;
       }
     })}
-  </article>;
+  </Root>;
 }

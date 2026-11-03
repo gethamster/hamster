@@ -1,13 +1,13 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "./styles/shadcn-tailwind.css";
-@import "@fontsource-variable/geist";
 
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
+  /* One family for headings and body: the system stack, as on Studio main. */
+  --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-heading: var(--font-sans);
-  --font-sans: "Geist Variable", sans-serif;
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -22,6 +22,9 @@
   --color-chart-2: var(--chart-2);
   --color-chart-1: var(--chart-1);
   --color-ring: var(--ring);
+  --color-hover: var(--hover);
+  --color-hover-solid: var(--hover-solid);
+  --color-hover-secondary: var(--hover-secondary);
   --color-input: var(--input);
   --color-border: var(--border);
   --color-destructive: var(--destructive);
@@ -39,17 +42,135 @@
   --color-card: var(--card);
   --color-foreground: var(--foreground);
   --color-background: var(--background);
-  --radius-sm: calc(var(--radius) * 0.6);
-  --radius-md: calc(var(--radius) * 0.8);
+  /* Studio v1 radius scale: offsets from --radius, not multiples. */
+  --radius-xs: calc(var(--radius) - 6px);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) * 1.4);
-  --radius-2xl: calc(var(--radius) * 1.8);
-  --radius-3xl: calc(var(--radius) * 2.2);
-  --radius-4xl: calc(var(--radius) * 2.6);
+  --radius-xl: calc(var(--radius) + 2px);
+  --radius-2xl: calc(var(--radius) + 10px);
+  --radius-3xl: calc(var(--radius) + 14px);
+  --radius-4xl: calc(var(--radius) + 18px);
+}
+
+/* Studio scale. Every size, gap, radius and control height in the app CSS
+   resolves to one of these. Tailwind utilities read the same values
+   (text-title, text-meta, rounded-control, bg-hover, md:, ...). */
+@theme static {
+  /* Type: page title, section heading, reading prose, UI body, meta, label. */
+  --text-title: 1.875rem;
+  --text-title--line-height: 2.25rem;
+  --text-title--font-weight: 600;
+  --text-title-compact: 1.5rem;
+  --text-title-compact--line-height: 2rem;
+  --text-heading: 1.125rem;
+  --text-heading--line-height: 1.75rem;
+  --text-heading--font-weight: 600;
+  --text-prose: 1rem;
+  --text-prose--line-height: 1.75rem;
+  --text-body: 0.875rem;
+  --text-body--line-height: 1.25rem;
+  --text-meta: 0.75rem;
+  --text-meta--line-height: 1rem;
+  /* TSX writes text-sm / text-xs: the `cn` merger only knows Tailwind's default size
+     names and drops text-body / text-meta beside a colour class. So those two names
+     read the role tokens here, and a change to --text-body or --text-meta reaches them. */
+  --text-sm: var(--text-body);
+  --text-sm--line-height: var(--text-body--line-height);
+  --text-xs: var(--text-meta);
+  --text-xs--line-height: var(--text-meta--line-height);
+  --text-label: 0.6875rem;
+  --text-label--line-height: 1rem;
+  --text-label--letter-spacing: 0.05em;
+  --text-label--font-weight: 500;
+
+  /* 4px spacing grid (Tailwind's default --spacing); CSS files use --space-*. */
+  --spacing: 0.25rem;
+
+  /* Controls. 32px is the default control; nav rows are 28px like v1. */
+  --height-control-xs: 1.5rem;
+  --height-control-sm: 1.75rem;
+  --height-control: 2rem;
+  --height-control-lg: 2.25rem;
+  /* Settings cards (.card-surface): rows and forms inset by one edge and share a row height. */
+  --card-inset: var(--space-4);
+  --card-row-min: var(--space-12);
+
+  /* Shapes (interface-design rule): buttons, pickers, chips, badges, compact
+     controls, segmented tabs and the composer are pills (--radius-pill);
+     nav rows, list rows, menu rows and code blocks use --radius-control;
+     cards, panels and popover surfaces use --radius-panel. */
+  --radius-control: var(--radius-md);
+  --radius-panel: var(--radius-xl);
+  --radius-pill: 9999px;
+  --radius-bubble: 20px;
+
+  /* Motion (v1): colour transitions 150ms on Tailwind's standard curve;
+     the segmented control eases out. Enter/exit animations are tw-animate's 150ms. */
+  --duration-fast: 150ms;
+  --duration-base: 200ms;
+  --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-out: cubic-bezier(0, 0, 0.2, 1);
+
+  /* Breakpoints: sm stacks single-column, md swaps the sidebar for the
+     drawer, lg widens page gutters. Plain CSS repeats these literals in
+     @media (600px, 800px, 1024px): custom properties can't be used there. */
+  --breakpoint-sm: 37.5rem;
+  --breakpoint-md: 50rem;
+  --breakpoint-lg: 64rem;
+}
+
+:root {
+  --space-0_5: calc(var(--spacing) * 0.5);
+  --space-1: calc(var(--spacing) * 1);
+  --space-1_5: calc(var(--spacing) * 1.5);
+  --space-2: calc(var(--spacing) * 2);
+  --space-3: calc(var(--spacing) * 3);
+  --space-4: calc(var(--spacing) * 4);
+  --space-5: calc(var(--spacing) * 5);
+  --space-6: calc(var(--spacing) * 6);
+  --space-8: calc(var(--spacing) * 8);
+  --space-10: calc(var(--spacing) * 10);
+  --space-12: calc(var(--spacing) * 12);
+  --space-16: calc(var(--spacing) * 16);
+
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+
+  /* WCAG 2.2 target size: 24px minimum, 44px on touch. */
+  --target-min: 24px;
+
+  /* App shell (Studio v1 inset layout). */
+  --shell-inset: var(--space-2);
+  --page-gutter: var(--space-4);
+  --page-header-top: var(--space-12);
+
+  /* Overlay surfaces (v1 popover: shadow-md, 1px border, ~4px inset). The trigger
+     offset is a React prop, so it lives in components/overlay.ts. */
+  --shadow-overlay: 0 4px 6px -1px rgb(0 0 0 / 10%), 0 2px 4px -2px rgb(0 0 0 / 10%);
+  --overlay-padding: var(--space-1);
+
+  /* The section-heading recipe (18/28 semibold, heading family) as one `font`
+     value; CSS rules use `font: var(--font-section-heading)`, markup uses
+     .panel-title-typography or the text-heading utility. */
+  --font-section-heading: var(--weight-semibold) var(--text-heading) / var(--text-heading--line-height) var(--font-heading);
+}
+@media (pointer: coarse) {
+  :root { --target-min: 44px; }
+}
+@media (max-width: 1023px) {
+  :root { --page-header-top: var(--space-4); }
+}
+@media (max-width: 600px) {
+  :root { --page-gutter: var(--space-3); }
+}
+@media (min-width: 1024px) {
+  :root { --page-gutter: var(--space-8); }
 }
 
 /* Core palette from Hamster Studio: apps/web/styles/shadcn-ui.css.
-   Studio uses opaque hover/border aliases and visible info-colored focus. */
+   Studio v1 hover layers; visible info-colored focus (v1 hides it). */
 :root {
   color-scheme: light;
   --color-white: oklch(1 0 0);
@@ -69,12 +190,11 @@
   --muted-foreground: oklch(0.374 0.01 67.558); /* stone-700 */
   --accent: var(--secondary);
   --accent-foreground: oklch(0.216 0.006 56.043); /* stone-900 */
-  /* Use Studio’s opaque soft-fill twin instead of blended hover layers. */
-  --hover: var(--hover-solid);
+  /* v1 hover: translucent ink so it reads the same over any surface. */
+  --hover: color-mix(in oklab, black 4%, transparent);
   /* Opaque twin of --muted so chips match hovered-card fills. */
   --hover-solid: var(--muted);
-  /* Studio keeps hover surfaces opaque. */
-  --hover-secondary: var(--secondary);
+  --hover-secondary: color-mix(in oklab, black 4%, var(--secondary));
   --destructive: oklch(0.577 0.245 27.325);
   --destructive-foreground: var(--color-white);
   --success: oklch(0.62 0.19 145);
@@ -82,7 +202,8 @@
   --info: oklch(0.55 0.2 255);
   --border: oklch(0.923 0.003 48.717); /* stone-200 */
   --input: oklch(0.923 0.003 48.717); /* stone-200 */
-  --ring: var(--info);
+  /* Never blue: Studio has no focus ring, so any vendored ring utility stays neutral. */
+  --ring: var(--stroke-strong);
   --chart-1: oklch(0.646 0.222 41.116);
   --chart-2: oklch(0.6 0.118 184.704);
   --chart-3: oklch(0.398 0.07 227.392);
@@ -95,7 +216,7 @@
   --sidebar-accent: var(--muted);
   --sidebar-accent-foreground: oklch(0.216 0.006 56.043); /* stone-900 */
   --sidebar-border: oklch(0.923 0.003 48.717); /* stone-200 */
-  --sidebar-ring: var(--info);
+  --sidebar-ring: var(--stroke-strong);
   --stone-950: oklch(0.147 0.004 49.25);
   --stone-940: oklch(0.167 0.01 51);
   --stone-925: oklch(0.185 0.01 53);
@@ -112,16 +233,14 @@
   --neutral-700: oklch(0.371 0 0); /* Tailwind neutral-700 */
 
   /* Studio surface roles map to Studio’s named palette. */
-  --surface-canvas: var(--secondary);
+  /* v1: the sidebar and the canvas around the inset page share one surface. */
+  --surface-canvas: var(--sidebar);
   --surface-navigation: var(--sidebar);
   --surface-page: var(--background);
-  --surface-edge: oklch(0.978 0.001 106.423);
   --surface-panel: var(--card);
   --surface-control: var(--popover);
-  --surface-hover: var(--hover-solid);
-  --surface-subtle: color-mix(in oklch, var(--surface-panel) 65%, var(--surface-hover));
+  --surface-subtle: color-mix(in oklch, var(--surface-panel) 65%, var(--hover-solid));
   --surface-selected: var(--secondary);
-  --control-hover: var(--hover-solid);
   --text-primary: var(--foreground);
   --text-secondary: var(--secondary-foreground);
   --text-muted: var(--muted-foreground);
@@ -131,8 +250,10 @@
   --action-primary: var(--primary);
   --action-foreground: var(--primary-foreground);
   --destructive-surface: var(--secondary);
-  --destructive-hover: var(--hover-solid);
   --action-hover: var(--stone-900);
+  /* One modal scrim for the settings dialog, the mobile drawer and the message dialog:
+     the page behind drops to half so the modal is plainly the foreground. */
+  --scrim: oklch(0 0 0 / 50%);
 }
 
 .dark {
@@ -152,9 +273,9 @@
   --muted-foreground: oklch(0.705 0 0);
   --accent: var(--neutral-980);
   --accent-foreground: oklch(0.985 0 0);
-  --hover: var(--hover-solid);
+  --hover: color-mix(in oklab, white 8%, transparent);
   --hover-solid: var(--muted);
-  --hover-secondary: var(--secondary);
+  --hover-secondary: color-mix(in oklab, white 8%, var(--secondary));
   --destructive: oklch(0.704 0.191 22.216);
   --destructive-foreground: var(--color-white);
   --success: oklch(0.72 0.19 145);
@@ -162,7 +283,7 @@
   --info: oklch(0.65 0.2 255);
   --border: var(--neutral-970);
   --input: var(--neutral-970);
-  --ring: var(--info);
+  --ring: var(--stroke-strong);
   --chart-1: oklch(0.488 0.243 264.376);
   --chart-2: oklch(0.696 0.17 162.48);
   --chart-3: oklch(0.769 0.188 70.08);
@@ -176,18 +297,15 @@
   --sidebar-accent: var(--muted);
   --sidebar-accent-foreground: oklch(0.985 0 0);
   --sidebar-border: var(--border);
-  --sidebar-ring: var(--info);
+  --sidebar-ring: var(--stroke-strong);
 
-  --surface-canvas: var(--secondary);
+  --surface-canvas: var(--sidebar);
   --surface-navigation: var(--sidebar);
   --surface-page: var(--background);
-  --surface-edge: oklch(0.184 0 0);
   --surface-panel: var(--card);
   --surface-control: var(--popover);
-  --surface-hover: var(--hover-solid);
-  --surface-subtle: color-mix(in oklch, var(--surface-panel) 65%, var(--surface-hover));
+  --surface-subtle: color-mix(in oklch, var(--surface-panel) 65%, var(--hover-solid));
   --surface-selected: var(--secondary);
-  --control-hover: var(--hover-solid);
   --text-primary: var(--foreground);
   --text-secondary: var(--secondary-foreground);
   --text-muted: var(--muted-foreground);
@@ -197,148 +315,157 @@
   --action-primary: var(--primary);
   --action-foreground: var(--primary-foreground);
   --destructive-surface: var(--secondary);
-  --destructive-hover: var(--hover-solid);
   --action-hover: var(--foreground);
 }
 
 @layer base {
   * {
     @apply border-border;
-    outline: none;
-  }
-  body {
-    @apply bg-background text-foreground;
   }
   html {
     @apply font-sans;
   }
-}
-
-/* Keyboard focus uses the existing surface treatment, never an outer ring. */
-:where(a, summary, select):focus-visible {
-  background-color: var(--surface-hover);
-}
-button:focus-visible {
-  opacity: 0.75;
-}
-:where(input, textarea, select):focus-visible {
-  border-color: var(--stroke-strong);
-}
-@layer base {
   body {
+    @apply bg-background text-foreground;
     margin: 0;
-    font-family:
-      ui-sans-serif,
-      -apple-system,
-      BlinkMacSystemFont,
-      "Segoe UI",
-      sans-serif;
-    font-size: 14px;
+    font-size: var(--text-body);
+    line-height: var(--text-body--line-height);
     -webkit-font-smoothing: antialiased;
+  }
+  h1, h2, h3 {
+    font-family: var(--font-heading);
   }
   button,
   a,
   input {
     -webkit-tap-highlight-color: transparent;
   }
-  button {
-    cursor: pointer;
+  /* v1 keeps the default arrow on interactive UI (base.css). */
+  :where(a, button, summary, label, select, option, [role="button"], [role="link"], [role="menuitem"],
+    [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"], [role="tab"], [role="checkbox"],
+    [role="radio"], [role="switch"], [role="combobox"], input[type="button"], input[type="submit"],
+    input[type="checkbox"], input[type="radio"], input[type="file"]),
+  ::file-selector-button {
+    cursor: default;
   }
 }
+
+/* Motion: v1 uses Tailwind's transition-colors (150ms standard curve);
+   reduced motion drops non-essential movement. */
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+
+/* Overlay motion, after v1's shadcn feel, through Base UI's
+   data-starting-style / data-ending-style: enter eases out over
+   --duration-base, exit is quicker. Uses the individual `scale` and
+   `translate` properties so each popup keeps its own positioning transform.
+   Modal dialogs (Settings, the mobile drawer, the thread-message dialog) and
+   their backdrops have no motion: they appear and disappear instantly. */
+.overlay-surface,
+.action-feedback {
+  transition-property: opacity, scale, translate;
+  transition-duration: var(--duration-base);
+  transition-timing-function: var(--ease-out);
+}
+:is(.overlay-surface, .action-feedback)[data-ending-style] {
+  transition-duration: var(--duration-fast);
+  transition-timing-function: var(--ease-standard);
+}
+/* Popovers, menus and selects fade and slide 4px away from their anchor side. */
+.overlay-surface:is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+  &[data-side="bottom"] { translate: 0 calc(var(--space-1) * -1); }
+  &[data-side="top"] { translate: 0 var(--space-1); }
+  &[data-side="left"], &[data-side="inline-start"] { translate: var(--space-1) 0; }
+  &[data-side="right"], &[data-side="inline-end"] { translate: calc(var(--space-1) * -1) 0; }
+}
+/* Toasts drop in from the top-centre viewport. */
+.action-feedback:is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+  translate: 0 calc(var(--space-2) * -1);
+}
+
+/* No focus outline or ring anywhere (Hamster Studio base.css). Keyboard focus
+   on controls you tab to shows as the same quiet surface change as
+   interaction: buttons take their hover fill (ui/button.tsx), other focusable
+   rows, links and native selects take --hover. Text fields already show a
+   caret, so focus only steps their border one notch (--stroke-hover), like
+   v1's inputs; never --stroke-strong. */
+:focus,
+:focus-visible {
+  outline: none;
+}
+:where(a, summary, select, [role="tab"], [role="option"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]):focus-visible {
+  background-color: var(--hover);
+}
+:where(input:not([type="checkbox"], [type="radio"]), textarea):focus {
+  border-color: var(--stroke-hover);
+}
+
 .app-shell {
+  /* Holds the page card's inset margin inside, so it can't collapse through and scroll the window. */
+  display: flow-root;
   min-height: 100svh;
   background: var(--surface-canvas);
   color: var(--text-primary);
 }
-.app-header {
-  height: 68px;
-  padding: 0 32px;
-  border-bottom: 1px solid var(--stroke-default);
-  display: flex;
-  gap: 20px;
-  align-items: center;
-}
-.wordmark {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 16px;
-  font-weight: 650;
-  letter-spacing: -0.4px;
-  text-decoration: none;
-  color: inherit;
-}
-.header-slash {
-  color: var(--text-muted);
-  font-weight: 300;
-  font-size: 21px;
-}
-.header-page {
-  font-size: 13px;
-  color: var(--text-secondary);
-}
-.demo-badge {
-  margin-left: auto;
-  border-radius: 5px;
-  font-size: 10px;
-  letter-spacing: 0.4px;
-  font-weight: 500;
-  text-transform: uppercase;
-}
-.demo-note {
-  color: var(--text-muted);
-  font-size: 11px;
-  margin-left: -12px;
-}
-.sidebar-footer {
-  font-size: 11px;
-  color: var(--text-muted);
-  margin-top: 30px;
-}
 .empty-list {
   text-align: center;
   color: var(--text-muted);
-  padding: 45px 0;
+  padding: var(--space-12) 0;
 }
 .empty-list p {
-  margin-bottom: 16px;
+  margin-bottom: var(--space-4);
 }
 .thread-detail {
   margin: auto;
 }
-@media (max-width: 700px) {
-  .app-header {
-    height: 60px;
-    padding: 0 20px;
-    gap: 14px;
-  }
-}
 
+/* Segmented control: pill items, the active one on a soft fill, the rest
+   muted. Labels sit on the page edge and fills bleed into the gutter. */
 .page-tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: 3px;
-  margin: 18px 0;
+  gap: var(--space-1);
+  margin: var(--space-4) 0;
+  margin-inline-start: calc(var(--space-3) * -1);
 }
 .page-tabs button {
-  border-radius: 9999px;
-  font-size: 12px;
+  height: var(--height-control);
+  min-height: var(--target-min);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-pill);
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
+  font-weight: var(--weight-medium);
+  transition: color var(--duration-fast) var(--ease-out), background-color var(--duration-fast) var(--ease-out), transform var(--duration-fast) var(--ease-out);
+}
+.page-tabs button:active { transform: scale(0.97); }
+.page-tabs button[aria-pressed="false"] {
+  color: var(--text-muted);
+}
+.page-tabs button[aria-pressed="false"]:hover {
+  background: transparent;
+  color: var(--text-primary);
 }
 .search-input {
   position: relative;
   width: 280px;
   max-width: 100%;
 }
-.list-description {
-  color: var(--text-muted);
-  margin: 8px 0 28px;
-  font-size: 13px;
-}
-@media (max-width: 540px) {
+@media (max-width: 600px) {
   .page-actions:has(.search-input),
   .search-input {
     width: 100%;
   }
+  /* Phones: a tighter pill keeps the thread filters on one row at 390px. */
+  .page-tabs { margin-inline-start: calc(var(--space-2) * -1); }
+  .page-tabs button { padding: 0 var(--space-2); }
 }
 
 input:not([type="checkbox"]):not([type="radio"]),
