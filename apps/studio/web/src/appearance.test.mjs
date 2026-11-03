@@ -80,3 +80,16 @@ test('storage write failures report unsuccessful persistence while applying appe
   assert.equal(setAppearance('dark', env.window, env.document), false)
   assert.ok(env.classes.has('dark'))
 })
+
+test('theme-color tags follow the applied theme, including a forced one', () => {
+  const env = environment('dark', false)
+  const metas = [{ media: '(prefers-color-scheme: light)', content: '#fafaf9' }, { media: '(prefers-color-scheme: dark)', content: '#141414' }]
+  env.document.querySelectorAll = selector => selector === 'meta[name="theme-color"]' ? metas : []
+  initializeAppearance(env.window, env.document)
+  assert.deepEqual(metas.map(meta => meta.content), ['#141414', '#141414'])
+  setAppearance('light', env.window, env.document)
+  assert.deepEqual(metas.map(meta => meta.content), ['#fafaf9', '#fafaf9'])
+  env.query.matches = true
+  setAppearance('system', env.window, env.document)
+  assert.deepEqual(metas.map(meta => meta.content), ['#141414', '#141414'])
+})

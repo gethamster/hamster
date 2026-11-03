@@ -287,13 +287,13 @@ pub async fn enroll(
         app.config.sandbox_resource_profile,
     )
     .await?;
-    // The owner places thread and team environments only from these templates.
-    for placement in &app.config.owner_placements {
+    // The owner places thread, project thread and team environments only from these templates.
+    for placement in app.config.placements() {
         crate::templates::converge_named(
             &mut client,
             &binding,
-            &placement.template,
-            &placement.image,
+            placement.template,
+            placement.image,
             placement.resources,
         )
         .await?;
@@ -387,8 +387,8 @@ pub async fn remove(
         app.config.sandbox_resource_profile,
     )
     .await?;
-    for placement in &app.config.owner_placements {
-        crate::templates::remove_named(&mut client, &binding, &placement.template).await?;
+    for placement in app.config.placements() {
+        crate::templates::remove_named(&mut client, &binding, placement.template).await?;
     }
     membership::remove_members(&mut client, &binding, app.config.deployment_profile).await?;
     client
@@ -631,7 +631,17 @@ mod tests {
 
     #[tokio::test]
     async fn authenticated_enrollment_is_durable_idempotent_and_scoped() {
-        let fixture = crate::test_fixture::fixture().await;
+        let mut fixture = crate::test_fixture::fixture().await;
+        let project = crate::config::test_project_placement(uuid::Uuid::new_v4());
+        fixture.app.config = std::sync::Arc::new(
+            fixture
+                .app
+                .config
+                .as_ref()
+                .clone()
+                .with_project_placements(vec![project.clone()]),
+        );
+        let project_key = format!("tenant-c/{}", project.template);
         let key_path = fixture._dir.path().join("server.key");
         let output = std::process::Command::new("openssl")
             .args([
@@ -751,6 +761,16 @@ mod tests {
         );
 
         assert_eq!(first["workload_template"], "system-agent");
+        let project_workload = fixture.state.templates.lock().await[&project_key]
+            .spec
+            .clone()
+            .and_then(|spec| spec.workload)
+            .expect("enrollment converges the project template");
+        assert_eq!(project_workload.image, project.image);
+        assert_eq!(
+            project_workload.resources,
+            Some(fixture.app.config.owner_placements[0].resources.resources())
+        );
         assert_eq!(first["workload_template_version"], "1");
         assert_eq!(
             first["sandbox_image"],
@@ -1050,6 +1070,15 @@ mod tests {
                 .await
                 .contains_key(template_key),
             "owned template must be removed before workspace"
+        );
+        assert!(
+            !fixture
+                .state
+                .templates
+                .lock()
+                .await
+                .contains_key(&project_key),
+            "project templates are removed with the workspace"
         );
         assert_eq!(
             app.oneshot(call("DELETE", &token, &json!({})))

@@ -12,6 +12,7 @@ use super::{
     layout::{Layout, TENANT, ports},
     secrets::{private_dir, private_file},
 };
+use crate::snapshot::Registry;
 use anyhow::{Context, Result, bail};
 use serde_json::json;
 use std::{env, path::Path, process::Command, time::Duration};
@@ -43,7 +44,7 @@ pub fn write_config(layout: &Layout, minion_image: &str, workspace_image: &str) 
     let policy = identity("SYSTEM_POLICY_IDENTITY_FILE")?;
     private_dir(&layout.path("access-state"))?;
     let tls = layout.path("tls");
-    let config = json!({
+    let mut config = json!({
         "deployment_profile": "local",
         "instance_id": TENANT,
         "listen": format!("127.0.0.1:{}", ports::SANDBOX_ACCESS),
@@ -71,10 +72,21 @@ pub fn write_config(layout: &Layout, minion_image: &str, workspace_image: &str) 
         "admin_client_cert_file": tls.join("operator/tls.crt"),
         "admin_client_key_file": tls.join("operator/tls.key"),
     });
+    add_project_placements(layout, &mut config)?;
     private_file(
         &layout.path("access.json"),
         &serde_json::to_vec_pretty(&config)?,
     )
+}
+
+/// Adds the per-project snapshot templates from `snapshots.json`, when that file exists.
+fn add_project_placements(layout: &Layout, config: &mut serde_json::Value) -> Result<()> {
+    let path = layout.path("snapshots.json");
+    if path.is_file() {
+        config["project_placements"] =
+            serde_json::Value::Array(Registry::load(&path)?.placements());
+    }
+    Ok(())
 }
 
 /// A Google ID token for the dev provisioner, minted by the developer's gcloud sign-in.
@@ -147,4 +159,53 @@ pub fn ready() -> bool {
         .ok()
         .and_then(|client| client.get(format!("{}/ready", origin())).send().ok())
         .is_some_and(|response| response.status().is_success())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::snapshot::Entry;
+    use std::path::PathBuf;
+    use uuid::Uuid;
+
+    fn layout(state: &Path) -> Layout {
+        Layout {
+            system: PathBuf::new(),
+            adam_override: None,
+            state: state.to_path_buf(),
+            openshell: PathBuf::new(),
+            openshell_gateway: PathBuf::new(),
+        }
+    }
+
+    #[test]
+    fn project_placements_follow_the_registry_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let layout = layout(directory.path());
+        let mut config = json!({"deployment_profile": "local"});
+        add_project_placements(&layout, &mut config).unwrap();
+        assert!(config.get("project_placements").is_none());
+
+        let project = Uuid::from_u128(9);
+        Registry::default()
+            .with_entry(Entry {
+                project,
+                template: crate::snapshot::template_name(project),
+                image: "sha256:abc".into(),
+                fingerprint: "0".repeat(64),
+                base: "sha256:base".into(),
+                repo: None,
+                allow_dirty: false,
+                push: None,
+            })
+            .save(&layout.path("snapshots.json"))
+            .unwrap();
+        add_project_placements(&layout, &mut config).unwrap();
+        assert_eq!(
+            config["project_placements"],
+            json!([{"project": project.to_string(),
+                    "template": crate::snapshot::template_name(project),
+                    "image": "sha256:abc"}])
+        );
+    }
 }

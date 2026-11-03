@@ -324,6 +324,7 @@
   }
   html {
     @apply font-sans;
+    touch-action: manipulation;
   }
   body {
     @apply bg-background text-foreground;

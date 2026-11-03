@@ -286,6 +286,8 @@ fn owner(layout: &Layout, _secrets: &Secrets, artifacts: &Artifacts) -> Command 
         .arg("--workspace-policy")
         .arg(layout.path("policies/team-workspace.yaml"))
         .args(["--model-provider", "vertex-local"])
+        .arg("--snapshots")
+        .arg(layout.path("snapshots.json"))
         .args([
             "--workspace-image-revision",
             &artifacts.workspace_image,
@@ -375,6 +377,8 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     let secrets = secrets::ensure(layout)?;
     secrets::write_runtime_files(layout, &secrets)?;
     let artifacts = build::all(layout)?;
+    // Snapshots are built on the thread image; place none on an old one.
+    crate::snapshot::rebuild_stale(&layout.path("snapshots.json"), &artifacts.minion_image)?;
     let mut vite = web(layout)?;
     eprintln!("==> Start Postgres and RustFS");
     services::ensure_all(layout, &secrets)?;

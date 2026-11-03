@@ -21,6 +21,10 @@
   --field-line-height: var(--text-meta--line-height);
   gap: var(--space-1_5);
 }
+/* 16px (--text-prose) keeps iOS Safari from zooming the page when the field gains focus. */
+@media (pointer: coarse) {
+  .field-shell { --field-font-size: var(--text-prose); }
+}
 .field-shell > input,
 .field-shell > textarea {
   display: block;

@@ -12,6 +12,8 @@ for project in hello calculator notes; do
   cargo test --locked --manifest-path "examples/local-projects/$project/Cargo.toml" --target-dir "${CARGO_TARGET_DIR:-$repo_root/target}/examples"
   cargo build --locked --manifest-path "examples/local-projects/$project/Cargo.toml" --target-dir "${CARGO_TARGET_DIR:-$repo_root/target}/examples"
 done
+npm ci --prefix examples/local-projects/hello-node --no-audit --no-fund
+npm test --prefix examples/local-projects/hello-node
 export SYSTEM_EXAMPLE_BIN_DIR="${CARGO_TARGET_DIR:-$repo_root/target}/examples/debug"
 cargo test --locked -- --include-ignored
 cargo clippy --locked --all-targets -- -D warnings
