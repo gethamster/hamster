@@ -379,6 +379,8 @@ async fn metered_stream(
     auth: adam_protocol::SessionAuthContext,
     original: Policy,
 ) -> ModelResult<ModelStream> {
+    let mut observation =
+        crate::telemetry::inference::Observation::new(model.provider(), model.model_id(), &scope);
     if !["bounded_calls", "strict_tokens"].contains(&original.kind.as_str()) {
         return Err(error("Unknown native budget policy"));
     }
@@ -411,6 +413,7 @@ async fn metered_stream(
     let request_hash = format!("{:x}", Sha256::digest(&bytes));
     let receipt=StudioClient::broker_execute("budget.reserve",json!({"scope":scope,"callId":call_id,"requestHash":request_hash,"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":input,"requestedOutputTokens":request.max_output_tokens.unwrap_or(original.max_tokens).min(original.max_tokens)})).await.map_err(error)?;
     let max_bytes = reserved_output_bytes(&receipt, &call_id, &original)?;
+    observation.admitted(&call_id);
     if model.provider() == "google.vertex.chat" {
         request.max_output_tokens = Some(
             receipt["outputTokens"]
@@ -433,7 +436,10 @@ async fn metered_stream(
     } else {
         model.stream(request).await?
     };
+    observation.headers();
+    observation.outcome("cancelled");
     let state = StreamState {
+        observation,
         accounting_model: model.clone(),
         strict,
         inner,
@@ -450,13 +456,23 @@ async fn metered_stream(
             if state.ended {
                 return None;
             }
+            state.observation.polling();
             let part = tokio::select! {part=state.inner.next()=>part,_=state.abort.cancelled()=>Some(Err(ModelError::Aborted))};
+            let content = matches!(&part, Some(Ok(ModelStreamPart::TextDelta { delta, .. })) if !delta.is_empty());
+            state.observation.received(content);
+            if part.is_none() {
+                state.observation.outcome("incomplete");
+            }
             let part = part?;
+            if part.is_err() {
+                state.observation.outcome("failed");
+            }
             if let Ok(ref item) = part {
                 state.bytes = state
                     .bytes
                     .saturating_add(serde_json::to_vec(item).map_or(u64::MAX, |v| v.len() as u64));
                 if state.bytes > state.max_bytes {
+                    state.observation.outcome("failed");
                     state.abort.cancel();
                     state.ended = true;
                     return Some((
@@ -465,6 +481,7 @@ async fn metered_stream(
                     ));
                 }
                 if let ModelStreamPart::Finish { .. } = item {
+                    state.observation.outcome("failed");
                     let usage = state.accounting_model.verified_terminal_usage(item);
                     if state.strict && usage.is_none() {
                         state.ended = true;
@@ -509,7 +526,10 @@ async fn metered_stream(
                         Ok(receipt)
                             if receipt["callId"] == state.call_id
                                 && receipt["bytesSettled"] == true
-                                && (usage.is_none() || receipt["settled"] == true) => {}
+                                && (usage.is_none() || receipt["settled"] == true) =>
+                        {
+                            state.observation.outcome("completed");
+                        }
                         Ok(_) => {
                             return Some((
                                 Err(error("Model usage settlement was not confirmed")),
@@ -562,6 +582,7 @@ async fn settle_receipt(receipt: Value) -> anyhow::Result<Value> {
 }
 
 struct StreamState {
+    observation: crate::telemetry::inference::Observation,
     accounting_model: SharedModel,
     strict: bool,
     inner: ModelStream,

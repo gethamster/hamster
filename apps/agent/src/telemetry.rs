@@ -61,3 +61,5 @@ pub fn integration() -> adam::Export {
         Err(_) => adam::instrumentation::disable_instrumentation(),
     }
 }
+
+pub(crate) mod inference;
