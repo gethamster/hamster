@@ -99,16 +99,16 @@ export function AgentConnections({ orgId }: { orgId: string }) {
             catch { if (mounted.current) setError('Could not copy the MCP server address.'); }
           }}><code className="min-w-0 truncate">{data.mcpUrl}</code>{copiedUrl ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}</Button>
         </div>
-        {adding && <div role="group" aria-label="Connect agent" className="settings-form-card grid gap-4">
-          {clients.length > 1 && <Choice label="Agent client" items={clients.map(item => ({ id: item.value, name: item.label }))} value={provider} disabled={busy} onValueChange={value => { if (!clients.some(client => client.value === value)) return; setProvider(value as AgentProvider); setAccess(null); setCopied(false); }} />}
-          {provider !== 'other' ? <p>Add this MCP server in {selected.label}, sign in to your instance, and authorize a project.</p> : <>
-            <Choice label="Project" items={projects} value={project?.id ?? ''} disabled={busy || !projects.length} empty={!projects.length ? 'No authorized projects' : undefined} onValueChange={value => { setProjectId(value); setAccess(null); }} />
-            <p>The agent can use your existing permissions in this project. Use a client that accepts a bearer token.</p>
-            {!access && <Button className="justify-self-start" disabled={busy || !project} onClick={() => { if (project) void act(() => saveAccess(() => createAgentAccess(project.id, provider))); }}>Create MCP access token</Button>}
-          </>}
+        {adding && <div role="group" aria-label="Connect agent" className="grid gap-4">
+          {!access && clients.length > 1 && <div className="w-72 max-w-full"><Choice label="Agent client" items={clients.map(item => ({ id: item.value, name: item.label }))} value={provider} disabled={busy} onValueChange={value => { if (!clients.some(client => client.value === value)) return; setProvider(value as AgentProvider); setCopied(false); }} /></div>}
+          {!access && (provider !== 'other' ? <p>Add this MCP server in {selected.label}, sign in to your instance, and authorize a project.</p> : <>
+            <div className="w-72 max-w-full"><Choice label="Project" items={projects} value={project?.id ?? ''} disabled={busy || !projects.length} empty={!projects.length ? 'No authorized projects' : undefined} onValueChange={setProjectId} /></div>
+            <p className="text-muted-foreground">The agent uses your permissions in this project.</p>
+            <Button className="justify-self-start" disabled={busy || !project} onClick={() => { if (project) void act(() => saveAccess(() => createAgentAccess(project.id, provider))); }}>Create token</Button>
+          </>)}
           {access && <div role="group" aria-label="New access token" className="grid gap-3">
-            <Field label="Access token"><Input type="password" readOnly autoComplete="off" value={access.token} /></Field>
-            <p>Copy this token into your MCP client. It is shown once and cleared when you leave this page.</p>
+            <div className="w-80 max-w-full"><Field label="Access token"><Input type="password" readOnly autoComplete="off" value={access.token} onFocus={event => event.currentTarget.select()} /></Field></div>
+            <p className="text-muted-foreground">Save this token now; you won't see it again.</p>
             <div className="flex flex-wrap gap-2">
               <Button variant="secondary" disabled={busy} onClick={() => void act(async () => {
                 try { await navigator.clipboard.writeText(access.token); if (mounted.current) setCopied(true); }

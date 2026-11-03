@@ -97,7 +97,7 @@ try {
     const instructions = initial.oauthClients.some(client => client.provider === provider)
       ? `Add this MCP server in ${label}` : `Native OAuth setup for ${label} is not configured`;
     await panel.getByText(instructions, { exact: false }).waitFor();
-    assert.equal(await panel.getByRole('button', { name: 'Create MCP access token' }).count(), 0);
+    assert.equal(await panel.getByRole('button', { name: 'Create token' }).count(), 0);
   }
   await panel.getByRole('button', { name: 'Other MCP client', exact: true }).click();
   const selectedProject = session.projects[0].id;
@@ -105,7 +105,7 @@ try {
   await page.getByRole('option', { name: session.projects[0].name, exact: true }).click();
   if ((process.env.STUDIO_AGENT_SCREENSHOT)) await page.screenshot({ path: (process.env.STUDIO_AGENT_SCREENSHOT).replace(/\.png$/, '-setup.png'), fullPage: true });
   const createdPromise = page.waitForResponse(response => response.url().endsWith('/api/v1/agent-connections') && response.request().method() === 'POST');
-  await panel.getByRole('button', { name: 'Create MCP access token', exact: true }).click();
+  await panel.getByRole('button', { name: 'Create token', exact: true }).click();
   const created = await (await createdPromise).json();
   assert.equal(created.connection.status, 'pending');
   assert.equal(created.connection.projectId, selectedProject);
