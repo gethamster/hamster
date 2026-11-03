@@ -1,5 +1,6 @@
 .knowledge-page .list-panel-toolbar { margin-top: 0; }
 .knowledge-collection, .knowledge-links, .knowledge-history { list-style: none; padding: 0; margin: var(--space-2) 0 var(--space-4); display: grid; gap: var(--space-1); }
+.knowledge-links > li, .knowledge-history > li { min-width: 0; overflow-wrap: anywhere; }
 /* List rows sit on the page edge; their hover and current fills bleed into the gutter, like list rows. */
 .knowledge-collection[data-view="list"] { margin-inline: calc(var(--space-3) * -1); }
 .knowledge-collection[data-view="cards"] { grid-template-columns: repeat(auto-fill, minmax(min(15rem, 100%), 1fr)); gap: var(--space-3); }
@@ -31,9 +32,9 @@
 .knowledge-reader-revision { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .knowledge-document > .knowledge-path { margin: 0 0 var(--space-4); }
 .knowledge-document h3 { margin: var(--space-5) 0 var(--space-1); font-size: var(--text-body); line-height: var(--text-body--line-height); font-weight: var(--weight-semibold); }
-.knowledge-document button:not([class]) { text-decoration: underline; background: none; border: 0; padding: 0; color: inherit; }
+.knowledge-document button:not([class]) { text-decoration: underline; background: none; border: 0; padding: 0; color: inherit; text-align: start; overflow-wrap: anywhere; }
 .knowledge-decision { display: grid; gap: var(--space-2); margin: var(--space-4) 0; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-panel); }
 .knowledge-decision textarea { width: 100%; min-height: var(--space-16); margin-top: var(--space-1); border: 1px solid var(--border); border-radius: var(--radius-control); padding: var(--space-1_5); background: transparent; }
-.knowledge-rationale { font-size: var(--text-body); line-height: var(--text-body--line-height); }
+.knowledge-rationale { font-size: var(--text-body); line-height: var(--text-body--line-height); overflow-wrap: anywhere; }
 /* On a filled row or card the badge steps back to the panel surface so it stays legible. */
 .knowledge-result:is(:hover, :focus-visible, [aria-current]) .knowledge-standing { background: var(--surface-panel); }
