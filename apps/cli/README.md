@@ -51,7 +51,7 @@ across runs.
 The first start provisions Zitadel with
 [the installation identity helper](../studio/deploy/identity/README.md): a
 dedicated database in the stack's PostgreSQL and one container on
-`127.0.0.1:28783`, with its state under `identity/` in the state directory.
+`127.0.0.1:28783` (in slot 0; see below), with its state under `identity/` in the state directory.
 The fixture's founder and teammate get verified password accounts there, linked
 to their Studio users; `cargo dev login [--teammate]` prints the email and
 password. The local launcher makes the founder the instance owner; the teammate
@@ -114,6 +114,26 @@ Private state lives in `~/.local/share/supabuild/dev` (override with
 `SUPABUILD_DEV_HOME`), never in the checkout. Ports are loopback-only in the
 28xxx range, away from the 18xxx qualification candidates. `cargo dev` is a
 development stack: it does not qualify a release or replace the runbooks.
+
+### Several stacks on one machine
+
+`SUPABUILD_DEV_SLOT=N` (1 to 9) runs another stack beside the default one,
+for example from a second worktree. Slot 0 is the default and uses the ports
+and names above. Slot N:
+
+- adds N×1000 to every port: Studio web `localhost:28765` becomes
+  `localhost:29765` in slot 1, Postgres `25432` becomes `26432`;
+- adds `-N` to every Docker and OpenShell name: containers and volumes
+  (`supabuild-dev-1-postgres`), the identity network, the container label
+  (`supabuild.dev-1=1`), the gateway (`supabuild-dev-1`), the sandbox workspace
+  (`local-team-1`) and the image tags;
+- keeps its state in `~/.local/share/supabuild/dev-N`, unless
+  `SUPABUILD_DEV_HOME` is set.
+
+Set the same slot for every command of that stack, for example
+`SUPABUILD_DEV_SLOT=1 cargo dev status` (it lists the slot's ports) and
+`SUPABUILD_DEV_SLOT=1 cargo dev reset`. A command touches only its own slot's
+processes, containers, volumes and sandboxes.
 
 ## Installation commands
 

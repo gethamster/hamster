@@ -1293,7 +1293,9 @@ impl Owner {
         let record = self.store.get(key)?.clone();
         let authority = self.authority(key)?;
         let id = record.sandbox_id.clone().context("no recorded sandbox")?;
-        let relay_port = record.relay_port.unwrap_or_else(|| self.free_port(19000));
+        let relay_port = record
+            .relay_port
+            .unwrap_or_else(|| self.free_port(self.config.relay_first_port));
         let agent = tunnel::open(
             self.placement.clone(),
             authority.clone(),

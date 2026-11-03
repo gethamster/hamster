@@ -6,7 +6,7 @@
 //! secret are written as 0600 files outside the checkout. For the local stack
 //! the settings are added to `.env`; for another Studio origin (a hosted
 //! installation) they are written next to the key for the operator to install.
-use super::layout::Layout;
+use super::layout::{Layout, ports};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -16,8 +16,6 @@ use std::{
     path::Path,
     process::Command,
 };
-
-const CALLBACK_PORT: u16 = 28797;
 
 pub struct Options {
     /// Studio public origins the App serves; the first is its homepage. One App
@@ -94,7 +92,7 @@ pub fn manifest(options: &Options) -> Value {
     json!({
         "name": options.name,
         "url": options.origins[0],
-        "redirect_url": format!("http://127.0.0.1:{CALLBACK_PORT}/created"),
+        "redirect_url": format!("http://127.0.0.1:{}/created", ports().github_callback),
         "callback_urls": callbacks,
         // One App may serve several Studios, so installing never redirects to
         // one of them; each Studio connects installations through OAuth.
@@ -127,15 +125,16 @@ fn respond(stream: &mut impl Write, body: &str) -> Result<()> {
 
 /// Serve the auto-submitting manifest form, then wait for GitHub's code.
 fn receive_code(options: &Options, state: &str) -> Result<String> {
-    let listener = TcpListener::bind(("127.0.0.1", CALLBACK_PORT))
-        .with_context(|| format!("port {CALLBACK_PORT} is busy"))?;
+    let port = ports().github_callback;
+    let listener =
+        TcpListener::bind(("127.0.0.1", port)).with_context(|| format!("port {port} is busy"))?;
     let target = match &options.organization {
         Some(org) => {
             format!("https://github.com/organizations/{org}/settings/apps/new?state={state}")
         }
         None => format!("https://github.com/settings/apps/new?state={state}"),
     };
-    let start = format!("http://127.0.0.1:{CALLBACK_PORT}/");
+    let start = format!("http://127.0.0.1:{port}/");
     println!("Opening GitHub to create the App. If no browser opens, visit {start}");
     let _ = Command::new("open").arg(&start).status();
     for stream in listener.incoming() {

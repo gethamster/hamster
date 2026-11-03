@@ -4,7 +4,7 @@ use super::{
     access,
     build::{self, Artifacts},
     gateway, identity,
-    layout::{GATEWAY, Layout, TENANT, ports},
+    layout::{Layout, ports, slot},
     leftovers, login, secrets,
     secrets::Secrets,
     services::{self, listening},
@@ -41,16 +41,22 @@ fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
 }
 
 fn check_ports() -> Result<()> {
-    for (what, port) in ports::ALL {
-        let ours = match port {
-            ports::POSTGRES => services::running(services::POSTGRES),
-            ports::RUSTFS => services::running(services::RUSTFS),
-            ports::IDENTITY => services::running(identity::CONTAINER),
-            _ => false,
-        };
+    let ports = ports();
+    // The stack's own containers keep their ports while it is stopped.
+    let containers = [
+        (ports.postgres, services::postgres()),
+        (ports.rustfs, services::rustfs()),
+        (ports.identity, identity::container()),
+    ];
+    for (what, port) in ports.all() {
+        let ours = containers
+            .iter()
+            .any(|(owned, name)| *owned == port && services::running(name));
         if !ours && listening(port) {
             bail!(
-                "port {port} ({what}) is already in use; is `cargo dev` already running? Check with `lsof -nP -iTCP:{port}`"
+                "port {port} ({what}) is already in use; is `cargo dev` already running? \
+                 Check with `lsof -nP -iTCP:{port}`, or run another stack beside it with \
+                 SUPABUILD_DEV_SLOT=1 (see apps/cli/README.md)"
             );
         }
     }
@@ -94,7 +100,7 @@ fn explain_studio_exit(layout: &Layout, error: anyhow::Error) -> anyhow::Error {
 fn openshell_env(command: &mut Command, layout: &Layout) {
     command.env_remove("OPENSHELL_LOCAL_TLS_DIR");
     command.envs(layout.openshell_env());
-    command.env("OPENSHELL_WORKSPACE", GATEWAY);
+    command.env("OPENSHELL_WORKSPACE", slot().gateway());
 }
 
 fn chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Result<Command> {
@@ -108,7 +114,7 @@ fn chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Result<Co
         "SYSTEM_SERVICE_IDENTITY_FILE",
         env::var("SYSTEM_RUNTIME_IDENTITY_FILE").unwrap_or_default(),
     );
-    let origin = format!("http://127.0.0.1:{}", ports::CHIEF);
+    let origin = format!("http://127.0.0.1:{}", ports().chief);
     chief.envs([
         ("ADAM_COMPATIBLE_DEPLOYMENTS_JSON", "[]".into()),
         (
@@ -123,7 +129,7 @@ fn chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Result<Co
         ),
         (
             "ADAM_STUDIO_TOOLS_URL",
-            format!("http://127.0.0.1:{}", ports::STUDIO),
+            format!("http://127.0.0.1:{}", ports().studio),
         ),
         ("ADAM_PUBLIC_URL", origin),
         (
@@ -247,7 +253,7 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
             studio.env(key, value.as_str().unwrap_or_default());
         }
     }
-    let agent = format!("http://127.0.0.1:{}", ports::CHIEF);
+    let agent = format!("http://127.0.0.1:{}", ports().chief);
     studio.envs([
         (
             "SYSTEM_TEAM_FIXTURE_DIR",
@@ -259,10 +265,10 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
             secrets.service_secret.clone(),
         ),
         ("STUDIO_HARNESS_URL", agent.clone()),
-        ("SYSTEM_TEAM_BIND", format!("127.0.0.1:{}", ports::STUDIO)),
+        ("SYSTEM_TEAM_BIND", format!("127.0.0.1:{}", ports().studio)),
         (
             "STUDIO_OTLP_GRPC_ORIGIN",
-            format!("http://127.0.0.1:{}", ports::STUDIO),
+            format!("http://127.0.0.1:{}", ports().studio),
         ),
         ("SYSTEM_TEAM_PUBLIC_ORIGIN", login::origin()),
         (
@@ -286,7 +292,7 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         ("SYSTEM_TEAM_BOOTSTRAP_INSTANCE_OWNER", "1".into()),
         // Studio holds no OpenShell configuration: only its sandbox access and tenant.
         ("STUDIO_SANDBOX_ACCESS_URL", access::origin()),
-        ("STUDIO_SANDBOX_ACCESS_TENANT", TENANT.into()),
+        ("STUDIO_SANDBOX_ACCESS_TENANT", slot().tenant()),
         ("SYSTEM_PROVIDER_EXECUTION_SCOPE", "process".into()),
     ]);
     // Optional shorter idle window for exercising workspace sleep and wake.
@@ -301,7 +307,7 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
 /// sandbox-owner principal and serves Studio through its private ingress.
 fn owner(layout: &Layout, _secrets: &Secrets, artifacts: &Artifacts) -> Command {
     let mut owner = command(&artifacts.agent);
-    let ingress = format!("127.0.0.1:{}", ports::INGRESS);
+    let ingress = format!("127.0.0.1:{}", ports().ingress);
     owner
         .env(
             "SYSTEM_SERVICE_IDENTITY_FILE",
@@ -310,7 +316,12 @@ fn owner(layout: &Layout, _secrets: &Secrets, artifacts: &Artifacts) -> Command 
         .arg("minion-owner")
         .arg("--runtime")
         .arg(&layout.state)
-        .args(["--sandbox-access", &access::origin(), "--workspace", TENANT])
+        .args([
+            "--sandbox-access",
+            &access::origin(),
+            "--workspace",
+            &slot().tenant(),
+        ])
         .arg("--policy")
         .arg(layout.path("policies/thread-minion.yaml"))
         .arg("--workspace-policy")
@@ -328,9 +339,11 @@ fn owner(layout: &Layout, _secrets: &Secrets, artifacts: &Artifacts) -> Command 
         .args(["--ingress-url", &format!("http://{ingress}/")])
         .args([
             "--system-url",
-            &format!("http://127.0.0.1:{}", ports::STUDIO),
+            &format!("http://127.0.0.1:{}", ports().studio),
             "--first-port",
-            &ports::SANDBOX_FORWARDS.to_string(),
+            &ports().sandbox_forwards.to_string(),
+            "--relay-first-port",
+            &ports().relays.to_string(),
         ]);
     owner
 }
@@ -354,12 +367,12 @@ fn web(layout: &Layout) -> Result<Command> {
             "--host",
             "127.0.0.1",
             "--port",
-            &ports::WEB.to_string(),
+            &ports().web.to_string(),
             "--strictPort",
         ])
         .env(
             "STUDIO_DEV_BACKEND",
-            format!("http://127.0.0.1:{}", ports::STUDIO),
+            format!("http://127.0.0.1:{}", ports().studio),
         );
     Ok(vite)
 }
@@ -441,7 +454,7 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     let model = gateway::ensure_vertex(layout)?;
     compile_chief(layout, &secrets, &artifacts)?;
     supervisor.spawn("studio", &mut studio(layout, &secrets, &artifacts))?;
-    wait_for(&mut supervisor, "studio", || listening(ports::STUDIO))
+    wait_for(&mut supervisor, "studio", || listening(ports().studio))
         .map_err(|error| explain_studio_exit(layout, error))?;
     let mut chief_process = chief(layout, &secrets, &artifacts)?;
     chief_process
@@ -449,16 +462,16 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
         .arg("serve")
         .arg("--cwd")
         .arg(layout.path("chief"))
-        .args(["--bind", &format!("127.0.0.1:{}", ports::CHIEF)])
+        .args(["--bind", &format!("127.0.0.1:{}", ports().chief)])
         .args([
             "--public-url",
-            &format!("http://127.0.0.1:{}", ports::CHIEF),
+            &format!("http://127.0.0.1:{}", ports().chief),
         ]);
     supervisor.spawn("chief", &mut chief_process)?;
-    wait_for(&mut supervisor, "chief", || listening(ports::CHIEF))?;
+    wait_for(&mut supervisor, "chief", || listening(ports().chief))?;
     supervisor.spawn("owner", &mut owner(layout, &secrets, &artifacts))?;
     supervisor.spawn("web", &mut vite)?;
-    wait_for(&mut supervisor, "web", || listening(ports::WEB))?;
+    wait_for(&mut supervisor, "web", || listening(ports().web))?;
     // Studio requests the fixture project's team workspace itself; the owner places it.
     let link = banner(layout, &secrets, model)?;
     if open_browser && cfg!(target_os = "macos") {
@@ -479,8 +492,14 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
 }
 
 pub fn status(layout: &Layout) -> Result<()> {
+    let slot = slot();
+    eprintln!(
+        "Slot:  {} (SUPABUILD_DEV_SLOT; gateway {})",
+        slot.number(),
+        slot.gateway()
+    );
     eprintln!("State: {}", layout.state.display());
-    for (what, port) in ports::ALL {
+    for (what, port) in slot.ports().all() {
         eprintln!(
             "  {:<18} {:>5}  {}",
             what,
@@ -488,7 +507,12 @@ pub fn status(layout: &Layout) -> Result<()> {
             if listening(port) { "up" } else { "down" }
         );
     }
-    if listening(ports::GATEWAY) {
+    eprintln!(
+        "  {:<18} {:>5}+ (owner forwards to sandboxes)",
+        "sandbox forwards",
+        slot.ports().sandbox_forwards
+    );
+    if listening(slot.ports().gateway) {
         eprintln!(
             "\nSandboxes:\n{}",
             gateway::cli(layout, &["sandbox", "list"])?
@@ -499,23 +523,27 @@ pub fn status(layout: &Layout) -> Result<()> {
 
 /// Removes all local data: containers, volumes, sandboxes and private state.
 pub fn reset(layout: &Layout) -> Result<()> {
-    if [ports::STUDIO, ports::GATEWAY].into_iter().any(listening) {
+    if [ports().studio, ports().gateway].into_iter().any(listening) {
         bail!("stop `cargo dev` before resetting");
     }
-    let label = format!("label={GATEWAY}");
+    let slot = slot();
+    // Every filter names only this slot's resources, never another slot's.
+    let containers = format!("label={}", slot.label());
+    let label = format!("label={}", slot.gateway());
     // OpenShell labels its sandbox containers with the workspace, not a bare key.
-    let sandboxes = format!("label=openshell.ai/sandbox-workspace={TENANT}");
-    for filter in ["label=supabuild.dev=1", label.as_str(), sandboxes.as_str()] {
+    let sandboxes = format!("label=openshell.ai/sandbox-workspace={}", slot.tenant());
+    for filter in [containers.as_str(), label.as_str(), sandboxes.as_str()] {
         let ids = services::docker(&["ps", "-aq", "--filter", filter])?;
         for id in ids.lines().filter(|id| !id.is_empty()) {
             services::docker(&["rm", "-f", id])?;
         }
     }
     // Its database lives in the PostgreSQL volume and its state under `state`.
-    let _ = services::docker(&["rm", "-f", identity::CONTAINER]);
-    for volume in [services::POSTGRES, services::RUSTFS] {
-        let _ = services::docker(&["volume", "rm", volume]);
+    let _ = services::docker(&["rm", "-f", &identity::container()]);
+    for volume in [services::postgres(), services::rustfs()] {
+        let _ = services::docker(&["volume", "rm", &volume]);
     }
+    let _ = services::docker(&["network", "rm", &identity::container()]);
     remove_state(&layout.state)?;
     eprintln!("Local Supabuild data removed. `cargo dev` starts fresh.");
     Ok(())

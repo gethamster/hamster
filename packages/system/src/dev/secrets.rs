@@ -75,7 +75,7 @@ pub fn database_url(secrets: &Secrets) -> String {
     format!(
         "postgres://supabuild:{}@127.0.0.1:{}/supabuild",
         secrets.postgres_password,
-        ports::POSTGRES
+        ports().postgres
     )
 }
 
@@ -107,14 +107,14 @@ pub fn write_runtime_files(layout: &Layout, secrets: &Secrets) -> Result<()> {
         "execution.json",
         execution(
             secrets,
-            Some(format!("http://127.0.0.1:{}", super::layout::ports::CHIEF)),
+            Some(format!("http://127.0.0.1:{}", super::layout::ports().chief)),
         ),
     )?;
     write(
         "knowledge-env.json",
         json!({
             "TEST_DATABASE_URL": database_url(secrets),
-            "SYSTEM_KNOWLEDGE_S3_ENDPOINT": format!("http://127.0.0.1:{}", ports::RUSTFS),
+            "SYSTEM_KNOWLEDGE_S3_ENDPOINT": format!("http://127.0.0.1:{}", ports().rustfs),
             "SYSTEM_KNOWLEDGE_S3_BUCKET": secrets.bucket,
             "SYSTEM_KNOWLEDGE_S3_ACCESS_KEY": secrets.s3_access_key,
             "SYSTEM_KNOWLEDGE_S3_SECRET_KEY": secrets.s3_secret_key,

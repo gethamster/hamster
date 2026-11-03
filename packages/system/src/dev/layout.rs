@@ -3,36 +3,159 @@ use anyhow::{Context, Result, bail};
 use std::{
     env,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
-/// The registered OpenShell gateway and Docker label for this stack.
-pub const GATEWAY: &str = "supabuild-dev";
-/// The local tenant enrolled with sandbox access; also its OpenShell workspace.
-pub const TENANT: &str = "local-team";
+/// One `cargo dev` stack on this machine, chosen with SUPABUILD_DEV_SLOT.
+///
+/// Slot 0 (the default) uses the base ports and names below. Slot n adds n*1000 to
+/// every port and `-n` to every Docker, OpenShell and state name, so stacks in
+/// different slots run side by side and never see each other's resources.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Slot(u16);
+
+/// The highest slot: it keeps every port below the macOS ephemeral range (49152).
+pub const MAX_SLOT: u16 = 9;
+const PORT_STEP: u16 = 1000;
+
+static SELECTED: OnceLock<Slot> = OnceLock::new();
+
+/// The slot selected for this process; slot 0 until `Layout::discover` selects one.
+pub fn slot() -> Slot {
+    SELECTED.get().copied().unwrap_or_default()
+}
+
+/// The selected slot's ports.
+pub fn ports() -> Ports {
+    slot().ports()
+}
+
+impl Slot {
+    /// Reads SUPABUILD_DEV_SLOT; unset or empty means slot 0.
+    pub fn from_env() -> Result<Self> {
+        Self::parse(env::var("SUPABUILD_DEV_SLOT").ok().as_deref())
+    }
+
+    pub fn parse(value: Option<&str>) -> Result<Self> {
+        let value = value.map(str::trim).unwrap_or_default();
+        if value.is_empty() {
+            return Ok(Self::default());
+        }
+        match value.parse::<u16>() {
+            Ok(number) if number <= MAX_SLOT => Ok(Self(number)),
+            _ => bail!(
+                "SUPABUILD_DEV_SLOT must be a whole number from 0 to {MAX_SLOT}, not `{value}`"
+            ),
+        }
+    }
+
+    pub fn number(self) -> u16 {
+        self.0
+    }
+
+    pub fn ports(self) -> Ports {
+        let shift = |base: u16| base + self.0 * PORT_STEP;
+        let base = Ports::BASE;
+        Ports {
+            postgres: shift(base.postgres),
+            rustfs: shift(base.rustfs),
+            gateway: shift(base.gateway),
+            studio: shift(base.studio),
+            chief: shift(base.chief),
+            ingress: shift(base.ingress),
+            sandbox_forwards: shift(base.sandbox_forwards),
+            relays: shift(base.relays),
+            web: shift(base.web),
+            identity: shift(base.identity),
+            sandbox_access: shift(base.sandbox_access),
+            github_callback: shift(base.github_callback),
+        }
+    }
+
+    /// `base` in slot 0, `base-n` in slot n.
+    pub fn name(self, base: &str) -> String {
+        match self.0 {
+            0 => base.to_owned(),
+            n => format!("{base}-{n}"),
+        }
+    }
+
+    /// The registered OpenShell gateway, its sandbox label and the Docker name prefix.
+    pub fn gateway(self) -> String {
+        self.name("supabuild-dev")
+    }
+
+    /// The local tenant enrolled with sandbox access; also its OpenShell workspace.
+    pub fn tenant(self) -> String {
+        self.name("local-team")
+    }
+
+    /// A supporting container's name, which its data volume shares.
+    pub fn container(self, role: &str) -> String {
+        format!("{}-{role}", self.gateway())
+    }
+
+    /// The `key=value` Docker label on the stack's supporting containers.
+    pub fn label(self) -> String {
+        format!("{}=1", self.name("supabuild.dev"))
+    }
+
+    /// The private state directory when SUPABUILD_DEV_HOME is not set.
+    pub fn default_state(self, home: &Path) -> PathBuf {
+        home.join(".local/share/supabuild").join(self.name("dev"))
+    }
+}
 
 /// Loopback ports, chosen away from the 18xxx qualification candidates.
-pub mod ports {
-    pub const POSTGRES: u16 = 25432;
-    pub const RUSTFS: u16 = 29000;
-    pub const GATEWAY: u16 = 28670;
-    pub const STUDIO: u16 = 28800;
-    pub const CHIEF: u16 = 28801;
-    pub const INGRESS: u16 = 28793;
-    pub const SANDBOX_FORWARDS: u16 = 28810;
-    pub const WEB: u16 = 28765;
-    pub const IDENTITY: u16 = 28783;
-    pub const SANDBOX_ACCESS: u16 = 28796;
-    pub const ALL: [(&str, u16); 9] = [
-        ("Postgres", POSTGRES),
-        ("RustFS", RUSTFS),
-        ("OpenShell gateway", GATEWAY),
-        ("Studio API", STUDIO),
-        ("Chief", CHIEF),
-        ("owner ingress", INGRESS),
-        ("sandbox access", SANDBOX_ACCESS),
-        ("Studio web", WEB),
-        ("Identity (Zitadel)", IDENTITY),
-    ];
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ports {
+    pub postgres: u16,
+    pub rustfs: u16,
+    pub gateway: u16,
+    pub studio: u16,
+    pub chief: u16,
+    pub ingress: u16,
+    /// The first port the lifecycle owner forwards to sandboxes; it counts up.
+    pub sandbox_forwards: u16,
+    /// The first owner-local port of the System relay tunnels; it counts up.
+    pub relays: u16,
+    pub web: u16,
+    pub identity: u16,
+    pub sandbox_access: u16,
+    /// Listens only while `cargo dev github-app` runs.
+    pub github_callback: u16,
+}
+
+impl Ports {
+    const BASE: Self = Self {
+        postgres: 25432,
+        rustfs: 29000,
+        gateway: 28670,
+        studio: 28800,
+        chief: 28801,
+        ingress: 28793,
+        sandbox_forwards: 28810,
+        relays: 19000,
+        web: 28765,
+        identity: 28783,
+        sandbox_access: 28796,
+        github_callback: 28797,
+    };
+
+    /// The services a running stack listens on.
+    pub fn all(&self) -> [(&'static str, u16); 9] {
+        [
+            ("Postgres", self.postgres),
+            ("RustFS", self.rustfs),
+            ("OpenShell gateway", self.gateway),
+            ("Studio API", self.studio),
+            ("Chief", self.chief),
+            ("owner ingress", self.ingress),
+            ("sandbox access", self.sandbox_access),
+            ("Studio web", self.web),
+            ("Identity (Zitadel)", self.identity),
+        ]
+    }
 }
 
 pub struct Layout {
@@ -46,6 +169,8 @@ pub struct Layout {
 
 impl Layout {
     pub fn discover() -> Result<Self> {
+        let slot = Slot::from_env()?;
+        let _ = SELECTED.set(slot);
         let system = system_root()?;
         let adam_override = match env::var_os("SUPABUILD_ADAM_DIR") {
             Some(path) => Some(adam_checkout(Path::new(&path))?),
@@ -53,7 +178,7 @@ impl Layout {
         };
         let state = match env::var_os("SUPABUILD_DEV_HOME") {
             Some(path) => PathBuf::from(path),
-            None => home()?.join(".local/share/supabuild/dev"),
+            None => slot.default_state(&home()?),
         };
         if state.starts_with(&system)
             || adam_override
@@ -171,4 +296,96 @@ fn openshell_tools(state: &Path) -> Result<(PathBuf, PathBuf)> {
     }
     super::tools::verify(&bin)?;
     Ok((bin.join("openshell"), bin.join("openshell-gateway")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn slot_zero_keeps_the_original_ports_names_and_state() {
+        let slot = Slot::parse(None).unwrap();
+        assert_eq!(slot, Slot::parse(Some("")).unwrap());
+        assert_eq!(slot, Slot::parse(Some("0")).unwrap());
+        let ports = slot.ports();
+        assert_eq!(
+            ports.all(),
+            [
+                ("Postgres", 25432),
+                ("RustFS", 29000),
+                ("OpenShell gateway", 28670),
+                ("Studio API", 28800),
+                ("Chief", 28801),
+                ("owner ingress", 28793),
+                ("sandbox access", 28796),
+                ("Studio web", 28765),
+                ("Identity (Zitadel)", 28783),
+            ]
+        );
+        assert_eq!(
+            (ports.sandbox_forwards, ports.github_callback),
+            (28810, 28797)
+        );
+        assert_eq!(slot.gateway(), "supabuild-dev");
+        assert_eq!(slot.tenant(), "local-team");
+        assert_eq!(slot.container("postgres"), "supabuild-dev-postgres");
+        assert_eq!(slot.label(), "supabuild.dev=1");
+        assert_eq!(
+            slot.default_state(Path::new("/home/me")),
+            Path::new("/home/me/.local/share/supabuild/dev")
+        );
+    }
+
+    #[test]
+    fn slot_n_shifts_every_port_and_suffixes_every_name() {
+        let slot = Slot::parse(Some("3")).unwrap();
+        let (base, shifted) = (Slot::default().ports(), slot.ports());
+        for ((what, from), (_, to)) in base.all().into_iter().zip(shifted.all()) {
+            assert_eq!(to, from + 3000, "{what}");
+        }
+        assert_eq!(shifted.sandbox_forwards, 31810);
+        assert_eq!(shifted.github_callback, 31797);
+        assert_eq!(slot.gateway(), "supabuild-dev-3");
+        assert_eq!(slot.tenant(), "local-team-3");
+        assert_eq!(slot.container("identity"), "supabuild-dev-3-identity");
+        assert_eq!(slot.label(), "supabuild.dev-3=1");
+        assert_eq!(
+            slot.default_state(Path::new("/home/me")),
+            Path::new("/home/me/.local/share/supabuild/dev-3")
+        );
+    }
+
+    #[test]
+    fn slots_never_share_a_port() {
+        // The owner forwards sandbox ports upward from the first one; allow 150.
+        let mut seen = BTreeSet::new();
+        for number in 0..=MAX_SLOT {
+            let ports = Slot(number).ports();
+            let forwards = (ports.sandbox_forwards..ports.sandbox_forwards + 150)
+                .chain(ports.relays..ports.relays + 150);
+            for port in ports
+                .all()
+                .map(|(_, port)| port)
+                .into_iter()
+                .chain([ports.github_callback])
+                .chain(forwards)
+            {
+                assert!(port < 49152, "slot {number} port {port}");
+                assert!(seen.insert(port), "slot {number} reuses port {port}");
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_slots_fail_clearly() {
+        for value in ["one", "-1", "1.5", "10", "65536"] {
+            let error = Slot::parse(Some(value)).unwrap_err().to_string();
+            assert!(
+                error.contains("SUPABUILD_DEV_SLOT must be a whole number from 0 to 9"),
+                "{error}"
+            );
+            assert!(error.contains(value), "{error}");
+        }
+    }
 }

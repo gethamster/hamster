@@ -256,6 +256,7 @@ fn config(root: &Path, system: &str, identity: &Path) -> Config {
         ingress_url: "http://127.0.0.1:1".into(),
         vault_dir: root.join("oauth-vault"),
         first_port: free_port(),
+        relay_first_port: free_port(),
         interval_ms: 100,
         identity_file: identity.to_owned(),
         identity: system_identity::ServiceClient::load(identity).unwrap(),
