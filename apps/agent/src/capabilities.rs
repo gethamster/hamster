@@ -392,7 +392,7 @@ pub async fn native_tools(
             "system_coding_session",
             "team.coding",
             Collaboration,
-            "Supervise this thread's one primary Claude Code or Codex session against /sandbox/app: start, steer the same native session, inspect state and heartbeat, or cancel. Use stable operation IDs and retry uncertain results with identical arguments. A finished or heartbeating process is not validation or delivery."
+            "Supervise this thread's one primary Claude Code or Codex session against /sandbox/app: start, steer the same native session, inspect state and heartbeat, or cancel. Use stable operation IDs and retry uncertain results with identical arguments. A finished or heartbeating process is not validation or delivery. Each result reports codeCheckpoint: the repositories saved to System for recovery, or why they were not."
         );
     }
     tool!(

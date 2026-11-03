@@ -733,6 +733,14 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
         "harness":result["harness"],"nativeSessionId":result["nativeSessionId"],"turn":result["turn"],
         "state":result["state"],"generation":generation,"exitCode":result["exitCode"],
         "cancelled":result["cancelled"]})).await?;
+    // Code leaves the sandbox after every supervised step, so a replacement
+    // continues from here. A failed checkpoint is reported, never fatal.
+    let settled = result["state"] != "running";
+    let checkpoint = crate::code_checkpoint::save(&client, settled)
+        .await
+        .unwrap_or_else(|error| json!({"saved":false,"error":format!("{error:#}")}));
+    let mut result = result;
+    result["codeCheckpoint"] = checkpoint;
     if !matches!(input, Input::Inspect { .. }) && result["state"] == "uncertain_launch" {
         bail!(
             "Coding launch outcome is uncertain; inspect attempt {} instead of starting new work",

@@ -185,6 +185,7 @@ fn minion_permits(capability: &str) -> bool {
             | "team.suspend"
             | "team.coding"
             | "team.validation"
+            | "team.code_checkpoint"
     )
 }
 
@@ -589,6 +590,7 @@ fn capability_catalog() -> Vec<String> {
         "team.suspend",
         "team.coding",
         "team.validation",
+        "team.code_checkpoint",
         "knowledge.draft",
         "team.delegate",
         "knowledge.read",

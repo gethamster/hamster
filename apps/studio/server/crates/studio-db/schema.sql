@@ -2187,6 +2187,44 @@ CREATE TABLE public.sandbox_access_bindings (
 );
 
 --
+-- Name: team_code_checkpoint_parts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.team_code_checkpoint_parts (
+    thread_id uuid NOT NULL,
+    digest text NOT NULL,
+    part bigint NOT NULL,
+    sha256 text NOT NULL,
+    size bigint NOT NULL,
+    object jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT team_code_checkpoint_parts_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT team_code_checkpoint_parts_part_check CHECK (((part >= 0) AND (part < 16))),
+    CONSTRAINT team_code_checkpoint_parts_sha256_check CHECK ((sha256 ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT team_code_checkpoint_parts_size_check CHECK (((size > 0) AND (size <= 1048576)))
+);
+
+--
+-- Name: team_code_checkpoints; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.team_code_checkpoints (
+    id uuid NOT NULL,
+    thread_id uuid NOT NULL,
+    digest text NOT NULL,
+    size bigint NOT NULL,
+    parts bigint NOT NULL,
+    generation bigint NOT NULL,
+    sandbox_id text NOT NULL,
+    repositories jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT team_code_checkpoints_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT team_code_checkpoints_generation_check CHECK ((generation > 0)),
+    CONSTRAINT team_code_checkpoints_parts_check CHECK (((parts >= 1) AND (parts <= 16))),
+    CONSTRAINT team_code_checkpoints_size_check CHECK (((size > 0) AND (size <= 16777216)))
+);
+
+--
 -- Name: team_coding_attempts; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3650,6 +3688,27 @@ ALTER TABLE ONLY public.sandbox_access_bindings
     ADD CONSTRAINT sandbox_access_bindings_pkey PRIMARY KEY (tenant_id, sandbox_ref);
 
 --
+-- Name: team_code_checkpoint_parts team_code_checkpoint_parts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_code_checkpoint_parts
+    ADD CONSTRAINT team_code_checkpoint_parts_pkey PRIMARY KEY (thread_id, digest, part);
+
+--
+-- Name: team_code_checkpoints team_code_checkpoints_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_code_checkpoints
+    ADD CONSTRAINT team_code_checkpoints_pkey PRIMARY KEY (id);
+
+--
+-- Name: team_code_checkpoints team_code_checkpoints_thread_id_digest_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_code_checkpoints
+    ADD CONSTRAINT team_code_checkpoints_thread_id_digest_key UNIQUE (thread_id, digest);
+
+--
 -- Name: team_coding_attempts team_coding_attempts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4156,6 +4215,12 @@ CREATE INDEX resources_project_kind ON public.resources USING btree (org_id, pro
 --
 
 CREATE UNIQUE INDEX routine_source_event_identity ON public.intelligence_routine_occurrences USING btree (routine_id, source_event_id) WHERE (source_event_id IS NOT NULL);
+
+--
+-- Name: team_code_checkpoints_latest; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX team_code_checkpoints_latest ON public.team_code_checkpoints USING btree (thread_id, created_at DESC);
 
 --
 -- Name: team_delivery_one_active; Type: INDEX; Schema: public; Owner: -
@@ -5913,6 +5978,20 @@ ALTER TABLE ONLY public.sandbox_access_bindings
 
 ALTER TABLE ONLY public.sandbox_access_bindings
     ADD CONSTRAINT sandbox_access_bindings_org_id_resource_id_fkey FOREIGN KEY (org_id, resource_id) REFERENCES public.resources(org_id, id);
+
+--
+-- Name: team_code_checkpoint_parts team_code_checkpoint_parts_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_code_checkpoint_parts
+    ADD CONSTRAINT team_code_checkpoint_parts_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.team_delivery_environments(thread_id) ON DELETE CASCADE;
+
+--
+-- Name: team_code_checkpoints team_code_checkpoints_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_code_checkpoints
+    ADD CONSTRAINT team_code_checkpoints_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.team_delivery_environments(thread_id) ON DELETE CASCADE;
 
 --
 -- Name: team_coding_attempts team_coding_attempts_member_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
