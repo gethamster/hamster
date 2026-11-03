@@ -1,4 +1,6 @@
 import { setCurrentUserId } from "./approval-identity.mjs";
+import { NetworkError } from "./api-errors.mjs";
+export { isTransientError } from "./api-errors.mjs";
 export type Session = {
   federationMode?: 'off' | 'dashboard' | 'tenant';
   user: { id: string; name: string; email: string | null };
@@ -13,11 +15,10 @@ export function apiSession() { return session; }
 export class ApiError extends Error {
   constructor(message: string, public status: number, public code?: string) { super(message); }
 }
-/** `fetch` rejects with a TypeError when the network or server is unreachable; say so in words.
- * This stays a plain Error, not an ApiError: the outcome is unknown, so pending operations keep their identity for a retry. */
+/** `fetch` rejects with a TypeError when the network or server is unreachable; say so in words. */
 async function studioFetch(path: string, options: RequestInit) {
   try { return await fetch(path, options); }
-  catch (cause) { throw cause instanceof TypeError ? new Error("You're offline or Studio can't be reached.") : cause; }
+  catch (cause) { throw cause instanceof TypeError ? new NetworkError({ cause }) : cause; }
 }
 export async function request<T = any>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers);
@@ -27,7 +28,7 @@ export async function request<T = any>(path: string, options: RequestInit = {}):
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
     if (response.status === 401) window.dispatchEvent(new Event('studio-session-expired'));
-    const fallback = response.status >= 500 ? "Studio can't reach the server right now. It will retry." : `Request failed (${response.status})`;
+    const fallback = response.status >= 500 ? "Studio can't reach the server right now." : `Request failed (${response.status})`;
     throw new ApiError(error.error || fallback, response.status, typeof error.code === "string" ? error.code : undefined);
   }
   if (response.status === 204) return undefined as T;
