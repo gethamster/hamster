@@ -239,19 +239,25 @@ impl Supervisor {
     }
 
     pub fn any_running(&self) -> anyhow::Result<bool> {
+        Ok(!self.running_attempts()?.is_empty())
+    }
+
+    /// Attempts whose latest turn's process is alive in this generation.
+    fn running_attempts(&self) -> anyhow::Result<Vec<String>> {
         let dir = self.root.join("attempts");
         let Ok(entries) = std::fs::read_dir(&dir) else {
-            return Ok(false);
+            return Ok(Vec::new());
         };
+        let mut running = Vec::new();
         for entry in entries {
             let id = entry?.file_name().to_string_lossy().into_owned();
             let attempt = self.attempt(&id)?;
             let latest = self.read::<Turn>(&self.turn_path(&id, attempt.turns))?;
             if latest.is_some_and(|turn| self.alive(&turn)) {
-                return Ok(true);
+                running.push(id);
             }
         }
-        Ok(false)
+        Ok(running)
     }
 
     fn command(
@@ -723,9 +729,83 @@ fn summarize(path: &Path) -> anyhow::Result<Summary> {
     Ok(summary)
 }
 
+/// How often the capture watcher looks. Saves while running stay throttled to
+/// [`crate::code_checkpoint::RUNNING_INTERVAL_SECS`] and a throttled look returns
+/// before capturing, so ticks are cheap and captures are at most about 70 s
+/// apart, leaving room for loss detection inside the agreed 120 s window.
+const CAPTURE_TICK_SECS: u64 = 10;
+
+/// Attempts running at the previous look that are no longer running.
+fn finished(before: &[String], now: &[String]) -> Vec<String> {
+    before
+        .iter()
+        .filter(|id| !now.contains(id))
+        .cloned()
+        .collect()
+}
+
+/// Code leaves the sandbox while a supervised session writes, even when the
+/// minion does not poll it, bounding what a lost sandbox can take with it; a
+/// session that ends is reported and its settled work saved. One watcher per
+/// process; failures are logged, never fatal.
+fn watch_captures(client: &StudioClient) {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let client = client.clone();
+        tokio::spawn(async move {
+            let mut before = Vec::new();
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(CAPTURE_TICK_SECS)).await;
+                let observed =
+                    Supervisor::in_sandbox().and_then(|s| Ok((s.running_attempts()?, s)));
+                let (running, supervisor) = match observed {
+                    Ok(observed) => observed,
+                    Err(error) => {
+                        tracing::warn!(error = %format!("{error:#}"), "coding capture watcher cannot read sessions");
+                        continue;
+                    }
+                };
+                let ended = finished(&before, &running);
+                for id in &ended {
+                    let reported = match supervisor.inspect(id) {
+                        Ok(result) => record(&client, supervisor.generation, None, &result).await,
+                        Err(error) => Err(error),
+                    };
+                    if let Err(error) = reported {
+                        tracing::warn!(error = %format!("{error:#}"), attempt = %id, "ended coding attempt was not reported");
+                    }
+                }
+                let active = !running.is_empty() || !ended.is_empty();
+                if active
+                    && let Err(error) =
+                        crate::code_checkpoint::save(&client, running.is_empty()).await
+                {
+                    tracing::warn!(error = %format!("{error:#}"), "periodic code checkpoint failed");
+                }
+                before = running;
+            }
+        });
+    });
+}
+
+/// Record an attempt's observable state in System.
+async fn record(
+    client: &StudioClient,
+    generation: u64,
+    operation: Option<String>,
+    result: &Value,
+) -> anyhow::Result<()> {
+    client.execute("team.coding", json!({"operationId":operation,"attemptId":result["attemptId"],
+        "harness":result["harness"],"nativeSessionId":result["nativeSessionId"],"turn":result["turn"],
+        "state":result["state"],"generation":generation,"exitCode":result["exitCode"],
+        "cancelled":result["cancelled"]})).await?;
+    Ok(())
+}
+
 /// Tool entry: execute, then record the attempt's observable state in System.
 pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value> {
     let supervisor = Supervisor::in_sandbox()?;
+    watch_captures(&client);
     let (operation, result) = match &input {
         Input::Start {
             operation_id,
@@ -752,11 +832,7 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
         ),
         Input::Inspect { attempt_id } => (None, supervisor.inspect(attempt_id)?),
     };
-    let generation = supervisor.generation;
-    client.execute("team.coding", json!({"operationId":operation,"attemptId":result["attemptId"],
-        "harness":result["harness"],"nativeSessionId":result["nativeSessionId"],"turn":result["turn"],
-        "state":result["state"],"generation":generation,"exitCode":result["exitCode"],
-        "cancelled":result["cancelled"]})).await?;
+    record(&client, supervisor.generation, operation, &result).await?;
     // Code leaves the sandbox after every supervised step, so a replacement
     // continues from here. A failed checkpoint is reported, never fatal.
     let settled = result["state"] != "running";
@@ -776,6 +852,21 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn capture_watcher_reports_attempts_that_ended_since_its_last_look() {
+        use super::{CAPTURE_TICK_SECS, finished};
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(finished(&ids(&[]), &ids(&["a"])).is_empty());
+        assert!(finished(&ids(&["a"]), &ids(&["a"])).is_empty());
+        assert_eq!(finished(&ids(&["a", "b"]), &ids(&["b"])), ids(&["a"]));
+        const {
+            assert!(
+                crate::code_checkpoint::RUNNING_INTERVAL_SECS + CAPTURE_TICK_SECS <= 70,
+                "captures stay inside the bound"
+            )
+        };
+    }
+
     #[test]
     fn coding_works_in_the_project_repositories_when_cloned() {
         let root = std::env::temp_dir().join(format!("coding-workspace-{}", std::process::id()));

@@ -587,11 +587,23 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     );
     let (code, saved) = checkpoint(commit.clone()).await;
     assert_eq!(code, axum::http::StatusCode::OK, "{saved}");
-    let (_, again) = checkpoint(commit.clone()).await;
+    // A re-commit of a committed digest only records the capture time: it does not
+    // list or read the parts again (a corrupted part receipt would refuse a first commit).
+    sqlx::query("UPDATE team_code_checkpoints SET created_at=now()-interval '1 hour' WHERE thread_id=$1 AND digest=$2")
+        .bind(thread).bind(&digest).execute(pool).await?;
+    sqlx::query("UPDATE team_code_checkpoint_parts SET size=size-1 WHERE thread_id=$1 AND digest=$2 AND part=0")
+        .bind(thread).bind(&digest).execute(pool).await?;
+    let (code, again) = checkpoint(commit.clone()).await;
+    assert_eq!(code, axum::http::StatusCode::OK, "{again}");
+    sqlx::query("UPDATE team_code_checkpoint_parts SET size=size+1 WHERE thread_id=$1 AND digest=$2 AND part=0")
+        .bind(thread).bind(&digest).execute(pool).await?;
     assert_eq!(
         again["checkpointId"], saved["checkpointId"],
         "one checkpoint per digest"
     );
+    let recaptured: bool = sqlx::query_scalar("SELECT created_at>now()-interval '1 minute' FROM team_code_checkpoints WHERE thread_id=$1 AND digest=$2")
+        .bind(thread).bind(&digest).fetch_one(pool).await?;
+    assert!(recaptured, "a re-commit advances the capture time");
     // The same sandbox, booting again, keeps its newer files: nothing to restore.
     let mut tx = pool.begin().await?;
     assert!(
@@ -652,6 +664,16 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .bind(actor)
         .execute(pool)
         .await?;
+    // A coding session was writing; its code was last checkpointed 30 s before the
+    // loss, and validation ran in the lost generation.
+    let (before, _) = active(&state, original_binding).await?;
+    let lost_checkpoint = Uuid::new_v4();
+    sqlx::query("INSERT INTO team_code_checkpoints(id,thread_id,digest,size,parts,generation,sandbox_id,repositories,created_at) VALUES($1,$2,$3,1,1,1,'sandbox-r1','[]',now()-interval '30 seconds')")
+        .bind(lost_checkpoint).bind(unplaced).bind("c".repeat(64)).execute(pool).await?;
+    sqlx::query("INSERT INTO team_coding_attempts(thread_id,attempt_id,harness,turn,state,generation,member_id) VALUES($1,'att-r1','claude',1,'running',1,$2)")
+        .bind(unplaced).bind(actor).execute(pool).await?;
+    sqlx::query("INSERT INTO team_validation_runs(thread_id,operation_id,generation,member_id,command,exit_code,revisions,environment,started_at,finished_at) VALUES($1,'check-before-loss',1,$2,'[\"pytest\"]',0,'{\"/sandbox/app\":{}}','{}',now(),now())")
+        .bind(unplaced).bind(actor).execute(pool).await?;
     let lost = lifecycle_action(
         &state,
         &json!({"action":"lost","threadId":unplaced,"generation":1,
@@ -698,6 +720,16 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         json!(unplaced_conversation),
         "same conversation"
     );
+    let lost_attempt: String = sqlx::query_scalar(
+        "SELECT state FROM team_coding_attempts WHERE thread_id=$1 AND attempt_id='att-r1'",
+    )
+    .bind(unplaced)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(
+        lost_attempt, "interrupted",
+        "the lost generation's coding session no longer blocks completion"
+    );
     let replay = lifecycle_action(&state, &replace_activate(2, "sandbox-r2", 18831)).await?;
     assert_eq!(
         replay["bindingId"], replaced["bindingId"],
@@ -719,11 +751,54 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(continuation.len(), 1, "one continuation per replacement");
     assert!(
         continuation[0].contains("sandbox-r1")
-            && continuation[0].contains("not recovered")
+            && continuation[0].contains("restored from the code checkpoint")
+            && continuation[0].contains("within the agreed 120s bound")
             && continuation[0].contains("Which region ships first?"),
         "{}",
         continuation[0]
     );
+    // RECOVER-01: the capture window is measured against the bound and reported.
+    let shown = status(&state, actor, org, unplaced).await?;
+    let recovery = &shown["recovery"];
+    assert_eq!(
+        (
+            &recovery["generation"],
+            &recovery["lostGeneration"],
+            &recovery["restarted"],
+            &recovery["checkpointId"],
+            &recovery["captureBoundSeconds"],
+            &recovery["withinBound"],
+            &recovery["reconciledAt"],
+        ),
+        (
+            &json!(2),
+            &json!(1),
+            &json!(false),
+            &json!(lost_checkpoint),
+            &json!(120),
+            &json!(true),
+            &Value::Null
+        ),
+        "{recovery}"
+    );
+    let window = recovery["captureWindowSeconds"].as_i64().unwrap();
+    assert!((30..=40).contains(&window), "{recovery}");
+    assert_eq!(
+        shown["validationRuns"][0]["operationId"], "check-before-loss",
+        "the lost generation's validation stays readable evidence"
+    );
+    // The same principal continues with a fresh binding and the same grant; the
+    // lost binding's key stays refused.
+    let replaced_binding: Uuid = serde_json::from_value(replaced["bindingId"].clone())?;
+    assert_ne!(replaced_binding, original_binding);
+    assert_eq!(replaced["agentPrincipal"], original["agentPrincipal"]);
+    let (after, key) = active(&state, replaced_binding).await?;
+    assert_eq!(
+        (after.actor, after.grant, after.org, after.conversation),
+        (before.actor, before.grant, before.org, before.conversation)
+    );
+    assert_ne!(key, binding_key(SECRET, original_binding)?);
+    assert!(active(&state, original_binding).await.is_err());
     assert_eq!(
         status(&state, actor, org, unplaced).await?["state"],
         "queued",
@@ -749,7 +824,8 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         status(&state, actor, org, unplaced).await?["progress"]
             .as_str()
             .unwrap()
-            .contains("uncheckpointed")
+            .contains("restored from the code checkpoint saved at"),
+        "progress reports the checkpoint that restored the files"
     );
     // A sandbox stopped outside System: a report for a planned suspension is
     // refused; an unexpected one restarts the same sandbox as the next
@@ -804,6 +880,26 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             .unwrap()
             .contains("files were kept")
     );
+    let restarted = &status(&state, actor, org, unplaced).await?["recovery"];
+    assert_eq!(
+        (
+            &restarted["generation"],
+            &restarted["restarted"],
+            &restarted["captureWindowSeconds"],
+            &restarted["checkpointId"]
+        ),
+        (&json!(3), &json!(true), &json!(0), &Value::Null),
+        "a sandbox restarted in place lost no files: {restarted}"
+    );
+    // Coding wrote for ten minutes after the last checkpoint: over the bound.
+    sqlx::query(
+        "UPDATE team_code_checkpoints SET created_at=now()-interval '10 minutes' WHERE id=$1",
+    )
+    .bind(lost_checkpoint)
+    .execute(pool)
+    .await?;
+    sqlx::query("INSERT INTO team_coding_attempts(thread_id,attempt_id,harness,turn,state,generation,member_id) VALUES($1,'att-r3','claude',1,'running',3,$2)")
+        .bind(unplaced).bind(actor).execute(pool).await?;
     // A wake whose sandbox is gone continues on a new one, with a continuation
     // instead of a dead end.
     sqlx::query("UPDATE team_delivery_environments SET phase='suspended',wake_requested_at=now() WHERE thread_id=$1")
@@ -822,6 +918,20 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     .fetch_one(pool)
     .await?;
     assert_eq!(woke, 1, "one continuation for the new sandbox");
+    let over = &status(&state, actor, org, unplaced).await?["recovery"];
+    assert!(
+        over["generation"] == 4
+            && over["withinBound"] == false
+            && over["captureWindowSeconds"].as_i64() >= Some(600),
+        "an exceeded window is reported, not hidden: {over}"
+    );
+    let text: String = sqlx::query_scalar(
+        "SELECT text FROM team_deliveries WHERE thread_id=$1 AND operation_id='replacement:3:sandbox-r4'",
+    )
+    .bind(unplaced)
+    .fetch_one(pool)
+    .await?;
+    assert!(text.contains("over the agreed 120s bound"), "{text}");
     // Team workspace (ADR 0006): one binding serves the project's Chief conversations.
     let chief = Uuid::new_v4();
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)")
@@ -1167,7 +1277,8 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .bind(thread).fetch_one(pool).await?;
     assert!(
         continued.contains("restored from the code checkpoint")
-            && continued.contains("restore.json"),
+            && continued.contains("restore.json")
+            && continued.contains("within the agreed 120s bound"),
         "{continued}"
     );
     Ok(())
