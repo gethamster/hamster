@@ -2388,6 +2388,29 @@ CREATE TABLE public.team_questions (
 );
 
 --
+-- Name: team_validation_runs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.team_validation_runs (
+    thread_id uuid NOT NULL,
+    operation_id text NOT NULL,
+    generation bigint NOT NULL,
+    member_id uuid NOT NULL,
+    command jsonb NOT NULL,
+    exit_code bigint,
+    missing_toolchain text,
+    revisions jsonb NOT NULL,
+    environment jsonb NOT NULL,
+    output_tail text DEFAULT ''::text NOT NULL,
+    started_at timestamp with time zone NOT NULL,
+    finished_at timestamp with time zone NOT NULL,
+    recorded_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT team_validation_runs_check CHECK (((missing_toolchain IS NULL) OR (exit_code IS NULL))),
+    CONSTRAINT team_validation_runs_command_check CHECK (((jsonb_typeof(command) = 'array'::text) AND (jsonb_array_length(command) > 0))),
+    CONSTRAINT team_validation_runs_revisions_check CHECK ((jsonb_typeof(revisions) = 'object'::text))
+);
+
+--
 -- Name: team_work; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3789,6 +3812,13 @@ ALTER TABLE ONLY public.team_questions
 
 ALTER TABLE ONLY public.team_questions
     ADD CONSTRAINT team_questions_thread_id_operation_id_key UNIQUE (thread_id, operation_id);
+
+--
+-- Name: team_validation_runs team_validation_runs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_validation_runs
+    ADD CONSTRAINT team_validation_runs_pkey PRIMARY KEY (thread_id, operation_id);
 
 --
 -- Name: team_work team_work_conversation_id_key; Type: CONSTRAINT; Schema: public; Owner: -
@@ -6102,6 +6132,20 @@ ALTER TABLE ONLY public.team_questions
 
 ALTER TABLE ONLY public.team_questions
     ADD CONSTRAINT team_questions_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.team_work(thread_id);
+
+--
+-- Name: team_validation_runs team_validation_runs_member_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_validation_runs
+    ADD CONSTRAINT team_validation_runs_member_id_fkey FOREIGN KEY (member_id) REFERENCES public.users(id);
+
+--
+-- Name: team_validation_runs team_validation_runs_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_validation_runs
+    ADD CONSTRAINT team_validation_runs_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.team_delivery_environments(thread_id);
 
 --
 -- Name: team_work team_work_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

@@ -14,6 +14,7 @@ use uuid::Uuid;
 mod attention;
 mod code_checkpoint;
 mod completion;
+mod validation;
 
 // A locked, delayed, blocked or exhausted predecessor remains an ordering barrier.
 // SKIP LOCKED can select another thread, never a later message of the same thread.
@@ -102,7 +103,7 @@ pub(crate) async fn status(
     }
     let attention = attention::attention(state, thread, actor).await?;
     Ok(
-        json!({"threadId":thread,"attention":attention,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":work.as_ref().map(|r|r.get::<String,_>("progress")),"questions":questions.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
+        json!({"threadId":thread,"attention":attention,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":work.as_ref().map(|r|r.get::<String,_>("progress")),"questions":questions.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
     )
 }
 pub(crate) async fn external(
@@ -367,6 +368,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 "team.workspace"
                     | "team.suspend"
                     | "team.coding"
+                    | "team.validation"
                     | "team.code_checkpoint"
                     | "team.progress"
                     | "team.complete"
@@ -403,6 +405,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 | "team.workspace"
                 | "team.suspend"
                 | "team.coding"
+                | "team.validation"
                 | "team.code_checkpoint"
         )
     });
@@ -464,6 +467,9 @@ pub(crate) async fn native(
     } else if operation == "team.suspend" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         minion::request_suspension(&mut tx, binding, &args).await?;
+    } else if operation == "team.validation" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        validation::record(&mut tx, binding, &args).await?;
     } else if operation == "team.coding" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         minion::record_coding(&mut tx, binding, &args).await?;

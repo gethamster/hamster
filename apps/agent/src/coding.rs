@@ -34,6 +34,13 @@ fn workspace(repositories: &Path, app: &Path) -> PathBuf {
         _ => repositories.into(),
     }
 }
+/// The sandbox's supervised-work state directory and code workspace.
+pub(crate) fn sandbox_dirs() -> (PathBuf, PathBuf) {
+    (
+        ROOT.into(),
+        workspace(Path::new(REPOSITORIES), Path::new(APP)),
+    )
+}
 const OUTPUT_LIMIT: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -149,8 +156,8 @@ impl Supervisor {
             .filter(|b| b.kind == "thread")
             .context("Coding sessions run only inside a thread environment")?;
         Ok(Self {
-            root: ROOT.into(),
-            app: workspace(Path::new(REPOSITORIES), Path::new(APP)),
+            root: sandbox_dirs().0,
+            app: sandbox_dirs().1,
             generation: binding.generation,
         })
     }
