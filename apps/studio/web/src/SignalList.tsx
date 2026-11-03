@@ -18,7 +18,7 @@ export function SignalList({ items, view, selected, onOpen }: {
 }) {
   const inference = view === "inference";
   const Icon = inference ? Activity : view === "incidents" ? Radio : CircleAlert;
-  return <Table className="signal-table" aria-label={signalLabel(view)}>
+  return <Table surface="plain" className="signal-table" aria-label={signalLabel(view)}>
     <TableHeader><TableRow>
       <TableHead>{inference ? "Model" : view === "incidents" ? "Incident" : "Issue"}</TableHead>
       {(inference || view === "incidents") && <TableHead>Status</TableHead>}

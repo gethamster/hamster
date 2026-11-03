@@ -3,13 +3,15 @@ import * as React from 'react';
 
 import { cn } from 'cn';
 
-const Table: React.FC<React.HTMLAttributes<HTMLTableElement>> = ({
+const Table: React.FC<React.HTMLAttributes<HTMLTableElement> & { surface?: 'plain' | 'filled' }> = ({
   className,
+  surface = 'filled',
   ...props
 }) => (
   <div
     className={cn(
-      'relative flex flex-1 flex-col overflow-auto rounded-lg bg-background',
+      'relative flex flex-1 flex-col overflow-auto rounded-lg',
+      surface === 'filled' && 'bg-background',
     )}
   >
     <table
