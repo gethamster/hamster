@@ -38,6 +38,9 @@ def write_private(path,text):
     with os.fdopen(fd,'w') as out:out.write(text)
 records=[]
 for name,scope in [('system','system'),('studio','system'),('system-agent','system'),('model-broker','system'),('openshell','system'),('delivery','delivery'),('releases','delivery'),('signals','system')]:
+    if c.get('thread_id'):
+        source_identity='/'.join([c['tenant_id'],c['project_id'],scope,c['environment']])
+        call('/v1/telemetry/sources',{'project_id':c['project_id'],'scope':scope,'environment':c['environment'],'thread_id':c['thread_id']},'source-'+hashlib.sha256(source_identity.encode()).hexdigest())
     folder=a.output/name;folder.mkdir(mode=0o700,exist_ok=True)
     token_file=folder/'token';record_file=folder/'credential.json';env_file=folder/'environment'
     if record_file.exists():

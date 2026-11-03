@@ -79,6 +79,10 @@ fn main() -> anyhow::Result<()> {
             "signals/runtime/bootstrap-clickstack.py",
             "signals/runtime/bootstrap-clickstack.py",
         ),
+        (
+            "signals/runtime/observe-openshell.py",
+            "signals/runtime/observe-openshell.py",
+        ),
         ("signals/bundle.lock.json", "signals/bundle.lock.json"),
         (
             "compose/studio-postgres.yaml",

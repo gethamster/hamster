@@ -59,7 +59,7 @@ retries. Keep this directory and its token files private.
 Native service launchers and `system dev` load only the permitted telemetry
 variables from those files. `system dev` also writes OpenShell's OTLP trace
 configuration. OpenShell security-event bodies are not enabled by this setup.
-For individually managed processes, apply their producer environment through
+`signals/runtime/observe-openshell.py` can sample sandbox health every 60 seconds with a separate producer token; it performs no repairs. For individually managed processes, apply their producer environment through
 their ordinary service manager. Signals and Studio use the endpoint and private
 `SYSTEM_TELEMETRY_TOKEN_FILE`; the broker and Adam use the same variables.
 

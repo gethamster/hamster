@@ -29,9 +29,10 @@
     "probes/clickstack-sdk-canary/main.go": "2f747b0efa36fb22f8550630d51809caa88a5506259ebb3c4de055503a31164b",
     "probes/clickstack-sdk-canary/main_test.go": "6e65435d662ae94405c25b2e0e7e27ad0490c9720a3dc32e6f1368873e142a02",
     "runtime/bootstrap-clickstack.py": "1c7be67043ac66d119a06d76bd694de4800c23eddc089f56913edc9e67473b4c",
-    "runtime/configure-telemetry.py": "39f106a0efaad09f5c10a66dd645fac497acaeb86d5338b3900c0ff5fb111a53"
+    "runtime/configure-telemetry.py": "4bc79a48794037322775ca825c6e898b76b6f756d24b181bb0fac0b1c4e80733",
+    "runtime/observe-openshell.py": "087bb28e81dd951a1845535915f506375ce679167d874cb693cac10440f358ca"
   },
   "repository": "https://github.com/gethamster/oss-signals",
-  "revision": "bec2ef8bb0fd5a21ed655d0c96a25883960e2bb7",
+  "revision": "3c5626b97d21a1995a1a25a5bab7eb85ce4706ae",
   "version": "0.2.0"
 }
