@@ -1023,7 +1023,8 @@ fn observed_lifecycle(history: &Value, delivered: usize) -> &'static str {
             .filter(|event| event["type"] == "message.received")
             .count()
     });
-    if received < delivered {
+    // A truncated page omits older messages, so the count is only meaningful on a whole history.
+    if history["before"].is_null() && received < delivered {
         "running"
     } else {
         history["events"]

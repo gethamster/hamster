@@ -1,25 +1,37 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { request, consumeNdjson } from "./api";
-import { agentMessages, appendAgentEvent, mergeAgentHistory, type AgentMessage } from "./agent-events";
+import { agentMessages, appendAgentEvent, mergeAgentHistory, eventKey, type AgentMessage } from "./agent-events";
 
 export function useAgentConversation(id?:string){
  const [messages,setMessages]=useState<AgentMessage[]>([]);
  const [error,setError]=useState("");
+ // Cursor of the older stored page, when Studio's history holds more than one page.
+ const [before,setBefore]=useState("");
+ const cursor=useRef("");cursor.current=before;
+ const loadOlder=useRef<()=>Promise<void>>(async()=>{});
  useEffect(()=>{
-  setMessages([]);setError("");if(!id)return;
-  let disposed=false;let streaming=false;let loading=false;let events:any[]=[];
+  setMessages([]);setError("");setBefore("");if(!id)return;
+  let disposed=false;let streaming=false;let loading=false;let events:any[]=[];let older:any[]=[];
   const controller=new AbortController();
+  const publish=()=>{const known=new Set(events.map(eventKey));setMessages(agentMessages([...older.filter(event=>!known.has(eventKey(event))),...events]));};
+  loadOlder.current=async()=>{
+   if(!cursor.current)return;
+   const page=await request(`/api/v1/conversations/${id}?before=${encodeURIComponent(cursor.current)}`,{signal:controller.signal});
+   if(disposed)return;
+   older=mergeAgentHistory(older,page.events||[]);setBefore(page.before||"");publish();
+  };
   const load=async()=>{
    if(loading)return;loading=true;try{
     const conversation=await request(`/api/v1/conversations/${id}`,{signal:controller.signal});
     if(disposed)return;
     const incoming=conversation.events||[];
-    const merged=mergeAgentHistory(events,incoming);if(merged!==events){events=merged;setMessages(agentMessages(events));}
+    if(older.length===0&&conversation.before)setBefore(conversation.before);
+    const merged=mergeAgentHistory(events,incoming);if(merged!==events){events=merged;publish();}
     if(conversation.agentSessionId&&!streaming){
      streaming=true;
      void consumeNdjson(`/api/v1/conversations/${id}/stream?startIndex=0`,event=>{
       if(disposed)return;
-      const next=appendAgentEvent(events,event);if(next!==events){events=next;setMessages(agentMessages(events));}
+      const next=appendAgentEvent(events,event);if(next!==events){events=next;publish();}
       if(["turn.failed","session.failed"].includes(event.type))setError(event.data?.message||"Agent execution failed.");
      },controller.signal).catch(cause=>{if(!disposed&&cause.name!=="AbortError")setError(cause.message);}).finally(()=>{streaming=false;});
     }
@@ -28,5 +40,5 @@ export function useAgentConversation(id?:string){
   void load();const timer=window.setInterval(()=>void load(),3000);
   return()=>{disposed=true;controller.abort();window.clearInterval(timer);};
  },[id]);
- return {messages,error};
+ return {messages,error,hasOlder:before!=="",loadOlder:()=>loadOlder.current().catch(cause=>setError((cause as Error).message))};
 }
