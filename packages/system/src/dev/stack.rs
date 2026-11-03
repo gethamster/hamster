@@ -3,7 +3,7 @@
 use super::{
     access,
     build::{self, Artifacts},
-    gateway, identity,
+    gateway, host_model, identity,
     layout::{Layout, ports, slot},
     leftovers, login, secrets,
     secrets::Secrets,
@@ -141,7 +141,14 @@ fn chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Result<Co
         ("SYSTEM_AGENT_WORKSPACE_WORK", "1".into()),
         ("SYSTEM_AGENT_MODEL_PROVIDER", "vertex".into()),
         ("SYSTEM_AGENT_MODEL_ID", MODEL.into()),
-        // The host bridge holds no model credential; Chief reasons in its workspace sandbox.
+        // Project conversations reason in the workspace sandbox; organization-level ones
+        // on the host, with a short-lived token from `host_model`.
+        (
+            "SYSTEM_AGENT_VERTEX_TOKEN_FILE",
+            host_model::token_file(layout)
+                .to_string_lossy()
+                .into_owned(),
+        ),
         (
             "SYSTEM_OBSERVATION_SPOOL",
             layout.path("observations").to_string_lossy().into_owned(),
@@ -476,7 +483,7 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     eprintln!("==> Enroll the local workspace with sandbox access");
     access::enroll()?;
     gateway::ensure_profiles(layout)?;
-    let model = gateway::ensure_vertex(layout)?;
+    let model = gateway::ensure_vertex(layout)? && host_model::start(layout);
     compile_chief(layout, &secrets, &artifacts)?;
     let mut studio = studio(layout, &secrets, &artifacts);
     studio.envs(integrations);

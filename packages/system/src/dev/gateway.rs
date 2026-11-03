@@ -266,7 +266,7 @@ pub fn has_provider(layout: &Layout, name: &str) -> Result<bool> {
 }
 
 /// Local model credentials stay in OpenShell, which refreshes the authorized-user ADC grant.
-fn gcloud_config() -> Result<(String, String)> {
+pub(super) fn gcloud_config() -> Result<(String, String)> {
     let home = env::var("HOME").context("HOME is required for Google ADC")?;
     let config = env::var("CLOUDSDK_CONFIG").unwrap_or_else(|_| format!("{home}/.config/gcloud"));
     Ok((home, config))
