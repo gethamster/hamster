@@ -90,6 +90,7 @@ const RUNTIME_METHODS: &[&str] = &[
 /// Whole thread and team environments: lifecycle, boot uploads and private ingress.
 const OWNER_METHODS: &[&str] = &[
     "ListSandboxProviders",
+    "GetSandboxProviderStatus",
     "AttachSandboxProvider",
     "DetachSandboxProvider",
     "CreateSandbox",
@@ -309,6 +310,7 @@ impl Policy {
         if self.caller == Caller::Owner
             && [
                 "ListSandboxProviders",
+                "GetSandboxProviderStatus",
                 "AttachSandboxProvider",
                 "DetachSandboxProvider",
             ]
@@ -316,6 +318,9 @@ impl Policy {
         {
             if self.method == "ListSandboxProviders" {
                 closed(&target, &["sandbox", "workspace_scope", "page_size"])?;
+            } else if self.method == "GetSandboxProviderStatus" {
+                // This read returns installation evidence, never provider secrets.
+                closed(&target, &["sandbox", "provider", "workspace_scope"])?;
             } else {
                 closed(
                     &target,
@@ -368,7 +373,10 @@ impl Policy {
         }
         let action = match self.method.as_str() {
             "CreateSandbox" => "create",
-            "GetSandbox" | "GetSandboxPolicyStatus" | "ListSandboxProviders" => "read",
+            "GetSandbox"
+            | "GetSandboxPolicyStatus"
+            | "ListSandboxProviders"
+            | "GetSandboxProviderStatus" => "read",
             "AttachSandboxProvider" => "attach_provider",
             "DetachSandboxProvider" => "detach_provider",
             "DeleteSandbox" => "delete",

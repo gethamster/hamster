@@ -200,7 +200,7 @@ fn vertex_binding() -> Value {
     let project = gateway::vertex_project();
     let account = env::var("SYSTEM_VERTEX_SERVICE_ACCOUNT")
         .unwrap_or_else(|_| format!("supabuild-dev-models@{project}.iam.gserviceaccount.com"));
-    json!({"tenant_id": TENANT, "binding": {
+    json!({"tenant_id": slot().tenant(), "binding": {
         "project_id": project, "location": "global", "model_id": MODEL, "service_account": account,
     }})
 }
@@ -436,6 +436,7 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     leftovers::stop(layout);
     check_ports()?;
     layout.load_dotenv()?;
+    let integrations = super::integrations::environment(layout)?;
     let secrets = secrets::ensure(layout)?;
     secrets::write_runtime_files(layout, &secrets)?;
     let artifacts = build::all(layout)?;
@@ -472,7 +473,9 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     gateway::ensure_profiles(layout)?;
     let model = gateway::ensure_vertex(layout)?;
     compile_chief(layout, &secrets, &artifacts)?;
-    supervisor.spawn("studio", &mut studio(layout, &secrets, &artifacts))?;
+    let mut studio = studio(layout, &secrets, &artifacts);
+    studio.envs(integrations);
+    supervisor.spawn("studio", &mut studio)?;
     wait_for(&mut supervisor, "studio", || listening(ports().studio))
         .map_err(|error| explain_studio_exit(layout, error))?;
     let mut chief_process = chief(layout, &secrets, &artifacts)?;
