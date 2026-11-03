@@ -396,12 +396,12 @@ and `error.reason` are additive.
   (`seen_delivery_ids`), so an uncertain operation can be re-POSTed with the same body instead of
   blocking the conversation ("Reconcile the previous agent message..."). The `message.received` on
   the live read confirms it. Keep the refusal across a generation change.
-- **One delivery ID end to end (Adam).** Adam's 202 echoes the `deliveryId` Studio sent, dedupes on
-  `eve:browser:<hash>` of it, and stamps events with a third ID it mints per inbound message
-  (`adam-channel/src/delivery_metadata.rs`). Stamping the derived ID, or returning the minted one in
-  the 202, lets Studio drop both `eve_delivery` and the order-based match added here. The same
-  mismatch makes `presentation::native_respondent` unable to attribute a native question to its
-  asker by delivery ID; it fails closed ("no exact human delivery binding").
+- **One delivery ID end to end: done in Adam** (gethamster/oss-adam#250, pinned here). Adam used to
+  echo Studio's `deliveryId` in the 202, dedupe on `eve:browser:<hash>` of it, and stamp events with
+  a third ID minted per inbound message. It now stamps the deduplicated ID, which Studio derives
+  (`eve_delivery`), so asks match exactly and `presentation::native_respondent` can attribute a
+  native question to its asker again. The order-based match stays only for sessions started by an
+  older agent image; remove it once none remain.
 - **`discovery_status` can read briefly in flight too**, from the stored cursor, instead of one
   bounded catch-up per call.
 - **Delivery.** The work channel's `/stream` is a bounded snapshot built in `apps/agent`
