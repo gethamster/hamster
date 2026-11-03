@@ -274,6 +274,7 @@ async fn native_byte_receipts_bound_streams_and_reconcile_lost_replies() -> anyh
         auth(),
         serde_json::from_value(original)?,
         abort.clone(),
+        None,
     );
     tokio::time::timeout(Duration::from_secs(2), abort.cancelled()).await?;
     assert!(settlements(&peer).is_empty());

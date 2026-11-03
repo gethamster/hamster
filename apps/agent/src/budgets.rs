@@ -144,8 +144,23 @@ pub(crate) async fn execute(capability: &str, args: Value) -> anyhow::Result<Val
         ),
         "unsupported budget operation"
     );
-    if crate::minion::active() {
-        let (client, _) = scope().map_err(|_| anyhow::anyhow!("Missing model scope"))?;
+    let client = if crate::minion::active() {
+        Some(
+            scope()
+                .map_err(|_| anyhow::anyhow!("Missing model scope"))?
+                .0,
+        )
+    } else {
+        None
+    };
+    execute_bound(client.as_ref(), capability, args).await
+}
+async fn execute_bound(
+    client: Option<&StudioClient>,
+    capability: &str,
+    args: Value,
+) -> anyhow::Result<Value> {
+    if let Some(client) = client {
         anyhow::ensure!(
             args["scope"] == client.broker_scope(),
             "Model scope changed"
@@ -301,6 +316,7 @@ fn watch(
     auth: adam_protocol::SessionAuthContext,
     original: Policy,
     abort: adam::CancelToken,
+    client: Option<StudioClient>,
 ) -> Watch {
     Watch(tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_millis(500));
@@ -310,7 +326,7 @@ fn watch(
                 false
             } else {
                 tokio::select! {
-                    result=policy(&scope)=>matches!(result,Ok(p) if same_policy_identity(&p, &original)),
+                    result=execute_bound(client.as_ref(),"budget.policy",json!({"scope":scope}))=>matches!(result.and_then(|v|serde_json::from_value::<Policy>(v).map_err(Into::into)),Ok(p) if same_policy_identity(&p, &original)),
                     _=tokio::time::sleep(Duration::from_millis(original.deadline_unix_ms.saturating_sub(now_ms())))=>false,
                 }
             };
@@ -411,7 +427,18 @@ async fn metered_stream(
     }
     let abort = adam::CancelToken::any(request.abort.clone());
     request.abort = Some(abort.clone());
-    let watchdog = watch(scope.clone(), auth, original.clone(), abort.clone());
+    let client = if crate::minion::active() {
+        Some(crate::budgets::scope()?.0)
+    } else {
+        None
+    };
+    let watchdog = watch(
+        scope.clone(),
+        auth,
+        original.clone(),
+        abort.clone(),
+        client.clone(),
+    );
     let strict = original.kind == "strict_tokens";
     let input = if strict {
         if !model.supports_strict_token_budget() {
@@ -465,6 +492,7 @@ async fn metered_stream(
     observation.headers();
     observation.outcome("cancelled");
     let state = StreamState {
+        client,
         observation,
         accounting_model: model.clone(),
         strict,
@@ -539,7 +567,7 @@ async fn metered_stream(
                         receipt["inputTokens"] = json!(input);
                         receipt["outputTokens"] = json!(usage.output_tokens);
                     }
-                    let result = settle_receipt(receipt).await;
+                    let result = settle_receipt(receipt, state.client.as_ref()).await;
                     state.ended = true;
                     match result {
                         Ok(receipt) if receipt["providerBudgetViolation"] == true => {
@@ -598,16 +626,17 @@ fn reserved_output_bytes(receipt: &Value, call_id: &str, original: &Policy) -> M
         .ok_or_else(|| error("Invalid reserved output byte ceiling"))
 }
 
-async fn settle_receipt(receipt: Value) -> anyhow::Result<Value> {
+async fn settle_receipt(receipt: Value, client: Option<&StudioClient>) -> anyhow::Result<Value> {
     // This retries only the identical accounting receipt, never the provider send.
     // The server compares both accounting dimensions before applying any change.
-    match execute("budget.settle", receipt.clone()).await {
+    match execute_bound(client, "budget.settle", receipt.clone()).await {
         Ok(value) => Ok(value),
-        Err(_) => execute("budget.settle", receipt).await,
+        Err(_) => execute_bound(client, "budget.settle", receipt).await,
     }
 }
 
 struct StreamState {
+    client: Option<StudioClient>,
     observation: crate::telemetry::inference::Observation,
     accounting_model: SharedModel,
     strict: bool,
