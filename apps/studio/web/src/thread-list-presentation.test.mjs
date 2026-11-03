@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { threadListPresentation } from './thread-list-presentation.mjs';
+import { compareThreadGroups, recordTypeGroup, threadListPresentation } from './thread-list-presentation.mjs';
 const owner = { title: 'Calculator', brief: 'Calculate everyday sums.', phase: 'discovery' };
 const row = { title: 'Calculator', parentId: null, state: 'Needs you' };
 test('root description uses grounded brief and discovery requests input', () => {
@@ -29,4 +29,10 @@ test('team work that needs a person names the action', () => {
 test('description skips section headings in favor of document prose', () => {
   const child = { ...row, title: 'Brief', parentId: 'root', object: {kind:'artifact'} };
   assert.equal(threadListPresentation(child, {handoff:'# Brief\n\n## Scope\n\nSupport keyboard input.'}, owner).description, 'Support keyboard input.');
+});
+test('list groups follow one order: needs you, progress, then types; unknown last', () => {
+  assert.deepEqual(['No action needed', 'Unknown', 'Question for you', 'In progress'].sort(compareThreadGroups), ['Question for you', 'In progress', 'No action needed', 'Unknown']);
+  assert.deepEqual(['Threads', 'Initiatives', 'Goals'].sort(compareThreadGroups), ['Goals', 'Initiatives', 'Threads']);
+  assert.equal(recordTypeGroup({ kind: 'measure' }), 'Goals');
+  assert.equal(recordTypeGroup({ kind: 'initiative' }), 'Initiatives');
 });

@@ -8,7 +8,7 @@ import { PillPicker } from "./components/PillPicker";
 import { SettingsPanel, type SettingsPage } from "./SettingsPanel";
 import { pendingProviderConnectionKey } from "./auth/identity-client";
 import { conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
-import { threadListPresentation } from "./thread-list-presentation.mjs";
+import { compareThreadGroups, descriptionLine, recordStateLabels, recordTypeGroup, threadListPresentation } from "./thread-list-presentation.mjs";
 import { ListRow } from "./components/ListRow";
 import { ListPanel } from "./components/ListPanel";
 import { NewThreadPage } from "./NewThreadPage";
@@ -190,6 +190,10 @@ function WorkspaceApp() {
   const matchingIds=new Set<string>(filterThreads(listItems,filter,query).map((row:any)=>row.id));
   const visible:any[]=projectThreadList(listItems,"list",listPreference.type,matchingIds).map((entry:any)=>entry.row);
   const grouped:Map<string,any[]>=visible.reduce((result:Map<string,any[]>,item:any)=>{const label=group==="Status"?item.status:group==="Type"?threadTypeGroup(item):"";result.set(label,[...(result.get(label)||[]),item]);return result;},new Map());
+  // Under Type, goals and initiatives join their type groups; otherwise they follow the threads.
+  const recordsInTypeGroups=group==="Type"&&listPreference.view!=="tree";
+  const groupLabels=[...new Set([...grouped.keys(),...(recordsInTypeGroups?visibleNativeRecords.map(recordTypeGroup):[])])].sort(compareThreadGroups);
+  const nativeRow=(record:any)=><ListRow key={record.id} icon={intelligenceRecordIcon(record.kind)} title={record.title} subtitle={descriptionLine(record.body,record.title)} trailing={recordStateLabels[record.data?.state as keyof typeof recordStateLabels]??""} onClick={()=>openNativeRecord(record.id)}/>;
   function startThread(kind:ThreadKind="work",parent:string|null=null){setNativeRecordId(null);setIdea(kind==="work"&&!parent?"":`/${kind==="work"?"brief":kind} `);setCreateError("");setNewParent(parent);history.replaceState(null,"",window.location.pathname);setSection("Threads");setCreating(true);setSelected(null);setRecordTarget(null);}
   async function create(){
     if(pending)return;
@@ -301,7 +305,7 @@ function WorkspaceApp() {
             }
           >
             <div className="thread-list">
-              {(listPreference.view === "tree" ? [["", visible]] as [string, typeof visible][] : Array.from(grouped.entries())).map(([label, rows]) => <section key={label} className="thread-list-group">
+              {(listPreference.view === "tree" ? [""] : groupLabels).map(label => [label, grouped.get(label) || []] as [string, typeof visible]).map(([label, rows]) => <section key={label} className="thread-list-group">
               {label && <h2>{label}</h2>}
               {projectThreadList(listPreference.view === "tree" ? listItems : rows, listPreference.view, listPreference.type, matchingIds).map(({row: t, depth, key}: {row: Thread & { parentId: string | null; object?: { kind: string }; description: string; status: string }; depth: number; key: string}) => {
                 const kind = t.object?.kind;
@@ -316,8 +320,12 @@ function WorkspaceApp() {
                   /></div>
                 );
               })}
+              {recordsInTypeGroups && visibleNativeRecords.filter(record => recordTypeGroup(record) === label).map(nativeRow)}
               </section>)}
-              {visibleNativeRecords.map(record=><ListRow key={record.id} icon={intelligenceRecordIcon(record.kind)} title={record.title} subtitle={record.body?.split("\n")[0]} trailing={record.data?.state} onClick={()=>openNativeRecord(record.id)}/>)}
+              {!recordsInTypeGroups && visibleNativeRecords.length > 0 && <section className="thread-list-group">
+                {group === "Status" && listPreference.view !== "tree" && <h2>Goals and initiatives</h2>}
+                {visibleNativeRecords.map(nativeRow)}
+              </section>}
               {intelligence.error&&<p role="alert">{intelligence.error}</p>}
               {loading && <p role="status">Loading threads…</p>}
               {!loading && !visible.length && !visibleNativeRecords.length && (

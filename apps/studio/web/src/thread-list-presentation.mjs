@@ -1,4 +1,16 @@
-function descriptionLine(value, title) {
+/** Goal and initiative states, worded like the thread statuses beside them. */
+export const recordStateLabels = { active: 'In progress', achieved: 'Achieved', abandoned: 'Abandoned', at_risk: 'At risk' };
+export const recordTypeGroup = (record) => record.kind === 'initiative' ? 'Initiatives' : 'Goals';
+
+// One stable order for list groups: what needs you first, then progress, then types.
+const groupOrder = ['Question for you', 'Recovery required', 'Review needed', 'Needs your input', 'New message', 'In progress', 'No action needed',
+  'Goals', 'Initiatives', 'Briefs', 'Artifacts', 'Prototypes', 'Releases', 'Threads'];
+export function compareThreadGroups(left, right) {
+  return (groupOrder.indexOf(left) + 1 || groupOrder.length + 1) - (groupOrder.indexOf(right) + 1 || groupOrder.length + 1);
+}
+
+/** The first prose line of Markdown, without headings, list markers or link syntax. */
+export function descriptionLine(value, title) {
   if (typeof value !== 'string') return '';
   return value.split('\n').filter((line) => !/^\s*#{1,6}\s+/.test(line)).map((line) => line
     .replace(/^\s*(?:#{1,6}\s+|[-*]\s+|\d+\.\s+)/, '')
