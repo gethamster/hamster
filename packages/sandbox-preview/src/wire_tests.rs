@@ -283,6 +283,7 @@ async fn actual_tls_session_authority_and_fragmented_forward_preserve_final_gues
         template: enrolled.template.clone(),
         version: 1,
         docker: None,
+        owner_workloads: vec![],
     };
     let backend = LiveBackend {
         access: access.origin.clone(),

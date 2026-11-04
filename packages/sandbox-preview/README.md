@@ -49,6 +49,26 @@ For a dual-runtime enrollment, each tenant may also include the complete
 enrolled tuple and rejects mixtures of image and version. Access chooses the
 recorded sandbox runtime; preview callers cannot select a gateway.
 
+To preview lifecycle-owner environments, enroll up to four `owner_workloads` per
+tenant. Each entry has `sandbox_image`, `workload_template`, and
+`workload_template_version`; the only accepted owner template names are
+`thread-minion` and `team-workspace`. Enroll each runtime's exact image digest and
+positive template version from operator-owned Access placement records. For example:
+
+```json
+"owner_workloads": [{
+  "sandbox_image": "<qualified normal owner image@sha256:digest>",
+  "workload_template": "team-workspace",
+  "workload_template_version": "1"
+}]
+```
+
+Omitting this optional list preserves existing enrollment. Every owner entry is
+matched as one complete tuple; mixed images/versions, unlisted templates and
+unlisted revisions are denied. Duplicate entries and incomplete tuples fail
+configuration validation. This list grants no gateway selection or creation
+authority and does not change federation, conversation or sandbox-UUID checks.
+
 `preview_host_prefix` defaults to `pv`. An isolated hosted release may set it to
 `pv-r<12 lowercase hex>` and must enroll the matching
 `https://sandbox-access-r<same 12 hex>.internal.tryhamster.dev` Access origin.
