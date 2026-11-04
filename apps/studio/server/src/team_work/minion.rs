@@ -572,7 +572,8 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
             activation["codexRevision"] = json!(revision.unwrap_or(0));
             activation["codexAuth"] = Value::Null;
             let (repositories, author) =
-                thread_repositories(&mut tx, thread, env.get::<Uuid, _>("actor_id")).await?;
+                crate::source::thread_repositories(&mut tx, thread, env.get::<Uuid, _>("actor_id"))
+                    .await?;
             activation["codeCheckpoint"] =
                 super::code_checkpoint::for_sandbox(&mut tx, thread, sandbox).await?;
             activation["repositories"] = repositories;
@@ -806,58 +807,9 @@ async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
         let actor: Uuid = serde_json::from_value(environment["actorId"].clone())
             .map_err(|_| AppError::Invalid("Environment actor is missing.".into()))?;
         environment["githubProviders"] =
-            json!(github_providers_in(&state.pool, thread, actor).await?);
+            json!(crate::source::github_providers_in(&state.pool, thread, actor).await?);
     }
     Ok(environments)
-}
-
-/// The GitHub providers a thread's environment attaches: its project's
-/// installation token while the project has repositories, and the starter's
-/// own GitHub token once they linked their account.
-pub(crate) async fn github_providers_in(
-    pool: &sqlx::PgPool,
-    thread: Uuid,
-    actor: Uuid,
-) -> AppResult<Vec<String>> {
-    let row = sqlx::query("SELECT r.project_id,EXISTS(SELECT 1 FROM project_repositories p WHERE p.project_id=r.project_id) AS repositories,EXISTS(SELECT 1 FROM member_github_accounts g WHERE g.user_id=$2) AS linked FROM resources r WHERE r.id=$1")
-        .bind(thread)
-        .bind(actor)
-        .fetch_optional(pool)
-        .await?;
-    let Some(row) = row else {
-        return Ok(Vec::new());
-    };
-    let mut providers = Vec::new();
-    if row.get::<bool, _>("repositories") {
-        providers.push(crate::github::tokens::repo_provider(row.get("project_id")));
-        if row.get::<bool, _>("linked") {
-            providers.push(crate::github::tokens::user_provider(actor));
-        }
-    }
-    Ok(providers)
-}
-
-/// The repositories a thread clones and the git author its commits carry.
-async fn thread_repositories(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    thread: Uuid,
-    actor: Uuid,
-) -> AppResult<(Value, Value)> {
-    let repositories: Vec<(String, String)> = sqlx::query_as("SELECT p.full_name,p.default_branch FROM project_repositories p JOIN resources r ON r.project_id=p.project_id WHERE r.id=$1 ORDER BY p.full_name")
-        .bind(thread)
-        .fetch_all(&mut **tx)
-        .await?;
-    let author: Option<(i64, String)> =
-        sqlx::query_as("SELECT github_user_id,login FROM member_github_accounts WHERE user_id=$1")
-            .bind(actor)
-            .fetch_optional(&mut **tx)
-            .await?;
-    Ok((
-        json!(repositories.iter().map(|(name, branch)| json!({"fullName": name, "defaultBranch": branch})).collect::<Vec<_>>()),
-        author.map_or(Value::Null, |(id, login)| {
-            json!({"name": login, "email": format!("{id}+{login}@users.noreply.github.com")})
-        }),
-    ))
 }
 
 /// Select providers for the exact private actor or shared workspace scope.

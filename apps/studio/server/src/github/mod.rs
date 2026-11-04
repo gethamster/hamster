@@ -14,7 +14,7 @@ pub mod tokens;
 use crate::AppState;
 use axum::{
     Router,
-    routing::{delete, get, post, put},
+    routing::{delete, get, post},
 };
 
 pub use app::GitHubApp;
@@ -43,9 +43,5 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/admin/organizations/{org}/github/installations/{installation}",
             delete(repositories::disconnect),
-        )
-        .route(
-            "/api/v1/admin/organizations/{org}/projects/{project}/repositories",
-            put(repositories::select),
         )
 }
