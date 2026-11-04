@@ -91,7 +91,10 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         json!([])
     );
     tx.commit().await?;
-    assert_eq!(providers_in(&pool, after, actor).await?, [name.clone()]);
+    assert_eq!(
+        providers_in(&pool, after, actor).await?.as_slice(),
+        std::slice::from_ref(&name)
+    );
     assert_eq!(
         providers_in(&pool, before, actor).await?,
         [crate::github::tokens::repo_provider(project)]
@@ -107,6 +110,27 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .execute(&pool)
         .await?;
     assert!(providers_in(&pool, after, actor).await?.is_empty());
+    sqlx::query("UPDATE our_git_repositories SET selected=true WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await?;
+    let blocked = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO resources(id,org_id,project_id,kind,creator_id) VALUES($1,$2,$3,'thread',$4)",
+    )
+    .bind(blocked)
+    .bind(org)
+    .bind(project)
+    .bind(actor)
+    .execute(&pool)
+    .await?;
+    assert!(providers_in(&pool, blocked, actor).await?.is_empty());
+    let mut tx = pool.begin().await?;
+    assert!(matches!(
+        thread_repositories(&mut tx, blocked, actor).await,
+        Err(AppError::Unavailable(_))
+    ));
+    tx.rollback().await?;
     assert_eq!(
         providers_in(&pool, before, actor).await?,
         [crate::github::tokens::repo_provider(project)]
