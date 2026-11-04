@@ -21,10 +21,10 @@ use rmcp::transport::streamable_http_server::{
 use serde_json::json;
 use std::sync::Arc;
 
-mod apps;
 mod capabilities;
 pub mod events;
 pub(crate) mod links;
+mod mcp_apps;
 mod server;
 mod tools;
 
@@ -42,7 +42,7 @@ struct Access {
 }
 
 pub fn router(state: AppState) -> Router<AppState> {
-    let assets = apps::assets(&state.config.web_dir);
+    let assets = mcp_apps::assets(&state.config.web_dir);
     Router::new()
         .route_service("/mcp", service(state.clone()))
         // Inside authentication: only verified requests are buffered for the rewrite.

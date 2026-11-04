@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { captureContext, cardKind, cardModel, isFullLayout, type Card } from "../apps-cards.mjs";
+import { captureContext, cardKind, cardModel, isFullLayout, type Card } from "../mcp-apps-cards.mjs";
 import { bridge } from "./bridge";
 import { Capture } from "./cards/Capture";
 import { Decision } from "./cards/Decision";

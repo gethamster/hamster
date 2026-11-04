@@ -1,8 +1,8 @@
 //! The MCP server: the official `rmcp` SDK handles the protocol (both the 2026-07-28 stateless
 //! envelope and the connection-era revisions); each tool call routes its path to a Studio
 //! operation, and the ontology is also a resource. ChatGPT connections also get the card
-//! tools and their view (`apps.rs`).
-use super::{Access, apps, tools};
+//! tools and their view (`mcp_apps.rs`).
+use super::{Access, mcp_apps, tools};
 use crate::{AppState, error::AppError, integrations::external_agents};
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
@@ -83,9 +83,9 @@ fn hold(fixed: Option<Duration>, progress: bool) -> Duration {
 
 impl SystemMcp {
     /// Whether this request's connection gets the MCP Apps cards.
-    async fn apps(&self, context: &RequestContext<RoleServer>) -> bool {
+    async fn mcp_apps(&self, context: &RequestContext<RoleServer>) -> bool {
         match access(context) {
-            Some(access) => apps::enabled(&self.state, &access.grant).await,
+            Some(access) => mcp_apps::enabled(&self.state, &access.grant).await,
             None => false,
         }
     }
@@ -187,7 +187,7 @@ impl SystemMcp {
     /// One card tool call: its one path call, then the result shaped for the card.
     async fn card(
         &self,
-        card: apps::Card,
+        card: mcp_apps::Card,
         arguments: &Value,
         access: &Access,
         context: &RequestContext<RoleServer>,
@@ -238,8 +238,8 @@ impl ServerHandler for SystemMcp {
     ) -> Result<InitializeResult, ErrorData> {
         context.peer.set_peer_info(request.clone());
         let mut result = self.negotiate_initialize(&request)?;
-        if self.apps(&context).await {
-            result.instructions = Some(apps::instructions());
+        if self.mcp_apps(&context).await {
+            result.instructions = Some(mcp_apps::instructions());
         }
         Ok(result)
     }
@@ -252,8 +252,8 @@ impl ServerHandler for SystemMcp {
             ServerHandler::supported_protocol_versions(self).into_owned(),
             self.get_info(),
         );
-        if self.apps(&context).await {
-            result.instructions = Some(apps::instructions());
+        if self.mcp_apps(&context).await {
+            result.instructions = Some(mcp_apps::instructions());
         }
         Ok(result)
     }
@@ -264,8 +264,8 @@ impl ServerHandler for SystemMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         let mut listed = definitions();
-        if self.apps(&context).await {
-            listed.extend(apps::definitions());
+        if self.mcp_apps(&context).await {
+            listed.extend(mcp_apps::definitions());
         }
         Ok(ListToolsResult::with_all_items(listed))
     }
@@ -275,7 +275,7 @@ impl ServerHandler for SystemMcp {
     fn get_tool(&self, name: &str) -> Option<Tool> {
         definitions()
             .into_iter()
-            .chain(apps::definitions())
+            .chain(mcp_apps::definitions())
             .find(|tool| tool.name == name)
     }
 
@@ -294,16 +294,16 @@ impl ServerHandler for SystemMcp {
                 let unknown =
                     || ErrorData::invalid_params(tools::unknown_tool(&request.name), None);
                 let (Some(card), Some(access)) =
-                    (apps::Card::parse(&request.name), access(&context))
+                    (mcp_apps::Card::parse(&request.name), access(&context))
                 else {
                     return Err(unknown());
                 };
-                match apps::classify(&self.state, &access.grant).await {
+                match mcp_apps::classify(&self.state, &access.grant).await {
                     Ok(true) => self.card(card, &arguments, access, &context).await?,
                     Ok(false) => return Err(unknown()),
                     Err(error) => {
                         tracing::warn!(%error, card = card.name(), "System MCP could not classify the OAuth client for a card call");
-                        apps::unclassified()
+                        mcp_apps::unclassified()
                     }
                 }
             }
@@ -332,8 +332,8 @@ impl ServerHandler for SystemMcp {
                 )
                 .with_mime_type("text/markdown"),
         ];
-        if self.apps(&context).await {
-            listed.push(apps::resource(self.state.config.origin()));
+        if self.mcp_apps(&context).await {
+            listed.push(mcp_apps::resource(self.state.config.origin()));
         }
         Ok(ListResourcesResult::with_all_items(listed))
     }
@@ -343,19 +343,19 @@ impl ServerHandler for SystemMcp {
         request: ReadResourceRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        if request.uri == *apps::VIEW_URI
+        if request.uri == *mcp_apps::VIEW_URI
             && let Some(access) = access(&context)
         {
-            match apps::classify(&self.state, &access.grant).await {
+            match mcp_apps::classify(&self.state, &access.grant).await {
                 Ok(true) => {
-                    let contents = apps::contents(self.state.config.origin());
+                    let contents = mcp_apps::contents(self.state.config.origin());
                     return Ok(ReadResourceResult::new(vec![contents]).into());
                 }
                 Ok(false) => {}
                 Err(error) => {
                     tracing::warn!(%error, "System MCP could not classify the OAuth client for the view");
                     return Err(ErrorData::internal_error(
-                        apps::UNCLASSIFIED,
+                        mcp_apps::UNCLASSIFIED,
                         Some(serde_json::json!({"code":"unavailable","retryable":true})),
                     ));
                 }
@@ -403,9 +403,9 @@ mod tests {
     /// progress never turns reporting off.
     #[test]
     fn a_fixed_hold_keeps_progress() {
-        let capture = apps::Card::Capture.wait();
-        assert_eq!(hold(capture, true), apps::CAPTURE_WAIT);
-        assert_eq!(hold(capture, false), apps::CAPTURE_WAIT);
+        let capture = mcp_apps::Card::Capture.wait();
+        assert_eq!(hold(capture, true), mcp_apps::CAPTURE_WAIT);
+        assert_eq!(hold(capture, false), mcp_apps::CAPTURE_WAIT);
         assert_eq!(hold(None, true), external_agents::ASK_WAIT_WITH_PROGRESS);
         assert_eq!(hold(None, false), external_agents::ASK_WAIT);
     }

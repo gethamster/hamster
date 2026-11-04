@@ -23,7 +23,7 @@ export default defineConfig({
     // The acceptance budget for view.js.
     chunkSizeWarningLimit: 700,
     rolldownOptions: {
-      input: 'src/apps/main.tsx',
+      input: 'src/mcp-apps/main.tsx',
       output: {
         entryFileNames: 'view.js',
         assetFileNames: 'view[extname]',

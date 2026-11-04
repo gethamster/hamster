@@ -1,5 +1,5 @@
 import { App, type McpUiDisplayMode, type McpUiHostContext } from "@modelcontextprotocol/ext-apps";
-import { cardMeta, followUpResult, hostShowsTitle, isEntrypoint, isStudioUrl, type ToolResultLike } from "../apps-cards.mjs";
+import { cardMeta, followUpResult, hostShowsTitle, isEntrypoint, isStudioUrl, type ToolResultLike } from "../mcp-apps-cards.mjs";
 
 /**
  * The only module that talks to the host, through the MCP Apps bridge. The view
