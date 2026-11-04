@@ -367,10 +367,10 @@ journal records them, their processes or systemd units stop using the old owned
 definitions, their data directories stay in place, and a rollback restores
 them. `system update --plan` lists them as `retired_services`. Releases after
 v0.1.37 also drop their `runs`, `horde`, `bridge`, `discovery` and `codex`
-archives. An installed reader that predates this behavior holds such a release.
-Deliver a current helper first through a helper-only release from
-`scripts/native-reader-bridge.py` (it keeps every existing service and pin), or
-use the explicit retirement below with the same service set.
+archives. Upgrade an older reader with `system update --install-reader` before
+applying a release with this service topology; see the
+[existing native reader migration](release-tracks.md#existing-native-reader-migration).
+Use the explicit retirement below with the same service set when required.
 
 Automatic updates still hold a catalog that removes any other installed service.
 An installation owner can review and apply a signed retirement with a current System

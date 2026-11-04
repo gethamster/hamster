@@ -187,6 +187,7 @@ fn minion_permits(capability: &str) -> bool {
             | "team.coding"
             | "team.validation"
             | "team.code_checkpoint"
+            | "terminology.check"
     )
 }
 
@@ -377,6 +378,11 @@ fn specialist_permits(name: &str, capability: &str) -> bool {
             | "knowledge.get"
             | "knowledge.neighbors"
             | "knowledge.context"
+            | "vocabulary.glossary"
+            | "vocabulary.terms"
+            | "vocabulary.term"
+            | "vocabulary.coverage"
+            | "vocabulary.status"
             | "memory.recall"
             | "memory.search"
             | "invocation.get"
@@ -398,6 +404,7 @@ fn specialist_permits(name: &str, capability: &str) -> bool {
             capability.starts_with("knowledge.")
                 || capability.starts_with("guidance.")
                 || capability == "memory.remember"
+                || capability == "vocabulary.correct"
         }
         "delivery-steward" => matches!(
             capability,
@@ -431,6 +438,11 @@ fn automation_permits(action: &str, capability: &str) -> bool {
             | "knowledge.neighbors"
             | "knowledge.list"
             | "knowledge.context"
+            | "vocabulary.glossary"
+            | "vocabulary.terms"
+            | "vocabulary.term"
+            | "vocabulary.coverage"
+            | "vocabulary.status"
             | "goals.list"
             | "goals.get"
             | "invocation.get"
@@ -594,6 +606,7 @@ fn capability_catalog() -> Vec<String> {
         "team.coding",
         "team.validation",
         "team.code_checkpoint",
+        "terminology.check",
         "knowledge.draft",
         "team.delegate",
         "knowledge.read",
@@ -623,6 +636,14 @@ fn capability_catalog() -> Vec<String> {
         "knowledge.get",
         "knowledge.neighbors",
         "knowledge.context",
+        "vocabulary.glossary",
+        "vocabulary.terms",
+        "vocabulary.term",
+        "vocabulary.coverage",
+        "vocabulary.status",
+        "vocabulary.correct",
+        "vocabulary.dream_snapshot",
+        "vocabulary.dream_propose",
         "outreach.prepare",
         "outreach.cancel",
         "memory.recall",
@@ -835,10 +856,9 @@ async fn native_operation(
         // Server-verified binding only; never accept it from tool or model input.
         arguments.remove("_minionBinding");
         // Only team operations consume it; other capabilities keep strict arguments.
-        if let Some(binding) = minion
-            .as_ref()
-            .filter(|_| input.capability.starts_with("team."))
-        {
+        if let Some(binding) = minion.as_ref().filter(|_| {
+            input.capability.starts_with("team.") || input.capability == "terminology.check"
+        }) {
             arguments.insert("_minionBinding".into(), serde_json::json!(binding.id));
         }
     }
@@ -868,8 +888,14 @@ async fn native_operation(
             );
     }
     let result = execute(&state, &context, &input.capability, arguments).await?;
-    // A delegation receipt references only the thread this call created.
-    if !routines::ceiling::finish_only(&context) && input.capability != "team.delegate" {
+    // A delegation receipt references only the thread this call created. A vocabulary
+    // run's snapshot lists knowledge file IDs, which a private thread may also hold as a
+    // linked artifact; the isolated run conversation cites nothing, so it records no
+    // context sources (ADR 0012).
+    if !routines::ceiling::finish_only(&context)
+        && input.capability != "team.delegate"
+        && !crate::vocabulary::dreaming::is_run_capability(&input.capability)
+    {
         sources::capture(&state, &context, &result).await?;
     }
     if let Some(guard) = guard {
@@ -938,10 +964,24 @@ pub async fn execute(
     if capability == "team.delegate" {
         return crate::team_work::delegate(state, context, &args).await;
     }
-    if capability.starts_with("team.") {
+    if capability.starts_with("team.") || capability == "terminology.check" {
         return crate::team_work::native(state, context, capability, args).await;
     }
-    if capability.starts_with("knowledge.") {
+    if matches!(
+        capability,
+        "vocabulary.dream_snapshot"
+            | "vocabulary.dream_propose"
+            | "vocabulary.correct"
+            | "vocabulary.status"
+    ) {
+        return crate::vocabulary::execute(state, context, capability, args).await;
+    }
+    if capability.starts_with("knowledge.")
+        || matches!(
+            capability,
+            "vocabulary.glossary" | "vocabulary.terms" | "vocabulary.term" | "vocabulary.coverage"
+        )
+    {
         return crate::knowledge_files::execute_native(state, context, capability, &args).await;
     }
     match capability.split('.').next().unwrap_or("") {

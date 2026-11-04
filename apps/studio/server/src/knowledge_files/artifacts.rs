@@ -5,7 +5,19 @@ use super::*;
 use sqlx::{Postgres, Transaction};
 use std::collections::HashMap;
 
-pub const KINDS: [&str; 6] = ["brief", "criteria", "plan", "document", "decision", "scope"];
+pub const KINDS: [&str; 3] = ["document", "decision", "scope"];
+
+/// Artifact types retired from Studio. Rows stored before their retirement read as documents.
+const RETIRED: [&str; 3] = ["brief", "criteria", "plan"];
+
+/// The artifact type a stored kind reads as.
+pub fn kind_of(stored: &str) -> &str {
+    if RETIRED.contains(&stored) {
+        "document"
+    } else {
+        stored
+    }
+}
 
 fn body_of(content: &str) -> String {
     okf::split(content)
@@ -231,36 +243,6 @@ pub async fn get_revision(
     Ok(
         json!({"id":revision,"revision":revision,"documentId":id,"body":body_of(&content),"content":content}),
     )
-}
-
-/// Body of a thread's brief artifact at the exact revision a build recorded.
-/// Legacy Yjs bindings no longer resolve and yield none rather than a substitute.
-pub async fn frozen_brief(
-    state: &AppState,
-    thread: Uuid,
-    versions: &Value,
-) -> AppResult<Option<String>> {
-    let brief: Option<Uuid> = sqlx::query_scalar(
-        "SELECT document_id FROM workspace_artifacts WHERE thread_id=$1 AND kind='brief' ORDER BY created_at LIMIT 1",
-    )
-    .bind(thread)
-    .fetch_optional(&state.pool)
-    .await?;
-    let Some(brief) = brief else { return Ok(None) };
-    for version in versions.as_array().into_iter().flatten() {
-        if version["documentId"] != json!(brief) {
-            continue;
-        }
-        let Some(revision) = version["revision"].as_str().and_then(|r| r.parse().ok()) else {
-            return Ok(None);
-        };
-        return match body_at(state, brief, revision).await {
-            Ok(body) => Ok(Some(body)),
-            Err(AppError::NotFound) => Ok(None),
-            Err(error) => Err(error),
-        };
-    }
-    Ok(None)
 }
 
 /// Test fixture: publish one OKF file into the thread's project and link it.

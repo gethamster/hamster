@@ -52,6 +52,7 @@ pub mod minion_owner;
 pub mod sandbox_env;
 pub mod system_relay;
 pub mod validation;
+pub mod vocabulary;
 
 pub mod telemetry;
 

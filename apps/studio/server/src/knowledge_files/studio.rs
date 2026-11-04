@@ -184,7 +184,9 @@ pub(super) async fn create_with_storage(
         Publish {
             operation_id: input.operation_id,
             expected_revision: revision,
-            files,
+            files: Some(files),
+            changed: None,
+            removed: None,
         },
         storage,
     )
@@ -293,7 +295,9 @@ pub(super) async fn update_with_storage(
         Publish {
             operation_id: input.operation_id,
             expected_revision: Some(input.expected_revision),
-            files,
+            files: Some(files),
+            changed: None,
+            removed: None,
         },
         storage,
     )

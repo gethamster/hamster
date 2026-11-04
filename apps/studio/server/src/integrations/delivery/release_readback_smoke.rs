@@ -360,7 +360,7 @@ async fn current_projection_branches(
         actor,
         scope.org,
         thread,
-        "brief",
+        "document",
         "Execution brief",
         "Frozen execution brief",
     )
@@ -381,7 +381,7 @@ async fn current_projection_branches(
     assert_eq!(prototype["phase"], "prototype");
     assert_eq!(prototype["runId"], "original-run");
     assert_eq!(prototype["executionArtifactVersions"], brief_versions);
-    assert_eq!(prototype["executionBrief"], "Frozen execution brief");
+    assert!(prototype.get("executionBrief").is_none());
     assert_eq!(
         prototype["prototype"]["previewId"],
         "current-unaccepted-preview"

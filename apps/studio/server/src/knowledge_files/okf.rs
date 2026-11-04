@@ -50,11 +50,94 @@ pub fn standing(status: Option<Status>) -> &'static str {
     }
 }
 
+/// How many of the target one source holds, written on `has` links.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cardinality {
+    One,
+    Many,
+}
+
+impl Cardinality {
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "one" => Some(Self::One),
+            "many" => Some(Self::Many),
+            _ => None,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::One => "one",
+            Self::Many => "many",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Link {
     pub rel: String,
     /// Stable document ID or bundle-relative path, as written.
     pub target: String,
+    /// Only meaningful on `has`; older readers ignore it.
+    pub cardinality: Option<Cardinality>,
+}
+
+/// Who made a term's current wording. Precedence: a person's change beats a learned
+/// one, and a learned one beats the built-in seed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Origin {
+    Seed,
+    Learned,
+    Human,
+}
+
+impl Origin {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "seed" => Some(Self::Seed),
+            "learned" => Some(Self::Learned),
+            "human" => Some(Self::Human),
+            _ => None,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Seed => "seed",
+            Self::Learned => "learned",
+            Self::Human => "human",
+        }
+    }
+}
+
+/// A name agents must not use for a term, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Avoid {
+    pub name: String,
+    pub reason: String,
+}
+
+/// `supabuild.term` on a `type: term` document: the project's own name for one concept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TermSpec {
+    pub origin: Origin,
+    pub preferred: String,
+    pub aliases: Vec<String>,
+    pub avoid: Vec<Avoid>,
+    /// Business identity and population, in one or two sentences.
+    pub definition: String,
+    pub identity: Option<String>,
+    pub states: Vec<String>,
+    /// Inventory anchors as written; resolved per commit, never trusted as resolved.
+    pub represents: Vec<String>,
+}
+
+pub const TERM_KIND: &str = "term";
+pub const MAX_ALIASES: usize = 10;
+pub const MAX_NAME: usize = 64;
+pub const MAX_DEFINITION: usize = 600;
+
+pub fn is_term(kind: &str) -> bool {
+    kind.eq_ignore_ascii_case(TERM_KIND)
 }
 
 #[derive(Clone, Debug)]
@@ -67,8 +150,10 @@ pub struct Concept {
     pub rationale: Option<String>,
     /// Stable capture identity of a lesson's source correction or outcome.
     pub capture_id: Option<String>,
-    /// Source event/evidence references a lesson was derived from.
+    /// Source event/evidence references a lesson or term was derived from.
     pub sources: Vec<String>,
+    /// Present on a well-formed `type: term` document.
+    pub term: Option<TermSpec>,
     pub body: String,
 }
 
@@ -135,6 +220,12 @@ pub fn parse(content: &str) -> Result<Concept, &'static str> {
         for item in items {
             let rel = item.get("rel").and_then(Yaml::as_str).map(str::trim);
             let target = item.get("target").and_then(Yaml::as_str).map(str::trim);
+            let cardinality = match item.get("cardinality").and_then(Yaml::as_str) {
+                Some(c) => {
+                    Some(Cardinality::parse(c.trim()).ok_or("Link cardinality is one or many.")?)
+                }
+                None => None,
+            };
             match (rel, target) {
                 (Some(rel), Some(target))
                     if valid_rel(rel) && !target.is_empty() && target.len() <= 512 =>
@@ -142,6 +233,7 @@ pub fn parse(content: &str) -> Result<Concept, &'static str> {
                     links.push(Link {
                         rel: rel.to_owned(),
                         target: target.to_owned(),
+                        cardinality,
                     })
                 }
                 _ => return Err("Each supabuild.links entry needs a rel and a target."),
@@ -153,14 +245,21 @@ pub fn parse(content: &str) -> Result<Concept, &'static str> {
         links.push(Link {
             rel: "supersedes".into(),
             target: target.clone(),
+            cardinality: None,
         });
     }
     for target in markdown_links(&body) {
         links.push(Link {
             rel: "references".into(),
             target,
+            cardinality: None,
         });
     }
+    let term = if is_term(&kind) {
+        field("term").and_then(|t| term_spec(t).ok())
+    } else {
+        None
+    };
     Ok(Concept {
         kind,
         title,
@@ -174,8 +273,98 @@ pub fn parse(content: &str) -> Result<Concept, &'static str> {
             .filter(|c| !c.is_empty())
             .map(str::to_owned),
         sources: strings(field("source")),
+        term,
         body,
     })
+}
+
+/// The term a `type: term` document declares, or why it is malformed. Publication
+/// refuses malformed terms; readers skip them.
+pub fn term(content: &str) -> Result<TermSpec, &'static str> {
+    let (meta, _) = split(content)?;
+    let spec = meta
+        .get(EXTENSION)
+        .and_then(Yaml::as_mapping)
+        .and_then(|e| e.get("term"))
+        .ok_or("A term needs supabuild.term.")?;
+    term_spec(spec)
+}
+
+fn term_spec(value: &Yaml) -> Result<TermSpec, &'static str> {
+    let map = value
+        .as_mapping()
+        .ok_or("supabuild.term must be a mapping.")?;
+    let text = |key: &str| {
+        map.get(key)
+            .and_then(Yaml::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    let preferred = text("preferred").ok_or("A term needs supabuild.term.preferred.")?;
+    let definition = text("definition").ok_or("A term needs supabuild.term.definition.")?;
+    let origin = match text("origin") {
+        Some(o) => Origin::parse(&o).ok_or("supabuild.term.origin is seed, learned or human.")?,
+        None => Origin::Human,
+    };
+    let mut avoid = Vec::new();
+    if let Some(Yaml::Sequence(items)) = map.get("avoid") {
+        for item in items {
+            let (name, reason) = match item {
+                Yaml::String(name) => (name.trim().to_owned(), String::new()),
+                Yaml::Mapping(entry) => (
+                    entry
+                        .get("name")
+                        .and_then(Yaml::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_owned(),
+                    entry
+                        .get("reason")
+                        .and_then(Yaml::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_owned(),
+                ),
+                _ => return Err("Each supabuild.term.avoid entry is a name or {name, reason}."),
+            };
+            if name.is_empty() {
+                return Err("Each supabuild.term.avoid entry needs a name.");
+            }
+            avoid.push(Avoid { name, reason });
+        }
+    }
+    let aliases = strings(map.get("aliases"));
+    let names = std::iter::once(&preferred)
+        .chain(&aliases)
+        .chain(avoid.iter().map(|a| &a.name));
+    if aliases.len() > MAX_ALIASES
+        || names
+            .into_iter()
+            .any(|n| n.chars().count() > MAX_NAME || n.contains('\n'))
+        || definition.chars().count() > MAX_DEFINITION
+    {
+        return Err(
+            "A term has at most 10 aliases, names of at most 64 characters, and a definition of at most 600.",
+        );
+    }
+    Ok(TermSpec {
+        origin,
+        preferred,
+        aliases,
+        avoid,
+        definition,
+        identity: text("identity"),
+        states: strings(map.get("states")),
+        represents: strings(map.get("represents")),
+    })
+}
+
+/// Every name the term answers to, preferred first.
+impl TermSpec {
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.preferred.as_str()).chain(self.aliases.iter().map(String::as_str))
+    }
 }
 
 fn valid_rel(rel: &str) -> bool {

@@ -629,14 +629,6 @@ async fn mutate(
                 ));
             }
             let kind = p["kind"].as_str().unwrap_or("document");
-            if ["brief", "criteria", "plan"].contains(&kind) {
-                let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workspace_artifacts WHERE thread_id=$1 AND kind=$2)").bind(id).bind(kind).fetch_one(&mut **tx).await?;
-                if exists {
-                    return Err(AppError::Conflict(
-                        "This primary artifact already exists.".into(),
-                    ));
-                }
-            }
             let file = payload_id(p, "fileId")?;
             crate::knowledge_files::artifacts::link_in_transaction(
                 state, tx, actor, org, id, file, kind,

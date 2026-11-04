@@ -4,6 +4,7 @@ pub use studio_core::{error, http};
 pub use studio_identity::{
     AppState, agent_access, auth, authz, coding_subscriptions, config, sandbox_access,
 };
+pub mod evidence_support;
 pub mod github;
 pub mod integrations;
 pub mod intelligence;
@@ -22,6 +23,7 @@ mod telemetry_http;
 pub mod telemetry_investigation;
 pub mod telemetry_scheduler;
 pub mod variables;
+pub mod vocabulary;
 pub mod webhooks;
 pub mod workspace;
 
@@ -96,6 +98,7 @@ pub fn router(state: AppState) -> Router {
         .merge(managed_releases::router())
         .merge(telemetry::router())
         .merge(knowledge_files::router())
+        .merge(vocabulary::router())
         .merge(team_work::minion::router())
         .merge(team_work::oauth_vault::router())
         .merge(integrations::router())

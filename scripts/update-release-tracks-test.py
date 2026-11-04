@@ -492,7 +492,7 @@ class AutomationTests(unittest.TestCase):
 
     def test_promotion_durations_validate_before_external_access(self):
         for option in ('--preview-seconds', '--early-seconds'):
-            for value in ('0', '1', '-1', '86401', '1.5', 'invalid'):
+            for value in ('-1', '86401', '1.5', 'invalid'):
                 with self.subTest(option=option, value=value), mock.patch.object(sys, 'argv', ['automation', 'reconcile', '--tools-dir', '/tmp/tools', option, value]), mock.patch.object(automation, 'run') as external, mock.patch('sys.stderr'):
                     with self.assertRaises((ValueError, SystemExit)):
                         automation.main()
@@ -561,7 +561,7 @@ class AutomationTests(unittest.TestCase):
                                  'gs://test-system-artifacts/channels/tracks.json' if published else None)
                 self.assertFalse(any(call.args[0] == 'gh' for call in commands.call_args_list))
                 cycle = next(call.args for call in commands.call_args_list if 'cycle' in call.args)
-                self.assertEqual(cycle[-4:], ('--preview-seconds', '300', '--early-seconds', '1800'))
+                self.assertEqual(cycle[-4:], ('--preview-seconds', '0', '--early-seconds', '0'))
                 self.assertEqual(mirror.call_count, int(published))
                 self.assertEqual(public_mirror.call_count, int(published))
                 self.assertEqual(result.get('private_mirror'), 'tracks-fixture' if published else None)

@@ -170,6 +170,26 @@ until it is resolved.
 Standing is `accepted` (current guidance), `proposed`, `historical` (rejected or
 superseded) or `reference`.
 
+An accepted vocabulary term (`type: term`) the request names, by any of its names,
+also seeds the required guidance, so rules linked to it apply whichever name the
+request uses; a key matched through a term says `matched: "alias"` with the term.
+Terms themselves are never required guidance: the package's `vocabulary` lists the
+applicable accepted terms. With `?term=<phrase>,…`, `coverage` reports which of the
+request's phrases the vocabulary resolves (`matched`), which are names to avoid
+(`avoided`), which name more than one term (`ambiguous`), which only proposed terms
+name (`proposed`) and which are new (`uncovered`). A project with no terms gets
+exactly the package it got before.
+
+## Vocabulary: the team's own names
+
+`read vocabulary` lists the project's terms: preferred name, aliases, avoided names,
+definition and code anchors. `search vocabulary?q=<text>` returns the accepted terms
+the text names, by any name. `read vocabulary/<termId>` returns one term with its
+links and whether each code anchor exists at the latest scan. The vocabulary is
+learned and reviewed by System from the team's conversations and code and changed by
+people in Studio; it can't be changed here. See
+[ADR 0012](../../../docs/adr/0012-product-vocabulary.md).
+
 ## Delivery threads
 
 Threads are started by asking the Discovery agent. `read threads` lists them.

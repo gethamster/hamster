@@ -144,6 +144,9 @@ fn effect(operation: &str) -> Effect {
         | "knowledge.get"
         | "knowledge.neighbors"
         | "knowledge.context"
+        | "vocabulary.terms"
+        | "vocabulary.glossary"
+        | "vocabulary.term"
         | "memory.recall"
         | "memory.search"
         | "help.get"
@@ -207,7 +210,12 @@ fn search_and_read_split_queries_from_lookups() {
     };
     assert_eq!(
         routes(Verb::Search),
-        ["knowledge.search", "knowledge.context", "memory.search"]
+        [
+            "knowledge.search",
+            "knowledge.context",
+            "vocabulary.glossary",
+            "memory.search"
+        ]
     );
     assert!(
         ROUTES
@@ -603,6 +611,27 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "memory.recall",
             json!({"limit":20}),
+        ),
+        (
+            Verb::Read,
+            "vocabulary?standing=accepted&limit=10".into(),
+            None,
+            "vocabulary.terms",
+            json!({"standing":"accepted","limit":10}),
+        ),
+        (
+            Verb::Search,
+            "vocabulary?q=promote%20the%20cohort".into(),
+            None,
+            "vocabulary.glossary",
+            json!({"text":"promote the cohort"}),
+        ),
+        (
+            Verb::Read,
+            format!("vocabulary/{D}"),
+            None,
+            "vocabulary.term",
+            json!({"id":D}),
         ),
         (
             Verb::Search,

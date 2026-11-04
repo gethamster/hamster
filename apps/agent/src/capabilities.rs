@@ -102,6 +102,11 @@ pub fn capability_effect(capability: &str) -> Effect {
         || matches!(
             capability,
             "knowledge.read"
+                | "vocabulary.term"
+                | "vocabulary.terms"
+                | "vocabulary.coverage"
+                | "vocabulary.glossary"
+                | "vocabulary.status"
                 | "workspace.orient"
                 | "signals.inspect"
                 | "workspace.context"
@@ -190,6 +195,12 @@ where
                                 serde_json::from_value(args.clone())?,
                             )
                             .await
+                        })
+                        .await
+                    } else if name == "system_terminology_check" {
+                        crate::command_journal::native(ctx.as_ref(), &args, || async {
+                            crate::vocabulary::check(client, serde_json::from_value(args.clone())?)
+                                .await
                         })
                         .await
                     } else if name == "system_knowledge_files" {
@@ -441,6 +452,13 @@ pub async fn native_tools(
             "Run one validation command (argv, e.g. [\"npm\",\"test\"] or [\"python3\",\"-m\",\"pytest\"]) in this thread's code workspace. The runtime executes it and records the command, exit code, git revision, toolchain and output tail in System; a missing toolchain is recorded without running. Run it after the final commit. Only passing records validate a completion; a coding session's own report of tests does not."
         );
         tool!(
+            crate::vocabulary::TerminologyCheck,
+            "system_terminology_check",
+            "terminology.check",
+            Collaboration,
+            "Check the code and text this delivery added against the project vocabulary: System reports avoided names (use the preferred term instead) and records the check with this environment's revisions. Run it after the final commit, and again after a recovery. It reports; it does not block completion."
+        );
+        tool!(
             crate::coding::Input,
             "system_coding_session",
             "team.coding",
@@ -526,6 +544,27 @@ pub async fn native_tools(
         "knowledge.get",
         Research,
         "Read one published OKF document by stable ID with its exact revision, standing, rationale, typed outgoing links, backlinks and unresolved targets."
+    );
+    tool!(
+        crate::workflows::VocabularyTerms,
+        "vocabulary_terms",
+        "vocabulary.terms",
+        Research,
+        "List the project's vocabulary: each term's preferred name, the other names it answers to, names to avoid, a short definition and its code anchors. Use preferred names in replies, code, UI copy and documents; never an avoided name."
+    );
+    tool!(
+        crate::workflows::VocabularyTerm,
+        "vocabulary_term",
+        "vocabulary.term",
+        Research,
+        "Read one vocabulary term by stable ID: its names, definition, identity, states, typed links and whether each code anchor still exists at the latest scan."
+    );
+    tool!(
+        crate::workflows::VocabularyCoverage,
+        "vocabulary_coverage",
+        "vocabulary.coverage",
+        Research,
+        "Check which of a request's phrases the project's vocabulary covers: matched (use the preferred name), avoided (a name not to use; say the preferred one), ambiguous (ask what the person means), proposed (not settled) and uncovered (new to this project). Deterministic; no model inference."
     );
     tool!(
         Neighbors,
@@ -729,6 +768,34 @@ pub async fn native_tools(
         "memory.dream_propose",
         Orientation,
         "Submit one proposal for the current dreaming run: noChange with a reason, or changes and lessons each citing evidence IDs. System verifies and applies the whole batch or rejects it."
+    );
+    tool!(
+        crate::vocabulary::RunRef,
+        "system_vocabulary_dream_snapshot",
+        "vocabulary.dream_snapshot",
+        Orientation,
+        "Read the snapshot for the vocabulary run named in this conversation's System message: current terms with expectedSha, the review slice, untrusted evidence, code identifiers and candidate anchors."
+    );
+    tool!(
+        crate::vocabulary::Proposal,
+        "system_vocabulary_dream_propose",
+        "vocabulary.dream_propose",
+        Orientation,
+        "Submit one proposal for the current vocabulary run: noChange with a reason, or operations (createTerm, reviseTerm, mergeTerms, dropAnchor, retireTerm, resolveClash, reviewed) citing evidence IDs. System verifies the whole batch and applies it automatically, or rejects it with reasons."
+    );
+    tool!(
+        crate::vocabulary::Correction,
+        "system_vocabulary_correct",
+        "vocabulary.correct",
+        Artifacts,
+        "Record a person's correction of the project's vocabulary in the same turn they make it: the preferred name, other names, names never to use, and their definition. System applies it as theirs when their latest message states it, with no review step, and shows it in the Vocabulary changed feed where anyone can undo it; otherwise their message is learned from by the next vocabulary run. Pass termId to correct an existing term. Use a stable operationId."
+    );
+    tool!(
+        Empty,
+        "system_vocabulary_status",
+        "vocabulary.status",
+        Research,
+        "Read the project's vocabulary learning status: schedule, evidence counts, recent runs and their outcomes, names held for corroboration, code inventories and health."
     );
     tool!(
         Empty,
