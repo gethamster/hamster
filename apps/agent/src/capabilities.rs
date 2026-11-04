@@ -179,7 +179,14 @@ where
                     if name == "system_coding_session" {
                         crate::coding::execute(client, serde_json::from_value(args)?).await
                     } else if name == "system_validation_run" {
-                        crate::validation::execute(client, serde_json::from_value(args)?).await
+                        crate::command_journal::native(ctx.as_ref(), &args, || async {
+                            crate::validation::execute(
+                                client,
+                                serde_json::from_value(args.clone())?,
+                            )
+                            .await
+                        })
+                        .await
                     } else if name == "system_knowledge_files" {
                         crate::knowledge_files::execute(
                             client,

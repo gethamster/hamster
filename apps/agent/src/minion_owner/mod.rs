@@ -674,6 +674,7 @@ impl Owner {
             .create(
                 &authority,
                 &Create {
+                    request_id: None,
                     name: &record.name,
                     template: &template,
                     policy: self.config.placement_policy(authority.runtime, false)?,
@@ -790,6 +791,18 @@ impl Owner {
             record.sandbox_id.as_deref().unwrap_or(binding.sandbox_id()),
         );
         let files = boot::prepare(&self.config, binding, activation)?;
+        {
+            use std::io::Write;
+            let mut environment = std::fs::OpenOptions::new()
+                .append(true)
+                .open(files.path("minion.env"))?;
+            writeln!(
+                environment,
+                "SYSTEM_AGENT_SANDBOX_RUNTIME='{}'",
+                authority.runtime.as_str()
+            )?;
+            environment.sync_all()?;
+        }
         // The ready marker is uploaded last; the entry consumes this boot once.
         let (ready, rest) = files.names().split_last().context("boot files")?;
         for file in rest {
@@ -1130,6 +1143,7 @@ impl Owner {
                     .create(
                         &authority,
                         &Create {
+                            request_id: None,
                             name: &record.name,
                             template: placement::WORKSPACE_TEMPLATE,
                             policy: &policy,

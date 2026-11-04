@@ -458,7 +458,10 @@ impl Placement for SandboxAccess {
             "invalid placement {}",
             spec.name
         );
-        let operation = uuid::Uuid::new_v4().to_string();
+        let operation = spec
+            .request_id
+            .map(str::to_owned)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let created: PlacedResponse = self
             .rpc(authority, None)
             .unary(

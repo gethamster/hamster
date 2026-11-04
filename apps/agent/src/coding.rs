@@ -106,6 +106,8 @@ struct Attempt {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Turn {
+    #[serde(default)]
+    helper_command_id: Option<String>,
     pid: Option<u32>,
     generation: u64,
     started_at: Option<u64>,
@@ -120,6 +122,39 @@ struct Turn {
     /// Observed result of a cancel: terminated, or not_terminated with errno.
     #[serde(default)]
     cancel_outcome: Option<String>,
+}
+
+/// Register every coding harness with the workspace helper so detached process groups
+/// are included in the owner's quiescence proof.
+fn managed_harness_command(
+    command: tokio::process::Command,
+    id: &str,
+) -> anyhow::Result<tokio::process::Command> {
+    let original = command.as_std();
+    let args: Vec<String> = std::iter::once(original.get_program())
+        .chain(original.get_args())
+        .map(|part| {
+            part.to_str()
+                .map(str::to_owned)
+                .context("coding command must be UTF-8")
+        })
+        .collect::<anyhow::Result<_>>()?;
+    let mut managed = tokio::process::Command::new("/usr/local/bin/kata-workspace");
+    managed
+        .args(["run", id, &serde_json::to_string(&args)?])
+        .env_clear();
+    for (key, value) in original.get_envs() {
+        if let Some(value) = value {
+            managed.env(key, value);
+        }
+    }
+    if let Some(directory) = original.get_current_dir() {
+        managed.current_dir(directory);
+    }
+    managed
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(false);
+    Ok(managed)
 }
 
 fn now() -> u64 {
@@ -404,19 +439,36 @@ impl Supervisor {
             turn > 1,
             text,
         )?;
+        let helper_command_id = if crate::minion::active()
+            && std::env::var("SYSTEM_AGENT_SANDBOX_RUNTIME").as_deref() == Ok("standard")
+        {
+            let digest =
+                Sha256::digest(format!("{}/{turn}/{}", attempt.attempt_id, self.generation));
+            let mut bytes = [0u8; 16];
+            bytes.copy_from_slice(&digest[..16]);
+            let id = uuid::Uuid::from_bytes(bytes).to_string();
+            command = managed_harness_command(command, &id)?;
+            Some(id)
+        } else {
+            None
+        };
         let file = std::fs::File::create(&output)?;
         command.stdout(file.try_clone()?).stderr(file);
-        unsafe {
-            command.pre_exec(|| {
-                // Own process group so cancellation reaches every child process.
-                if libc::setsid() < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
+        if helper_command_id.is_none() {
+            unsafe {
+                command.pre_exec(|| {
+                    // SAFETY: setsid only changes this pre-exec child's process session.
+                    // Helper-managed commands create and pin their own controller group.
+                    if libc::setsid() < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
         }
         let mut child = command.spawn()?;
         let record = Turn {
+            helper_command_id,
             pid: child.id(),
             // Observed, not assumed: cancellation evidence depends on it.
             pgid: child
@@ -561,6 +613,25 @@ impl Supervisor {
         )?;
         let path = self.turn_path(attempt_id, attempt.turns);
         let turn = self.read::<Turn>(&path)?.unwrap_or_default();
+        if let Some(id) = turn.helper_command_id.as_deref()
+            && self.alive(&turn)
+            && turn.cancel_outcome.is_none()
+        {
+            let status = tokio::process::Command::new("/usr/local/bin/kata-workspace")
+                .args(["kill", id])
+                .status()
+                .await?;
+            ensure!(
+                status.success(),
+                "coding process cancellation was not verified"
+            );
+            let mut current = self.read::<Turn>(&path)?.unwrap_or(turn);
+            current.cancel_requested_at = Some(now());
+            current.cancelled = true;
+            current.cancel_outcome = Some("terminated".into());
+            self.write(&path, &current)?;
+            return self.inspect(attempt_id);
+        }
         if self.alive(&turn) && turn.cancel_outcome.is_none() {
             let pid = turn.pid.unwrap_or_default() as i32;
             // Signal the process group and the process itself; never assume success.

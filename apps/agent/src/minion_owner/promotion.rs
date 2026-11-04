@@ -134,6 +134,10 @@ impl Owner {
         } else {
             thread_template(&self.config.snapshots, work)
         };
+        let digest = Sha256::digest(format!("{source_id}/{}", intent.target_name).as_bytes());
+        let mut operation = [0u8; 16];
+        operation.copy_from_slice(&digest[..16]);
+        let operation = uuid::Uuid::from_bytes(operation).to_string();
         if intent.target_id.is_none() {
             // The journaled name is reconciled before any retry of an uncertain create.
             let target = match self
@@ -147,6 +151,7 @@ impl Owner {
                         .create(
                             &target_authority,
                             &Create {
+                                request_id: Some(&operation),
                                 name: &intent.target_name,
                                 template,
                                 policy: self.config.placement_policy(Runtime::Docker, workspace)?,
