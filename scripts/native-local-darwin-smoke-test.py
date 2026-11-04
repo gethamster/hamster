@@ -114,6 +114,16 @@ class SmokeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             smoke.asset_path(mirror, "https://github.com/gethamster/system/releases/download/r1/x")
 
+    def test_owner_configuration_is_optional_for_installation(self):
+        output = self.root / "generated"
+        smoke.configuration(None, output)
+        self.assertEqual(json.loads(output.read_text()), {"SYSTEM_CONFIG_INPUT_ONLY": "1"})
+        source = self.root / "input"
+        source.write_text("{}")
+        source.chmod(0o600)
+        smoke.configuration(source, output)
+        self.assertEqual(json.loads(output.read_text()), {"SYSTEM_CONFIG_INPUT_ONLY": "1"})
+
     def test_owner_input_references_but_never_copies_credentials(self):
         owner = self.root / "external-owner.json"
         owner.write_text('{"secret":"private-material"}')

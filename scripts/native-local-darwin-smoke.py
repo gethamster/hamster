@@ -238,15 +238,14 @@ def run(command, *, output=False):
 
 def configuration(path, destination, access_file=None):
     values = ({"SYSTEM_AGENT_CHATGPT_ACCESS_FILE": str(access_file)} if access_file is not None
-              else decode(read(path, 65536, private=True)))
+              else decode(read(path, 65536, private=True)) if path is not None else {})
     require(isinstance(values, dict) and all(isinstance(k, str) and isinstance(v, str)
                                             for k, v in values.items()), "private owner settings must be strings")
     allowed = {"SYSTEM_AGENT_CHATGPT_ACCESS_FILE", "SYSTEM_CONFIG_INPUT_ONLY"}
     require(set(values).issubset(allowed), "smoke owner input cannot change the selected execution profile")
     owner = values.get("SYSTEM_AGENT_CHATGPT_ACCESS_FILE")
-    if not owner:
-        raise Held("explicit private ChatGPT owner input is missing")
-    read(Path(owner), 1024 ** 2, private=True)
+    if owner:
+        read(Path(owner), 1024 ** 2, private=True)
     values["SYSTEM_CONFIG_INPUT_ONLY"] = "1"
     destination.write_bytes(encoded(values))
     destination.chmod(0o600)
@@ -373,7 +372,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ["manifest", "public-key", "mirror", "state-dir", "output"]:
         parser.add_argument("--" + name, type=Path, required=True)
-    owner = parser.add_mutually_exclusive_group(required=True)
+    owner = parser.add_mutually_exclusive_group()
     owner.add_argument("--config", type=Path)
     owner.add_argument("--chatgpt-access-file", type=Path)
     parser.add_argument("--entry-digest", required=True)
