@@ -18,11 +18,18 @@ pub(super) struct Input {
     platform: String,
     required_checks: Vec<String>,
     expected_revision: u64,
+    #[serde(default)]
+    environment: String,
 }
 
 impl Input {
     fn validate(&self) -> AppResult<()> {
-        if self.expected_revision >= i64::MAX as u64
+        if self.environment.len() > 128
+            || !self
+                .environment
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            || self.expected_revision >= i64::MAX as u64
             || self.recipe.is_empty()
             || self.recipe.len() > 1024
             || self.recipe.chars().any(char::is_control)
@@ -94,14 +101,45 @@ pub(super) async fn save(
             "Configure an artifact destination before enabling publication.".into(),
         ));
     }
+    let variables = if matches!(input.mode, Mode::Disabled) {
+        configuration
+            .get("variables")
+            .cloned()
+            .unwrap_or_else(|| json!({}))
+    } else {
+        let mut connection = state.pool.acquire().await?;
+        json!(crate::variables::build_snapshot(&mut connection, project, &input.environment).await?)
+    };
     let mode = serde_json::to_value(&input.mode).map_err(|e| AppError::Internal(e.into()))?;
     if !creating
         && configuration["mode"] == mode
         && configuration["recipe"] == json!(input.recipe)
         && configuration["platform"] == json!(input.platform)
         && configuration["required_checks"] == json!(input.required_checks)
+        && configuration["environment"].as_str().unwrap_or("") == input.environment
+        && configuration
+            .get("variables")
+            .cloned()
+            .unwrap_or_else(|| json!({}))
+            == variables
     {
         return Ok(Json(projection(&configuration)));
+    }
+    if !input.environment.is_empty() {
+        configuration["environment"] = json!(input.environment);
+    } else {
+        configuration
+            .as_object_mut()
+            .expect("configuration object")
+            .remove("environment");
+    }
+    if variables != json!({}) {
+        configuration["variables"] = variables;
+    } else {
+        configuration
+            .as_object_mut()
+            .expect("configuration object")
+            .remove("variables");
     }
     configuration["mode"] = mode;
     configuration["recipe"] = json!(input.recipe);
@@ -115,7 +153,7 @@ pub(super) async fn save(
         .authz
         .check_in_tx(&mut tx, user.user_id, org, org, "manage_org")
         .await?;
-    crate::authz::Authorization::bump_in_tx(&mut tx, org, user.user_id, project, "project.release.configure_requested", json!({"revision":input.expected_revision + 1,"mode":input.mode,"recipe":input.recipe,"platform":input.platform,"requiredChecks":input.required_checks})).await?;
+    crate::authz::Authorization::bump_in_tx(&mut tx, org, user.user_id, project, "project.release.configure_requested", json!({"revision":input.expected_revision + 1,"mode":input.mode,"recipe":input.recipe,"platform":input.platform,"requiredChecks":input.required_checks,"environment":input.environment})).await?;
     tx.commit().await?;
     client.configure(&configuration).await?;
     Ok(Json(projection(&configuration)))

@@ -57,6 +57,8 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
     .await?;
     sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,42,'example','Organization')").bind(org).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch,base_branch) VALUES($1,$2,42,43,'example/component','main','release')").bind(initial_project).bind(org).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO project_variables(project_id,environment,name,kind,value,consumers) VALUES($1,'qa','GREETING','variable','build-bound',ARRAY['build']),($1,'qa','DELIVERY_ONLY','variable','excluded',ARRAY['delivery'])")
+        .bind(initial_project).execute(&mut *tx).await?;
     tx.commit().await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let endpoint = format!("http://{}", listener.local_addr()?);
@@ -64,6 +66,8 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
     let app = Router::new()
         .route(&format!("{initial_path}/configuration"), get(|| async { Json(Value::Null) }).put(move |Json(configuration):Json<Value>| async move {
             assert_eq!(configuration["revision"],1);
+            assert_eq!(configuration["environment"],"qa");
+            assert_eq!(configuration["variables"],json!({"GREETING":"build-bound"}));
             assert_eq!(configuration["source"]["tenant_id"],org.to_string());
             assert_eq!(configuration["source"]["project_id"],initial_project.to_string());
             assert_eq!(configuration["source"]["remote"],"https://github.com/example/component.git");
@@ -266,7 +270,7 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
     }
     assert!(client::token_for(org, &org.to_string(), &project.to_string())?.is_some());
     let initial = serde_json::from_value::<mutations::Input>(
-        json!({"mode":"build_only","recipe":"release.json","platform":"linux/amd64","requiredChecks":["test"],"expectedRevision":0}),
+        json!({"mode":"build_only","recipe":"release.json","platform":"linux/amd64","requiredChecks":["test"],"expectedRevision":0,"environment":"qa"}),
     )?;
     let created = mutations::save(
         State(state.clone()),

@@ -65,8 +65,22 @@ async fn overview(
         client.get("capabilities"),
         selected_source(&state, org, project)
     )?;
+    let mut connection = state.pool.acquire().await?;
+    let current = crate::variables::build_snapshot(
+        &mut connection,
+        project,
+        configuration["environment"].as_str().unwrap_or(""),
+    )
+    .await;
+    let variables_changed = current.map_or(true, |values| {
+        json!(values)
+            != configuration
+                .get("variables")
+                .cloned()
+                .unwrap_or_else(|| json!({}))
+    });
     Ok(Json(
-        json!({"available":true,"configuration":projection(&configuration),"builds":builds,"source":source,"publicationAvailable":capabilities["publication"]==true}),
+        json!({"available":true,"configuration":projection(&configuration),"builds":builds,"source":source,"publicationAvailable":capabilities["publication"]==true,"variablesChanged":variables_changed}),
     ))
 }
 
@@ -115,6 +129,8 @@ fn projection(configuration: &Value) -> Value {
         json!({
             "mode":configuration["mode"], "revision":configuration["revision"], "recipe":configuration["recipe"],
             "platform":configuration["platform"], "requiredChecks":configuration["required_checks"],
+            "environment":configuration["environment"].as_str().unwrap_or(""),
+            "variableNames":configuration["variables"].as_object().map(|values| values.keys().collect::<Vec<_>>()).unwrap_or_default(),
             "source":{"provider":configuration["source"]["provider"],"repositoryId":configuration["source"]["repository_id"],"branch":configuration["source"]["branch"]}
         })
     }
