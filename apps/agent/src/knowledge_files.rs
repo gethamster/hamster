@@ -25,7 +25,11 @@ const MAX_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Input {
-    Read {},
+    Read {
+        /// Only these files, by relative path or file ID. Omitted reads every file.
+        #[serde(default)]
+        paths: Option<Vec<String>>,
+    },
     List {},
     Search {
         query: String,
@@ -65,6 +69,7 @@ pub fn tool_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["action"],"properties":{
         "action":{"type":"string","enum":["read","list","search","accepted","edit","move","delete","save","checkpoint","reconcile","suspend"]},
         "query":{"type":"string","description":"Required for search; case-insensitive text matched in paths and content."},
+        "paths":{"type":"array","items":{"type":"string"},"description":"For read: only these files, by relative path or file ID (from list or search). Omit only when every file's full content is needed; list returns paths and IDs without content."},
         "applies_to":{"type":"string","description":"Optional for accepted; limit to accepted records whose supabuild.applies_to names this key."},
         "id":{"type":"string","format":"uuid","description":"Required for edit, move and delete; the file's stable ID (a new ID creates a file)."},
         "path":{"type":"string","description":"Required for edit and move; relative concept .md path."},
@@ -97,6 +102,37 @@ struct File {
     id: uuid::Uuid,
     path: String,
     content: String,
+}
+/// The working files a read names, by relative path or file ID, in working-copy order. A
+/// read names files so one document does not cost the whole tree's content in context.
+fn selected(files: &[File], wanted: Option<&[String]>) -> anyhow::Result<Vec<File>> {
+    let Some(wanted) = wanted else {
+        return Ok(files.to_vec());
+    };
+    let picked: Vec<File> = files
+        .iter()
+        .filter(|file| {
+            wanted
+                .iter()
+                .any(|want| *want == file.path || *want == file.id.to_string())
+        })
+        .cloned()
+        .collect();
+    let missing: Vec<&str> = wanted
+        .iter()
+        .filter(|want| {
+            !files
+                .iter()
+                .any(|file| **want == file.path || **want == file.id.to_string())
+        })
+        .map(String::as_str)
+        .collect();
+    ensure!(
+        missing.is_empty(),
+        "No working file has path or ID {}; use action list to see them",
+        missing.join(", ")
+    );
+    Ok(picked)
 }
 fn file_path(path: &str) -> anyhow::Result<String> {
     ensure!(
@@ -399,7 +435,7 @@ pub async fn execute(
         !crate::minion::thread_minion()
             || matches!(
                 input,
-                Input::Read {}
+                Input::Read { .. }
                     | Input::List {}
                     | Input::Search { .. }
                     | Input::Accepted { .. }
@@ -668,8 +704,9 @@ pub async fn execute(
         Input::Accepted { .. } => {
             anyhow::bail!("Accepted read must resolve before working-copy mutation")
         }
-        Input::Read {} => {
-            for file in &mut copy.files {
+        Input::Read { paths } => {
+            let mut files = selected(&copy.files, paths.as_deref())?;
+            for file in &mut files {
                 let bytes = sandbox
                     .read_binary_file(&file_path(&file.path)?)
                     .await
@@ -678,7 +715,7 @@ pub async fn execute(
                 file.content = String::from_utf8(bytes.to_vec())?;
             }
             Ok(
-                json!({"baseRevision":copy.revision,"sharedRevision":shared_revision,"requiresReconciliation":shared_revision != copy.revision.as_deref(),"files":copy.files,"sandboxId":sandbox_id(sandbox.as_ref())}),
+                json!({"baseRevision":copy.revision,"sharedRevision":shared_revision,"requiresReconciliation":shared_revision != copy.revision.as_deref(),"files":files,"sandboxId":sandbox_id(sandbox.as_ref())}),
             )
         }
         Input::Save { operation_id } => {
@@ -1128,6 +1165,39 @@ mod tests {
         let (changed, removed) = delta(&base, &local);
         assert_eq!(changed, vec![file(2, "b2"), file(4, "d")]);
         assert_eq!(removed, vec![uuid::Uuid::from_u128(3)]);
+    }
+    #[test]
+    fn a_read_names_files_by_path_or_id() {
+        let file = |id: u128, path: &str| File {
+            id: uuid::Uuid::from_u128(id),
+            path: path.into(),
+            content: String::new(),
+        };
+        let files = vec![
+            file(1, "scopes/a.md"),
+            file(2, "decisions/b.md"),
+            file(3, "c.md"),
+        ];
+        let all = selected(&files, None).unwrap();
+        assert_eq!(all.len(), 3);
+        let wanted = vec![
+            "decisions/b.md".to_owned(),
+            uuid::Uuid::from_u128(3).to_string(),
+        ];
+        let picked = selected(&files, Some(&wanted)).unwrap();
+        assert_eq!(
+            picked.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
+            ["decisions/b.md", "c.md"]
+        );
+        let error = selected(&files, Some(&["missing.md".to_owned()])).unwrap_err();
+        assert!(error.to_string().contains("missing.md"));
+        let input: Input =
+            serde_json::from_value(json!({"action":"read","paths":["scopes/a.md"]})).unwrap();
+        assert!(matches!(input, Input::Read { paths: Some(p) } if p == ["scopes/a.md"]));
+        assert!(matches!(
+            serde_json::from_value::<Input>(json!({"action":"read"})).unwrap(),
+            Input::Read { paths: None }
+        ));
     }
     #[test]
     fn drafts_and_published_trees_are_separate_paths() {
