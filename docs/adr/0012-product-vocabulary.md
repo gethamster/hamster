@@ -95,7 +95,7 @@ the delivery introduced, which become evidence. It never blocks completion (D5).
 
 ## Consequences and limits
 
-- One migration (`0083_product_vocabulary`): settings and schedule, inventory receipts,
+- One migration (`0095_product_vocabulary`): settings and schedule, inventory receipts,
   evidence, suppressions, the change feed, project runs, and the retired-type rewrite.
   Vocabulary runs have their own table and a cap of one; private dreaming keeps its two.
 - Knowledge revisions may hold 2,048 files and 16 MiB, and publications may send deltas.

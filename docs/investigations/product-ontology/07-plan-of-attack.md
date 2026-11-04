@@ -72,8 +72,8 @@ into two PRs, though, so it is listed only as a fallback.
 
 Recorded while building, each for a concrete reason:
 
-- **Migration number.** `0081` and `0082` were taken on `main` before this PR, so the single
-  migration is `0083_product_vocabulary.sql`.
+- **Migration number.** `0081` to `0094` were taken on `main` before this PR, so the single
+  migration is `0095_product_vocabulary.sql`.
 - **Vocabulary runs have their own table.** Squawk bans dropping `NOT NULL` on
   `memory_dream_runs.owner_id`, so project runs live in `vocabulary_runs`. The engine is still
   shared: the same loop, claim, lease, dispatch, confinement and whole-batch verification.
