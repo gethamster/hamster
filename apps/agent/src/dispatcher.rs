@@ -343,21 +343,46 @@ async fn cancel_inactive() -> anyhow::Result<()> {
     }
     anyhow::bail!("Cancellation scan exceeded its bounded pages")
 }
+
+/// Channel flushes are independent of work claims; each failure retries next tick without
+/// starving claims, and the first one still fails the tick so operator-required states surface.
+async fn claim_despite_flushes<W>(
+    flushes: impl IntoIterator<Item = (&'static str, anyhow::Result<()>)>,
+    work: W,
+) -> anyhow::Result<()>
+where
+    W: Future<Output = anyhow::Result<()>>,
+{
+    let mut first = None;
+    for (channel, result) in flushes {
+        if let Err(error) = result {
+            tracing::warn!(channel, error=%error, "Channel flush will retry; continuing ordinary work claims");
+            first.get_or_insert(error);
+        }
+    }
+    work.await?;
+    first.map_or(Ok(()), Err)
+}
+
 pub async fn dispatch(args: Box<dyn adam::ScheduleHandlerArgs>) -> anyhow::Result<()> {
     cancel_inactive().await?;
     crate::client::StudioClient::broker_execute("invocation.completions", json!({})).await?;
-    crate::channels::observations::flush().await?;
-    crate::channels::ingress::flush().await?;
-    crate::channels::deliveries::flush().await?;
-    crate::channels::outreach::flush().await?;
-    dispatch_due_work(
-        crate::client::StudioClient::broker_execute,
-        dispatch_claims,
-        Duration::from_secs(10),
-    )
-    .await?;
-    super::channels::email::poll(&*args).await?;
-    Ok(())
+    let flushes = [
+        ("observations", crate::channels::observations::flush().await),
+        ("ingress", crate::channels::ingress::flush().await),
+        ("deliveries", crate::channels::deliveries::flush().await),
+        ("outreach", crate::channels::outreach::flush().await),
+    ];
+    claim_despite_flushes(flushes, async {
+        dispatch_due_work(
+            crate::client::StudioClient::broker_execute,
+            dispatch_claims,
+            Duration::from_secs(10),
+        )
+        .await?;
+        super::channels::email::poll(&*args).await
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -413,6 +438,31 @@ mod tests {
             "ordinary claim unavailable"
         );
         assert_eq!(calls.into_inner(), ["invocation.claim"]);
+    }
+
+    #[tokio::test]
+    async fn failing_channel_flush_still_claims_and_returns_first_error() {
+        let claimed = RefCell::new(false);
+        let result = claim_despite_flushes(
+            [
+                (
+                    "observations",
+                    Err(anyhow::anyhow!("operator reconciliation required")),
+                ),
+                ("ingress", Ok(())),
+                ("deliveries", Err(anyhow::anyhow!("delivery unavailable"))),
+            ],
+            async {
+                *claimed.borrow_mut() = true;
+                Ok(())
+            },
+        )
+        .await;
+        assert!(claimed.into_inner());
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "operator reconciliation required"
+        );
     }
 
     #[tokio::test]
