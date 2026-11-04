@@ -4,7 +4,7 @@ import type { ProviderConnection, ProviderScope } from './provider-connections';
 export type ModelRole = 'system' | 'discovery' | 'delivery';
 export type ModelDefault = { role: ModelRole; scope: ProviderScope; connectionId: string; modelId: string };
 export type ModelSettings = { defaults: ModelDefault[]; connections: ProviderConnection[]; canManageInstance: boolean };
-export type AvailableModel = { id: string; name: string; contextWindowTokens: number };
+export type AvailableModel = { id: string; name: string; contextWindowTokens?: number };
 
 export function loadModelSettings(signal?: AbortSignal) {
   return request<ModelSettings>('/api/v1/models/settings', {signal});

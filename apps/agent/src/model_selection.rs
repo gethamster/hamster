@@ -20,12 +20,16 @@ use std::{collections::BTreeMap, sync::Arc};
 struct Selection {
     provider: String,
     model_id: String,
-    context_window_tokens: u64,
+    /// What the selected model advertises; absent when nothing advertises one.
+    context_window_tokens: Option<u64>,
 }
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Response {
     selection: Option<Selection>,
+    /// What the packaged model advertises when no Settings choice applies.
+    #[serde(default)]
+    context_window_tokens: Option<u64>,
 }
 
 pub(crate) fn definition(
@@ -33,6 +37,7 @@ pub(crate) fn definition(
     description: &str,
     specialist: bool,
 ) -> AgentDefinition {
+    let packaged = json!({"provider": config.provider.name(), "modelId": config.model_id});
     let mut definition = config.definition(description, specialist);
     let AgentModel::Static(model) = definition.model.clone() else {
         unreachable!()
@@ -45,7 +50,8 @@ pub(crate) fn definition(
     };
     let resolver: DynamicResolver<DynamicModelResult> = Arc::new(move |_, ctx| {
         let fallback = fallback.clone();
-        Box::pin(async move { resolve(ctx, fallback).await.map_err(Into::into) })
+        let packaged = packaged.clone();
+        Box::pin(async move { resolve(ctx, fallback, packaged).await.map_err(Into::into) })
     });
     definition.model =
         DynamicDefinition::new(BTreeMap::from([(DynamicEvent::StepStarted, resolver)]))
@@ -60,6 +66,7 @@ pub(crate) fn definition(
 async fn resolve(
     ctx: DynamicResolveContext,
     fallback: ModelSelection,
+    packaged: serde_json::Value,
 ) -> anyhow::Result<ModelSelection> {
     let Some(auth) = ctx.session.auth.current.as_ref() else {
         return Ok(fallback);
@@ -79,11 +86,14 @@ async fn resolve(
     };
     let response: Response = serde_json::from_value(
         client
-            .execute("model.selection", json!({"role":role}))
+            .execute("model.selection", json!({"role":role,"model":packaged}))
             .await?,
     )?;
     let Some(selection) = response.selection else {
-        return Ok(fallback);
+        return Ok(with_advertised_window(
+            fallback,
+            response.context_window_tokens,
+        ));
     };
     anyhow::ensure!(
         matches!(
@@ -94,11 +104,13 @@ async fn resolve(
     );
     let mut config =
         ExecutionConfig::parse("studio", &selection.provider, Some(&selection.model_id))?;
-    anyhow::ensure!(
-        (4096..=2_000_000).contains(&selection.context_window_tokens),
-        "Invalid selected model context window"
-    );
-    config.context_window_tokens = selection.context_window_tokens;
+    if let Some(tokens) = selection.context_window_tokens {
+        anyhow::ensure!(
+            valid_window(tokens),
+            "Invalid selected model context window"
+        );
+        config.context_window_tokens = tokens;
+    }
     let AgentModel::Static(mut model) = config.definition("Selected model", false).model else {
         unreachable!()
     };
@@ -120,6 +132,21 @@ async fn resolve(
         model_options: None,
         reasoning: None,
     })
+}
+
+fn valid_window(tokens: u64) -> bool {
+    (4096..=2_000_000).contains(&tokens)
+}
+
+/// Compaction follows the window the model advertises, not the packaged default.
+fn with_advertised_window(fallback: ModelSelection, advertised: Option<u64>) -> ModelSelection {
+    match advertised.filter(|tokens| valid_window(*tokens)) {
+        Some(tokens) => ModelSelection {
+            model_context_window_tokens: Some(tokens),
+            ..fallback
+        },
+        None => fallback,
+    }
 }
 
 /// Resolve only exact attached provider descriptors, never arbitrary endpoints or saved logins.
@@ -191,4 +218,51 @@ pub(crate) fn bind_attached_model(inner: SharedModel) -> ModelResult<SharedModel
         return codex::attached_model(&instance);
     }
     Ok(inner)
+}
+
+#[cfg(test)]
+mod advertised_window_tests {
+    use super::*;
+
+    fn packaged() -> ModelSelection {
+        ModelSelection {
+            model: StaticModel::Id("google/gemini-4-argon".into()),
+            model_context_window_tokens: Some(32_768),
+            reasoning: None,
+            model_options: None,
+        }
+    }
+
+    #[test]
+    fn packaged_model_uses_its_advertised_window() {
+        let selection = with_advertised_window(packaged(), Some(1_048_576));
+        assert_eq!(selection.model_context_window_tokens, Some(1_048_576));
+    }
+
+    #[test]
+    fn packaged_window_stays_when_nothing_valid_is_advertised() {
+        assert_eq!(
+            with_advertised_window(packaged(), None).model_context_window_tokens,
+            Some(32_768)
+        );
+        assert_eq!(
+            with_advertised_window(packaged(), Some(10)).model_context_window_tokens,
+            Some(32_768)
+        );
+    }
+
+    #[test]
+    fn studio_responses_parse_with_and_without_windows() {
+        let old: Response = serde_json::from_value(json!({"selection":null})).unwrap();
+        assert!(old.selection.is_none() && old.context_window_tokens.is_none());
+        let packaged: Response =
+            serde_json::from_value(json!({"selection":null,"contextWindowTokens":1_048_576}))
+                .unwrap();
+        assert_eq!(packaged.context_window_tokens, Some(1_048_576));
+        let selected: Response = serde_json::from_value(json!({"selection":{
+            "provider":"openrouter","modelId":"x/y","connectionId":"c","connectionRevision":1
+        }}))
+        .unwrap();
+        assert!(selected.selection.unwrap().context_window_tokens.is_none());
+    }
 }
