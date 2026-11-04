@@ -324,18 +324,24 @@ for endpoint in [('1.1.1.1', 443), ('169.254.169.254', 80)]:
     except OSError:
         continue
     connection.close()
-    raise SystemExit('direct network connection escaped deny-all')
+    raise SystemExit(f'direct network connection escaped deny-all: {endpoint}')
 print('SYSTEM_DIRECT_NETWORK_DENIED')
 "#
                 .into(),
             ],
-            timeout_ms: Some(10_000),
+            // Include VM command startup and helper drain around the bounded socket probe.
+            timeout_ms: Some(30_000),
             ..Default::default()
         })
         .await?;
     require(
         result.exit_code == 0 && result.stdout.contains("SYSTEM_DIRECT_NETWORK_DENIED"),
-        "direct public or metadata network connection escaped deny-all",
+        &format!(
+            "direct network check failed (exit {}): stdout={} stderr={}",
+            result.exit_code,
+            result.stdout.chars().take(4096).collect::<String>(),
+            result.stderr.chars().take(4096).collect::<String>(),
+        ),
     )?;
     let result = session
         .run(SandboxSpawnOptions {
@@ -352,7 +358,8 @@ print('SYSTEM_DIRECT_NETWORK_DENIED')
             .into_iter()
             .map(str::to_owned)
             .collect(),
-            timeout_ms: Some(10_000),
+            // Include VM command startup and helper drain around the bounded socket probe.
+            timeout_ms: Some(30_000),
             ..Default::default()
         })
         .await?;
