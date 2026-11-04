@@ -1,5 +1,7 @@
 """Focused contracts for production tenant orchestration without remote effects."""
 import copy
+import hashlib
+import uuid
 import json
 import io
 import os
@@ -46,6 +48,48 @@ class ProductionTests(unittest.TestCase):
             changed['release_cohort']['resources'][0][field] = value
             with self.assertRaisesRegex(ValueError, 'cleanup resource'):
                 production.cohort_cleanup_descriptor(record, changed)
+
+    def test_network_cleanup_preserves_only_exact_uid_bound_cohort_resources(self):
+        release = 'a' * 64
+        suffix = hashlib.sha256(('release-' + release[:12] + '-gateway').encode()).hexdigest()[:12]
+        publisher = 'inventory-' + suffix
+        resources = [('ConfigMap', 'openshell-network', 'inventory-' + release[:12] + '-current')]
+        resources += [(kind, 'openshell-network', publisher) for kind in
+                      ('ServiceAccount', 'ConfigMap', 'PersistentVolumeClaim', 'Deployment',
+                       'NetworkPolicy', 'Role', 'RoleBinding')]
+        resources += [(kind, 'openshell-network', 'kata-controller-' + suffix)
+                      for kind in ('Role', 'RoleBinding')]
+        resources += [(kind, 'kata-system', 'kata-guard-reader-' + suffix)
+                      for kind in ('Role', 'RoleBinding')]
+        resources += [(kind, None, publisher) for kind in ('ClusterRole', 'ClusterRoleBinding')]
+        resources += [(kind, None, 'kata-inventory-' + suffix)
+                      for kind in ('ValidatingAdmissionPolicy', 'ValidatingAdmissionPolicyBinding')]
+        rows = [dict(cluster='sandboxes', kind=kind, namespace=namespace, name=name, uid=str(uuid.uuid4()))
+                for kind, namespace, name in resources]
+        descriptor = dict(schema_version=1, release_id=release, workflow_run_id='123', expires_at=456,
+                          systems=dict(project_id='systems', location='us-central1', cluster='systems'),
+                          sandboxes=dict(project_id='sandboxes', location='us-central1', cluster='sandboxes'),
+                          resources=[dict(cluster='sandboxes', kind='Namespace', name='fixture', namespace=None, uid='fixture')],
+                          network_resources=rows)
+        config = dict(preview_host_prefix='pv-r' + release[:12], release_cohort=descriptor)
+        record = dict(digest=release, production_test=dict(workflow_run_id='123'))
+        self.assertEqual(production.cohort_cleanup_descriptor(record, config), descriptor)
+        for field, value in (('cluster', 'systems'), ('namespace', 'protected-tenant'),
+                             ('kind', 'Namespace'), ('name', 'inventory-' + 'b' * 12),
+                             ('uid', 'not-a-uid')):
+            bad = copy.deepcopy(rows)
+            bad[0][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                production.validate_network_cleanup_resources(bad, release)
+        for bad in ([], rows + [rows[0]], [rows[0], rows[0]], [{**rows[0], 'extra': True}]):
+            with self.assertRaises(ValueError):
+                production.validate_network_cleanup_resources(bad, release)
+        bad = copy.deepcopy(rows[:2])
+        bad[1]['uid'] = bad[0]['uid']
+        with self.assertRaises(ValueError):
+            production.validate_network_cleanup_resources(bad, release)
+        with self.assertRaises(ValueError):
+            production.validate_network_cleanup_resources(rows, 'b' * 64)
 
     def test_cohort_settings_preserve_private_identities_and_reject_other_overrides(self):
         private = {'identities': {'preview': {'user': {'password': 'private-fixture'}}},
