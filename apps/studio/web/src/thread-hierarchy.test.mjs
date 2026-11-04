@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createThread, transition, addMember, encode, decode } from './workflow.mjs';
-import { saveArtifactDraft, submitArtifactDraft } from './artifact-edits.mjs';
 import { threadKind, parentThreadId, parentThreadIds, threadParents, validThreadHierarchy, threadChildren } from './thread-hierarchy.mjs';
 const fixture = () => [createThread('Outcome','goal',{threadKind:'goal'}),createThread('Coordinate','initiative',{threadKind:'initiative',parentThreadId:'goal'}),createThread('Build','work',{parentThreadId:'initiative'})];
 
@@ -20,7 +19,7 @@ test('goal, initiative, work hierarchy navigates in both directions with optiona
 test('schema 3 migration adds organization defaults while preserving owned artifacts and drafts', () => {
   const original = transition(transition(createThread('Original scope','old'),'build','owner'),'complete','owner');
   const artifactId = original.records.artifacts[0].id;
-  const edited = saveArtifactDraft(original,artifactId,{title:'Purpose',body:'Revised scope',document:{type:'doc',content:[{type:'paragraph',content:[{type:'text',text:'Revised scope'}]}]}});
+  const edited = {...original, jobs: {context: [], artifacts: [], build: {mode:'new',app:'',repository:''}, secondApprover:'', signoffs:[], documentDrafts:[{artifactId,title:'Purpose',body:'Revised scope',document:{type:'doc',content:[{type:'paragraph',content:[{type:'text',text:'Revised scope'}]}]},updatedAt:'2026-10-01T16:00:00.000Z'}]}};
   const {threadKind: ignoredKind,parentThreadIds: ignoredParents,parentThreadId: ignoredParent,...legacy} = edited;
   const restored = decode(JSON.stringify({version:3,threads:[legacy]}));
   assert.equal(threadKind(restored[0]),'work');
@@ -46,13 +45,13 @@ test('invalid persisted hierarchy is rejected rather than silently detached or r
 
 test('organizational regrouping preserves reviewed artifact conversations and contextual children', async () => {
   const { reconcileConversations, conversationForRecord } = await import('./conversations.mjs');
-  const { approveArtifact } = await import('./jobs.mjs');
   let work = transition(transition(createThread('Calculator','owned-work'),'build','owner'),'complete','owner');
   work = addMember(work,'Sam','reviewer');
   const reviewer = work.members.find(member=>member.name==='Sam').id;
   const artifactId = work.records.artifacts[0].id;
-  work = saveArtifactDraft(work,artifactId,{title:'Calculator purpose',body:'Keyboard calculator',document:{type:'doc',content:[{type:'paragraph',content:[{type:'text',text:'Keyboard calculator'}]}]}});
-  work = approveArtifact(submitArtifactDraft(work,artifactId,reviewer),artifactId,reviewer);
+  const at = '2026-10-01T16:00:00.000Z';
+  const previous = {id:artifactId,title:'Original',body:'Original',approverId:reviewer,status:'draft',reviews:[],at,version:1};
+  work = {...work,jobs:{context:[],build:{mode:'new',app:'',repository:''},secondApprover:'',signoffs:[],artifacts:[{id:artifactId,title:'Calculator purpose',body:'Keyboard calculator',approverId:reviewer,status:'approved',version:2,versions:[previous],at,approvedAt:at,reviews:[{reviewerId:reviewer,version:2,status:'approved',at,approvedAt:at}]}]}};
   const threads = [...fixture().slice(0,2),work];
   let graph = reconcileConversations([],threads);
   const artifact = conversationForRecord(graph,work.id,'artifact',artifactId);
