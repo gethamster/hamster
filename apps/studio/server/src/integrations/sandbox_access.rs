@@ -110,8 +110,7 @@ async fn authorize_placement(
             .await?
             .into_values()
             .collect::<Vec<_>>();
-        let github =
-            crate::team_work::minion::github_providers_in(pool, thread, input.actor_id).await?;
+        let github = crate::source::github_providers_in(pool, thread, input.actor_id).await?;
         if !environment_name(rest, thread)
             || (input.action == "create" && state == "completed")
             || (input.action != "detach_provider"
