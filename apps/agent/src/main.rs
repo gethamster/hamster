@@ -209,6 +209,21 @@ mod delivery_tests {
             ["shared"],
             "delivery has no Discovery extensions"
         );
+        for module in node.extensions[0]
+            .package
+            .nodes
+            .iter()
+            .flat_map(|n| n.modules)
+        {
+            assert!(
+                matches!(
+                    (module.export)(),
+                    adam::Export::Extension(_) | adam::Export::Instructions(_)
+                ),
+                "shared extension adds only instructions: {}",
+                module.logical_path
+            );
+        }
         for prohibited in [
             "agent",
             "bash",
