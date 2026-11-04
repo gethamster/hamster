@@ -197,6 +197,9 @@ fn new_terms(args: &Value) -> AppResult<Vec<Value>> {
 /// The Result's vocabulary sections: the terminology check and the names delivery added.
 fn vocabulary_markdown(terminology: Option<&Value>, new_terms: &[Value]) -> String {
     let mut out = String::new();
+    if terminology.is_none() {
+        out.push_str("\n\n## Terminology\n\nThe terminology check was not run in the environment that completed this work.");
+    }
     if let Some(findings) = terminology.and_then(Value::as_array) {
         out.push_str("\n\n## Terminology\n\n");
         if findings.is_empty() {
