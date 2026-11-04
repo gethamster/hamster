@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
 mod client;
+#[cfg(test)]
+mod tests;
 
 pub fn router() -> Router<AppState> {
     Router::new().route(
