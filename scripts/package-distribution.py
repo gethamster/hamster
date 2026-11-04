@@ -108,11 +108,13 @@ CLI_NON_BUILD_FILES = {
     'scripts/native-local-darwin-build.py', 'scripts/native-local-darwin-build-test.py',
     'scripts/native-reader-bridge.py', 'scripts/native-reader-bridge-test.py',
     'scripts/release-public-smoke.mjs', 'scripts/release-public-smoke.test.mjs',
+    'scripts/mirror-public-releases.py', 'scripts/public_release_mirror_test.py',
     'scripts/release-track-automation.py', 'scripts/release_baseline_repair.py',
     'scripts/release_fixture_identity.py', 'scripts/release_fixture_transport.py',
     'scripts/release_preview_fixture.py', 'scripts/release_production_tests.py',
     'scripts/release_production_tests_test.py', 'scripts/test_release_fixture_identity.py',
     'scripts/test_release_fixture_transport.py', 'scripts/update-release-tracks-test.py',
+    'distribution/install.sh',
 }
 CLI_TARGETS = {
     'aarch64-unknown-linux-gnu': ('linux/arm64', 'elf', 183),

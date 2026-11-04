@@ -31,9 +31,10 @@ jobs:
           import subprocess
 
           base, head = os.environ['BASE_SHA'], os.environ['HEAD_SHA']
-          release_paths = {'distribution/tracks.json', '.github/workflows/release-tracks.yml',
+          release_paths = {'distribution/tracks.json', 'distribution/install.sh', '.github/workflows/release-tracks.yml',
                            'scripts/release-track-automation.py', 'scripts/update-release-tracks-test.py',
                            'scripts/release_production_tests.py', 'scripts/release_production_tests_test.py',
+                           'scripts/mirror-public-releases.py', 'scripts/public_release_mirror_test.py',
                            'scripts/release_tenant_setup.py', 'scripts/release_fixture_kubernetes.py',
                            'scripts/test_release_fixture_kubernetes.py',
                            'scripts/test_release_tenant_setup.py'}
@@ -97,6 +98,7 @@ jobs:
           python3 -B scripts/track_catalog_test.py
           python3 -B scripts/update-release-tracks-test.py release-tools/scripts
           python3 -B scripts/release_production_tests_test.py
+          python3 -B scripts/public_release_mirror_test.py
           python3 -B scripts/test_release_tenant_setup.py
           python3 -B scripts/test_release_fixture_kubernetes.py
           node --test scripts/release-public-smoke.test.mjs
