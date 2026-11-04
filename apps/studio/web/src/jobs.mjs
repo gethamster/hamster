@@ -61,26 +61,6 @@ function updateArtifactReviews(t, id, update) {
     ...(status === "approved" ? { approvedAt: new Date().toISOString() } : {}) };
   return withJobs(t, { artifacts: jobs.artifacts.map((a) => a.id === id ? next : a) });
 }
-export function requestArtifactReview(t, id, reviewerId) {
-  const artifact = jobsFor(t).artifacts.find(a => a.id === id);
-  if (artifact && !text(artifact.body, 100000)) throw new Error("Add content before requesting approval.");
-  if (reviewerId === "owner" || !t.members.some((m) => m.id === reviewerId))
-    throw new Error("Choose a teammate to review this artifact.");
-  return updateArtifactReviews(t, id, (reviews) => {
-    if (reviews.some((r) => r.reviewerId === reviewerId && r.status !== "cancelled"))
-      throw new Error("This person already has a review request.");
-    if (reviews.length >= 100) throw new Error("This artifact has reached its review request limit.");
-    return [...reviews, { reviewerId, version: artifact.version || 1, status: "pending", at: new Date().toISOString() }];
-  });
-}
-export function cancelArtifactReview(t, id, reviewerId) {
-  return updateArtifactReviews(t, id, (reviews) => {
-    if (!reviews.some((r) => r.reviewerId === reviewerId && r.status === "pending"))
-      throw new Error("Only a pending review can be cancelled.");
-    return reviews.map((r) => r.reviewerId === reviewerId && r.status === "pending"
-      ? { ...r, status: "cancelled", cancelledAt: new Date().toISOString() } : r);
-  });
-}
 export function setArtifactReview(t, id, actor, status, comment = "", expectedVersion) {
   const artifact = jobsFor(t).artifacts.find(a => a.id === id);
   if (expectedVersion !== undefined && expectedVersion !== (artifact?.version || 1))
