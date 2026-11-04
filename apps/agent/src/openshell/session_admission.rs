@@ -242,11 +242,23 @@ impl Remote {
                         .get()
                         .expect("admission pins network before creation"),
                 )),
-                command: vec![
-                    "/bin/sh".into(),
-                    "-c".into(),
-                    "while :; do sleep 3600; done".into(),
-                ],
+                command: if self.config.runtime == crate::openshell::runtime::Runtime::Standard {
+                    use sha2::{Digest, Sha256};
+                    let digest = Sha256::digest(self.name.as_bytes());
+                    let mut bytes = [0u8; 16];
+                    bytes.copy_from_slice(&digest[..16]);
+                    vec![
+                        super::WORKSPACE_HELPER.into(),
+                        "hold".into(),
+                        uuid::Uuid::from_bytes(bytes).to_string(),
+                    ]
+                } else {
+                    vec![
+                        "/bin/sh".into(),
+                        "-c".into(),
+                        "while :; do sleep 3600; done".into(),
+                    ]
+                },
                 tty: false,
             }),
             name: self.name.clone(),
@@ -259,7 +271,10 @@ impl Remote {
             workspace_scope: rpc.scope(),
             // The pending state retains this exact request for retries. A new
             // handle must not replay a previous handle's successful creation.
-            request_id: uuid::Uuid::new_v4().to_string(),
+            request_id: self
+                .create_operation
+                .clone()
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
         }
     }
     async fn wait_ready(

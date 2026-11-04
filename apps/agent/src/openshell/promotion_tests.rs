@@ -1,0 +1,282 @@
+//! Protocol regression for the source/target transfer transaction.
+use super::*;
+use std::{
+    collections::BTreeSet,
+    pin::Pin,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    task::{Context as PollContext, Poll},
+};
+use tonic::{Request, Response, Status};
+
+#[derive(Default)]
+struct Observed {
+    requests: Mutex<BTreeSet<String>>,
+    creates: AtomicUsize,
+    imports: AtomicUsize,
+    thaws: AtomicUsize,
+    fail_create: AtomicBool,
+    fail_import: AtomicBool,
+}
+#[derive(Clone)]
+struct Gateway(Arc<Observed>);
+impl tonic::server::NamedService for Gateway {
+    const NAME: &'static str = "openshell.v1.OpenShell";
+}
+impl tower::Service<http::Request<tonic::body::Body>> for Gateway {
+    type Response = http::Response<tonic::body::Body>;
+    type Error = std::convert::Infallible;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+    fn poll_ready(&mut self, _: &mut PollContext<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+    fn call(&mut self, request: http::Request<tonic::body::Body>) -> Self::Future {
+        let state = self.0.clone();
+        Box::pin(async move {
+            let path = request.uri().path().to_owned();
+            if path.ends_with("/CreateSandbox") {
+                return Ok(tonic::server::Grpc::new(tonic_prost::ProstCodec::default())
+                    .unary(Create(state), request)
+                    .await);
+            }
+            if path.ends_with("/GetSandbox") {
+                return Ok(tonic::server::Grpc::new(tonic_prost::ProstCodec::default())
+                    .unary(Get, request)
+                    .await);
+            }
+            if path.ends_with("/GetSandboxPolicyStatus") {
+                return Ok(tonic::server::Grpc::new(tonic_prost::ProstCodec::default())
+                    .unary(wire::LoadedPolicy, request)
+                    .await);
+            }
+            if path.ends_with("/StopSandbox") {
+                return Ok(tonic::server::Grpc::new(tonic_prost::ProstCodec::default())
+                    .unary(Stop, request)
+                    .await);
+            }
+            Ok(tonic::server::Grpc::new(tonic_prost::ProstCodec::default())
+                .streaming(Exec(state), request)
+                .await)
+        })
+    }
+}
+fn sandbox(name: String) -> wire::SandboxResponse {
+    wire::SandboxResponse {
+        sandbox: Some(wire::Sandbox {
+            metadata: Some(wire::Meta {
+                id: "00000000-0000-4000-8000-000000000099".into(),
+                name,
+                workspace: "test".into(),
+                ..Default::default()
+            }),
+            spec: Some(wire::Spec {
+                template: Some(wire::Template {
+                    image: format!("registry.invalid/guest@sha256:{}", "a".repeat(64)),
+                }),
+                policy: Some(super::super::network::native(&Profile::empty())),
+                ..Default::default()
+            }),
+            status: Some(wire::Status {
+                phase: 2,
+                current_policy_version: 1,
+            }),
+            provenance: Some(wire::Provenance {
+                name: "system-agent".into(),
+                resource_version: "1".into(),
+            }),
+        }),
+    }
+}
+struct Get;
+impl tonic::server::UnaryService<wire::Get> for Get {
+    type Response = wire::SandboxResponse;
+    type Future = std::future::Ready<Result<Response<Self::Response>, Status>>;
+    fn call(&mut self, request: Request<wire::Get>) -> Self::Future {
+        std::future::ready(Ok(Response::new(sandbox(request.into_inner().name))))
+    }
+}
+struct Stop;
+impl tonic::server::UnaryService<wire::Lifecycle> for Stop {
+    type Response = wire::SandboxResponse;
+    type Future = std::future::Ready<Result<Response<Self::Response>, Status>>;
+    fn call(&mut self, request: Request<wire::Lifecycle>) -> Self::Future {
+        std::future::ready(Ok(Response::new(sandbox(request.into_inner().name))))
+    }
+}
+struct Create(Arc<Observed>);
+impl tonic::server::UnaryService<wire::Create> for Create {
+    type Response = wire::SandboxResponse;
+    type Future = std::future::Ready<Result<Response<Self::Response>, Status>>;
+    fn call(&mut self, request: Request<wire::Create>) -> Self::Future {
+        assert_eq!(
+            request.metadata().get("x-openshell-runtime").unwrap(),
+            "docker"
+        );
+        let request = request.into_inner();
+        if self
+            .0
+            .requests
+            .lock()
+            .unwrap()
+            .insert(request.request_id.clone())
+        {
+            self.0.creates.fetch_add(1, Ordering::SeqCst);
+        }
+        if self.0.fail_create.swap(false, Ordering::SeqCst) {
+            return std::future::ready(Err(Status::unavailable("response lost after create")));
+        }
+        std::future::ready(Ok(Response::new(sandbox(request.name))))
+    }
+}
+struct Exec(Arc<Observed>);
+impl tonic::server::StreamingService<wire::Input> for Exec {
+    type Response = wire::Event;
+    type ResponseStream = Pin<Box<dyn futures::Stream<Item = Result<wire::Event, Status>> + Send>>;
+    type Future =
+        Pin<Box<dyn Future<Output = Result<Response<Self::ResponseStream>, Status>> + Send>>;
+    fn call(&mut self, request: Request<tonic::Streaming<wire::Input>>) -> Self::Future {
+        let state = self.0.clone();
+        Box::pin(async move {
+            let mut input = request.into_inner();
+            let Some(wire::input::Payload::Start(start)) =
+                input.message().await?.and_then(|frame| frame.payload)
+            else {
+                return Err(Status::invalid_argument("start missing"));
+            };
+            let (sender, receiver) = tokio::sync::mpsc::channel(4);
+            tokio::spawn(async move {
+                while input.message().await.unwrap().is_some() {}
+                let mut code = 0;
+                let bytes = match start.command.get(1).map(String::as_str) {
+                    Some("capability") => serde_json::to_vec(
+                        &json!({"version":1,"capability":"docker","command_id":start.command[2]}),
+                    )
+                    .unwrap(),
+                    Some("export") => b"deterministic-workspace-tar".to_vec(),
+                    Some("import") => {
+                        state.imports.fetch_add(1, Ordering::SeqCst);
+                        if state.fail_import.swap(false, Ordering::SeqCst) {
+                            code = 1;
+                        }
+                        vec![]
+                    }
+                    Some("thaw") => {
+                        state.thaws.fetch_add(1, Ordering::SeqCst);
+                        vec![]
+                    }
+                    Some("protocol") => b"openshell-kata-workspace/1\n".to_vec(),
+                    _ => vec![],
+                };
+                let events = vec![
+                    Ok(wire::Event {
+                        payload: Some(wire::event::Payload::Stdout(wire::Bytes { data: bytes })),
+                    }),
+                    Ok(wire::Event {
+                        payload: Some(wire::event::Payload::Exit(wire::Exit { exit_code: code })),
+                    }),
+                ];
+                for event in events {
+                    let _ = sender.send(event).await;
+                }
+            });
+            Ok(Response::new(Box::pin(futures::stream::unfold(
+                receiver,
+                |mut receiver| async move { receiver.recv().await.map(|event| (event, receiver)) },
+            )) as Self::ResponseStream))
+        })
+    }
+}
+
+async fn source(
+    observed: Arc<Observed>,
+) -> (
+    Source,
+    tempfile::TempDir,
+    super::super::identity_fixture::IdentityFixture,
+    tokio::task::JoinHandle<()>,
+) {
+    let identity = super::super::identity_fixture::IdentityFixture::start().await;
+    let root = tempfile::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let incoming = futures::stream::unfold(listener, |listener| async move {
+        Some((listener.accept().await.map(|(stream, _)| stream), listener))
+    });
+    let server = tokio::spawn(async move {
+        tonic::transport::Server::builder()
+            .add_service(Gateway(observed))
+            .serve_with_incoming(incoming)
+            .await
+            .unwrap()
+    });
+    let mut config = Config::fixture();
+    config.runtime = Runtime::Standard;
+    config.state = root.path().to_owned();
+    config.identity_file = identity.path.clone();
+    config.endpoint = format!("http://{address}");
+    config.docker = Some(super::super::config::Workload {
+        template: config.workload_template.clone(),
+        version: config.template_version.clone(),
+        image: config.image.clone(),
+    });
+    let context = Context {
+        actor_id: "00000000-0000-4000-8000-000000000001".into(),
+        organization_id: "00000000-0000-4000-8000-000000000002".into(),
+        conversation_id: "00000000-0000-4000-8000-000000000003".into(),
+        project_id: "project".into(),
+        external_grant_id: None,
+    };
+    let config = Arc::new(config);
+    let mut rpc = Rpc::connect(config.clone(), context).await.unwrap();
+    rpc.sandbox_id = Some("source-id".into());
+    (
+        Source {
+            config,
+            rpc,
+            name: "source".into(),
+            id: "source-id".into(),
+            initial: Profile::empty(),
+            requested: Arc::new(tokio::sync::RwLock::new(Some(Profile::empty()))),
+            state: Arc::default(),
+        },
+        root,
+        identity,
+        server,
+    )
+}
+
+#[tokio::test]
+async fn concurrent_requests_commit_one_target_and_one_transfer() {
+    let observed = Arc::new(Observed::default());
+    let (source, _root, _identity, server) = source(observed.clone()).await;
+    let command = uuid::Uuid::new_v4().to_string();
+    let (a, b) = tokio::join!(source.request(&command), source.request(&command));
+    assert!(a.unwrap() && b.unwrap());
+    assert_eq!(observed.creates.load(Ordering::SeqCst), 1);
+    assert_eq!(observed.imports.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        source.state.active.get().unwrap().config.runtime,
+        Runtime::Docker
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn unknown_create_and_failed_transfer_reuse_the_same_destination() {
+    let observed = Arc::new(Observed::default());
+    observed.fail_create.store(true, Ordering::SeqCst);
+    let (source, _root, _identity, server) = source(observed.clone()).await;
+    let command = uuid::Uuid::new_v4().to_string();
+    assert!(source.request(&command).await.is_err());
+    assert!(source.state.active.get().is_none());
+    observed.fail_import.store(true, Ordering::SeqCst);
+    assert!(source.request(&command).await.is_err());
+    assert!(source.state.active.get().is_none());
+    assert_eq!(observed.thaws.load(Ordering::SeqCst), 1);
+    assert!(source.request(&command).await.unwrap());
+    assert_eq!(observed.creates.load(Ordering::SeqCst), 1);
+    assert_eq!(observed.imports.load(Ordering::SeqCst), 2);
+    server.abort();
+}
