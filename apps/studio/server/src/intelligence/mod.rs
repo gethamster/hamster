@@ -856,10 +856,9 @@ async fn native_operation(
         // Server-verified binding only; never accept it from tool or model input.
         arguments.remove("_minionBinding");
         // Only team operations consume it; other capabilities keep strict arguments.
-        if let Some(binding) = minion
-            .as_ref()
-            .filter(|_| input.capability.starts_with("team."))
-        {
+        if let Some(binding) = minion.as_ref().filter(|_| {
+            input.capability.starts_with("team.") || input.capability == "terminology.check"
+        }) {
             arguments.insert("_minionBinding".into(), serde_json::json!(binding.id));
         }
     }
