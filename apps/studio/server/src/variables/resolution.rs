@@ -3,10 +3,18 @@ use super::*;
 use std::collections::BTreeMap;
 
 pub(super) fn delivery_name_allowed(name: &str) -> bool {
-    !["SYSTEM_", "STUDIO_", "ADAM_", "LD_", "DYLD_"]
+    !["SYSTEM_", "STUDIO_", "ADAM_", "LD_", "DYLD_", "GIT_"]
         .iter()
         .any(|prefix| name.starts_with(prefix))
-        && !["PATH", "HOME", "SHELL", "ENV", "BASH_ENV"].contains(&name)
+        && ![
+            "PATH",
+            "HOME",
+            "SHELL",
+            "ENV",
+            "BASH_ENV",
+            "CODEX_ACCOUNT_ID",
+        ]
+        .contains(&name)
 }
 
 pub(crate) async fn delivery_snapshot(

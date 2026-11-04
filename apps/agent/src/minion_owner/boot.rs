@@ -247,6 +247,57 @@ fn codex_account_environment(activation: &Value) -> String {
     }
 }
 
+fn project_environment(activation: &Value) -> Result<String> {
+    let Some(snapshot) = activation
+        .get("projectVariables")
+        .filter(|value| !value.is_null())
+    else {
+        return Ok(String::new());
+    };
+    if snapshot["schemaVersion"] != 1 {
+        bail!("Unsupported project variable snapshot");
+    }
+    let values = snapshot["values"]
+        .as_object()
+        .context("Project variable values missing")?;
+    if values.len() > 256 {
+        bail!("Too many project variables");
+    }
+    let mut bytes = 0usize;
+    let mut output = String::new();
+    for (name, value) in values {
+        let mut letters = name.bytes();
+        if name.len() > 128
+            || !letters
+                .next()
+                .is_some_and(|byte| byte.is_ascii_uppercase() || byte == b'_')
+            || !letters
+                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+            || ["SYSTEM_", "STUDIO_", "ADAM_", "LD_", "DYLD_", "GIT_"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+            || [
+                "PATH",
+                "HOME",
+                "SHELL",
+                "ENV",
+                "BASH_ENV",
+                "CODEX_ACCOUNT_ID",
+            ]
+            .contains(&name.as_str())
+        {
+            bail!("Project variable conflicts with the delivery runtime");
+        }
+        let value = value.as_str().context("Project variable is not text")?;
+        bytes = bytes.saturating_add(name.len()).saturating_add(value.len());
+        if value.len() > 65_536 || value.contains('\0') || bytes > 1024 * 1024 {
+            bail!("Project variables exceed the delivery allowance");
+        }
+        output.push_str(&format!("{name}={}\n", shell_quote(value)));
+    }
+    Ok(output)
+}
+
 pub fn prepare(config: &Config, binding: &Binding, activation: &Value) -> Result<Files> {
     let key = activation["key"].as_str().context("activation key")?;
     let system: system_identity::Principal =
@@ -305,6 +356,7 @@ pub fn prepare(config: &Config, binding: &Binding, activation: &Value) -> Result
     }
     environment.push_str(&repository_environment(activation));
     environment.push_str(&codex_account_environment(activation));
+    environment.push_str(&project_environment(activation)?);
     private_file(&files.path("binding.json"), &serde_json::to_vec(binding)?)?;
     private_file(&files.path("minion.env"), environment.as_bytes())?;
     let mut names = vec!["binding.json", "minion.env"];
@@ -353,6 +405,38 @@ pub async fn healthy(http: &reqwest::Client, port: u16, attempts: u32) -> Result
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn project_variables_are_literal_and_cannot_replace_runtime_authority() {
+        let value = "quoted '\n$(exit 7); literal";
+        let environment = super::project_environment(&serde_json::json!({"projectVariables":{"schemaVersion":1,"values":{"APP_VALUE":value}}})).unwrap();
+        let output = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("{environment}printf '%s' \"$APP_VALUE\""))
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, value.as_bytes());
+        for name in [
+            "SYSTEM_AGENT_PRINCIPAL",
+            "ADAM_OAUTH_VAULT_TOKEN",
+            "GIT_AUTHOR_NAME",
+            "HOME",
+            "CODEX_ACCOUNT_ID",
+        ] {
+            assert!(super::project_environment(&serde_json::json!({"projectVariables":{"schemaVersion":1,"values":{name:"override"}}})).is_err());
+        }
+        assert!(
+            super::project_environment(
+                &serde_json::json!({"projectVariables":{"schemaVersion":2,"values":{}}})
+            )
+            .is_err()
+        );
+        assert_eq!(
+            super::project_environment(&serde_json::json!({})).unwrap(),
+            ""
+        );
+    }
+
     #[test]
     fn codex_account_reaches_minion_env_only_when_valid() {
         let line =
