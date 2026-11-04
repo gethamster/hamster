@@ -241,10 +241,12 @@ pub(crate) async fn current(
             .nodes
             .values()
             .filter(|n| graph.status(n.id) == Some(Status::Accepted))
-            .filter(|n| applies_to.is_none_or(|a| n
-                .concept
-                .as_ref()
-                .is_some_and(|c| c.applies_to.iter().any(|x| x == a))))
+            .filter(
+                |n| applies_to.is_none_or(|a| n.concept.as_ref().is_some_and(|c| c
+                    .applies_to
+                    .iter()
+                    .any(|x| super::selection::normalize(x) == super::selection::normalize(a))))
+            )
             .map(|n| {
                 let mut summary = graph.summary(n.id);
                 summary["fileId"] = json!(n.id);
