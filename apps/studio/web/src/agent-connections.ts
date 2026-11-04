@@ -25,3 +25,11 @@ export const loadAgentConnections = (signal?: AbortSignal) => request<AgentConne
 export const createAgentAccess = (projectId: string, clientId: AgentProvider) => post<AgentAccess>(base, { projectId, clientId, label: 'MCP client' });
 export const reconnectAgentAccess = (id: string) => post<AgentAccess>(`${base}/${encodeURIComponent(id)}/reconnect`, {});
 export const revokeAgentAccess = (id: string) => request<void>(`${base}/${encodeURIComponent(id)}`, { method: 'DELETE' });
+
+export type WebhookEvent = 'thread.updated' | 'discovery.updated';
+export type AgentWebhook = { host: string; authorization: boolean; events: WebhookEvent[] };
+const webhookPath = (id: string) => `${base}/${encodeURIComponent(id)}/webhook`;
+export const loadAgentWebhook = (id: string, signal?: AbortSignal) => request<{ webhook: AgentWebhook | null }>(webhookPath(id), { signal });
+export const saveAgentWebhook = (id: string, url: string, authorization: string, events: WebhookEvent[]) =>
+  request<{ webhook: AgentWebhook | null }>(webhookPath(id), { method: 'PUT', body: JSON.stringify({ url, authorization: authorization || null, events }) });
+export const removeAgentWebhook = (id: string) => request<void>(webhookPath(id), { method: 'DELETE' });

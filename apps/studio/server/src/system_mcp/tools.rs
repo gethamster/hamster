@@ -311,6 +311,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
                 &["threadId", "deliveryId", "operationId"],
             ),
         ),
+        ("help.get", object(json!({}), &[])),
         (
             "memory.recall",
             object(

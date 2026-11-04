@@ -583,7 +583,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(asked["threadId"], thread.to_string());
     assert_eq!(
         asked["questions"],
-        json!([{"id": question, "question": "Which database?"}])
+        json!([{"id": question, "question": "Which database?", "respondentId": owner.actor_id}])
     );
     assert_eq!(
         seen[1].0[SUBSCRIPTION_HEADER],
@@ -644,4 +644,129 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         .await?;
     assert_eq!(live, 0);
     Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_studio_webhooks_report_progress_and_route_questions() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_studio_webhooks", studio_webhook).await
+}
+
+async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
+    let state = state_for(pool.clone()).await?;
+    let owner = member(&state, "Owner").await?;
+    let teammate = member(&state, "Teammate").await?;
+    let (thread, _) = work(&pool, &owner).await?;
+    // A receiver that cannot echo a challenge, as a Grok routine webhook.
+    let (url, callback) = listen(false).await;
+    let webhook = |events: &[&str]| settings::Webhook {
+        url: url.clone(),
+        authorization: Some("Bearer routine-token".into()),
+        events: events.iter().map(|e| (*e).to_owned()).collect(),
+    };
+    let refused = settings::configure(&state, &owner, webhook(&[]), &Sender::loopback()).await;
+    assert!(refused.is_err(), "an event kind is required");
+    settings::configure(
+        &state,
+        &owner,
+        webhook(&[THREAD_UPDATED]),
+        &Sender::loopback(),
+    )
+    .await?;
+    // Saving again replaces, never duplicates.
+    settings::configure(
+        &state,
+        &owner,
+        webhook(&[THREAD_UPDATED]),
+        &Sender::loopback(),
+    )
+    .await?;
+    let seen = received(&callback, 2).await;
+    assert_eq!(seen[0].1["name"], "webhook.test");
+    assert_eq!(seen[0].0["authorization"], "Bearer routine-token");
+    let held = store::held(&pool, owner.id).await?;
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0].1, "studio");
+
+    step(&state, thread, "UPDATE team_work SET state='running',progress='Reading the code',updated_at=now() WHERE thread_id=$1").await?;
+    let (headers, started) = nth(&callback, 2).await.expect("started");
+    assert_eq!(started["change"], "started");
+    assert_eq!(headers["authorization"], "Bearer routine-token");
+    assert_eq!(
+        started["studioUrl"],
+        format!("http://localhost/#thread={thread}")
+    );
+    assert_eq!(started["next"], format!("read threads/{thread}"));
+    // New progress inside the gap is held, then reported once the gap has passed.
+    step(
+        &state,
+        thread,
+        "UPDATE team_work SET progress='Writing tests',updated_at=now() WHERE thread_id=$1",
+    )
+    .await?;
+    assert!(nth(&callback, 3).await.is_none(), "progress is throttled");
+    sqlx::query("UPDATE mcp_event_observations SET observed_at=now()-interval '1 minute'")
+        .execute(&pool)
+        .await?;
+    step(
+        &state,
+        thread,
+        "UPDATE team_work SET progress='Running tests',updated_at=now() WHERE thread_id=$1",
+    )
+    .await?;
+    let (_, progress) = nth(&callback, 3).await.expect("progress");
+    assert_eq!(progress["change"], "progress");
+    assert_eq!(progress["progress"], "Running tests");
+    assert_eq!(progress["summary"], "A delivery thread reported progress.");
+
+    // A teammate's question is news; the owner's own question carries the answering call.
+    sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,'ask-1','Which API?',$3)")
+        .bind(Uuid::new_v4()).bind(thread).bind(teammate.actor_id).execute(&pool).await?;
+    step(
+        &state,
+        thread,
+        "UPDATE team_work SET state='waiting',updated_at=now() WHERE thread_id=$1",
+    )
+    .await?;
+    let (_, theirs) = nth(&callback, 4).await.expect("teammate question");
+    assert_eq!(theirs["change"], "question");
+    assert_eq!(
+        theirs["summary"],
+        "A delivery thread asked a teammate a question."
+    );
+    let mine = Uuid::new_v4();
+    sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,'ask-2','Which database?',$3)")
+        .bind(mine).bind(thread).bind(owner.actor_id).execute(&pool).await?;
+    step(
+        &state,
+        thread,
+        "UPDATE team_work SET updated_at=now() WHERE thread_id=$1",
+    )
+    .await?;
+    let (_, asked) = nth(&callback, 5).await.expect("owner question");
+    assert_eq!(
+        asked["next"],
+        format!(
+            "update threads/{thread}/questions/{mine}?key=<key> with the person's answer as body"
+        )
+    );
+
+    let help = settings::help(&state, &owner).await?;
+    assert_eq!(help["webhooks"][0]["setIn"], "studio");
+    assert_eq!(help["webhooks"][0]["host"], "127.0.0.1");
+    store::replace_studio(&pool, owner.id, None).await?;
+    assert!(store::held(&pool, owner.id).await?.is_empty());
+    Ok(())
+}
+
+async fn step(state: &AppState, thread: Uuid, sql: &str) -> anyhow::Result<()> {
+    sqlx::query(sql).bind(thread).execute(&state.pool).await?;
+    sweep_and_settle(state).await
+}
+
+/// The `index`th event the callback received, if it arrives.
+async fn nth(callback: &Callback, index: usize) -> Option<(HeaderMap, Value)> {
+    let seen = received(callback, index + 1).await;
+    seen.get(index)
+        .map(|(headers, body, _)| (headers.clone(), body["data"].clone()))
 }
