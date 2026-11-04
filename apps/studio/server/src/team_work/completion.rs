@@ -149,8 +149,8 @@ pub(super) async fn complete(
             })
             .collect::<Vec<_>>()
             .join("\n");
-        crate::vocabulary::evidence::record(
-            state,
+        crate::vocabulary::evidence::record_tx(
+            tx,
             context.organization_id,
             project,
             crate::vocabulary::evidence::Source::Delivery,

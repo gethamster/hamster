@@ -116,27 +116,41 @@ pub async fn record(
     author: Option<Uuid>,
     text: &str,
 ) -> AppResult<()> {
+    let mut tx = state.pool.begin().await?;
+    record_tx(&mut tx, org, project, source, reference, author, text).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// As `record`, inside the caller's transaction: a caller holding row locks must not
+/// wait on a second connection that needs them.
+pub async fn record_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org: Uuid,
+    project: Uuid,
+    source: Source,
+    reference: &str,
+    author: Option<Uuid>,
+    text: &str,
+) -> AppResult<()> {
     let trusted = support::trusted_text(text);
     if trusted.trim().is_empty() {
         return Ok(());
     }
-    let mut tx = state.pool.begin().await?;
-    if !settings::ensure(&mut tx, org, project).await?.capture {
-        tx.commit().await?;
+    if !settings::ensure(tx, org, project).await?.capture {
         return Ok(());
     }
     let excerpt: String = text.chars().take(EXCERPT).collect();
     sqlx::query("INSERT INTO vocabulary_evidence(id,org_id,project_id,source,reference,private,author_id,excerpt,digest,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,now()+make_interval(days=>$10)) ON CONFLICT(project_id,reference) DO NOTHING")
         .bind(Uuid::new_v4()).bind(org).bind(project).bind(source.as_str()).bind(reference)
         .bind(source.private()).bind(author).bind(&excerpt).bind(support::digest(&excerpt))
-        .bind(RETENTION_DAYS).execute(&mut *tx).await?;
+        .bind(RETENTION_DAYS).execute(&mut **tx).await?;
     let dropped = sqlx::query("UPDATE vocabulary_evidence SET state='expired',excerpt=NULL WHERE id IN (SELECT id FROM vocabulary_evidence WHERE project_id=$1 AND state='pending' ORDER BY captured_at DESC,id OFFSET $2)")
-        .bind(project).bind(PENDING_LIMIT).execute(&mut *tx).await?.rows_affected();
+        .bind(project).bind(PENDING_LIMIT).execute(&mut **tx).await?.rows_affected();
     if dropped > 0 {
         sqlx::query("UPDATE vocabulary_settings SET dropped=dropped+$2,updated_at=now() WHERE project_id=$1")
-            .bind(project).bind(dropped as i64).execute(&mut *tx).await?;
+            .bind(project).bind(dropped as i64).execute(&mut **tx).await?;
     }
-    tx.commit().await?;
     Ok(())
 }
 

@@ -161,7 +161,8 @@ async fn exercise(state: &AppState, issuer: &str) -> anyhow::Result<()> {
         &commit,
     )
     .await?;
-    let args = json!({"operationId":"complete-result","summary":"137 * 29 = 3973","validationRuns":["arithmetic-check","arithmetic-check-recovered"],"_minionBinding":binding});
+    let args = json!({"operationId":"complete-result","summary":"137 * 29 = 3973","validationRuns":["arithmetic-check","arithmetic-check-recovered"],
+        "newTerms":[{"name":"Stale task","meaning":"An open task untouched for 90 days."}],"_minionBinding":binding});
     // A queued steer message or failed work must never be overwritten as completed.
     let queued = Uuid::new_v4();
     sqlx::query("INSERT INTO team_deliveries(id,thread_id,text) VALUES($1,$2,'steer')")
@@ -214,6 +215,15 @@ async fn exercise(state: &AppState, issuer: &str) -> anyhow::Result<()> {
         json!(commit)
     );
     assert_eq!(evidence["environment"]["toolchain"], "/usr/bin/python3");
+    // Names delivery invented become vocabulary evidence, in the completing transaction.
+    assert_eq!(receipt["newTerms"][0]["name"], "Stale task");
+    let learned: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM vocabulary_evidence WHERE project_id=$1 AND source='delivery'",
+    )
+    .bind(project)
+    .fetch_one(&state.pool)
+    .await?;
+    assert_eq!(learned, 1);
     let replay = super::super::native(state, &context, "team.complete", args.clone()).await?;
     assert_eq!(first["results"], replay["results"]);
     let mut changed = args.clone();
