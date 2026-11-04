@@ -3,7 +3,7 @@ import { request } from './api';
 export type GitHubAccountData = { configured: boolean; account: { login: string; linkedAt: string } | null };
 export type GitHubInstallation = { id: number; account: string; accountType: string };
 export type GitHubRepository = { installationId: number; id: number; fullName: string; defaultBranch: string; private?: boolean };
-export type GitHubProjectRepository = GitHubRepository & { projectId: string };
+export type GitHubProjectRepository = GitHubRepository & { projectId: string; baseBranch: string };
 export type GitHubOrganizationData = {
   configured: boolean;
   appSlug: string | null;
@@ -23,7 +23,7 @@ export const unlinkGitHubAccount = () => request<void>('/api/v1/github/account',
 export const loadGitHubOrganization = (org: string, signal?: AbortSignal) => request<GitHubOrganizationData>(`${admin(org)}/github`, { signal });
 export const connectGitHubInstallations = (org: string) => request<{ redirectUrl: string }>(`${admin(org)}/github/installations`, { method: 'POST' });
 export const disconnectGitHubInstallation = (org: string, installation: number) => request<void>(`${admin(org)}/github/installations/${installation}`, { method: 'DELETE' });
-export const selectProjectRepositories = (org: string, project: string, repositories: { installationId: number; repositoryId: number }[]) =>
+export const selectProjectRepositories = (org: string, project: string, repositories: { installationId: number; repositoryId: number; baseBranch?: string }[]) =>
   request<{ projectId: string; repositories: string[] }>(`${admin(org)}/projects/${project}/repositories`, { method: 'PUT', body: JSON.stringify({ repositories }) });
 
 /** The callback's result, read once and removed from the address bar. */
