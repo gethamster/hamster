@@ -341,6 +341,18 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         mcp("chief.get", json!({"invocationId":conversation})).await,
         Err(AppError::NotFound)
     ));
+    // A cancelled route stops the event sweep from revisiting the ask for Charlie.
+    let changed = crate::system_mcp::events::store::changed_invocations(
+        &pool,
+        &grant,
+        None,
+        Utc::now() - chrono::Duration::hours(1),
+    )
+    .await?;
+    assert!(
+        !changed.iter().any(|(id, _)| *id == conversation),
+        "{changed:?}"
+    );
     server.abort();
     Ok(())
 }

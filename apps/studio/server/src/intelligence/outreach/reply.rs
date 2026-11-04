@@ -7,9 +7,9 @@ pub struct ResumeIdentity {
     pub automation_grant_id: Option<Uuid>,
     pub invocation_id: Option<Uuid>,
     pub auth_attributes: Value,
-    /// For a private Chief conversation, the asker's own agent connection (or none), which
-    /// replaces the caller's: the teammate's connection never acts in the asker's session.
-    pub private_external_grant: Option<Option<Uuid>>,
+    /// When execution resumes as the asker, the asker's own agent connection (or none), which
+    /// replaces the caller's: a teammate's connection never acts in the asker's session.
+    pub asker_external_grant: Option<Option<Uuid>>,
 }
 pub async fn resume_identity_in_tx(
     state: &AppState,
@@ -55,7 +55,7 @@ pub async fn resume_identity_in_tx(
                 automation_grant_id: None,
                 invocation_id: None,
                 auth_attributes: json!({}),
-                private_external_grant: Some(route.context.external_grant_id),
+                asker_external_grant: Some(route.context.external_grant_id),
             }));
         }
         Routed::Slack(route, _) => route,
@@ -77,7 +77,8 @@ pub async fn resume_identity_in_tx(
         automation_grant_id: route.context.automation_grant_id,
         invocation_id: route.invocation_id,
         auth_attributes: attributes,
-        private_external_grant: None,
+        // A Grok-started ask keeps its own grant when a Slack teammate's answer resumes it.
+        asker_external_grant: route.context.external_grant_id.map(Some),
     }))
 }
 fn validate_answer(args: &Value, request: &str) -> AppResult<()> {

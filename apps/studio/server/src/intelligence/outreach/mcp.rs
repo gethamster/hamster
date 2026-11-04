@@ -184,7 +184,8 @@ pub async fn asker(
     project: Uuid,
 ) -> AppResult<Option<Uuid>> {
     let mut tx = state.pool.begin().await?;
-    let rows = sqlx::query("SELECT id,payload FROM intelligence_events WHERE resource_id=$1 AND producer=$2 AND direction='observe' AND kind=$3 AND payload->>'respondentId'=$4 ORDER BY created_at DESC LIMIT 20")
+    // Unexpired, uncancelled routes only, so lapsed ones never hide a live one.
+    let rows = sqlx::query("SELECT r.id,r.payload FROM intelligence_events r WHERE r.resource_id=$1 AND r.producer=$2 AND r.direction='observe' AND r.kind=$3 AND r.payload->>'respondentId'=$4 AND (r.payload->>'expiresAt')::timestamptz>now() AND NOT EXISTS(SELECT 1 FROM intelligence_events x WHERE x.org_id=r.org_id AND x.producer=r.producer AND x.direction='observe' AND x.kind='teammate.cancelled' AND x.operation_id='teammate.cancelled:'||r.id::text) ORDER BY r.created_at DESC LIMIT 20")
         .bind(conversation).bind(PRODUCER).bind(ROUTE).bind(respondent.to_string()).fetch_all(&mut *tx).await?;
     for row in rows {
         let Ok(route) = serde_json::from_value::<McpRoute>(row.get("payload")) else {

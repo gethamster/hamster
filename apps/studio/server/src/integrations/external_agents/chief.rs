@@ -550,14 +550,19 @@ pub(super) async fn execute(
                 }
                 Err(AppError::NotFound) => {
                     let id = routed(args)?;
-                    for (request, answer, operation) in &answers {
+                    for (request, answer, _) in &answers {
+                        // Keyed by the ask too: request IDs are only unique within one ask.
+                        let digest = format!(
+                            "{:x}",
+                            Sha256::digest(format!("{id}\n{request}\n{answer}").as_bytes())
+                        );
                         crate::intelligence::presentation::routed_reply(
                             state,
                             grant.actor_id,
                             grant.project_id,
                             id,
                             request,
-                            operation,
+                            &format!("mcp-teammate-answer-{}", &digest[..32]),
                             answer,
                         )
                         .await?;

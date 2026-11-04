@@ -37,7 +37,11 @@ pub async fn capture_native_inputs(state:&AppState,context:&ExecutionContext)->A
             continue;
         }
         let event=native_request_event(events,&request_id)?;
-        let routed=crate::intelligence::outreach::respondent_for_request(state,&conversation,&request,event).await?;
+        let routed=match crate::intelligence::outreach::respondent_for_request(state,&conversation,&request,event).await {
+            // A teammate's lapsed private route holds back only its own question, never the asker's conversation.
+            Err(AppError::Forbidden|AppError::NotFound|AppError::Unavailable(_)) if crate::intelligence::outreach::names_private_route(state,&request).await? => continue,
+            routed=>routed?,
+        };
         let respondent=match &routed {Some(routed)=>routed.actor_id,None=>native_respondent(state,&conversation,events,&request_id,&request).await?};
         let event_id=event["meta"]["id"].as_str().filter(|id|!id.is_empty()&&id.len()<=256).ok_or(AppError::Unavailable("The native request has no durable event identity.".into()))?;
         let deliveries:Vec<String>=event["meta"]["deliveryIds"].as_array().into_iter().flatten().filter_map(|value|value.as_str().map(str::to_owned)).collect();
@@ -721,7 +725,7 @@ async fn dispatch_reply(
         .map_or(context.actor_id, |identity| identity.actor_id);
     let external_grant = continuation
         .as_ref()
-        .and_then(|identity| identity.private_external_grant)
+        .and_then(|identity| identity.asker_external_grant)
         .unwrap_or_else(|| state.authz.external_grant_id());
     let receipt = json_response(
         clients

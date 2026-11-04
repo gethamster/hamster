@@ -390,6 +390,15 @@ pub async fn attach_input_in_tx(
     Ok(())
 }
 
+/// Whether a native request names a private Chief conversation's teammate route.
+pub async fn names_private_route(state: &AppState, request: &Value) -> AppResult<bool> {
+    let Some(id) = route_id(request)? else {
+        return Ok(false);
+    };
+    Ok(mcp::load(&mut *state.pool.acquire().await?, id)
+        .await?
+        .is_some())
+}
 /// Whether native input `input` is a question from a private Chief conversation, attached to
 /// its live teammate route. Such a route stands in for the respondent's access to the
 /// conversation: the asker shared this one question, and the respondent reads nothing else.
