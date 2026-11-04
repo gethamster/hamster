@@ -246,7 +246,7 @@ jobs:
       group: system-public-release-mirror
       cancel-in-progress: false
     runs-on: oss-linux-small
-    timeout-minutes: 60
+    timeout-minutes: 180
     env:
       SYSTEM_PROJECT_ID: ${{ vars.SYSTEM_PROJECT_ID }}
       SYSTEM_ARTIFACT_BUCKET: ${{ vars.SYSTEM_ARTIFACT_BUCKET }}
