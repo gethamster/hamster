@@ -5,6 +5,7 @@
 pub mod dreaming;
 pub mod evidence;
 pub mod inventory;
+pub mod seed;
 pub mod settings;
 pub mod terminology;
 pub mod terms;
@@ -65,17 +66,24 @@ pub async fn rescan_and_learn(
             .find(|i| i.repo == change.repo);
         let Some(current) = current else { continue };
         let first = previous.is_none();
-        let excerpt = inventory_delta(&current, previous.as_ref());
-        evidence::record(
-            state,
-            org,
-            project,
-            evidence::Source::Inventory,
-            &format!("inventory:{}@{}", change.repo, change.commit),
-            None,
-            &excerpt,
-        )
-        .await?;
+        if first {
+            // First connection: learn the vocabulary area by area, plus any glossary the
+            // operator approved as a research source for this project (ontology as code).
+            seed::bootstrap(state, org, project, &current).await?;
+            seed::research_glossaries(state, org, project).await?;
+        } else {
+            let excerpt = inventory_delta(&current, previous.as_ref());
+            evidence::record(
+                state,
+                org,
+                project,
+                evidence::Source::Inventory,
+                &format!("inventory:{}@{}", change.repo, change.commit),
+                None,
+                &excerpt,
+            )
+            .await?;
+        }
         evidence::requeue_held(state, project).await?;
         settings::due_now(
             state,

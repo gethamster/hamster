@@ -222,6 +222,9 @@ impl Refusal {
     }
 }
 
+/// Per term while verifying: (spec, retired, operation, summary, evidence refs, created).
+type Working = BTreeMap<Uuid, (TermSpec, bool, &'static str, Value, Vec<String>, bool)>;
+
 /// What a verified operation does to one term.
 #[derive(Clone, Debug)]
 pub struct Outcome {
@@ -295,8 +298,7 @@ pub fn verify(ctx: &RunContext, proposal: &Proposal) -> Result<Verified, Vec<Ref
             _ => None,
         })
         .collect();
-    let mut working: BTreeMap<Uuid, (TermSpec, bool, &'static str, Value, Vec<String>, bool)> =
-        BTreeMap::new();
+    let mut working: Working = BTreeMap::new();
     let mut touched = BTreeSet::new();
     for (i, op) in proposal.operations.iter().enumerate() {
         let at = format!("operations[{i}]");
@@ -698,7 +700,7 @@ pub fn verify(ctx: &RunContext, proposal: &Proposal) -> Result<Verified, Vec<Ref
 /// The term an operation targets, at the content hash the proposal saw.
 fn current_target<'a>(
     ctx: &'a RunContext,
-    working: &'a BTreeMap<Uuid, (TermSpec, bool, &'static str, Value, Vec<String>, bool)>,
+    working: &'a Working,
     target: Uuid,
     expected_sha: &str,
     at: &str,
@@ -939,8 +941,7 @@ mod tests {
 
     fn codes(result: Result<Verified, Vec<Refusal>>) -> Vec<&'static str> {
         result
-            .err()
-            .expect("refused")
+            .expect_err("refused")
             .iter()
             .map(Refusal::code)
             .collect()

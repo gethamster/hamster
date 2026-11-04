@@ -277,3 +277,73 @@ async fn postgres_s3_vocabulary_runs_learn_apply_undo_and_hold() -> anyhow::Resu
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops its own schema"]
+async fn postgres_s3_vocabulary_seeds_bootstraps_by_area_and_learning_overrides_seed()
+-> anyhow::Result<()> {
+    isolated("vocabulary_seed", |w| async move {
+        // Every project starts with the seed terms, once.
+        seed::seed_pending(&w.state).await?;
+        seed::seed_pending(&w.state).await?;
+        for name in ["Brief", "Spec", "Plan", "Task", "Release"] {
+            let (_, spec, status) = w.term(name).await?.with_context(|| format!("seed {name}"))?;
+            assert_eq!(spec.origin, knowledge_files::okf::Origin::Seed);
+            assert_eq!(status, Some(knowledge_files::okf::Status::Accepted));
+        }
+        let seeds: i64 = sqlx::query_scalar("SELECT count(*) FROM vocabulary_changes WHERE project_id=$1 AND operation='seed'")
+            .bind(w.project).fetch_one(&w.state.pool).await?;
+        assert_eq!(seeds, 5, "seeded once");
+        // A first inventory bootstraps area by area: one area per run.
+        let tree = system_product_inventory::MemoryTree {
+            files: [
+                ("db/0001.sql", "CREATE TABLE tickets (id uuid, title text);"),
+                ("web/src/ticket.ts", "export interface Ticket {}\nexport function closeTicket() {}"),
+            ]
+            .into_iter()
+            .map(|(p, c)| (p.to_owned(), c.as_bytes().to_vec()))
+            .collect(),
+        };
+        let inventory = system_product_inventory::scan("acme/app", "c1", &tree, &system_product_inventory::default_scanners());
+        let areas = seed::bootstrap(&w.state, w.org, w.project, &inventory).await?;
+        assert!(areas >= 2, "{areas}");
+        settings::due_now(&w.state, w.org, w.project, "bootstrap").await?;
+        let run = dreaming::claim(&w.state).await?.context("bootstrap run")?;
+        let leased: Vec<Uuid> = sqlx::query_scalar("SELECT evidence_ids FROM vocabulary_runs WHERE id=$1")
+            .bind(run.id).fetch_one(&w.state.pool).await?;
+        assert_eq!(leased.len(), 1, "one area per bootstrap run");
+        let mode: String = sqlx::query_scalar("SELECT mode FROM vocabulary_runs WHERE id=$1").bind(run.id).fetch_one(&w.state.pool).await?;
+        assert_eq!(mode, "bootstrap");
+        let status = dreaming::status(&w.state, w.project).await?;
+        assert!(status["bootstrap"]["areas"].as_i64().unwrap() >= 2);
+        w.propose(json!({"runId":run.id,"noChange":{"reason":"area read"}})).await?;
+        // vocab-010: the team says ticket, never task; learning replaces the seed name.
+        sqlx::query("UPDATE vocabulary_evidence SET state='settled' WHERE project_id=$1 AND state='pending'")
+            .bind(w.project).execute(&w.state.pool).await?;
+        let thread = w.conversation(w.alice, true).await?;
+        w.say(w.alice, thread, "Close the ticket when it ships; every ticket needs a reviewer.").await?;
+        let run = w.claim().await?;
+        let snapshot = w.snapshot(run.id).await?;
+        let (task, _, _) = w.term("Task").await?.context("seed Task")?;
+        let sha = snapshot["terms"].as_array().unwrap().iter().find(|t| t["id"] == json!(task)).unwrap()["expectedSha"].clone();
+        let evidence = World::evidence_id(&snapshot, "ticket");
+        let applied = w.propose(json!({"runId":run.id,"operations":[
+            {"op":"reviseTerm","target":task,"expectedSha":sha,"patch":{"preferred":"Ticket"},"evidence":[evidence]}]})).await?;
+        assert_eq!(applied["outcome"], "applied", "{applied}");
+        let (same, spec, _) = w.term("Ticket").await?.context("renamed")?;
+        assert_eq!(same, task, "the term keeps its stable ID");
+        assert_eq!(spec.origin, knowledge_files::okf::Origin::Learned);
+        assert!(spec.aliases.contains(&"Task".to_owned()));
+        // Undo restores the seed and suppresses the change.
+        let change: Uuid = sqlx::query_scalar("SELECT id FROM vocabulary_changes WHERE project_id=$1 AND term_id=$2 AND operation='revise'")
+            .bind(w.project).bind(task).fetch_one(&w.state.pool).await?;
+        terms::undo(&w.state, w.org, w.project, w.alice, change).await?;
+        let (_, restored, _) = w.term("Task").await?.context("seed restored")?;
+        assert_eq!(restored.origin, knowledge_files::okf::Origin::Seed);
+        let suppressed: i64 = sqlx::query_scalar("SELECT count(*) FROM vocabulary_suppressions WHERE project_id=$1 AND reason='undo'")
+            .bind(w.project).fetch_one(&w.state.pool).await?;
+        assert_eq!(suppressed, 1);
+        Ok(())
+    })
+    .await
+}

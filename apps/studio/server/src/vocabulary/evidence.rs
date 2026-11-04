@@ -25,6 +25,8 @@ pub enum Source {
     Inventory,
     /// A name delivery had to invent.
     Delivery,
+    /// A glossary or document the team keeps as code, approved by an operator.
+    Knowledge,
 }
 
 impl Source {
@@ -34,6 +36,7 @@ impl Source {
             Self::Personal => "personal",
             Self::Inventory => "inventory",
             Self::Delivery => "delivery",
+            Self::Knowledge => "knowledge",
         }
     }
     pub fn private(self) -> bool {
