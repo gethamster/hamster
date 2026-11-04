@@ -2,8 +2,6 @@
 .artifact-document {
   min-width: 0;
 }
-.editor-choice-positioner { z-index: 120; }
 /* Surface and rows come from components/overlay.css; choices are select-like (v1 rounded-md rows). */
-.editor-choice-option { border-radius: var(--radius-control); }
 
 .artifact-source { color: var(--muted-foreground); font-size: var(--text-meta); line-height: var(--text-meta--line-height); margin: 0 0 var(--space-3); overflow-wrap: anywhere; }
