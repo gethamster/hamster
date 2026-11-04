@@ -1,7 +1,7 @@
 # Managed Releases configuration
 
 Managed Releases is optional and off until a project administrator enables it.
-Select one GitHub repository and base branch in **Source**, then open **Releases**
+Select one GitHub or Our Git repository and base branch in **Source**, then open **Releases**
 and save the source-controlled recipe path, platform, and required checks. The
 first save creates Releases configuration from that selected source. Existing
 configured projects retain their source binding and optimistic revision checks.
@@ -24,7 +24,9 @@ Set `RELEASES_SOURCE_BROKER_URL` to Studio's private
 uses its existing GitHub App credentials; the App installation must include the
 selected repository. The source lease is restricted to that repository, with
 read access to contents and pull requests. Studio rejects another project,
-repository, branch, or service credential. Source credentials do not enter settings
+repository, branch, or service credential. Our Git uses the selected repository
+and the operator-configured read-only token, with separate Source merge approval.
+Source credentials do not enter settings
 responses, release configuration, or build workers.
 
 Run Releases and the `oss-sre/managed-releases/service.py` controller under the
