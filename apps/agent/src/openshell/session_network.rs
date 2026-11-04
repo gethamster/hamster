@@ -43,12 +43,13 @@ impl Remote {
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("network authority missing"))?;
         ensure!(
-            network::parse_native(
+            network::parse_native_for_runtime(
                 sandbox
                     .spec
                     .as_ref()
                     .and_then(|spec| spec.policy.as_ref())
-                    .ok_or_else(|| anyhow::anyhow!("native policy missing"))?
+                    .ok_or_else(|| anyhow::anyhow!("native policy missing"))?,
+                self.config.runtime,
             )? == *self.initial_network_intent()?,
             "OpenShell initial network intent changed"
         );
@@ -118,7 +119,7 @@ impl Remote {
                 "/openshell.v1.OpenShell/UpdateConfig",
                 wire::UpdatePolicy {
                     sandbox: self.name.clone(),
-                    policy: Some(network::native(requested)),
+                    policy: Some(network::native_for_runtime(requested, self.config.runtime)),
                     expected_resource_version: resource_version,
                     workspace_scope: rpc.scope(),
                     request_id: operation.into(),
@@ -143,7 +144,7 @@ impl Remote {
                     &uuid::Uuid::new_v4().to_string(),
                 )
                 .await?;
-            if verify_status(&status, &updated, requested)? {
+            if verify_status(&status, &updated, requested, self.config.runtime)? {
                 let observed = rpc.find(&self.name).await?.ok_or_else(|| {
                     anyhow::anyhow!("OpenShell sandbox disappeared after policy update")
                 })?;
@@ -197,7 +198,8 @@ impl Remote {
                     version,
                     policy_hash: revision.policy_hash.clone()
                 },
-                requested
+                requested,
+                self.config.runtime,
             )?,
             "OpenShell active policy is pending"
         );
@@ -275,6 +277,7 @@ fn verify_status(
     status: &wire::PolicyStatus,
     updated: &wire::UpdatedPolicy,
     requested: &Profile,
+    runtime: crate::openshell::runtime::Runtime,
 ) -> Result<bool> {
     let revision = status
         .revision
@@ -285,11 +288,12 @@ fn verify_status(
         "OpenShell policy revision identity changed"
     );
     ensure!(
-        network::parse_native(
+        network::parse_native_for_runtime(
             revision
                 .policy
                 .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("OpenShell policy revision payload missing"))?
+                .ok_or_else(|| anyhow::anyhow!("OpenShell policy revision payload missing"))?,
+            runtime,
         )? == *requested,
         "OpenShell loaded revision policy differs"
     );
@@ -324,17 +328,49 @@ mod tests {
                 policy: Some(network::native(&Profile::empty())),
             }),
         };
-        assert!(verify_status(&status, &update, &Profile::empty()).expect("loaded"));
+        assert!(
+            verify_status(
+                &status,
+                &update,
+                &Profile::empty(),
+                crate::openshell::runtime::Runtime::Docker
+            )
+            .expect("loaded")
+        );
         for code in [0, 3, 4] {
             let mut invalid = status.clone();
             invalid.revision.as_mut().expect("revision").status = code;
-            assert!(verify_status(&invalid, &update, &Profile::empty()).is_err());
+            assert!(
+                verify_status(
+                    &invalid,
+                    &update,
+                    &Profile::empty(),
+                    crate::openshell::runtime::Runtime::Docker
+                )
+                .is_err()
+            );
         }
         let mut stale = status.clone();
         stale.active_version = 1;
-        assert!(verify_status(&stale, &update, &Profile::empty()).is_err());
+        assert!(
+            verify_status(
+                &stale,
+                &update,
+                &Profile::empty(),
+                crate::openshell::runtime::Runtime::Docker
+            )
+            .is_err()
+        );
         stale = status.clone();
         stale.revision.as_mut().expect("revision").policy_hash = "b".repeat(64);
-        assert!(verify_status(&stale, &update, &Profile::empty()).is_err());
+        assert!(
+            verify_status(
+                &stale,
+                &update,
+                &Profile::empty(),
+                crate::openshell::runtime::Runtime::Docker
+            )
+            .is_err()
+        );
     }
 }

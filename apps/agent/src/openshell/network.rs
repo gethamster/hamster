@@ -200,10 +200,52 @@ pub fn native(profile: &Profile) -> wire::VmPolicy {
     wire::VmPolicy(wire::VmPolicyFields {
         version: 1,
         network_policies: rules,
+        ..Default::default()
     })
 }
 
+pub fn native_for_runtime(profile: &Profile, runtime: super::runtime::Runtime) -> wire::VmPolicy {
+    let mut policy = native(profile);
+    if runtime == super::runtime::Runtime::Standard {
+        let standard = system_sandbox_placement_policy::standard_runtime::filesystem();
+        policy.0.filesystem = Some(wire::FilesystemPolicy(standard));
+        policy.0.landlock = Some(wire::LandlockPolicy(
+            system_sandbox_placement_policy::standard_runtime::landlock(),
+        ));
+    }
+    policy
+}
+
+#[cfg(test)]
 pub fn parse_native(policy: &wire::VmPolicy) -> Result<Profile> {
+    parse_native_for_runtime(policy, super::runtime::Runtime::Docker)
+}
+
+pub fn parse_native_for_runtime(
+    policy: &wire::VmPolicy,
+    runtime: super::runtime::Runtime,
+) -> Result<Profile> {
+    use system_sandbox_placement_policy::standard_runtime;
+    match runtime {
+        super::runtime::Runtime::Standard => {
+            ensure!(
+                policy.0.filesystem.as_ref().map(|v| &v.0) == Some(&standard_runtime::filesystem())
+                    && policy.0.landlock.as_ref().map(|v| &v.0)
+                        == Some(&standard_runtime::landlock())
+                    && standard_runtime::valid_observed_process(
+                        policy.0.process.as_ref().map(|v| &v.0)
+                    ),
+                "normal runtime filesystem or process authority changed"
+            );
+        }
+        super::runtime::Runtime::Docker => ensure!(
+            policy.0.filesystem.is_none()
+                && policy.0.landlock.is_none()
+                && policy.0.process.is_none(),
+            "unsupported Docker runtime policy fields"
+        ),
+    }
+
     ensure!(policy.0.version == 1, "unsupported native policy version");
     let mut endpoints = Vec::new();
     for rule in policy.0.network_policies.values() {
@@ -253,6 +295,60 @@ mod tests {
     fn ceiling() -> Profile {
         Profile::parse(br#"{"version":1,"tcp_allow":[{"host":"example.com","port":443},{"host":"example.com","port":80},{"host":"github.com","port":443}]}"#).expect("profile")
     }
+    #[test]
+    fn normal_policy_is_fixed_and_accepts_only_gateway_identity_hydration() {
+        use super::super::runtime::Runtime;
+        let profile = ceiling();
+        let policy = native_for_runtime(&profile, Runtime::Standard);
+        assert_eq!(
+            parse_native_for_runtime(&policy, Runtime::Standard).expect("valid policy fixture"),
+            profile
+        );
+        assert!(parse_native_for_runtime(&policy, Runtime::Docker).is_err());
+        assert!(parse_native_for_runtime(&native(&profile), Runtime::Standard).is_err());
+        let mut hydrated = policy.clone();
+        hydrated.0.process = Some(wire::ProcessPolicy(
+            system_sandbox_placement_policy::ProcessPolicy {
+                run_as_user: "sandbox".into(),
+                run_as_group: "sandbox".into(),
+            },
+        ));
+        assert!(parse_native_for_runtime(&hydrated, Runtime::Standard).is_ok());
+        hydrated
+            .0
+            .process
+            .as_mut()
+            .expect("valid policy fixture")
+            .0
+            .run_as_user = "root".into();
+        assert!(parse_native_for_runtime(&hydrated, Runtime::Standard).is_err());
+        let mut widened = policy.clone();
+        widened
+            .0
+            .filesystem
+            .as_mut()
+            .expect("valid policy fixture")
+            .0
+            .read_write
+            .push("/".into());
+        assert!(parse_native_for_runtime(&widened, Runtime::Standard).is_err());
+        let mut soft = policy.clone();
+        soft.0
+            .landlock
+            .as_mut()
+            .expect("valid policy fixture")
+            .0
+            .compatibility = "best_effort".into();
+        assert!(parse_native_for_runtime(&soft, Runtime::Standard).is_err());
+        let mut nested = policy
+            .0
+            .filesystem
+            .expect("valid policy fixture")
+            .encode_to_vec();
+        nested.extend([0x20, 1]);
+        assert!(wire::FilesystemPolicy::decode(nested.as_slice()).is_err());
+    }
+
     #[test]
     fn caller_deny_all_is_never_widened_by_operator_opt_in() {
         assert_eq!(

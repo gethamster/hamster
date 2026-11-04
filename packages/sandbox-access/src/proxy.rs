@@ -430,10 +430,11 @@ async fn verify_sandbox_id(
             StatusCode::FORBIDDEN,
             "initial_network_policy_unavailable",
         ))?;
-        crate::policy::verify_network_subset(
+        crate::policy::verify_runtime_network_subset(
             &baseline,
             requested,
             app.config.network_profile.as_ref(),
+            runtime,
         )
         .map_err(|_| ApiError(StatusCode::FORBIDDEN, "network_update_denied"))?;
     }
