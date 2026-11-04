@@ -29,6 +29,7 @@ pub(super) fn resolve(
     let parts: Vec<_> = remote.path().trim_start_matches('/').split('/').collect();
     if !matches!(remote.scheme(), "http" | "https")
         || remote.host_str().is_none()
+        || remote.path().starts_with("//")
         || !remote.username().is_empty()
         || remote.password().is_some()
         || remote.query().is_some()
@@ -61,6 +62,7 @@ pub(super) fn resolve(
             }
             IpAddr::V6(ip) => {
                 ip.is_loopback()
+                    || ip.to_ipv4_mapped().is_some()
                     || ip.is_unicast_link_local()
                     || ip.is_unspecified()
                     || ip.is_multicast()
@@ -129,4 +131,92 @@ pub(super) fn resolve(
         credentials: vec!["OUR_GIT_TOKEN".into()],
         refresh: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const ID: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn one_repository_has_exact_transport_rules_and_no_management_access() {
+        let public = Configuration::from([(
+            "remote".into(),
+            "https://git.example.test/team/app.git".into(),
+        )]);
+        for scope in [ExecutionScope::Process, ExecutionScope::Sandbox] {
+            let resolved =
+                crate::resolve_for_scope("our-git", "token", ID, &public, scope).unwrap();
+            assert_eq!(resolved.credentials, ["OUR_GIT_TOKEN"]);
+            assert_eq!(resolved.profile["inferenceCapable"], false);
+            let endpoint = &resolved.profile["endpoints"][0];
+            assert_eq!(endpoint["host"], "git.example.test");
+            assert_eq!(endpoint["path"], "/team/app.git/**");
+            assert_eq!(
+                endpoint["rules"],
+                json!([
+                    {"allow":{"method":"GET","path":"/team/app.git/info/refs"}},
+                    {"allow":{"method":"HEAD","path":"/team/app.git/info/refs"}},
+                    {"allow":{"method":"POST","path":"/team/app.git/git-upload-pack"}},
+                    {"allow":{"method":"POST","path":"/team/app.git/git-receive-pack"}}
+                ])
+            );
+            let bytes = crate::wire::encode("ProviderProfile", &resolved.profile).unwrap();
+            crate::wire::validate_profile_for_scope(&bytes, scope).unwrap();
+            let mut wider = resolved.profile;
+            wider["endpoints"][0]["rules"][0]["allow"]["path"] = json!("/**");
+            assert!(
+                crate::wire::validate_profile_for_scope(
+                    &crate::wire::encode("ProviderProfile", &wider).unwrap(),
+                    scope
+                )
+                .is_err()
+            );
+        }
+        assert!(crate::catalog().iter().all(|entry| entry.id != "our-git"));
+    }
+
+    #[test]
+    fn private_services_require_explicit_addresses_and_cannot_target_host_metadata() {
+        let mut public = Configuration::from([
+            ("remote".into(), "http://git.internal/team/app.git".into()),
+            ("allowedIps".into(), "[\"10.20.30.40\"]".into()),
+        ]);
+        assert!(resolve("token", ID, &public, ExecutionScope::Process).is_ok());
+        for ips in [
+            "[]",
+            "[\"0.0.0.0\"]",
+            "[\"127.0.0.1\"]",
+            "[\"169.254.169.254\"]",
+            "[\"1.1.1.1\"]",
+            "[\"::ffff:127.0.0.1\"]",
+        ] {
+            public.insert("allowedIps".into(), ips.into());
+            assert!(
+                resolve("token", ID, &public, ExecutionScope::Process).is_err(),
+                "{ips}"
+            );
+        }
+        public.insert(
+            "remote".into(),
+            "https://git.example.test/team/app.git".into(),
+        );
+        public.insert("allowedIps".into(), "[\"::ffff:127.0.0.1\"]".into());
+        assert!(resolve("token", ID, &public, ExecutionScope::Process).is_err());
+        for remote in [
+            "https://key@git.example.test/team/app.git",
+            "https://git.example.test/team/app.git?token=x",
+            "https://git.example.test/team/app.git#x",
+            "https://git.example.test/team/%2fapp.git",
+            "https://git.example.test/team/app.git/extra",
+            "https://git.example.test//team/app.git",
+            "https://git.example.test/team/.git",
+        ] {
+            let public = Configuration::from([("remote".into(), remote.into())]);
+            assert!(
+                resolve("token", ID, &public, ExecutionScope::Process).is_err(),
+                "{remote}"
+            );
+        }
+    }
 }
