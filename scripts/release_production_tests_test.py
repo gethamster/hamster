@@ -1119,6 +1119,27 @@ class ManagerLockRetryTests(unittest.TestCase):
         self.assertEqual(json.loads(requests[0].data),{'initial_track':'general-release'})
         self.assertEqual(self.delays,[3,3])
 
+    def test_rate_limited_reads_retry_with_one_token(self):
+        with mock.patch.object(production.subprocess, 'check_output', return_value='fixture-token') as token, \
+             mock.patch.object(production.urllib.request, 'urlopen', side_effect=[self.error(429), self.success()]) as request, \
+             mock.patch.object(production.time, 'monotonic', side_effect=lambda: self.clock), \
+             mock.patch.object(production.time, 'sleep', side_effect=self.sleep):
+            self.assertEqual(self.manager.call('GET', '/v1/tenants/test/runtime'), {'operation_id': 'same-operation'})
+        self.assertEqual(self.delays, [3])
+        token.assert_called_once()
+        self.assertIs(request.call_args_list[0].args[0], request.call_args_list[1].args[0])
+
+    def test_rate_limited_mutations_do_not_retry(self):
+        for method in ('PUT', 'POST', 'DELETE'):
+            with self.subTest(method=method), \
+                 mock.patch.object(production.subprocess, 'check_output', return_value='fixture-token'), \
+                 mock.patch.object(production.urllib.request, 'urlopen', side_effect=self.error(429)) as request, \
+                 mock.patch.object(production.time, 'sleep') as sleep:
+                with self.assertRaises(production.ManagerError):
+                    self.manager.call(method, '/v1/tenants/test', {})
+                request.assert_called_once()
+                sleep.assert_not_called()
+
     def test_423_retry_expires_without_another_request_at_deadline(self):
         def busy(*args,**kwargs):
             raise self.error()
