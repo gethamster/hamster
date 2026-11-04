@@ -1,0 +1,21 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mergeThreadList } from './thread-list-merge.mjs';
+
+const running = { id: 't1', version: 1, teamWork: { state: 'running', progress: 'Completing thread delivery', attention: { stage: 'Execution in progress' } } };
+const done = { id: 't1', version: 1, teamWork: { state: 'completed', progress: 'Delivered', attention: { stage: 'Execution complete' } } };
+
+test('team work that changes without a new thread version still updates the list', () => {
+  const next = mergeThreadList([running], [done]);
+  assert.equal(next[0].teamWork.state, 'completed');
+});
+
+test('an unchanged poll keeps the same list so the page does not re-render', () => {
+  const previous = [running];
+  assert.equal(mergeThreadList(previous, [{ ...running, teamWork: { ...running.teamWork } }]), previous);
+});
+
+test('a locally newer thread version is not replaced by an older poll', () => {
+  const local = { id: 't1', version: 3, teamWork: running.teamWork };
+  assert.equal(mergeThreadList([local], [{ ...done, version: 2 }])[0], local);
+});
