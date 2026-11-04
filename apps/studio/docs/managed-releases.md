@@ -24,7 +24,7 @@ Set `RELEASES_SOURCE_BROKER_URL` to Studio's private
 uses its existing GitHub App credentials; the App installation must include the
 selected repository. The source lease is restricted to that repository, with
 read access to contents and pull requests. Studio rejects another project,
-repository, branch, or service credential. Secret values do not enter settings
+repository, branch, or service credential. Source credentials do not enter settings
 responses, release configuration, or build workers.
 
 Run Releases and the `oss-sre/managed-releases/service.py` controller under the
@@ -38,3 +38,29 @@ stops new dispatches and leaves Source usable.
 Publication destinations and their credentials are operator configuration in
 Releases. The controller receives source archives and returns artifact bytes and
 check evidence. Publication retries reuse those retained artifacts.
+
+## Build variables and secrets
+
+Project and environment values are configured in **Variables and Secrets**.
+Environment entries override project defaults by name before consumer bindings
+are applied. Saving **Releases** captures build variables and secret IDs/revisions;
+replacing a secret requires another settings save before a new build can use it.
+The settings screen shows pending changes. Build records contain no secret bytes.
+
+An installation can enable generic build secrets with
+`STUDIO_PROJECT_SECRETS_GCLOUD` (the absolute Google Cloud CLI path) and
+`STUDIO_PROJECT_SECRETS_PROJECT` (the dedicated credential-storage project).
+Studio sends secret bytes to Google Secret Manager through stdin and stores only
+opaque references in PostgreSQL. The operator's CLI identity requires permission
+to create, access, and disable secret versions in that project. Without these
+settings, secret creation controls remain unavailable. Build is the currently
+supported secret consumer; other consumer controls remain unavailable for secrets.
+
+A live, currently authorized release build lease is required to resolve the
+captured secret versions. The controller streams those values to the isolated
+Linux worker; Dagger receives anonymous memory-backed `Secret` inputs. The
+source-controlled recipe maps each bound name in `secret_arguments` to its Dagger
+argument, and declares `secret_versions_argument`. The recipe must use that public
+version input to invalidate work that depends on a secret; `release-secrets.json`
+in oss-releases demonstrates this contract. Secret deletion revokes its current
+credential version and removes its binding. Historical build evidence is retained.
