@@ -547,6 +547,23 @@ class CohortTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unexpected cohort container'):
             self.snapshot()
 
+    def test_normal_runtime_requires_both_pins_and_running_containers(self):
+        self.images.update({'standard-gateway': self.images['gateway'], 'credential-relay': self.images['access']})
+        namespace = self.descriptor['resources'][1]['name']
+        with self.assertRaisesRegex(ValueError, 'coverage is incomplete'):
+            self.snapshot()
+        pod = self.pod(namespace, 'standard-runtime',
+                       [('standard-gateway', 'standard-gateway'), ('credential-relay', 'credential-relay')])
+        self.objects[(namespace, 'pods', None)]['items'].append(pod)
+        snapshot = self.snapshot()
+        self.assertIn('credential-relay', snapshot['image_proofs'])
+        pod['spec']['containers'][0]['image'] = self.images['adapter']
+        with self.assertRaisesRegex(ValueError, 'differs from its pin'):
+            self.snapshot()
+        del self.images['credential-relay']
+        with self.assertRaisesRegex(ValueError, 'normal runtime pairs'):
+            self.snapshot()
+
     def test_namespace_replacement_wrong_full_owner_and_shared_scope_fail_closed(self):
         row = self.descriptor['resources'][0]
         metadata = self.objects[(row['name'], 'namespace', row['name'])]['metadata']

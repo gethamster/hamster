@@ -318,11 +318,14 @@ class CohortCluster(Cluster):
         roles = {'sandbox-access': 'access', 'sandbox-preview': 'preview', 'tls-proxy': 'nginx',
                  'proxy': 'nginx', 'private-config': 'nginx', 'identity-files': 'nginx', 'gateway': 'gateway',
                  'bootstrap': 'gateway', 'trust': 'adapter', 'kata-adapter': 'adapter', 'controller': 'adapter',
-                 'model-broker': 'broker', 'broker-runtime-files': 'materializer'}
+                 'model-broker': 'broker', 'broker-runtime-files': 'materializer',
+                 'standard-gateway': 'standard-gateway', 'credential-relay': 'credential-relay'}
         seen = set()
         allowed = {'access', 'preview', 'nginx'} if self.row['cluster'] == 'systems' else {'gateway', 'adapter'}
         if self.row['cluster'] == 'systems' and 'broker' in self.image_proofs:
             allowed |= {'broker', 'materializer'}
+        if self.row['cluster'] == 'sandboxes' and 'standard-gateway' in self.image_proofs:
+            allowed |= {'standard-gateway', 'credential-relay'}
         for pod in pods:
             metadata, spec, status = (pod.get(key, {}) for key in ('metadata', 'spec', 'status'))
             require(metadata.get('namespace') == self.namespace and metadata.get('uid')
@@ -359,8 +362,11 @@ class CohortCluster(Cluster):
 
 def snapshot_cohort(descriptor, images, directory):
     required = {'access', 'preview', 'gateway', 'adapter', 'nginx'}
-    require(isinstance(images, dict) and set(images) in (required, required | {'broker', 'materializer'}),
-            'All five cohort dependency image pins and any optional broker/materializer pair are required')
+    broker = {'broker', 'materializer'}
+    standard = {'standard-gateway', 'credential-relay'}
+    require(isinstance(images, dict)
+            and set(images) in (required, required | broker, required | standard, required | broker | standard),
+            'All five cohort pins and complete optional broker/materializer and normal runtime pairs are required')
     rows = cohort_namespaces(descriptor)
     proofs = {name: dependency_proof(reference) for name, reference in images.items()}
     namespaces = []
