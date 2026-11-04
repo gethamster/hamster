@@ -53,8 +53,7 @@ An installation can enable generic build secrets with
 Studio sends secret bytes to Google Secret Manager through stdin and stores only
 opaque references in PostgreSQL. The operator's CLI identity requires permission
 to create, access, and disable secret versions in that project. Without these
-settings, secret creation controls remain unavailable. Build is the currently
-supported secret consumer; other consumer controls remain unavailable for secrets.
+settings, secret creation controls remain unavailable. Build, publication, and deployment consumers receive independent bindings.
 
 A live, currently authorized release build lease is required to resolve the
 captured secret versions. The controller streams those values to the isolated

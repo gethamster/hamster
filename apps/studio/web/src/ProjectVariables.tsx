@@ -102,7 +102,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
             consumers: event.target.checked ? [...form.consumers, consumer.value] : form.consumers.filter(value => value !== consumer.value) })} />{consumer.label}
         </label>)}</div>
       </fieldset>
-      {form.consumers.includes('build') && <p className="text-sm text-muted-foreground">Build values apply when Releases settings are saved.</p>}
+      {form.consumers.some(value => ['build', 'publication', 'deployment'].includes(value)) && <p className="text-sm text-muted-foreground">Release values apply when Releases settings are saved.</p>}
       {form.consumers.includes('delivery') && <p className="text-sm text-muted-foreground">Delivery values apply when a new delivery environment starts.</p>}
       <div><Button type="submit" size="sm" disabled={busy}>{secret ? 'Save secret' : 'Save variable'}</Button></div>
     </form>}
