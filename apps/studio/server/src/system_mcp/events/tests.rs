@@ -54,7 +54,7 @@ fn params(event: &str, arguments: Value, url: &str, secret: &str) -> Value {
 /// A subscriber callback: echoes verification challenges (unless told not to), records
 /// every event and answers it with the next scripted status (200 once the script ends).
 #[derive(Clone, Default)]
-struct Callback {
+pub(super) struct Callback {
     echo: bool,
     statuses: Arc<Mutex<Vec<u16>>>,
     seen: Seen,
@@ -88,7 +88,7 @@ async fn callback(
     (StatusCode::from_u16(status).unwrap(), Json(json!({})))
 }
 
-async fn listen(echo: bool) -> (String, Callback) {
+pub(super) async fn listen(echo: bool) -> (String, Callback) {
     let state = Callback {
         echo,
         ..Default::default()
@@ -408,7 +408,10 @@ pub(super) async fn transcript(
 }
 
 /// Wait for the callback to have received `count` events.
-async fn received(callback: &Callback, count: usize) -> Vec<(HeaderMap, Value, Vec<u8>)> {
+pub(super) async fn received(
+    callback: &Callback,
+    count: usize,
+) -> Vec<(HeaderMap, Value, Vec<u8>)> {
     for _ in 0..100 {
         if callback.seen.lock().unwrap().len() >= count {
             break;
@@ -418,7 +421,7 @@ async fn received(callback: &Callback, count: usize) -> Vec<(HeaderMap, Value, V
     callback.seen.lock().unwrap().clone()
 }
 
-async fn sweep_and_settle(state: &AppState) -> anyhow::Result<()> {
+pub(super) async fn sweep_and_settle(state: &AppState) -> anyhow::Result<()> {
     sweep::sweep(state, &Sender::loopback()).await?;
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     Ok(())
