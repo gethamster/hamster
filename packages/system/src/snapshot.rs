@@ -752,6 +752,41 @@ mod tests {
             || path.ends_with("Cargo.lock")
             || path.ends_with("package.json")
             || path.ends_with("package-lock.json")));
+        // Every Cargo and npm manifest of System is in the snapshot, or a thread cannot
+        // build that workspace offline: add a COPY line for a new one.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut pending = vec![root.clone()];
+        while let Some(dir) = pending.pop() {
+            for entry in fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                if path.is_dir() {
+                    if ![
+                        "target",
+                        "node_modules",
+                        ".git",
+                        ".agents",
+                        "examples",
+                        "vendor",
+                    ]
+                    .contains(&name.as_str())
+                    {
+                        pending.push(path);
+                    }
+                } else if ["Cargo.toml", "Cargo.lock", "package-lock.json"].contains(&name.as_str())
+                {
+                    let relative = path
+                        .strip_prefix(&root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned();
+                    assert!(
+                        paths.contains(&relative),
+                        "{relative} is not copied by .system/sandbox.Dockerfile"
+                    );
+                }
+            }
+        }
         // Flags, the JSON form and continued lines; other stages and heredocs are skipped.
         let recipe = "COPY --chown=1:1 ./Cargo.lock \\\n  web/ /a/\n\
                       ADD [\"x y\", \"/b\"]\nCOPY --from=build /out /c\nCOPY <<EOF /d\n";
