@@ -239,6 +239,14 @@ fn native_span(
                 }
                 accepted.push(json!({"key":key,"value":{"stringValue":s}}));
             }
+            "gen_ai.prompt.static_prefix_hash" => {
+                // A truncated digest of tool definitions and system prompt, never their text.
+                let s = value["stringValue"]
+                    .as_str()
+                    .filter(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .ok_or_else(deny)?;
+                accepted.push(json!({"key":key,"value":{"stringValue":s}}));
+            }
             _ => return Err(deny()),
         }
     }
@@ -315,7 +323,16 @@ mod native_tests {
             encoded.contains(&conversation.to_string()) && encoded.contains(&project.to_string())
         );
         assert!(!encoded.contains("forged") && !encoded.contains("never export"));
-        input["attributes"][0]["key"] = json!("prompt");
+        input["attributes"] = json!([{"key":"gen_ai.prompt.static_prefix_hash","value":{"stringValue":"0123456789abcdef"}}]);
+        assert!(
+            native_span(&context, "session", None, None, input.clone())
+                .unwrap()
+                .to_string()
+                .contains("0123456789abcdef")
+        );
+        input["attributes"] = json!([{"key":"gen_ai.prompt.static_prefix_hash","value":{"stringValue":"system prompt text"}}]);
+        assert!(native_span(&context, "session", None, None, input.clone()).is_err());
+        input["attributes"] = json!([{"key":"prompt","value":{"stringValue":"x"}}]);
         assert!(native_span(&context, "session", None, None, input.clone()).is_err());
         input["attributes"] =
             json!([{"key":"inference.first_token_ms","value":{"doubleValue":-1}}]);
