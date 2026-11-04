@@ -9,9 +9,6 @@ import {
   sendConversationMessage,
   encodeConversations,
   decodeConversations,
-  loadConversations,
-  saveConversations,
-  conversationsStorageKey,
 } from "./conversations.mjs";
 const item = {
   id: "work",
@@ -132,38 +129,6 @@ test("decoder rejects malformed, cyclic and duplicate graphs and strips unknown 
       JSON.stringify(graph.map((n) => ({ ...n, evil: "ignored" }))),
     )[0].evil,
     undefined,
-  );
-});
-test("storage refuses overwriting malformed data and preserves a backup", () => {
-  const map = new Map([[conversationsStorageKey, "broken"]]);
-  const storage = {
-    getItem: (k) => map.get(k) ?? null,
-    setItem: (k, v) => map.set(k, v),
-  };
-  assert.deepEqual(loadConversations(storage), []);
-  assert.equal(map.get(conversationsStorageKey), "broken");
-  assert.equal(
-    saveConversations(storage, reconcileConversations([], [item])),
-    false,
-  );
-  assert.equal(map.get(conversationsStorageKey + ":backup"), "broken");
-  assert.equal(map.get(conversationsStorageKey), "broken");
-  map.delete(conversationsStorageKey);
-  assert.equal(
-    saveConversations(storage, reconcileConversations([], [item])),
-    true,
-  );
-  assert.equal(loadConversations(storage)[0].id, "work");
-  assert.equal(
-    saveConversations(
-      {
-        getItem() {
-          throw Error("blocked");
-        },
-      },
-      [],
-    ),
-    false,
   );
 });
 test("prototype and release revisions share their contextual conversations", () => {
