@@ -247,49 +247,6 @@ fn validate_forward(state: &Path, next: &Value) -> Result<()> {
 }
 
 /// Distribution image identities must all be bound by the selected track.
-#[cfg(test)]
-pub fn validate_distribution(selection: &Selection, scope: &str) -> Result<()> {
-    if selection
-        .manifest
-        .get("_system_target_manifest_sha256")
-        .is_some()
-    {
-        return Ok(()); // The v2 wrapper was checked before its embedded distribution was exposed.
-    }
-    let images = selection.manifest["images"]
-        .as_object()
-        .context("target distribution images missing")?;
-    let mut allowed = std::collections::BTreeSet::new();
-    for id in &selection.release.targets[&selection.target].components {
-        let component = &selection.release.components[id];
-        let artifact = &component.artifacts[&selection.target];
-        let image = artifact
-            .uri
-            .strip_prefix("oci://")
-            .context("container components require OCI artifacts")?;
-        allowed.insert(image);
-        ensure!(
-            images.values().any(|pin| pin["image"] == image
-                && (pin["sourceCommit"] == component.source_commit
-                    || pin["source_revision"] == component.source_commit)),
-            "distribution omits selected immutable component {id}"
-        );
-    }
-    let scope_prefix = format!("{scope}/");
-    for (id, pin) in images {
-        if id.starts_with(&scope_prefix) || id.starts_with("shared/") {
-            let image = pin["image"]
-                .as_str()
-                .context("distribution image reference missing")?;
-            ensure!(
-                allowed.contains(image),
-                "distribution includes an image outside the selected track: {id}"
-            );
-        }
-    }
-    Ok(())
-}
-
 pub fn prepare_snapshot_directory(state: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let directory = state.join(SNAPSHOT_DIRECTORY);

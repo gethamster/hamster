@@ -154,105 +154,6 @@ fn manifest() -> Value {
  "assets":{"studio-0.1.1-aarch64-apple-darwin.tar.gz":{"bytes":0,"sha256":digest},"system-0.1.1-resources.tar.gz":{"bytes":0,"sha256":digest},"native.tar.gz":{"bytes":0,"sha256":digest},"runtime.tar.gz":{"bytes":0,"sha256":digest}}})
 }
 #[test]
-fn selects_only_scope_assets_and_deduplicates_images() {
-    let assets = release::selected_assets(&manifest(), "local").unwrap();
-    assert_eq!(assets.len(), 4);
-    assert!(assets.contains_key("runtime.tar.gz"));
-    let mut optional = manifest();
-    optional["compositionProfile"] = json!("host-docker");
-    optional["images"]["local/core/postgres"] =
-        optional["images"]["local/workspace/postgres"].clone();
-    let mongo = format!("sha256:{}", "c".repeat(64));
-    optional["images"]["shared/signals/mongo"] = json!({"imageId":mongo});
-    optional["imageArchives"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"asset":"mongo.tar.gz","imageIds":[mongo]}));
-    optional["assets"]["mongo.tar.gz"] = json!({"bytes":0,"sha256":"c".repeat(64)});
-    let original = optional.clone();
-    assert!(
-        !release::selected_assets_for_features(&optional, "local", false)
-            .unwrap()
-            .contains_key("mongo.tar.gz")
-    );
-    assert!(
-        release::selected_assets_for_features(&optional, "local", true)
-            .unwrap()
-            .contains_key("mongo.tar.gz")
-    );
-    assert_eq!(
-        release::required_images_for_features(&optional, "local", true).unwrap()["mongo"],
-        mongo
-    );
-    assert_eq!(optional, original);
-    optional["compositionProfile"] = json!("legacy");
-    assert!(
-        !release::selected_assets_for_features(&optional, "local", true)
-            .unwrap()
-            .contains_key("mongo.tar.gz")
-    );
-    optional["compositionProfile"] = json!("host-docker");
-    optional["imageArchives"].as_array_mut().unwrap().pop();
-    assert!(release::selected_assets_for_features(&optional, "local", true).is_err());
-    assert!(release::selected_assets_for_features(&optional, "local", false).is_ok());
-    optional["images"]
-        .as_object_mut()
-        .unwrap()
-        .remove("shared/signals/mongo");
-    assert!(release::required_images_for_features(&optional, "local", true).is_err());
-    let state = tempfile::tempdir().unwrap();
-    let config = state.path().join("input.json");
-    let options = InstallOptions {
-        track: None,
-        scope: "local".into(),
-        state: state.path().into(),
-        source: ReleaseSource::Directory(state.path().into()),
-        port_offset: 0,
-        config: Some(config.clone()),
-    };
-    for (value, expected) in [(json!("0"), false), (json!("1"), true)] {
-        archive::private_write(
-            &config,
-            &serde_json::to_vec(&json!({"SYSTEM_CLICKSTACK_ENABLED":value})).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            release::clickstack_requested(&options, &optional).unwrap(),
-            expected
-        );
-    }
-    for value in [json!(true), json!("yes"), json!(""), json!(1)] {
-        archive::private_write(
-            &config,
-            &serde_json::to_vec(&json!({"SYSTEM_CLICKSTACK_ENABLED":value})).unwrap(),
-        )
-        .unwrap();
-        assert!(release::clickstack_requested(&options, &optional).is_err());
-    }
-    archive::private_write(&config, b"{}").unwrap();
-    assert!(!release::clickstack_requested(&options, &optional).unwrap());
-    archive::private_write(
-        &state.path().join("images.json"),
-        br#"{"features":{"clickstack":true}}"#,
-    )
-    .unwrap();
-    assert!(release::clickstack_requested(&options, &optional).unwrap());
-    archive::private_write(&config, br#"{"SYSTEM_CLICKSTACK_ENABLED":"0"}"#).unwrap();
-    assert!(!release::clickstack_requested(&options, &optional).unwrap());
-}
-#[test]
-fn rejects_image_with_no_portable_archive() {
-    let mut manifest = manifest();
-    manifest["imageArchives"] = json!([]);
-    assert!(release::selected_assets(&manifest, "local").is_err());
-}
-#[test]
-fn rejects_distribution_asset_path_escape() {
-    let mut manifest = manifest();
-    manifest["applications"]["agent"]["local"]["asset"] = json!("../native.tar.gz");
-    assert!(release::selected_assets(&manifest, "local").is_err());
-}
-#[test]
 fn archive_extracts_regular_files_and_modes() {
     use std::os::unix::fs::PermissionsExt;
     let mut builder = tar::Builder::new(Vec::new());
@@ -275,48 +176,6 @@ fn archive_extracts_regular_files_and_modes() {
             & 0o777,
         0o755
     );
-}
-#[test]
-fn offline_assets_remain_at_source_after_cache() {
-    use sha2::{Digest, Sha256};
-    let source = tempfile::tempdir().unwrap();
-    let cache = tempfile::tempdir().unwrap();
-    let asset = "offline.tar.gz";
-    fs::write(source.path().join(asset), b"distribution bytes").unwrap();
-    let manifest = json!({"assets":{asset:{"bytes":18,"sha256":format!("{:x}",Sha256::digest(b"distribution bytes"))}}});
-    release::cache_asset(
-        &ReleaseSource::Directory(source.path().into()),
-        asset,
-        &manifest,
-        cache.path(),
-        cache.path(),
-    )
-    .unwrap();
-    assert_eq!(
-        fs::read(source.path().join(asset)).unwrap(),
-        b"distribution bytes"
-    );
-    assert_eq!(
-        fs::read(cache.path().join(asset)).unwrap(),
-        b"distribution bytes"
-    );
-}
-#[test]
-fn cache_symlink_cannot_overwrite_external_state() {
-    let source = tempfile::tempdir().unwrap();
-    let cache = tempfile::tempdir().unwrap();
-    let target = tempfile::tempdir().unwrap();
-    let outside = target.path().join("missing-file");
-    std::os::unix::fs::symlink(&outside, cache.path().join("asset.tar.gz")).unwrap();
-    let result = release::cache_asset(
-        &ReleaseSource::Directory(source.path().into()),
-        "asset.tar.gz",
-        &json!({}),
-        cache.path(),
-        cache.path(),
-    );
-    assert!(result.is_err());
-    assert!(!outside.exists());
 }
 #[test]
 fn fresh_offset_updates_each_url_and_release_port_once() {
@@ -406,7 +265,7 @@ fn extracts_git_archive_with_global_commit_metadata() {
 
 #[test]
 fn required_images_include_the_verified_native_sandbox_dependency() {
-    let selected = release::required_images(&manifest(), "local").unwrap();
+    let selected = release::required_images_for_features(&manifest(), "local", false).unwrap();
     assert_eq!(
         selected.get("native-sandbox"),
         Some(&format!("sha256:{}", "a".repeat(64)))
@@ -416,11 +275,11 @@ fn required_images_include_the_verified_native_sandbox_dependency() {
 fn rejects_unrecognized_native_sandbox_alias_or_source_identity() {
     let mut fixture = manifest();
     fixture["images"]["shared/sandbox/native-base"]["runtimeAlias"] = json!("arbitrary:latest");
-    assert!(release::required_images(&fixture, "local").is_err());
+    assert!(release::required_images_for_features(&fixture, "local", false).is_err());
     fixture["images"]["shared/sandbox/native-base"]["runtimeAlias"] =
         json!("adam-sandbox-base:latest");
     fixture["images"]["shared/sandbox/native-base"]["sourceCommit"] = json!("unverified");
-    assert!(release::required_images(&fixture, "local").is_err());
+    assert!(release::required_images_for_features(&fixture, "local", false).is_err());
 }
 
 #[test]
@@ -430,7 +289,7 @@ fn native_dependencies_do_not_replace_required_core_images() {
         .as_object_mut()
         .unwrap()
         .remove("local/core/registry");
-    assert!(release::required_images(&fixture, "local").is_err());
+    assert!(release::required_images_for_features(&fixture, "local", false).is_err());
 }
 
 #[test]

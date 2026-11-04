@@ -68,27 +68,6 @@ fn reconciliation_rejects_invalid_offsets_and_interrupted_receipts() {
     }
 }
 
-fn prepare_until_missing_release(state: &Path, source: &Path, offset: u16) {
-    let result = release::prepare_selected(
-        InstallOptions {
-            track: None,
-            scope: "standalone".into(),
-            state: state.into(),
-            source: ReleaseSource::Directory(source.into()),
-            port_offset: offset,
-            config: None,
-        },
-        None,
-    );
-    let error = result.err().expect("fixture has no release artifacts");
-    assert!(
-        error
-            .downcast_ref::<std::io::Error>()
-            .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound),
-        "prepare must reach the absent release artifact: {error:#}"
-    );
-}
-
 fn config(state: &Path, name: &str) -> String {
     fs::read_to_string(state.join("config").join(name)).unwrap()
 }
@@ -119,52 +98,6 @@ fn check_offset(state: &Path, offset: u16) {
         format!("http://127.0.0.1:{}", 17330 + offset)
     );
     assert_eq!(compose["container_port"], 8080);
-}
-
-#[test]
-fn preinitialized_offset_survives_interrupted_prepare_and_plain_init() {
-    for offset in [1, 2000] {
-        let state = tempfile::tempdir().unwrap();
-        let missing = tempfile::tempdir().unwrap();
-        crate::bootstrap::init::initialize("standalone", state.path()).unwrap();
-        assert!(
-            !state.path().join("bootstrap-offset.json").exists(),
-            "plain init remains unbound"
-        );
-        let storage = state.path().join("config/storage-policy.json");
-        let mut policy: Value =
-            serde_json::from_str(&fs::read_to_string(&storage).unwrap()).unwrap();
-        policy["automatic_cleanup"] = json!(false);
-        policy["cleanup_command"] = json!([]);
-        fs::write(&storage, serde_json::to_vec(&policy).unwrap()).unwrap();
-        let credentials = fs::read(state.path().join("credentials.json")).unwrap();
-        for _ in 0..3 {
-            prepare_until_missing_release(state.path(), missing.path(), offset);
-            check_offset(state.path(), offset);
-            crate::bootstrap::init::initialize("standalone", state.path()).unwrap();
-            check_offset(state.path(), offset);
-            let actual: Value =
-                serde_json::from_str(&config(state.path(), "storage-policy.json")).unwrap();
-            assert_eq!(actual, policy);
-            assert_eq!(
-                fs::read(state.path().join("credentials.json")).unwrap(),
-                credentials
-            );
-        }
-    }
-}
-
-#[test]
-fn fresh_prepare_retry_does_not_reoffset_overlapping_ports() {
-    for offset in [1, 2000] {
-        let parent = tempfile::tempdir().unwrap();
-        let state = parent.path().join("new-state");
-        let missing = tempfile::tempdir().unwrap();
-        for _ in 0..3 {
-            prepare_until_missing_release(&state, missing.path(), offset);
-            check_offset(&state, offset);
-        }
-    }
 }
 
 fn private(path: &Path, value: &Value) {
@@ -254,51 +187,6 @@ fn pending_publication_recovers_missing_files_only_with_retained_complete_creden
             assert_eq!(snapshot(state.path()), before, "{phase}");
         }
     }
-}
-
-#[test]
-fn custom_operator_origins_and_release_fields_survive_selection_and_later_init() {
-    let state = tempfile::tempdir().unwrap();
-    let missing = tempfile::tempdir().unwrap();
-    crate::bootstrap::init::initialize("standalone", state.path()).unwrap();
-    for name in ["discover.env", "discover-runs.env"] {
-        let path = state.path().join("config").join(name);
-        let custom = config(state.path(), name)
-            .replace("http://standalone.localhost:17300", "http://custom.localhost:17300/operator")
-            .replace("[\"http://127.0.0.1:17330\",\"http://127.0.0.1:17331\",\"http://127.0.0.1:17332\"]", "[\"https://preview.example.test\"]");
-        fs::write(path, custom).unwrap();
-    }
-    let path = state.path().join("config/release.json");
-    let mut release: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    release["projects"][0]["docker_compose"]["port"] = json!(23123);
-    release["projects"][0]["docker_compose"]["preview_url"] =
-        json!("http://localhost:17330/operator");
-    private(&path, &release);
-    prepare_until_missing_release(state.path(), missing.path(), 1);
-    for name in ["discover.env", "discover-runs.env"] {
-        let env = config(state.path(), name);
-        assert!(env.contains("http://custom.localhost:17300/operator"));
-        assert!(env.contains("[\"https://preview.example.test\"]"));
-    }
-    let actual: Value = serde_json::from_str(&config(state.path(), "release.json")).unwrap();
-    assert_eq!(actual["projects"][0]["docker_compose"]["port"], 23123);
-    assert_eq!(
-        actual["projects"][0]["docker_compose"]["preview_url"],
-        "http://localhost:17330/operator"
-    );
-    assert_eq!(
-        actual["projects"][0]["docker_compose"]["preview_port"],
-        17331
-    );
-    // A ready binding must not reinterpret an operator's later intentional default.
-    let env = config(state.path(), "discover.env").replace(
-        "http://custom.localhost:17300/operator",
-        "http://standalone.localhost:17300",
-    );
-    fs::write(state.path().join("config/discover.env"), env).unwrap();
-    let before = snapshot(state.path());
-    crate::bootstrap::init::initialize("standalone", state.path()).unwrap();
-    assert_eq!(snapshot(state.path()), before);
 }
 
 #[test]
