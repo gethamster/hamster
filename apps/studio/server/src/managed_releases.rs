@@ -18,10 +18,31 @@ mod mutations;
 mod tests;
 
 pub fn router() -> Router<AppState> {
-    Router::new().route(
-        "/api/v1/admin/organizations/{org}/projects/{project}/releases",
-        get(overview).put(mutations::save),
-    )
+    Router::new()
+        .route(
+            "/api/v1/admin/organizations/{org}/projects/{project}/releases",
+            get(overview).put(mutations::save),
+        )
+        .route(
+            "/api/v1/admin/organizations/{org}/projects/{project}/releases/builds/{build}",
+            get(build),
+        )
+}
+
+async fn build(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project, build)): Path<(Uuid, Uuid, String)>,
+) -> AppResult<Json<Value>> {
+    if build.len() != 64 || !build.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(AppError::NotFound);
+    }
+    let client = client_for(&state, &user, org, project)
+        .await?
+        .ok_or_else(|| {
+            AppError::Unavailable("Managed Releases is not configured for this project.".into())
+        })?;
+    Ok(Json(client.get_segments(&["builds", &build]).await?))
 }
 
 async fn overview(
