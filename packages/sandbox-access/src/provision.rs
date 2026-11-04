@@ -265,9 +265,13 @@ pub async fn enroll(
         .publish(binding.clone())
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
     use axum::response::IntoResponse;
-    Ok(([("cache-control","no-store")], Json(
-        json!({"tenant_id":binding.tenant_id,"workspace_id":binding.workspace_id,"team_namespace":binding.team_namespace,"sandbox_namespace":binding.sandbox_namespace,"principal":principal,"audience":registration.audience,"owner_subject":registration.owner_subject,"studio_subject":registration.studio_subject,"workload_template":crate::templates::NAME,"workload_template_version":template_version,"sandbox_image":default_app.config.sandbox_image,"docker_workload_template":crate::templates::NAME,"docker_workload_template_version":docker_version,"docker_sandbox_image":app.config.sandbox_image}),
-    )).into_response())
+    let mut response = json!({"tenant_id":binding.tenant_id,"workspace_id":binding.workspace_id,"team_namespace":binding.team_namespace,"sandbox_namespace":binding.sandbox_namespace,"principal":principal,"audience":registration.audience,"owner_subject":registration.owner_subject,"studio_subject":registration.studio_subject,"workload_template":crate::templates::NAME,"workload_template_version":template_version,"sandbox_image":default_app.config.sandbox_image});
+    if app.config.standard_runtime.is_some() {
+        response["docker_workload_template"] = json!(crate::templates::NAME);
+        response["docker_workload_template_version"] = json!(docker_version);
+        response["docker_sandbox_image"] = json!(app.config.sandbox_image);
+    }
+    Ok(([("cache-control", "no-store")], Json(response)).into_response())
 }
 
 async fn enroll_runtime(

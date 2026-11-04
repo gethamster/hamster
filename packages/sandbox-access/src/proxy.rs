@@ -740,3 +740,56 @@ mod authorize_body_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod runtime_tests {
+    use super::*;
+    use crate::runtime::{Runtime, StandardRuntime};
+
+    #[tokio::test]
+    async fn create_pins_default_and_preserves_legacy_sessions() {
+        let fixture = crate::test_fixture::fixture().await;
+        let mut app = fixture.app.clone();
+        let mut config = (*app.config).clone();
+        config.standard_runtime = Some(StandardRuntime {
+            gateway_endpoint: "https://standard.example".into(),
+            sandbox_image: config.sandbox_image.clone(),
+            sandbox_resource_profile: config.sandbox_resource_profile,
+            owner_placements: config.owner_placements.clone(),
+            owner_policies: config.owner_policies.clone(),
+            project_placements: Vec::new(),
+        });
+        app.config = std::sync::Arc::new(config);
+        let binding = app.store.prepare("tenant-a").unwrap();
+        let id = uuid::Uuid::new_v4();
+        let mut operation = Operation {
+            action: "create",
+            sandbox_ref: "sandbox-new".into(),
+            method: "CreateSandbox".into(),
+            request_id: Some(id.to_string()),
+            update_profile: None,
+            providers: Vec::new(),
+            workload_template: None,
+        };
+        assert_eq!(
+            select_runtime(&app, &binding, &operation, None, id).unwrap(),
+            Runtime::Standard
+        );
+        assert_eq!(
+            select_runtime(&app, &binding, &operation, Some(Runtime::Standard), id).unwrap(),
+            Runtime::Standard
+        );
+        assert!(select_runtime(&app, &binding, &operation, Some(Runtime::Docker), id).is_err());
+        operation.method = "GetSandbox".into();
+        operation.action = "read";
+        assert_eq!(
+            select_runtime(&app, &binding, &operation, None, id).unwrap(),
+            Runtime::Standard
+        );
+        operation.sandbox_ref = "legacy-session".into();
+        assert_eq!(
+            select_runtime(&app, &binding, &operation, None, id).unwrap(),
+            Runtime::Docker
+        );
+    }
+}
