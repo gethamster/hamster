@@ -76,6 +76,11 @@ impl Billing {
         let path = self.outbox.join(format!("{}.json", lease.call_id));
         let settled = self.outbox.join(format!("{}.settled", lease.call_id));
         if settled.exists() {
+            let existing: Value = serde_json::from_slice(&std::fs::read(settled)?)?;
+            ensure!(
+                existing["units"] == units && existing["resourceId"] == lease.tenant_id,
+                "conflicting settled inference receipt"
+            );
             return Ok(());
         }
         let at = chrono::Utc::now();
