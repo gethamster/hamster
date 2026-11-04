@@ -154,7 +154,9 @@ impl Owner {
                     ..r
                 })?;
             }
-            if target.phase == super::placement::Phase::Deleting {
+            if target.phase == super::placement::Phase::Deleting
+                || source.pending_deletion.is_some()
+            {
                 self.delete_before_reallocation(
                     &key,
                     &target_authority,

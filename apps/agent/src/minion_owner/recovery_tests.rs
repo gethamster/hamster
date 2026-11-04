@@ -46,6 +46,7 @@ struct Scripted {
     delete_transport_fails: Mutex<bool>,
     delete_rejected: Mutex<bool>,
     delete_requests: Mutex<Vec<String>>,
+    expected_delete_state: Mutex<Option<PathBuf>>,
     /// Files written into sandboxes: (guest path, bytes).
     uploads: Mutex<Vec<(String, Vec<u8>)>>,
     docker_requests: Mutex<Vec<String>>,
@@ -197,6 +198,18 @@ impl Placement for Scripted {
         id: &str,
         request_id: &str,
     ) -> Result<()> {
+        if let Some(path) = self.expected_delete_state.lock().unwrap().as_ref() {
+            let records: BTreeMap<String, Record> = serde_json::from_slice(&std::fs::read(path)?)?;
+            let saved = records
+                .values()
+                .filter_map(|record| record.pending_deletion.as_ref())
+                .find(|attempt| attempt.name == name && attempt.sandbox_id == id)
+                .context("cleanup intent was not persisted before placement")?;
+            ensure!(
+                saved.request_id == request_id && !saved.acknowledged,
+                "submitted cleanup differs from pending journal"
+            );
+        }
         self.delete_requests
             .lock()
             .unwrap()
@@ -974,6 +987,13 @@ async fn changed_workspace_image_creates_successor_and_retains_old_storage() {
     let key = workspace_key("project-1");
     let mut old = h.owner.store.get(THREAD).unwrap().clone();
     old.kind = Some("workspace".into());
+    old.name = "tw-project1".into();
+    let prior = h.placement.sandboxes.lock().unwrap().remove(NAME).unwrap();
+    h.placement
+        .sandboxes
+        .lock()
+        .unwrap()
+        .insert(old.name.clone(), prior);
     h.owner.store.remove(THREAD).unwrap();
     h.owner.store.put(&key, old).unwrap();
     let revision = format!("sha256:{}", "a".repeat(64));
@@ -994,10 +1014,16 @@ async fn changed_workspace_image_creates_successor_and_retains_old_storage() {
     h.owner.delete_replaced(&key).await;
     assert_eq!(
         h.placement.calls(),
-        ["create tw-project1-4", "stop tm-thread1"]
+        ["create tw-project1-4", "stop tw-project1"]
     );
     assert_eq!(h.owner.store.get(&key).unwrap().replaced.len(), 1);
-    assert!(h.placement.sandboxes.lock().unwrap().contains_key(NAME));
+    assert!(
+        h.placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .contains_key("tw-project1")
+    );
 }
 
 // Code checkpoints: a replacement sandbox receives the thread's last checkpoint
@@ -1320,6 +1346,10 @@ async fn deleting_promotion_never_starts_or_reallocates_before_absence() {
     assert_eq!(record.sandbox_id.as_deref(), Some(SANDBOX));
     assert_eq!(h.placement.calls(), [format!("delete {name}")]);
     assert!(record.pending_deletion.as_ref().unwrap().acknowledged);
+    // A pending deletion remains authoritative even if the driver briefly reports Ready.
+    h.placement
+        .set(&name, "deleting-target", Phase::Ready)
+        .unwrap();
     // A provider that still has the exact target can receive another journaled cleanup attempt.
     assert!(h.owner.converge(&desired("run", "lost")).await.is_err());
     let requests = h.placement.delete_requests.lock().unwrap();
@@ -1335,7 +1365,18 @@ async fn deleting_cleanup_replays_transport_failure_but_not_a_received_rejection
         ..h.owner.authority(THREAD).unwrap()
     };
     *h.placement.delete_transport_fails.lock().unwrap() = true;
-    for _ in 0..2 {
+    *h.placement.expected_delete_state.lock().unwrap() =
+        Some(h._root.path().join("owner-state.json"));
+    for attempt in 0..2 {
+        if attempt == 1 {
+            drop(h.owner);
+            h.owner = Owner::with_placement(
+                config(h._root.path(), &h.system.uri(), &h._identity.path),
+                h.placement.clone(),
+                route::Routes::default(),
+            )
+            .unwrap();
+        }
         assert!(
             h.owner
                 .delete_before_reallocation(THREAD, &authority, &name, &id)
@@ -1434,5 +1475,37 @@ async fn unknown_or_replaced_promotion_target_never_starts_deletes_or_reallocate
         assert!(h.owner.converge(&desired("run", "lost")).await.is_err());
         assert_eq!(h.owner.store.get(THREAD).unwrap(), &before);
         assert!(h.placement.calls().is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn deleting_initial_thread_and_workspace_wait_without_start_or_create() {
+    for workspace in [false, true] {
+        let mut h = Harness::thread(Some(Phase::Deleting), vec![]).await;
+        let mut work = desired("run", "lost");
+        if workspace {
+            let mut record = h.owner.store.get(THREAD).unwrap().clone();
+            record.kind = Some("workspace".into());
+            h.owner.store.remove(THREAD).unwrap();
+            h.owner
+                .store
+                .put(&workspace_key("project-1"), record)
+                .unwrap();
+            work["kind"] = json!("workspace");
+            work["projectId"] = json!("project-1");
+        }
+        *h.placement.delete_pending.lock().unwrap() = true;
+        assert!(h.owner.converge(&work).await.is_err());
+        assert_eq!(h.placement.calls(), [format!("delete {NAME}")]);
+        let key = if workspace {
+            workspace_key("project-1")
+        } else {
+            THREAD.into()
+        };
+        let record = h.owner.store.get(&key).unwrap();
+        assert_eq!(record.name, NAME);
+        assert_eq!(record.sandbox_id.as_deref(), Some(SANDBOX));
+        assert_eq!(record.generation, Some(3));
+        assert!(record.pending_deletion.is_some());
     }
 }

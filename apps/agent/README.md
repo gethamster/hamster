@@ -127,3 +127,10 @@ records. This prevents a runtime move from blindly replaying earlier side effect
 The agent receives the interruption and decides how to continue from the preserved
 workspace. Transferred source sandboxes remain recorded until ordinary lifecycle
 cleanup verifies their removal.
+
+The lifecycle owner journals cleanup of a recorded `Deleting` allocation before
+issuing its authenticated delete. Transport failures reuse that request identity;
+an acknowledged response is reconciled against the exact sandbox UUID before a
+new cleanup attempt. Only confirmed absence permits a new physical name and create
+identity. A promotion keeps its source, logical generation and interrupted command
+identities throughout this cleanup. An unreachable or replaced target blocks retry.

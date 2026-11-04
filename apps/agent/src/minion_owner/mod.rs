@@ -9,6 +9,8 @@ mod backoff;
 mod boot;
 mod cleanup;
 mod config;
+#[cfg(test)]
+mod deletion_tests;
 mod ingress;
 mod model_relay;
 mod placement;
@@ -469,7 +471,12 @@ impl Owner {
         if let Some(prior) = self.store.records.get(thread).cloned()
             && let Some(sandbox) = prior.sandbox_id.clone()
         {
-            match self.presence(&prior).await {
+            let presence = if prior.pending_deletion.is_some() {
+                Presence::Deleting
+            } else {
+                self.presence(&prior).await
+            };
+            match presence {
                 Presence::Ready | Presence::Stopped => {
                     self.unforward(thread).await;
                     let authority = self.authority(thread)?;
@@ -947,7 +954,12 @@ impl Owner {
         let prior = self.store.records.get(&key).cloned();
         let mut allow_wake = true;
         if let Some(record) = prior.as_ref().filter(|record| record.sandbox_id.is_some()) {
-            match self.presence(record).await {
+            let presence = if record.pending_deletion.is_some() {
+                Presence::Deleting
+            } else {
+                self.presence(record).await
+            };
+            match presence {
                 Presence::Deleting => {
                     let id = record
                         .sandbox_id
