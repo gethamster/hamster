@@ -12,8 +12,8 @@ import { loadReleases, saveReleaseSettings, loadBuildDetails, artifactDownload, 
 const stateLabel = { queued: 'Queued', running: 'Building', succeeded: 'Build passed', failed: 'Build failed' };
 function editable(config: ReleaseConfiguration | null, canCreate = false): BuildSettings | null {
   if (!config && canCreate) return { mode: 'disabled', recipe: 'release.json', platform: 'linux/amd64', requiredChecks: ['test'], expectedRevision: 0, environment: '' };
-  return config && (config.mode === 'disabled' || config.mode === 'build_only' || config.mode === 'publish') ? {
-    mode: config.mode, recipe: config.recipe, platform: config.platform, requiredChecks: config.requiredChecks, expectedRevision: config.revision, environment: config.environment ?? '',
+  return config ? {
+    mode: config.mode, publicationMethod: config.publicationMethod ?? 'destination', recipe: config.recipe, platform: config.platform, requiredChecks: config.requiredChecks, expectedRevision: config.revision, environment: config.environment ?? '',
   } : null;
 }
 
@@ -62,7 +62,7 @@ function ProjectReleases({ orgId, projectId }: { orgId: string; projectId: strin
     finally { if (alive.current) setBusy(false); }
   }
   const configuration = data?.configuration;
-  const dirty = !!(form && (!configuration ? form.mode !== 'disabled' : (form.mode !== configuration.mode || form.recipe !== configuration.recipe || form.platform !== configuration.platform || (form.environment ?? '') !== (configuration.environment ?? '') || (form.mode !== 'disabled' && data?.variablesChanged) || JSON.stringify(checks.split(',').map(value => value.trim()).filter(Boolean)) !== JSON.stringify(configuration.requiredChecks))));
+  const dirty = !!(form && (!configuration ? form.mode !== 'disabled' : (form.mode !== configuration.mode || form.recipe !== configuration.recipe || (form.publicationMethod ?? 'destination') !== (configuration.publicationMethod ?? 'destination') || form.platform !== configuration.platform || (form.environment ?? '') !== (configuration.environment ?? '') || (form.mode !== 'disabled' && data?.variablesChanged) || JSON.stringify(checks.split(',').map(value => value.trim()).filter(Boolean)) !== JSON.stringify(configuration.requiredChecks))));
   async function save() {
     if (!form || busy || !dirty) return;
     setBusy(true); setError(''); setNotice('');
@@ -87,10 +87,13 @@ function ProjectReleases({ orgId, projectId }: { orgId: string; projectId: strin
     {data?.source && !data.configuration && <p className="text-sm text-muted-foreground">{data.source.name} · {data.source.branch}</p>}
     {data?.configuration && <p className="text-sm text-muted-foreground">{data.configuration.source.repositoryId} · {data.configuration.source.branch}</p>}
     {form && <form className="grid gap-3" onSubmit={event => { event.preventDefault(); void save(); }}>
-      <label className="grid gap-1 text-sm">Managed Releases<PillPicker ariaLabel="Managed Releases" variant="field" disabled={busy} value={form.mode} onChange={mode => setForm({ ...form, mode: mode as BuildSettings['mode'] })} options={[{ value: 'disabled', label: 'Off' }, { value: 'build_only', label: 'Build only' }, ...(data?.publicationAvailable ? [{ value: 'publish', label: 'Build and publish' }] : [])]} /></label>
+      <label className="grid gap-1 text-sm">Managed Releases<PillPicker ariaLabel="Managed Releases" variant="field" disabled={busy} value={form.mode} onChange={mode => setForm({ ...form, mode: mode as BuildSettings['mode'], publicationMethod: data?.publicationAvailable ? (form.publicationMethod ?? 'destination') : 'recipe' })} options={[{ value: 'disabled', label: 'Off' }, { value: 'build_only', label: 'Build only' }, ...((data?.publicationAvailable || data?.postBuildAvailable) ? [{ value: 'publish', label: 'Build and publish' }] : []), ...(data?.postBuildAvailable ? [{ value: 'deploy', label: 'Build, publish and deploy' }] : [])]} /></label>
+      {data?.postBuildAvailable && (form.mode === 'publish' || form.mode === 'deploy') && <label className="grid gap-1 text-sm">Publication<PillPicker ariaLabel="Publication" variant="field" disabled={busy} value={form.publicationMethod ?? 'destination'} onChange={value => setForm({...form,publicationMethod:value as 'destination'|'recipe'})} options={[...(data.publicationAvailable ? [{value:'destination',label:'Configured destination'}] : []),{value:'recipe',label:'Recipe function'}]} /></label>}
       <label className="grid gap-1 text-sm">Build environment<Input value={form.environment ?? ''} placeholder="Project default" maxLength={128} pattern="[a-zA-Z0-9_.-]*" disabled={busy} onChange={event => setForm({ ...form, environment: event.target.value })} /></label>
-      <p className="text-sm text-muted-foreground">Build variables and secret versions are captured when these settings are saved. Environment values override project defaults by name.</p>
-      {data?.variablesChanged && form.mode !== 'disabled' && <p role="status" className="text-sm">Build variables or secret versions have changed. Save settings to apply them.</p>}
+      <p className="text-sm text-muted-foreground">Release variables and secret versions are captured when these settings are saved. Environment values override project defaults by name.</p>
+      {data?.variablesChanged && form.mode !== 'disabled' && <p role="status" className="text-sm">Release variables or secret versions have changed. Save settings to apply them.</p>}
+      {!!configuration?.publicationSecretNames?.length && <p className="text-sm text-muted-foreground">Publication secrets: {configuration.publicationSecretNames.join(', ')}</p>}
+      {!!configuration?.deploymentSecretNames?.length && <p className="text-sm text-muted-foreground">Deployment secrets: {configuration.deploymentSecretNames.join(', ')}</p>}
       {!!configuration?.secretNames?.length && <p className="text-sm text-muted-foreground">Build secrets: {configuration.secretNames.join(', ')}</p>}
       {!!configuration?.variableNames?.length && <p className="text-sm text-muted-foreground">Build variables: {configuration.variableNames.join(', ')}</p>}
       <label className="grid gap-1 text-sm">Recipe<Input value={form.recipe} required maxLength={1024} disabled={busy} onChange={event => setForm({ ...form, recipe: event.target.value })} /></label>
@@ -109,6 +112,7 @@ function ProjectReleases({ orgId, projectId }: { orgId: string; projectId: strin
             {details[build.id].result?.outcome.checks?.map(check => <p key={check.name}>{check.name}: {check.passed ? 'Passed' : 'Failed'}</p>)}
             {details[build.id].result?.outcome.code && <p>Failure: {details[build.id].result?.outcome.code}</p>}
             {details[build.id].result?.outcome.artifacts?.map(artifact => <p key={artifact.name}><a className="underline underline-offset-4" href={artifactDownload(orgId, projectId, build.id, artifact.sha256)} download={artifact.name.split('/').pop()}>{artifact.name}</a> · {artifact.size.toLocaleString()} bytes</p>)}
+            {details[build.id].actions?.map(action => <p key={action.id}>{action.phase === 'publication' ? 'Publication' : 'Deployment'} {action.state} · attempt {action.attempt}{action.failure_code ? ` · ${action.failure_code.replaceAll('_', ' ')}` : ''}</p>)}
             {details[build.id].publications.map(publication => <p key={publication.id}>Publication {publication.state}{publication.failure_code ? ` · ${publication.failure_code.replaceAll('_', ' ')}` : ''}</p>)}
           </div> : <p role="status" className="mt-2 text-sm text-muted-foreground">Loading details…</p>}
         </details>

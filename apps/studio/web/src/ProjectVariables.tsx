@@ -97,8 +97,8 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
         : <label className="grid gap-1 text-sm">Value<textarea aria-label="Value" rows={3} maxLength={65536} className="rounded-lg border border-input bg-[var(--surface-control)] p-2 text-sm"
         value={form.value} disabled={busy} onChange={event => setForm({ ...form, value: event.target.value })} /></label>}
       <fieldset className="grid gap-2"><legend className="mb-2 text-sm">Available to</legend>
-        <div className="flex flex-wrap gap-4">{consumers.filter(consumer => !secret || consumer.value === 'build').map(consumer => <label key={consumer.value} className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={form.consumers.includes(consumer.value)} disabled={busy || secret} onChange={event => setForm({ ...form,
+        <div className="flex flex-wrap gap-4">{consumers.filter(consumer => !secret || consumer.value !== 'delivery').map(consumer => <label key={consumer.value} className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={form.consumers.includes(consumer.value)} disabled={busy} onChange={event => setForm({ ...form,
             consumers: event.target.checked ? [...form.consumers, consumer.value] : form.consumers.filter(value => value !== consumer.value) })} />{consumer.label}
         </label>)}</div>
       </fieldset>
