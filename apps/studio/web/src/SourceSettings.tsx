@@ -58,7 +58,7 @@ function OurGitReview({org,project}:{org:string;project:string}) {
   <p className="text-sm text-muted-foreground">Delivery pushes to threads/&lt;thread ID&gt;. Submit its exact commit for approval. Approved merges run independently of Releases.</p>
   {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
   {data.threads.length>0&&<form className="grid gap-3" onSubmit={e=>{e.preventDefault();void act(async()=>{await request(url,{method:'POST',body:JSON.stringify({operationId:operation,threadId:thread,headSha:head})});setHead('');setOperation(crypto.randomUUID())})}}>
-   <PillPicker ariaLabel="Delivery thread" variant="field" value={thread} onChange={setThread} options={data.threads.map(t=>({value:t.id,label:t.title}))}/>
+   <PillPicker ariaLabel="Delivery thread" placeholder="Choose a delivery thread" variant="field" value={thread} onChange={setThread} options={data.threads.map(t=>({value:t.id,label:t.title}))}/>
    <label className="grid gap-1 text-sm">Commit to review<Input required value={head} onChange={e=>setHead(e.target.value)} placeholder="Full commit SHA" disabled={busy}/></label>
    <div><Button size="sm" disabled={busy||!thread}>Submit for review</Button></div>
   </form>}

@@ -62,7 +62,7 @@ pub(super) async fn list(
         .await?;
     let rows: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(s) FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.project_id=$1 AND p.org_id=$2 ORDER BY s.created_at DESC LIMIT 50")
         .bind(project).bind(org).fetch_all(&state.pool).await?;
-    let threads: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',r.id,'title',COALESCE(r.data->>'title',r.id::text)) FROM resources r JOIN thread_source_bindings b ON b.thread_id=r.id JOIN projects p ON p.id=r.project_id WHERE r.project_id=$1 AND p.org_id=$2 AND r.kind='thread' AND b.repositories @> '[{\"provider\":\"our_git\"}]'::jsonb ORDER BY r.updated_at DESC LIMIT 50")
+    let threads: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',r.id,'title',COALESCE(w.title,r.data->>'title',r.id::text)) FROM resources r LEFT JOIN workspace_threads w ON w.id=r.id JOIN thread_source_bindings b ON b.thread_id=r.id JOIN projects p ON p.id=r.project_id WHERE r.project_id=$1 AND p.org_id=$2 AND r.kind='thread' AND b.repositories @> '[{\"provider\":\"our_git\"}]'::jsonb ORDER BY r.updated_at DESC LIMIT 50")
         .bind(project).bind(org).fetch_all(&state.pool).await?;
     Ok(Json(json!({"submissions":rows,"threads":threads})))
 }
