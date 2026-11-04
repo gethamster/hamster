@@ -287,9 +287,27 @@ fn schemas() -> Vec<(&'static str, Value)> {
             ),
         ),
         (
+            "vocabulary.terms",
+            object(
+                json!({"standing":standing(),"limit":{"type":"integer","minimum":1,"maximum":500},"revision":uuid()}),
+                &[],
+            ),
+        ),
+        (
+            "vocabulary.glossary",
+            object(
+                json!({"text":text(),"limit":{"type":"integer","minimum":1,"maximum":64},"revision":uuid()}),
+                &["text"],
+            ),
+        ),
+        (
+            "vocabulary.term",
+            object(json!({"id":uuid(),"revision":uuid()}), &["id"]),
+        ),
+        (
             "knowledge.context",
             object(
-                json!({"request":text(),"seeds":{"type":"array","maxItems":20,"items":uuid()},"revision":uuid()}),
+                json!({"request":text(),"seeds":{"type":"array","maxItems":20,"items":uuid()},"terms":{"type":"array","maxItems":64,"items":text()},"revision":uuid()}),
                 &["request"],
             ),
         ),
@@ -626,6 +644,8 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         "knowledge.list" => &["documents"],
         "memory.recall" | "memory.search" => &["items"],
         "knowledge.neighbors" => &["start", "neighbors"],
+        "vocabulary.terms" | "vocabulary.glossary" => &["terms"],
+        "vocabulary.term" => &["title", "term", "content", "links"],
         "knowledge.context" => &[
             "request",
             "applicableDecisions",

@@ -441,6 +441,10 @@ fn empty_read(operation: &str) -> AppResult<Value> {
         "knowledge.list" => json!({"revision":null,"documents":[]}),
         "knowledge.read" => json!({"revision":null,"files":[]}),
         "knowledge.accepted" => json!({"decisions":[]}),
+        "vocabulary.glossary" | "vocabulary.terms" => json!({"revision":null,"terms":[]}),
+        "vocabulary.coverage" => {
+            json!({"revision":null,"coverage":vocabulary::Coverage::default(),"ratio":1.0})
+        }
         "knowledge.context" => json!({"revision":null,"applicableDecisions":[],"method":[],
             "selection":{"complete":true,"unresolved":[]},"openProposals":[],"documents":[],"historical":[],"openQuestions":[],"relatedWork":[]}),
         _ => return Err(invalid("Select a project for filesystem knowledge.")),
@@ -654,6 +658,9 @@ async fn execute_authorized(
             retrieval::execute(state, grant, operation, args, storage).await
         }
         "knowledge.context" => context::prepare(state, grant, args, storage).await,
+        "vocabulary.glossary" | "vocabulary.terms" | "vocabulary.term" | "vocabulary.coverage" => {
+            vocabulary::read::execute(state, grant, operation, args, storage).await
+        }
         "knowledge.read" => {
             let input: Read = serde_json::from_value(args.clone())
                 .map_err(|_| invalid("Invalid knowledge read."))?;

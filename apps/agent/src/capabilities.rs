@@ -102,6 +102,10 @@ pub fn capability_effect(capability: &str) -> Effect {
         || matches!(
             capability,
             "knowledge.read"
+                | "vocabulary.term"
+                | "vocabulary.terms"
+                | "vocabulary.coverage"
+                | "vocabulary.glossary"
                 | "workspace.orient"
                 | "signals.inspect"
                 | "workspace.context"
@@ -526,6 +530,27 @@ pub async fn native_tools(
         "knowledge.get",
         Research,
         "Read one published OKF document by stable ID with its exact revision, standing, rationale, typed outgoing links, backlinks and unresolved targets."
+    );
+    tool!(
+        crate::workflows::VocabularyTerms,
+        "vocabulary_terms",
+        "vocabulary.terms",
+        Research,
+        "List the project's vocabulary: each term's preferred name, the other names it answers to, names to avoid, a short definition and its code anchors. Use preferred names in replies, code, UI copy and documents; never an avoided name."
+    );
+    tool!(
+        crate::workflows::VocabularyTerm,
+        "vocabulary_term",
+        "vocabulary.term",
+        Research,
+        "Read one vocabulary term by stable ID: its names, definition, identity, states, typed links and whether each code anchor still exists at the latest scan."
+    );
+    tool!(
+        crate::workflows::VocabularyCoverage,
+        "vocabulary_coverage",
+        "vocabulary.coverage",
+        Research,
+        "Check which of a request's phrases the project's vocabulary covers: matched (use the preferred name), avoided (a name not to use; say the preferred one), ambiguous (ask what the person means), proposed (not settled) and uncovered (new to this project). Deterministic; no model inference."
     );
     tool!(
         Neighbors,

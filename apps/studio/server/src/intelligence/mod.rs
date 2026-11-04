@@ -377,6 +377,10 @@ fn specialist_permits(name: &str, capability: &str) -> bool {
             | "knowledge.get"
             | "knowledge.neighbors"
             | "knowledge.context"
+            | "vocabulary.glossary"
+            | "vocabulary.terms"
+            | "vocabulary.term"
+            | "vocabulary.coverage"
             | "memory.recall"
             | "memory.search"
             | "invocation.get"
@@ -431,6 +435,10 @@ fn automation_permits(action: &str, capability: &str) -> bool {
             | "knowledge.neighbors"
             | "knowledge.list"
             | "knowledge.context"
+            | "vocabulary.glossary"
+            | "vocabulary.terms"
+            | "vocabulary.term"
+            | "vocabulary.coverage"
             | "goals.list"
             | "goals.get"
             | "invocation.get"
@@ -623,6 +631,10 @@ fn capability_catalog() -> Vec<String> {
         "knowledge.get",
         "knowledge.neighbors",
         "knowledge.context",
+        "vocabulary.glossary",
+        "vocabulary.terms",
+        "vocabulary.term",
+        "vocabulary.coverage",
         "outreach.prepare",
         "outreach.cancel",
         "memory.recall",
@@ -941,7 +953,12 @@ pub async fn execute(
     if capability.starts_with("team.") {
         return crate::team_work::native(state, context, capability, args).await;
     }
-    if capability.starts_with("knowledge.") {
+    if capability.starts_with("knowledge.")
+        || matches!(
+            capability,
+            "vocabulary.glossary" | "vocabulary.terms" | "vocabulary.term" | "vocabulary.coverage"
+        )
+    {
         return crate::knowledge_files::execute_native(state, context, capability, &args).await;
     }
     match capability.split('.').next().unwrap_or("") {

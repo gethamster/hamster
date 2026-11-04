@@ -320,3 +320,191 @@ mod tests {
         );
     }
 }
+
+/// Read operations over the vocabulary of one revision, as the caller may see it.
+pub(super) mod read {
+    use super::super::*;
+    use super::TermIndex;
+    use crate::knowledge_files::graph::{Graph, term_json};
+
+    /// Most terms a glossary or list returns.
+    const MAX_TERMS: usize = 64;
+    /// Definition characters a glossary line carries.
+    const GLOSSARY_DEFINITION: usize = 240;
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Glossary {
+        /// Text to find terms in: a message, request or diff. Empty lists the vocabulary.
+        #[serde(default)]
+        text: String,
+        /// Read from the arguments before parsing; accepted here so it is not unknown.
+        #[allow(dead_code)]
+        revision: Option<Uuid>,
+        limit: Option<usize>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Terms {
+        #[allow(dead_code)]
+        revision: Option<Uuid>,
+        standing: Option<String>,
+        limit: Option<usize>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Term {
+        id: Uuid,
+        #[allow(dead_code)]
+        revision: Option<Uuid>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct CoverageInput {
+        phrases: Vec<String>,
+        #[allow(dead_code)]
+        revision: Option<Uuid>,
+    }
+
+    fn short(text: &str, limit: usize) -> String {
+        let mut out: String = text.chars().take(limit).collect();
+        if text.chars().count() > limit {
+            out.push('…');
+        }
+        out
+    }
+
+    /// One compact line a prompt can carry.
+    pub(crate) fn line(graph: &Graph, index: &TermIndex, id: Uuid) -> Value {
+        let entry = &index.entries[&id];
+        json!({
+            "id": id,
+            "path": entry.path,
+            "revision": graph.revision,
+            "standing": graph.standing(id),
+            "preferred": entry.spec.preferred,
+            "aliases": entry.spec.aliases,
+            "avoid": entry.spec.avoid.iter().map(|a| &a.name).collect::<Vec<_>>(),
+            "definition": short(&entry.spec.definition, GLOSSARY_DEFINITION),
+            "represents": entry.spec.represents,
+        })
+    }
+
+    pub(crate) async fn execute(
+        state: &AppState,
+        authority: &Authority<'_>,
+        operation: &str,
+        args: &Value,
+        storage: &Storage,
+    ) -> AppResult<Value> {
+        let revision = args["revision"].as_str().and_then(|r| r.parse().ok());
+        if revision.is_none() && head(state, authority.project_id).await?.is_none() {
+            authorize(state, authority, "read").await?;
+            return Ok(match operation {
+                "vocabulary.coverage" => {
+                    json!({"revision":null,"coverage":super::Coverage::default(),"ratio":1.0})
+                }
+                "vocabulary.term" => return Err(AppError::NotFound),
+                _ => json!({"revision":null,"terms":[]}),
+            });
+        }
+        let graph = retrieval::graph_at(state, authority, revision, storage).await?;
+        let index = graph.vocabulary();
+        match operation {
+            "vocabulary.glossary" => {
+                let input: Glossary = serde_json::from_value(args.clone())
+                    .map_err(|_| invalid("Provide text, an optional revision and limit."))?;
+                if input.text.len() > 32 * 1024 {
+                    return Err(invalid("Provide at most 32 KiB of text."));
+                }
+                let limit = input.limit.unwrap_or(16).clamp(1, MAX_TERMS);
+                let ids: Vec<Uuid> = if input.text.trim().is_empty() {
+                    index
+                        .entries
+                        .values()
+                        .filter(|e| e.accepted())
+                        .map(|e| e.id)
+                        .collect()
+                } else {
+                    let mut found = Vec::new();
+                    for hit in index.scan(&input.text) {
+                        for (id, _) in hit.terms {
+                            if index.entries[&id].accepted() && !found.contains(&id) {
+                                found.push(id);
+                            }
+                        }
+                    }
+                    found
+                };
+                let total = ids.len();
+                Ok(json!({
+                    "revision": graph.revision,
+                    "terms": ids.into_iter().take(limit).map(|id| line(&graph, index, id)).collect::<Vec<_>>(),
+                    "complete": total <= limit,
+                    "total": total,
+                }))
+            }
+            "vocabulary.terms" => {
+                let input: Terms = serde_json::from_value(args.clone())
+                    .map_err(|_| invalid("Provide an optional revision, standing and limit."))?;
+                let limit = input.limit.unwrap_or(MAX_TERMS).clamp(1, 500);
+                let terms: Vec<Value> = index
+                    .entries
+                    .keys()
+                    .filter(|id| {
+                        input
+                            .standing
+                            .as_deref()
+                            .is_none_or(|s| graph.standing(**id) == s)
+                    })
+                    .take(limit)
+                    .map(|id| line(&graph, index, *id))
+                    .collect();
+                Ok(json!({"revision":graph.revision,"terms":terms}))
+            }
+            "vocabulary.term" => {
+                let input: Term = serde_json::from_value(args.clone())
+                    .map_err(|_| invalid("Provide the term id and an optional revision."))?;
+                let node = graph.nodes.get(&input.id).ok_or(AppError::NotFound)?;
+                let spec = node
+                    .concept
+                    .as_ref()
+                    .and_then(|c| c.term.as_ref())
+                    .ok_or_else(|| invalid("That document is not a vocabulary term."))?;
+                let inventories =
+                    crate::vocabulary::inventory::latest(state, authority.project_id).await?;
+                let mut value = graph.summary(input.id);
+                value["term"] = term_json(spec);
+                value["links"] = graph.links(input.id);
+                value["anchors"] = json!(crate::vocabulary::inventory::resolve(
+                    &inventories,
+                    &spec.represents
+                ));
+                value["content"] = json!(node.content);
+                Ok(value)
+            }
+            "vocabulary.coverage" => {
+                let input: CoverageInput = serde_json::from_value(args.clone()).map_err(|_| {
+                    invalid("Provide the phrases to check and an optional revision.")
+                })?;
+                if input.phrases.len() > 64 || input.phrases.iter().any(|p| p.len() > 200) {
+                    return Err(invalid(
+                        "Provide at most 64 phrases of at most 200 characters.",
+                    ));
+                }
+                let coverage = index.resolve(&input.phrases);
+                Ok(json!({"revision":graph.revision,"ratio":coverage.ratio(),"coverage":coverage}))
+            }
+            _ => Err(invalid("Unknown vocabulary operation.")),
+        }
+    }
+
+    /// Phrases a request names that the vocabulary does not cover, for knowledge.context.
+    pub(crate) fn coverage(graph: &Graph, phrases: &[String]) -> Value {
+        let coverage = graph.vocabulary().resolve(phrases);
+        json!({"ratio":coverage.ratio(),"coverage":coverage})
+    }
+}

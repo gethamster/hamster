@@ -1046,6 +1046,11 @@ pub struct ContextRequest {
     /// Their constrained_by/depends_on links become required guidance.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub seeds: Vec<String>,
+    /// Phrases the request uses for business concepts, as the person wrote them.
+    /// The result's coverage says which the project vocabulary resolves, which are
+    /// avoided names, which are ambiguous and which are new.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terms: Vec<String>,
 }
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

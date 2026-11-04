@@ -15,6 +15,9 @@ struct Prepare {
     /// Feature or scope documents the work starts from; their binding links apply.
     #[serde(default)]
     seeds: Vec<Uuid>,
+    /// Phrases the request uses for business concepts; checked against the vocabulary.
+    #[serde(default)]
+    terms: Vec<String>,
 }
 
 const DOCUMENTS: usize = 6;
@@ -316,6 +319,14 @@ pub(super) async fn prepare(
         "relatedWork": related,
         "guidance": "applicableDecisions and method are the complete required guidance at this revision; each says why it applies. When selection.complete is false, resolve selection.unresolved before delegating. Accepted decisions are effective guidance at this revision. If the request conflicts with one, explain it with its path and revision before delegating; a pending replacement changes nothing until a human accepts it. Proposals and historical records are context, not guidance.",
     });
+    if !input.terms.is_empty() {
+        if input.terms.len() > 64 {
+            return Err(invalid("Provide at most 64 terms."));
+        }
+        // Deterministic coverage: which of the request's own words the vocabulary
+        // resolves, which are avoided names, which are ambiguous and which are new.
+        package["coverage"] = super::vocabulary::read::coverage(&graph, &input.terms);
+    }
     if has_vocabulary {
         package["vocabulary"] = json!(
             selected

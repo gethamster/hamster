@@ -83,6 +83,10 @@ opt-level = 3
 name = "tools_smoke"
 path = "evals/tools_smoke.rs"
 
+[[test]]
+name = "vocabulary"
+path = "evals/vocabulary.rs"
+
 [patch.crates-io]
 object_store = { path = "vendor/object_store" }
 
