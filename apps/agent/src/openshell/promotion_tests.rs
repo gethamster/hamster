@@ -14,6 +14,7 @@ use tonic::{Request, Response, Status};
 #[derive(Default)]
 struct Observed {
     requests: Mutex<BTreeSet<String>>,
+    deleted: Mutex<BTreeSet<String>>,
     creates: AtomicUsize,
     imports: AtomicUsize,
     thaws: AtomicUsize,
@@ -43,12 +44,17 @@ impl tower::Service<http::Request<tonic::body::Body>> for Gateway {
             }
             if path.ends_with("/GetSandbox") {
                 return Ok(tonic::server::Grpc::new(tonic_prost::ProstCodec::default())
-                    .unary(Get, request)
+                    .unary(Get(state.clone()), request)
                     .await);
             }
             if path.ends_with("/GetSandboxPolicyStatus") {
                 return Ok(tonic::server::Grpc::new(tonic_prost::ProstCodec::default())
                     .unary(wire::LoadedPolicy, request)
+                    .await);
+            }
+            if path.ends_with("/DeleteSandbox") {
+                return Ok(tonic::server::Grpc::new(tonic_prost::ProstCodec::default())
+                    .unary(Delete(state), request)
                     .await);
             }
             if path.ends_with("/StopSandbox") {
@@ -89,12 +95,33 @@ fn sandbox(name: String) -> wire::SandboxResponse {
         }),
     }
 }
-struct Get;
+struct Get(Arc<Observed>);
 impl tonic::server::UnaryService<wire::Get> for Get {
     type Response = wire::SandboxResponse;
     type Future = std::future::Ready<Result<Response<Self::Response>, Status>>;
     fn call(&mut self, request: Request<wire::Get>) -> Self::Future {
-        std::future::ready(Ok(Response::new(sandbox(request.into_inner().name))))
+        let name = request.into_inner().name;
+        if self.0.deleted.lock().unwrap().contains(&name) {
+            return std::future::ready(Err(Status::not_found("deleted")));
+        }
+        std::future::ready(Ok(Response::new(sandbox(name))))
+    }
+}
+struct Delete(Arc<Observed>);
+impl tonic::server::UnaryService<wire::Delete> for Delete {
+    type Response = wire::Deleted;
+    type Future = std::future::Ready<Result<Response<Self::Response>, Status>>;
+    fn call(&mut self, request: Request<wire::Delete>) -> Self::Future {
+        assert_eq!(
+            request.metadata().get("x-openshell-runtime").unwrap(),
+            "standard"
+        );
+        let request = request.into_inner();
+        self.0.deleted.lock().unwrap().insert(request.name);
+        std::future::ready(Ok(Response::new(wire::Deleted {
+            outcome: 1,
+            sandbox_id: "00000000-0000-4000-8000-000000000099".into(),
+        })))
     }
 }
 struct Stop;
@@ -236,7 +263,7 @@ async fn source(
             config,
             rpc,
             name: "source".into(),
-            id: "source-id".into(),
+            id: "00000000-0000-4000-8000-000000000099".into(),
             initial: Profile::empty(),
             requested: Arc::new(tokio::sync::RwLock::new(Some(Profile::empty()))),
             state: Arc::default(),
@@ -278,5 +305,35 @@ async fn unknown_create_and_failed_transfer_reuse_the_same_destination() {
     assert!(source.request(&command).await.unwrap());
     assert_eq!(observed.creates.load(Ordering::SeqCst), 1);
     assert_eq!(observed.imports.load(Ordering::SeqCst), 2);
+    server.abort();
+}
+
+#[tokio::test]
+async fn committed_source_cleanup_verifies_absence_and_clears_its_record() {
+    let observed = Arc::new(Observed::default());
+    let (source, _root, _identity, server) = source(observed.clone()).await;
+    assert!(
+        source
+            .request(&uuid::Uuid::new_v4().to_string())
+            .await
+            .unwrap()
+    );
+    let target = source.state.active.get().unwrap();
+    assert!(
+        cleanup_source(&source.config, &source.name, "wrong", &source.rpc.context)
+            .await
+            .is_err()
+    );
+    assert!(observed.deleted.lock().unwrap().is_empty());
+    cleanup_source(
+        &source.config,
+        &source.name,
+        target.id().await.unwrap(),
+        &source.rpc.context,
+    )
+    .await
+    .unwrap();
+    assert!(read(&path(&source.config, &source.name)).unwrap().is_none());
+    assert!(observed.deleted.lock().unwrap().contains(&source.name));
     server.abort();
 }

@@ -436,3 +436,70 @@ mod tests {
 #[cfg(test)]
 #[path = "promotion_tests.rs"]
 mod protocol_tests;
+
+/// Retire the transferred source only after the session's active destination is deleted.
+pub(super) async fn cleanup_source(
+    config: &Config,
+    origin: &str,
+    current_id: &str,
+    context: &Context,
+) -> Result<()> {
+    let record_path = path(config, origin);
+    let Some(intent) = read(&record_path)? else {
+        return Ok(());
+    };
+    ensure!(
+        intent.version == 1 && intent.source_name == origin && intent.context == *context,
+        "promotion cleanup identity mismatch"
+    );
+    ensure!(
+        intent.committed && intent.target_id.as_deref() == Some(current_id),
+        "promotion destination cleanup is unverified"
+    );
+    let mut source_config = config.clone();
+    source_config.runtime = Runtime::Standard;
+    let mut rpc = Rpc::connect(Arc::new(source_config), context.clone()).await?;
+    rpc.sandbox_id = Some(intent.source_id.clone());
+    let operation = uuid::Uuid::new_v4().to_string();
+    let deleted: wire::Deleted = rpc
+        .unary(
+            "/openshell.v1.OpenShell/DeleteSandbox",
+            wire::Delete {
+                name: intent.source_name.clone(),
+                workspace_scope: rpc.scope(),
+                allow_missing: true,
+                request_id: operation.clone(),
+            },
+            &operation,
+        )
+        .await?;
+    ensure!(
+        deleted.sandbox_id.is_empty() || deleted.sandbox_id == intent.source_id,
+        "source deletion identity mismatch"
+    );
+    let mut observer = rpc.clone();
+    observer.sandbox_id = None;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+    while let Some(source) = observer.find(&intent.source_name).await? {
+        ensure!(
+            source
+                .metadata
+                .as_ref()
+                .is_some_and(|meta| meta.id == intent.source_id),
+            "source was replaced during cleanup"
+        );
+        ensure!(
+            tokio::time::Instant::now() < deadline,
+            "source deletion remains unverified"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    fs::remove_file(&record_path)?;
+    File::open(
+        record_path
+            .parent()
+            .context("promotion cleanup parent missing")?,
+    )?
+    .sync_all()?;
+    Ok(())
+}
