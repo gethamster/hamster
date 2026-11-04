@@ -40,6 +40,10 @@ small bug fix. Remove it after verification when its continuing value is low.
 Keep a permanent test when it protects important behavior, likely recurrence,
 or a required contract without disproportionate maintenance.
 
+Delete tests and fixtures whose only purpose was to preserve removed behavior or
+obsolete delivery machinery. Do not replace them with tests for the deletion,
+recreate their assertions elsewhere, or add another verification layer.
+
 Do not add tests that mirror implementation shape, assert deleted files are
 absent without a behavioral reason, or preserve a one-off debugging procedure.
 Do not delete useful existing tests, weaken assertions, or skip required gates
@@ -53,6 +57,8 @@ required gate. Use existing evidence for unchanged inputs. Before another build,
 review, or test run, identify the changed input, failed behavior, or actual rule
 that makes it necessary. If none exists, deliver. New defects justify focused
 repair and affected rechecks, not restarting qualification of the whole product.
+Establish the smallest sufficient verification scope once. Do not recursively
+review, test, or requalify the verification work itself.
 
 When deployment is blocked, retain valid local proof and continue independent
 release work. Report the actual blocker; local success does not complete a
@@ -72,51 +78,19 @@ gate unless the requested incident or repository policy actually requires one.
 
 ## Release-track completion
 
-A System release completes after the exact frozen candidate is verified for all
-five supported targets, passes developer-preview production-tenant testing,
-advances to early release with the same artifact digests, passes early testing,
-and has its release-owned test tenants deleted through the existing lifecycle.
-Artifact publication alone is intermediate progress. General release requires
-a separate explicit decision and is never an automatic consequence of early
-qualification. The protected stable installation stays on general release and
-is never a release-test tenant.
-
-Use the existing release workflow, signed manifests, protected source proposals,
-tenant lifecycle, and durable rollout records. Freeze application revisions,
-artifact identities, target metadata, and feature defaults once. Reuse valid
-published artifacts and build only missing or incompatible packages. Never
-relabel old artifacts or rebuild merely because delivery tooling changed.
-
 The [System release runbook](https://github.com/gethamster/oss-system/blob/main/docs/release-tracks.md)
-owns the operational commands and these required stages:
+owns the current supported targets, operational commands, and release policy.
+Follow it to the user's authorized destination. Do not copy target counts, fixed
+observation windows, or stage sequences into this shared skill, and do not add
+them merely because a release is in progress.
 
-1. Create one disposable production tenant on general release, seed a small test
-   workspace, and switch it to the frozen developer-preview candidate. Confirm
-   installed digest, versions, and flags before testing its public URL.
-2. Use normal authentication with an isolated test identity. Exercise sign-in,
-   thread creation and persistence, a bounded agent/OpenShell operation, preview
-   access, and expected authorization denials. Do not add a production auth bypass.
-   Require successful non-health traffic and a clean five-minute observation.
-3. Promote the same artifacts to early release, preserving and testing that
-   track's feature defaults. Create two fresh ephemeral production tenants
-   directly on that exact early candidate. Run the public checks, verify tenant
-   isolation, and require a clean thirty-minute observation.
-4. Preserve the evidence, delete only release-owned test tenants, and verify
-   deletion. Mark the release complete only after early qualification and cleanup
-   both succeed. Apply a two-hour expiry so interrupted runs cannot abandon tenants.
+Reuse the exact verified artifacts and still-valid evidence. Build only missing
+or incompatible packages; changing delivery tooling alone does not justify
+rebuilding or restarting qualification. Keep the existing release workflow,
+signed manifests, tenant lifecycle, and durable operation records.
 
-Enroll test tenants before provisioning and persist stage, candidate digest,
-workflow run, tenant IDs, operation IDs, and public URLs. Resume those records
-on retries rather than creating duplicates. Bind browser receipts to the actual
-installation, digest, component versions, and test interval. Use the existing
-runtime collector and scoped cloud logs; unrelated tenant traffic cannot qualify
-a release. Keep private identities, credentials, and raw diagnostics outside
-source and public evidence.
-
-Unexpected browser exceptions, failed first-party resources, server errors,
-crashes, restarts, stale telemetry, and digest mismatches hold advancement.
-Preserve diagnostics, fix forward, and rerun the affected stage with a fresh
-healthy observation window. Do not waive a failed gate or force a downgrade.
-Isolate changed shared dependencies or route them only to the enrolled cohort;
-release testing must not replace services used by the protected stable
-installation. Verify its general-release selection before and after each stage.
+Recover through the original operation identity, repair the demonstrated cause,
+and rerun only the affected check. Continue authorized work rather than handing
+a recoverable interruption to the user as a manual retry. Preserve tenant
+ownership and private evidence, isolate changes from unrelated installations,
+and retire release-owned test resources through their existing lifecycle.
