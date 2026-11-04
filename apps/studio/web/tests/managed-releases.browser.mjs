@@ -5,7 +5,12 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 
-const server = await createServer({ root:fileURLToPath(new URL('..',import.meta.url)), server:{host:'127.0.0.1',port:0} });
+const artifact=Buffer.from('fixture artifact');
+const digest=createHash('sha256').update(artifact).digest('hex');
+const server = await createServer({ root:fileURLToPath(new URL('..',import.meta.url)), server:{host:'127.0.0.1',port:0}, plugins:[{name:'artifact-fixture',configureServer(server){server.middlewares.use((request,response,next)=>{
+ if(!request.url?.endsWith(`/artifacts/${digest}`))return next();
+ response.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment','Content-Length':artifact.length,'x-content-sha256':digest});response.end(artifact);
+});}}] });
 await server.listen();
 const browser = await chromium.launch({executablePath:process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true});
 const page = await browser.newPage({viewport:{width:1280,height:1000}});
@@ -14,8 +19,6 @@ const errors=[];
 page.on('pageerror', error=>errors.push(error.message));
 const reply=(route,json,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(json)});
 const id='a'.repeat(64), commit='b'.repeat(40);
-const artifact=Buffer.from('fixture artifact');
-const digest=createHash('sha256').update(artifact).digest('hex');
 let configuration={mode:'disabled',revision:1,recipe:'release.json',platform:'linux/amd64',requiredChecks:['test'],source:{provider:'github',repositoryId:'example/app',branch:'main'}};
 const builds=[{id,state:'succeeded',source:{commit_sha:commit,tree_sha:'c'.repeat(40),branch_ref:'refs/heads/main'}}];
 await page.route('**/auth/session', route=>reply(route,{
