@@ -20,6 +20,30 @@ pub(super) async fn lease(
     Json(input): Json<Request>,
 ) -> AppResult<(HeaderMap, Json<Value>)> {
     let (project, org) = authorize_service(&state, &tenant, &backend, &headers).await?;
+    if let Some(source) = selected_source(&state, org, project).await?
+        && source["provider"] == "our_git"
+    {
+        if source["repositoryId"] != input.repository_id
+            || source["remote"] != input.remote
+            || source["branch"] != input.branch
+        {
+            return Err(AppError::Forbidden);
+        }
+        let token = studio_core::env::var("STUDIO_OUR_GIT_READ_TOKEN").map_err(|_| {
+            AppError::Unavailable("Our Git release read access is not configured.".into())
+        })?;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CACHE_CONTROL,
+            header::HeaderValue::from_static("no-store"),
+        );
+        return Ok((
+            headers,
+            Json(
+                json!({"token":token,"expires_at":chrono::Utc::now()+chrono::Duration::minutes(10)}),
+            ),
+        ));
+    }
     let repository_id = input
         .repository_id
         .parse::<i64>()
@@ -66,4 +90,37 @@ pub(super) async fn authorize_service(
         return Err(AppError::Unauthorized);
     }
     Ok((*project, *org))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ApprovalRequest {
+    repository_id: String,
+    remote: String,
+    branch: String,
+    commit_sha: String,
+    tree_sha: String,
+}
+
+/// A branch push alone is not a Source approval.
+pub(super) async fn approval(
+    State(state): State<AppState>,
+    Path((tenant, backend)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(input): Json<ApprovalRequest>,
+) -> AppResult<Json<Value>> {
+    let (project, org) = authorize_service(&state, &tenant, &backend, &headers).await?;
+    let source = selected_source(&state, org, project)
+        .await?
+        .ok_or(AppError::Forbidden)?;
+    if source["provider"] != "our_git"
+        || source["repositoryId"] != input.repository_id
+        || source["remote"] != input.remote
+        || source["branch"] != input.branch
+    {
+        return Err(AppError::Forbidden);
+    }
+    let approved: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM source_merged_revisions WHERE project_id=$1 AND provider='our_git' AND repository_id=$2 AND branch_ref=$3 AND commit_sha=$4 AND tree_sha=$5)")
+        .bind(project).bind(input.repository_id).bind(format!("refs/heads/{}",input.branch)).bind(input.commit_sha).bind(input.tree_sha).fetch_one(&state.pool).await?;
+    Ok(Json(json!({"approved":approved})))
 }

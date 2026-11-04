@@ -30,8 +30,8 @@ enrollment retains its operation identity and can be retried. Source providers
 are excluded from model-provider listing and selection.
 
 Enrollment does not select the repository, attach it to a thread, or approve a
-merge. Those Source operations are separate. Our Git settings remain unavailable
-until the approval flow is implemented.
+merge. Those Source operations are separate. Source settings exposes connection,
+selection, submission review, and approval.
 
 `PUT /api/v1/admin/organizations/{org}/projects/{project}/source/our-git/selection`
 selects an enrolled repository using `{ "repositoryId": "UUID" }`. It affects new
@@ -53,3 +53,31 @@ could not be read so they can be retried without losing successful records.
 returns the 50 most recently observed revisions. Both operations require
 organization administration. They work independently of managed Releases and
 never modify source refs or start a build.
+
+## Our Git review and merge
+
+The operator configures `STUDIO_OUR_GIT_MERGE_TOKEN` for the Source service and
+`STUDIO_OUR_GIT_READ_TOKEN` for release source reads. Configure the Git host so
+only the Source principal can advance the selected base branch, and reject
+non-fast-forward updates. Delivery's OpenShell token must not have that bypass;
+the release token must be read-only. These service credentials never enter a
+thread environment. Existing repositories and their stricter policies are retained.
+Repository creation remains an operator step in this increment.
+
+Delivery starts on `threads/<thread UUID>` in its bound repository. Push that
+branch, then submit its full commit SHA in Source settings. The API is
+`POST .../source/our-git/submissions` with `operationId`, `threadId`, and `headSha`.
+Source verifies the advertised head and that it includes the current base, and
+freezes the base, head, and tree. `GET` on the same collection lists submissions;
+`GET .../submissions/{id}` shows the frozen diff. Approve with
+`POST .../submissions/{id}/approve` and the exact `headSha`. All operations require
+project organization administration; a delivery push does not approve itself.
+
+Studio's persistent Source worker records a deterministic merge identity before
+pushing. It checks the expected base atomically and leaves changed inputs held
+for reconciliation. A restart or uncertain push retries the same identity; an
+already applied merge is recorded without pushing again. Finalized commit and
+tree evidence goes into the Source merged-revision ledger even when managed
+Releases is disabled. For Studio-managed Our Git releases, the private
+`POST /internal/managed-releases/{tenant}/{project}/source-approval` readback must
+confirm that exact ledger identity before a build can be queued.

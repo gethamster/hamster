@@ -201,11 +201,13 @@ pub(super) async fn enroll(
         ));
     }
     tx.commit().await?;
-    let mut tx = state.pool.begin().await?;
+    // Access calls back into Studio for current authorization. Do not hold
+    // the organization's mutation lock while waiting for that read callback.
     state
         .authz
-        .check_in_tx(&mut tx, user.user_id, org, org, "manage_org")
+        .check(user.user_id, org, org, "manage_org")
         .await?;
+    let mut tx = state.pool.begin().await?;
     let row=sqlx::query("SELECT p.state,r.selected FROM provider_connections p JOIN our_git_repositories r ON r.id=p.id WHERE p.id=$1 FOR UPDATE OF p")
         .bind(id).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
     let output = json!({"repositoryId":id,"provider":"our_git","fullName":input.full_name,"defaultBranch":input.base_branch,"selected":row.get::<bool,_>("selected")});
@@ -245,7 +247,9 @@ pub(super) async fn enroll(
             "Our Git credential storage timed out; retry this source operation.".into(),
         )
     })?
-    .map_err(|_| {
+    .map_err(|error| {
+        // This error contains only a local category or gRPC status, never credentials.
+        tracing::warn!(%error, repository_id=%id, "Our Git enrollment remains pending");
         AppError::Unavailable(
             "Could not store the Our Git credential. Retry this source operation.".into(),
         )
