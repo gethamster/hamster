@@ -40,6 +40,10 @@ struct FixtureConfig {
     tls_key_file: PathBuf,
     sandbox_image: String,
     #[serde(default)]
+    standard_gateway_endpoint: Option<String>,
+    #[serde(default)]
+    standard_sandbox_image: Option<String>,
+    #[serde(default)]
     network_profile_file: Option<PathBuf>,
 }
 fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -75,6 +79,22 @@ impl FixtureConfig {
                     .is_some_and(|ip| ip.is_loopback()),
             "fixture gateway must use verified TLS on numeric loopback"
         );
+        ensure!(
+            value.standard_gateway_endpoint.is_some() == value.standard_sandbox_image.is_some(),
+            "normal gateway and image must be supplied together"
+        );
+        if let Some(endpoint) = &value.standard_gateway_endpoint {
+            let parsed = url::Url::parse(endpoint)?;
+            ensure!(
+                parsed.scheme() == "https"
+                    && parsed
+                        .host_str()
+                        .and_then(|host| host.parse::<std::net::IpAddr>().ok())
+                        .is_some_and(|ip| ip.is_loopback())
+                    && endpoint != &value.gateway_endpoint,
+                "normal gateway must be distinct verified loopback TLS"
+            );
+        }
         for path in [
             &value.gateway_ca_file,
             &value.operator_certificate_file,
@@ -96,7 +116,7 @@ impl FixtureConfig {
         let identity = system_identity::ServiceClient::load(&service_identity_file)?;
         let issuer = identity.principal().issuer().to_owned();
         let access_origin = format!("https://{}", self.listen);
-        let config = Config {
+        let mut config = Config {
             listen: self.listen,
             issuer: issuer.clone(),
             audience: identity.audience().into(),
@@ -104,9 +124,9 @@ impl FixtureConfig {
             standard_runtime: None,
             selected_runtime: Default::default(),
             sandbox_image: self.sandbox_image.clone(),
-            deployment_profile: Default::default(),
+            deployment_profile: crate::config::DeploymentProfile::Local,
             provider_execution_scope: Default::default(),
-            instance_id: None,
+            instance_id: Some("local-dogfood".into()),
             sandbox_resource_profile: SandboxResourceProfile::Local1Cpu2Gib,
             network_profile_file: self.network_profile_file.clone(),
             network_profile: self
@@ -133,6 +153,19 @@ impl FixtureConfig {
             admin_client_key_file: self.operator_key_file.clone(),
             authorization_recheck_seconds: 1,
         };
+        if let (Some(endpoint), Some(image)) = (
+            &self.standard_gateway_endpoint,
+            &self.standard_sandbox_image,
+        ) {
+            config.standard_runtime = Some(crate::runtime::StandardRuntime {
+                gateway_endpoint: endpoint.clone(),
+                sandbox_image: image.clone(),
+                sandbox_resource_profile: SandboxResourceProfile::Local1Cpu2Gib,
+                owner_placements: config.owner_placements.clone(),
+                owner_policies: config.owner_policies.clone(),
+                project_placements: Vec::new(),
+            });
+        }
         config.validate()?;
         Ok(config)
     }
@@ -146,7 +179,11 @@ async fn serve_real_gateway() -> Result<()> {
     fs::DirBuilder::new().mode(0o700).create(&fixture.root)?;
     let config = fixture.app_config()?;
     let ca = fs::read(&config.private_ca_file)?;
-    let store = Store::open(&config.state_dir)?;
+    let store = Store::open_for_profile(
+        &config.state_dir,
+        config.deployment_profile,
+        config.instance_id.as_deref(),
+    )?;
     let mut binding = store.prepare("local-dogfood")?;
     binding.studio_ca_pem = Some(String::from_utf8(ca.clone())?);
     let service = system_identity::ServiceClient::load(&config.service_identity_file)?;
@@ -164,11 +201,6 @@ async fn serve_real_gateway() -> Result<()> {
             issuer_ca_pem: Some(fs::read_to_string(&config.private_ca_file)?),
         },
     )?;
-    let authority = authority::Authority::new(
-        binding.tenant_id.clone(),
-        service,
-        fixture.root.join("revoked"),
-    );
     let app = App {
         identity: Identity::load(&config)?,
         http: reqwest::Client::builder()
@@ -182,6 +214,12 @@ async fn serve_real_gateway() -> Result<()> {
         limits: Default::default(),
         fences: Default::default(),
     };
+    let authority = authority::Authority::new(
+        binding.tenant_id.clone(),
+        service,
+        fixture.root.join("revoked"),
+        app.clone(),
+    );
     let captured = authority.clone();
     let routes = crate::router(app.clone()).merge(Router::new().route(
         "/dogfood/tenant/{tenant}/internal/sandbox/authorize",
@@ -206,12 +244,15 @@ async fn serve_real_gateway() -> Result<()> {
     let outcome=async {
         let deadline=tokio::time::Instant::now()+Duration::from_secs(120);
         let template_version=loop {
-            match seed::seed(&app,&binding).await {
+            match seed::seed(&app,&binding,crate::runtime::Runtime::Docker).await {
                 Ok(version)=>break version,
                 Err(_) if tokio::time::Instant::now()<deadline=>tokio::time::sleep(Duration::from_millis(500)).await,
                 Err(error)=>return Err(error.context("real gateway operator enrollment failed")),
             }
         };
+        let standard_version = if app.config.standard_runtime.is_some() {
+            Some(seed::seed(&app,&binding,crate::runtime::Runtime::Standard).await?)
+        } else { None };
         let mut options=authority.session_options();
         if let Some(profile)=&app.config.network_profile {
             options["networkPolicy"]="managed-public-tcp-v1".into();
@@ -228,6 +269,14 @@ async fn serve_real_gateway() -> Result<()> {
             "SYSTEM_AGENT_STATE_DIR":fixture.root.join("system-state"),
             "SYSTEM_TEST_OPENSHELL_SESSION_OPTIONS":options.to_string(),
         });
+        if let Some(version) = standard_version {
+            let standard = app.config.standard_runtime.as_ref().context("normal runtime missing")?;
+            environment["SYSTEM_AGENT_OPENSHELL_DOCKER_WORKLOAD_TEMPLATE"] = json!("system-agent");
+            environment["SYSTEM_AGENT_OPENSHELL_DOCKER_WORKLOAD_TEMPLATE_VERSION"] = json!(template_version);
+            environment["SYSTEM_AGENT_OPENSHELL_DOCKER_IMAGE"] = json!(app.config.sandbox_image);
+            environment["SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE_VERSION"] = json!(version);
+            environment["SYSTEM_AGENT_OPENSHELL_IMAGE"] = json!(standard.sandbox_image);
+        }
         if let Some(path)=&fixture.network_profile_file {
             environment["SYSTEM_AGENT_OPENSHELL_NETWORK_PROFILE_FILE"]=json!(path);
         }
