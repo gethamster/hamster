@@ -239,7 +239,9 @@ pub(crate) async fn check(app: &App, grant: &Grant) -> Result<()> {
             return Err(Error::denied());
         }
         let owner = app.backend.authorize(&grant.tenant, &grant.target).await?;
-        if owner != grant.target.owner_binding { return Err(Error::denied()); }
+        if owner != grant.target.owner_binding {
+            return Err(Error::denied());
+        }
         Ok(())
     };
     tokio::time::timeout(Duration::from_secs(5), validation)

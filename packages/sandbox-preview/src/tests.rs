@@ -68,7 +68,11 @@ impl Backend for Fake {
         }
         Ok(self.org)
     }
-    async fn authorize(&self, _: &config::Tenant, target: &Target) -> Result<Option<backend::OwnerBinding>> {
+    async fn authorize(
+        &self,
+        _: &config::Tenant,
+        target: &Target,
+    ) -> Result<Option<backend::OwnerBinding>> {
         self.calls
             .lock()
             .expect("fixture lock")
@@ -627,18 +631,30 @@ async fn same_site_foreign_preview_cannot_spend_the_victim_cookie_on_guest_mutat
 async fn changing_owner_generation_revokes_an_existing_preview() {
     let f = fixture();
     *f.backend.owner.lock().expect("owner") = Some(backend::OwnerBinding {
-        binding_id: Uuid::new_v4(), generation: 1, sandbox_id: f.sandbox,
+        binding_id: Uuid::new_v4(),
+        generation: 1,
+        sandbox_id: f.sandbox,
         workload_template: "team-workspace".into(),
     });
     let launch = issue(&f).await;
     let (host, cookie) = activate(&f, &launch).await;
-    let response = public_router(f.app.clone()).oneshot(guest_request(&host, &cookie, "/")).await.expect("request");
+    let response = public_router(f.app.clone())
+        .oneshot(guest_request(&host, &cookie, "/"))
+        .await
+        .expect("request");
     assert_eq!(response.status(), StatusCode::OK);
     let mut changed = f.backend.owner.lock().expect("owner");
     let binding = changed.as_mut().expect("binding");
     binding.binding_id = Uuid::new_v4();
     binding.generation += 1;
     drop(changed);
-    let response = public_router(f.app.clone()).oneshot(guest_request(&host, &cookie, "/")).await.expect("request");
-    assert_eq!(response.status(), StatusCode::FORBIDDEN, "even a reused sandbox UUID cannot preserve an older owner grant");
+    let response = public_router(f.app.clone())
+        .oneshot(guest_request(&host, &cookie, "/"))
+        .await
+        .expect("request");
+    assert_eq!(
+        response.status(),
+        StatusCode::FORBIDDEN,
+        "even a reused sandbox UUID cannot preserve an older owner grant"
+    );
 }

@@ -272,12 +272,22 @@ impl Backend for LiveBackend {
         if value["authorized"] != true || uuid(&value["resource_id"]).is_err() {
             return Err(Error::denied());
         }
-        let owner = value.get("owner_binding").filter(|value| !value.is_null())
-            .map(|value| serde_json::from_value::<OwnerBinding>(value.clone()).map_err(|_| Error::denied()))
+        let owner = value
+            .get("owner_binding")
+            .filter(|value| !value.is_null())
+            .map(|value| {
+                serde_json::from_value::<OwnerBinding>(value.clone()).map_err(|_| Error::denied())
+            })
             .transpose()?;
-        if owner.as_ref().is_some_and(|owner| owner.binding_id.is_nil()
-            || owner.sandbox_id.is_nil() || owner.generation == 0
-            || !matches!(owner.workload_template.as_str(), "thread-minion" | "team-workspace")) {
+        if owner.as_ref().is_some_and(|owner| {
+            owner.binding_id.is_nil()
+                || owner.sandbox_id.is_nil()
+                || owner.generation == 0
+                || !matches!(
+                    owner.workload_template.as_str(),
+                    "thread-minion" | "team-workspace"
+                )
+        }) {
             return Err(Error::denied());
         }
         Ok(owner)
@@ -294,7 +304,10 @@ impl Backend for LiveBackend {
                         name: target.sandbox.clone(),
                         workspace_scope: scope(tenant),
                     },
-                    target.owner_binding.as_ref().map(|binding| binding.sandbox_id),
+                    target
+                        .owner_binding
+                        .as_ref()
+                        .map(|binding| binding.sandbox_id),
                 )
                 .await?,
             )
@@ -335,9 +348,17 @@ pub(crate) fn verify_sandbox(tenant: &Tenant, target: &Target, sandbox: &Sandbox
         || meta.workspace != tenant.workspace
         || meta.deletion_time.is_some()
         || match &target.owner_binding {
-            Some(owner) => id != owner.sandbox_id || sandbox.created_from_workload_template.as_ref()
-                .is_none_or(|provenance| provenance.name != owner.workload_template),
-            None => meta.labels.get("system.horde.sh/conversation") != Some(&target.conversation.to_string()),
+            Some(owner) => {
+                id != owner.sandbox_id
+                    || sandbox
+                        .created_from_workload_template
+                        .as_ref()
+                        .is_none_or(|provenance| provenance.name != owner.workload_template)
+            }
+            None => {
+                meta.labels.get("system.horde.sh/conversation")
+                    != Some(&target.conversation.to_string())
+            }
         }
         || !sandbox
             .spec

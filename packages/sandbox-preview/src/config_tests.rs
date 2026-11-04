@@ -381,18 +381,41 @@ fn owner_previews_require_an_exact_enrolled_image_template_and_version() {
         );
         let mut owner_target = target.clone();
         owner_target.owner_binding = Some(crate::backend::OwnerBinding {
-            binding_id: uuid::Uuid::new_v4(), generation: 1, sandbox_id: id,
+            binding_id: uuid::Uuid::new_v4(),
+            generation: 1,
+            sandbox_id: id,
             workload_template: template.to_owned(),
         });
         let mut unlabelled = sandbox.clone();
-        unlabelled.metadata.as_mut().expect("metadata").labels.clear();
-        assert_eq!(verify_sandbox(&tenant, &owner_target, &unlabelled).expect("exact authorized owner"), id);
-        assert!(verify_sandbox(&tenant, &target, &unlabelled).is_err(), "generic sandboxes still require conversation labels");
+        unlabelled
+            .metadata
+            .as_mut()
+            .expect("metadata")
+            .labels
+            .clear();
+        assert_eq!(
+            verify_sandbox(&tenant, &owner_target, &unlabelled).expect("exact authorized owner"),
+            id
+        );
+        assert!(
+            verify_sandbox(&tenant, &target, &unlabelled).is_err(),
+            "generic sandboxes still require conversation labels"
+        );
         unlabelled.metadata.as_mut().expect("metadata").id = uuid::Uuid::new_v4().to_string();
-        assert!(verify_sandbox(&tenant, &owner_target, &unlabelled).is_err(), "owner UUID replacement is rejected");
+        assert!(
+            verify_sandbox(&tenant, &owner_target, &unlabelled).is_err(),
+            "owner UUID replacement is rejected"
+        );
         unlabelled.metadata.as_mut().expect("metadata").id = id.to_string();
-        owner_target.owner_binding.as_mut().expect("binding").workload_template = "system-agent".into();
-        assert!(verify_sandbox(&tenant, &owner_target, &unlabelled).is_err(), "owner kind cannot change");
+        owner_target
+            .owner_binding
+            .as_mut()
+            .expect("binding")
+            .workload_template = "system-agent".into();
+        assert!(
+            verify_sandbox(&tenant, &owner_target, &unlabelled).is_err(),
+            "owner kind cannot change"
+        );
         for (other_template, other_version) in [
             (template, "1"),
             ("system-agent", version),
