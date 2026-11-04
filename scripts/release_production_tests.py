@@ -343,13 +343,23 @@ def cohort_preview_prefix(release_id, value='pv'):
     return value
 
 
+def cohort_workflow(record, config):
+    """Keep prepared ownership separate from the workflow executing this attempt."""
+    workflow = ((record.get('production_test') or {}).get('workflow_run_id')
+                or (config.get('release_cohort') or {}).get('workflow_run_id')
+                or os.environ.get('GITHUB_RUN_ID'))
+    require(re.fullmatch(r'[1-9][0-9]*', str(workflow)) is not None,
+            'Release cohort workflow identity is required')
+    return int(workflow)
+
+
 def cohort_cleanup_descriptor(record, config):
     preview_prefix = cohort_preview_prefix(record.get('digest'), config.get('preview_host_prefix', 'pv'))
     descriptor = config.get('release_cohort')
     require((preview_prefix == 'pv') == (descriptor is None), 'Isolated preview prefix requires its cleanup descriptor')
     if descriptor is None:
         return None
-    workflow = (record.get('production_test') or {}).get('workflow_run_id') or os.environ.get('GITHUB_RUN_ID')
+    workflow = cohort_workflow(record, config)
     fields = {'schema_version', 'release_id', 'workflow_run_id', 'expires_at', 'systems', 'sandboxes', 'resources'}
     require(isinstance(descriptor, dict) and fields <= set(descriptor) <= fields | {'dns', 'network_resources'} and descriptor['schema_version'] == 1
             and descriptor['release_id'] == record['digest']
@@ -829,7 +839,7 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
     preview_host_prefix = cohort_preview_prefix(record['digest'], config.get('preview_host_prefix', 'pv'))
     cohort_enrollment_descriptor(record, config)
     before = None if baseline else stable_selection(manager, config)
-    workflow = (record.get('production_test') or {}).get('workflow_run_id') or int(os.environ['GITHUB_RUN_ID'])
+    workflow = cohort_workflow(record, config)
     roles = ['early-1', 'early-2'] if stage == 'early-release' else ['preview']
     digest = (record['baseline_repair']['entry_digest'] if baseline else
               record['source_digest'] if stage == 'developer-preview' else record['digest'])
