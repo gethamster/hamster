@@ -273,9 +273,29 @@ fn project_environment(activation: &Value) -> Result<String> {
                 .is_some_and(|byte| byte.is_ascii_uppercase() || byte == b'_')
             || !letters
                 .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
-            || ["SYSTEM_", "STUDIO_", "ADAM_", "LD_", "DYLD_", "GIT_"]
-                .iter()
-                .any(|prefix| name.starts_with(prefix))
+            || [
+                "SYSTEM_",
+                "STUDIO_",
+                "ADAM_",
+                "LD_",
+                "DYLD_",
+                "GIT_",
+                "OPENAI_",
+                "ANTHROPIC_",
+                "CLAUDE_",
+                "CODEX_",
+                "CURSOR_",
+                "OPENROUTER_",
+                "TUARA_",
+                "AWS_",
+                "GOOGLE_",
+                "VERTEX_",
+                "AZURE_",
+                "NODE_",
+                "PYTHON",
+            ]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
             || [
                 "PATH",
                 "HOME",

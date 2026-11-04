@@ -3,9 +3,29 @@ use super::*;
 use std::collections::BTreeMap;
 
 pub(super) fn delivery_name_allowed(name: &str) -> bool {
-    !["SYSTEM_", "STUDIO_", "ADAM_", "LD_", "DYLD_", "GIT_"]
-        .iter()
-        .any(|prefix| name.starts_with(prefix))
+    ![
+        "SYSTEM_",
+        "STUDIO_",
+        "ADAM_",
+        "LD_",
+        "DYLD_",
+        "GIT_",
+        "OPENAI_",
+        "ANTHROPIC_",
+        "CLAUDE_",
+        "CODEX_",
+        "CURSOR_",
+        "OPENROUTER_",
+        "TUARA_",
+        "AWS_",
+        "GOOGLE_",
+        "VERTEX_",
+        "AZURE_",
+        "NODE_",
+        "PYTHON",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix))
         && ![
             "PATH",
             "HOME",
