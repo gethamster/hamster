@@ -611,6 +611,10 @@ impl Supervisor {
                     latest.as_ref().is_none_or(|t| !self.alive(t)),
                     "The session is still working; inspect and steer after it finishes"
                 );
+                ensure!(
+                    !self.any_running()?,
+                    "One primary coding session is already running"
+                );
                 attempt = self.sync_session(attempt)?;
                 ensure!(
                     attempt.native_session_id.is_some(),
@@ -1105,5 +1109,38 @@ mod tests {
             )
             .unwrap();
         assert_eq!(later.inspect("att-l").unwrap()["state"], "interrupted");
+    }
+
+    #[tokio::test]
+    async fn steer_refuses_while_another_attempt_is_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        let s = Supervisor::at(&dir.path().join("coding"), &app, 3);
+        for id in ["att-a", "att-b"] {
+            let attempt = Attempt {
+                attempt_id: id.into(),
+                harness: Harness::Codex,
+                native_session_id: Some("t-1".into()),
+                turns: 1,
+            };
+            s.write(&s.attempt_dir(id).join("attempt.json"), &attempt)
+                .unwrap();
+        }
+        s.write(
+            &s.turn_path("att-b", 1),
+            &Turn {
+                pid: Some(std::process::id()),
+                generation: 3,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let err = s.steer("op-steer", "att-a", "more").await.unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "One primary coding session is already running"
+        );
+        assert_eq!(s.attempt("att-a").unwrap().turns, 1);
     }
 }
