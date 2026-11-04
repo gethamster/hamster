@@ -772,6 +772,14 @@ impl Owner {
                     .delete(authority, &record.name, sandbox)
                     .await?;
             }
+            for retained in &record.replaced {
+                let Ok(previous) = serde_json::from_value::<Record>(retained.clone()) else {
+                    continue;
+                };
+                if let (Some(id), Some(authority)) = (&previous.sandbox_id, &previous.authority) {
+                    self.placement.delete(authority, &previous.name, id).await?;
+                }
+            }
             self.store.remove(thread)?;
             self.store
                 .record(json!({"event": "retired", "threadId": thread,

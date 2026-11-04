@@ -301,9 +301,17 @@ impl SandboxBackendHandle for Handle {
             if options.abort.is_some_and(|abort| abort.is_cancelled()) {
                 return Err("OpenShell delete cancelled".into());
             }
-            self.remote.active().delete().await?;
-            if self.remote.promotion.active.get().is_some() {
-                self.remote.delete().await?;
+            let current = self.remote.active();
+            let id = current.id().await.ok().map(str::to_owned);
+            current.delete().await?;
+            if let Some(id) = id {
+                super::promotion::cleanup_source(
+                    &current.config,
+                    &sandbox_name(&current.config.workspace, &self.key),
+                    &id,
+                    current.identity()?,
+                )
+                .await?;
             }
             Ok(())
         })
