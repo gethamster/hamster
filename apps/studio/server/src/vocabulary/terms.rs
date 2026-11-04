@@ -610,7 +610,8 @@ pub async fn correct(
         note,
         capture_id: Some(&format!(
             "correction-{}",
-            support::digest(source).get(..16).unwrap_or("")
+            // One message may correct several terms: one capture per term.
+            support::digest(&format!("{source}#{id}")).get(..16).unwrap_or("")
         )),
     })?;
     let applied = Applied {
