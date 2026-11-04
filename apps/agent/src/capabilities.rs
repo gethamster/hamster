@@ -148,7 +148,7 @@ where
                             crate::delivery_tools::effect(name)
                                 .unwrap_or_else(|| capability_effect(capability))
                         ),
-                        "Tool group is unavailable"
+                        unavailable(name, capability)
                     );
                     let parsed: T = serde_json::from_value(input)?;
                     let mut args = serde_json::to_value(parsed)?;
@@ -157,7 +157,7 @@ where
                         let command: WorkspaceCommand = serde_json::from_value(args)?;
                         anyhow::ensure!(
                             groups.allows_effect(command.command.group(), command.command.effect()),
-                            "Command group is unavailable"
+                            unavailable(name, capability)
                         );
                         args = command.body();
                         args["threadId"] = JsonValue::String(command.thread_id);
@@ -165,16 +165,18 @@ where
                     let client = client(ctx.as_ref(), specialist)?;
                     let context = client.context().await?;
                     crate::guidance::register_client(&ctx.session().id, client.clone());
+                    // Definitions are stable for the conversation; current authority is
+                    // checked here, before dispatch, and again by Studio.
                     anyhow::ensure!(
                         context
                             .capabilities
                             .iter()
                             .any(|allowed| allowed == capability),
-                        "Capability is unavailable for this session"
+                        unavailable(name, capability)
                     );
                     anyhow::ensure!(
                         crate::delivery_tools::admitted(name, &context.capabilities),
-                        "Delivery action is unavailable for this session"
+                        unavailable(name, capability)
                     );
                     if name == "system_coding_session" {
                         crate::coding::execute(client, serde_json::from_value(args)?).await
@@ -220,6 +222,16 @@ where
             })
         }),
     ))
+}
+
+/// A refusal written for the model: what is missing, that nothing ran, and what to do.
+fn unavailable(name: &str, capability: &str) -> String {
+    format!(
+        "{name} is not available in this conversation right now: this session does not \
+         currently hold the `{capability}` permission. Nothing was executed. Do not retry \
+         it; continue with the tools you can use, or tell the member which permission is \
+         needed."
+    )
 }
 
 /// Anthropic requires an object root. A `oneOf` enum root is presented as the
@@ -275,8 +287,23 @@ fn object_root(schema: JsonValue) -> JsonValue {
     root
 }
 
+/// Admits a root session and registers its Studio transport for this turn's
+/// callbacks. Runs at every turn boundary, independent of tool definitions.
+pub async fn admit_root_session(auth: &SessionAuthContext, session: &str) -> anyhow::Result<()> {
+    crate::external_native::admit_root(auth, session).await?;
+    let client = StudioClient::from_session(auth, session)?;
+    // Fails closed when Studio no longer recognizes this session.
+    client.context().await?;
+    crate::guidance::register_client(session, client);
+    Ok(())
+}
+
 /// Native shims provide their specialist's fixed group ceiling. Studio supplies
 /// current operation authority, and handlers re-fetch it before every dispatch.
+///
+/// Chief's definitions come from its role (group ceiling and session identity),
+/// never live grants, so they stay byte-identical for a conversation and keep the
+/// prompt cache. A thread minion keeps Studio's live minion allowlist.
 pub async fn native_tools(
     auth: &SessionAuthContext,
     session: &str,
@@ -286,13 +313,16 @@ pub async fn native_tools(
     // Resolver callbacks do not contain a trusted parent. Root discovery can
     // query its exact binding; specialists publish only their fixed ceiling.
     // The handler has SessionInfo and registers/revalidates lineage before use.
-    let permitted = if specialist.is_none() {
+    let permitted = if specialist.is_none() && crate::minion::thread_minion() {
         crate::external_native::admit_root(auth, session).await?;
         let client = StudioClient::from_session(auth, session)?;
         let context = client.context().await?;
         crate::guidance::register_client(session, client.clone());
         Some(context.capabilities)
     } else {
+        if specialist.is_none() {
+            admit_root_session(auth, session).await?;
+        }
         None
     };
     let mut out = BTreeMap::new();
