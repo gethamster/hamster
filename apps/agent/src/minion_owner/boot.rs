@@ -303,6 +303,14 @@ fn project_environment(activation: &Value) -> Result<String> {
                 "ENV",
                 "BASH_ENV",
                 "CODEX_ACCOUNT_ID",
+                "HTTP_PROXY",
+                "HTTPS_PROXY",
+                "ALL_PROXY",
+                "NO_PROXY",
+                "SSL_CERT_FILE",
+                "SSL_CERT_DIR",
+                "REQUESTS_CA_BUNDLE",
+                "CURL_CA_BUNDLE",
             ]
             .contains(&name.as_str())
         {
@@ -442,6 +450,9 @@ mod tests {
             "GIT_AUTHOR_NAME",
             "HOME",
             "CODEX_ACCOUNT_ID",
+            "OPENAI_BASE_URL",
+            "HTTP_PROXY",
+            "SSL_CERT_FILE",
         ] {
             assert!(super::project_environment(&serde_json::json!({"projectVariables":{"schemaVersion":1,"values":{name:"override"}}})).is_err());
         }

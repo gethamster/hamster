@@ -33,6 +33,14 @@ pub(super) fn delivery_name_allowed(name: &str) -> bool {
             "ENV",
             "BASH_ENV",
             "CODEX_ACCOUNT_ID",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "NO_PROXY",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "REQUESTS_CA_BUNDLE",
+            "CURL_CA_BUNDLE",
         ]
         .contains(&name)
 }
