@@ -14,6 +14,8 @@ pub const SYSTEM_PLACEMENT_ACTOR: &str = "00000000-0000-4000-8000-000000000001";
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Authority {
+    #[serde(default)]
+    pub runtime: crate::openshell::runtime::Runtime,
     /// Thread starter, or [`SYSTEM_PLACEMENT_ACTOR`] for a team workspace.
     pub actor: String,
     pub organization: String,

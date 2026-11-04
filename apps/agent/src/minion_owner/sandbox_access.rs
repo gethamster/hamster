@@ -141,6 +141,7 @@ impl SandboxAccess {
             external_grant_id: None,
         };
         rpc.sandbox_id = id.map(str::to_owned);
+        rpc.runtime = authority.runtime;
         rpc
     }
 

@@ -173,8 +173,12 @@ fn compact(id: &str) -> String {
 }
 
 /// The Studio authorization context for a thread's environment.
-fn thread_authority(work: &Value) -> Result<Authority> {
+fn thread_authority(
+    work: &Value,
+    runtime: crate::openshell::runtime::Runtime,
+) -> Result<Authority> {
     Ok(Authority {
+        runtime,
         actor: text(work, "actorId")?.to_owned(),
         organization: text(work, "organizationId")?.to_owned(),
         conversation: text(work, "conversationId")?.to_owned(),
@@ -182,8 +186,12 @@ fn thread_authority(work: &Value) -> Result<Authority> {
 }
 
 /// A team workspace belongs to its project; System itself places it.
-fn workspace_authority(work: &Value) -> Result<Authority> {
+fn workspace_authority(
+    work: &Value,
+    runtime: crate::openshell::runtime::Runtime,
+) -> Result<Authority> {
     Ok(Authority {
+        runtime,
         actor: SYSTEM_PLACEMENT_ACTOR.to_owned(),
         organization: text(work, "organizationId")?.to_owned(),
         conversation: text(work, "projectId")?.to_owned(),
@@ -358,9 +366,9 @@ impl Owner {
             && record.authority.is_none()
         {
             let authority = if workspace {
-                workspace_authority(env)?
+                workspace_authority(env, self.config.runtime())?
             } else {
-                thread_authority(env)?
+                thread_authority(env, self.config.runtime())?
             };
             self.store.update(&key, |r| Record {
                 authority: Some(authority),
@@ -504,7 +512,7 @@ impl Owner {
                 Presence::Missing(_) => {}
             }
         }
-        let authority = thread_authority(env)?;
+        let authority = thread_authority(env, self.config.runtime())?;
         let prior = self.store.records.get(thread).cloned();
         self.unforward(thread).await;
         let record = match &prior {
@@ -646,7 +654,7 @@ impl Owner {
                 &Create {
                     name: &record.name,
                     template: &template,
-                    policy: &self.config.policy,
+                    policy: self.config.placement_policy(authority.runtime, false)?,
                     providers: &providers,
                     command: &[ENTRY],
                 },
@@ -986,8 +994,11 @@ impl Owner {
     ) -> Result<()> {
         let project = text(work, "projectId")?;
         let key = workspace_key(project);
-        let authority = workspace_authority(work)?;
-        let policy = self.config.workspace_policy.clone();
+        let authority = workspace_authority(work, self.config.runtime())?;
+        let policy = self
+            .config
+            .placement_policy(authority.runtime, true)?
+            .clone();
         // A failed or uncertain launch leaves the intended name and port in the
         // journal. Retry that allocation, reconciling a sandbox the launch created.
         let uncertain = prior

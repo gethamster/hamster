@@ -256,6 +256,8 @@ fn config(root: &Path, system: &str, identity: &Path) -> Config {
         sandbox_access_ca: None,
         policy: policy.clone(),
         workspace_policy: policy,
+        standard_policy: None,
+        standard_workspace_policy: None,
         model_provider: None,
         system_url: system.to_owned(),
         ingress_listen: "127.0.0.1:0".parse().unwrap(),

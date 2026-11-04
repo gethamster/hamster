@@ -5,6 +5,7 @@ mod network;
 use system_sandbox_network_profile as network_profile;
 mod preview;
 pub(crate) mod rpc;
+pub(crate) mod runtime;
 mod session;
 pub(crate) mod wire;
 pub use backend::OpenShellBackend;
