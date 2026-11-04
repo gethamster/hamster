@@ -40,6 +40,9 @@ pub struct InvocationKey {
     /// What distinguishes two reports of the same status: the pending requests, the answer
     /// or the error.
     pub detail: String,
+    /// What a working ask last reported doing.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub progress: String,
 }
 
 impl InvocationKey {
@@ -58,13 +61,19 @@ impl InvocationKey {
             "failed" => digest(&status["error"]),
             _ => String::new(),
         };
+        let progress = match status["progress"]["summary"].as_str() {
+            Some(summary) if name == "working" => digest(&json!(summary)),
+            _ => String::new(),
+        };
         Self {
             status: name,
             detail,
+            progress,
         }
     }
 
-    /// `completed`, `input_required` or `failed`, once per distinct report.
+    /// `completed`, `input_required` or `failed`, once per distinct report, and `progress`
+    /// when a tracked working ask reports something new.
     pub fn changes(previous: Option<&Self>, now: &Self) -> Vec<&'static str> {
         if previous == Some(now) {
             return Vec::new();
@@ -73,6 +82,11 @@ impl InvocationKey {
             "completed" => vec!["completed"],
             "input_required" => vec!["input_required"],
             "failed" => vec!["failed"],
+            _ if !now.progress.is_empty()
+                && previous.is_none_or(|before| before.progress != now.progress) =>
+            {
+                vec!["progress"]
+            }
             _ => Vec::new(),
         }
     }
@@ -128,6 +142,9 @@ pub struct ThreadKey {
     /// Questions waiting for an answer, by ID.
     pub questions: Vec<String>,
     pub results: usize,
+    /// What a running thread last reported.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub progress: String,
 }
 
 impl ThreadKey {
@@ -140,6 +157,12 @@ impl ThreadKey {
             state: status["state"].as_str().unwrap_or("queued").to_owned(),
             questions,
             results: status["results"].as_array().map_or(0, Vec::len),
+            progress: match status["progress"].as_str() {
+                Some(text) if !text.is_empty() && status["state"] == "running" => {
+                    digest(&json!(text))
+                }
+                _ => String::new(),
+            },
         }
     }
 
@@ -149,6 +172,7 @@ impl ThreadKey {
             state: "queued".into(),
             questions: Vec::new(),
             results: 0,
+            progress: String::new(),
         };
         let before = previous.unwrap_or(&queued);
         let mut out = Vec::new();
@@ -164,6 +188,9 @@ impl ThreadKey {
                 "failed" => out.push("failed"),
                 _ => {}
             }
+        }
+        if out.is_empty() && !now.progress.is_empty() && now.progress != before.progress {
+            out.push("progress");
         }
         out
     }
@@ -183,7 +210,7 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
     let (progress, cut) = truncated(status["progress"].as_str().unwrap_or_default());
     let questions: Vec<Value> = open_questions(status)
         .map(|q| {
-            let mut question = json!({"id": q["id"], "question": q["question"]});
+            let mut question = json!({"id": q["id"], "question": q["question"], "respondentId": q["respondentId"]});
             truncate_field(&mut question, "question");
             question
         })
@@ -229,9 +256,158 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
     data
 }
 
+/// A plain-language line for the person and the System call that acts on the change, for
+/// receivers that hand events to an agent (a Grok routine, a Cursor automation). Built only
+/// from the change and IDs, never from agent-written text.
+pub fn guide(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> (String, String) {
+    let first_key = |field: &str| {
+        data[field]
+            .as_object()
+            .and_then(|map| map.keys().next().cloned())
+    };
+    if event == super::DISCOVERY_UPDATED {
+        let ask = data["invocationId"].as_str().unwrap_or_default();
+        return match change {
+            "input_required" => (
+                "The Discovery agent needs your input to continue.".into(),
+                match first_key("inputRequests") {
+                    Some(request) => format!(
+                        "update discovery/{ask}/requests/{request} with the person's answer as body"
+                    ),
+                    None => format!("read discovery/{ask}/requests"),
+                },
+            ),
+            "completed" => (
+                "The Discovery agent answered your ask.".into(),
+                format!("read discovery/{ask}"),
+            ),
+            "failed" => (
+                "Your Discovery agent ask failed.".into(),
+                format!("read discovery/{ask}"),
+            ),
+            _ => (
+                "The Discovery agent is still working on your ask.".into(),
+                format!("read discovery/{ask}"),
+            ),
+        };
+    }
+    let thread = data["threadId"].as_str().unwrap_or_default();
+    let read = format!("read threads/{thread}");
+    let mine = data["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|q| q["respondentId"].as_str() == Some(actor.to_string().as_str()));
+    match change {
+        // Only the asked respondent can answer; a teammate's question is news, not a task.
+        "question" => match mine.and_then(|q| q["id"].as_str()) {
+            Some(question) => (
+                "A delivery thread asked you a question that needs your answer.".into(),
+                format!(
+                    "update threads/{thread}/questions/{question}?key=<key> with the person's answer as body"
+                ),
+            ),
+            None => (
+                "A delivery thread asked a teammate a question.".into(),
+                read,
+            ),
+        },
+        "started" => ("A delivery thread started work.".into(), read),
+        "progress" => ("A delivery thread reported progress.".into(), read),
+        "ready" => (
+            "A delivery thread is ready for the next message.".into(),
+            format!("message threads/{thread}?key=<key> with the next instruction as body"),
+        ),
+        "blocked" => (
+            "A delivery thread is blocked on a delivery that needs a retry.".into(),
+            match data["deliveries"]
+                .as_array()
+                .and_then(|d| d.first())
+                .and_then(|d| d["id"].as_str())
+            {
+                Some(delivery) => {
+                    format!("create threads/{thread}/deliveries/{delivery}/retries?key=<key>")
+                }
+                None => read,
+            },
+        ),
+        "completed" => ("A delivery thread completed.".into(), read),
+        _ => ("A delivery thread failed.".into(), read),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_is_a_change_only_while_working() {
+        let running = |text: &str| {
+            let status = json!({"state":"running","progress":text});
+            ThreadKey::of(&status)
+        };
+        let (first, second) = (running("Reading"), running("Writing"));
+        assert_eq!(ThreadKey::changes(None, &first), vec!["started"]);
+        assert_eq!(ThreadKey::changes(Some(&first), &second), vec!["progress"]);
+        assert!(ThreadKey::changes(Some(&second), &second).is_empty());
+        let waiting = ThreadKey::of(&json!({"state":"waiting","progress":"Writing"}));
+        assert!(
+            waiting.progress.is_empty(),
+            "only a running thread reports progress"
+        );
+        let working = |summary: &str| {
+            let status = json!({"status":"working","progress":{"summary":summary}});
+            InvocationKey::of(&status)
+        };
+        assert_eq!(
+            InvocationKey::changes(None, &working("a")),
+            vec!["progress"]
+        );
+        assert!(InvocationKey::changes(Some(&working("a")), &working("a")).is_empty());
+        let stored: ThreadKey =
+            serde_json::from_str(r#"{"state":"running","questions":[],"results":0}"#).unwrap();
+        assert_eq!(
+            stored,
+            ThreadKey::of(&json!({"state":"running"})),
+            "keys stored before progress still compare"
+        );
+    }
+
+    #[test]
+    fn guidance_names_the_call_only_for_the_person_asked() {
+        let (me, thread, ask) = (
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4(),
+        );
+        let data = json!({"threadId": thread, "questions": [{"id":"q1","respondentId": uuid::Uuid::new_v4()},{"id":"q2","respondentId": me}]});
+        let (_, next) = guide(super::super::THREAD_UPDATED, "question", &data, me);
+        assert_eq!(
+            next,
+            format!(
+                "update threads/{thread}/questions/q2?key=<key> with the person's answer as body"
+            )
+        );
+        let (summary, next) = guide(
+            super::super::THREAD_UPDATED,
+            "question",
+            &data,
+            uuid::Uuid::new_v4(),
+        );
+        assert_eq!(
+            (summary.as_str(), next),
+            (
+                "A delivery thread asked a teammate a question.",
+                format!("read threads/{thread}")
+            )
+        );
+        let data = json!({"invocationId": ask, "inputRequests": {"r1": {}}});
+        let (_, next) = guide(super::super::DISCOVERY_UPDATED, "input_required", &data, me);
+        assert_eq!(
+            next,
+            format!("update discovery/{ask}/requests/r1 with the person's answer as body")
+        );
+    }
 
     #[test]
     fn an_invocation_reports_each_distinct_outcome_once() {

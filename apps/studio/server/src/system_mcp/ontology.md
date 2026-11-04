@@ -137,6 +137,20 @@ Each change returns a receipt: `factId`, `version`, `outcome` (`created`, `updat
 `restored`, `forgotten`, …) and a `citation`. System also consolidates what the person says in
 their private conversations in the background; that needs nothing from you.
 
+## help
+
+What this connection's client needs to hear from System while work runs: when a thread or
+Discovery ask needs the person's answer, makes progress, finishes or fails.
+
+| Verb | Path | Body | What it does |
+|---|---|---|---|
+| read | `help` | none | Your client, the event webhooks this connection holds, and the steps that let it receive events. |
+
+A client that supports MCP Events subscribes itself (`events/subscribe`). Any other client,
+such as a Grok routine, gets events once the person adds its webhook in Studio settings.
+Each event's `data.summary` is a line to tell the person and `data.next` is the call that
+acts on it.
+
 ## Errors
 
 | code | Meaning | Do |

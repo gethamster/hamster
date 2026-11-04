@@ -143,6 +143,25 @@ Set the same slot for every command of that stack, for example
 `SUPABUILD_DEV_SLOT=1 cargo dev reset`. A command touches only its own slot's
 processes, containers, volumes and sandboxes.
 
+### Reaching the stack from hosted MCP clients
+
+ChatGPT, Grok and other hosted clients connect to the System MCP from their own
+clouds, and MCP Events webhooks only go to public HTTPS receivers. To test them
+against a local stack, put the web port behind an HTTPS tunnel and give the
+stack that origin:
+
+```sh
+cloudflared tunnel --url http://127.0.0.1:28765 --http-host-header localhost:28765
+SUPABUILD_DEV_PUBLIC_ORIGIN=https://<name>.trycloudflare.com cargo dev
+```
+
+Use the slot's web port (`28765` plus N×1000). Studio, its OAuth metadata and
+the MCP resource (`<origin>/mcp`) then use the tunnel origin, and each start
+updates the identity service's sign-in redirects to match. `--http-host-header`
+keeps the web dev server's host check satisfied. Only a bare `https://` origin
+is accepted; anything else falls back to `http://localhost`. A quick tunnel's
+name changes each time it starts, so restart the stack with the new origin.
+
 ## Installation commands
 
 From the repository root, run `cargo run --locked --bin system -- --help`. Installed commands retain their existing behavior. `system resources export DIRECTORY` exports the embedded Compose, Helm, and example resources without needing a checkout. Private installation state must remain outside the entire source checkout.

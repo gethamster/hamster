@@ -9,6 +9,7 @@ import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { ClaudeGlyph, GrokGlyph, OpenAIGlyph } from './components/brand-glyphs';
 import { Choice, Field } from './admin/AdminControls';
+import { AgentWebhook } from './AgentWebhook';
 import {
   createAgentAccess, loadAgentConnections, reconnectAgentAccess, revokeAgentAccess,
   type AgentAccess, type AgentConnection, type AgentConnectionsData, type AgentProvider,
@@ -32,6 +33,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const [webhookFor, setWebhookFor] = useState<string | null>(null);
   const mounted = useRef(false);
   const mutating = useRef(false);
   const loadGeneration = useRef(0);
@@ -121,10 +123,12 @@ export function AgentConnections({ orgId }: { orgId: string }) {
         </div>}
       </div>}
       {!adding && <DividedList>{data.connections.filter(connection => connection.orgId === orgId).map(connection => <DetailRow key={connection.id} icon={providers.find(item => item.value === data.oauthClients.find(client => client.clientId === connection.clientId)?.provider)?.glyph ?? <Plug size={16} />} title={connection.label} meta={`${statuses[connection.status]} · ${connection.projectName}`} actions={connection.status !== 'revoked' && <>
+        {connection.status !== 'expired' && <Button variant="secondary" size="sm" disabled={busy} aria-expanded={webhookFor === connection.id} onClick={() => { setConfirm(null); setWebhookFor(webhookFor === connection.id ? null : connection.id); }}>Webhook</Button>}
         {connection.clientId === 'other' && <Button variant="secondary" size="sm" disabled={busy || !data.mcpUrl} onClick={() => { setAccess(null); setConfirm({ connection, action: 'reconnect' }); }}>Reconnect</Button>}
         <Button variant="secondary" size="sm" disabled={busy} onClick={() => { setAccess(null); setConfirm({ connection, action: 'revoke' }); }}>Revoke</Button>
       </>}>
         {connection.lastUsedAt && <p className="text-sm text-muted-foreground">Last used {new Date(connection.lastUsedAt).toLocaleString()}</p>}
+        {webhookFor === connection.id && <AgentWebhook connectionId={connection.id} onClose={() => setWebhookFor(null)} />}
         {confirm?.connection.id === connection.id && <div className="grid gap-3 text-sm">
           <p>{confirm.action === 'reconnect' ? 'Replace this connection’s token? Its previous token will stop working.' : 'Revoke this agent’s access to the project?'}</p>
           <div className="flex flex-wrap gap-2"><Button size="sm" variant={confirm.action === 'revoke' ? 'destructive' : 'secondary'} disabled={busy} onClick={() => void act(async () => {

@@ -16,6 +16,8 @@ pub struct Subscription {
     pub arguments: Value,
     pub url: String,
     pub secret: String,
+    /// Sent as the `Authorization` header (Studio-configured webhooks only).
+    pub auth_header: Option<String>,
     pub observed_through: DateTime<Utc>,
 }
 
@@ -84,7 +86,7 @@ pub async fn live(pool: &PgPool) -> AppResult<(DateTime<Utc>, Vec<Subscription>)
         .execute(pool)
         .await?;
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
-    let rows = sqlx::query("SELECT id,grant_id,event,arguments,url,secret,observed_through FROM mcp_event_subscriptions ORDER BY grant_id,id")
+    let rows = sqlx::query("SELECT id,grant_id,event,arguments,url,secret,auth_header,observed_through FROM mcp_event_subscriptions ORDER BY grant_id,id")
         .fetch_all(pool)
         .await?;
     let subscriptions = rows
@@ -96,10 +98,96 @@ pub async fn live(pool: &PgPool) -> AppResult<(DateTime<Utc>, Vec<Subscription>)
             arguments: row.get("arguments"),
             url: row.get("url"),
             secret: row.get("secret"),
+            auth_header: row.get("auth_header"),
             observed_through: row.get("observed_through"),
         })
         .collect();
     Ok((now, subscriptions))
+}
+
+/// One Studio-configured webhook: the same URL, header and secret for each chosen event.
+pub struct StudioWebhook<'a> {
+    pub url: &'a str,
+    pub auth_header: Option<&'a str>,
+    pub secret: &'a str,
+    pub events: &'a [&'a str],
+}
+
+/// Replace the grant's Studio-configured webhook (`None` removes it). Durable: it ends with
+/// the connection, not on a timer. Client subscriptions are untouched.
+pub async fn replace_studio(
+    pool: &PgPool,
+    grant_id: Uuid,
+    webhook: Option<StudioWebhook<'_>>,
+) -> AppResult<bool> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("mcp-event-subscriptions:{grant_id}"))
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio'")
+        .bind(grant_id)
+        .execute(&mut *tx)
+        .await?;
+    if let Some(webhook) = webhook {
+        let held: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM mcp_event_subscriptions WHERE grant_id=$1")
+                .bind(grant_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        if held + webhook.events.len() as i64 > PER_GRANT {
+            return Ok(false);
+        }
+        // Hashing the origin in keeps a Studio subscription's ID apart from a client's.
+        let origin = serde_json::json!({"origin": "studio"});
+        for event in webhook.events {
+            let id = super::subscription_id(grant_id, webhook.url, event, &origin);
+            sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,auth_header,expires_at) VALUES($1,$2,$3,'{}',$4,$5,'studio',$6,NULL)")
+                .bind(id).bind(grant_id).bind(event).bind(webhook.url).bind(webhook.secret).bind(webhook.auth_header)
+                .execute(&mut *tx).await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// The grant's Studio-configured webhook: its URL, whether it sends a header, and its events.
+pub async fn studio(
+    pool: &PgPool,
+    grant_id: Uuid,
+) -> AppResult<Option<(String, bool, Vec<String>)>> {
+    let rows: Vec<(String, bool, String)> = sqlx::query_as("SELECT url,auth_header IS NOT NULL,event FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio' ORDER BY event")
+        .bind(grant_id)
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.first().map(|(url, header, _)| {
+        (
+            url.clone(),
+            *header,
+            rows.iter().map(|(_, _, event)| event.clone()).collect(),
+        )
+    }))
+}
+
+/// Every subscription the grant holds, for `read help`: (event, origin, URL).
+pub async fn held(pool: &PgPool, grant_id: Uuid) -> AppResult<Vec<(String, String, String)>> {
+    Ok(sqlx::query_as("SELECT event,origin,url FROM mcp_event_subscriptions WHERE grant_id=$1 AND (expires_at IS NULL OR expires_at>now()) ORDER BY origin,event")
+        .bind(grant_id)
+        .fetch_all(pool)
+        .await?)
+}
+
+/// The key a subscription last recorded for one resource, and when.
+pub async fn previous(
+    pool: &PgPool,
+    subscription: &str,
+    resource: Uuid,
+) -> AppResult<Option<(String, DateTime<Utc>)>> {
+    Ok(sqlx::query_as("SELECT state_key,observed_at FROM mcp_event_observations WHERE subscription_id=$1 AND resource_id=$2")
+        .bind(subscription)
+        .bind(resource)
+        .fetch_optional(pool)
+        .await?)
 }
 
 pub async fn observed_through(pool: &PgPool, id: &str, at: DateTime<Utc>) -> AppResult<()> {

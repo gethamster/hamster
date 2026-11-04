@@ -145,7 +145,8 @@ fn effect(operation: &str) -> Effect {
         | "knowledge.neighbors"
         | "knowledge.context"
         | "memory.recall"
-        | "memory.search" => Effect::Read,
+        | "memory.search"
+        | "help.get" => Effect::Read,
         "chief.start" | "team.message" | "team.retry" => Effect::StartsAgentWork,
         "team.answer" | "chief.update" => Effect::ResumesAgentWork,
         "chief.cancel" => Effect::Cancels,
@@ -541,6 +542,7 @@ fn each_path_and_verb_runs_its_studio_operation() {
             "knowledge.context",
             json!({"request":"Add saved carts.","seeds":[D]}),
         ),
+        (Verb::Read, "help".into(), None, "help.get", json!({})),
         (
             Verb::Read,
             "memory?limit=20".into(),
