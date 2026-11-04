@@ -104,6 +104,17 @@ pub(crate) async fn complete(
     bytes: u64,
     usage: Option<(u64, u64)>,
 ) {
+    if let Some(usage) = usage
+        && tenant.connections.iter().any(|c| {
+            c.id == lease.connection_id
+                && c.revision == lease.connection_revision
+                && c.platform_funded
+        })
+        && let Some(billing) = &tenant.billing
+        && billing.receipt(lease, usage).await.is_err()
+    {
+        tracing::warn!(call_id=%lease.call_id,"Hosted inference accounting requires reconciliation");
+    }
     let receipt = Completion {
         binding: lease.binding(),
         outcome,

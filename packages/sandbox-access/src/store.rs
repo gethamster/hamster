@@ -455,6 +455,29 @@ impl Store {
             &serde_json::to_vec(&records)?,
         )
     }
+    /// Persist the admission gate independently of workspace enrollment.
+    pub fn set_compute_suspended(&self, tenant: &str, suspended: bool) -> anyhow::Result<()> {
+        ensure!(self.binding(tenant)?.is_some(), "workspace is not enrolled");
+        atomic_write(
+            &self.root.join(format!(
+                "compute-{}.json",
+                hex::encode(Sha256::digest(tenant.as_bytes()))
+            )),
+            &serde_json::to_vec(&suspended)?,
+        )
+    }
+    /// Missing gates are allowed; corrupt gates fail closed at callers.
+    pub fn compute_suspended(&self, tenant: &str) -> anyhow::Result<bool> {
+        let path = self.root.join(format!(
+            "compute-{}.json",
+            hex::encode(Sha256::digest(tenant.as_bytes()))
+        ));
+        match fs::read(path) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
     /// Remove registration only after the gateway confirms deletion.
     pub fn remove(&self, tenant: &str) -> anyhow::Result<()> {
         atomic_write(
