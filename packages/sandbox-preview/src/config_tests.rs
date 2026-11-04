@@ -313,3 +313,125 @@ fn runtime_workload_pins_are_matched_as_complete_tuples() {
         .remove("docker_workload_template_version");
     assert!(load(directory.path(), &value).is_err());
 }
+
+fn owner_pin(template: &str, digit: &str, version: &str) -> Value {
+    json!({"sandbox_image":format!("registry.test/{template}@sha256:{}",digit.repeat(64)),
+        "workload_template":template,"workload_template_version":version})
+}
+
+#[test]
+fn owner_previews_require_an_exact_enrolled_image_template_and_version() {
+    use crate::backend::{Target, verify_sandbox};
+    use crate::proto::openshell::{datamodel::v1::ObjectMeta, v1::*};
+    let directory = tempfile::tempdir().expect("fixture directory");
+    let mut value = input(directory.path());
+    let pins = vec![
+        owner_pin("thread-minion", "b", "2"),
+        owner_pin("thread-minion", "c", "3"),
+        owner_pin("team-workspace", "d", "4"),
+        owner_pin("team-workspace", "e", "5"),
+    ];
+    value["tenants"][0]["owner_workloads"] = json!(pins);
+    let config = load(directory.path(), &value).expect("owner enrollment");
+    let tenant = config.tenant("tenant-a.tryhamster.dev").expect("tenant");
+    let id = uuid::Uuid::new_v4();
+    let target = Target {
+        actor: uuid::Uuid::new_v4(),
+        organization: uuid::Uuid::new_v4(),
+        conversation: uuid::Uuid::new_v4(),
+        sandbox: "owner-work".into(),
+        port: 8080,
+    };
+    for pin in &pins {
+        let image = pin["sandbox_image"].as_str().expect("image");
+        let template = pin["workload_template"].as_str().expect("template");
+        let version = pin["workload_template_version"].as_str().expect("version");
+        let sandbox = Sandbox {
+            metadata: Some(ObjectMeta {
+                id: id.to_string(),
+                name: target.sandbox.clone(),
+                workspace: tenant.workspace.clone(),
+                labels: std::collections::HashMap::from([(
+                    "system.horde.sh/conversation".into(),
+                    target.conversation.to_string(),
+                )]),
+                ..Default::default()
+            }),
+            spec: Some(SandboxSpec {
+                template: Some(SandboxTemplate {
+                    image: image.into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            status: Some(SandboxStatus {
+                phase: SandboxPhase::Ready as i32,
+                ..Default::default()
+            }),
+            created_from_workload_template: Some(SandboxWorkloadTemplateProvenance {
+                name: template.into(),
+                resource_version: version.into(),
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            verify_sandbox(&tenant, &target, &sandbox).expect("enrolled owner"),
+            id
+        );
+        for (other_template, other_version) in [
+            (template, "1"),
+            ("system-agent", version),
+            ("foreign", version),
+        ] {
+            let mut changed = sandbox.clone();
+            changed.created_from_workload_template = Some(SandboxWorkloadTemplateProvenance {
+                name: other_template.into(),
+                resource_version: other_version.into(),
+            });
+            assert!(verify_sandbox(&tenant, &target, &changed).is_err());
+        }
+        let mut other_workspace = sandbox.clone();
+        other_workspace
+            .metadata
+            .as_mut()
+            .expect("metadata")
+            .workspace = "tenant-b".into();
+        assert!(verify_sandbox(&tenant, &target, &other_workspace).is_err());
+    }
+    assert!(tenant.workload_matches(&tenant.image, "system-agent", "1"));
+    assert!(!tenant.workload_matches(
+        &pins[0]["sandbox_image"].as_str().expect("image"),
+        "thread-minion",
+        "3"
+    ));
+}
+
+#[test]
+fn owner_workload_enrollment_rejects_unknown_incomplete_or_unpinned_tuples() {
+    let directory = tempfile::tempdir().expect("fixture directory");
+    let base = input(directory.path());
+    for pin in [
+        json!({}),
+        owner_pin("foreign", "b", "1"),
+        owner_pin("system-agent", "b", "1"),
+        owner_pin("team-workspace", "b", "0"),
+        owner_pin("team-workspace", "b", "01"),
+        owner_pin("team-workspace", "z", "1"),
+        json!({"sandbox_image":"registry.test/owner:latest","workload_template":"team-workspace","workload_template_version":"1"}),
+        json!({"sandbox_image":format!("registry.test/owner@sha256:{}","b".repeat(64)),"workload_template":"team-workspace","workload_template_version":"1","gateway_endpoint":"https://foreign.invalid"}),
+    ] {
+        let mut value = base.clone();
+        value["tenants"][0]["owner_workloads"] = json!([pin]);
+        assert!(load(directory.path(), &value).is_err());
+    }
+    for pins in [
+        vec![owner_pin("team-workspace", "b", "1"); 2],
+        (1..=5)
+            .map(|version| owner_pin("team-workspace", "b", &version.to_string()))
+            .collect(),
+    ] {
+        let mut value = base.clone();
+        value["tenants"][0]["owner_workloads"] = json!(pins);
+        assert!(load(directory.path(), &value).is_err());
+    }
+}

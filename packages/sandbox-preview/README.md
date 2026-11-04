@@ -56,11 +56,13 @@ tenant. Each entry has `sandbox_image`, `workload_template`, and
 positive template version from operator-owned Access placement records. For example:
 
 ```json
-"owner_workloads": [{
-  "sandbox_image": "<qualified normal owner image@sha256:digest>",
-  "workload_template": "team-workspace",
-  "workload_template_version": "1"
-}]
+{
+  "owner_workloads": [{
+    "sandbox_image": "<qualified normal owner image@sha256:digest>",
+    "workload_template": "team-workspace",
+    "workload_template_version": "1"
+  }]
+}
 ```
 
 Omitting this optional list preserves existing enrollment. Every owner entry is
@@ -145,7 +147,10 @@ cookie. It sends that single cookie to the tenant's fixed pinned-TLS
 the exact conversation through the existing Studio API. It then asks
 `/internal/sandbox/authorize` for **execute** permission on that conversation,
 actual project and bound sandbox. Read permission alone is insufficient. The
-tenant service credential never substitutes a System actor.
+tenant service credential never substitutes a System actor. Current dedicated
+Studio identity sessions are accepted independently of the legacy
+`federationMode` bridge hint; pinned TLS, the authenticated actor, CSRF token and
+organization membership remain required.
 
 An authenticated access-proxy `GetSandbox` verifies workspace, conversation label,
 Ready state, immutable UUID, guest image and workload-template provenance. Every

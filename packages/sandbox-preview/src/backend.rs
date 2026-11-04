@@ -179,9 +179,6 @@ impl Backend for LiveBackend {
             })
             .ok_or_else(Error::denied)?
             .to_owned();
-        if value["federationMode"] != "tenant" {
-            return Err(Error::denied());
-        }
         let organizations: Vec<Organization> =
             serde_json::from_value(value["organizations"].clone()).map_err(|_| Error::denied())?;
         if organizations.len() > 200
