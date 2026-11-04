@@ -4,9 +4,12 @@ import base64
 import hashlib
 import importlib.util
 import json
+import contextlib
+import io
+import os
 from pathlib import Path
-import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -82,6 +85,96 @@ class MirrorPlanTests(unittest.TestCase):
             install.write_text("script")
             with self.assertRaisesRegex(ValueError, "share a public release path"):
                 mirror.release_plan(catalog, b"catalog", b"signature", key, install)
+
+    def test_gcs_commands_cannot_write(self):
+        for command in (
+            ["gcloud", "storage", "cp", "local.bin", "gs://bucket/object"],
+            ["gcloud", "storage", "cp", "gs://bucket/source", "gs://bucket/object"],
+            ["gcloud", "storage", "rm", "gs://bucket/object"],
+            ["gcloud", "storage", "mv", "gs://bucket/source", "gs://bucket/object"],
+        ):
+            with self.subTest(command=command), self.assertRaisesRegex(ValueError, "GCS"):
+                mirror.require_gcs_read(command)
+
+    def test_accepted_channel_mirror_never_promotes_or_writes_gcs(self):
+        artifact_bytes = b"signed artifact"
+        catalog = {"tracks": {"general-release": {
+            "release_id": "v1",
+            "targets": {},
+            "components": {"system-helper": {"artifacts": {"local-linux-x86_64": artifact(
+                "gs://test-system-artifacts/releases/v1/system.tar.gz", artifact_bytes)}}},
+        }}}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            private, public, install = root / "private.pem", root / "public.pem", root / "install.sh"
+            install.write_text("#!/bin/sh\n")
+            subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", private],
+                           check=True, capture_output=True)
+            subprocess.run(["openssl", "pkey", "-in", private, "-pubout", "-out", public],
+                           check=True, capture_output=True)
+            payload = json.dumps(catalog).encode()
+            signature = subprocess.check_output(["openssl", "dgst", "-sha256", "-sign", private], input=payload)
+            envelope = json.dumps({"schema_version": 1, "key_id": "test",
+                                   "payload": base64.b64encode(payload).decode(),
+                                   "signature": base64.b64encode(signature).decode()}).encode()
+            commands = []
+            real_run = subprocess.run
+
+            def check_output(command, **kwargs):
+                commands.append(command)
+                if command[:3] == ["gcloud", "storage", "cat"]:
+                    return envelope
+                if command[:3] == ["gcloud", "secrets", "versions"]:
+                    return json.dumps({
+                        "account_id": mirror.R2_ACCOUNT_ID, "access_key_id": "access",
+                        "secret_access_key": "secret", "bucket": mirror.R2_BUCKET,
+                        "endpoint": mirror.R2_ENDPOINT,
+                    })
+                raise AssertionError(command)
+
+            def run(command, **kwargs):
+                commands.append(command)
+                if command[0] == "openssl":
+                    return real_run(command, **kwargs)
+                if command[:3] == ["gcloud", "storage", "cp"]:
+                    mirror.require_gcs_read(command)
+                    Path(command[4]).write_bytes(artifact_bytes)
+                    return subprocess.CompletedProcess(command, 0)
+                raise AssertionError(command)
+
+            uploaded = []
+            with mock.patch.object(mirror.subprocess, "check_output", side_effect=check_output), \
+                 mock.patch.object(mirror.subprocess, "run", side_effect=run), \
+                 mock.patch.object(mirror, "s3_request", side_effect=lambda *args, **kwargs: uploaded.append(args) or 200), \
+                 mock.patch.object(sys, "argv", ["mirror", "--from-accepted-channel", "--public-key", str(public),
+                                                 "--install-script", str(install)]), \
+                 mock.patch.dict(os.environ, {"SYSTEM_PROJECT_ID": "test-platform",
+                                              "SYSTEM_ARTIFACT_BUCKET": "test-system-artifacts"}):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    mirror.main()
+        self.assertIn(("gcloud", "storage", "cat", "gs://test-system-artifacts/channels/tracks.json"),
+                      [tuple(command[:4]) for command in commands])
+        self.assertIn("releases/v1/system.tar.gz", [call[2] for call in uploaded])
+        self.assertTrue({"channels/tracks.json", "channels/tracks.json.sig", "keys/release-public-key.pem", "install.sh"}
+                        .issubset({call[2] for call in uploaded}))
+        for command in commands:
+            self.assertNotIn(command[2] if len(command) > 2 else "", {"rm", "mv", "rsync", "cycle", "sign"})
+            self.assertFalse(any(str(argument).startswith("gs://") and command[2:3] == ["cp"] and index > 3
+                                 for index, argument in enumerate(command)))
+            self.assertFalse(any(name in command for name in (
+                "release-track-automation.py", "publish-tracks.py", "gh")))
+
+    def test_mirror_workflow_is_scheduled_without_promotion(self):
+        workflow = (ROOT / ".github/workflows/release-tracks.yml").read_text()
+        reconcile, mirror_job = workflow.split("\n  mirror:\n", 1)
+        self.assertIn("cron: '*/15 * * * *'", workflow)
+        self.assertNotIn("SYSTEM_RELEASE_AUTOMATION_ENABLED", mirror_job)
+        for forbidden in ("release-track-automation.py", "publish-tracks.py", "permission-contents: write",
+                          "permission-pull-requests", "gcloud storage cp", "gcloud storage rm"):
+            self.assertNotIn(forbidden, mirror_job)
+        self.assertIn("mirror-public-releases.py --from-accepted-channel", mirror_job)
+        self.assertIn("github.event.schedule != '*/15 * * * *'", reconcile)
+        self.assertIn("inputs.mirror_only != true", reconcile)
 
 
 class InstallScriptTests(unittest.TestCase):
