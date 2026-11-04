@@ -97,6 +97,20 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
     assert_eq!(result["configuration"]["source"]["branch"], "main");
     assert!(!result.to_string().contains("PRIVATE_REFERENCE"));
     assert!(!result.to_string().contains("managed-fixture"));
+    let unchanged = serde_json::from_value::<mutations::Input>(
+        json!({"mode":"build_only","recipe":"release.json","platform":"linux/amd64","requiredChecks":["test"],"expectedRevision":1}),
+    )?;
+    assert_eq!(
+        mutations::save(
+            State(state.clone()),
+            user,
+            Path((org, project)),
+            Json(unchanged)
+        )
+        .await?
+        .0["revision"],
+        1
+    );
     let input = |revision| {
         serde_json::from_value::<mutations::Input>(json!({"mode":"build_only","recipe":"ci/release.json","platform":"linux/amd64","requiredChecks":["test"],"expectedRevision":revision})).unwrap()
     };

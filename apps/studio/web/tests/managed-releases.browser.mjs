@@ -40,12 +40,14 @@ await page.route('**/api/v1/admin/organizations/org-1/projects/*/releases**', ro
 try{
  await page.goto(`${server.resolvedUrls.local[0]}tests/managed-releases.html`);
  await page.getByLabel('Recipe',{exact:true}).waitFor();
+ assert.equal(await page.getByRole('button',{name:'Save settings',exact:true}).isDisabled(),true);
  await page.getByRole('combobox',{name:'Managed Releases',exact:true}).click();
  await page.getByRole('option',{name:'Build only',exact:true}).click();
  await page.getByLabel('Recipe',{exact:true}).fill('ci/release.json');
  await page.getByLabel('Required checks',{exact:true}).fill('test, lint');
  await page.getByRole('button',{name:'Save settings',exact:true}).click();
  await page.getByText('Release settings saved.',{exact:true}).waitFor();
+ assert.equal(await page.getByRole('button',{name:'Save settings',exact:true}).isDisabled(),true);
  assert.equal(configuration.mode,'build_only');
  assert.equal(configuration.recipe,'ci/release.json');
  assert.deepEqual(configuration.requiredChecks,['test','lint']);
