@@ -155,12 +155,17 @@ cloudflared tunnel --url http://127.0.0.1:28765 --http-host-header localhost:287
 SUPABUILD_DEV_PUBLIC_ORIGIN=https://<name>.trycloudflare.com cargo dev
 ```
 
-Use the slot's web port (`28765` plus N×1000). Studio, its OAuth metadata and
-the MCP resource (`<origin>/mcp`) then use the tunnel origin, and each start
-updates the identity service's sign-in redirects to match. `--http-host-header`
-keeps the web dev server's host check satisfied. Only a bare `https://` origin
-is accepted; anything else falls back to `http://localhost`. A quick tunnel's
-name changes each time it starts, so restart the stack with the new origin.
+Use the slot's web port (`28765` plus N×1000). Studio, its OAuth metadata, the
+MCP resource (`<origin>/mcp`) and the identity service's sign-in redirects then
+use the tunnel origin. `--http-host-header` keeps the web dev server's host
+check satisfied. Only a bare `https://` origin is accepted; anything else falls
+back to `http://localhost`.
+
+A slot keeps the origin it was first started with: the identity service refuses
+to start with a different one ("studio_origin differs from the persisted
+installation"). A quick tunnel's name changes every time it starts, so keep the
+tunnel running for the whole test, or start a fresh slot with the new origin.
+A named Cloudflare tunnel gives a stable hostname that survives restarts.
 
 ## Installation commands
 

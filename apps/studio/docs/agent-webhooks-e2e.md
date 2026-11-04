@@ -35,8 +35,10 @@ Open the tunnel URL and sign in as the founder. Before you start any work, go to
 `localhost` port). A thread that starts before the subscription is connected cannot code
 until its workspace is suspended and woken.
 
-A quick tunnel's name changes every time it starts. When it changes, restart the stack
-with the new origin and reconnect both clients.
+A slot keeps the origin it was first started with. A quick tunnel's name changes every
+time it starts, so keep `cloudflared` running for the whole test. If it stops, start a
+fresh slot with the new origin (the old slot's identity service refuses a different
+one), connect the Claude subscription again and reconnect both clients.
 
 ## 2. Connect Grok Bot
 
@@ -132,8 +134,10 @@ Dots (no header, a 24-hour expiry that Dots refreshes). In the `cargo dev` outpu
 - **The thread says "Not logged in".** The subscription was connected after the
   thread's session started. Answer its question saying the subscription is connected; it
   suspends and wakes its workspace and retries.
-- **OAuth fails after a tunnel restart.** The origin changed. Restart the stack with the
-  new `SUPABUILD_DEV_PUBLIC_ORIGIN` and reconnect the clients.
+- **"studio_origin differs from the persisted installation" on start.** The tunnel's
+  name changed and the slot keeps its first origin. Start a fresh slot
+  (`SUPABUILD_DEV_SLOT=<free N>`) with the new `SUPABUILD_DEV_PUBLIC_ORIGIN`, or use a
+  named tunnel with a stable hostname.
 
 ## Clean up
 
