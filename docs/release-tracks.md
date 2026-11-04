@@ -325,6 +325,12 @@ selection never silently falls back.
 
 ## Docker component packaging
 
+`docker-linux-arm64` is no longer a release target. New candidates cover the
+native Mac, native Linux, Kubernetes, and standalone targets. The signed catalog
+keeps the docker target already published there until the next publication omits
+it; this repository does not edit that catalog. `scripts/package-docker-track.py`
+still verifies that published metadata and refuses to write a new docker target.
+
 Docker target metadata v2 retains the complete v1 distribution under
 `distribution` and adds a `components` map. Each component repeats the exact
 root version, source commit, and archive identity, then binds verified files or
@@ -336,12 +342,11 @@ Several components can share an aggregate image without sharing a version.
 The embedded Studio and Agent application records must name the same source
 commits as the selected root components; their execution profiles remain intact.
 
-`scripts/package-docker-track.py` generates this metadata from the root manifest,
-existing distribution, placement map, and immutable component archives. It checks
-every image identity before creating temporary stopped inspection containers,
-verifies all declared file bytes, and removes its inspection containers. It does
-not build, pull, publish, or change an installation. The owning publisher must
-still qualify and sign the generated target through the normal release flow.
+The metadata binds the root manifest, the existing distribution, a placement map,
+and immutable component archives. Verification checks every image identity,
+declared file bytes, and inspection containers, then removes those containers.
+It does not build, pull, publish, or change an installation. New releases do not
+generate this target.
 
 The placement input maps component IDs to image keys and relative paths, for
 example `{"signals":[{"image":"local/core/signals","paths":{"bin/signals":"usr/local/bin/signals"}}]}`.
@@ -355,10 +360,10 @@ directories normalize to mode 0755; the placement root itself is excluded.
 Each placement names either files or one tree. A component may bind its complete
 tree and a separate live executable, provided their image paths do not overlap
 any claimed files or directories.
-Pass it with `--placements`, the root policy with `--manifest`, the existing full
-distribution with `--distribution`, and its immutable archives with `--archives`.
-`--output` must name a new file. Component versions are copied from the root;
-the legacy distribution version continues to identify its existing bundle files.
+Published metadata copied component versions from the root. The legacy
+distribution version continues to identify its existing bundle files. The
+command that wrote a new file from `--placements`, `--manifest`, `--distribution`,
+and `--archives` now refuses.
 
 New readers retain v1 support. Deploy the new reader through existing update
 paths before publishing v2 metadata; old readers cannot consume v2. V2 uses the
@@ -714,8 +719,8 @@ Introducing a target requires its exact immutable metadata and artifacts before
 it can be selected. Installation and update checks remain adapter-specific;
 missing artifacts or an incompatible forward update hold the installation.
 
-Metadata coverage alone does not establish runtime health. All five targets need
-artifact and configuration verification; live public-URL qualification uses the
+Metadata coverage alone does not establish runtime health. A new release's four
+targets need artifact and configuration verification; live public-URL qualification uses the
 production tenant profile and the enrolled cohorts above. A release remains
 incomplete until early qualification and verified cleanup succeed.
 

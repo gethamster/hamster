@@ -123,28 +123,6 @@ fn unsafe_paths_invalid_images_and_overlapping_ownership_are_rejected() {
 }
 
 #[test]
-fn packaging_changes_cannot_take_flag_only_path() -> Result<()> {
-    let state = tempfile::tempdir()?;
-    let (release, raw) = fixture();
-    let manifest = parse(&release, &raw)?.unwrap();
-    super::super::archive::private_write(
-        &state.path().join("installation.json"),
-        &serde_json::to_vec(&json!({"manifest":manifest}))?,
-    )?;
-    assert!(unchanged(state.path(), &manifest)?);
-    let mut changed = manifest;
-    changed[RECEIPT_KEY] = json!("d".repeat(64));
-    assert!(!unchanged(state.path(), &changed)?);
-    assert!(!unchanged(state.path(), &json!({"schemaVersion":1}))?);
-    super::super::archive::private_write(
-        &state.path().join("installation.json"),
-        br#"{"manifest":{"schemaVersion":1}}"#,
-    )?;
-    assert!(unchanged(state.path(), &json!({"schemaVersion":1}))?);
-    Ok(())
-}
-
-#[test]
 fn compact_tree_bindings_validate_bounds_and_reject_overlapping_or_mixed_claims() -> Result<()> {
     let (release, mut raw) = fixture();
     raw["components"]["horde"]["placements"] = json!([{"image":"local/core/deliver",

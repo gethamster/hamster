@@ -34,6 +34,7 @@ const phases: Record<string, string> = {
   restarting: 'Updating services in dependency order…', verifying: 'Checking service health…',
   ready: 'Update completed.', saved: 'Update settings saved.', checked: 'Update check completed.',
   recovery_required: 'Update recovery is required.', failed: 'The update could not be completed.',
+  frozen: 'Docker is no longer updated. This installation stays on its current release. Reinstall with the native installer.',
 };
 export function SystemUpdates() {
   const [report, setReport] = useState<Report | null>(null);

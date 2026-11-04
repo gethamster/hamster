@@ -41,6 +41,9 @@ pub struct PreparedInstall {
     pub agent_root: PathBuf,
     pub resources_root: PathBuf,
 }
+/// Shown wherever a Docker installation is asked to install or update.
+pub const DOCKER_RETIRED: &str = "Docker is no longer updated. This installation stays on its current release. Reinstall with the native installer.";
+
 pub fn run(args: &[String]) -> Result<Value> {
     let mut args = args.to_vec();
     let explicit = if args
@@ -52,6 +55,9 @@ pub fn run(args: &[String]) -> Result<Value> {
         None
     };
     let (action, options) = parse(&args)?;
+    if action == "install" && explicit.as_deref() == Some("docker") {
+        bail!("Docker installation is no longer available. Install with the native installer.");
+    }
     let state = crate::native_profile::paths::state(&options.state, action == "install")?;
     let marker = crate::native_profile::paths::under(&state, "installation-profile.json")?;
     let recorded = stored_profile(&state, &options.scope)?;
@@ -126,8 +132,7 @@ fn stored_profile(state: &Path, scope: &str) -> Result<Option<String>> {
 fn run_docker(args: &[String]) -> Result<Value> {
     let (action, options) = parse(args)?;
     if action == "install" {
-        let prepared = release::prepare(options)?;
-        install_docker(prepared)
+        bail!(DOCKER_RETIRED);
     } else {
         let prepared = load_receipt(options)?;
         match action.as_str() {
@@ -150,35 +155,11 @@ fn run_docker(args: &[String]) -> Result<Value> {
                 Ok(json!({"stopped":true,"applications":applications}))
             }
             "status" => Ok(
-                json!({"version":prepared.manifest["version"],"core":core::status(&prepared)?,"applications":apps::status(&prepared)?,"release":tracks::public_snapshot(&prepared.options.state)?}),
+                json!({"version":prepared.manifest["version"],"core":core::status(&prepared)?,"applications":apps::status(&prepared)?,"release":tracks::public_snapshot(&prepared.options.state)?,"updates":"frozen","message":DOCKER_RETIRED}),
             ),
             _ => bail!("expected install, start, stop, or status"),
         }
     }
-}
-
-fn install_docker(prepared: PreparedInstall) -> Result<Value> {
-    apps::configure(&prepared)?;
-    save_receipt(&prepared, false)?;
-    core::start(&prepared)?;
-    provision::reconcile(&prepared)?;
-    let applications = apps::start(&prepared)?;
-    save_receipt(&prepared, true)?;
-    if let Some(snapshot) = tracks::prepared_snapshot(&prepared) {
-        tracks::commit_snapshot(&prepared.options.state, snapshot)?;
-        tracks::report(
-            &prepared.options.state,
-            None,
-            prepared.options.track.unwrap_or_default(),
-            "ready",
-            None,
-            None,
-        )?;
-        tracks::install_reconciler(&prepared.options)?;
-    }
-    Ok(
-        json!({"installed":true,"version":prepared.manifest["version"],"state":prepared.options.state,"studioUrl":applications["studioUrl"],"applications":applications,"release":tracks::public_snapshot(&prepared.options.state)?}),
-    )
 }
 
 /// Reconcile an already installed container profile without a browser process.
@@ -197,6 +178,7 @@ pub fn reconcile(args: &[String]) -> Result<Value> {
     );
     if profile == "docker" {
         options = docker_reconcile_options(options)?;
+        return frozen_docker(&options);
     } else {
         anyhow::ensure!(
             !options.state.join("cloud/candidate.json").exists(),
@@ -308,6 +290,21 @@ pub fn reconcile(args: &[String]) -> Result<Value> {
     result
 }
 
+fn frozen_docker(options: &InstallOptions) -> Result<Value> {
+    let inbox = crate::update_settings::inbox(&options.state)?;
+    let request =
+        crate::update_settings::read::<crate::update_settings::Request>(&inbox, "request.json")?;
+    tracks::report(
+        &options.state,
+        request.as_ref().map(|request| request.id),
+        options.track.unwrap_or_default(),
+        "frozen",
+        Some(DOCKER_RETIRED.into()),
+        None,
+    )?;
+    Ok(json!({"status":"frozen","updated":false,"message":DOCKER_RETIRED}))
+}
+
 fn docker_reconcile_options(mut options: InstallOptions) -> Result<InstallOptions> {
     let receipt = release::read_private_json(&options.state.join("installation.json"))?;
     anyhow::ensure!(
@@ -363,13 +360,9 @@ fn reconcile_release(
     request: Option<&crate::update_settings::Request>,
     previous: Option<Value>,
 ) -> Result<Value> {
+    anyhow::ensure!(profile == "cloud", "Docker installations are not updated");
     let track = options.track.unwrap_or_default();
-    let target = if profile == "cloud" {
-        "kubernetes-linux-x86_64"
-    } else {
-        tracks::docker_target()?
-    };
-    let selected = tracks::resolve(options, target)?
+    let selected = tracks::resolve(options, "kubernetes-linux-x86_64")?
         .ok_or_else(|| anyhow::anyhow!("release track is unavailable"))?;
     let next = selected.snapshot()?;
     let available = available_release(current, &next);
@@ -405,19 +398,10 @@ fn reconcile_release(
     }
     let result = if current["manifest_digest"] == next["manifest_digest"] {
         json!({"status":"unchanged","release":current})
-    } else if current["artifact_digests"] == next["artifact_digests"]
-        && (profile == "cloud" || docker_target::unchanged(&options.state, &selected.manifest)?)
-    {
-        if profile == "cloud" {
-            crate::cloud_install::apply_track_flags(options, &next)?
-        } else {
-            tracks::commit_snapshot(&options.state, &next)?;
-            json!({"status":"updated","release":next,"services_restarted":[]})
-        }
-    } else if profile == "cloud" {
-        crate::cloud_install::run_selected("install", options, Some(selected))?
+    } else if current["artifact_digests"] == next["artifact_digests"] {
+        crate::cloud_install::apply_track_flags(options, &next)?
     } else {
-        install_docker(release::prepare_selected(options.clone(), Some(selected))?)?
+        crate::cloud_install::run_selected("install", options, Some(selected))?
     };
     tracks::report(&options.state, request_id, track, "ready", None, None)?;
     Ok(result)

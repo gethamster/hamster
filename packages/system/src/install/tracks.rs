@@ -15,7 +15,6 @@ pub struct Selection {
     pub release: TrackRelease,
     pub target: String,
     pub manifest: Value,
-    pub source: ReleaseSource,
 }
 
 impl Selection {
@@ -128,22 +127,6 @@ fn resolve_with(
             && format!("{:x}", Sha256::digest(&target_bytes)) == target_manifest.sha256,
         "target manifest differs from the signed track"
     );
-    let source = match &options.source {
-        ReleaseSource::Directory(root) => ReleaseSource::Directory(root.clone()),
-        ReleaseSource::Github(_) => {
-            let path = target_manifest
-                .uri
-                .split("/releases/download/")
-                .nth(1)
-                .context("target must be an immutable System release asset")?;
-            ReleaseSource::Github(
-                path.split('/')
-                    .next()
-                    .context("target release is missing")?
-                    .into(),
-            )
-        }
-    };
     let raw: Value = serde_json::from_slice(&target_bytes)?;
     let target_distribution = super::docker_target::distribution(&target_bytes, &release, target)?;
     let selected = Selection {
@@ -151,7 +134,6 @@ fn resolve_with(
         release,
         target: target.into(),
         manifest: target_distribution.unwrap_or(raw),
-        source,
     };
     validate_forward(&options.state, &selected.snapshot()?)?;
     Ok(Some(selected))
@@ -245,57 +227,7 @@ fn validate_forward(state: &Path, next: &Value) -> Result<()> {
     Ok(())
 }
 
-pub fn docker_target() -> Result<&'static str> {
-    match std::env::consts::ARCH {
-        "aarch64" => Ok("docker-linux-arm64"),
-        "x86_64" => Ok("docker-linux-x86_64"),
-        _ => anyhow::bail!("no supported Docker release target for this architecture"),
-    }
-}
-
 /// Distribution image identities must all be bound by the selected track.
-pub fn validate_distribution(selection: &Selection, scope: &str) -> Result<()> {
-    if selection
-        .manifest
-        .get("_system_target_manifest_sha256")
-        .is_some()
-    {
-        return Ok(()); // The v2 wrapper was checked before its embedded distribution was exposed.
-    }
-    let images = selection.manifest["images"]
-        .as_object()
-        .context("target distribution images missing")?;
-    let mut allowed = std::collections::BTreeSet::new();
-    for id in &selection.release.targets[&selection.target].components {
-        let component = &selection.release.components[id];
-        let artifact = &component.artifacts[&selection.target];
-        let image = artifact
-            .uri
-            .strip_prefix("oci://")
-            .context("container components require OCI artifacts")?;
-        allowed.insert(image);
-        ensure!(
-            images.values().any(|pin| pin["image"] == image
-                && (pin["sourceCommit"] == component.source_commit
-                    || pin["source_revision"] == component.source_commit)),
-            "distribution omits selected immutable component {id}"
-        );
-    }
-    let scope_prefix = format!("{scope}/");
-    for (id, pin) in images {
-        if id.starts_with(&scope_prefix) || id.starts_with("shared/") {
-            let image = pin["image"]
-                .as_str()
-                .context("distribution image reference missing")?;
-            ensure!(
-                allowed.contains(image),
-                "distribution includes an image outside the selected track: {id}"
-            );
-        }
-    }
-    Ok(())
-}
-
 pub fn prepare_snapshot_directory(state: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let directory = state.join(SNAPSHOT_DIRECTORY);
@@ -1003,7 +935,7 @@ mod tests {
     }
 
     #[test]
-    fn studio_track_request_persists_while_manual_installation_is_held() -> Result<()> {
+    fn studio_track_request_does_not_update_a_frozen_docker_installation() -> Result<()> {
         use crate::update_settings::{Action, Request, Status};
         let state = tempfile::tempdir()?;
         let root = state.path().canonicalize()?;
@@ -1029,13 +961,16 @@ mod tests {
             "--state-dir".into(),
             root.to_string_lossy().into_owned(),
         ])?;
-        assert_eq!(result["status"], "held");
-        assert_eq!(policy(&root)?["track"], "early-release");
-        assert_eq!(policy(&root)?["automatic"], false);
+        assert_eq!(result["status"], "frozen");
+        assert_eq!(result["message"], crate::install::DOCKER_RETIRED);
+        assert!(policy(&root)?.get("track").is_none());
         let status: Status =
             crate::update_settings::read(&dir, "status.json")?.context("status missing")?;
-        assert_eq!(status.track, Track::EarlyRelease);
-        assert!(status.installed_track.is_none());
+        assert_eq!(status.phase, "frozen");
+        assert_eq!(
+            status.error.as_deref(),
+            Some(crate::install::DOCKER_RETIRED)
+        );
         assert!(!dir.exists("request.json"));
         Ok(())
     }
