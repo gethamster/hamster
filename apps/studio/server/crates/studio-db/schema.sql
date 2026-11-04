@@ -2286,6 +2286,21 @@ CREATE TABLE public.organizations (
 );
 
 --
+-- Name: our_git_repositories; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.our_git_repositories (
+    id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    full_name text NOT NULL,
+    base_branch text NOT NULL,
+    selected boolean DEFAULT false NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT our_git_repositories_base_branch_check CHECK (((length(base_branch) >= 1) AND (length(base_branch) <= 255))),
+    CONSTRAINT our_git_repositories_full_name_check CHECK (((length(full_name) >= 3) AND (length(full_name) <= 255)))
+);
+
+--
 -- Name: project_repositories; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4049,6 +4064,13 @@ ALTER TABLE ONLY public.organizations
     ADD CONSTRAINT organizations_slug_key UNIQUE (slug);
 
 --
+-- Name: our_git_repositories our_git_repositories_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.our_git_repositories
+    ADD CONSTRAINT our_git_repositories_pkey PRIMARY KEY (id);
+
+--
 -- Name: intelligence_outbound_connections outbound_organization_identity; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4730,6 +4752,12 @@ CREATE INDEX model_permit_interactive_budget ON public.model_call_permits USING 
 --
 
 CREATE INDEX organization_outbound_provider ON public.intelligence_organization_outbound_connections USING btree (org_id, provider_id, state);
+
+--
+-- Name: our_git_project_selection; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX our_git_project_selection ON public.our_git_repositories USING btree (project_id) WHERE selected;
 
 --
 -- Name: project_repositories_installation; Type: INDEX; Schema: public; Owner: -
@@ -6544,6 +6572,20 @@ ALTER TABLE ONLY public.model_interactive_budgets
 
 ALTER TABLE ONLY public.model_interactive_budgets
     ADD CONSTRAINT model_interactive_budgets_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: our_git_repositories our_git_repositories_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.our_git_repositories
+    ADD CONSTRAINT our_git_repositories_id_fkey FOREIGN KEY (id) REFERENCES public.provider_connections(id);
+
+--
+-- Name: our_git_repositories our_git_repositories_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.our_git_repositories
+    ADD CONSTRAINT our_git_repositories_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
 
 --
 -- Name: intelligence_outbound_connections outbound_organization_connection; Type: FK CONSTRAINT; Schema: public; Owner: -
