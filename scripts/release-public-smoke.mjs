@@ -323,7 +323,7 @@ async function createProject(page, config, org, name) {
   await dialog.getByLabel('Name', {exact: true}).fill(name);
   const [response] = await Promise.all([
     page.waitForResponse(value => new URL(value.url()).origin === publicOrigin(config.public_url) && new URL(value.url()).pathname === `/api/v1/admin/organizations/${org}/projects` && value.request().method() === 'POST'),
-    dialog.getByRole('button', {name: 'Create project', exact: true}).click(),
+    dialog.getByRole('button', {name: 'Create', exact: true}).click(),
   ]);
   const result = await json(response);
   await dialog.getByRole('button', {name: 'Close settings', exact: true}).click();
