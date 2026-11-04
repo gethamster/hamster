@@ -14,6 +14,8 @@ use std::sync::Arc;
 /// Recorded as the acceptance rationale, so the receipt and the file's
 /// `supabuild.decision_note` distinguish it from a reviewed acceptance.
 pub(crate) const AUTOMATIC: &str = "acceptance: automatic-from-request";
+/// Recorded when the author of a proposed scope delegates it from chat.
+pub(crate) const DELEGATED_BY_AUTHOR: &str = "acceptance: delegated-by-author";
 const ORIGIN: &str = "delegation-request";
 const SLUG: usize = 48;
 
@@ -122,27 +124,12 @@ pub(crate) async fn accepted(
             )));
         }
     }
-    // Acceptance is the delegating member's own human authority, never the
-    // grant's: decide on their unscoped policy, and only when they hold approve.
-    let member = AppState {
-        authz: Arc::new(crate::authz::Authorization::new(state.pool.clone()).await?),
-        ..state.clone()
-    };
-    let approves = match member
-        .authz
-        .check(grant.actor_id, grant.org_id, grant.project_id, "approve")
-        .await
-    {
-        Ok(()) => !unattended,
-        Err(AppError::Forbidden | AppError::NotFound) => false,
-        Err(error) => return Err(error),
-    };
-    if !approves {
+    let Some(member) = member_approval(state, grant, unattended).await? else {
         return Err(AppError::Conflict(format!(
             "Drafted scope {path} (file {}) from this request; it awaits acceptance by someone with approve on this project in Studio. No thread was started. Once it is accepted, delegate again with scopeId {}.",
             identity.file, identity.file
         )));
-    }
+    };
     let mut tx = state.pool.begin().await?;
     acceptance::decide_tx(
         &member,
@@ -162,6 +149,84 @@ pub(crate) async fn accepted(
     .await?;
     tx.commit().await?;
     Ok(identity.file)
+}
+
+/// Acceptance is the delegating member's own human authority, never the grant's:
+/// decide on their unscoped policy, and only when they hold approve and are present.
+async fn member_approval(
+    state: &AppState,
+    grant: &Grant,
+    unattended: bool,
+) -> AppResult<Option<AppState>> {
+    let member = AppState {
+        authz: Arc::new(crate::authz::Authorization::new(state.pool.clone()).await?),
+        ..state.clone()
+    };
+    match member
+        .authz
+        .check(grant.actor_id, grant.org_id, grant.project_id, "approve")
+        .await
+    {
+        Ok(()) if !unattended => Ok(Some(member)),
+        Ok(()) | Err(AppError::Forbidden | AppError::NotFound) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// A member asking in chat to deliver a scope they wrote decides it there, as when
+/// the scope is drafted from their request: the proposal at the knowledge head is
+/// accepted with their approve authority. A scope whose current content someone
+/// else wrote still needs that review in Studio, so it is left for `bind` to refuse.
+pub(crate) async fn accept_authored(
+    state: &AppState,
+    grant: &Grant,
+    unattended: bool,
+    scope: Uuid,
+    key: &str,
+) -> AppResult<()> {
+    let storage = Storage::configured()?;
+    let snapshot = load_unchecked(state, grant.project_id, None, &storage).await?;
+    let status = snapshot
+        .files
+        .iter()
+        .find(|f| f.0 == scope)
+        .and_then(|f| okf::parse(&f.2).ok())
+        .filter(|concept| concept.kind == "scope")
+        .and_then(|concept| concept.status);
+    if status != Some(Status::Proposed) {
+        return Ok(());
+    }
+    let history = super::studio::history(state, grant.project_id, scope).await?;
+    let author = history
+        .get(0)
+        .and_then(|entry| entry["actorId"].as_str())
+        .and_then(|id| id.parse::<Uuid>().ok());
+    if author != Some(grant.actor_id) {
+        return Ok(());
+    }
+    let Some(member) = member_approval(state, grant, unattended).await? else {
+        return Ok(());
+    };
+    let tag = format!("{:x}", Sha256::digest(key.as_bytes()));
+    let mut tx = state.pool.begin().await?;
+    acceptance::decide_tx(
+        &member,
+        &mut tx,
+        grant.actor_id,
+        grant.org_id,
+        grant.project_id,
+        None,
+        &format!("authored-scope-accept:{}", &tag[..32]),
+        Decide {
+            file_id: scope,
+            revision: snapshot.revision,
+            action: "accept".into(),
+            rationale: DELEGATED_BY_AUTHOR.into(),
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 #[cfg(test)]

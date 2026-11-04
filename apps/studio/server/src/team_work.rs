@@ -694,7 +694,17 @@ pub(crate) async fn delegate(
     // member's proposal and accepts it with their approve authority, keeping the
     // accepted-scope record delivery binds to. Replays reuse the same document.
     let (scope, request) = match scope {
-        Some(scope) => (scope, format!("{title}\n{message}")),
+        Some(scope) => {
+            crate::knowledge_files::request_scope::accept_authored(
+                state,
+                &grant,
+                context.automation_grant_id.is_some(),
+                scope,
+                &format!("{conversation}:{op}"),
+            )
+            .await?;
+            (scope, format!("{title}\n{message}"))
+        }
         None => (
             crate::knowledge_files::request_scope::accepted(
                 state,
