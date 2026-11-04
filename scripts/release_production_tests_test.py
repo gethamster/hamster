@@ -14,6 +14,23 @@ import release_production_tests as production
 
 
 class ProductionTests(unittest.TestCase):
+    def test_normal_admission_cleanup_is_bound_to_the_exact_release(self):
+        release = 'a' * 64
+        row = dict(cluster='sandboxes', kind='ValidatingAdmissionPolicy',
+                   name='tenant-standard-runtime-' + release[:12], namespace=None, uid='fixture')
+        descriptor = dict(schema_version=1, release_id=release, workflow_run_id='123', expires_at=456,
+                          systems=dict(project_id='systems', location='us-central1', cluster='systems'),
+                          sandboxes=dict(project_id='sandboxes', location='us-central1', cluster='sandboxes'),
+                          resources=[row])
+        config = dict(preview_host_prefix='pv-r' + release[:12], release_cohort=descriptor)
+        record = dict(digest=release, production_test=dict(workflow_run_id='123'))
+        self.assertEqual(production.cohort_cleanup_descriptor(record, config), descriptor)
+        for field, value in (('name', 'tenant-standard-runtime'), ('cluster', 'systems'), ('namespace', 'tenant')):
+            changed = copy.deepcopy(config)
+            changed['release_cohort']['resources'][0][field] = value
+            with self.assertRaisesRegex(ValueError, 'cleanup resource'):
+                production.cohort_cleanup_descriptor(record, changed)
+
     def test_cohort_settings_preserve_private_identities_and_reject_other_overrides(self):
         private = {'identities': {'preview': {'user': {'password': 'private-fixture'}}},
                    'manager_url': 'https://manager.example', 'preview_host_prefix': 'old'}

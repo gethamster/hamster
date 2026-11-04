@@ -326,7 +326,10 @@ def cohort_cleanup_descriptor(record, config):
                 for name in ('systems', 'sandboxes')), 'Invalid cohort cleanup cluster descriptor')
     require(all(isinstance(row, dict) and set(row) == {'cluster', 'kind', 'name', 'namespace', 'uid'}
                 and row['cluster'] in ('systems', 'sandboxes')
-                and row['kind'] in ('Namespace', 'ClusterRole', 'ClusterRoleBinding')
+                and (row['kind'] in ('Namespace', 'ClusterRole', 'ClusterRoleBinding')
+                     or row['kind'] in ('ValidatingAdmissionPolicy', 'ValidatingAdmissionPolicyBinding')
+                     and row['cluster'] == 'sandboxes' and row['namespace'] is None
+                     and row['name'] == 'tenant-standard-runtime-' + record['digest'][:12])
                 for row in descriptor['resources']), 'Invalid cohort cleanup resource descriptor')
     return descriptor
 
