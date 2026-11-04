@@ -12,6 +12,7 @@ use axum::{
 use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
+mod action_secrets;
 mod artifacts;
 mod build_secrets;
 mod client;
@@ -22,6 +23,7 @@ mod tests;
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/internal/managed-releases/{tenant}/{project}/action-secrets", axum::routing::post(action_secrets::lease))
         .route("/internal/managed-releases/{tenant}/{project}/build-secrets", axum::routing::post(build_secrets::lease))
         .route("/internal/managed-releases/{tenant}/{project}/source-credential", axum::routing::post(source_credentials::lease))
         .route(
@@ -80,7 +82,7 @@ async fn overview(
         configuration["environment"].as_str().unwrap_or(""),
     )
     .await?;
-    let variables_changed = secrets
+    let mut variables_changed = secrets
         != configuration
             .get("secrets")
             .cloned()
@@ -92,8 +94,24 @@ async fn overview(
                     .cloned()
                     .unwrap_or_else(|| json!({}))
         });
+    for phase in ["publication", "deployment"] {
+        if let Some(saved) = configuration.get(phase).filter(|value| value.is_object()) {
+            let current = crate::variables::binding_snapshot(
+                &mut connection,
+                project,
+                configuration["environment"].as_str().unwrap_or(""),
+                phase,
+            )
+            .await?;
+            if saved.get("variables").cloned().unwrap_or_else(|| json!({})) != current["variables"]
+                || saved.get("secrets").cloned().unwrap_or_else(|| json!({})) != current["secrets"]
+            {
+                variables_changed = true;
+            }
+        }
+    }
     Ok(Json(
-        json!({"available":true,"configuration":projection(&configuration),"builds":builds,"source":source,"publicationAvailable":capabilities["publication"]==true,"variablesChanged":variables_changed}),
+        json!({"available":true,"configuration":projection(&configuration),"builds":builds,"source":source,"publicationAvailable":capabilities["publication"]==true,"postBuildAvailable":capabilities["post_build"]==true,"variablesChanged":variables_changed}),
     ))
 }
 
@@ -143,6 +161,9 @@ fn projection(configuration: &Value) -> Value {
             "mode":configuration["mode"], "revision":configuration["revision"], "recipe":configuration["recipe"],
             "platform":configuration["platform"], "requiredChecks":configuration["required_checks"],
             "environment":configuration["environment"].as_str().unwrap_or(""),
+            "publicationMethod":if configuration["publication"].is_object(){"recipe"}else{"destination"},
+            "publicationSecretNames":configuration["publication"]["secrets"].as_object().map(|v|v.keys().collect::<Vec<_>>()).unwrap_or_default(),
+            "deploymentSecretNames":configuration["deployment"]["secrets"].as_object().map(|v|v.keys().collect::<Vec<_>>()).unwrap_or_default(),
             "secretNames":configuration["secrets"].as_object().map(|values| values.keys().collect::<Vec<_>>()).unwrap_or_default(),
             "variableNames":configuration["variables"].as_object().map(|values| values.keys().collect::<Vec<_>>()).unwrap_or_default(),
             "source":{"provider":configuration["source"]["provider"],"repositoryId":configuration["source"]["repository_id"],"branch":configuration["source"]["branch"]}

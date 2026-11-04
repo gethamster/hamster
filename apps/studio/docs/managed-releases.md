@@ -53,8 +53,7 @@ An installation can enable generic build secrets with
 Studio sends secret bytes to Google Secret Manager through stdin and stores only
 opaque references in PostgreSQL. The operator's CLI identity requires permission
 to create, access, and disable secret versions in that project. Without these
-settings, secret creation controls remain unavailable. Build is the currently
-supported secret consumer; other consumer controls remain unavailable for secrets.
+settings, secret creation controls remain unavailable. Build, publication, and deployment consumers receive independent bindings.
 
 A live, currently authorized release build lease is required to resolve the
 captured secret versions. The controller streams those values to the isolated
@@ -64,3 +63,25 @@ argument, and declares `secret_versions_argument`. The recipe must use that publ
 version input to invalidate work that depends on a secret; `release-secrets.json`
 in oss-releases demonstrates this contract. Secret deletion revokes its current
 credential version and removes its binding. Historical build evidence is retained.
+
+## Publication and deployment bindings
+
+Secrets may be explicitly bound to Build, Publication, Deployment, or a selected
+combination. Environment overrides are resolved before consumer permissions.
+Saving Releases captures independent variables and secret versions for each
+configured step. A build step receives only Build bindings.
+
+Choose **Recipe function** under Publication to run the recipe's optional
+`publication` function over the successful build's retained artifacts. Choose
+**Build, publish and deploy** to run its `deployment` function only after
+publication succeeds. Both receive `artifacts: Directory` and a public `execution`
+JSON argument containing the stable operation ID, attempt, exact source, and
+artifact digests/sizes. Recipes declare their variable and Secret argument names
+per step. `secret_versions_argument` supports explicit cache invalidation.
+
+Post-build attempts have separate leases, logs, and success/failure records.
+Retrying a failed publication or deployment reuses the same operation ID and
+existing artifacts. Scripts must reconcile that operation ID with the destination
+before repeating an uncertain effect. The next attempt does not rerun build or
+checks. Disabling managed Releases stops new step dispatch and credential leases.
+The existing installation promotion and release-track policies are unchanged.
