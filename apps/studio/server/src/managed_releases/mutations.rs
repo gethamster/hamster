@@ -86,3 +86,28 @@ pub(super) async fn save(
     client.configure(&configuration).await?;
     Ok(Json(projection(&configuration)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn build_settings_reject_unsafe_recipes_and_source_overrides() {
+        let mut value = json!({"mode":"build_only","recipe":"ci/release.json","platform":"linux/amd64","requiredChecks":["test"],"expectedRevision":1});
+        assert!(
+            serde_json::from_value::<Input>(value.clone())
+                .unwrap()
+                .validate()
+                .is_ok()
+        );
+        value["recipe"] = json!("../release.json");
+        assert!(
+            serde_json::from_value::<Input>(value.clone())
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+        value["recipe"] = json!("ci/release.json");
+        value["source"] = json!({"credential_env":"OTHER_PROJECT_SECRET"});
+        assert!(serde_json::from_value::<Input>(value).is_err());
+    }
+}
