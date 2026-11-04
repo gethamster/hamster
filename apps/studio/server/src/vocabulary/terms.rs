@@ -552,8 +552,9 @@ pub async fn correct(
     operation: &str,
 ) -> AppResult<Value> {
     let spec = draft.spec(Origin::Human);
-    let check = TermSpec { ..spec.clone() };
-    check_bounds(&check)?;
+    if term.is_none() {
+        check_bounds(&spec)?;
+    }
     let mut tx = state.pool.begin().await?;
     let head = knowledge_files::head(state, project).await?;
     let graph = knowledge_files::system_graph(state, project).await?;
@@ -579,6 +580,13 @@ pub async fn correct(
         .as_deref()
         .and_then(|p| okf::parse(p).ok())
         .and_then(|c| c.term);
+    // A correction changes what the person said and keeps the rest of the term:
+    // its other names, anchors, states and identity.
+    let spec = match &replaced {
+        Some(old) => merged(old, spec),
+        None => spec,
+    };
+    check_bounds(&spec)?;
     if let Some(old) = &replaced {
         // Names the person dropped stay unlearnable from the same evidence.
         let dropped: Vec<String> = old
@@ -611,7 +619,9 @@ pub async fn correct(
         capture_id: Some(&format!(
             "correction-{}",
             // One message may correct several terms: one capture per term.
-            support::digest(&format!("{source}#{id}")).get(..16).unwrap_or("")
+            support::digest(&format!("{source}#{id}"))
+                .get(..16)
+                .unwrap_or("")
         )),
     })?;
     let applied = Applied {
@@ -639,6 +649,57 @@ pub async fn correct(
     Ok(json!({"term":id,"revision":revision,"origin":"human","preferred":spec.preferred}))
 }
 
+/// A correction applied onto the term it corrects. Names the person now avoids leave
+/// the aliases; a renamed preferred name stays an alias unless it is avoided.
+pub fn merged(old: &TermSpec, correction: TermSpec) -> TermSpec {
+    let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+    let mut avoid = old.avoid.clone();
+    for entry in correction.avoid {
+        avoid.retain(|a| !same(&a.name, &entry.name));
+        avoid.push(entry);
+    }
+    avoid.retain(|a| !same(&a.name, &correction.preferred));
+    let mut aliases: Vec<String> = Vec::new();
+    let candidates = old
+        .aliases
+        .iter()
+        .cloned()
+        .chain(std::iter::once(old.preferred.clone()))
+        .chain(correction.aliases);
+    for alias in candidates {
+        if !same(&alias, &correction.preferred)
+            && !avoid.iter().any(|a| same(&a.name, &alias))
+            && !aliases.iter().any(|x| same(x, &alias))
+        {
+            aliases.push(alias);
+        }
+    }
+    let mut represents = old.represents.clone();
+    for anchor in correction.represents {
+        if !represents.contains(&anchor) {
+            represents.push(anchor);
+        }
+    }
+    TermSpec {
+        origin: correction.origin,
+        preferred: correction.preferred,
+        aliases,
+        avoid,
+        definition: if correction.definition.is_empty() {
+            old.definition.clone()
+        } else {
+            correction.definition
+        },
+        identity: correction.identity.or_else(|| old.identity.clone()),
+        states: if correction.states.is_empty() {
+            old.states.clone()
+        } else {
+            correction.states
+        },
+        represents,
+    }
+}
+
 /// The shape limits every written term obeys.
 pub fn check_bounds(spec: &TermSpec) -> AppResult<()> {
     let names = spec
@@ -664,4 +725,58 @@ pub fn check_bounds(spec: &TermSpec) -> AppResult<()> {
 /// The System vocabulary principal, for callers that need it.
 pub fn system_actor() -> Uuid {
     SYSTEM_VOCABULARY
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(preferred: &str, aliases: &[&str], avoid: &[&str], represents: &[&str]) -> TermSpec {
+        TermSpec {
+            origin: Origin::Learned,
+            preferred: preferred.into(),
+            aliases: aliases.iter().map(|a| (*a).to_owned()).collect(),
+            avoid: avoid
+                .iter()
+                .map(|a| Avoid {
+                    name: (*a).into(),
+                    reason: String::new(),
+                })
+                .collect(),
+            definition: "The agreed thing we build.".into(),
+            identity: None,
+            states: vec!["draft".into()],
+            represents: represents.iter().map(|a| (*a).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_correction_keeps_what_it_does_not_change() {
+        let old = spec("Brief", &["spec"], &[], &["table:briefs"]);
+        let mut correction = spec("Pitch", &[], &["Brief"], &[]);
+        correction.definition = String::new();
+        correction.states = Vec::new();
+        correction.origin = Origin::Human;
+        let merged = merged(&old, correction);
+        assert_eq!(merged.preferred, "Pitch");
+        assert_eq!(
+            merged.aliases,
+            vec!["spec".to_owned()],
+            "the avoided old name is not an alias"
+        );
+        assert_eq!(merged.avoid[0].name, "Brief");
+        assert_eq!(merged.represents, vec!["table:briefs".to_owned()]);
+        assert_eq!(merged.definition, "The agreed thing we build.");
+        assert_eq!(merged.states, vec!["draft".to_owned()]);
+        assert_eq!(merged.origin, Origin::Human);
+        let renamed = merged_rename();
+        assert!(
+            renamed.aliases.contains(&"Brief".to_owned()),
+            "a plain rename keeps the old name"
+        );
+    }
+
+    fn merged_rename() -> TermSpec {
+        merged(&spec("Brief", &[], &[], &[]), spec("Pitch", &[], &[], &[]))
+    }
 }
