@@ -201,14 +201,51 @@ async fn test(
     }
 }
 
-/// `read help`: this connection's client, the webhooks it holds, and what to do next.
-pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
-    let provider = state
+/// Which client a connection belongs to, for `read help`'s steps only: a configured client's
+/// provider, a manual token's choice, or for a self-registered (`dcr_`) client a guess from
+/// the name it registered with. That name is unverified, so it chooses help text, nothing else.
+async fn client_kind(state: &AppState, grant: &Grant) -> AppResult<String> {
+    if let Some(client) = state
         .config
         .agent_oauth_clients
         .iter()
         .find(|client| client.client_id == grant.client_id)
-        .map_or(grant.client_id.as_str(), |client| client.provider.as_str());
+    {
+        return Ok(client.provider.clone());
+    }
+    if !grant.client_id.starts_with("dcr_") {
+        return Ok(grant.client_id.clone());
+    }
+    let name: Option<String> =
+        sqlx::query_scalar("SELECT name FROM agent_oauth_registrations WHERE client_id=$1")
+            .bind(&grant.client_id)
+            .fetch_optional(&state.pool)
+            .await?;
+    Ok(registered_kind(name.as_deref().unwrap_or_default()).to_owned())
+}
+
+/// The client a self-chosen registration name points to.
+fn registered_kind(name: &str) -> &'static str {
+    let name = name.to_lowercase();
+    let has = |word: &str| {
+        name.split(|c: char| !c.is_alphanumeric())
+            .any(|part| part == word)
+    };
+    if has("grok") || has("xai") {
+        "grok"
+    } else if has("chatgpt") || has("openai") || has("codex") {
+        "openai"
+    } else if has("claude") || has("anthropic") {
+        "claude"
+    } else {
+        "other"
+    }
+}
+
+/// `read help`: this connection's client, the webhooks it holds, and what to do next.
+pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
+    let provider = client_kind(state, grant).await?;
+    let provider = provider.as_str();
     let webhooks: Vec<Value> = store::held(&state.pool, grant.id)
         .await?
         .into_iter()
@@ -240,4 +277,21 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
         },
         "steps": steps,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn registration_names_choose_the_client_help() {
+        for (name, kind) in [
+            ("Grok", "grok"),
+            ("Grok Bot (xAI)", "grok"),
+            ("ChatGPT", "openai"),
+            ("Claude Desktop", "claude"),
+            ("Grokky Tools", "other"),
+            ("", "other"),
+        ] {
+            assert_eq!(super::registered_kind(name), kind, "{name}");
+        }
+    }
 }
