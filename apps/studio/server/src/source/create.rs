@@ -132,20 +132,22 @@ impl Host {
     async fn principal(&self, token: &str) -> AppResult<String> {
         let value = self.json("/api/v1/me", token).await?;
         let name = value["principal"].as_str().unwrap_or("");
-        if value["anonymous"] != false
-            || value["write"] != true
-            || name.is_empty()
-            || name.len() > 200
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_:.@".contains(&b))
-        {
+        if value["anonymous"] != false || value["write"] != true || !literal_principal(name) {
             return Err(AppError::Unavailable(
                 "Our Git creation needs distinct authenticated source and delivery writers.".into(),
             ));
         }
         Ok(name.into())
     }
+}
+fn literal_principal(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 200
+        && !name.starts_with('@')
+        && !name.to_ascii_lowercase().starts_with("group:")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_:.@".contains(&b))
 }
 fn rules(branch: &str, principal: &str) -> Vec<Value> {
     vec![
@@ -220,7 +222,7 @@ pub(super) async fn create(
     let remote = prepared.public.get("remote").expect("validated remote");
     let host = Host::new(remote)?;
     let principal = host.principal(&host.token).await?;
-    if principal == host.principal(&enrollment.token).await? {
+    if principal.eq_ignore_ascii_case(&host.principal(&enrollment.token).await?) {
         return Err(AppError::Unavailable(
             "Delivery must use a different Our Git principal from Source.".into(),
         ));
@@ -333,6 +335,10 @@ mod tests {
         assert_eq!(name(" My-library ").unwrap(), "my-library");
         for invalid in ["", "../other", "two/names", "has space", "-leading"] {
             assert!(name(invalid).is_err());
+        }
+        assert!(literal_principal("source-owner@example.test"));
+        for invalid in ["group:admins", "@administrators", "*", ""] {
+            assert!(!literal_principal(invalid));
         }
         let required = rules("release/main", "source-owner");
         let mut policy = json!({"version":1,"rules":required,"groups":[]});
