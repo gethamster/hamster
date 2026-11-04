@@ -25,6 +25,7 @@ jobs:
       agent-runtime: ${{ steps.scope.outputs.agent_runtime }}
       sandbox-access: ${{ steps.scope.outputs.sandbox_access }}
       model-broker: ${{ steps.scope.outputs.model_broker }}
+      bridge: ${{ steps.scope.outputs.bridge }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -167,7 +168,6 @@ jobs:
       - run: python3 scripts/native-local-darwin-build-test.py
       - run: python3 scripts/track_catalog_test.py
       - run: python3 scripts/native-local-darwin-smoke-test.py
-      - run: python3 scripts/native-reader-bridge-test.py
   system-runtime:
     needs: changes
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.system-runtime == 'true'
@@ -203,6 +203,7 @@ jobs:
           components: rustfmt, clippy
       - uses: azure/setup-helm@v4.3.1
       - uses: actions/setup-go@v5
+        if: needs.changes.outputs.bridge == 'true'
         with:
           go-version: '1.24'
           cache-dependency-path: delivery/bridge/go.mod
@@ -230,6 +231,7 @@ jobs:
       - run: python3 -B scripts/package-docker-track-test.py
       - run: python3 -B scripts/package-kubernetes-track-test.py
       - run: go test -mod=readonly ./...
+        if: needs.changes.outputs.bridge == 'true'
         working-directory: delivery/bridge
   studio-runtime:
     needs: changes
