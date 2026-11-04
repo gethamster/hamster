@@ -84,9 +84,22 @@ async fn exercise(pool: sqlx::PgPool, ended: bool) -> anyhow::Result<()> {
         std::env::set_var("STUDIO_HARNESS_URL", &runtime);
         std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{}");
     }
-    // Chief is private even when another member can read the organization.
+    // Chief is private even when another member can read the organization and the
+    // project it runs in.
     let teammate = Uuid::new_v4();
+    let project = Uuid::new_v4();
     let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Team','team')")
+        .bind(project)
+        .bind(org)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(project)
+        .bind(org)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("INSERT INTO users(id,name) VALUES($1,'Person B')")
         .bind(teammate)
         .execute(&mut *tx)
@@ -107,7 +120,7 @@ async fn exercise(pool: sqlx::PgPool, ended: bool) -> anyhow::Result<()> {
         &super::super::Create {
             org_id: org,
             thread_id: None,
-            project_id: None,
+            project_id: Some(project),
             operation_id: Uuid::new_v4().to_string(),
             scope: Some(super::super::ChiefScope::Personal),
         },

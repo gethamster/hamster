@@ -53,7 +53,7 @@ the dispatch error and its evidence is retried later.
    `{"operationId":"demo-1","body":"Summarise decisions as tables","origin":"explicit"}`.
    The receipt shows `factId`, `version: 1`, private scope, `attestation` and
    `outcome: created`.
-2. Start a fresh projectless private conversation with the agent and ask for a decision summary;
+2. Start a new Chief session (in any of A's projects) and ask for a decision summary;
    the turn's recall message cites `memory:{factId}@1` and the answer uses a table.
    Person B, or A in another organization, gets no such fact from `memory.search`.
 3. `memory.forget` `{"operationId":"demo-2","factId":…,"expectedVersion":1}`. Search,

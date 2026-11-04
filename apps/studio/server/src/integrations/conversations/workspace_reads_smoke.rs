@@ -63,14 +63,14 @@ async fn postgres_chief_reads_survive_a_workspace_that_is_not_serving() -> anyho
             std::env::set_var("STUDIO_HARNESS_URL", "http://127.0.0.1:9");
             std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{}");
         }
-        // The organization's only team workspace makes this the project's workspace Chief.
+        // A Chief session in the project runs in the project's workspace.
         let chief = create_chief(
             &state,
             actor,
             &Create {
                 org_id: org,
                 thread_id: None,
-                project_id: None,
+                project_id: Some(project),
                 operation_id: Uuid::new_v4().to_string(),
                 scope: Some(ChiefScope::Personal),
             },
@@ -116,6 +116,7 @@ async fn postgres_chief_reads_survive_a_workspace_that_is_not_serving() -> anyho
                     org_id: org,
                     personal: None,
                     chief: Some(true),
+                    project_id: Some(project),
                 }),
             )
             .await?;

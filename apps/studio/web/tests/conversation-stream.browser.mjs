@@ -17,7 +17,7 @@ const server = await createServer({ root, server: { host: '127.0.0.1', port: 0 }
       if (!path.startsWith('/api/v1/')) return next();
       if (path === '/api/v1/intelligence/presentation') return json(response, {});
       if (path.endsWith('/outbound-connections')) return json(response, { requests: [] });
-      const conversation = { id: 'old', orgId: 'org', scope: 'personal', title: 'Conversation', messages: [] };
+      const conversation = { id: 'old', orgId: 'org', projectId: 'project', scope: 'personal', title: 'Conversation', messages: [] };
       if (path === '/api/v1/conversations') return json(response, [conversation]);
       if (path === '/api/v1/conversations/old') return json(response, conversation);
       if (path.endsWith('/messages')) {
@@ -48,7 +48,7 @@ const settle = () => page.evaluate(() => new Promise(resolve => requestAnimation
 async function waitFor(predicate) { for (let i = 0; i < 100; i++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 20)); } assert.ok(predicate(), 'Expected fixture request'); }
 
 try {
-  await page.addInitScript(() => sessionStorage.setItem('studio:recovery-user:org:chief', 'old'));
+  await page.addInitScript(() => sessionStorage.setItem('studio:recovery-user:org:project:chief', 'old'));
   await page.goto(`${server.resolvedUrls.local[0]}tests/conversation-recovery.html`);
   await input.fill('First message');
   await page.getByRole('button', { name: 'Send message', exact: true }).click();

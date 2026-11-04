@@ -21,10 +21,11 @@ import { IntelligenceInbox } from "./IntelligenceInbox";
 import { ConnectionRequests } from "./outbound/ConnectionRequests";
 
 type ConversationScope="personal";
-type Conversation={id:string;orgId?:string;scope?:ConversationScope;agentSessionId?:string;title?:string;createdAt?:string;events?:any[]};
+type Conversation={id:string;orgId?:string;projectId?:string|null;scope?:ConversationScope;agentSessionId?:string;title?:string;createdAt?:string;events?:any[]};
 type Message={id?:string;role?:string;author?:string;text?:string;content?:string;model?:AgentModel};
-export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean;orgId:string;threads:any[];onOpenThread:(id:string)=>void;onConnectAgent:()=>void}) {
-  const storageKey=`studio:${apiSession()?.user.id}:${orgId}:chief`;
+export function SystemConversation({active,orgId,projectId,onConnectAgent}:{active:boolean;orgId:string;projectId:string;threads:any[];onOpenThread:(id:string)=>void;onConnectAgent:()=>void}) {
+  // Chief sessions belong to a project: each runs in that project's workspace with its files.
+  const storageKey=`studio:${apiSession()?.user.id}:${orgId}:${projectId}:chief`;
   const [conversationId,setConversationId]=useState<string|null>(()=>{try{return sessionStorage.getItem(storageKey)||null;}catch{return null;}});
   const [catalog,setCatalog]=useState<Conversation[]>([]);
   // History's empty state describes a list that loaded; a failed load shows its error instead.
@@ -69,13 +70,13 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
     if(!active||!orgId)return;let disposed=false;const current=generation.current;
     function loaded(next:Conversation[]){setCatalog(next);setCatalogLoaded(true);setCatalogError("");}
     async function load(){try{
-      const rows=await request<Conversation[]>(`/api/v1/conversations?orgId=${encodeURIComponent(orgId)}&chief=true`);
+      const rows=await request<Conversation[]>(`/api/v1/conversations?orgId=${encodeURIComponent(orgId)}&chief=true&projectId=${encodeURIComponent(projectId)}`);
       if(disposed||generation.current!==current)return;
       if(conversationId&&!rows.some(item=>item.id===conversationId)){
         try {
           const saved=await request<Conversation>(`/api/v1/conversations/${conversationId}`);
           if(disposed||generation.current!==current)return;
-          if(saved.orgId===orgId&&saved.scope==="personal"){loaded([{id:saved.id,orgId:saved.orgId,scope:saved.scope},...rows]);return;}
+          if(saved.orgId===orgId&&saved.projectId===projectId&&saved.scope==="personal"){loaded([{id:saved.id,orgId:saved.orgId,projectId:saved.projectId,scope:saved.scope},...rows]);return;}
         } catch(cause){if(!(cause instanceof ApiError)||![403,404].includes(cause.status))throw cause;}
       }
       if(disposed||generation.current!==current)return;loaded(rows);
@@ -133,7 +134,7 @@ export function SystemConversation({active,orgId,onConnectAgent}:{active:boolean
     }
     try{
       if(!targetId){
-        const conversation:Conversation=await durableAction(`chief-create:${orgId}:personal`,{orgId,scope:"personal"},operation=>post<Conversation>("/api/v1/conversations",{...operation.value,operationId:operation.operationId}));
+        const conversation:Conversation=await durableAction(`chief-create:${orgId}:${projectId}:personal`,{orgId,projectId,scope:"personal"},operation=>post<Conversation>("/api/v1/conversations",{...operation.value,operationId:operation.operationId}));
         if(!isCurrent())return;
         created=conversation;targetId=conversation.id;
       }

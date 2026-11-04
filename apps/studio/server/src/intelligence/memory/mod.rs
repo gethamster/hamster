@@ -41,6 +41,8 @@ pub(crate) enum Channel {
 pub(crate) struct Caller<'a> {
     pub ctx: &'a ExecutionContext,
     pub channel: Channel,
+    /// The conversation is the owner's own Chief session (`own_session`).
+    pub own_session: bool,
 }
 
 impl Caller<'_> {
@@ -52,8 +54,24 @@ impl Caller<'_> {
     }
     /// Private memory is only ever read or written for a destination of its owner alone.
     fn private(&self) -> bool {
-        self.ctx.audience == [self.ctx.actor_id]
+        self.own_session || self.ctx.audience == [self.ctx.actor_id]
     }
+}
+
+/// A Chief session a person started for themselves, from the Chief panel or their own MCP
+/// client, in one of their projects. Its agent works for them alone, so their private
+/// memory (which spans every project in the organization) applies there even though the
+/// session can write project files. A dreaming run's own conversation is the owner's too
+/// (`dreaming::confine` limits it to the run's two tools). Thread work, automations and
+/// Studio's other isolated conversations are never a person's own session.
+pub(crate) async fn own_session(
+    state: &AppState,
+    ctx: &ExecutionContext,
+    conversation: Uuid,
+) -> AppResult<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations c JOIN resources r ON r.id=c.id WHERE c.id=$1 AND c.org_id=$2 AND c.creator_id=$3 AND c.thread_id IS NULL AND c.project_id IS NOT NULL AND c.automation_grant_id IS NULL AND (NOT c.isolated OR c.creation_operation LIKE 'memory-dream:%') AND c.application_id='system-agent' AND r.private)")
+        .bind(conversation).bind(ctx.organization_id).bind(ctx.actor_id)
+        .fetch_one(&state.pool).await?)
 }
 
 pub async fn execute(
@@ -70,7 +88,16 @@ pub async fn execute(
         None => return Err(AppError::Forbidden),
     };
     let storage = Storage::configured()?;
-    execute_with(state, &Caller { ctx, channel }, operation, args, &storage).await
+    let own_session = match channel {
+        Channel::Conversation(conversation) => own_session(state, ctx, conversation).await?,
+        _ => false,
+    };
+    let caller = Caller {
+        ctx,
+        channel,
+        own_session,
+    };
+    execute_with(state, &caller, operation, args, &storage).await
 }
 
 /// System MCP: the person's own client, under their current grant.
@@ -88,6 +115,7 @@ pub(crate) async fn execute_client(
     let caller = Caller {
         ctx: &ctx,
         channel: Channel::Client,
+        own_session: false,
     };
     execute_with(state, &caller, operation, args.clone(), &storage).await
 }

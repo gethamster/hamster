@@ -61,6 +61,27 @@ fn configure(org: Uuid, p: &Profile) {
         std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON",json!({org.to_string():{"tenantId":p.tenant_id,"projectId":p.project_id,"runtimeUrl":p.runtime_url,"applicationId":p.application_id,"revision":p.application_revision}}).to_string());
     }
 }
+/// A project for this smoke's conversations: every agent conversation belongs to a project
+/// or a thread.
+async fn project(state: &AppState, org: Uuid, actor: Uuid) -> anyhow::Result<Uuid> {
+    let project = Uuid::new_v4();
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Affinity',$3)")
+        .bind(project)
+        .bind(org)
+        .bind(format!("affinity-{project}"))
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(project)
+        .bind(org)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(project)
+}
+
 pub(crate) async fn exercise(state: &AppState, org: Uuid, actor: Uuid) -> anyhow::Result<()> {
     let public_a = Profile {
         runtime_url: "http://127.0.0.1:18101/".into(),
@@ -451,12 +472,13 @@ pub(crate) async fn legacy_dns(state: &AppState, org: Uuid, actor: Uuid) -> anyh
         ..canonical.clone()
     };
     configure(org, &legacy);
+    let project = project(state, org, actor).await?;
     let conversation = crate::integrations::conversations::ensure_isolated(
         state,
         actor,
         org,
         None,
-        None,
+        Some(project),
         "legacy-dns-frozen",
     )
     .await?;
@@ -495,7 +517,7 @@ pub(crate) async fn legacy_dns(state: &AppState, org: Uuid, actor: Uuid) -> anyh
         actor,
         org,
         None,
-        None,
+        Some(project),
         "canonical-same-revision",
     )
     .await?;
@@ -613,7 +635,7 @@ pub(crate) async fn legacy_dns(state: &AppState, org: Uuid, actor: Uuid) -> anyh
             actor,
             org,
             None,
-            None,
+            Some(project),
             &format!("foreign-alias-{index}"),
         )
         .await?;

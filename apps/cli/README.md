@@ -44,7 +44,8 @@ OpenShell only through sandbox access, each with its own tenant Zitadel principa
 and sandbox access asks Studio to authorize every operation. Only sandbox access
 holds the gateway's operator certificate; sandboxes are still local Docker containers. Chief serves members from
 its team workspace sandbox, and each started thread gets a delivery minion in
-its own sandbox (ADR 0005/0006). When ready it opens Studio and prints the local
+its own sandbox (ADR 0005/0006). Every Chief session belongs to a project and runs
+in that project's workspace, so model access stays in the sandboxes. When ready it opens Studio and prints the local
 founder's sign-in. Ctrl-C stops the processes. Data, sandboxes and grants persist
 across runs.
 

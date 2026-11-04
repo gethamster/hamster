@@ -47,8 +47,9 @@ async fn try_capture(
     // capture enrols them; their first run is one cadence later, not immediately.
     sqlx::query("INSERT INTO memory_dream_owners(org_id,owner_id,next_due_at) VALUES($1,$2,now()+make_interval(hours=>$3)) ON CONFLICT(org_id,owner_id) DO NOTHING")
         .bind(org).bind(owner).bind(super::dreaming::CADENCE_HOURS).execute(&mut *tx).await?;
-    // Private only: the person's own threadless, projectless conversation.
-    let eligible: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations c JOIN resources r ON r.id=c.id JOIN memory_dream_owners d ON d.org_id=c.org_id AND d.owner_id=c.creator_id AND d.enabled WHERE c.id=$1 AND c.org_id=$2 AND c.creator_id=$3 AND c.thread_id IS NULL AND c.project_id IS NULL AND c.automation_grant_id IS NULL AND r.private)")
+    // Only the person's own Chief sessions (`super::own_session`): private, threadless, in
+    // one of their projects, not an automation or one of Studio's isolated conversations.
+    let eligible: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations c JOIN resources r ON r.id=c.id JOIN memory_dream_owners d ON d.org_id=c.org_id AND d.owner_id=c.creator_id AND d.enabled WHERE c.id=$1 AND c.org_id=$2 AND c.creator_id=$3 AND c.thread_id IS NULL AND c.project_id IS NOT NULL AND c.automation_grant_id IS NULL AND NOT c.isolated AND c.application_id='system-agent' AND r.private)")
         .bind(conversation).bind(org).bind(owner).fetch_one(&mut *tx).await?;
     if !eligible {
         return Ok(());
