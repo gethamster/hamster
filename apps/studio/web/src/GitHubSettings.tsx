@@ -5,6 +5,7 @@ import { PanelContentHeader } from './components/PanelContentHeader';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { Input } from './components/ui/input';
+import { SourceMerges } from './SourceMerges';
 import {
   connectGitHubInstallations, disconnectGitHubInstallation, gitHubErrorMessage, linkGitHubAccount, loadGitHubAccount,
   loadGitHubOrganization, selectProjectRepositories, takeGitHubCallbackResult, unlinkGitHubAccount,
@@ -65,6 +66,7 @@ export function GitHubAccount() {
 export function GitHubOrganization({ orgId }: { orgId: string }) {
   const [data, setData] = useState<GitHubOrganizationData | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
+  const [history, setHistory] = useState<string | null>(null);
   const [chosen, setChosen] = useState<number[]>([]);
   const [branches, setBranches] = useState<Record<number,string>>({});
   const { busy, error, notice, setError, setNotice, act, mounted } = useAction();
@@ -84,7 +86,7 @@ export function GitHubOrganization({ orgId }: { orgId: string }) {
   const selected = (project: string) => data?.projectRepositories.filter(r => r.projectId === project) ?? [];
   const installation = (ids: number[]) => data?.repositories.find(r => ids.includes(r.id))?.installationId;
   function edit(project: string) {
-    setError('');
+    setError('');setHistory(null);
     setEditing(project); setChosen(selected(project).map(r => r.id));
     setBranches(Object.fromEntries(selected(project).map(r => [r.id,r.baseBranch ?? r.defaultBranch])));
   }
@@ -133,7 +135,10 @@ export function GitHubOrganization({ orgId }: { orgId: string }) {
           const current = selected(project.id);
           return <DetailRow key={project.id} icon={<FolderGit2 size={16} />} title={project.name}
             meta={current.length ? current.map(r => `${r.fullName}: ${r.baseBranch ?? r.defaultBranch}`).join(', ') : 'No repositories'}
-            actions={editing !== project.id && <Button variant="ghost" size="sm" disabled={busy || data.repositories.length === 0} onClick={() => edit(project.id)}>Choose</Button>}>
+            actions={editing !== project.id && <>
+              <Button variant="ghost" size="sm" disabled={busy || data.repositories.length === 0} onClick={() => edit(project.id)}>Choose</Button>
+              {current.length > 0 && <Button variant="ghost" size="sm" aria-label={`Merge history for ${project.name}`} aria-expanded={history===project.id} onClick={()=>setHistory(value=>value===project.id?null:project.id)}>Merge history</Button>}
+            </>}>
             {editing === project.id && <form className="grid gap-2" onSubmit={event => { event.preventDefault(); void act(() => save(project.id), 'Repositories saved.'); }}>
               <fieldset className="grid gap-1 max-h-64 overflow-auto">
                 <legend className="sr-only">Repositories for {project.name}</legend>
@@ -153,6 +158,7 @@ export function GitHubOrganization({ orgId }: { orgId: string }) {
               <p className="text-xs text-muted-foreground">New threads use this selection. Existing threads keep the repositories and base branches they first started with.</p>
               <div className="flex gap-2"><Button size="sm" type="submit" disabled={busy}>Save</Button><Button size="sm" variant="ghost" type="button" onClick={() => {setEditing(null);setError('');}}>Cancel</Button></div>
             </form>}
+            {history===project.id && <SourceMerges key={`${orgId}:${project.id}`} orgId={orgId} projectId={project.id} repositories={Object.fromEntries(data.repositories.map(repository=>[String(repository.id),repository.fullName]))}/>}
           </DetailRow>;
         })}</DividedList>
       </div>
