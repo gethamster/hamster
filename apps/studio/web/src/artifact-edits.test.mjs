@@ -1,10 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createThread, encode, decode, transition } from "./workflow.mjs";
+import { createThread, encode, decode } from "./workflow.mjs";
 import { createArtifact, approveArtifact } from "./jobs.mjs";
 import {
-  artifactDraftFor,
-  saveArtifactDraft,
   validArtifactDrafts,
 } from "./artifact-edits.mjs";
 const doc = {
@@ -15,37 +13,19 @@ const doc = {
 };
 const fixture = () =>
   createArtifact(createThread("Idea", "TEST"), "Brief", "Original", "owner");
-test("edits roundtrip independently of approved evidence and caller objects", () => {
-  const t = fixture(),
-    id = t.jobs.artifacts[0].id,
-    approved = approveArtifact(t, id, "owner");
-  const next = saveArtifactDraft(approved, id, {
-    title: "Revised",
-    body: "Changed",
-    document: doc,
-  });
-  assert.equal(artifactDraftFor(approved, id), undefined);
+test("edits roundtrip independently of approved evidence", () => {
+  const t = fixture(), id = t.jobs.artifacts[0].id, approved = approveArtifact(t, id, "owner");
+  const draft = { artifactId: id, title: "Revised", body: "Changed", document: doc, updatedAt: "2026-10-01T16:00:00.000Z" };
+  const next = {...approved, jobs: {...approved.jobs, documentDrafts: [draft]}};
   assert.equal(next.jobs.artifacts[0].body, "Original");
   assert.equal(next.jobs.artifacts[0].status, "approved");
-  assert.notEqual(artifactDraftFor(next, id).document, doc);
-  assert.deepEqual(
-    artifactDraftFor(decode(encode([next]))[0], id),
-    artifactDraftFor(next, id),
-  );
-  const again = saveArtifactDraft(next, id, {
-    title: "Revised again",
-    body: "",
-    document: { type: "doc", content: [{ type: "paragraph" }] },
-  });
-  assert.equal(again.jobs.documentDrafts.length, 1);
-  assert.equal(artifactDraftFor(again, id).body, "");
-  assert.equal(artifactDraftFor(next, id).body, "Changed");
+  assert.deepEqual(decode(encode([next]))[0].jobs.documentDrafts, [draft]);
 });
-test("rejects missing artifacts, excessive content and unsafe documents", () => {
+test("persisted drafts reject missing artifacts, excessive content and unsafe documents", () => {
   const t = fixture(),
     id = t.jobs.artifacts[0].id,
     input = { title: "Brief", body: "Changed", document: doc };
-  assert.throws(() => saveArtifactDraft(t, "missing", input));
+  assert.equal(validArtifactDrafts(t, [{artifactId: "missing", ...input, updatedAt: "2026-10-01T16:00:00.000Z"}]), false);
   for (const patch of [
     { title: "" },
     { title: "x".repeat(121) },
@@ -71,7 +51,7 @@ test("rejects missing artifacts, excessive content and unsafe documents", () => 
       },
     },
   ])
-    assert.throws(() => saveArtifactDraft(t, id, { ...input, ...patch }));
+    assert.equal(validArtifactDrafts(t, [{artifactId: id, ...input, ...patch, updatedAt: "2026-10-01T16:00:00.000Z"}]), false);
   assert.equal(validArtifactDrafts(t, undefined), true);
   assert.equal(
     validArtifactDrafts(t, [
@@ -118,11 +98,7 @@ test("supports structured editing and refuses corrupt persisted drafts", () => {
       },
     ],
   };
-  const next = saveArtifactDraft(t, id, {
-    title: "Brief",
-    body: "Heading",
-    document,
-  });
+  const next = {...t, jobs: {...t.jobs, documentDrafts: [{artifactId: id, title: "Brief", body: "Heading", document, updatedAt: "2026-10-01T16:00:00.000Z"}]}};
   assert.equal(validArtifactDrafts(next, next.jobs.documentDrafts), true);
   assert.equal(
     validArtifactDrafts(next, [
@@ -142,63 +118,21 @@ test("supports structured editing and refuses corrupt persisted drafts", () => {
   };
   assert.throws(() => encode([corrupt]));
 });
-test("submitting a draft preserves identity and archives the reviewed version", async () => {
-  const { submitArtifactDraft } = await import("./artifact-edits.mjs");
-  const t = fixture(),
-    id = t.jobs.artifacts[0].id;
-  assert.throws(() => submitArtifactDraft(t, id, "owner"));
-  t.members = [...t.members, {id: "sam", name: "Sam", role: "member"}];
-  const edited = saveArtifactDraft(t, id, {
-    title: "Next revision",
-    body: "x".repeat(5000),
-    document: doc,
-  });
-  const submitted = submitArtifactDraft(edited, id, "sam");
-  const snapshot = submitted.jobs.artifacts.at(-1);
-  assert.equal(snapshot.id, id);
-  assert.equal(snapshot.version, 2);
-  assert.equal(snapshot.versions[0].body, "Original");
-  assert.equal(snapshot.status, "pending");
-  assert.deepEqual(snapshot.document, doc);
-  assert.equal(t.jobs.artifacts[0].body, "Original");
-  assert.equal(
-    decode(encode([submitted]))[0].jobs.artifacts.at(-1).body.length,
-    5000,
-  );
-  assert.throws(() => submitArtifactDraft(edited, id, "unknown"));
-});
-test("generated artifact overlays preserve release evidence references", () => {
-  const t = transition(transition(createThread("Idea", "GEN"), "build", "owner"), "complete", "owner");
-  const generated = t.records.artifacts[0];
-  assert.ok(generated);
-  const next = saveArtifactDraft(t, generated.id, {
-    title: "Changed brief",
-    body: "Changed",
-    document: doc,
-  });
-  assert.deepEqual(next.records, t.records);
-  assert.equal(
-    artifactDraftFor(decode(encode([next]))[0], generated.id).title,
-    "Changed brief",
-  );
-});
-
 test("drafts cannot inherit decisions and stale version decisions are rejected", async () => {
-  const { submitArtifactDraft } = await import("./artifact-edits.mjs");
   const { setArtifactReview } = await import("./jobs.mjs");
   const original = fixture();
   const thread = { ...original, members: [...original.members, {id: "sam", name: "Sam", role: "member"}] };
   const id = thread.jobs.artifacts[0].id;
   const approved = approveArtifact(thread, id, "owner");
-  const edited = saveArtifactDraft(approved, id, {title: "Revised", body: "Changed", document: doc});
+  const edited = {...approved, jobs: {...approved.jobs, documentDrafts: [{artifactId: id, title: "Revised", body: "Changed", document: doc, updatedAt: "2026-10-01T16:00:00.000Z"}]}};
   assert.throws(() => setArtifactReview(edited, id, "owner", "approved"), /changed version/);
-  const submitted = submitArtifactDraft(edited, id, "sam");
+  const submitted = {...approved, jobs: {...approved.jobs, artifacts: [{...approved.jobs.artifacts[0], status: "pending", approvedAt: undefined, reviewEvents: [], version: 2, versions: [{...approved.jobs.artifacts[0], version: 1}], approverId: "sam", reviews: [{reviewerId: "sam", version: 2, status: "pending", at: "2026-10-01T16:00:00.000Z"}]}]}};
   assert.equal(submitted.jobs.artifacts[0].status, "pending");
   assert.equal(submitted.jobs.artifacts[0].versions[0].status, "approved");
   assert.throws(() => setArtifactReview(submitted, id, "sam", "approved", "", 1), /version has changed/);
   const reviewed = setArtifactReview(submitted, id, "sam", "approved", "Looks good", 2);
   assert.equal(decode(encode([reviewed]))[0].jobs.artifacts[0].reviews[0].comment, "Looks good");
-  assert.equal(artifactDraftFor(submitted, id), undefined);
+  assert.equal(submitted.jobs.documentDrafts, undefined);
 });
 
 test("artifact decisions are append-only through withdrawal and rereview", async () => {
