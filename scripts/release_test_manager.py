@@ -58,6 +58,22 @@ def verify(value, config, runner=subprocess.check_output):
     require(len(spec['containers']) == 1 and spec['containers'][0]['image'] == value['image']
             and re.fullmatch(r'candidate-[a-z0-9-]+@oss-dashboard-512906.iam.gserviceaccount.com', spec['serviceAccountName']),
             'Test manager runtime identity or image changed')
+    environment = spec['containers'][0].get('env', [])
+    require(len({row['name'] for row in environment}) == len(environment), 'Duplicate test manager environment')
+    environment = {row['name']: row.get('value') for row in environment}
+    try:
+        publication = json.loads(environment.get('TENANT_PUBLICATION_SCOPE_JSON', ''))
+        services = json.loads(environment.get('TENANT_RELEASE_TEST_SERVICES_JSON', ''))
+    except (TypeError, ValueError):
+        raise ValueError('Test manager scope must be explicit operator configuration') from None
+    require(isinstance(publication, dict) and set(publication) == {'namespace', 'tenant_ids'}
+            and publication['namespace'] == 'platform-tenant-ingress-' + release[:12]
+            and isinstance(publication['tenant_ids'], list) and len(publication['tenant_ids']) == 3
+            and set(publication['tenant_ids']) == tenants
+            and services == config.get('release_test_services'), 'Test manager publication or service scope differs')
+    state = environment.get('TENANT_STATE_BUCKET', '')
+    require(isinstance(state, str) and re.fullmatch(r'[a-z0-9][a-z0-9.-]+', state)
+            and 'candidate' in state.split('-'), 'Test manager requires a dedicated candidate state bucket')
     policy = json.loads(runner(base + ['get-iam-policy', value['service'], *scope], timeout=30, stderr=subprocess.DEVNULL))
     members = {m for binding in policy.get('bindings', []) if binding.get('role') == 'roles/run.invoker'
                for m in binding.get('members', [])}

@@ -117,6 +117,11 @@ two 32-character halves of the release digest and `system-release-workflow`
 containing the enrollment run. Grant the existing release service account
 invocation only on this owned candidate.
 
+The candidate must also have its exact `TENANT_RELEASE_TEST_SERVICES_JSON`, a
+dedicated candidate state bucket, and `TENANT_PUBLICATION_SCOPE_JSON` containing
+`platform-tenant-ingress-<release-prefix>` and the three enrolled tenant IDs.
+The guard checks those public settings before any request.
+
 Only those test tenants, their observed operation IDs, and matching canary
 receipts use the candidate. Protected-installation reads retain the original
 manager URL and caller from the private configuration. Requests outside either

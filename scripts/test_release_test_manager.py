@@ -17,7 +17,8 @@ def fixture():
                   image='us-central1-docker.pkg.dev/oss-foundry/dashboard/tenant-manager@sha256:' + 'b' * 64)
     config = dict(manager_url='https://production.example', manager_invoker_service_account='original@example',
                   protected_tenant_ids=['stable'], release_cohort=dict(release_id=release, workflow_run_id='123',
-                  expires_at=int(time.time()) + 100), test_manager=target)
+                  expires_at=int(time.time()) + 100), test_manager=target,
+                  release_test_services=dict(release_id=release,workflow_run_id='123'))
     service = dict(metadata=dict(name=target['service'], uid=target['uid'], labels={
         'managed-by':'dashboard-manager-candidate', 'dashboard-candidate':target['service'],
         'system-release-prefix':release[:32], 'system-release-suffix':release[32:], 'system-release-workflow':'123'}),
@@ -25,7 +26,10 @@ def fixture():
                     latestReadyRevisionName='candidate-00001', latestCreatedRevisionName='candidate-00001',
                     traffic=[dict(revisionName='candidate-00001',percent=100)]),
         spec=dict(template=dict(spec=dict(serviceAccountName='candidate-test@oss-dashboard-512906.iam.gserviceaccount.com',
-                                         containers=[dict(image=target['image'])]))))
+                                         containers=[dict(image=target['image'],env=[
+            dict(name='TENANT_STATE_BUCKET',value='owned-candidate-state'),
+            dict(name='TENANT_PUBLICATION_SCOPE_JSON',value=json.dumps(dict(namespace='platform-tenant-ingress-'+release[:12],tenant_ids=target['tenant_ids']))),
+            dict(name='TENANT_RELEASE_TEST_SERVICES_JSON',value=json.dumps(config['release_test_services']))])]))))
     policy = dict(bindings=[dict(role='roles/run.invoker', members=[
         'serviceAccount:system-release-automation@oss-foundry.iam.gserviceaccount.com'])])
     return config, service, policy
@@ -41,6 +45,7 @@ class TestManager(unittest.TestCase):
             self.assertIn('--region=us-central1', call.args[0])
         for mutate in (lambda s:s['metadata'].update(uid='changed'),
                        lambda s:s['status'].update(url='https://other.run.app'),
+                       lambda s:s['spec']['template']['spec']['containers'][0]['env'][1].update(value='{}'),
                        lambda s:s['status'].update(traffic=[dict(revisionName='old',percent=100)]),
                        lambda s:s['metadata']['labels'].update({'system-release-workflow':'456'}),
                        lambda s:s['spec']['template']['spec']['containers'][0].update(image='changed')):
