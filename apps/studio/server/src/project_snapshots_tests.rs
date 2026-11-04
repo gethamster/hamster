@@ -295,6 +295,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let placed = for_placement(&pool, project, Some(&template), Some("docker"))
         .await?
         .expect("ready docker snapshot");
+    assert_eq!(placed.project, project);
     assert_eq!(Some(placed.image.as_str()), second["image"].as_str());
     assert_eq!(
         Some(placed.base_image.as_str()),

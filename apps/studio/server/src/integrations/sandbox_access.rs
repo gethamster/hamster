@@ -506,6 +506,7 @@ mod tests {
         };
         let own = crate::project_snapshots::template_for(project);
         let placed = snapshot_place(own.clone(), "docker").await?;
+        assert_eq!(placed["snapshot"]["project"], project.to_string());
         assert_eq!(placed["snapshot"]["image"], snapshot);
         assert_eq!(placed["snapshot"]["base_image"], base);
         assert!(snapshot_place(own, "standard").await?["snapshot"].is_null());

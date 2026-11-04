@@ -105,6 +105,8 @@ pub struct BuildRecord {
 /// The ready snapshot sandbox access is offered for a thread placement.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct CurrentSnapshot {
+    /// The project the snapshot belongs to; access binds the image repository to it.
+    pub project: Uuid,
     pub image: String,
     pub base_image: String,
 }
@@ -294,7 +296,11 @@ pub async fn current(
     .bind(runtime.as_str())
     .fetch_optional(pool)
     .await?;
-    Ok(row.map(|(image, base_image)| CurrentSnapshot { image, base_image }))
+    Ok(row.map(|(image, base_image)| CurrentSnapshot {
+        project,
+        image,
+        base_image,
+    }))
 }
 
 /// `snap-<first 14 hex digits of the project ID>`, as the owner names a project's template.
