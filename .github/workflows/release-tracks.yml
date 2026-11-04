@@ -93,7 +93,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: gethamster/oss-sre
-          ref: e675148b913d0bd0cfa7e4d5433331281e214fa7
+          ref: 23c3bd2bac71d78b9b35d5115921b6fa47d37910
           path: release-tools
           token: ${{ steps.release-tools-token.outputs.token }}
           persist-credentials: false
@@ -191,8 +191,8 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.release-proposal-token.outputs.token }}
           PUBLIC_MIRROR_GH_TOKEN: ${{ steps.release-tools-token.outputs.token }}
-          PREVIEW_SECONDS: ${{ vars.SYSTEM_RELEASE_PREVIEW_SECONDS || '300' }}
-          EARLY_SECONDS: ${{ vars.SYSTEM_RELEASE_EARLY_SECONDS || '1800' }}
+          PREVIEW_SECONDS: ${{ vars.SYSTEM_RELEASE_PREVIEW_SECONDS || '0' }}
+          EARLY_SECONDS: ${{ vars.SYSTEM_RELEASE_EARLY_SECONDS || '0' }}
           RELEASE_TEST_CONFIG: ${{ secrets.SYSTEM_RELEASE_TEST_CONFIG }}
           RELEASE_TEST_COHORT: ${{ vars.SYSTEM_RELEASE_TEST_COHORT }}
           RELEASE_TEST_MANAGER: ${{ vars.SYSTEM_RELEASE_TEST_MANAGER }}

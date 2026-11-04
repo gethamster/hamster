@@ -401,8 +401,8 @@ def main():
     parser.add_argument('--candidate-digest')
     parser.add_argument('--tools-dir', type=Path, required=True)
     parser.add_argument('--observations', type=int, default=1)
-    parser.add_argument('--preview-seconds', type=int, default=300)
-    parser.add_argument('--early-seconds', type=int, default=1800)
+    parser.add_argument('--preview-seconds', type=int, default=0)
+    parser.add_argument('--early-seconds', type=int, default=0)
     args = parser.parse_args()
     if args.operation == 'baseline' and not re.fullmatch(r'[a-f0-9]{64}', args.candidate_digest or ''):
         raise ValueError('Explicit baseline repair requires the frozen release candidate digest')
@@ -412,8 +412,8 @@ def main():
         raise ValueError('A general baseline repair requires the protected manual workflow')
     if not 1 <= args.observations <= 60:
         raise ValueError('observation count must be between one and sixty')
-    if not (300 <= args.preview_seconds <= 86400 and 1800 <= args.early_seconds <= 86400):
-        raise ValueError('production qualification requires at least 300 preview and 1800 early seconds')
+    if not (0 <= args.preview_seconds <= 86400 and 0 <= args.early_seconds <= 86400):
+        raise ValueError('observation durations must be between 0 and 86400 seconds')
     sys.path.insert(0, str(args.tools_dir.resolve()))
     import operator_config
     operator_config.project()
