@@ -40,20 +40,12 @@ pub struct InvocationKey {
     /// What distinguishes two reports of the same status: the pending requests, the answer
     /// or the error.
     pub detail: String,
-    /// What a working ask last reported doing; tracked only for subscriptions with progress.
+    /// What a working ask last reported doing.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub progress: String,
 }
 
 impl InvocationKey {
-    /// Track the working ask's progress summary too.
-    pub fn with_progress(mut self, status: &Value) -> Self {
-        if self.status == "working" {
-            self.progress = digest(&status["progress"]["summary"]);
-        }
-        self
-    }
-
     pub fn of(status: &Value) -> Self {
         let name = status["status"].as_str().unwrap_or("working").to_owned();
         let detail = match name.as_str() {
@@ -69,10 +61,14 @@ impl InvocationKey {
             "failed" => digest(&status["error"]),
             _ => String::new(),
         };
+        let progress = match status["progress"]["summary"].as_str() {
+            Some(summary) if name == "working" => digest(&json!(summary)),
+            _ => String::new(),
+        };
         Self {
             status: name,
             detail,
-            progress: String::new(),
+            progress,
         }
     }
 
@@ -146,20 +142,12 @@ pub struct ThreadKey {
     /// Questions waiting for an answer, by ID.
     pub questions: Vec<String>,
     pub results: usize,
-    /// What a running thread last reported; tracked only for subscriptions with progress.
+    /// What a running thread last reported.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub progress: String,
 }
 
 impl ThreadKey {
-    /// Track the running thread's progress text too.
-    pub fn with_progress(mut self, status: &Value) -> Self {
-        if self.state == "running" {
-            self.progress = digest(&status["progress"]);
-        }
-        self
-    }
-
     pub fn of(status: &Value) -> Self {
         let mut questions: Vec<String> = open_questions(status)
             .filter_map(|q| q["id"].as_str().map(str::to_owned))
@@ -169,7 +157,12 @@ impl ThreadKey {
             state: status["state"].as_str().unwrap_or("queued").to_owned(),
             questions,
             results: status["results"].as_array().map_or(0, Vec::len),
-            progress: String::new(),
+            progress: match status["progress"].as_str() {
+                Some(text) if !text.is_empty() && status["state"] == "running" => {
+                    digest(&json!(text))
+                }
+                _ => String::new(),
+            },
         }
     }
 
@@ -348,20 +341,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tracked_progress_is_a_change_only_while_working() {
+    fn progress_is_a_change_only_while_working() {
         let running = |text: &str| {
             let status = json!({"state":"running","progress":text});
-            ThreadKey::of(&status).with_progress(&status)
+            ThreadKey::of(&status)
         };
         let (first, second) = (running("Reading"), running("Writing"));
         assert_eq!(ThreadKey::changes(None, &first), vec!["started"]);
         assert_eq!(ThreadKey::changes(Some(&first), &second), vec!["progress"]);
         assert!(ThreadKey::changes(Some(&second), &second).is_empty());
-        let untracked = ThreadKey::of(&json!({"state":"running","progress":"Writing"}));
-        assert!(ThreadKey::changes(Some(&untracked), &untracked).is_empty());
+        let waiting = ThreadKey::of(&json!({"state":"waiting","progress":"Writing"}));
+        assert!(
+            waiting.progress.is_empty(),
+            "only a running thread reports progress"
+        );
         let working = |summary: &str| {
             let status = json!({"status":"working","progress":{"summary":summary}});
-            InvocationKey::of(&status).with_progress(&status)
+            InvocationKey::of(&status)
         };
         assert_eq!(
             InvocationKey::changes(None, &working("a")),

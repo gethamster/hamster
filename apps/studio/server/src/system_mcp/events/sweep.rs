@@ -32,7 +32,6 @@ const PROGRESS_GAP: chrono::Duration = chrono::Duration::seconds(30);
 /// How one event's observed state is compared and delivered.
 trait Observed: Serialize + DeserializeOwned {
     fn of(status: &Value) -> Self;
-    fn with_progress(self, status: &Value) -> Self;
     fn changes(previous: Option<&Self>, now: &Self) -> Vec<&'static str>;
     fn payload(change: &str, status: &Value) -> Value;
 }
@@ -40,9 +39,6 @@ trait Observed: Serialize + DeserializeOwned {
 impl Observed for InvocationKey {
     fn of(status: &Value) -> Self {
         InvocationKey::of(status)
-    }
-    fn with_progress(self, status: &Value) -> Self {
-        InvocationKey::with_progress(self, status)
     }
     fn changes(previous: Option<&Self>, now: &Self) -> Vec<&'static str> {
         InvocationKey::changes(previous, now)
@@ -55,9 +51,6 @@ impl Observed for InvocationKey {
 impl Observed for ThreadKey {
     fn of(status: &Value) -> Self {
         ThreadKey::of(status)
-    }
-    fn with_progress(self, status: &Value) -> Self {
-        ThreadKey::with_progress(self, status)
     }
     fn changes(previous: Option<&Self>, now: &Self) -> Vec<&'static str> {
         ThreadKey::changes(previous, now)
@@ -173,12 +166,9 @@ async fn observe<K: Observed>(
                 continue;
             }
         };
-        let mut observed = K::of(&status);
-        if subscription.include_progress {
-            observed = observed.with_progress(&status);
-            if progress_held(state, subscription, *resource, &observed, now).await? {
-                continue;
-            }
+        let observed = K::of(&status);
+        if progress_held(state, subscription, *resource, &observed, now).await? {
+            continue;
         }
         let key = serde_json::to_string(&observed).map_err(anyhow::Error::from)?;
         let Some((previous, revision)) =

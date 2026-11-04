@@ -194,8 +194,8 @@ are served at `/mcp` with the same grant as the tools.
 
 | Event | Argument | `change` |
 | --- | --- | --- |
-| `discovery.updated` | `invocationId?` | `completed`, `input_required`, `failed`, and `progress` for Studio-configured webhooks. The payload is the `read discovery/<invocationId>` result plus `change`. |
-| `thread.updated` | `threadId?` | `started`, `progress` (Studio-configured webhooks only), `ready`, `question`, `blocked`, `completed`, `failed`, with `state`, `progress`, open `questions` (with `respondentId`), `results`, undelivered `deliveries` and `studioUrl`. |
+| `discovery.updated` | `invocationId?` | `completed`, `input_required`, `failed`, `progress`. The payload is the `read discovery/<invocationId>` result plus `change`. |
+| `thread.updated` | `threadId?` | `started`, `progress`, `ready`, `question`, `blocked`, `completed`, `failed`, with `state`, `progress`, open `questions` (with `respondentId`), `results`, undelivered `deliveries` and `studioUrl`. |
 
 Every payload also carries `summary`, one line Studio writes from the change and IDs only,
 and `next`, the System call that acts on it (for a question, the answering call only when
@@ -227,8 +227,9 @@ the grant's member is the respondent; for a teammate's question, `read threads/<
   generates and requires a 2xx answer instead of the challenge. The `authorization` value is
   sent as the `Authorization` header with every event and, like the subscriber secret, is
   stored as given. These subscriptions do not expire, end with the connection, move to the
-  new grant when its token is replaced, and include `progress` at most once per 30 seconds
-  per thread or ask. `read help` reports a connection's webhooks and the steps its client
+  new grant when its token is replaced. `read help` reports a connection's webhooks and the steps its client
   needs.
+- Every subscription, client or Studio-configured, gets the same events and payloads,
+  including `progress` at most once per 30 seconds per thread or ask.
 - Studio sweeps stored state every 5 seconds, so an event arrives up to one sweep after
   the change is stored.

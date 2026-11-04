@@ -212,9 +212,7 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
     let webhooks: Vec<Value> = store::held(&state.pool, grant.id)
         .await?
         .into_iter()
-        .map(|(event, origin, url, progress)| {
-            json!({"event": event, "setIn": if origin == "studio" { "studio" } else { "client" }, "host": host(&url), "progress": progress})
-        })
+        .map(|(event, origin, url)| json!({"event": event, "setIn": origin, "host": host(&url)}))
         .collect();
     let studio = "In Studio, open Settings > Agents, choose this connection's Webhook, paste the receiver's URL (and its Authorization value, if it needs one), choose events, and save. Studio sends a test event first, so the receiver must answer it with 2xx.";
     let steps: Vec<&str> = match provider {

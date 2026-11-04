@@ -69,7 +69,7 @@ pub fn definitions() -> Value {
     json!({"events": [
         {
             "name": DISCOVERY_UPDATED,
-            "description": r#"A Discovery agent ask you started (create discovery) changed: it completed, needs your input (answer it: update discovery/<invocationId>/requests/<requestId>), or failed. Webhooks set in Studio settings also get progress while it works. The payload is the result of read discovery/<invocationId>, plus change."#,
+            "description": r#"A Discovery agent ask you started (create discovery) changed: it completed, needs your input (answer it: update discovery/<invocationId>/requests/<requestId>), or failed, and what it is doing while it works (progress). The payload is the result of read discovery/<invocationId>, plus change."#,
             "delivery": ["webhook"],
             "inputSchema": {
                 "type": "object",
@@ -95,7 +95,7 @@ pub fn definitions() -> Value {
         },
         {
             "name": THREAD_UPDATED,
-            "description": r#"A delivery thread in your project changed: started, ready for your next message, asked a question (answer it: update threads/<threadId>/questions/<questionId>?key=<key>), blocked (see deliveries; retry: create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>), completed with results, or failed. Webhooks set in Studio settings also get progress while it runs. Read everything else: read threads/<threadId>."#,
+            "description": r#"A delivery thread in your project changed: started, ready for your next message, asked a question (answer it: update threads/<threadId>/questions/<questionId>?key=<key>), blocked (see deliveries; retry: create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>), completed with results, or failed, and what it is doing while it runs (progress, at most every 30 seconds). Read everything else: read threads/<threadId>."#,
             "delivery": ["webhook"],
             "inputSchema": {
                 "type": "object",

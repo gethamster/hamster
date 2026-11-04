@@ -562,6 +562,17 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     sqlx::query("UPDATE team_work SET state='running',progress='Working',updated_at=now() WHERE thread_id=$1")
         .bind(thread).execute(&pool).await?;
     sweep_and_settle(&state).await?;
+    // A client's own subscription gets progress too, once the throttle gap has passed.
+    sqlx::query("UPDATE mcp_event_observations SET observed_at=now()-interval '1 minute'")
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        "UPDATE team_work SET progress='Writing tests',updated_at=now() WHERE thread_id=$1",
+    )
+    .bind(thread)
+    .execute(&pool)
+    .await?;
+    sweep_and_settle(&state).await?;
     let question = Uuid::new_v4();
     sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,'ask-1','Which database?',$3)")
         .bind(question).bind(thread).bind(owner.actor_id).execute(&pool).await?;
@@ -570,7 +581,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         .execute(&pool)
         .await?;
     sweep_and_settle(&state).await?;
-    let seen = received(&callback, 3).await;
+    let seen = received(&callback, 4).await;
     let changes: Vec<_> = seen[1..]
         .iter()
         .map(|(_, b, _)| (b["name"].clone(), b["data"]["change"].clone()))
@@ -579,10 +590,12 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         changes,
         vec![
             (json!(THREAD_UPDATED), json!("started")),
+            (json!(THREAD_UPDATED), json!("progress")),
             (json!(THREAD_UPDATED), json!("question")),
         ]
     );
-    let asked = &seen[2].1["data"];
+    assert_eq!(seen[2].1["data"]["progress"], "Writing tests");
+    let asked = &seen[3].1["data"];
     assert_eq!(asked["threadId"], thread.to_string());
     assert_eq!(
         asked["questions"],
@@ -604,7 +617,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         .execute(&pool)
         .await?;
     sweep_and_settle(&state).await?;
-    assert_eq!(received(&callback, 4).await.len(), 4);
+    assert_eq!(received(&callback, 5).await.len(), 5);
     let live: i64 =
         sqlx::query_scalar("SELECT count(*) FROM mcp_event_subscriptions WHERE grant_id=$1")
             .bind(owner.id)
@@ -617,8 +630,8 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         .execute(&pool)
         .await?;
     sweep_and_settle(&state).await?;
-    let seen = received(&callback, 5).await;
-    assert_eq!(seen[4].1["data"]["change"], "completed");
+    let seen = received(&callback, 6).await;
+    assert_eq!(seen[5].1["data"]["change"], "completed");
     let remaining: Vec<String> =
         sqlx::query_scalar("SELECT id FROM mcp_event_subscriptions WHERE grant_id=$1")
             .bind(owner.id)
