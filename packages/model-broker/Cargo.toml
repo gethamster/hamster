@@ -12,6 +12,7 @@ anyhow = "1"
 async-stream = "0.3"
 axum = "0.8"
 bytes = "1"
+chrono = { version = "0.4", features = ["serde"] }
 futures = "0.3"
 hex = "0.4"
 libc = "0.2"

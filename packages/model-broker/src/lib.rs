@@ -1,5 +1,6 @@
 //! Trusted inference transport. Studio owns authorization and durable call admission.
 mod authority;
+mod billing;
 mod config;
 mod contract;
 mod google;

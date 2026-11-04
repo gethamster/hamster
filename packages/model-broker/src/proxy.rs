@@ -174,6 +174,14 @@ async fn admit(
                 && c.models.contains(&lease.model_id)
         })
         .ok_or(StatusCode::FORBIDDEN)?;
+    if connection.platform_funded
+        && let Some(billing) = &tenant.billing
+    {
+        billing
+            .reserve(&lease)
+            .await
+            .map_err(|_| StatusCode::PAYMENT_REQUIRED)?;
+    }
     let cancel = CancellationToken::new();
     let cancel_guard = cancel.clone().drop_guard();
     let watchdog = stream::watch(tenant.clone(), lease.clone(), cancel.clone());
