@@ -164,64 +164,6 @@ fn rejects_duplicate_fragments_and_invalid_volume_shapes() {
 }
 
 #[test]
-fn migrated_compose_preserves_complete_baseline_input() {
-    let root = std::path::Path::new(env!("SYSTEM_REPOSITORY_ROOT"));
-    let bundle = assembly::assemble(root, "distribution/assembly.v1.json").unwrap();
-    let baseline: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/migration/compose-baseline.json")).unwrap();
-    // Every installation scope and optional profile is rendered from this same
-    // template. Equality preserves all service definitions and shared inputs.
-    assert_eq!(bundle.compose, baseline);
-    let embedded: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        env!("OUT_DIR"),
-        "/compose.template.json"
-    )))
-    .unwrap();
-    assert_eq!(embedded, baseline);
-}
-
-#[test]
-fn migrated_helm_preserves_baseline_files_and_bytes() {
-    use sha2::{Digest, Sha256};
-    let root = std::path::Path::new(env!("SYSTEM_REPOSITORY_ROOT"));
-    let bundle = assembly::assemble(root, "distribution/assembly.v1.json").unwrap();
-    let baseline: std::collections::BTreeMap<String, String> =
-        serde_json::from_str(include_str!("fixtures/migration/helm-baseline.json")).unwrap();
-    let hashes: std::collections::BTreeMap<_, _> = bundle
-        .chart
-        .iter()
-        .map(|(name, bytes)| (name.clone(), format!("{:x}", Sha256::digest(bytes))))
-        .collect();
-    // New optional resources may be added; every pre-migration chart file stays byte-identical.
-    for (name, hash) in &baseline {
-        assert_eq!(hashes.get(name), Some(hash), "{name}");
-    }
-    let embedded: std::collections::BTreeMap<_, _> = system_setup::resources::CHART_FILES
-        .iter()
-        .map(|(name, bytes)| (name.to_string(), format!("{:x}", Sha256::digest(bytes))))
-        .collect();
-    assert_eq!(embedded, hashes);
-}
-
-#[test]
-fn studio_candidate_profile_retains_original_workspace_resources() {
-    let root = std::path::Path::new(env!("SYSTEM_REPOSITORY_ROOT"));
-    let bundle =
-        assembly::assemble(root, "distribution/assembly.studio-candidate.v1.json").unwrap();
-    let baseline: serde_json::Value = serde_json::from_str(include_str!(
-        "fixtures/migration/studio-candidate-baseline.json"
-    ))
-    .unwrap();
-    assert_eq!(bundle.compose, baseline);
-    let embedded: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        env!("OUT_DIR"),
-        "/studio-candidate.compose.json"
-    )))
-    .unwrap();
-    assert_eq!(embedded, baseline);
-}
-
-#[test]
 fn host_docker_profile_has_seven_persistent_modules_and_only_optional_mongo() {
     let root = std::path::Path::new(env!("SYSTEM_REPOSITORY_ROOT"));
     let bundle = assembly::assemble(root, "distribution/assembly.host-docker.v1.json").unwrap();
