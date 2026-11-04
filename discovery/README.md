@@ -9,9 +9,13 @@ and [deployment profiles](../docs/deployment-profiles.md).
 
 This directory also retains deployment inputs for the older Adam conversation
 host and Runs sidecar: `compose/services.json`, `compose/studio-candidate.json`,
-and the corresponding Helm resources. They still serve recorded installation
-profiles; they are not the native System runtime. Preserve existing service,
-volume, identity, and request bindings when maintaining those profiles.
+and the corresponding Helm resources. System releases no longer ship them; they
+remain only for the retained `system local` and cluster interfaces. They are not
+the native System runtime. Preserve existing service, volume, identity, and
+request bindings when maintaining those profiles.
+
+`containers/host-docker` builds the host-Docker `discover` image, which carries
+only the native System agent and the System CLI.
 
 `helm/studio.yaml` configures the optional Studio application in that retained
 cluster composition. The [cloud profile](../distribution/cloud/README.md)

@@ -1,6 +1,6 @@
 # Retained Run integration
 
-Current System execution uses the native `system-agent` application and OpenShell. This directory retains the older project-scoped Run integration for historical reads and exact recorded-request reconciliation. Fresh legacy Build requests are rejected before new command reservation. It does not make a new Horde release a prerequisite for System changes.
+Current System execution uses the native `system-agent` application and OpenShell. This directory retains the older project-scoped Run integration for historical reads and exact recorded-request reconciliation. Fresh legacy Build requests are rejected before new command reservation. It does not make a new Horde release a prerequisite for System changes. System releases after v0.1.37 no longer build, package or install Horde, this bridge, the Runs server or the Codex CLI on any target, and updates retire them from existing installations; these sources remain for the retained `system local` and cluster interfaces.
 
 The retained adapter connects System to Horde, the independently maintained job runner. System adds the private project bridge and Git proxy, worker tooling overlay, registry admission, setup adapter, and operational exporter.
 
