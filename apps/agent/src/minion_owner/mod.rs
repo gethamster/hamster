@@ -20,6 +20,8 @@ mod relay;
 mod route;
 mod sandbox_access;
 mod state;
+#[cfg(test)]
+mod transfer_tests;
 mod tunnel;
 
 use anyhow::{Context, Result, bail};
