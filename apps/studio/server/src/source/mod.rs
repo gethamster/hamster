@@ -4,15 +4,24 @@ mod config;
 pub use config::{Provider, RepositoryBinding};
 mod bindings;
 mod github;
+mod our_git;
 pub(crate) use bindings::thread_repositories;
 pub(crate) use github::github_providers_in;
 
 use crate::AppState;
-use axum::{Router, routing::put};
+use axum::{
+    Router,
+    routing::{post, put},
+};
 
 pub fn router() -> Router<AppState> {
-    Router::new().route(
-        "/api/v1/admin/organizations/{org}/projects/{project}/repositories",
-        put(github::select),
-    )
+    Router::new()
+        .route(
+            "/api/v1/admin/organizations/{org}/projects/{project}/repositories",
+            put(github::select),
+        )
+        .route(
+            "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git",
+            post(our_git::enroll),
+        )
 }

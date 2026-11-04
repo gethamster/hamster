@@ -5,6 +5,8 @@ The frontend was extracted from `gethamster/system` dashboard at `2ca35d2` and r
 
 Standalone local accounts do not require the Dashboard or Google. See [independent local sign-in](docs/local.md#independent-local-sign-in) for first setup and existing-account enrollment. External account connections remain optional.
 
+[Source connections](docs/source.md) describes project repository enrollment and its credential boundary.
+
 Build and check the source with `./scripts/check.sh`. Follow [the local runtime runbook](docs/local-runtime.md) to start the two isolated candidates and qualify browser, policy, document, and delivery behavior. The [implementation contract](docs/implementation.md) records API boundaries. [External-agent integration](docs/agent-integrations.md) documents connection grants, OAuth configuration, the private Adam adapter, and client qualification gates.
 
 Runtime configuration, service credentials, model tokens, databases, image locks, and smoke transcripts live outside this repository. Local smoke identities do not prove Google sign-in; a working preview does not prove a verified release. The runbook keeps those qualification gates separate.
