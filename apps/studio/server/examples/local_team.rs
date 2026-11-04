@@ -199,6 +199,8 @@ async fn main() -> anyhow::Result<()> {
             }
         }
     });
+    // As `studio serve`: private memory dreaming runs on its own loop.
+    let dreaming = tokio::spawn(studio::intelligence::memory::dreaming::run(state.clone()));
     studio::github::require()?;
     tokio::spawn(studio::github::tokens::run(state.clone()));
     let diagnosis = studio::telemetry_scheduler::start(state.clone());
@@ -213,6 +215,7 @@ async fn main() -> anyhow::Result<()> {
         diagnosis.abort();
     }
     worker.abort();
+    dreaming.abort();
     workspace_sweep.abort();
     pool.close().await;
     // Keep fixture grants and publication identity across controlled service restarts.

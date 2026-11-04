@@ -51,19 +51,19 @@ impl Verb {
     fn description(self) -> &'static str {
         match self {
             Verb::Search => {
-                r#"Search your team's published knowledge by path: words (knowledge?q=…) or the guidance a feature request must follow (knowledge/context, with the request as body). Read path "/" for the ontology."#
+                r#"Search your team's published knowledge by path: words (knowledge?q=…) or the guidance a feature request must follow (knowledge/context, with the request as body), or your own private facts by words (memory?q=…). Read path "/" for the ontology."#
             }
             Verb::Read => {
-                r#"Read one thing or list a collection in your team's System by path: delivery threads, Discovery agent asks, published knowledge. Read path "/" first: it returns the ontology, every path and what each verb does on it."#
+                r#"Read one thing or list a collection in your team's System by path: delivery threads, Discovery agent asks, published knowledge, or your own private memory (memory). Read path "/" first: it returns the ontology, every path and what each verb does on it."#
             }
             Verb::Create => {
-                r#"Create something new in your team's System by path: ask the Discovery agent for new research, a knowledge change or new delivery the person asked for (create discovery, with the request as body), or retry a delivery. To look something up, use search or read. Read path "/" for the ontology."#
+                r#"Create something new in your team's System by path: ask the Discovery agent for new research, a knowledge change or new delivery the person asked for (create discovery, with the request as body), retry a delivery, or remember a private fact about yourself (create memory?key=<key>, with the fact as body). To look something up, use search or read. Read path "/" for the ontology."#
             }
             Verb::Update => {
-                r#"Update something that exists in your team's System by path: answer a delivery thread's question or a Discovery agent's request, with the answer as body. Read path "/" for the ontology."#
+                r#"Update something that exists in your team's System by path: answer a delivery thread's question or a Discovery agent's request, with the answer as body, or correct one of your private facts (memory/<factId>?version=<n>). Read path "/" for the ontology."#
             }
             Verb::Delete => {
-                r#"Delete something in your team's System by path. discovery/<invocationId> is the cancel call for a Discovery agent ask: a finished ask comes back unchanged, and an ask still working or waiting for input is refused (conflict) because stopping a running turn isn't supported yet. Read path "/" for the ontology."#
+                r#"Delete something in your team's System by path. discovery/<invocationId> is the cancel call for a Discovery agent ask: a finished ask comes back unchanged, and an ask still working or waiting for input is refused (conflict) because stopping a running turn isn't supported yet. memory/<factId>?key=<key>&version=<n> forgets one of your private facts. Read path "/" for the ontology."#
             }
             Verb::Message => {
                 r#"Send a message to an agent conversation by path, with the message as body: steer a delivery thread (threads/<threadId>) or follow up a Discovery ask (discovery/<invocationId>). Read path "/" for the ontology."#
@@ -311,6 +311,34 @@ fn schemas() -> Vec<(&'static str, Value)> {
                 &["threadId", "deliveryId", "operationId"],
             ),
         ),
+        (
+            "memory.recall",
+            object(
+                json!({"limit":{"type":"integer","minimum":1,"maximum":50}}),
+                &[],
+            ),
+        ),
+        (
+            "memory.search",
+            object(
+                json!({"query":text(),"limit":{"type":"integer","minimum":1,"maximum":50},"offset":{"type":"integer","minimum":0}}),
+                &["query"],
+            ),
+        ),
+        (
+            "memory.remember",
+            object(
+                json!({"operationId":key(),"body":text(),"factId":uuid(),"expectedVersion":{"type":"integer","minimum":1}}),
+                &["operationId", "body"],
+            ),
+        ),
+        (
+            "memory.forget",
+            object(
+                json!({"operationId":key(),"factId":uuid(),"expectedVersion":{"type":"integer","minimum":1}}),
+                &["operationId", "factId", "expectedVersion"],
+            ),
+        ),
     ]
 }
 
@@ -531,7 +559,9 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         }
         ("forbidden", _) => "This connector's sign-in does not allow this in its project. If your access just changed, reconnect the System connector; otherwise ask a project administrator.".into(),
         ("unauthorized", _) => "Reconnect the System connector to sign in again.".into(),
+        ("not_found", _) if route.entity() == "memory" => "Check the factId with search memory?q=<words> or read memory. Memory is private: only your own facts are visible.".into(),
         ("not_found", _) => "Check the ID. Only items in this connector's project, that you can read, are visible.".into(),
+        ("conflict", _) if route.entity() == "memory" => "The fact changed since you read it. Find its current version with search memory?q=<words> or read memory, then retry with that version, or a new key if this one named a different change.".into(),
         ("conflict", _) => "Read the current state (read threads/<threadId>, read discovery/<invocationId> or read knowledge/<documentId>) and retry with up-to-date input, or a new key if this one named a different change.".into(),
         ("gone", _) => "That conversation has ended. Start a new ask: create discovery?key=<new key> with the request in body.".into(),
         _ => "Correct the input as the message describes and call again.".into(),
@@ -560,6 +590,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         "knowledge.get" => &["document"],
         "knowledge.search" => &["results"],
         "knowledge.list" => &["documents"],
+        "memory.recall" | "memory.search" => &["items"],
         "knowledge.neighbors" => &["start", "neighbors"],
         "knowledge.context" => &[
             "request",

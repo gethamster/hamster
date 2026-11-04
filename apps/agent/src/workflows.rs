@@ -545,24 +545,34 @@ pub enum MemoryRemember {
     Explicit {
         #[serde(rename = "operationId")]
         operation_id: String,
-        key: String,
+        title: Option<String>,
         body: String,
+        /// Not needed: Studio checks the fact against the person's latest message.
         #[serde(rename = "sourceMessageOperationId")]
-        source_message_operation_id: String,
+        source_message_operation_id: Option<String>,
+        /// Correct an existing fact instead of adding one.
+        #[serde(rename = "factId")]
+        fact_id: Option<String>,
         #[serde(rename = "expectedVersion")]
         expected_version: Option<i64>,
+        #[serde(rename = "validUntil")]
+        valid_until: Option<String>,
     },
     Inferred {
         #[serde(rename = "operationId")]
         operation_id: String,
-        key: String,
+        title: Option<String>,
         body: String,
         #[serde(rename = "sourceId")]
         source_id: String,
         #[serde(rename = "sourceVersion")]
         source_version: i64,
+        #[serde(rename = "factId")]
+        fact_id: Option<String>,
         #[serde(rename = "expectedVersion")]
         expected_version: Option<i64>,
+        #[serde(rename = "validUntil")]
+        valid_until: Option<String>,
     },
 }
 
