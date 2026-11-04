@@ -294,9 +294,9 @@ fn standard_runtime_pins_filesystem_and_rejects_caller_process_authority() {
     use system_sandbox_placement_policy::{SandboxPolicy as FixedPolicy, standard_runtime};
     let descriptor =
         DescriptorPool::decode(include_bytes!(concat!(env!("OUT_DIR"), "/openshell.bin")).as_ref())
-            .unwrap()
+            .expect("valid policy fixture")
             .get_message_by_name("openshell.sandbox.v1.SandboxPolicy")
-            .unwrap();
+            .expect("valid policy fixture");
     let fixed = FixedPolicy {
         version: 1,
         filesystem: Some(standard_runtime::filesystem()),
@@ -304,24 +304,69 @@ fn standard_runtime_pins_filesystem_and_rejects_caller_process_authority() {
         ..Default::default()
     };
     let decode = |policy: &FixedPolicy| {
-        DynamicMessage::decode(descriptor.clone(), policy.encode_to_vec().as_slice()).unwrap()
+        DynamicMessage::decode(descriptor.clone(), policy.encode_to_vec().as_slice())
+            .expect("valid policy fixture")
     };
     let validate = |policy: &FixedPolicy, observed| {
         network::validate_runtime_policy(&decode(policy), None, Runtime::Standard, observed)
     };
     assert!(validate(&fixed, false).is_ok());
+    let admitted_standard = |method: &str, bytes: &[u8]| {
+        Policy::for_caller(
+            method,
+            "mine",
+            Caller::Runtime,
+            None,
+            OwnerRules {
+                runtime: Runtime::Standard,
+                ..Default::default()
+            },
+        )
+        .and_then(|mut policy| policy.accept(bytes))
+        .is_ok()
+    };
+    let native_fixed =
+        SandboxPolicy::decode(fixed.encode_to_vec().as_slice()).expect("valid policy fixture");
+    assert!(admitted_standard(
+        "CreateSandbox",
+        &create(native_fixed.clone())
+    ));
+    let update = UpdateConfigRequest {
+        policy: Some(native_fixed),
+        ..update()
+    }
+    .encode_to_vec();
+    assert!(admitted_standard("UpdateConfig", &update));
+    assert!(!admitted_standard(
+        "CreateSandbox",
+        &create(SandboxPolicy {
+            version: 1,
+            ..Default::default()
+        })
+    ));
+
     assert!(network::validate_network_policy(&decode(&fixed), None).is_err());
     let mut bad = fixed.clone();
     bad.filesystem = None;
     assert!(validate(&bad, false).is_err());
     bad = fixed.clone();
-    bad.filesystem.as_mut().unwrap().read_write.push("/".into());
+    bad.filesystem
+        .as_mut()
+        .expect("valid policy fixture")
+        .read_write
+        .push("/".into());
     assert!(validate(&bad, false).is_err());
     bad = fixed.clone();
-    bad.filesystem.as_mut().unwrap().include_workdir = true;
+    bad.filesystem
+        .as_mut()
+        .expect("valid policy fixture")
+        .include_workdir = true;
     assert!(validate(&bad, false).is_err());
     bad = fixed.clone();
-    bad.landlock.as_mut().unwrap().compatibility = "best_effort".into();
+    bad.landlock
+        .as_mut()
+        .expect("valid policy fixture")
+        .compatibility = "best_effort".into();
     assert!(validate(&bad, false).is_err());
     bad = fixed.clone();
     bad.process = Some(system_sandbox_placement_policy::ProcessPolicy {
@@ -339,18 +384,29 @@ fn standard_runtime_pins_filesystem_and_rejects_caller_process_authority() {
         )
         .is_ok()
     );
-    bad.process.as_mut().unwrap().run_as_user = "root".into();
+    bad.process
+        .as_mut()
+        .expect("valid policy fixture")
+        .run_as_user = "root".into();
     assert!(validate(&bad, true).is_err());
     let mut unknown = decode(&fixed);
-    let mut fs = fixed.filesystem.unwrap().encode_to_vec();
+    let mut fs = fixed
+        .filesystem
+        .expect("valid policy fixture")
+        .encode_to_vec();
     fs.extend([0x20, 1]);
-    let fs_descriptor = descriptor.get_field_by_name("filesystem").unwrap().kind();
+    let fs_descriptor = descriptor
+        .get_field_by_name("filesystem")
+        .expect("valid policy fixture")
+        .kind();
     let prost_reflect::Kind::Message(fs_descriptor) = fs_descriptor else {
         panic!("message")
     };
     unknown.set_field_by_name(
         "filesystem",
-        Value::Message(DynamicMessage::decode(fs_descriptor, fs.as_slice()).unwrap()),
+        Value::Message(
+            DynamicMessage::decode(fs_descriptor, fs.as_slice()).expect("valid policy fixture"),
+        ),
     );
     assert!(network::validate_runtime_policy(&unknown, None, Runtime::Standard, false).is_err());
 }

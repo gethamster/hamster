@@ -301,7 +301,7 @@ mod tests {
         let profile = ceiling();
         let policy = native_for_runtime(&profile, Runtime::Standard);
         assert_eq!(
-            parse_native_for_runtime(&policy, Runtime::Standard).unwrap(),
+            parse_native_for_runtime(&policy, Runtime::Standard).expect("valid policy fixture"),
             profile
         );
         assert!(parse_native_for_runtime(&policy, Runtime::Docker).is_err());
@@ -314,22 +314,37 @@ mod tests {
             },
         ));
         assert!(parse_native_for_runtime(&hydrated, Runtime::Standard).is_ok());
-        hydrated.0.process.as_mut().unwrap().0.run_as_user = "root".into();
+        hydrated
+            .0
+            .process
+            .as_mut()
+            .expect("valid policy fixture")
+            .0
+            .run_as_user = "root".into();
         assert!(parse_native_for_runtime(&hydrated, Runtime::Standard).is_err());
         let mut widened = policy.clone();
         widened
             .0
             .filesystem
             .as_mut()
-            .unwrap()
+            .expect("valid policy fixture")
             .0
             .read_write
             .push("/".into());
         assert!(parse_native_for_runtime(&widened, Runtime::Standard).is_err());
         let mut soft = policy.clone();
-        soft.0.landlock.as_mut().unwrap().0.compatibility = "best_effort".into();
+        soft.0
+            .landlock
+            .as_mut()
+            .expect("valid policy fixture")
+            .0
+            .compatibility = "best_effort".into();
         assert!(parse_native_for_runtime(&soft, Runtime::Standard).is_err());
-        let mut nested = policy.0.filesystem.unwrap().encode_to_vec();
+        let mut nested = policy
+            .0
+            .filesystem
+            .expect("valid policy fixture")
+            .encode_to_vec();
         nested.extend([0x20, 1]);
         assert!(wire::FilesystemPolicy::decode(nested.as_slice()).is_err());
     }
