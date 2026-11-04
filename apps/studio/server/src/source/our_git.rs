@@ -247,7 +247,9 @@ pub(super) async fn enroll(
             "Our Git credential storage timed out; retry this source operation.".into(),
         )
     })?
-    .map_err(|_| {
+    .map_err(|error| {
+        // This error contains only a local category or gRPC status, never credentials.
+        tracing::warn!(%error, repository_id=%id, "Our Git enrollment remains pending");
         AppError::Unavailable(
             "Could not store the Our Git credential. Retry this source operation.".into(),
         )
