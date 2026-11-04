@@ -832,6 +832,8 @@ CREATE TABLE public.conversation_sessions (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     ended_at timestamp with time zone,
     route_binding uuid,
+    host_context_sha256 text,
+    host_context_delivery text,
     CONSTRAINT conversation_sessions_check CHECK (((state = 'ended'::text) = (ended_reason IS NOT NULL))),
     CONSTRAINT conversation_sessions_generation_check CHECK ((generation > 0)),
     CONSTRAINT conversation_sessions_harness_session_id_check CHECK (((length(harness_session_id) >= 1) AND (length(harness_session_id) <= 256))),
@@ -2286,6 +2288,21 @@ CREATE TABLE public.organizations (
 );
 
 --
+-- Name: our_git_repositories; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.our_git_repositories (
+    id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    full_name text NOT NULL,
+    base_branch text NOT NULL,
+    selected boolean DEFAULT false NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT our_git_repositories_base_branch_check CHECK (((length(base_branch) >= 1) AND (length(base_branch) <= 255))),
+    CONSTRAINT our_git_repositories_full_name_check CHECK (((length(full_name) >= 3) AND (length(full_name) <= 255)))
+);
+
+--
 -- Name: project_repositories; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2298,6 +2315,7 @@ CREATE TABLE public.project_repositories (
     default_branch text NOT NULL,
     added_by uuid,
     added_at timestamp with time zone DEFAULT now() NOT NULL,
+    base_branch text,
     CONSTRAINT project_repositories_default_branch_check CHECK (((length(default_branch) >= 1) AND (length(default_branch) <= 255))),
     CONSTRAINT project_repositories_full_name_check CHECK ((full_name ~ '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'::text))
 );
@@ -2338,6 +2356,8 @@ CREATE TABLE public.projects (
     slug text NOT NULL,
     backend_tenant_id text,
     backend_project_id text,
+    delivery_variable_environment text DEFAULT ''::text NOT NULL,
+    delivery_variable_revision bigint DEFAULT 1 NOT NULL,
     CONSTRAINT projects_connection_pair CHECK ((((backend_tenant_id IS NULL) AND (backend_project_id IS NULL)) OR ((backend_tenant_id IS NOT NULL) AND (length(TRIM(BOTH FROM backend_tenant_id)) > 0) AND (backend_project_id IS NOT NULL) AND (length(TRIM(BOTH FROM backend_project_id)) > 0))))
 );
 
@@ -2457,6 +2477,29 @@ CREATE TABLE public.sandbox_access_bindings (
     conversation_id uuid NOT NULL,
     resource_id uuid NOT NULL,
     creation_operation uuid NOT NULL
+);
+
+--
+-- Name: source_merged_revisions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.source_merged_revisions (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    project_id uuid NOT NULL,
+    provider text NOT NULL,
+    repository_id text NOT NULL,
+    branch_ref text NOT NULL,
+    commit_sha text NOT NULL,
+    tree_sha text NOT NULL,
+    approval_reference text NOT NULL,
+    merged_at timestamp with time zone NOT NULL,
+    observed_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT source_merged_revisions_approval_reference_check CHECK (((length(approval_reference) >= 1) AND (length(approval_reference) <= 1024))),
+    CONSTRAINT source_merged_revisions_branch_ref_check CHECK (((branch_ref ~~ 'refs/heads/%'::text) AND ((length(branch_ref) >= 12) AND (length(branch_ref) <= 266)))),
+    CONSTRAINT source_merged_revisions_commit_sha_check CHECK ((commit_sha ~ '^([0-9a-f]{40}|[0-9a-f]{64})$'::text)),
+    CONSTRAINT source_merged_revisions_provider_check CHECK ((provider = ANY (ARRAY['github'::text, 'our_git'::text]))),
+    CONSTRAINT source_merged_revisions_repository_id_check CHECK (((length(repository_id) >= 1) AND (length(repository_id) <= 256))),
+    CONSTRAINT source_merged_revisions_tree_sha_check CHECK ((tree_sha ~ '^([0-9a-f]{40}|[0-9a-f]{64})$'::text))
 );
 
 --
@@ -2592,6 +2635,7 @@ CREATE TABLE public.team_delivery_bindings (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     revoked_at timestamp with time zone,
     revoke_reason text,
+    variables_snapshot jsonb,
     CONSTRAINT team_delivery_bindings_generation_check CHECK ((generation > 0)),
     CONSTRAINT team_delivery_bindings_state_check CHECK ((state = ANY (ARRAY['active'::text, 'revoked'::text])))
 );
@@ -2774,6 +2818,18 @@ CREATE TABLE public.team_workspaces (
     provider_revision bigint DEFAULT 1 NOT NULL,
     applied_provider_revision bigint DEFAULT 0 NOT NULL,
     CONSTRAINT team_workspaces_phase_check CHECK ((phase = ANY (ARRAY['requested'::text, 'starting'::text, 'active'::text, 'idle'::text, 'stopping'::text, 'suspended'::text, 'lost'::text])))
+);
+
+--
+-- Name: thread_source_bindings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.thread_source_bindings (
+    thread_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    repositories jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT thread_source_bindings_repositories_check CHECK (((jsonb_typeof(repositories) = 'array'::text) AND (jsonb_array_length(repositories) <= 10) AND (octet_length((repositories)::text) <= 65536)))
 );
 
 --
@@ -3222,6 +3278,13 @@ ALTER TABLE ONLY public.commands
 
 ALTER TABLE ONLY public.conversation_events
     ADD CONSTRAINT conversation_events_pkey PRIMARY KEY (conversation_id, generation, harness_index);
+
+--
+-- Name: conversation_sessions conversation_sessions_host_context_bounds; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.conversation_sessions
+    ADD CONSTRAINT conversation_sessions_host_context_bounds CHECK ((((host_context_sha256 IS NULL) OR (host_context_sha256 ~ '^[0-9a-f]{64}$'::text)) AND ((host_context_delivery IS NULL) OR ((length(host_context_delivery) >= 1) AND (length(host_context_delivery) <= 512))))) NOT VALID;
 
 --
 -- Name: conversation_sessions conversation_sessions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4040,11 +4103,25 @@ ALTER TABLE ONLY public.organizations
     ADD CONSTRAINT organizations_slug_key UNIQUE (slug);
 
 --
+-- Name: our_git_repositories our_git_repositories_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.our_git_repositories
+    ADD CONSTRAINT our_git_repositories_pkey PRIMARY KEY (id);
+
+--
 -- Name: intelligence_outbound_connections outbound_organization_identity; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.intelligence_outbound_connections
     ADD CONSTRAINT outbound_organization_identity UNIQUE (org_id, id);
+
+--
+-- Name: project_repositories project_repositories_base_branch_length; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.project_repositories
+    ADD CONSTRAINT project_repositories_base_branch_length CHECK (((base_branch IS NULL) OR ((length(base_branch) >= 1) AND (length(base_branch) <= 255)))) NOT VALID;
 
 --
 -- Name: project_repositories project_repositories_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4066,6 +4143,13 @@ ALTER TABLE ONLY public.project_variables
 
 ALTER TABLE ONLY public.project_variables
     ADD CONSTRAINT project_variables_project_id_environment_name_key UNIQUE (project_id, environment, name);
+
+--
+-- Name: projects projects_delivery_variable_environment_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.projects
+    ADD CONSTRAINT projects_delivery_variable_environment_check CHECK (((length(delivery_variable_environment) <= 128) AND (delivery_variable_environment !~ '[^a-zA-Z0-9_.-]'::text) AND (delivery_variable_revision > 0))) NOT VALID;
 
 --
 -- Name: projects projects_org_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4150,6 +4234,20 @@ ALTER TABLE ONLY public.sandbox_access_bindings
 
 ALTER TABLE ONLY public.sandbox_access_bindings
     ADD CONSTRAINT sandbox_access_bindings_pkey PRIMARY KEY (tenant_id, sandbox_ref);
+
+--
+-- Name: source_merged_revisions source_merged_revisions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_merged_revisions
+    ADD CONSTRAINT source_merged_revisions_pkey PRIMARY KEY (id);
+
+--
+-- Name: source_merged_revisions source_merged_revisions_project_id_provider_repository_id_b_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_merged_revisions
+    ADD CONSTRAINT source_merged_revisions_project_id_provider_repository_id_b_key UNIQUE (project_id, provider, repository_id, branch_ref, commit_sha);
 
 --
 -- Name: team_code_checkpoint_parts team_code_checkpoint_parts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4332,6 +4430,13 @@ ALTER TABLE ONLY public.team_workspace_bindings
 
 ALTER TABLE ONLY public.team_workspaces
     ADD CONSTRAINT team_workspaces_pkey PRIMARY KEY (project_id);
+
+--
+-- Name: thread_source_bindings thread_source_bindings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_source_bindings
+    ADD CONSTRAINT thread_source_bindings_pkey PRIMARY KEY (thread_id);
 
 --
 -- Name: users users_google_subject_key; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4702,6 +4807,12 @@ CREATE INDEX model_permit_interactive_budget ON public.model_call_permits USING 
 CREATE INDEX organization_outbound_provider ON public.intelligence_organization_outbound_connections USING btree (org_id, provider_id, state);
 
 --
+-- Name: our_git_project_selection; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX our_git_project_selection ON public.our_git_repositories USING btree (project_id) WHERE selected;
+
+--
 -- Name: project_repositories_installation; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4762,6 +4873,12 @@ CREATE INDEX resources_project_kind ON public.resources USING btree (org_id, pro
 CREATE UNIQUE INDEX routine_source_event_identity ON public.intelligence_routine_occurrences USING btree (routine_id, source_event_id) WHERE (source_event_id IS NOT NULL);
 
 --
+-- Name: source_merged_revision_history; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX source_merged_revision_history ON public.source_merged_revisions USING btree (project_id, observed_at DESC);
+
+--
 -- Name: team_code_checkpoints_latest; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4790,6 +4907,12 @@ CREATE INDEX team_delivery_order ON public.team_deliveries USING btree (thread_i
 --
 
 CREATE UNIQUE INDEX team_workspace_one_active ON public.team_workspace_bindings USING btree (project_id) WHERE (state = 'active'::text);
+
+--
+-- Name: thread_source_bindings_project_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX thread_source_bindings_project_idx ON public.thread_source_bindings USING btree (project_id);
 
 --
 -- Name: workspace_artifacts_thread; Type: INDEX; Schema: public; Owner: -
@@ -6510,6 +6633,20 @@ ALTER TABLE ONLY public.model_interactive_budgets
     ADD CONSTRAINT model_interactive_budgets_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
 
 --
+-- Name: our_git_repositories our_git_repositories_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.our_git_repositories
+    ADD CONSTRAINT our_git_repositories_id_fkey FOREIGN KEY (id) REFERENCES public.provider_connections(id);
+
+--
+-- Name: our_git_repositories our_git_repositories_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.our_git_repositories
+    ADD CONSTRAINT our_git_repositories_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
 -- Name: intelligence_outbound_connections outbound_organization_connection; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6697,6 +6834,13 @@ ALTER TABLE ONLY public.sandbox_access_bindings
 
 ALTER TABLE ONLY public.sandbox_access_bindings
     ADD CONSTRAINT sandbox_access_bindings_org_id_resource_id_fkey FOREIGN KEY (org_id, resource_id) REFERENCES public.resources(org_id, id);
+
+--
+-- Name: source_merged_revisions source_merged_revisions_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_merged_revisions
+    ADD CONSTRAINT source_merged_revisions_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
 
 --
 -- Name: team_code_checkpoint_parts team_code_checkpoint_parts_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -6949,6 +7093,20 @@ ALTER TABLE ONLY public.team_workspaces
 
 ALTER TABLE ONLY public.team_workspaces
     ADD CONSTRAINT team_workspaces_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id);
+
+--
+-- Name: thread_source_bindings thread_source_bindings_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_source_bindings
+    ADD CONSTRAINT thread_source_bindings_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_source_bindings thread_source_bindings_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_source_bindings
+    ADD CONSTRAINT thread_source_bindings_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
 
 --
 -- Name: workspace_artifacts workspace_artifacts_document_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

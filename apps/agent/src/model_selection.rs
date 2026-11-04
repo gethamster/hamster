@@ -8,7 +8,7 @@ use adam::model::{
 };
 use adam::{
     AgentDefinition, AgentModel, DynamicDefinition, DynamicEvent, DynamicModelResult,
-    DynamicResolveContext, ModelApi, ModelInstance, ModelSelection, StaticModel,
+    DynamicResolveContext, ModelApi, ModelInstance, ModelOptions, ModelSelection, StaticModel,
     dynamic::DynamicResolver,
 };
 use serde::Deserialize;
@@ -36,9 +36,11 @@ pub(crate) fn definition(
     config: ExecutionConfig,
     description: &str,
     specialist: bool,
+    model_options: Option<ModelOptions>,
 ) -> AgentDefinition {
     let packaged = json!({"provider": config.provider.name(), "modelId": config.model_id});
     let mut definition = config.definition(description, specialist);
+    definition.model_options = model_options;
     let AgentModel::Static(model) = definition.model.clone() else {
         unreachable!()
     };
@@ -126,12 +128,17 @@ async fn resolve(
             _ => instance.api_key_env.clone(),
         };
     }
-    Ok(ModelSelection {
+    Ok(selected(model, config.context_window_tokens, &fallback))
+}
+
+/// A Settings choice changes the model, never the agent's own options such as its cache TTL.
+fn selected(model: StaticModel, window: u64, fallback: &ModelSelection) -> ModelSelection {
+    ModelSelection {
         model,
-        model_context_window_tokens: Some(config.context_window_tokens),
-        model_options: None,
+        model_context_window_tokens: Some(window),
+        model_options: fallback.model_options.clone(),
         reasoning: None,
-    })
+    }
 }
 
 fn valid_window(tokens: u64) -> bool {
@@ -248,6 +255,25 @@ mod advertised_window_tests {
         assert_eq!(
             with_advertised_window(packaged(), Some(10)).model_context_window_tokens,
             Some(32_768)
+        );
+    }
+
+    #[test]
+    fn a_settings_choice_keeps_the_agents_cache_lifetime() {
+        let chief = ModelSelection {
+            model_options: Some(crate::execution::chief_model_options()),
+            ..packaged()
+        };
+        let choice = selected(StaticModel::Id("claude-x".into()), 200_000, &chief);
+        assert_eq!(
+            choice.model_options.and_then(|o| o.prompt_cache_ttl),
+            Some(adam::PromptCacheTtl::OneHour)
+        );
+        assert_eq!(choice.model_context_window_tokens, Some(200_000));
+        assert!(
+            selected(choice.model, 1, &packaged())
+                .model_options
+                .is_none()
         );
     }
 

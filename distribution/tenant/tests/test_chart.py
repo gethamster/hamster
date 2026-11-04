@@ -74,6 +74,35 @@ class TenantChart(unittest.TestCase):
         config['native']['workloadTemplateVersion'] = ''
         self.assertNotEqual(render(config).returncode, 0)
 
+    def test_dual_runtime_wires_operator_pins_and_owner_policies(self):
+        config = values()
+        config['native'].update(dockerGuestImage='registry.invalid/docker@sha256:' + 'c' * 64,
+                                dockerWorkloadTemplate='system-agent', dockerWorkloadTemplateVersion='2')
+        result = render(config)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for field in ('SYSTEM_AGENT_OPENSHELL_DOCKER_IMAGE', 'SYSTEM_AGENT_OPENSHELL_DOCKER_WORKLOAD_TEMPLATE',
+                      'SYSTEM_AGENT_OPENSHELL_DOCKER_WORKLOAD_TEMPLATE_VERSION', 'SYSTEM_SANDBOX_RUNTIME_MODE, value: dual',
+                      '--standard-policy', '--standard-workspace-policy'):
+            self.assertIn(field, result.stdout)
+        legacy = render(values()).stdout
+        self.assertNotIn('SYSTEM_AGENT_OPENSHELL_DOCKER_', legacy)
+        self.assertNotIn('--standard-policy', legacy)
+
+    def test_docker_pins_are_all_or_nothing_and_immutable(self):
+        for fields in ({'dockerGuestImage': 'registry.invalid/docker@sha256:' + 'c' * 64},
+                       {'dockerWorkloadTemplate': 'system-agent', 'dockerWorkloadTemplateVersion': '2'},
+                       {'dockerGuestImage': 'registry.invalid/docker:latest', 'dockerWorkloadTemplate': 'system-agent', 'dockerWorkloadTemplateVersion': '2'}):
+            config = values()
+            config['native'].update(fields)
+            self.assertNotEqual(render(config).returncode, 0)
+
+    def test_optional_issuer_ca_preserves_required_identity_subsets(self):
+        result = render(values())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count('items: [{key: issuer-ca.pem, path: issuer-ca.pem}]'), 3)
+        self.assertEqual(result.stdout.count('optional: true'), 3)
+        self.assertEqual(result.stdout.count('cp -L /issuer-ca-source/issuer-ca.pem /target/issuer-ca.pem'), 3)
+
     def test_profile_cannot_enable_public_http(self):
         config = values()
         config['publicOrigin'] = 'http://1h31c.tryhamster.dev'

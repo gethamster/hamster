@@ -52,7 +52,7 @@ pub(super) async fn overview(
         }
     }
     let selected = sqlx::query(
-        "SELECT project_id,installation_id,repository_id,full_name,default_branch FROM project_repositories WHERE org_id=$1 ORDER BY full_name",
+        "SELECT project_id,installation_id,repository_id,full_name,default_branch,COALESCE(base_branch,default_branch) AS base_branch FROM project_repositories WHERE org_id=$1 ORDER BY full_name",
     )
     .bind(org)
     .fetch_all(&state.pool)
@@ -66,6 +66,7 @@ pub(super) async fn overview(
                 "id": row.get::<i64, _>("repository_id"),
                 "fullName": row.get::<String, _>("full_name"),
                 "defaultBranch": row.get::<String, _>("default_branch"),
+                "baseBranch": row.get::<String, _>("base_branch"),
             })
         })
         .collect();

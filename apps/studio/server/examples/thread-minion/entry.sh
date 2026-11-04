@@ -56,6 +56,32 @@ if [ -n "${SYSTEM_REPOSITORIES:-}" ]; then
     fi
   done
 fi
+# Our Git uses the repository-scoped bearer placeholder supplied by OpenShell.
+# Neither a merge credential nor a real token is part of this boot document.
+if [ -n "${SYSTEM_OUR_GIT_REPOSITORIES:-}" ]; then
+  : "${OUR_GIT_TOKEN:?Our Git credential is unavailable}"
+  GIT_CONFIG_GLOBAL=/sandbox/.coding/gitconfig
+  export GIT_CONFIG_GLOBAL
+  mkdir -p /sandbox/.coding /sandbox/repos
+  printf '%s\n' "$SYSTEM_OUR_GIT_REPOSITORIES" | while IFS='|' read -r name branch remote; do
+    dir=/sandbox/repos/${name#*/}
+    if [ -d "$dir/.git" ]; then
+      [ "$(git -C "$dir" remote get-url origin)" = "$remote" ] || {
+        echo "Our Git repository does not match the retained checkout" >&2
+        exit 1
+      }
+      git -c http.followRedirects=false -c "http.$remote.extraHeader=Authorization: Bearer $OUR_GIT_TOKEN" \
+        -C "$dir" fetch --quiet origin
+    else
+      git -c http.followRedirects=false -c "http.$remote.extraHeader=Authorization: Bearer $OUR_GIT_TOKEN" \
+        clone --quiet --branch "$branch" "$remote" "$dir"
+    fi
+    git -C "$dir" config "http.$remote.extraHeader" "Authorization: Bearer $OUR_GIT_TOKEN"
+    git -C "$dir" config http.followRedirects false
+    git -C "$dir" config user.name "${SYSTEM_GIT_AUTHOR_NAME:-System delivery}"
+    git -C "$dir" config user.email "${SYSTEM_GIT_AUTHOR_EMAIL:-delivery@localhost}"
+  done
+fi
 # A replacement sandbox continues from the thread's last code checkpoint, which
 # the owner placed in this boot. Restore only writes into pristine clones and an
 # absent application, and reports to /sandbox/.coding/restore.json; a failed

@@ -20,6 +20,8 @@ mod relay;
 mod route;
 mod sandbox_access;
 mod state;
+#[cfg(test)]
+mod transfer_tests;
 mod tunnel;
 
 use anyhow::{Context, Result, bail};
@@ -144,7 +146,7 @@ fn text<'a>(work: &'a Value, field: &str) -> Result<&'a str> {
 /// the organization's selected model providers (neither when a model broker serves
 /// models), the member's coding subscription (ADR 0006: coding sessions bill the
 /// member who started the thread, whatever serves the thread's own model calls),
-/// and the GitHub providers Studio names for this thread.
+/// and the source providers Studio authorizes for this thread.
 fn thread_providers(
     installation: Option<String>,
     selected: Vec<String>,
@@ -155,15 +157,24 @@ fn thread_providers(
         .into_iter()
         .chain(member.map(str::to_owned))
         .chain(selected)
-        // The project's installation token and the member's GitHub token, as
-        // Studio names them for this thread; access and Studio authorize both.
+        // Studio and sandbox access bind these credentials to the thread's
+        // retained repository selection.
         .chain(
             work["githubProviders"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
-                .filter(|name| name.starts_with("github-user-") || name.starts_with("github-repo-"))
+                .filter(|name| {
+                    name.starts_with("github-user-")
+                        || name.starts_with("github-repo-")
+                        || name.strip_prefix("system-provider-").is_some_and(|id| {
+                            id.len() == 32
+                                && id.bytes().all(|byte| {
+                                    byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+                                })
+                        })
+                })
                 .map(str::to_owned),
         )
         .collect()
@@ -540,6 +551,7 @@ impl Owner {
             Some(prior) if prior.sandbox_id.is_none() => prior.clone(),
             Some(prior) => Record {
                 name: format!("tm-{}-{generation}", compact(thread)),
+                creation_request_id: Some(uuid::Uuid::new_v4().to_string()),
                 port: prior.port,
                 relay_port: prior.relay_port,
                 workspace_id: prior.workspace_id.clone(),
@@ -563,6 +575,7 @@ impl Owner {
                 } else {
                     format!("tm-{}-{generation}", compact(thread))
                 },
+                creation_request_id: Some(uuid::Uuid::new_v4().to_string()),
                 port: self.free_port(self.config.first_port),
                 workspace_id: Some(text(env, "workspaceId")?.to_owned()),
                 member_id: Some(authority.actor.clone()),
@@ -674,7 +687,7 @@ impl Owner {
             .create(
                 &authority,
                 &Create {
-                    request_id: None,
+                    request_id: Some(record.creation_request_id()?),
                     name: &record.name,
                     template: &template,
                     policy: self.config.placement_policy(authority.runtime, false)?,
@@ -1078,6 +1091,7 @@ impl Owner {
                     .unwrap_or_default();
                 Record {
                     name: format!("tw-{}{suffix}", compact(project)),
+                    creation_request_id: Some(uuid::Uuid::new_v4().to_string()),
                     port: self.free_port(self.config.first_port + 40),
                     kind: Some("workspace".into()),
                     workspace_image_revision: self.config.workspace_image_revision.clone(),
@@ -1151,7 +1165,7 @@ impl Owner {
                     .create(
                         &authority,
                         &Create {
-                            request_id: None,
+                            request_id: Some(record.creation_request_id()?),
                             name: &record.name,
                             template: placement::WORKSPACE_TEMPLATE,
                             policy: &policy,
@@ -1567,7 +1581,7 @@ mod thread_provider_tests {
 
     #[test]
     fn brokered_threads_keep_the_member_subscription() {
-        let work = json!({"githubProviders":["github-repo-0123456789ab","vertex","github-user-0123456789ab"]});
+        let work = json!({"githubProviders":["github-repo-0123456789ab","vertex","github-user-0123456789ab","system-provider-0123456789abcdef0123456789abcdef","system-provider-invalid"]});
         // A model broker serves the thread's own calls: no model credentials, but the
         // member's coding subscription and GitHub providers still attach.
         assert_eq!(
@@ -1575,7 +1589,8 @@ mod thread_provider_tests {
             [
                 "claude-sub-0123456789ab",
                 "github-repo-0123456789ab",
-                "github-user-0123456789ab"
+                "github-user-0123456789ab",
+                "system-provider-0123456789abcdef0123456789abcdef"
             ]
         );
         assert_eq!(

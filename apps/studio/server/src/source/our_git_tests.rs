@@ -1,0 +1,145 @@
+use super::*;
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_source_enrollment_is_scoped_replayable_and_keeps_credentials_out_of_postgres()
+-> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("source_enrollment", 6).await?;
+    let result = exercise(scratch.pool()).await;
+    scratch.drop().await?;
+    result
+}
+
+async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use crate::model_access::smoke::{body, get, http, seed};
+    use axum::http::StatusCode;
+    unsafe {
+        std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "source-enrollment-test");
+        std::env::set_var("STUDIO_OUR_GIT_URL", "https://source.example.test/");
+        std::env::remove_var("STUDIO_OUR_GIT_ALLOWED_IPS");
+        std::env::remove_var("STUDIO_SANDBOX_ACCESS_URL");
+    }
+    let (state, app, cookie, session) = seed(pool.clone()).await?;
+    let app = app.merge(crate::providers::router().with_state(state.clone()));
+    let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+    let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+    let project = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    for (id, slug) in [(project, "source-one"), (other, "source-two")] {
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,$3,$3)")
+            .bind(id)
+            .bind(org)
+            .bind(slug)
+            .execute(&pool)
+            .await?;
+    }
+    let user = CurrentUser {
+        user_id: actor,
+        session_id: Uuid::new_v4(),
+    };
+    let id = Uuid::new_v4();
+    let token = "synthetic-source-credential-must-not-be-stored";
+    let input = |branch: &str| Enrollment {
+        operation_id: id,
+        full_name: "team/project".into(),
+        base_branch: branch.into(),
+        token: token.into(),
+    };
+    assert!(matches!(
+        enroll(
+            State(state.clone()),
+            user,
+            Path((org, Uuid::new_v4())),
+            Json(input("main"))
+        )
+        .await,
+        Err(AppError::NotFound)
+    ));
+    assert!(matches!(
+        enroll(
+            State(state.clone()),
+            user,
+            Path((org, project)),
+            Json(input("main"))
+        )
+        .await,
+        Err(AppError::Unavailable(_))
+    ));
+    let stored: Value =
+        sqlx::query_scalar("SELECT row_to_json(p) FROM provider_connections p WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(stored["state"], "pending");
+    assert!(!stored.to_string().contains(token));
+    let selected: bool =
+        sqlx::query_scalar("SELECT selected FROM our_git_repositories WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(!selected);
+    assert!(matches!(
+        enroll(
+            State(state.clone()),
+            user,
+            Path((org, other)),
+            Json(input("main"))
+        )
+        .await,
+        Err(AppError::Conflict(_))
+    ));
+    assert!(matches!(
+        enroll(
+            State(state.clone()),
+            user,
+            Path((org, project)),
+            Json(input("other"))
+        )
+        .await,
+        Err(AppError::Conflict(_))
+    ));
+    crate::providers::authorize_credential(
+        &pool,
+        actor,
+        &system_provider_library::connection_name(&id.simple().to_string()),
+    )
+    .await?;
+    assert!(
+        crate::providers::authorize_credential(
+            &pool,
+            Uuid::new_v4(),
+            &system_provider_library::connection_name(&id.simple().to_string())
+        )
+        .await
+        .is_err()
+    );
+    sqlx::query("UPDATE provider_connections SET state='active',selected=true WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await?;
+    let replay = enroll(
+        State(state.clone()),
+        user,
+        Path((org, project)),
+        Json(input("main")),
+    )
+    .await?
+    .0;
+    assert_eq!(replay["repositoryId"], json!(id));
+    assert_eq!(replay["selected"], false);
+    assert!(!replay.to_string().contains(token));
+    assert!(!crate::providers::selected(&pool,org,Some(actor)).await?.values().any(|name|name==&system_provider_library::connection_name(&id.simple().to_string())));
+    let listed = body(get(&app, "/api/v1/providers", &cookie).await).await;
+    assert!(!listed.to_string().contains(&id.to_string()));
+    let response = http(
+        &app,
+        &format!("/api/v1/providers/{id}"),
+        json!({"action":"select","revision":1}),
+        None,
+        &cookie,
+        session["csrfToken"].as_str().unwrap(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    Ok(())
+}

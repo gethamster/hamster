@@ -111,7 +111,7 @@ CLI_NON_BUILD_FILES = {
     'scripts/mirror-public-releases.py', 'scripts/public_release_mirror_test.py',
     'scripts/release-track-automation.py', 'scripts/release_baseline_repair.py',
     'scripts/release_fixture_identity.py', 'scripts/release_fixture_transport.py',
-    'scripts/release_preview_fixture.py', 'scripts/release_production_tests.py',
+    'scripts/release_preview_fixture.py', 'scripts/release_production_tests.py', 'scripts/release_test_manager.py', 'scripts/test_release_test_manager.py',
     'scripts/release_production_tests_test.py', 'scripts/test_release_fixture_identity.py',
     'scripts/test_release_fixture_transport.py', 'scripts/update-release-tracks-test.py',
     'distribution/install.sh',

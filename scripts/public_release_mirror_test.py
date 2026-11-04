@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Focused contracts for public release mirroring and the POSIX installer."""
+import ast
 import base64
 import hashlib
 import importlib.util
@@ -223,33 +224,129 @@ class MirrorPlanTests(unittest.TestCase):
         self.assertEqual(mirror.release_asset_url(current), current)
         self.assertEqual(mirror.release_asset_url("gs://bucket/releases/v1/bridge.tar.gz"),
                          "gs://bucket/releases/v1/bridge.tar.gz")
-        captured = {}
+        self.assertIsNone(mirror.github_release_asset("https://example.com/a/b/releases/download/v1/x"))
+        self.assertEqual(mirror.github_release_asset(current),
+                         ("gethamster/oss-system", "v0.1.18-naming.1", "bridge.tar.gz"))
 
-        class Response:
+    def github_download(self, release_assets, redirect=True):
+        """Run download() against fake GitHub API and signed-storage responses."""
+        requests = []
+
+        class Body:
+            def __init__(self, data):
+                self.data, self.sent = data, False
+
             def __enter__(self):
                 return self
 
             def __exit__(self, *args):
                 return False
 
-            def read(self, _size):
-                if getattr(self, "done", False):
+            def read(self, _size=-1):
+                if self.sent:
                     return b""
-                self.done = True
-                return b"asset"
+                self.sent = True
+                return self.data
+
+        def open_request(request, follow=True):
+            requests.append((request.full_url, request.get_header("Authorization"),
+                             request.get_header("Accept"), follow))
+            if request.full_url.endswith("/releases/tags/v1"):
+                return Body(json.dumps({"assets": release_assets}).encode())
+            if "/releases/assets/" in request.full_url:
+                if redirect:
+                    raise mirror.urllib.error.HTTPError(
+                        request.full_url, 302, "Found", {"Location": "https://storage.example/signed"}, None)
+                return Body(b"asset")
+            if request.full_url == "https://storage.example/signed":
+                return Body(b"asset")
+            raise AssertionError(request.full_url)
+
+        mirror._release_assets.clear()
+        retired = "https://github.com/gethamster/system/releases/download/v1/bridge.tar.gz"
+        with tempfile.TemporaryDirectory() as temporary, \
+             mock.patch.object(mirror, "open_request", side_effect=open_request), \
+             mock.patch.dict(os.environ, {"PUBLIC_MIRROR_GH_TOKEN": "workflow-token"}):
+            destination = Path(temporary) / "bridge.tar.gz"
+            try:
+                mirror.download(retired, destination)
+            finally:
+                content = destination.read_bytes() if destination.exists() else None
+        return requests, content
+
+    def test_private_release_assets_use_the_api_and_never_send_the_token_to_storage(self):
+        requests, content = self.github_download([{"name": "bridge.tar.gz", "id": 42}])
+        self.assertEqual(content, b"asset")
+        self.assertEqual([url for url, *_ in requests], [
+            "https://api.github.com/repos/gethamster/oss-system/releases/tags/v1",
+            "https://api.github.com/repos/gethamster/oss-system/releases/assets/42",
+            "https://storage.example/signed"])
+        self.assertEqual([auth for _, auth, *_ in requests], ["Bearer workflow-token", "Bearer workflow-token", None])
+        self.assertEqual(requests[1][2], "application/octet-stream")
+        self.assertFalse(requests[1][3])
+
+    def test_missing_asset_and_http_failures_name_the_failing_uri(self):
+        with self.assertRaisesRegex(RuntimeError, "cannot download https://github.com/gethamster/oss-system/"
+                                                  "releases/download/v1/bridge.tar.gz.*no asset named bridge.tar.gz"):
+            self.github_download([{"name": "other.tar.gz", "id": 1}])
+        with mock.patch.object(mirror, "open_request", side_effect=mirror.urllib.error.HTTPError(
+                "u", 404, "Not Found", {}, None)), mock.patch.dict(os.environ, {"PUBLIC_MIRROR_GH_TOKEN": "t"}):
+            mirror._release_assets.clear()
+            with tempfile.TemporaryDirectory() as temporary, self.assertRaisesRegex(
+                    RuntimeError, "cannot download https://github.com/gethamster/oss-system/releases/download/v9/x.gz.*404"):
+                mirror.download("https://github.com/gethamster/oss-system/releases/download/v9/x.gz",
+                                Path(temporary) / "x.gz")
+
+    def test_install_script_is_uploaded_as_a_shell_script(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            key, install = root / "key.pem", root / "install.sh"
+            key.write_text("key")
+            install.write_text("#!/bin/sh\n")
+            plan = mirror.release_plan({"tracks": {"general-release": {
+                "release_id": "v1", "targets": {}, "components": {}}}}, b"catalog", b"sig", key, install)
+        self.assertEqual(plan["install.sh"]["content_type"], "text/x-shellscript")
+        captured = {}
 
         def urlopen(request, timeout):
-            captured["url"] = request.full_url
-            captured["authorization"] = request.get_header("Authorization")
-            captured["timeout"] = timeout
+            captured["content_type"] = request.get_header("Content-type")
+
+            class Response:
+                status = 200
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
             return Response()
 
-        with tempfile.TemporaryDirectory() as temporary, \
-             mock.patch.object(mirror.urllib.request, "urlopen", side_effect=urlopen), \
-             mock.patch.dict(os.environ, {"PUBLIC_MIRROR_GH_TOKEN": "workflow-token"}):
-            mirror.download(retired, Path(temporary) / "bridge.tar.gz")
-        self.assertEqual(captured["url"], current)
-        self.assertEqual(captured["authorization"], "Bearer workflow-token")
+        with mock.patch.object(mirror.urllib.request, "urlopen", side_effect=urlopen):
+            mirror.s3_request({"account_id": mirror.R2_ACCOUNT_ID, "access_key_id": "access",
+                               "secret_access_key": "secret", "bucket": mirror.R2_BUCKET,
+                               "endpoint": mirror.R2_ENDPOINT}, "PUT", "install.sh", b"#!/bin/sh\n",
+                              content_type=plan["install.sh"]["content_type"])
+        self.assertEqual(captured["content_type"], "text/x-shellscript")
+
+    def test_installer_python_runs_on_python_38(self):
+        script = (ROOT / "distribution/install.sh").read_text()
+        blocks = [part.split("\nPYTHON", 1)[0] for part in script.split("<<'PYTHON'\n")[1:]]
+        self.assertEqual(len(blocks), 2)
+        forbidden = {"file_digest", "removeprefix", "removesuffix", "is_relative_to"}
+        for block in blocks:
+            tree = ast.parse(block)
+            self.assertFalse(any(isinstance(node, getattr(ast, "Match", ())) for node in ast.walk(tree)))
+            attributes = [node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)]
+            self.assertFalse(forbidden.intersection(attributes))
+        payload = b"system binary" * 1000
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "archive"
+            path.write_bytes(payload)
+            with mock.patch.object(sys, "argv", ["checksum", str(path), hashlib.sha256(payload).hexdigest(),
+                                                  str(len(payload))]):
+                exec(blocks[1], {})
+        self.assertNotIn("file_digest", blocks[1])
 
 
 class InstallScriptTests(unittest.TestCase):

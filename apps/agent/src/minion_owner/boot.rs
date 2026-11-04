@@ -209,6 +209,12 @@ fn repository_environment(activation: &Value) -> String {
         .into_iter()
         .flatten()
         .filter_map(|repository| {
+            if repository["provider"]
+                .as_str()
+                .is_some_and(|provider| provider != "github")
+            {
+                return None;
+            }
             let name = repository["fullName"].as_str()?;
             let branch = repository["defaultBranch"].as_str()?;
             (safe(name, b"/") && name.matches('/').count() == 1 && safe(branch, b"/"))
@@ -236,6 +242,66 @@ fn repository_environment(activation: &Value) -> String {
     environment
 }
 
+/// A separately scoped Our Git credential serves one repository per project.
+fn our_git_environment(activation: &Value) -> Result<String> {
+    let repositories: Vec<&Value> = activation["repositories"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|repository| repository["provider"] == "our_git")
+        .collect();
+    if repositories.is_empty() {
+        return Ok(String::new());
+    }
+    if repositories.len() != 1 {
+        bail!("Our Git delivery requires one repository per project");
+    }
+    let repository = repositories[0];
+    let name = repository["fullName"]
+        .as_str()
+        .context("Our Git repository name")?;
+    let branch = repository["defaultBranch"]
+        .as_str()
+        .context("Our Git source branch")?;
+    let remote = repository["remote"].as_str().context("Our Git remote")?;
+    let safe = |value: &str| {
+        !value.is_empty()
+            && value.len() <= 255
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-._/".contains(&byte))
+            && !value.starts_with(['-', '/'])
+            && !value.ends_with(['.', '/'])
+            && !value.contains("..")
+            && !value.contains("//")
+            && value
+                .split('/')
+                .all(|part| !part.starts_with('.') && !part.ends_with(".lock"))
+    };
+    let url = url::Url::parse(remote).context("Our Git remote URL")?;
+    if !safe(name)
+        || name.matches('/').count() != 1
+        || !safe(branch)
+        || remote.len() > 2048
+        || remote
+            .bytes()
+            .any(|byte| byte.is_ascii_whitespace() || byte == b'|')
+        || !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.path() != format!("/{name}.git")
+    {
+        bail!("Invalid Our Git repository binding");
+    }
+    Ok(format!(
+        "SYSTEM_OUR_GIT_REPOSITORIES={}\n",
+        shell_quote(&format!("{name}|{branch}|{remote}"))
+    ))
+}
+
 /// The member's non-secret Codex account. OpenShell does not project custom
 /// provider profile config into the sandbox, so Studio sends it with activation.
 fn codex_account_environment(activation: &Value) -> String {
@@ -245,6 +311,87 @@ fn codex_account_environment(activation: &Value) -> String {
         }
         _ => String::new(),
     }
+}
+
+fn project_environment(activation: &Value) -> Result<String> {
+    let Some(snapshot) = activation
+        .get("projectVariables")
+        .filter(|value| !value.is_null())
+    else {
+        return Ok(String::new());
+    };
+    if snapshot["schemaVersion"] != 1 {
+        bail!("Unsupported project variable snapshot");
+    }
+    let values = snapshot["values"]
+        .as_object()
+        .context("Project variable values missing")?;
+    if values.len() > 256 {
+        bail!("Too many project variables");
+    }
+    let mut bytes = 0usize;
+    let mut output = String::new();
+    for (name, value) in values {
+        let mut letters = name.bytes();
+        if name.len() > 128
+            || !letters
+                .next()
+                .is_some_and(|byte| byte.is_ascii_uppercase() || byte == b'_')
+            || !letters
+                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+            || [
+                "SYSTEM_",
+                "STUDIO_",
+                "ADAM_",
+                "LD_",
+                "DYLD_",
+                "GIT_",
+                "GITHUB_",
+                "OUR_GIT_",
+                "OPENAI_",
+                "ANTHROPIC_",
+                "CLAUDE_",
+                "CODEX_",
+                "CURSOR_",
+                "OPENROUTER_",
+                "TUARA_",
+                "AWS_",
+                "GOOGLE_",
+                "VERTEX_",
+                "AZURE_",
+                "NODE_",
+                "PYTHON",
+            ]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+            || [
+                "PATH",
+                "HOME",
+                "SHELL",
+                "ENV",
+                "BASH_ENV",
+                "CODEX_ACCOUNT_ID",
+                "HTTP_PROXY",
+                "HTTPS_PROXY",
+                "ALL_PROXY",
+                "NO_PROXY",
+                "SSL_CERT_FILE",
+                "SSL_CERT_DIR",
+                "REQUESTS_CA_BUNDLE",
+                "CURL_CA_BUNDLE",
+            ]
+            .contains(&name.as_str())
+        {
+            bail!("Project variable conflicts with the delivery runtime");
+        }
+        let value = value.as_str().context("Project variable is not text")?;
+        bytes = bytes.saturating_add(name.len()).saturating_add(value.len());
+        if value.len() > 65_536 || value.contains('\0') || bytes > 1024 * 1024 {
+            bail!("Project variables exceed the delivery allowance");
+        }
+        output.push_str(&format!("{name}={}\n", shell_quote(value)));
+    }
+    Ok(output)
 }
 
 pub fn prepare(config: &Config, binding: &Binding, activation: &Value) -> Result<Files> {
@@ -304,7 +451,9 @@ pub fn prepare(config: &Config, binding: &Binding, activation: &Value) -> Result
         environment.push_str(&model_relay_environment(&ExecutionConfig::from_env()?));
     }
     environment.push_str(&repository_environment(activation));
+    environment.push_str(&our_git_environment(activation)?);
     environment.push_str(&codex_account_environment(activation));
+    environment.push_str(&project_environment(activation)?);
     private_file(&files.path("binding.json"), &serde_json::to_vec(binding)?)?;
     private_file(&files.path("minion.env"), environment.as_bytes())?;
     let mut names = vec!["binding.json", "minion.env"];
@@ -353,6 +502,45 @@ pub async fn healthy(http: &reqwest::Client, port: u16, attempts: u32) -> Result
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn project_variables_are_literal_and_cannot_replace_runtime_authority() {
+        let value = "quoted '\n$(exit 7); literal";
+        let environment = super::project_environment(&serde_json::json!({"projectVariables":{"schemaVersion":1,"values":{"APP_VALUE":value}}})).unwrap();
+        let output = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("{environment}printf '%s' \"$APP_VALUE\""))
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, value.as_bytes());
+        for name in [
+            "SYSTEM_AGENT_PRINCIPAL",
+            "ADAM_OAUTH_VAULT_TOKEN",
+            "GIT_AUTHOR_NAME",
+            "GITHUB_USER_TOKEN",
+            "GITHUB_INSTALLATION_TOKEN",
+            "OUR_GIT_TOKEN",
+            "OUR_GIT_REMOTE",
+            "HOME",
+            "CODEX_ACCOUNT_ID",
+            "OPENAI_BASE_URL",
+            "HTTP_PROXY",
+            "SSL_CERT_FILE",
+        ] {
+            assert!(super::project_environment(&serde_json::json!({"projectVariables":{"schemaVersion":1,"values":{name:"override"}}})).is_err());
+        }
+        assert!(
+            super::project_environment(
+                &serde_json::json!({"projectVariables":{"schemaVersion":2,"values":{}}})
+            )
+            .is_err()
+        );
+        assert_eq!(
+            super::project_environment(&serde_json::json!({})).unwrap(),
+            ""
+        );
+    }
+
     #[test]
     fn codex_account_reaches_minion_env_only_when_valid() {
         let line =
@@ -524,6 +712,30 @@ mod tests {
 #[cfg(test)]
 mod repository_tests {
     use super::*;
+
+    #[test]
+    fn our_git_boot_keeps_the_exact_remote_and_rejects_retargeting() {
+        let mut activation = serde_json::json!({"repositories":[{"provider":"our_git","fullName":"org/project","defaultBranch":"main","remote":"https://git.example/org/project.git"}]});
+        assert_eq!(repository_environment(&activation), "");
+        assert_eq!(
+            our_git_environment(&activation).unwrap(),
+            "SYSTEM_OUR_GIT_REPOSITORIES='org/project|main|https://git.example/org/project.git'\n"
+        );
+        for remote in [
+            "https://git.example/other/project.git",
+            "https://token@git.example/org/project.git",
+            "https://git.example/org/project.git?token=x",
+            "https://git.example/org/project.git\n",
+        ] {
+            activation["repositories"][0]["remote"] = serde_json::json!(remote);
+            assert!(our_git_environment(&activation).is_err(), "{remote:?}");
+        }
+        activation["repositories"][0]["remote"] =
+            serde_json::json!("https://git.example/org/project.git");
+        activation["repositories"][0]["defaultBranch"] =
+            serde_json::json!("main|https://other.example");
+        assert!(our_git_environment(&activation).is_err());
+    }
 
     #[test]
     fn repositories_reach_the_entry_only_when_shell_safe() {

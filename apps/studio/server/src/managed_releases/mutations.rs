@@ -1,0 +1,120 @@
+use super::*;
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeSet, path::Component};
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Mode {
+    Disabled,
+    BuildOnly,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Input {
+    mode: Mode,
+    recipe: String,
+    platform: String,
+    required_checks: Vec<String>,
+    expected_revision: u64,
+}
+
+impl Input {
+    fn validate(&self) -> AppResult<()> {
+        if self.expected_revision == 0
+            || self.expected_revision >= i64::MAX as u64
+            || self.recipe.is_empty()
+            || self.recipe.len() > 1024
+            || self.recipe.chars().any(char::is_control)
+            || !std::path::Path::new(&self.recipe)
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)))
+            || self.platform.is_empty()
+            || self.platform.len() > 128
+            || self.platform.chars().any(char::is_control)
+            || self.required_checks.len() > 64
+            || self.required_checks.iter().collect::<BTreeSet<_>>().len()
+                != self.required_checks.len()
+            || self.required_checks.iter().any(|check| {
+                check.is_empty() || check.len() > 256 || check.chars().any(char::is_control)
+            })
+        {
+            return Err(AppError::Invalid("Provide a source-controlled recipe, platform, required checks, and current revision.".into()));
+        }
+        Ok(())
+    }
+}
+
+pub(super) async fn save(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+    Json(input): Json<Input>,
+) -> AppResult<Json<Value>> {
+    input.validate()?;
+    let client = client_for(&state, &user, org, project)
+        .await?
+        .ok_or_else(|| {
+            AppError::Unavailable("Managed Releases is not configured for this project.".into())
+        })?;
+    let mut configuration = client.get("configuration").await?;
+    if configuration.is_null() {
+        return Err(AppError::Unavailable(
+            "Connect this project's source to managed Releases first.".into(),
+        ));
+    }
+    if configuration["revision"].as_u64() != Some(input.expected_revision) {
+        return Err(AppError::Conflict(
+            "Release settings changed. Reload before saving.".into(),
+        ));
+    }
+    let mode = serde_json::to_value(&input.mode).map_err(|e| AppError::Internal(e.into()))?;
+    if configuration["mode"] == mode
+        && configuration["recipe"] == json!(input.recipe)
+        && configuration["platform"] == json!(input.platform)
+        && configuration["required_checks"] == json!(input.required_checks)
+    {
+        return Ok(Json(projection(&configuration)));
+    }
+    configuration["mode"] = mode;
+    configuration["recipe"] = json!(input.recipe);
+    configuration["platform"] = json!(input.platform);
+    configuration["required_checks"] = json!(input.required_checks);
+    configuration["revision"] = json!(input.expected_revision + 1);
+    // Record the authorized intent before the external write. The source and
+    // its credential reference stay exactly as read from the owning service.
+    let mut tx = state.pool.begin().await?;
+    state
+        .authz
+        .check_in_tx(&mut tx, user.user_id, org, org, "manage_org")
+        .await?;
+    crate::authz::Authorization::bump_in_tx(&mut tx, org, user.user_id, project, "project.release.configure_requested", json!({"revision":input.expected_revision + 1,"mode":input.mode,"recipe":input.recipe,"platform":input.platform,"requiredChecks":input.required_checks})).await?;
+    tx.commit().await?;
+    client.configure(&configuration).await?;
+    Ok(Json(projection(&configuration)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn build_settings_reject_unsafe_recipes_and_source_overrides() {
+        let mut value = json!({"mode":"build_only","recipe":"ci/release.json","platform":"linux/amd64","requiredChecks":["test"],"expectedRevision":1});
+        assert!(
+            serde_json::from_value::<Input>(value.clone())
+                .unwrap()
+                .validate()
+                .is_ok()
+        );
+        value["recipe"] = json!("../release.json");
+        assert!(
+            serde_json::from_value::<Input>(value.clone())
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+        value["recipe"] = json!("ci/release.json");
+        value["source"] = json!({"credential_env":"OTHER_PROJECT_SECRET"});
+        assert!(serde_json::from_value::<Input>(value).is_err());
+    }
+}

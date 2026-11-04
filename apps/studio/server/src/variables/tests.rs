@@ -90,6 +90,75 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
         user_id: stranger,
         session_id: Uuid::new_v4(),
     };
+    let select = |name: &str, revision: i64| {
+        serde_json::from_value::<environment::Selection>(
+            json!({"name":name,"expectedRevision":revision}),
+        )
+        .unwrap()
+    };
+    let initial = list(State(state.clone()), user, Path((org, project)))
+        .await?
+        .0;
+    assert_eq!(
+        initial["deliveryEnvironment"],
+        json!({"name":"","revision":1})
+    );
+    assert!(matches!(
+        environment::select(
+            State(state.clone()),
+            outsider,
+            Path((org, project)),
+            Json(select("preview", 1))
+        )
+        .await,
+        Err(AppError::Forbidden)
+    ));
+    let selected = environment::select(
+        State(state.clone()),
+        user,
+        Path((org, project)),
+        Json(select("preview", 1)),
+    )
+    .await?
+    .0;
+    assert_eq!(selected, json!({"name":"preview","revision":2}));
+    assert_eq!(
+        environment::select(
+            State(state.clone()),
+            user,
+            Path((org, project)),
+            Json(select("preview", 2))
+        )
+        .await?
+        .0,
+        selected
+    );
+    assert!(matches!(
+        environment::select(
+            State(state.clone()),
+            user,
+            Path((org, project)),
+            Json(select("production", 1))
+        )
+        .await,
+        Err(AppError::Conflict(_))
+    ));
+    assert!(matches!(
+        environment::select(
+            State(state.clone()),
+            user,
+            Path((org, project)),
+            Json(select("../preview", 2))
+        )
+        .await,
+        Err(AppError::Invalid(_))
+    ));
+    assert_eq!(
+        list(State(state.clone()), user, Path((org, other_project)))
+            .await?
+            .0["deliveryEnvironment"],
+        json!({"name":"","revision":1})
+    );
     let input = |value: &str, revision: Option<i64>| {
         serde_json::from_value::<Input>(json!({
         "name":"API_ORIGIN","environment":"production","value":value,"consumers":["build"],"expectedRevision":revision,
@@ -168,5 +237,39 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
         .await?,
         StatusCode::NO_CONTENT
     );
+    for (environment, name, value, consumers) in [
+        ("", "VISIBLE", "project", vec!["delivery"]),
+        ("production", "VISIBLE", "environment", vec!["delivery"]),
+        ("", "OVERRIDDEN", "must-not-fall-back", vec!["delivery"]),
+        ("production", "OVERRIDDEN", "build-only", vec!["build"]),
+        ("", "BUILD_ONLY", "not-for-delivery", vec!["build"]),
+    ] {
+        sqlx::query("INSERT INTO project_variables(project_id,environment,name,kind,value,consumers) VALUES($1,$2,$3,'variable',$4,$5)")
+            .bind(project).bind(environment).bind(name).bind(value).bind(consumers).execute(&state.pool).await?;
+    }
+    sqlx::query("INSERT INTO project_variables(project_id,name,kind,value,consumers) VALUES($1,'VISIBLE','variable','other-project',ARRAY['delivery'])")
+        .bind(other_project).execute(&state.pool).await?;
+    let mut conn = state.pool.acquire().await?;
+    let defaults = delivery_snapshot(&mut conn, project, "").await?;
+    assert_eq!(
+        defaults["values"],
+        json!({"VISIBLE":"project","OVERRIDDEN":"must-not-fall-back"})
+    );
+    let production = delivery_snapshot(&mut conn, project, "production").await?;
+    assert_eq!(production["values"], json!({"VISIBLE":"environment"}));
+    assert_eq!(
+        delivery_snapshot(&mut conn, other_project, "production").await?["values"],
+        json!({"VISIBLE":"other-project"})
+    );
+    assert!(
+        !production
+            .to_string()
+            .contains("opaque-credential-reference")
+    );
+    sqlx::query("UPDATE project_variables SET consumers=ARRAY['delivery'] WHERE project_id=$1 AND kind='secret'").bind(project).execute(&mut *conn).await?;
+    assert!(matches!(
+        delivery_snapshot(&mut conn, project, "").await,
+        Err(AppError::Unavailable(_))
+    ));
     Ok(())
 }

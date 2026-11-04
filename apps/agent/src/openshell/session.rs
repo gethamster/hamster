@@ -176,6 +176,8 @@ impl Remote {
                 .ok_or_else(|| anyhow::anyhow!("network admission missing"))?,
         )
         .await?;
+        super::promotion::thaw_pending(&self.config, &self.name, self.id().await?, self.rpc()?)
+            .await?;
         // This checks the guest API version for compatibility, not isolation.
         self.helper_ready
             .get_or_try_init(|| self.verify_helper())
@@ -438,9 +440,20 @@ async fn kill(rpc: &Rpc, name: &str, id: &str) -> Result<()> {
     let (sender, mut events) = rpc.exec(request).await?;
     drop(sender);
     let result = tokio::time::timeout(Duration::from_secs(15), async move {
+        let mut diagnostic = Vec::new();
         while let Some(event) = events.message().await? {
-            if let Some(wire::event::Payload::Exit(exit)) = event.payload {
-                return Ok::<_, anyhow::Error>(exit.exit_code);
+            match event.payload {
+                Some(wire::event::Payload::Stderr(data)) => {
+                    ensure!(
+                        diagnostic.len() + data.data.len() <= 4096,
+                        "OpenShell cancellation diagnostic exceeded its limit"
+                    );
+                    diagnostic.extend(data.data);
+                }
+                Some(wire::event::Payload::Exit(exit)) => {
+                    return Ok::<_, anyhow::Error>((exit.exit_code, diagnostic));
+                }
+                _ => {}
             }
         }
         anyhow::bail!("OpenShell cancellation has no exit status")
@@ -448,8 +461,9 @@ async fn kill(rpc: &Rpc, name: &str, id: &str) -> Result<()> {
     .await
     .map_err(|_| anyhow::anyhow!("OpenShell cancellation timed out"))??;
     ensure!(
-        result == 0,
-        "OpenShell cancellation rejected the process identity"
+        result.0 == 0,
+        "OpenShell cancellation rejected the process identity: {}",
+        String::from_utf8_lossy(&result.1).trim()
     );
     Ok(())
 }

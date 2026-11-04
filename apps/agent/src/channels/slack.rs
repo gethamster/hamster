@@ -164,7 +164,7 @@ async fn inbound(
     }
     // Bypass Slack's default auth. Mentioning the bot never supplies a grant.
     let attributed =
-        json!({"senderId":author.user_id,"text":message.text,"providerMessageId":message.ts})
+        json!({"senderId":author.user_id,"text":super::member_text(&message.text),"providerMessageId":message.ts})
             .to_string();
     let address = admission
         .conversation_id

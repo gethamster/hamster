@@ -179,16 +179,12 @@ impl Owner {
         self.placement
             .start(&target_authority, &intent.target_name, target_id)
             .await?;
+        // A retry may find the source main completed after quiescence. Start
+        // that same generation; the retained freeze marker prevents replay.
+        self.placement
+            .start(&source_authority, &source.name, source_id)
+            .await?;
         let transfer = async {
-            self.placement
-                .exec(
-                    &source_authority,
-                    &source.name,
-                    source_id,
-                    vec![HELPER.into(), "quiesce".into()],
-                    vec![],
-                )
-                .await?;
             self.placement
                 .transfer_workspace(
                     &source_authority,
@@ -225,16 +221,24 @@ impl Owner {
         .await;
         if let Err(error) = transfer {
             // Source files and identity remain authoritative. A retry uses the same target.
-            let _ = self
-                .placement
-                .exec(
-                    &source_authority,
-                    &source.name,
-                    source_id,
-                    vec![HELPER.into(), "thaw".into()],
-                    vec![],
-                )
-                .await;
+            let recovery = async {
+                self.placement
+                    .start(&source_authority, &source.name, source_id)
+                    .await?;
+                self.placement
+                    .exec(
+                        &source_authority,
+                        &source.name,
+                        source_id,
+                        vec![HELPER.into(), "thaw".into()],
+                        vec![],
+                    )
+                    .await
+            }
+            .await;
+            if let Err(recovery) = recovery {
+                return Err(error.context(format!("source recovery pending: {recovery}")));
+            }
             return Err(error);
         }
         let mut retained = source.clone();
@@ -244,6 +248,7 @@ impl Owner {
         replaced.push(serde_json::to_value(retained)?);
         let mut target = Record {
             name: intent.target_name.clone(),
+            creation_request_id: Some(operation),
             sandbox_id: Some(target_id.to_owned()),
             authority: Some(target_authority),
             promotion: None,

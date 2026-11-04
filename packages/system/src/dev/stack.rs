@@ -444,6 +444,8 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     let integrations = super::integrations::environment(layout)?;
     let secrets = secrets::ensure(layout)?;
     secrets::write_runtime_files(layout, &secrets)?;
+    // gcloud takes a few seconds to mint the token; do it while the builds run.
+    let token = std::thread::spawn(access::provisioner_token);
     let artifacts = build::all(layout)?;
     // Snapshots are built on the thread image; place none on an old one.
     crate::snapshot::rebuild_stale(&layout.path("snapshots.json"), &artifacts.minion_image)?;
@@ -474,7 +476,10 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     supervisor.spawn("access", &mut access_process)?;
     wait_for(&mut supervisor, "access", access::ready)?;
     eprintln!("==> Enroll the local workspace with sandbox access");
-    access::enroll()?;
+    let token = token
+        .join()
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("minting the provisioner token panicked")))?;
+    access::enroll(&token)?;
     gateway::ensure_profiles(layout)?;
     let model = gateway::ensure_vertex(layout)?;
     compile_chief(layout, &secrets, &artifacts)?;

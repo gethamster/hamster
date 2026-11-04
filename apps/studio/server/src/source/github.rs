@@ -1,4 +1,5 @@
 //! GitHub repository selection owned by Source, independently of Releases.
+use super::config::valid_branch as valid_base_branch;
 use crate::{
     AppState,
     auth::CurrentUser,
@@ -29,6 +30,7 @@ pub(super) struct Selection {
 struct Selected {
     installation_id: i64,
     repository_id: i64,
+    base_branch: Option<String>,
 }
 
 /// Replace a project's repositories. Every one must come from a single
@@ -39,6 +41,10 @@ pub(super) async fn select(
     Path((org, project)): Path<(Uuid, Uuid)>,
     Json(input): Json<Selection>,
 ) -> AppResult<Json<Value>> {
+    state
+        .authz
+        .check(user.user_id, org, org, "manage_org")
+        .await?;
     let app = GitHubApp::configured()?;
     if input.repositories.len() > MAX_PROJECT_REPOSITORIES {
         return Err(AppError::Invalid(format!(
@@ -74,8 +80,29 @@ pub(super) async fn select(
             .ok_or_else(|| {
                 AppError::Invalid("That repository isn't granted to the GitHub App.".into())
             })?;
-        if !chosen.iter().any(|r: &&Repository| r.id == repository.id) {
-            chosen.push(repository);
+        let branch = selected.base_branch.as_deref();
+        if let Some(branch) = branch {
+            if !valid_base_branch(branch) {
+                return Err(AppError::Invalid(
+                    "Use a valid source base branch with letters, numbers, '.', '_', '-', or '/'."
+                        .into(),
+                ));
+            }
+            if branch != repository.default_branch
+                && !app
+                    .branch_exists(selected.installation_id as u64, repository, branch)
+                    .await?
+            {
+                return Err(AppError::Invalid(
+                    "That source base branch does not exist in the selected repository.".into(),
+                ));
+            }
+        }
+        if !chosen
+            .iter()
+            .any(|(r, _): &(&Repository, Option<&str>)| r.id == repository.id)
+        {
+            chosen.push((repository, branch));
         }
     }
     let mut tx = state.pool.begin().await?;
@@ -83,22 +110,26 @@ pub(super) async fn select(
         .authz
         .check_in_tx(&mut tx, user.user_id, org, org, "manage_org")
         .await?;
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE org_id=$1 AND id=$2)")
+    let exists: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM projects WHERE org_id=$1 AND id=$2 FOR UPDATE")
             .bind(org)
             .bind(project)
-            .fetch_one(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await?;
-    if !exists {
+    if exists.is_none() {
         return Err(AppError::NotFound);
     }
+    sqlx::query("UPDATE our_git_repositories SET selected=false WHERE project_id=$1 AND selected")
+        .bind(project)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("DELETE FROM project_repositories WHERE org_id=$1 AND project_id=$2")
         .bind(org)
         .bind(project)
         .execute(&mut *tx)
         .await?;
-    for repository in &chosen {
-        sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch,added_by) VALUES($1,$2,$3,$4,$5,$6,$7)")
+    for (repository, branch) in &chosen {
+        sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch,added_by,base_branch) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
             .bind(project)
             .bind(org)
             .bind(installation)
@@ -106,17 +137,18 @@ pub(super) async fn select(
             .bind(&repository.full_name)
             .bind(&repository.default_branch)
             .bind(user.user_id)
+            .bind(branch)
             .execute(&mut *tx)
             .await?;
     }
-    let names: Vec<&str> = chosen.iter().map(|r| r.full_name.as_str()).collect();
+    let names: Vec<&str> = chosen.iter().map(|(r, _)| r.full_name.as_str()).collect();
     Authorization::bump_in_tx(
         &mut tx,
         org,
         user.user_id,
         project,
         "project.repositories",
-        json!({"repositories": names}),
+        json!({"repositories": names, "baseBranches":chosen.iter().map(|(repository,branch)|json!({"repository":repository.full_name,"branch":branch.unwrap_or(&repository.default_branch)})).collect::<Vec<_>>()}),
     )
     .await?;
     tx.commit().await?;
@@ -152,25 +184,70 @@ pub(crate) async fn github_providers_in(
     Ok(providers)
 }
 
-/// The repositories a thread clones and the git author its commits carry.
-pub(crate) async fn thread_repositories(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    thread: Uuid,
-    actor: Uuid,
-) -> AppResult<(Value, Value)> {
-    let repositories: Vec<(String, String)> = sqlx::query_as("SELECT p.full_name,p.default_branch FROM project_repositories p JOIN resources r ON r.project_id=p.project_id WHERE r.id=$1 ORDER BY p.full_name")
-        .bind(thread)
-        .fetch_all(&mut **tx)
-        .await?;
-    let author: Option<(i64, String)> =
-        sqlx::query_as("SELECT github_user_id,login FROM member_github_accounts WHERE user_id=$1")
-            .bind(actor)
-            .fetch_optional(&mut **tx)
-            .await?;
-    Ok((
-        json!(repositories.iter().map(|(name, branch)| json!({"fullName": name, "defaultBranch": branch})).collect::<Vec<_>>()),
-        author.map_or(Value::Null, |(id, login)| {
-            json!({"name": login, "email": format!("{id}+{login}@users.noreply.github.com")})
-        }),
-    ))
+#[cfg(test)]
+mod branch_tests {
+    use super::*;
+    use crate::source::thread_repositories;
+    #[test]
+    fn source_base_branches_are_supported_by_thread_boot() {
+        for valid in ["main", "release/2026.11", "feature_a/part-b"] {
+            assert!(valid_base_branch(valid));
+        }
+        for invalid in [
+            "",
+            "-main",
+            "refs//main",
+            "a..b",
+            "a.lock",
+            ".hidden",
+            "a/",
+            "x;env",
+            "main\n",
+        ] {
+            assert!(!valid_base_branch(invalid));
+        }
+        let selection: Selected =
+            serde_json::from_value(json!({"installationId":1,"repositoryId":2})).unwrap();
+        assert!(selection.base_branch.is_none());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; run alone"]
+    async fn postgres_thread_source_uses_the_selected_project_branch() -> anyhow::Result<()> {
+        let scratch = studio_db::test_util::TestSchema::create("source_branches", 4).await?;
+        let result=async {
+            let actor=Uuid::new_v4();let org=Uuid::new_v4();let project=Uuid::new_v4();let other=Uuid::new_v4();
+            let thread=Uuid::new_v4();let other_thread=Uuid::new_v4();
+            let mut tx=scratch.pool().begin().await?;
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Source fixture')").bind(actor).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Source fixture','source-fixture')").bind(org).execute(&mut *tx).await?;
+            for (id,name) in [(project,"first"),(other,"second")] {
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,$3,$3)").bind(id).bind(org).bind(name).execute(&mut *tx).await?;
+            }
+            for (id,project) in [(thread,project),(other_thread,other)] {
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,kind,creator_id) VALUES($1,$2,$3,'thread',$4)").bind(id).bind(org).bind(project).bind(actor).execute(&mut *tx).await?;
+            }
+            sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,1,'fixture','Organization')").bind(org).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch) VALUES($1,$2,1,2,'fixture/repo','main')").bind(project).bind(org).execute(&mut *tx).await?;
+            let bindings = thread_repositories(&mut tx,thread,actor).await?.0;
+            assert_eq!(bindings[0]["defaultBranch"],"main");
+            assert_eq!(bindings[0]["provider"],"github");
+            assert_eq!(bindings[0]["repositoryId"],"2");
+            sqlx::query("UPDATE project_repositories SET base_branch='release/2026' WHERE project_id=$1").bind(project).execute(&mut *tx).await?;
+            assert_eq!(thread_repositories(&mut tx,thread,actor).await?.0[0]["defaultBranch"],"main");
+            let later = Uuid::new_v4();
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,kind,creator_id) VALUES($1,$2,$3,'thread',$4)").bind(later).bind(org).bind(project).bind(actor).execute(&mut *tx).await?;
+            assert_eq!(thread_repositories(&mut tx,later,actor).await?.0[0]["defaultBranch"],"release/2026");
+            sqlx::query("DELETE FROM project_repositories WHERE project_id=$1").bind(project).execute(&mut *tx).await?;
+            assert_eq!(thread_repositories(&mut tx,thread,actor).await?.0[0]["defaultBranch"],"main");
+            assert_eq!(thread_repositories(&mut tx,later,actor).await?.0[0]["defaultBranch"],"release/2026");
+            assert_eq!(thread_repositories(&mut tx,other_thread,actor).await?.0,json!([]));
+            sqlx::query("UPDATE thread_source_bindings SET repositories='[{}]'::jsonb WHERE thread_id=$1").bind(thread).execute(&mut *tx).await?;
+            assert!(matches!(thread_repositories(&mut tx,thread,actor).await,Err(AppError::Unavailable(_))));
+            tx.rollback().await?;
+            Ok::<(),anyhow::Error>(())
+        }.await;
+        scratch.drop().await?;
+        result
+    }
 }
