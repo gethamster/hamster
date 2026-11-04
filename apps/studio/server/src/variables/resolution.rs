@@ -10,6 +10,8 @@ pub(super) fn delivery_name_allowed(name: &str) -> bool {
         "LD_",
         "DYLD_",
         "GIT_",
+        "GITHUB_",
+        "OUR_GIT_",
         "OPENAI_",
         "ANTHROPIC_",
         "CLAUDE_",
