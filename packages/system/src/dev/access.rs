@@ -75,6 +75,7 @@ pub fn write_config(layout: &Layout, minion_image: &str, workspace_image: &str) 
     });
     add_project_placements(layout, &mut config)?;
     // The local thread image is an image ID, so no snapshot prefix derives from it.
+    // Access serves only <registry>/<tenant>/<project> below it.
     if let Ok(registry) = env::var("SUPABUILD_SNAPSHOT_REGISTRY") {
         config["snapshot_registry"] = json!(registry);
     }
