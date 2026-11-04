@@ -2,14 +2,16 @@
 //!
 //! Studio owns which snapshot a project has, but it is trusted for tenant
 //! authorization, not for images. Access serves a recorded image under the
-//! project's `snap-` template only when it is pinned by digest, lives below the
-//! runtime's snapshot prefix (`<thread-minion parent>/snapshots/`, or an
+//! project's `snap-` template only when it is pinned by digest, lives in exactly
+//! `<snapshot prefix>/<tenant id>/<project UUID>` (the prefix is the sibling
+//! `snapshots` repository of the thread-minion image's repository, or an
 //! operator override), and was built on that runtime's current thread-minion
-//! image. Otherwise the template is the
-//! thread-minion placement, exactly as for a project without a snapshot.
-use crate::config::{Config, Placement, THREAD_TEMPLATE, is_project_template};
+//! image. Otherwise the template is the thread-minion placement, exactly as for
+//! a project without a snapshot.
+use crate::config::{Config, Placement, ProjectPlacement, THREAD_TEMPLATE, is_project_template};
 use anyhow::{Context, ensure};
 use serde::Deserialize;
+use uuid::Uuid;
 
 /// The longest image reference access accepts from Studio.
 const MAX_REFERENCE: usize = 512;
@@ -18,6 +20,9 @@ const MAX_REFERENCE: usize = 512;
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct StudioSnapshot {
+    /// The thread's project the snapshot belongs to. It must match the
+    /// placement's `snap-` template and the image repository.
+    pub project: Uuid,
     /// `<repository>@sha256:<64 hex>`.
     pub image: String,
     /// The thread-minion image the snapshot was built on.
@@ -79,15 +84,28 @@ fn digest(reference: &str) -> Option<&str> {
     .then_some(hex)
 }
 
-/// The default snapshot repository prefix of a runtime: `<parent>/snapshots`
-/// beside its thread-minion repository, so
-/// `registry.example/team/thread-minion@sha256:…` trusts
-/// `registry.example/team/snapshots/…`. A local image ID or a repository without
-/// a parent path has none.
+/// The trusted snapshot repository of a runtime: the sibling of its
+/// thread-minion image's parent repository, named `snapshots`. Artifact Registry
+/// permissions are per repository, so recorded snapshots never share one with
+/// release images: `host/p1/dashboard/thread-minion@sha256:…` trusts
+/// `host/p1/snapshots`, and `localhost:5000/thread-minion` trusts
+/// `localhost:5000/snapshots`. A local image ID or a name without a host has none.
 pub fn derived_registry(thread_image: &str) -> Option<String> {
     let (repository, _) = thread_image.rsplit_once("@sha256:")?;
     let (parent, name) = repository.rsplit_once('/')?;
-    (!parent.is_empty() && !name.is_empty()).then(|| format!("{parent}/snapshots"))
+    if parent.is_empty() || name.is_empty() {
+        return None;
+    }
+    Some(match parent.rsplit_once('/') {
+        Some((grandparent, _)) if !grandparent.is_empty() => format!("{grandparent}/snapshots"),
+        _ => format!("{parent}/snapshots"),
+    })
+}
+
+/// The one repository a tenant's project snapshot may live in:
+/// `<prefix>/<tenant id>/<project UUID, hyphenated lowercase>`.
+pub fn snapshot_repository(prefix: &str, tenant_id: &str, project: Uuid) -> String {
+    format!("{prefix}/{tenant_id}/{}", project.hyphenated())
 }
 
 impl Config {
@@ -106,20 +124,21 @@ impl Config {
             .or_else(|| self.thread_image().and_then(derived_registry))
     }
 
-    /// Whether this runtime profile may serve `snapshot`: a digest-pinned image in
-    /// a repository strictly below its snapshot prefix (on a `/` boundary), built
-    /// on its current thread-minion image.
-    pub fn accepts_snapshot(&self, snapshot: &StudioSnapshot) -> bool {
+    /// Whether this runtime profile may serve `snapshot` to `tenant_id`: a
+    /// digest-pinned image whose repository is exactly
+    /// [`snapshot_repository`] for the tenant and the record's project, built on
+    /// its current thread-minion image.
+    pub fn accepts_snapshot(&self, tenant_id: &str, snapshot: &StudioSnapshot) -> bool {
         let (Some(prefix), Some(thread)) = (self.snapshot_prefix(), self.thread_image()) else {
             return false;
         };
-        let under_prefix = snapshot
+        let expected = snapshot_repository(&prefix, tenant_id, snapshot.project);
+        let bound = snapshot
             .image
             .rsplit_once("@sha256:")
-            .and_then(|(repository, _)| repository.strip_prefix(prefix.as_str()))
-            .is_some_and(|rest| rest.len() > 1 && rest.starts_with('/'));
+            .is_some_and(|(repository, _)| repository == expected);
         crate::config::validate_image(&snapshot.image, false).is_ok()
-            && under_prefix
+            && bound
             && digest(&snapshot.base_image).is_some()
             && digest(&snapshot.base_image) == digest(thread)
     }
@@ -131,6 +150,7 @@ impl Config {
     pub fn placement_with<'a>(
         &'a self,
         template: &'a str,
+        tenant_id: &str,
         snapshot: Option<&'a StudioSnapshot>,
     ) -> Option<Placement<'a>> {
         let configured = self
@@ -140,7 +160,8 @@ impl Config {
             Some(snapshot)
                 if !configured
                     && is_project_template(template)
-                    && self.accepts_snapshot(snapshot) =>
+                    && template == ProjectPlacement::template_for(snapshot.project)
+                    && self.accepts_snapshot(tenant_id, snapshot) =>
             {
                 self.placement(THREAD_TEMPLATE).map(|thread| Placement {
                     template,

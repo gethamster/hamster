@@ -338,7 +338,8 @@ answers with the project's current ready snapshot for that runtime:
 
 ```json
 {"authorized": true, "thread_id": "…",
- "snapshot": {"image": "registry.example/snapshots@sha256:…",
+ "snapshot": {"project": "01234567-89ab-4def-8123-456789abcdef",
+              "image": "registry.example/snapshots/<tenant>/<project>@sha256:…",
               "base_image": "registry.example/thread-minion@sha256:…"}}
 ```
 
@@ -349,29 +350,40 @@ choose images, so Access serves the recorded image only when all of these hold
 for the placement's runtime profile:
 
 - the image is `<repository>@sha256:<64 hex>`;
-- the repository is strictly below the runtime's snapshot prefix, on a `/`
-  boundary;
+- `project` is the project of the placement's `snap-` template;
+- the repository is exactly `<snapshot prefix>/<tenant id>/<project UUID>`, where
+  the tenant id is the enrolled tenant Access authorizes the placement for
+  (`tenant_id` of its enrollment binding) and the project UUID is the
+  `project` of the record, hyphenated and lowercase. Another tenant's or
+  project's path, a deeper or shallower path, a case variant, `..` and
+  percent-encoding all differ from that string and are refused;
 - `base_image` has the same digest as the runtime's current `thread-minion`
   image, so a snapshot built on an earlier thread image is never served.
 
 Otherwise the template is the `thread-minion` placement, exactly as for a
 project without a snapshot.
 
-The snapshot prefix needs no operator input. Each runtime derives it from its
-own `thread-minion` image: the same registry host and parent path, then
-`snapshots`. The project snapshot builder pushes to a repository below it:
+Snapshots never live in the thread-minion image's repository. Artifact Registry
+permissions are per repository, so a writer of snapshots there could overwrite
+release images. Each runtime therefore derives its snapshot prefix, with no
+operator input, as the `snapshots` repository beside the parent of its
+`thread-minion` repository: the last path segment of the parent is replaced by
+`snapshots`. Only a pusher with write access to that repository, and only below
+a tenant's own path, can supply an image Access serves.
 
-| thread-minion image | snapshot prefix | accepted example |
+| thread-minion image | snapshot prefix | the one accepted repository |
 | --- | --- | --- |
-| `us-docker.pkg.dev/proj/dashboard/thread-minion@sha256:…` | `us-docker.pkg.dev/proj/dashboard/snapshots` | `us-docker.pkg.dev/proj/dashboard/snapshots/<project>@sha256:…` |
+| `us-central1-docker.pkg.dev/oss-foundry/dashboard/thread-minion@sha256:…` | `us-central1-docker.pkg.dev/oss-foundry/snapshots` | `us-central1-docker.pkg.dev/oss-foundry/snapshots/<tenant>/<project>` |
+| `localhost:5000/thread-minion@sha256:…` | `localhost:5000/snapshots` | `localhost:5000/snapshots/<tenant>/<project>` |
 
-`…/snapshots` itself, `…/snapshots-evil/x` and any other path are refused. A
-thread image without a parent path (a local `sha256:` image ID, or a bare
-repository name) has no prefix, so that runtime serves no Studio records. An
-optional `snapshot_registry` (top-level for Docker,
-`standard_runtime.snapshot_registry` for the normal runtime) overrides the
-derived prefix, for example on a `cargo dev` stack whose thread image is a local
-image ID (`SUPABUILD_SNAPSHOT_REGISTRY` sets it there).
+A thread image with fewer than two path segments derives `<host>/snapshots`. A
+thread image without a host (a local `sha256:` image ID, or a bare repository
+name) has no prefix, so that runtime serves no Studio records. An optional
+`snapshot_registry` (top-level for Docker, `standard_runtime.snapshot_registry`
+for the normal runtime) overrides the derived prefix, for example on a
+`cargo dev` stack whose thread image is a local image ID
+(`SUPABUILD_SNAPSHOT_REGISTRY` sets it there; the local tenant is `local-team`,
+or `local-team-N` in slot N). The override binds tenant and project the same way.
 
 Before each placement Access converges the named template to the chosen image:
 an owned template with another image is deleted and created again, under the

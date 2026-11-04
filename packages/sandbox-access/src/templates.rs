@@ -372,7 +372,7 @@ pub(crate) async fn converge_owner_placement_locked(
 ) -> Result<(), ApiError> {
     let placement = app
         .config
-        .placement_with(template, snapshot)
+        .placement_with(template, &binding.tenant_id, snapshot)
         .ok_or(ApiError(StatusCode::FORBIDDEN, "template_denied"))?;
     let mut client = crate::provision::admin_client(app).await?;
     converge_configured(&mut client, binding, &app.config, placement)
