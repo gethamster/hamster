@@ -62,17 +62,7 @@ pub(super) async fn create(
     if !["claude", "openai", "grok", "other"].contains(&input.client_id.as_str()) {
         return Err(AppError::Invalid("Choose a supported agent.".into()));
     }
-    let label = input
-        .label
-        .as_deref()
-        .unwrap_or(&input.client_id)
-        .trim()
-        .to_owned();
-    if label.is_empty() || label.len() > 120 || label.chars().any(char::is_control) {
-        return Err(AppError::Invalid(
-            "Connection name must be 1 to 120 characters.".into(),
-        ));
-    }
+    let label = valid_label(input.label.as_deref().unwrap_or(&input.client_id))?;
     let org = project(&state, user.user_id, input.project_id).await?;
     let grant = Grant {
         id: Uuid::new_v4(),
@@ -98,6 +88,36 @@ pub(super) async fn create(
     Ok((
         StatusCode::CREATED,
         Json(json!({"connection":projection(&state,grant.id,user.user_id).await?,"token":token})),
+    ))
+}
+fn valid_label(label: &str) -> AppResult<String> {
+    let label = label.trim();
+    if label.is_empty() || label.len() > 120 || label.chars().any(char::is_control) {
+        return Err(AppError::Invalid(
+            "Connection name must be 1 to 120 characters.".into(),
+        ));
+    }
+    Ok(label.to_owned())
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Rename {
+    label: String,
+}
+pub(super) async fn rename(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+    Json(input): Json<Rename>,
+) -> AppResult<Json<Value>> {
+    let label = valid_label(&input.label)?;
+    let mut tx = state.pool.begin().await?;
+    let grant = sqlx::query_as::<_, Grant>("UPDATE agent_connections SET label=$3 WHERE id=$1 AND actor_id=$2 AND revoked_at IS NULL RETURNING id,actor_id,org_id,project_id,client_id")
+        .bind(id).bind(user.user_id).bind(&label).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
+    audit(&mut tx, &grant, "agent_connection.rename").await?;
+    tx.commit().await?;
+    Ok(Json(
+        json!({"connection":projection(&state,id,user.user_id).await?}),
     ))
 }
 pub(super) async fn insert(

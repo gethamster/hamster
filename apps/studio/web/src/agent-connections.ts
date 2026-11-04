@@ -22,7 +22,9 @@ export type AgentAccess = { connection: AgentConnection; token: string };
 const base = '/api/v1/agent-connections';
 
 export const loadAgentConnections = (signal?: AbortSignal) => request<AgentConnectionsData>(base, { signal });
-export const createAgentAccess = (projectId: string, clientId: AgentProvider) => post<AgentAccess>(base, { projectId, clientId, label: 'MCP client' });
+export const createAgentAccess = (projectId: string, clientId: AgentProvider, label: string) => post<AgentAccess>(base, { projectId, clientId, label });
+export const renameAgentConnection = (id: string, label: string) =>
+  request<{ connection: AgentConnection }>(`${base}/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ label }) });
 export const reconnectAgentAccess = (id: string) => post<AgentAccess>(`${base}/${encodeURIComponent(id)}/reconnect`, {});
 export const revokeAgentAccess = (id: string) => request<void>(`${base}/${encodeURIComponent(id)}`, { method: 'DELETE' });
 

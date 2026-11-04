@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Check, Copy, Plug } from 'lucide-react';
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { Check, Copy, Pencil, Plug } from 'lucide-react';
 import { useAuth } from './auth/AuthBoundary';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
@@ -11,14 +11,16 @@ import { ClaudeGlyph, GrokGlyph, OpenAIGlyph } from './components/brand-glyphs';
 import { Choice, Field } from './admin/AdminControls';
 import { AgentWebhook } from './AgentWebhook';
 import {
-  createAgentAccess, loadAgentConnections, reconnectAgentAccess, revokeAgentAccess,
-  type AgentAccess, type AgentConnection, type AgentConnectionsData, type AgentProvider,
+  createAgentAccess, loadAgentConnections, loadAgentWebhook, reconnectAgentAccess, renameAgentConnection, revokeAgentAccess,
+  type AgentAccess, type AgentConnection, type AgentWebhook as AgentWebhookData, type AgentConnectionsData, type AgentProvider,
 } from './agent-connections';
 
 const providers: { value: AgentProvider; label: string; glyph: ReactNode }[] = [
   { value: 'claude', label: 'Claude', glyph: <ClaudeGlyph size={16} /> }, { value: 'openai', label: 'OpenAI', glyph: <OpenAIGlyph size={16} /> },
   { value: 'grok', label: 'Grok', glyph: <GrokGlyph size={16} /> }, { value: 'other', label: 'Other MCP client', glyph: <Plug size={16} /> },
 ];
+const LABEL_MAX = 120;
+type RowMode = 'webhook' | 'reconnect' | 'revoke';
 const statuses = { pending: 'Waiting for agent handshake', connected: 'Connected', expired: 'Expired', revoked: 'Revoked' };
 
 export function AgentConnections({ orgId }: { orgId: string }) {
@@ -28,13 +30,18 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   const [adding, setAdding] = useState(false);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [access, setAccess] = useState<AgentAccess | null>(null);
-  const [confirm, setConfirm] = useState<{ connection: AgentConnection; action: 'reconnect' | 'revoke' } | null>(null);
+  // One expanded row task at a time, across all rows.
+  const [open, setOpen] = useState<{ id: string; mode: RowMode; webhook?: AgentWebhookData | null } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
+  const [tokenShown, setTokenShown] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
-  const [webhookFor, setWebhookFor] = useState<string | null>(null);
+  const [label, setLabel] = useState('');
+  const [renaming, setRenaming] = useState<{ id: string; label: string } | null>(null);
   const mounted = useRef(false);
+  // Saved webhooks, loaded when the pointer or focus reaches a Webhook button, so a click opens at once.
+  const webhooks = useRef(new Map<string, Promise<AgentWebhookData | null>>());
   const mutating = useRef(false);
   const loadGeneration = useRef(0);
   const projects = session.projects.filter(project => project.orgId === orgId);
@@ -77,19 +84,81 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     }
   }
   async function saveAccess(operation: () => Promise<AgentAccess>) {
-    setAccess(null); setCopied(false);
+    setAccess(null); setCopied(false); setTokenShown(false);
     const next = await operation();
     if (!mounted.current) return;
-    setAccess(next); setConfirm(null); setAdding(true);
+    setAccess(next); setOpen(null); setAdding(true);
     await refresh();
   }
 
   function closeSetup() {
-    setAdding(false); setAccess(null); setCopied(false); setConfirm(null); setError(''); setProvider('other');
+    setAdding(false); setAccess(null); setCopied(false); setTokenShown(false); setOpen(null); setError(''); setProvider('other'); setLabel('');
+  }
+  function saveRename(connection: AgentConnection) {
+    if (!renaming || mutating.current) return;
+    const next = renaming.label.trim();
+    if (!next || next === connection.label) { setRenaming(null); return; }
+    void act(async () => { await renameAgentConnection(connection.id, next); if (mounted.current) setRenaming(null); await refresh(); });
+  }
+  function toggle(connection: AgentConnection, mode: RowMode) {
+    setAccess(null); setRenaming(null); setError('');
+    if (open?.id === connection.id && open.mode === mode) { webhooks.current.delete(connection.id); setOpen(null); return; }
+    if (mode !== 'webhook') { setOpen({ id: connection.id, mode }); return; }
+    // Open at full height with the saved webhook: no loading line and no growth after opening.
+    const id = connection.id;
+    prefetchWebhook(id).then(webhook => { if (mounted.current) setOpen(current => current?.id === id && current.mode === 'webhook' ? current : { id, mode, webhook }); })
+      .catch(failure => { webhooks.current.delete(id); if (mounted.current) setError((failure as Error).message); });
+  }
+  function prefetchWebhook(id: string) {
+    let pending = webhooks.current.get(id);
+    if (!pending) { pending = loadAgentWebhook(id).then(result => result.webhook); webhooks.current.set(id, pending); pending.catch(() => webhooks.current.delete(id)); }
+    return pending;
+  }
+  function rowActions(connection: AgentConnection) {
+    const button = (mode: RowMode, text: string, prefetch?: () => void) => <Button onPointerEnter={prefetch} onFocus={prefetch} variant={open?.id === connection.id && open.mode === mode ? 'default' : 'secondary'} size="sm" disabled={busy} aria-expanded={open?.id === connection.id && open.mode === mode} onClick={() => toggle(connection, mode)}>{text}</Button>;
+    return <>
+      {connection.status !== 'expired' && button('webhook', 'Webhook', () => void prefetchWebhook(connection.id).catch(() => undefined))}
+      {connection.clientId === 'other' && data?.mcpUrl && button('reconnect', 'Reconnect')}
+      {button('revoke', 'Revoke')}
+    </>;
+  }
+  function rowPanel(connection: AgentConnection, mode: RowMode, webhook: AgentWebhookData | null) {
+    const close = () => { webhooks.current.delete(connection.id); setOpen(null); };
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape' && !busy) { event.preventDefault(); close(); } };
+    if (mode === 'webhook') return <section aria-label="Webhook" className="grid gap-3 text-sm" onKeyDown={onKeyDown}>
+      <h3 className="font-medium">Webhook</h3>
+      <AgentWebhook connectionId={connection.id} initial={webhook} onClose={close} />
+    </section>;
+    const revoke = mode === 'revoke';
+    return <section aria-label={revoke ? 'Revoke access' : 'Replace token'} data-tone={revoke ? 'destructive' : undefined} className="grid gap-3 text-sm" onKeyDown={onKeyDown}>
+      <h3 className="font-medium">{revoke ? 'Revoke access' : 'Replace token'}</h3>
+      <p className="text-muted-foreground">{revoke
+        ? `${connection.label} loses access to ${connection.projectName}. The token stops working and Studio stops sending events. You cannot undo this.`
+        : 'Studio creates a new token. The current token stops working immediately. Put the new token in your agent. The webhook stays.'}</p>
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" variant={revoke ? 'destructive' : 'default'} disabled={busy} onClick={() => void act(async () => {
+          if (revoke) { await revokeAgentAccess(connection.id); if (mounted.current) close(); await refresh(); }
+          else { setProvider('other'); await saveAccess(() => reconnectAgentAccess(connection.id)); }
+        })}>{revoke ? 'Revoke access' : 'Replace token'}</Button>
+        <Button size="sm" variant="ghost" autoFocus disabled={busy} onClick={close}>Cancel</Button>
+      </div>
+    </section>;
+  }
+  function title(connection: AgentConnection) {
+    if (renaming?.id === connection.id) return <Input aria-label="Connection name" autoFocus value={renaming.label} maxLength={LABEL_MAX} disabled={busy} className="-my-1.5 -ml-2.5 h-8 w-72 max-w-full"
+      onChange={event => setRenaming({ id: connection.id, label: event.target.value })}
+      onBlur={() => saveRename(connection)}
+      onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); saveRename(connection); } else if (event.key === 'Escape') { event.preventDefault(); setRenaming(null); } }} />;
+    // ponytail: the name is the rename control; a pencil marks it on hover, focus and touch.
+    return <button type="button" className="group inline-flex max-w-full items-center gap-1.5 rounded-sm text-left hover:underline focus-visible:outline-2 focus-visible:outline-offset-2" aria-label={`Rename ${connection.label}`} title="Rename" disabled={busy}
+      onClick={() => { setOpen(null); setRenaming({ id: connection.id, label: connection.label }); }}>
+      <span className="truncate">{connection.label}</span>
+      <Pencil size={13} aria-hidden="true" className="shrink-0 text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 [@media(hover:none)]:opacity-100" />
+    </button>;
   }
 
   return <section aria-label="Agent connections" className="grid grid-cols-1 gap-5" aria-busy={busy}>
-    <PanelContentHeader title={adding ? 'Connect agent' : 'Agents'} actions={<PanelAddAction label="Connect agent" open={adding} disabled={busy || !data?.mcpUrl} onToggle={() => { if (adding) closeSetup(); else { setAdding(true); setConfirm(null); setError(''); } }} />} />
+    <PanelContentHeader title={adding ? 'Connect agent' : 'Agents'} actions={<PanelAddAction label="Connect agent" open={adding} disabled={busy || !data?.mcpUrl} onToggle={() => { if (adding) closeSetup(); else { setAdding(true); setOpen(null); setError(''); } }} />} />
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading connections…</p>}
     {!data && error && <Button variant="secondary" size="sm" className="justify-self-start" onClick={() => void act(refresh)}>Try again</Button>}
@@ -99,43 +168,42 @@ export function AgentConnections({ orgId }: { orgId: string }) {
           <span>MCP server</span>
           <Button variant="outline" size="sm" className="max-w-full gap-2 font-mono" aria-label={copiedUrl ? 'MCP server copied' : 'Copy MCP server'} title={copiedUrl ? 'Copied' : 'Copy MCP server'} onClick={async () => {
             try { await navigator.clipboard.writeText(data.mcpUrl!); if (mounted.current) { setCopiedUrl(true); setError(''); } }
-            catch { if (mounted.current) setError('Could not copy the MCP server address.'); }
+            catch { if (mounted.current) setError('Studio cannot copy the MCP server address. Select the address and copy it.'); }
           }}><code className="min-w-0 truncate">{data.mcpUrl}</code>{copiedUrl ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}</Button>
         </div>
         {adding && <div role="group" aria-label="Connect agent" className="grid grid-cols-1 gap-4">
           {!access && clients.length > 1 && <div className="w-72 max-w-full"><Choice label="Agent client" items={clients.map(item => ({ id: item.value, name: item.label, icon: item.glyph }))} value={provider} disabled={busy} onValueChange={value => { if (!clients.some(client => client.value === value)) return; setProvider(value as AgentProvider); setCopied(false); }} /></div>}
-          {!access && (provider !== 'other' ? <p>Add this MCP server in {selected.label}, sign in to your instance, and authorize a project.</p> : <>
+          {!access && (provider !== 'other' ? <p>Add this MCP server in {selected.label}. Sign in to your instance. Then approve a project.</p> : <>
+            <p className="text-muted-foreground">Agents with sign-in (Claude, ChatGPT, Grok Bot, Cursor) do not use a token. Add the MCP server address in the agent. The agent opens Studio. Approve the connection in Studio. The connection then shows in this list. Create a token only if the agent asks for a header.</p>
+            <div className="w-72 max-w-full"><Field label="Name"><Input value={label} maxLength={LABEL_MAX} placeholder="Grok Bot" disabled={busy} onChange={event => setLabel(event.target.value)} /></Field></div>
             <div className="w-72 max-w-full"><Choice label="Project" items={projects} value={project?.id ?? ''} disabled={busy || !projects.length} empty={!projects.length ? 'No authorized projects' : undefined} onValueChange={setProjectId} /></div>
             <p className="text-muted-foreground">The agent uses your permissions in this project.</p>
-            <Button className="justify-self-start" disabled={busy || !project} onClick={() => { if (project) void act(() => saveAccess(() => createAgentAccess(project.id, provider))); }}>Create token</Button>
+            <Button className="justify-self-start" disabled={busy || !project || !label.trim()} onClick={() => { if (project) void act(() => saveAccess(() => createAgentAccess(project.id, provider, label.trim()))); }}>Create token</Button>
           </>)}
           {access && <div role="group" aria-label="New access token" className="grid grid-cols-1 gap-3">
-            <div className="w-80 max-w-full"><Field label="Access token"><Input type="password" readOnly autoComplete="off" value={access.token} onFocus={event => event.currentTarget.select()} /></Field></div>
-            <p className="text-muted-foreground">Save this token now; you won't see it again.</p>
-            <div className="flex flex-wrap gap-2">
-              <Button variant="secondary" disabled={busy} onClick={() => void act(async () => {
+            <div className="grid grid-cols-1 justify-items-start gap-2">
+              <span>Token</span>
+              <Button variant="outline" size="sm" className="max-w-full gap-2 font-mono" disabled={busy} aria-label={copied ? 'Token copied' : 'Copy token'} title={copied ? 'Copied' : 'Copy token'} onClick={() => void act(async () => {
                 try { await navigator.clipboard.writeText(access.token); if (mounted.current) setCopied(true); }
-                catch { throw new Error('Could not copy the token. Select it and copy manually.'); }
-              })}>{copied ? 'Copied' : 'Copy token'}</Button>
-              <Button variant="ghost" disabled={busy} onClick={closeSetup}>Done</Button>
+                catch { if (mounted.current) setTokenShown(true); throw new Error('Studio cannot copy the token. Select the token and copy it.'); }
+              })}><code className="min-w-0 truncate select-all">{tokenShown ? access.token : '•'.repeat(32)}</code>{copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}</Button>
             </div>
+            <p className="text-muted-foreground">Copy the token now. Studio shows the token only one time.</p>
+            <div className="grid gap-2">
+              <p>In your agent, add a remote MCP server. Use these values:</p>
+              <ul className="list-disc pl-5 text-muted-foreground">
+                <li>Address: <code className="font-mono">{data.mcpUrl}</code></li>
+                <li>Header: <code className="font-mono">Authorization: Bearer &lt;token&gt;</code></li>
+              </ul>
+              <p className="text-muted-foreground">The status is "Waiting for agent handshake" until the agent calls the server. An agent in the cloud cannot connect to a <code className="font-mono">localhost</code> address. Give the agent a public address for this instance.</p>
+            </div>
+            <Button variant="secondary" className="justify-self-start" disabled={busy} onClick={closeSetup}>Done</Button>
           </div>}
         </div>}
       </div>}
-      {!adding && <DividedList>{data.connections.filter(connection => connection.orgId === orgId).map(connection => <DetailRow key={connection.id} icon={providers.find(item => item.value === data.oauthClients.find(client => client.clientId === connection.clientId)?.provider)?.glyph ?? <Plug size={16} />} title={connection.label} meta={`${statuses[connection.status]} · ${connection.projectName}`} actions={connection.status !== 'revoked' && <>
-        {connection.status !== 'expired' && <Button variant="secondary" size="sm" disabled={busy} aria-expanded={webhookFor === connection.id} onClick={() => { setConfirm(null); setWebhookFor(webhookFor === connection.id ? null : connection.id); }}>Webhook</Button>}
-        {connection.clientId === 'other' && <Button variant="secondary" size="sm" disabled={busy || !data.mcpUrl} onClick={() => { setAccess(null); setConfirm({ connection, action: 'reconnect' }); }}>Reconnect</Button>}
-        <Button variant="secondary" size="sm" disabled={busy} onClick={() => { setAccess(null); setConfirm({ connection, action: 'revoke' }); }}>Revoke</Button>
-      </>}>
+      {!adding && !data.connections.some(connection => connection.orgId === orgId && connection.status !== 'revoked') && <p role="status" className="text-sm text-muted-foreground">No agents connected yet.</p>}
+      {!adding && <DividedList>{data.connections.filter(connection => connection.orgId === orgId && connection.status !== 'revoked').map(connection => <DetailRow key={connection.id} icon={providers.find(item => item.value === data.oauthClients.find(client => client.clientId === connection.clientId)?.provider)?.glyph ?? <Plug size={16} />} title={title(connection)} meta={`${statuses[connection.status]} · ${connection.projectName}`} actions={rowActions(connection)} panel={open?.id === connection.id && rowPanel(connection, open.mode, open.webhook ?? null)}>
         {connection.lastUsedAt && <p className="text-sm text-muted-foreground">Last used {new Date(connection.lastUsedAt).toLocaleString()}</p>}
-        {webhookFor === connection.id && <AgentWebhook connectionId={connection.id} onClose={() => setWebhookFor(null)} />}
-        {confirm?.connection.id === connection.id && <div className="grid gap-3 text-sm">
-          <p>{confirm.action === 'reconnect' ? 'Replace this connection’s token? Its previous token will stop working.' : 'Revoke this agent’s access to the project?'}</p>
-          <div className="flex flex-wrap gap-2"><Button size="sm" variant={confirm.action === 'revoke' ? 'destructive' : 'secondary'} disabled={busy} onClick={() => void act(async () => {
-            if (confirm.action === 'reconnect') { setProvider('other'); await saveAccess(() => reconnectAgentAccess(connection.id)); }
-            else { await revokeAgentAccess(connection.id); if (mounted.current) setConfirm(null); await refresh(); }
-          })}>{confirm.action === 'reconnect' ? 'Replace token' : 'Revoke access'}</Button><Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm(null)}>Cancel</Button></div>
-        </div>}
       </DetailRow>)}</DividedList>}
     </>}
   </section>;
