@@ -150,7 +150,8 @@ fn effect(operation: &str) -> Effect {
         "chief.start" | "team.message" | "team.retry" => Effect::StartsAgentWork,
         "team.answer" | "chief.update" => Effect::ResumesAgentWork,
         "chief.cancel" => Effect::Cancels,
-        "memory.remember" | "memory.forget" => Effect::Records,
+        // A new proposed document: shared, but it adds and never changes or decides anything.
+        "memory.remember" | "memory.forget" | "knowledge.create" => Effect::Records,
         other => panic!("classify {other} before routing to it"),
     }
 }
@@ -216,7 +217,12 @@ fn search_and_read_split_queries_from_lookups() {
     assert_eq!(routes(Verb::Message), ["team.message", "chief.start"]);
     assert_eq!(
         routes(Verb::Create),
-        ["team.retry", "chief.start", "memory.remember"]
+        [
+            "team.retry",
+            "chief.start",
+            "knowledge.create",
+            "memory.remember"
+        ]
     );
     assert_eq!(
         routes(Verb::Update),
@@ -559,6 +565,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
         ),
         (
             Verb::Create,
+            "knowledge/scopes/saved-carts.md?key=scope-1".into(),
+            Some("---\ntype: scope\ntitle: Saved carts\n---\nKeep carts.\n"),
+            "knowledge.create",
+            json!({"operationId":"scope-1","path":"scopes/saved-carts.md","content":"---\ntype: scope\ntitle: Saved carts\n---\nKeep carts.\n"}),
+        ),
+        (
+            Verb::Create,
             "memory?key=remember-1".into(),
             Some("Prefers release notes as short bullet lists."),
             "memory.remember",
@@ -599,7 +612,7 @@ fn each_path_and_verb_runs_its_studio_operation() {
             .all(|route| !route.operation.starts_with("knowledge.publish")
                 && route.operation != "threads.create"
                 && route.operation != "projects.list"),
-        "work starts through Discovery; publishing and projects stay out"
+        "work starts through Discovery; whole-snapshot publishing and projects stay out"
     );
 }
 

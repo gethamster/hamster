@@ -24,7 +24,7 @@ use std::sync::Arc;
 mod capabilities;
 mod chatgpt;
 pub mod events;
-mod links;
+pub(crate) mod links;
 mod server;
 mod tools;
 

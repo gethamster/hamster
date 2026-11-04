@@ -307,6 +307,59 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(changed["permissions"]["edit"], json!(false));
     ok(&state,&grant,"threads.command",json!({"threadId":thread_id,"operationId":"review-request","action":"request_review","payload":{"artifactId":doc,"reviewerId":actor,"version":changed["version"]}})).await?;
     let second = ok(&state,&grant,"knowledge.publish",json!({"operationId":"publish-two","expectedRevision":first["revision"],"files":brief("updated")})).await?;
+    // Every publication names where a person reviews what it changed.
+    assert_eq!(second["changed"].as_array().map(Vec::len), Some(1));
+    assert_eq!(second["changed"][0]["id"], json!(file));
+    assert!(
+        second["changed"][0]["studioUrl"]
+            .as_str()
+            .unwrap()
+            .contains(&format!(
+                "&doc={file}&revision={}",
+                second["revision"].as_str().unwrap()
+            ))
+    );
+    // A whole new document from a person's agent: published from its exact bytes, keeping
+    // every other file, replayed by its key, and never overwriting or deciding anything.
+    let scope = "---\ntype: scope\ntitle: Saved carts\n---\nKeep carts.\n";
+    let create =
+        json!({"operationId":"create-scope","path":"scopes/saved-carts.md","content":scope});
+    let created = ok(&state, &grant, "knowledge.create", create.clone()).await?;
+    assert_eq!(
+        ok(&state, &grant, "knowledge.create", create).await?,
+        created
+    );
+    let corpus = ok(
+        &state,
+        &grant,
+        "knowledge.read",
+        json!({"revision":created["revision"]}),
+    )
+    .await?;
+    let content = |path: &str| {
+        corpus["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["path"] == path)
+            .map(|f| f["content"].clone())
+    };
+    assert_eq!(content("scopes/saved-carts.md"), Some(json!(scope)));
+    assert!(
+        content("work/brief.md")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .ends_with("updated prototype")
+    );
+    assert_eq!(
+        call(&state,&grant,"knowledge.create",json!({"operationId":"overwrite-scope","path":"scopes/saved-carts.md","content":"---\ntype: scope\ntitle: Other\n---\nOther.\n"})).await?.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        call(&state,&grant,"knowledge.create",json!({"operationId":"self-accept","path":"decisions/x.md","content":"---\ntype: decision\ntitle: X\nsupabuild:\n  status: accepted\n---\nX.\n"})).await?.0,
+        StatusCode::BAD_REQUEST
+    );
     let newer = ok(&state, &grant, "threads.get", json!({"threadId":thread_id})).await?["records"]
         ["artifacts"][0]
         .clone();
