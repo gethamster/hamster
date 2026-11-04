@@ -2,7 +2,7 @@ import { request } from './api';
 
 export type ReleaseConfiguration = {
   mode: 'disabled' | 'build_only' | 'publish' | 'deploy'; revision: number; recipe: string; platform: string;
-  requiredChecks: string[]; environment?: string; variableNames?: string[]; source: { provider: string; repositoryId: string; branch: string };
+  requiredChecks: string[]; environment?: string; variableNames?: string[]; secretNames?: string[]; source: { provider: string; repositoryId: string; branch: string };
 };
 export type ReleaseBuild = {
   id: string; state: 'queued' | 'running' | 'succeeded' | 'failed';
