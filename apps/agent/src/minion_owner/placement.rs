@@ -144,6 +144,16 @@ pub trait Placement: Send + Sync {
     async fn stop(&self, authority: &Authority, name: &str, id: &str) -> Result<Sandbox>;
     /// Deletes the exact recorded environment; an already missing one is deleted.
     async fn delete(&self, authority: &Authority, name: &str, id: &str) -> Result<()>;
+    /// Deletes with the owner's persisted mutation identity.
+    async fn delete_with_request(
+        &self,
+        _authority: &Authority,
+        _name: &str,
+        _id: &str,
+        _request_id: &str,
+    ) -> Result<()> {
+        anyhow::bail!("placement does not support journaled deletion")
+    }
     /// Runs a command to completion with the given stdin; fails on a nonzero exit.
     async fn exec(
         &self,

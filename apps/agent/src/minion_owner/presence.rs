@@ -16,6 +16,8 @@ pub enum Presence {
     /// The exact recorded sandbox reached the provider's terminal Error phase
     /// (for example, the runtime stopped it); it never serves again.
     Failed(String),
+    /// The exact recorded sandbox is being deleted, but still exists.
+    Deleting,
     /// The provider confirmed the recorded sandbox is gone.
     Missing(&'static str),
     /// The provider could not be asked or did not answer conclusively.
@@ -31,8 +33,7 @@ pub fn classify(recorded: Option<&str>, lookup: Result<Option<Sandbox>, String>)
             Presence::Missing("recorded sandbox replaced under its name")
         }
         Ok(Some(sandbox)) => match sandbox.phase {
-            // Deletion is final: the provider can take minutes to drop the record.
-            Phase::Deleting => Presence::Missing("provider is deleting the sandbox"),
+            Phase::Deleting => Presence::Deleting,
             Phase::Ready => Presence::Ready,
             Phase::Stopped => Presence::Stopped,
             Phase::Failed => Presence::Failed(format!("{:?}", Phase::Failed)),
@@ -58,7 +59,7 @@ mod tests {
     fn only_a_provider_not_found_answer_is_loss() {
         assert_eq!(
             classify(Some("a"), sandbox("a", Phase::Deleting)),
-            Presence::Missing("provider is deleting the sandbox")
+            Presence::Deleting
         );
         assert_eq!(
             classify(Some("a"), Ok(None)),
