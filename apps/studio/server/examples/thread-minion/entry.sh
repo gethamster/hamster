@@ -80,6 +80,15 @@ if [ -n "${SYSTEM_OUR_GIT_REPOSITORIES:-}" ]; then
     git -C "$dir" config http.followRedirects false
     git -C "$dir" config user.name "${SYSTEM_GIT_AUTHOR_NAME:-System delivery}"
     git -C "$dir" config user.email "${SYSTEM_GIT_AUTHOR_EMAIL:-delivery@localhost}"
+    if [ -n "${SYSTEM_SOURCE_BRANCH:-}" ]; then
+      if git -C "$dir" show-ref --verify --quiet "refs/heads/$SYSTEM_SOURCE_BRANCH"; then
+        git -C "$dir" switch --quiet "$SYSTEM_SOURCE_BRANCH"
+      elif git -C "$dir" show-ref --verify --quiet "refs/remotes/origin/$SYSTEM_SOURCE_BRANCH"; then
+        git -C "$dir" switch --quiet --track "origin/$SYSTEM_SOURCE_BRANCH"
+      else
+        git -C "$dir" switch --quiet --create "$SYSTEM_SOURCE_BRANCH" "origin/$branch"
+      fi
+    fi
   done
 fi
 # A replacement sandbox continues from the thread's last code checkpoint, which
