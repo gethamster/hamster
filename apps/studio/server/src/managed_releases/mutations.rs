@@ -68,8 +68,15 @@ pub(super) async fn save(
             "Release settings changed. Reload before saving.".into(),
         ));
     }
-    configuration["mode"] =
-        serde_json::to_value(&input.mode).map_err(|e| AppError::Internal(e.into()))?;
+    let mode = serde_json::to_value(&input.mode).map_err(|e| AppError::Internal(e.into()))?;
+    if configuration["mode"] == mode
+        && configuration["recipe"] == json!(input.recipe)
+        && configuration["platform"] == json!(input.platform)
+        && configuration["required_checks"] == json!(input.required_checks)
+    {
+        return Ok(Json(projection(&configuration)));
+    }
+    configuration["mode"] = mode;
     configuration["recipe"] = json!(input.recipe);
     configuration["platform"] = json!(input.platform);
     configuration["required_checks"] = json!(input.required_checks);

@@ -59,8 +59,10 @@ function ProjectReleases({ orgId, projectId }: { orgId: string; projectId: strin
     catch (failure) { if (alive.current) setError((failure as Error).message); }
     finally { if (alive.current) setBusy(false); }
   }
+  const configuration = data?.configuration;
+  const dirty = !!(form && configuration && (form.mode !== configuration.mode || form.recipe !== configuration.recipe || form.platform !== configuration.platform || JSON.stringify(checks.split(',').map(value => value.trim()).filter(Boolean)) !== JSON.stringify(configuration.requiredChecks)));
   async function save() {
-    if (!form || busy) return;
+    if (!form || busy || !dirty) return;
     setBusy(true); setError(''); setNotice('');
     try {
       const configuration = await saveReleaseSettings(orgId, projectId, { ...form, requiredChecks: checks.split(',').map(value => value.trim()).filter(Boolean) });
@@ -86,7 +88,7 @@ function ProjectReleases({ orgId, projectId }: { orgId: string; projectId: strin
       <label className="grid gap-1 text-sm">Recipe<Input value={form.recipe} required maxLength={1024} disabled={busy} onChange={event => setForm({ ...form, recipe: event.target.value })} /></label>
       <label className="grid gap-1 text-sm">Platform<Input value={form.platform} required maxLength={128} disabled={busy} onChange={event => setForm({ ...form, platform: event.target.value })} /></label>
       <label className="grid gap-1 text-sm">Required checks<Input value={checks} placeholder="test, lint" disabled={busy} onChange={event => setChecks(event.target.value)} /></label>
-      <div><Button type="submit" size="sm" disabled={busy}>Save settings</Button></div>
+      <div><Button type="submit" size="sm" disabled={busy || !dirty}>Save settings</Button></div>
     </form>}
     {data?.configuration && !form && <p className="text-sm text-muted-foreground">Publication settings are managed by this installation.</p>}
     {!!data?.builds.length && <>
