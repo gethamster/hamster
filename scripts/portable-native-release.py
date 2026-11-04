@@ -16,7 +16,7 @@ import stat
 import subprocess
 import tempfile
 
-from native_catalog import validate_port_references
+from native_catalog import DROPPED_ARTIFACTS, DROPPED_SERVICES, validate_port_references
 
 PREFIX = 'https://github.com/gethamster/system/releases/download/'
 IDENTIFIER = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?\Z')
@@ -27,9 +27,9 @@ PLATFORMS = {
     'darwin-arm64': {'os': 'darwin', 'architecture': 'arm64'},
     'linux-x86_64': {'os': 'linux', 'architecture': 'x86_64'},
 }
-APPLICATIONS = {'agent', 'bridge', 'clickstack', 'discovery', 'horde', 'openshell', 'openshell-kata', 'releases', 'runs', 'sandbox-access', 'sandbox-preview', 'signals', 'studio', 'system-helper', 'walgit'}
-DEPENDENCIES = {'clickhouse', 'codex', 'go', 'mongodb', 'native-tools', 'node', 'postgres', 'postgresql', 'rust', 'rustfs', 'zitadel'}
-REQUIRED_SERVICES = {'agent', 'bridge', 'clickhouse', 'clickstack', 'clickstack-api', 'discovery', 'horde', 'horde-setup', 'mongodb', 'postgres', 'releases', 'runs', 'rustfs', 'signals', 'studio', 'walgit', 'identity'}
+APPLICATIONS = {'agent', 'clickstack', 'openshell', 'openshell-kata', 'releases', 'sandbox-access', 'sandbox-preview', 'signals', 'studio', 'system-helper', 'walgit'}
+DEPENDENCIES = {'clickhouse', 'go', 'mongodb', 'native-tools', 'node', 'postgres', 'postgresql', 'rust', 'rustfs', 'zitadel'}
+REQUIRED_SERVICES = {'agent', 'clickhouse', 'clickstack', 'clickstack-api', 'mongodb', 'postgres', 'releases', 'rustfs', 'signals', 'studio', 'walgit', 'identity'}
 
 
 def require(condition, message):
@@ -88,6 +88,7 @@ def validate_catalog(catalog, platform='darwin-arm64'):
     artifacts, services = profile.get('artifacts'), profile.get('services')
     require(isinstance(artifacts, dict) and 0 < len(artifacts) <= 64, 'native artifacts required')
     require(isinstance(services, dict) and REQUIRED_SERVICES.issubset(services) and len(services) <= 64, 'complete native service catalog required')
+    require(not DROPPED_SERVICES & set(services) and not DROPPED_ARTIFACTS & set(artifacts), 'dropped Discovery/Run components cannot be published')
     require(isinstance(catalog.get('order'), list) and len(catalog['order']) == len(services) and set(catalog['order']) == set(services), 'native service order must include each service once')
     require('zitadel' in artifacts and services['identity'].get('artifact') == 'zitadel', 'dedicated native Zitadel artifact and identity service required')
     require(catalog['order'].index('postgres') < catalog['order'].index('identity') < catalog['order'].index('studio'), 'identity must start after PostgreSQL and before Studio')

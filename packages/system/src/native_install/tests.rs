@@ -7,17 +7,12 @@ use std::process::Command;
 fn complete_catalog_retains_product_services_with_openshell_consumers() -> Result<()> {
     let names = [
         "agent",
-        "bridge",
         "clickhouse",
         "clickstack",
         "clickstack-api",
-        "discovery",
-        "horde",
-        "horde-setup",
         "mongodb",
         "postgres",
         "releases",
-        "runs",
         "rustfs",
         "signals",
         "identity",
@@ -56,8 +51,8 @@ fn complete_catalog_retains_product_services_with_openshell_consumers() -> Resul
     validate(&catalog)?;
     catalog.profile.validate()?;
     assert!(catalog.applications.is_some());
-    catalog.profile.services.remove("horde");
-    catalog.order.retain(|name| name != "horde");
+    catalog.profile.services.remove("walgit");
+    catalog.order.retain(|name| name != "walgit");
     assert!(
         validate(&catalog).is_err(),
         "OpenShell must not replace the existing complete product"

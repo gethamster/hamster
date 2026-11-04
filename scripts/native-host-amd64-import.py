@@ -12,7 +12,6 @@ import re
 import shutil
 import stat
 import struct
-import subprocess
 import tarfile
 import tempfile
 import urllib.request
@@ -136,41 +135,6 @@ def native_go_objects(root):
             removed.append({"path":path.relative_to(root).as_posix(),"sha256":producer.sha(path)})
             path.unlink()
     return removed
-
-
-def verify_horde(manifest,signature,key):
-    result = subprocess.run(["openssl","pkeyutl","-verify","-pubin","-inkey",str(key),"-rawin",
-                             "-in",str(manifest),"-sigfile",str(signature)],capture_output=True)
-    producer.require(result.returncode==0,"Horde release signature failed against owning source key")
-    value = producer.load(manifest)
-    producer.require(value.get("version")=="0.6.50" and value.get("protocol")==1,"Unexpected signed Horde release")
-    return value
-
-
-def import_horde(row,plan,cache,work,root,repository):
-    pin = plan["components"]["horde"]["sourceCommit"]
-    producer.require(pin==row["sourceCommit"],"Horde source pin differs")
-    key = work / "source-release-key.pem"
-    with key.open("xb") as output:
-        subprocess.run(["git","-C",str(repository),"show",pin+":website/public/release-key.pem"],stdout=output,check=True)
-    paths,inputs = {},[]
-    for name,asset in {"binary":row,**row["metadata"]}.items():
-        paths[name],receipt=acquire(asset,cache,"horde-"+name)
-        inputs.append(receipt)
-    signed = verify_horde(paths["manifest"],paths["signature"],key)
-    artifacts={artifact["target"]:artifact for artifact in signed["artifacts"]}
-    for target,name in [("x86_64-unknown-linux-musl","binary"),("skills","skills")]:
-        producer.require(artifacts.get(target,{}).get("sha256")==producer.sha(paths[name]),"Signed Horde artifact digest differs")
-    inputs.append({"path":str(key),"sha256":producer.sha(key),"bytes":key.stat().st_size,"sourceCommit":pin,
-                   "sourceTree":builder.capture(["git","-C",repository,"rev-parse",pin+"^{tree}"],work),
-                   "sourcePath":"website/public/release-key.pem"})
-    extract(paths["binary"],work / "binary")
-    candidates=[p for p in (work / "binary").rglob("horde") if p.is_file()]
-    producer.require(len(candidates)==1,"Horde native binary missing")
-    builder.copy_binary(candidates[0],root,"horde")
-    extract(paths["skills"],work / "skills")
-    builder.copy_plain(work / "skills/skills",root / "bin/skills")
-    return inputs
 
 
 def preserve_postgresql_prefix(root,work):
@@ -297,13 +261,6 @@ def normalize(name,path,work,root,*,package_only=False):
         producer.require(len(candidates)==1,"RustFS executable missing")
         candidates[0].chmod(0o755)
         builder.copy_binary(candidates[0],root,"rustfs")
-    elif name=="codex":
-        candidates=[p for p in source.rglob("codex") if p.is_file()]
-        producer.require(len(candidates)==1,"Codex vendor executable missing")
-        vendor=candidates[0].parent.parent
-        producer.require(all((vendor / part).exists() for part in ("bin/codex-code-mode-host","codex-path/rg",
-            "codex-resources/bwrap","codex-package.json")),"Complete owning Codex vendor package required")
-        builder.copy_plain(vendor,root)
     else: raise ValueError("Unsupported dependency import: "+name)
 
 
@@ -311,7 +268,6 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     for name in ("assets","plan","cache","work","output"): parser.add_argument("--"+name,required=True)
     parser.add_argument("--asset",action="append",required=True)
-    parser.add_argument("--horde-source")
     parser.add_argument("--package-only",action="store_true",help="PostgreSQL only: reuse attested compiled prefix or verified existing source/work via incremental make install")
     args=parser.parse_args()
     producer.require(platform.system()=="Linux" and platform.machine() in ("x86_64","amd64"),"Acquire and qualify on the native AMD64 Studio builder")
@@ -328,17 +284,13 @@ def main():
         else:
             stage.mkdir(parents=True,exist_ok=False)
             producer.require(not root.exists(),"Payload already exists; reconcile rather than overwrite")
-        if name=="horde":
-            producer.require(args.horde_source,"Horde requires its owning source Git key anchor")
-            inputs=import_horde(row,plan,cache,stage,root,Path(args.horde_source))
-        else:
-            path,receipt=acquire(row,cache,name)
-            normalize(name,path,stage,root,package_only=args.package_only)
-            inputs=[receipt]
-            if name=="postgresql":
-                compiled=stage / "postgresql-compiled-output.json"
-                inputs.append({"path":str(compiled),"sha256":producer.sha(compiled),"bytes":compiled.stat().st_size,
-                               "kind":"compiled-output-identity"})
+        path,receipt=acquire(row,cache,name)
+        normalize(name,path,stage,root,package_only=args.package_only)
+        inputs=[receipt]
+        if name=="postgresql":
+            compiled=stage / "postgresql-compiled-output.json"
+            inputs.append({"path":str(compiled),"sha256":producer.sha(compiled),"bytes":compiled.stat().st_size,
+                           "kind":"compiled-output-identity"})
         builder.bundle_libraries(root)
         producer.record_payload(plan,name,root,output / (name+".provenance.json"),inputs)
 

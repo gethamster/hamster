@@ -90,13 +90,13 @@ pub(super) fn configure(
             ),
         ]));
     }
-    for path in ["config/bridge.json", "config/git-proxy.json"] {
-        let path = paths::under(state, path)?;
-        if !path.exists() {
-            write_json(&path, &json!({"projects":[]}))?;
-        }
-    }
     if let Some(bridge) = catalog.profile.services.get_mut("bridge") {
+        for path in ["config/bridge.json", "config/git-proxy.json"] {
+            let path = paths::under(state, path)?;
+            if !path.exists() {
+                write_json(&path, &json!({"projects":[]}))?;
+            }
+        }
         bridge.environment.insert(
             "HORDE_BRIDGE_GIT_CONFIG".into(),
             state.join("config/git-proxy.json").display().to_string(),

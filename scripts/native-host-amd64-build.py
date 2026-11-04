@@ -32,14 +32,8 @@ def commands(component, execution=None):
         "agent": [(".", ["apps/agent/scripts/package.sh", "--execution-profile", "local",
                           "--sandbox-backend", "process", "--model-provider", "chatgpt",
                           "--model-id", "gpt-6.1-sol", "--output", "{packages}", "--target-dir", "{target}"])],
-        "bridge": [("delivery/bridge", ["go", "build", "-trimpath", "-ldflags=-s -w", "-o", "{target}/horde-bridge", "."])],
         "signals": [(".", ["go", "build", "-trimpath", "-ldflags=-s -w", "-o", "{target}/signals", "./cmd/signals"])],
         "releases": [(".", cargo + ["--bin", "releases"])],
-        "horde": [(".", cargo + ["--bin", "horde"])],
-        "runs": [(".", cargo + ["-p", "adam-runs", "--bin", "adam-runs-server"])],
-        "discovery": [("crates/adam-web", ["trunk", "build", "--release", "--locked", "--public-url", "/assets/"]),
-                      (".", cargo + ["-p", "branch-agent", "--bin", "branch-agent"]),
-                      (".", ["{target}/release/branch-agent", "adam-compile", "{source}/examples/branch-agent"])],
         "walgit": [("web", ["pnpm", "install", "--frozen-lockfile"]),
                    ("web", ["pnpm", "run", "build"]),
                    (".", cargo + ["-p", "walgit-cli"])],
@@ -205,20 +199,10 @@ def stage_payload(name, source, target, packages, root):
         candidates = list(packages.glob("system-agent-*-" + producer.TARGET))
         producer.require(len(candidates) == 1, "Expected one native Agent package")
         copy_plain(candidates[0], root / candidates[0].name)
-    elif name == "discovery":
-        copy_binary(release / "branch-agent", root, "branch-agent")
-        app = source / "examples/branch-agent"
-        for part in ("Cargo.toml", "build.rs", "src", "agent", "ui", ".adam"):
-            copy_plain(app / part, root / "discovery" / part)
-    elif name == "runs":
-        copy_binary(release / "adam-runs-server", root, "adam-runs-server")
-    elif name in ("bridge", "signals"):
-        binary = "horde-bridge" if name == "bridge" else "signals"
-        copy_binary(target / binary, root, binary)
-    elif name in ("releases", "horde"):
+    elif name == "signals":
+        copy_binary(target / "signals", root, "signals")
+    elif name == "releases":
         copy_binary(release / name, root, name)
-        if name == "horde":
-            copy_plain(source / "skills", root / "bin/skills")
     elif name == "walgit":
         copy_binary(release / "walgit", root, "walgit")
         copy_binary(release / "walgit-server", root, "walgit-server")
@@ -342,11 +326,10 @@ def bundle_libraries(root):
 
 
 def build_outputs(name,source,target,packages):
-    names = {"system-helper":["system",], "studio":["studio"],
-             "discovery":["branch-agent"], "runs":["adam-runs-server"], "walgit":["walgit","walgit-server"],
-             "releases":["releases"], "horde":["horde"]}
+    names = {"system-helper":["system",], "studio":["studio"], "walgit":["walgit","walgit-server"],
+             "releases":["releases"]}
     if name in names: return [target / "release" / binary for binary in names[name]]
-    if name in ("bridge","signals"): return [target / ("horde-bridge" if name=="bridge" else "signals")]
+    if name=="signals": return [target / "signals"]
     if name=="native-tools": return [source / "lsof"]
     if name=="agent":
         return [path for root in packages.glob("system-agent-*-"+producer.TARGET) for path in producer.files(root)]
@@ -436,7 +419,7 @@ def build_component(plan, name, sources, work, cache, output, *, package_only=Fa
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", required=True)
-    parser.add_argument("--sources", required=True, help="Directory with system/adam/horde/signals/releases/walgit/hyperdx Git inputs")
+    parser.add_argument("--sources", required=True, help="Directory with system/signals/releases/walgit/hyperdx Git inputs")
     parser.add_argument("--component", required=True, action="append")
     parser.add_argument("--work", required=True)
     parser.add_argument("--cache", required=True)

@@ -432,9 +432,6 @@ fn validate_historical(c: &Catalog) -> Result<()> {
         for alternatives in [
             &["studio"][..],
             &["agent"][..],
-            &["discovery"][..],
-            &["delivery", "horde"][..],
-            &["bridge"][..],
             &["releases"][..],
             &["signals"][..],
             &["clickstack"][..],
