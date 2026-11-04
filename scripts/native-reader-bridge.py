@@ -190,7 +190,7 @@ def generate(envelope, catalog_path, helper_path, release_id, generation, system
     require(output.is_absolute() and not output.exists() and not output.is_symlink(), "output must be a new absolute directory")
     old = catalog["profile"]["artifacts"]["system-helper"]
     require(helper["sha256"] != old["sha256"], "bridge must replace the old helper")
-    next_catalog = retire_publishers(catalog)
+    next_catalog = retire_publishers(catalog, drop_composition=False)
     artifact = {**old, "archive": Path(helper["archive"]).name, "sha256": helper["sha256"],
                 "bytes": helper["bytes"], "sourceCommit": commit}
     next_catalog["profile"]["artifacts"]["system-helper"] = artifact

@@ -8,10 +8,6 @@
         "path": "discovery/compose/host-docker.json"
       },
       {
-        "owner": "delivery",
-        "path": "delivery/compose/host-docker.json"
-      },
-      {
         "owner": "releases",
         "path": "releases/compose/host-docker.json"
       },

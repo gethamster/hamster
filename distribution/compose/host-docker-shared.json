@@ -13,18 +13,12 @@
     }
   },
   "volumes": {
-    "discover-data": {},
-    "runs-data": {},
-    "deliver-data": {},
-    "cargo-cache": {},
-    "target-cache": {},
     "release-data": {},
     "signals-data": {},
     "walgit-cache": {},
     "clickhouse-data": {},
     "registry-data": {},
     "object-data": {},
-    "mongo-data": {},
-    "deliver-telemetry": {}
+    "mongo-data": {}
   }
 }

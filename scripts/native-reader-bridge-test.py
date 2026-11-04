@@ -115,7 +115,7 @@ class BridgeTests(unittest.TestCase):
         restored_catalog = copy.deepcopy(next_catalog)
         restored_catalog["profile"]["artifacts"]["system-helper"] = self.catalog["profile"]["artifacts"]["system-helper"]
         restored_catalog["applications"]["manifest"]["assets"] = self.catalog["applications"]["manifest"]["assets"]
-        self.assertEqual(restored_catalog, bridge.retire_publishers(self.catalog))
+        self.assertEqual(restored_catalog, bridge.retire_publishers(self.catalog, drop_composition=False))
         self.assertNotIn("identity", next_catalog["profile"]["services"])
         self.assertIn("postgresql", next_catalog["profile"]["artifacts"])
         for name, pin in self.release["artifacts"].items():
@@ -260,21 +260,21 @@ class LinuxBridgeTests(unittest.TestCase):
                                     for name,a in artifacts.items()}
         f.sign_baseline()
 
-    def test_linux_bridge_preserves_twenty_other_pins_image_and_catalog(self):
+    def test_linux_bridge_preserves_fifteen_other_pins_image_and_catalog(self):
         f = self.fixture
         proof = f.generate()
         result = mac.load(f.root / "output/manifest.payload.json")
         catalog = mac.load(f.root / "output/system-native-local-linux-x86_64.json")
-        self.assertEqual(len(result["artifacts"]),21)
+        self.assertEqual(len(result["artifacts"]),16)
         self.assertEqual(result["image"],f.release["image"])
         self.assertEqual(result["compatibility"],f.release["compatibility"])
         for name,pin in f.release["artifacts"].items():
             if name != "system-helper":self.assertEqual(result["artifacts"][name],pin)
-        self.assertEqual(catalog["profile"]["services"],bridge.retire_publishers(f.catalog)["profile"]["services"])
+        self.assertEqual(catalog["profile"]["services"],bridge.retire_publishers(f.catalog, drop_composition=False)["profile"]["services"])
         restored = copy.deepcopy(catalog)
         restored["profile"]["artifacts"]["system-helper"] = f.catalog["profile"]["artifacts"]["system-helper"]
         restored["applications"]["manifest"]["assets"] = f.catalog["applications"]["manifest"]["assets"]
-        self.assertEqual(restored, bridge.retire_publishers(f.catalog))
+        self.assertEqual(restored, bridge.retire_publishers(f.catalog, drop_composition=False))
         self.assertTrue(result["catalog"]["uri"].startswith("gs://system-test-system-artifacts/releases/reader-bridge/"))
         self.assertTrue(result["artifacts"]["system-helper"]["uri"].startswith("gs://"))
         self.assertTrue(proof["migration_only"])

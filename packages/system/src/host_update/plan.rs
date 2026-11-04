@@ -8,6 +8,12 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Services of the dropped Discovery/Run composition (Runs, Horde, its bridge and the
+/// Adam conversation host that drove them). A complete signed release may omit them
+/// without an operator retirement; any other removed service still requires one.
+pub(super) const DROPPED_SERVICES: [&str; 5] =
+    ["bridge", "discovery", "horde", "horde-setup", "runs"];
+
 #[derive(Clone, Debug, Default)]
 pub struct Request {
     pub artifact: Option<(String, ArtifactKind)>,
@@ -19,6 +25,7 @@ pub struct Plan {
     pub catalog_sha256: String,
     pub artifacts: Vec<String>,
     pub services: Vec<String>,
+    pub retired: BTreeSet<String>,
     pub catalog: Value,
     pub no_change: bool,
 }
@@ -237,7 +244,12 @@ pub(super) fn build_with_retirement(
     } else {
         ChangeScope::Selected
     };
-    let affected = affected_services(baseline, next, &changed, &selected, scope, retired)?;
+    let retired = if retired.is_empty() && scope == ChangeScope::Complete {
+        dropped_services(baseline, next)
+    } else {
+        retired.clone()
+    };
+    let affected = affected_services(baseline, next, &changed, &selected, scope, &retired)?;
     if request.artifact.is_some() {
         for name in services.keys().filter(|name| !affected.contains(*name)) {
             merged["profile"]["services"][name] = baseline["profile"]["services"][name].clone();
@@ -256,7 +268,7 @@ pub(super) fn build_with_retirement(
             "installed native catalog is missing"
         );
     }
-    let no_change = changed.is_empty() && affected.is_empty();
+    let no_change = changed.is_empty() && affected.is_empty() && retired.is_empty();
     let catalog_sha256 = if request.artifact.is_some() {
         use sha2::{Digest, Sha256};
         format!("{:x}", Sha256::digest(serde_json::to_vec(&merged)?))
@@ -269,9 +281,28 @@ pub(super) fn build_with_retirement(
         catalog_sha256,
         artifacts: changed.into_iter().collect(),
         services: affected.into_iter().collect(),
+        retired,
         catalog: merged,
         no_change,
     })
+}
+/// The removed services when every one of them belongs to the dropped composition.
+fn dropped_services(baseline: &Value, next: &Value) -> BTreeSet<String> {
+    let removed: BTreeSet<String> = baseline["profile"]["services"]
+        .as_object()
+        .into_iter()
+        .flat_map(|services| services.keys())
+        .filter(|name| next["profile"]["services"].get(name.as_str()).is_none())
+        .cloned()
+        .collect();
+    if removed
+        .iter()
+        .all(|name| DROPPED_SERVICES.contains(&name.as_str()))
+    {
+        removed
+    } else {
+        BTreeSet::new()
+    }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChangeScope {

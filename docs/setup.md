@@ -108,24 +108,23 @@ System does not open their databases or represent generated configuration as an
 API operation. Production readiness and the complete agent-to-release cycle
 remain separate acceptance gates.
 
-The host-Docker Discovery container runs the standalone conversational service,
-Runs, and System's native agent as essential processes. UI conversations and
-maintenance use the native agent's owning route; its Tuara selection does not
-change the standalone service's provider. Keep that service's explicit
-`config/discover-provider.env` and credential owner valid separately. An expired
-borrowed ChatGPT credential stops the whole container; System does not renew it.
+The host-Docker `discover` container runs only System's native agent. Releases
+after v0.1.37 no longer include the standalone Adam conversational service,
+Runs, or the Delivery container (Horde, its bridge and the Codex CLI); an
+update removes those containers and keeps their volumes. UI conversations and
+maintenance use the native agent's owning route. An expired borrowed ChatGPT
+credential stops the container; System does not renew it.
 Selecting an API-key native profile preserves an existing private
 `apps/chatgpt-access.json` mount without reading or replacing its contents. Only
 a fresh installation with no such mount receives an inert empty object. This
 preservation does not qualify the credential or move existing sessions to a new
 provider.
 
-Discovery's Runs service receives the private Signals producer endpoint and
-tenant credential through `ADAM_RUNS_OBSERVATIONS_URL` and
-`ADAM_RUNS_OBSERVATIONS_TENANT_TOKENS_JSON`. Bootstrap reconciles those settings
-on upgrade without exposing them to the browser or agent process. The service
-owns its durable release observation outbox; a Signals outage does not change
-the result of a release.
+In the retained `system local` composition, Discovery's Runs service receives
+the private Signals producer endpoint and tenant credential through
+`ADAM_RUNS_OBSERVATIONS_URL` and `ADAM_RUNS_OBSERVATIONS_TENANT_TOKENS_JSON`.
+Bootstrap reconciles those settings on upgrade without exposing them to the
+browser or agent process.
 
 ## Retained composition builds
 
