@@ -136,9 +136,12 @@ release by itself. Leave it unset for the existing manager route.
 
 ## Tenant initialization baseline
 
-If the published general entry cannot provision the test profile, the existing
-rollout record may retain a verified initialization snapshot under
-`baseline_repair` with `tenant_only: true`. Developer-preview testing creates its
+Before enrolling a fresh preview cohort, the protected workflow derives an
+initialization snapshot from the accepted preview artifacts and General feature
+defaults. It signs the snapshot, verifies its artifacts and configuration through
+the existing smoke, then records it under `baseline_repair` with
+`tenant_only: true`. Retries reuse that snapshot; already-enrolled cohorts keep
+their recorded initialization. Developer-preview testing creates its
 one disposable tenant on that exact general baseline, seeds its workspace, and
 then upgrades it to the frozen preview candidate. This snapshot does not replace
 the General channel or qualify General release, and it does not change the
