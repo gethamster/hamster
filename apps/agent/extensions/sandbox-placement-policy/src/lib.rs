@@ -6,6 +6,8 @@
 //! tenant can never choose its own filesystem, process or egress rules.
 //! Unknown or unsupported policy keys are rejected rather than ignored.
 
+pub mod standard_runtime;
+
 use anyhow::{Context, Result, ensure};
 use prost::Message;
 use serde::Deserialize;

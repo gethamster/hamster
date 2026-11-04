@@ -200,10 +200,51 @@ pub fn native(profile: &Profile) -> wire::VmPolicy {
     wire::VmPolicy(wire::VmPolicyFields {
         version: 1,
         network_policies: rules,
+        ..Default::default()
     })
 }
 
+pub fn native_for_runtime(profile: &Profile, runtime: super::runtime::Runtime) -> wire::VmPolicy {
+    let mut policy = native(profile);
+    if runtime == super::runtime::Runtime::Standard {
+        let standard = system_sandbox_placement_policy::standard_runtime::filesystem();
+        policy.0.filesystem = Some(wire::FilesystemPolicy(standard));
+        policy.0.landlock = Some(wire::LandlockPolicy(
+            system_sandbox_placement_policy::standard_runtime::landlock(),
+        ));
+    }
+    policy
+}
+
 pub fn parse_native(policy: &wire::VmPolicy) -> Result<Profile> {
+    parse_native_for_runtime(policy, super::runtime::Runtime::Docker)
+}
+
+pub fn parse_native_for_runtime(
+    policy: &wire::VmPolicy,
+    runtime: super::runtime::Runtime,
+) -> Result<Profile> {
+    use system_sandbox_placement_policy::standard_runtime;
+    match runtime {
+        super::runtime::Runtime::Standard => {
+            ensure!(
+                policy.0.filesystem.as_ref().map(|v| &v.0) == Some(&standard_runtime::filesystem())
+                    && policy.0.landlock.as_ref().map(|v| &v.0)
+                        == Some(&standard_runtime::landlock())
+                    && standard_runtime::valid_observed_process(
+                        policy.0.process.as_ref().map(|v| &v.0)
+                    ),
+                "normal runtime filesystem or process authority changed"
+            );
+        }
+        super::runtime::Runtime::Docker => ensure!(
+            policy.0.filesystem.is_none()
+                && policy.0.landlock.is_none()
+                && policy.0.process.is_none(),
+            "unsupported Docker runtime policy fields"
+        ),
+    }
+
     ensure!(policy.0.version == 1, "unsupported native policy version");
     let mut endpoints = Vec::new();
     for rule in policy.0.network_policies.values() {

@@ -1,13 +1,65 @@
 //! Closed native policy subset for uncredentialed VM-wide public TCP access.
 use crate::network_profile::{Endpoint, MAX_ENDPOINTS, Profile, normalize_host};
 use anyhow::{Context, bail, ensure};
+use prost::Message;
 use prost_reflect::{DynamicMessage, Value};
 
 pub(super) fn validate_network_policy(
     policy: &DynamicMessage,
     ceiling: Option<&Profile>,
 ) -> anyhow::Result<Profile> {
-    closed(policy, &["version", "network_policies"])?;
+    validate_runtime_policy(policy, ceiling, crate::runtime::Runtime::Docker, false)
+}
+
+pub(super) fn validate_runtime_policy(
+    policy: &DynamicMessage,
+    ceiling: Option<&Profile>,
+    runtime: crate::runtime::Runtime,
+    observed: bool,
+) -> anyhow::Result<Profile> {
+    if runtime == crate::runtime::Runtime::Standard {
+        use system_sandbox_placement_policy::{
+            FilesystemPolicy, LandlockPolicy, ProcessPolicy, standard_runtime,
+        };
+        let fields = if observed {
+            &[
+                "version",
+                "filesystem",
+                "landlock",
+                "process",
+                "network_policies",
+            ][..]
+        } else {
+            &["version", "filesystem", "landlock", "network_policies"][..]
+        };
+        closed(policy, fields)?;
+        let filesystem = message(policy, "filesystem")?;
+        closed(&filesystem, &["include_workdir", "read_only", "read_write"])?;
+        ensure!(
+            FilesystemPolicy::decode(filesystem.encode_to_vec().as_slice())?
+                == standard_runtime::filesystem(),
+            "noncanonical normal filesystem policy"
+        );
+        let landlock = message(policy, "landlock")?;
+        closed(&landlock, &["compatibility"])?;
+        ensure!(
+            LandlockPolicy::decode(landlock.encode_to_vec().as_slice())?
+                == standard_runtime::landlock(),
+            "normal runtime requires Landlock"
+        );
+        if policy.has_field_by_name("process") {
+            let process = message(policy, "process")?;
+            closed(&process, &["run_as_user", "run_as_group"])?;
+            ensure!(
+                standard_runtime::valid_observed_process(Some(&ProcessPolicy::decode(
+                    process.encode_to_vec().as_slice()
+                )?)),
+                "unexpected hydrated process identity"
+            );
+        }
+    } else {
+        closed(policy, &["version", "network_policies"])?;
+    }
     ensure!(
         unsigned(policy, "version")? == 1,
         "unsupported native policy version"
@@ -168,5 +220,12 @@ fn value_unsigned(value: &Value) -> anyhow::Result<u64> {
         Value::U64(value) => Ok(*value),
         Value::EnumNumber(value) => u64::try_from(*value).context("invalid policy enum"),
         _ => bail!("invalid policy integer"),
+    }
+}
+
+fn message(parent: &DynamicMessage, name: &str) -> anyhow::Result<DynamicMessage> {
+    match parent.get_field_by_name(name).as_deref() {
+        Some(Value::Message(message)) if parent.has_field_by_name(name) => Ok(message.clone()),
+        _ => bail!("missing canonical policy field: {name}"),
     }
 }

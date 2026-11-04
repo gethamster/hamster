@@ -60,6 +60,7 @@ pub struct Policy {
 /// Operator-pinned placements and installation credentials for the lifecycle owner.
 #[derive(Clone, Default)]
 pub struct OwnerRules {
+    pub runtime: crate::runtime::Runtime,
     pub provider_execution_scope: system_provider_library::ExecutionScope,
     pub policies: Vec<(String, Vec<u8>)>,
     pub installation_providers: BTreeSet<String>,
@@ -67,6 +68,7 @@ pub struct OwnerRules {
 impl OwnerRules {
     pub fn from_config(config: &crate::config::Config) -> Self {
         Self {
+            runtime: config.selected_runtime,
             provider_execution_scope: config.provider_execution_scope,
             policies: config.owner_policies.clone(),
             installation_providers: config.owner_installation_providers.clone(),
@@ -356,14 +358,21 @@ impl Policy {
             if self.caller == Caller::Owner {
                 providers = self.validate_placement(&target, &spec)?;
             } else {
-                validate_network_policy(&nested(&spec, "policy")?, self.network_profile.as_ref())?;
+                network::validate_runtime_policy(
+                    &nested(&spec, "policy")?,
+                    self.network_profile.as_ref(),
+                    self.owner.runtime,
+                    false,
+                )?;
             }
         }
         let update_profile = if self.method == "UpdateConfig" {
             network::validate_update(&target)?;
-            Some(validate_network_policy(
+            Some(network::validate_runtime_policy(
                 &nested(&target, "policy")?,
                 self.network_profile.as_ref(),
+                self.owner.runtime,
+                false,
             )?)
         } else {
             None
@@ -637,6 +646,15 @@ pub(crate) fn verify_network_subset(
     requested: &Profile,
     ceiling: Option<&Profile>,
 ) -> anyhow::Result<()> {
+    verify_runtime_network_subset(bytes, requested, ceiling, crate::runtime::Runtime::Docker)
+}
+
+pub(crate) fn verify_runtime_network_subset(
+    bytes: &[u8],
+    requested: &Profile,
+    ceiling: Option<&Profile>,
+    runtime: crate::runtime::Runtime,
+) -> anyhow::Result<()> {
     ensure!(bytes.len() <= MAX_MESSAGE, "native launch policy too large");
     let pool = DescriptorPool::decode(
         include_bytes!(concat!(env!("OUT_DIR"), "/openshell.bin")).as_ref(),
@@ -645,7 +663,7 @@ pub(crate) fn verify_network_subset(
         .get_message_by_name("openshell.sandbox.v1.SandboxPolicy")
         .context("missing native policy descriptor")?;
     let native = DynamicMessage::decode(descriptor, bytes)?;
-    let initial = validate_network_policy(&native, ceiling)?;
+    let initial = network::validate_runtime_policy(&native, ceiling, runtime, true)?;
     ensure!(
         requested
             .tcp_allow
@@ -739,6 +757,7 @@ mod tests {
         let policy = system_sandbox_placement_policy::SandboxPolicy::parse(PINNED)
             .expect("test fixture succeeds");
         OwnerRules {
+            runtime: Default::default(),
             provider_execution_scope: Default::default(),
             policies: vec![("thread-minion".into(), policy.canonical())],
             installation_providers: ["vertex".to_owned()].into(),
