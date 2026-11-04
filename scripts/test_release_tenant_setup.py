@@ -42,7 +42,8 @@ class SetupTests(unittest.TestCase):
             broker=dict(url='https://model-broker.release-' + self.release[:12] + '-services.svc.cluster.local', ca_pem=self.ca))
         self.namespace = 'team-' + self.tenant
         self.objects = {}
-        for kind, name, container in [('deployment', 'studio', 'studio'), ('statefulset', 'native-agent', 'native-agent')]:
+        for kind, name, container in [('deployment', 'studio', 'studio'), ('statefulset', 'native-agent', 'native-agent'),
+                                      ('statefulset', 'delivery-thread-owner', 'delivery-thread-owner')]:
             env = ([dict(name='STUDIO_MODEL_BROKER_AUTHORITY', valueFrom={'secretKeyRef': {'name':'model-broker-authority','key':'authority'}})]
                    if name == 'studio' else [dict(name='SYSTEM_AGENT_MODEL_PROVIDER', value='vertex'),
                                               dict(name='SYSTEM_AGENT_MODEL_ID', value='gemini-4-argon')])
@@ -79,6 +80,11 @@ class SetupTests(unittest.TestCase):
 
     def command(self, command, env=None):
         self.calls.append(command)
+        if 'create' in command:
+            value = json.loads(Path(command[command.index('-f')+1]).read_text())
+            value['metadata'].update(uid=str(uuid.uuid4()), resourceVersion='1')
+            self.objects['networkpolicy', value['metadata']['name']] = value
+            return json.dumps(value).encode()
         verb = 'patch' if 'patch' in command else 'get'
         offset = command.index(verb)
         key = tuple(command[offset+1:offset+3])
@@ -89,7 +95,7 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(patch[0]['value'],obj['metadata']['uid'])
             self.assertEqual(patch[1]['value'],obj['metadata']['resourceVersion'])
             obj[patch[2]['path'][1:]] = patch[2]['value']
-        return json.dumps(self.objects[key]).encode()
+        return json.dumps(self.objects[key]).encode() if key in self.objects else b''
 
     def prepare(self):
         return setup.prepare(self.context,self.config,self.enrollment,['protected'],self.expires,self.directory)
@@ -101,7 +107,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(self.verifies,2)
         data = self.objects['secret','studio-env']['data']
         self.assertEqual(data['EXISTING'],original['secret','studio-env']['data']['EXISTING'])
-        for key in (('deployment','studio'),('statefulset','native-agent')):
+        for key in (('deployment','studio'),('statefulset','native-agent'),('statefulset','delivery-thread-owner')):
             before=original[key]['spec']['template']['spec']['containers'][0]
             after=self.objects[key]['spec']['template']['spec']['containers'][0]
             self.assertEqual(before['image'],after['image'])
@@ -113,6 +119,25 @@ class SetupTests(unittest.TestCase):
         self.assertFalse(any('patch' in c for c in self.calls))
         self.assertNotIn('private-secret',repr(self.calls))
         self.assertFalse(list(self.directory.rglob('setup-*.json')))
+
+    def test_broker_network_is_reciprocal_exact_scope_and_preserves_owner_token(self):
+        owner=self.objects['statefulset','delivery-thread-owner']
+        owner['spec']['template']['spec']['containers'][0]['env'].append(
+            dict(name='SYSTEM_AGENT_MODEL_BROKER_TOKEN_FILE',value='/run/system-identity/model-broker-token'))
+        self.prepare()
+        peer={'namespaceSelector':{'matchLabels':{'kubernetes.io/metadata.name':'release-'+self.release[:12]+'-services'}},
+              'podSelector':{'matchLabels':{'app.kubernetes.io/name':'cohort-model-broker'}}}
+        egress=self.objects['networkpolicy','release-model-broker-egress']['spec']
+        ingress=self.objects['networkpolicy','release-model-broker-ingress']['spec']
+        self.assertEqual(egress['egress'],[{'to':[peer],'ports':[{'port':8443,'protocol':'TCP'}]}])
+        self.assertEqual(ingress['ingress'],[{'from':[peer],'ports':[{'port':8443,'protocol':'TCP'}]}])
+        env={x['name']:x.get('value') for x in owner['spec']['template']['spec']['containers'][0]['env']}
+        self.assertEqual(env['SYSTEM_AGENT_MODEL_BROKER_URL'],self.config['broker']['url'])
+        self.assertEqual(env['SYSTEM_AGENT_MODEL_BROKER_TOKEN_FILE'],'/run/system-identity/model-broker-token')
+        self.objects['networkpolicy','release-model-broker-egress']['metadata']['ownerReferences'][0]['uid']='foreign'
+        self.calls=[]
+        with self.assertRaisesRegex(ValueError,'different owner'):self.prepare()
+        self.assertFalse(any('patch' in c or 'create' in c for c in self.calls))
 
     def test_rejects_foreign_general_protected_expired_or_unknown_before_effects(self):
         for mutate in (lambda:setattr(self,'expires',0),

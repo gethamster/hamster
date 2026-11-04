@@ -739,3 +739,10 @@ Metadata coverage alone does not establish runtime health. All five targets need
 artifact and configuration verification; live public-URL qualification uses the
 production tenant profile and the enrolled cohorts above. A release remains
 incomplete until early qualification and verified cleanup succeed.
+
+The optional `SYSTEM_RELEASE_TENANT_SETUP` repository secret supplies the current
+cohort's per-tenant Knowledge storage and Vertex/broker setup without replacing
+`SYSTEM_RELEASE_TEST_CONFIG` or exporting its test identities. The workflow
+requires the exact release ID, workflow run, all three derived test tenant IDs,
+and an unexpired cohort before merging this private setup. Use the
+`release_tenant_setup.py` schema; credentials stay in the private workflow file.

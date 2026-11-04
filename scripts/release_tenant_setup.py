@@ -119,6 +119,46 @@ def environment(spec, container_name, values, remove=()):
     return result
 
 
+def broker_network(context, cluster, directory):
+    """Permit only this enrolled tenant's trusted clients and owned broker."""
+    identity = context['identity']
+    namespace = cluster.namespace
+    peer = {'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name':
+            'release-' + context['release_id'][:12] + '-services'}},
+            'podSelector': {'matchLabels': {'app.kubernetes.io/name': 'cohort-model-broker'}}}
+    owners = {'app.kubernetes.io/name': ['native-agent', 'delivery-thread-owner']}
+    specs = {
+        'release-model-broker-egress': {'podSelector': {'matchExpressions': [
+            {'key': key, 'operator': 'In', 'values': values} for key, values in owners.items()]},
+            'policyTypes': ['Egress'], 'egress': [{'to': [peer], 'ports': [{'port': 8443, 'protocol': 'TCP'}]}]},
+        'release-model-broker-ingress': {'podSelector': {'matchLabels': {'app.kubernetes.io/name': 'studio'}},
+            'policyTypes': ['Ingress'], 'ingress': [{'from': [peer], 'ports': [{'port': 8443, 'protocol': 'TCP'}]}]}}
+    result = []
+    for name, spec in specs.items():
+        annotations = {'platform.tryhamster.dev/release-id': context['release_id'],
+                       'platform.tryhamster.dev/workflow-run': str(context['workflow_run_id'])}
+        raw = transport.run(cluster.prefix + ['--namespace=' + namespace, 'get', 'networkpolicy', name,
+                                              '--ignore-not-found', '-o=json'], env=cluster.env)
+        before = json.loads(raw) if raw.strip() else None
+        if before is not None:
+            require(before.get('spec') == spec and before.get('metadata', {}).get('annotations') == annotations
+                    and before['metadata'].get('namespace') == namespace
+                    and before['metadata'].get('ownerReferences') == [{'apiVersion': 'v1', 'kind': 'Namespace',
+                         'name': namespace, 'uid': identity['installation_id']}], 'Existing broker policy has a different owner or scope')
+        else:
+            value = dict(apiVersion='networking.k8s.io/v1', kind='NetworkPolicy', spec=spec,
+                         metadata=dict(name=name, namespace=namespace, annotations=annotations,
+                         ownerReferences=[dict(apiVersion='v1', kind='Namespace', name=namespace,
+                                               uid=identity['installation_id'])]))
+            with tempfile.NamedTemporaryFile(mode='w', dir=directory, prefix='network-', suffix='.json') as handle:
+                json.dump(value, handle); handle.flush()
+                before = json.loads(transport.run(cluster.prefix + ['--namespace=' + namespace, 'create',
+                    '-f', handle.name, '-o=json'], env=cluster.env))
+        require(before.get('metadata', {}).get('uid'), 'Broker policy identity missing')
+        result.append({'name': name, 'uid': before['metadata']['uid']})
+    return result
+
+
 def prepare(context, config, enrollment, protected, expires, directory, *, sre_root=None):
     """Finish configuration and rollout before the existing smoke/observation sequence."""
     if config is None:
@@ -139,6 +179,7 @@ def prepare(context, config, enrollment, protected, expires, directory, *, sre_r
     original, _ = cluster.verify_release()
     tenant = context['identity']['tenant_id']
     studio = object_get(cluster, 'deployment', 'studio')
+    network_policies = []
     studio_values = {}
     secret = object_get(cluster, 'secret', 'studio-env')
     data = dict(secret.get('data', {}))
@@ -167,6 +208,11 @@ def prepare(context, config, enrollment, protected, expires, directory, *, sre_r
         agent_spec = environment(agent['spec'], 'native-agent', {
             'SYSTEM_AGENT_MODEL_BROKER_URL': {'value': config['broker']['url']},
             'SYSTEM_AGENT_MODEL_BROKER_CA_FILE': {'value': '/etc/platform/ca.crt'}})
+        owner = object_get(cluster, 'statefulset', 'delivery-thread-owner')
+        owner_spec = environment(owner['spec'], 'delivery-thread-owner', {
+            'SYSTEM_AGENT_MODEL_BROKER_URL': {'value': config['broker']['url']},
+            'SYSTEM_AGENT_MODEL_BROKER_CA_FILE': {'value': '/etc/platform/ca.crt'}})
+        network_policies = broker_network(context, cluster, directory)
     studio_spec = environment(studio['spec'], 'studio', studio_values, OBSOLETE if config.get('vertex') else ())
     # Include secret-value changes in restart identity; never persist the plaintext values.
     studio_spec['template']['metadata']['annotations'][MARKER] = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
@@ -174,10 +220,12 @@ def prepare(context, config, enrollment, protected, expires, directory, *, sre_r
         patch(cluster, 'secret', 'studio-env', secret, '/data', data, directory)
     if config.get('vertex'):
         patch(cluster, 'statefulset', 'native-agent', agent, '/spec', agent_spec, directory)
+        patch(cluster, 'statefulset', 'delivery-thread-owner', owner, '/spec', owner_spec, directory)
     patch(cluster, 'deployment', 'studio', studio, '/spec', studio_spec, directory)
     workloads = [('deployment', 'studio', studio, studio_spec)]
     if config.get('vertex'):
-        workloads.append(('statefulset', 'native-agent', agent, agent_spec))
+        workloads.extend([('statefulset', 'native-agent', agent, agent_spec),
+                          ('statefulset', 'delivery-thread-owner', owner, owner_spec)])
     deadline = min(expires, time.time() + 300)
     for kind, name, before, expected in workloads:
         while True:
@@ -202,7 +250,8 @@ def prepare(context, config, enrollment, protected, expires, directory, *, sre_r
     return {'tenant_id': tenant, 'namespace_uid': context['identity']['installation_id'], 'release_id': context['release_id'],
             'manifest_digest': context['digest'], 'stage': context['stage'], 'configured_at': int(time.time()),
             'configuration_sha256': hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest(),
-            'workloads': [kind + '/' + name for kind, name, _, _ in workloads], 'broker': broker_receipt}
+            'workloads': [kind + '/' + name for kind, name, _, _ in workloads], 'broker': broker_receipt,
+            'network_policies': network_policies}
 
 
 def enroll_broker(context, config, cluster, directory, deadline, sre_root):

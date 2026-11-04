@@ -35,7 +35,7 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def configuration_payload(private_config, cohort_config='', test_manager=''):
+def configuration_payload(private_config, cohort_config='', test_manager='', tenant_setup=''):
     """Replace only public cohort settings, preserving the private test identities."""
     value = json.loads(private_config)
     require(isinstance(value, dict), 'Release test configuration must be an object')
@@ -47,6 +47,27 @@ def configuration_payload(private_config, cohort_config='', test_manager=''):
         value.update(cohort)
     if test_manager:
         value['test_manager'] = json.loads(test_manager)
+    if tenant_setup:
+        setup = json.loads(tenant_setup)
+        cohort = value.get('release_cohort')
+        require(isinstance(setup, dict) and isinstance(cohort, dict),
+                'Private tenant setup requires the owned release cohort')
+        release, run = cohort.get('release_id'), cohort.get('workflow_run_id')
+        require(isinstance(release, str) and re.fullmatch(r'[a-f0-9]{64}', release)
+                and setup.get('release_id') == release
+                and str(setup.get('workflow_run_id')) == str(run), 'Tenant setup owner changed')
+        tenants = {'rt-' + release[:12] + '-' + role for role in ('p', 'e1', 'e2')}
+        require(set(cohort.get('tenant_ids', [])) == tenants
+                and isinstance(setup.get('knowledge'), dict)
+                and set(setup['knowledge']) == tenants, 'Tenant setup must cover exactly the enrolled test tenants')
+        for tenant in sorted(tenants):
+            role = tenant.rsplit('-', 1)[1]
+            operation = str(uuid.UUID(bytes=hashlib.sha256(f"{release}:{run}:{tenant}:provision".encode()).digest()[:16]))
+            context = dict(release_id=release, workflow_run_id=run,
+                           stage='developer-preview' if role == 'p' else 'early-release',
+                           identity=dict(tenant_id=tenant, operation_id=operation, target=release_tenant_setup.kube.TARGET))
+            release_tenant_setup.validate(setup, context, value['protected_tenant_ids'], cohort['expires_at'])
+        value['tenant_setup'] = setup
     return value
 
 
