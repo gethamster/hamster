@@ -528,15 +528,26 @@ impl Placement for SandboxAccess {
     }
 
     async fn delete(&self, authority: &Authority, name: &str, id: &str) -> Result<()> {
+        self.delete_with_request(authority, name, id, &uuid::Uuid::new_v4().to_string())
+            .await
+    }
+
+    async fn delete_with_request(
+        &self,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        request_id: &str,
+    ) -> Result<()> {
         match self.sandbox(authority, name).await? {
             None => return Ok(()),
             Some(current) if current.id != id => return Ok(()),
             Some(_) => {}
         }
-        let operation = uuid::Uuid::new_v4().to_string();
-        let _: wire::Deleted = self
+        let operation = request_id.to_owned();
+        let result: std::result::Result<wire::Deleted, tonic::Status> = self
             .rpc(authority, Some(id))
-            .unary(
+            .unary_status(
                 "/openshell.v1.OpenShell/DeleteSandbox",
                 wire::Delete {
                     name: name.into(),
@@ -547,6 +558,7 @@ impl Placement for SandboxAccess {
                 &operation,
             )
             .await?;
+        result.map_err(anyhow::Error::new)?;
         Ok(())
     }
 

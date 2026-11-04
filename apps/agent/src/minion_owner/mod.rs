@@ -7,7 +7,10 @@
 //! workload. System's generation checks refuse stale or concurrent owners.
 mod backoff;
 mod boot;
+mod cleanup;
 mod config;
+#[cfg(test)]
+mod deletion_tests;
 mod ingress;
 mod model_relay;
 mod placement;
@@ -468,7 +471,12 @@ impl Owner {
         if let Some(prior) = self.store.records.get(thread).cloned()
             && let Some(sandbox) = prior.sandbox_id.clone()
         {
-            match self.presence(&prior).await {
+            let presence = if prior.pending_deletion.is_some() {
+                Presence::Deleting
+            } else {
+                self.presence(&prior).await
+            };
+            match presence {
                 Presence::Ready | Presence::Stopped => {
                     self.unforward(thread).await;
                     let authority = self.authority(thread)?;
@@ -496,6 +504,11 @@ impl Owner {
                             "reboot": mode == InPlace::Reboot}));
                         return self.start_thread(thread, &sandbox, generation).await;
                     }
+                }
+                Presence::Deleting => {
+                    let authority = self.authority(thread)?;
+                    self.delete_before_reallocation(thread, &authority, &prior.name, &sandbox)
+                        .await?;
                 }
                 Presence::Unknown(error) => bail!("provider presence unknown: {error}"),
                 // Stuck in another phase: a provider restart keeps its files; one that
@@ -557,7 +570,7 @@ impl Owner {
             // An unrecorded launch is retried under its journaled name.
             Some(prior) if prior.sandbox_id.is_none() => prior.clone(),
             Some(prior) => Record {
-                name: format!("tm-{}-{generation}", compact(thread)),
+                name: cleanup::next_name(&prior.name, generation)?,
                 creation_request_id: Some(uuid::Uuid::new_v4().to_string()),
                 port: prior.port,
                 relay_port: prior.relay_port,
@@ -939,13 +952,36 @@ impl Owner {
         }
         let generation = work["generation"].as_i64().context("generation")? + 1;
         let prior = self.store.records.get(&key).cloned();
-        if let Some(sandbox) = prior
-            .as_ref()
-            .filter(|record| {
-                self.config.workspace_image_revision.is_none()
-                    || record.workspace_image_revision == self.config.workspace_image_revision
-            })
-            .and_then(|p| p.sandbox_id.clone())
+        let mut allow_wake = true;
+        if let Some(record) = prior.as_ref().filter(|record| record.sandbox_id.is_some()) {
+            let presence = if record.pending_deletion.is_some() {
+                Presence::Deleting
+            } else {
+                self.presence(record).await
+            };
+            match presence {
+                Presence::Deleting => {
+                    let id = record
+                        .sandbox_id
+                        .as_deref()
+                        .context("deleting sandbox identity missing")?;
+                    self.delete_before_reallocation(&key, &self.authority(&key)?, &record.name, id)
+                        .await?;
+                    return self.create_workspace(work, prior, generation).await;
+                }
+                Presence::Unknown(error) => bail!("provider presence unknown: {error}"),
+                Presence::Missing(_) => allow_wake = false,
+                _ => {}
+            }
+        }
+        if allow_wake
+            && let Some(sandbox) = prior
+                .as_ref()
+                .filter(|record| {
+                    self.config.workspace_image_revision.is_none()
+                        || record.workspace_image_revision == self.config.workspace_image_revision
+                })
+                .and_then(|p| p.sandbox_id.clone())
         {
             // A lost agent in a surviving sandbox boots its next generation in
             // place, keeping its identity and drafts. Repeated losses reboot the
@@ -1092,12 +1128,12 @@ impl Owner {
                     }
                     None => vec![],
                 };
-                let suffix = prior
-                    .as_ref()
-                    .map(|_| format!("-{generation}"))
-                    .unwrap_or_default();
+                let name = match &prior {
+                    Some(prior) => cleanup::next_name(&prior.name, generation)?,
+                    None => format!("tw-{}", compact(project)),
+                };
                 Record {
-                    name: format!("tw-{}{suffix}", compact(project)),
+                    name,
                     creation_request_id: Some(uuid::Uuid::new_v4().to_string()),
                     port: self.free_port(self.config.first_port + 40),
                     kind: Some("workspace".into()),
@@ -1129,19 +1165,17 @@ impl Owner {
             match presence::classify(None, lookup.clone()) {
                 Presence::Missing(_) => None,
                 Presence::Unknown(error) => bail!("cannot reconcile the earlier launch: {error}"),
-                // A launch that reached the terminal Error phase never serves: discard
-                // it; the paced retry then places this allocation afresh.
-                Presence::Failed(_) => {
+                Presence::Deleting | Presence::Failed(_) => {
                     let found = lookup
                         .map_err(anyhow::Error::msg)?
-                        .context("failed sandbox vanished")?;
-                    self.placement
-                        .delete(&authority, &record.name, &found.id)
+                        .context("cleanup sandbox vanished")?;
+                    self.store.update(&key, |r| Record {
+                        sandbox_id: Some(found.id.clone()),
+                        ..r
+                    })?;
+                    self.delete_before_reallocation(&key, &authority, &record.name, &found.id)
                         .await?;
-                    self.store
-                        .record(json!({"event": "failed_sandbox_deleted", "subject": key,
-                        "sandboxName": record.name, "sandboxId": found.id}));
-                    bail!("discarded the earlier launch in its terminal Error phase");
+                    bail!("earlier allocation deleted; retrying a fresh physical name");
                 }
                 _ => {
                     let found = lookup
@@ -1355,6 +1389,11 @@ impl Owner {
             self.starting_since.remove(key);
         }
         match observed {
+            Presence::Deleting => {
+                self.report_lost(key, &record, generation, "provider is deleting the sandbox")
+                    .await;
+                false
+            }
             Presence::Missing(reason) => {
                 self.report_lost(key, &record, generation, reason).await;
                 false

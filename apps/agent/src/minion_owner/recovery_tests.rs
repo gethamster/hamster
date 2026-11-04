@@ -42,6 +42,11 @@ struct Scripted {
     expected_create_state: Mutex<Option<PathBuf>>,
     /// Deletion is refused, as when a driver operation is still pending.
     delete_fails: Mutex<bool>,
+    delete_pending: Mutex<bool>,
+    delete_transport_fails: Mutex<bool>,
+    delete_rejected: Mutex<bool>,
+    delete_requests: Mutex<Vec<String>>,
+    expected_delete_state: Mutex<Option<PathBuf>>,
     /// Files written into sandboxes: (guest path, bytes).
     uploads: Mutex<Vec<(String, Vec<u8>)>>,
     docker_requests: Mutex<Vec<String>>,
@@ -185,6 +190,43 @@ impl Placement for Scripted {
         );
         self.sandboxes.lock().unwrap().remove(name);
         Ok(())
+    }
+    async fn delete_with_request(
+        &self,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        request_id: &str,
+    ) -> Result<()> {
+        if let Some(path) = self.expected_delete_state.lock().unwrap().as_ref() {
+            let records: BTreeMap<String, Record> = serde_json::from_slice(&std::fs::read(path)?)?;
+            let saved = records
+                .values()
+                .filter_map(|record| record.pending_deletion.as_ref())
+                .find(|attempt| attempt.name == name && attempt.sandbox_id == id)
+                .context("cleanup intent was not persisted before placement")?;
+            ensure!(
+                saved.request_id == request_id && !saved.acknowledged,
+                "submitted cleanup differs from pending journal"
+            );
+        }
+        self.delete_requests
+            .lock()
+            .unwrap()
+            .push(request_id.to_owned());
+        if *self.delete_transport_fails.lock().unwrap() {
+            self.log(format!("delete {name}"));
+            bail!("OpenShell request timed out");
+        }
+        if *self.delete_rejected.lock().unwrap() {
+            self.log(format!("delete {name}"));
+            return Err(tonic::Status::failed_precondition("REQUEST_OUTCOME_UNCERTAIN").into());
+        }
+        if *self.delete_pending.lock().unwrap() {
+            self.log(format!("delete {name}"));
+            return Ok(());
+        }
+        self.delete(authority, name, id).await
     }
     async fn exec(
         &self,
@@ -392,7 +434,7 @@ async fn serving_but_stopped_outside_system_is_reported_lost() {
 }
 
 #[tokio::test]
-async fn a_deleting_sandbox_is_missing() {
+async fn a_deleting_sandbox_is_not_serving_but_is_not_absent() {
     let mut h = Harness::thread(Some(Phase::Deleting), vec![lifecycle("lost", 200)]).await;
     h.owner.converge(&desired("run", "active")).await.unwrap();
     assert_eq!(
@@ -945,6 +987,13 @@ async fn changed_workspace_image_creates_successor_and_retains_old_storage() {
     let key = workspace_key("project-1");
     let mut old = h.owner.store.get(THREAD).unwrap().clone();
     old.kind = Some("workspace".into());
+    old.name = "tw-project1".into();
+    let prior = h.placement.sandboxes.lock().unwrap().remove(NAME).unwrap();
+    h.placement
+        .sandboxes
+        .lock()
+        .unwrap()
+        .insert(old.name.clone(), prior);
     h.owner.store.remove(THREAD).unwrap();
     h.owner.store.put(&key, old).unwrap();
     let revision = format!("sha256:{}", "a".repeat(64));
@@ -965,10 +1014,16 @@ async fn changed_workspace_image_creates_successor_and_retains_old_storage() {
     h.owner.delete_replaced(&key).await;
     assert_eq!(
         h.placement.calls(),
-        ["create tw-project1-4", "stop tm-thread1"]
+        ["create tw-project1-4", "stop tw-project1"]
     );
     assert_eq!(h.owner.store.get(&key).unwrap().replaced.len(), 1);
-    assert!(h.placement.sandboxes.lock().unwrap().contains_key(NAME));
+    assert!(
+        h.placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .contains_key("tw-project1")
+    );
 }
 
 // Code checkpoints: a replacement sandbox receives the thread's last checkpoint
@@ -1250,4 +1305,237 @@ async fn promotion_places_the_docker_successor_from_the_projects_template() {
             h.placement.created_templates.lock().unwrap()
         );
     }
+}
+
+fn promotion_target(h: &mut Harness) -> (String, String) {
+    use crate::openshell::runtime::Runtime;
+    let name = "tm-thread1-4".to_owned();
+    let id = "deleting-target".to_owned();
+    h.placement
+        .sandboxes
+        .lock()
+        .unwrap()
+        .insert(name.clone(), (id.clone(), Phase::Deleting));
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.authority.as_mut().unwrap().runtime = Runtime::Standard;
+            record.promotion = Some(state::Promotion {
+                target_name: name.clone(),
+                target_id: Some(id.clone()),
+                generation: 4,
+                requests: vec!["interrupted-command".into()],
+            });
+            record
+        })
+        .unwrap();
+    (name, id)
+}
+
+#[tokio::test(start_paused = true)]
+async fn deleting_promotion_never_starts_or_reallocates_before_absence() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let (name, _) = promotion_target(&mut h);
+    *h.placement.delete_pending.lock().unwrap() = true;
+    assert!(h.owner.converge(&desired("run", "lost")).await.is_err());
+    let record = h.owner.store.get(THREAD).unwrap();
+    let intent = record.promotion.as_ref().unwrap();
+    assert_eq!(intent.target_name, name);
+    assert_eq!(intent.generation, 4);
+    assert_eq!(intent.requests, ["interrupted-command"]);
+    assert_eq!(record.sandbox_id.as_deref(), Some(SANDBOX));
+    assert_eq!(h.placement.calls(), [format!("delete {name}")]);
+    assert!(record.pending_deletion.as_ref().unwrap().acknowledged);
+    // A pending deletion remains authoritative even if the driver briefly reports Ready.
+    h.placement
+        .set(&name, "deleting-target", Phase::Ready)
+        .unwrap();
+    // A provider that still has the exact target can receive another journaled cleanup attempt.
+    assert!(h.owner.converge(&desired("run", "lost")).await.is_err());
+    let requests = h.placement.delete_requests.lock().unwrap();
+    assert_ne!(requests[0], requests[1]);
+}
+
+#[tokio::test]
+async fn deleting_cleanup_replays_transport_failure_but_not_a_received_rejection() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let (name, id) = promotion_target(&mut h);
+    let authority = Authority {
+        runtime: crate::openshell::runtime::Runtime::Docker,
+        ..h.owner.authority(THREAD).unwrap()
+    };
+    *h.placement.delete_transport_fails.lock().unwrap() = true;
+    *h.placement.expected_delete_state.lock().unwrap() =
+        Some(h._root.path().join("owner-state.json"));
+    for attempt in 0..2 {
+        if attempt == 1 {
+            drop(h.owner);
+            h.owner = Owner::with_placement(
+                config(h._root.path(), &h.system.uri(), &h._identity.path),
+                h.placement.clone(),
+                route::Routes::default(),
+            )
+            .unwrap();
+        }
+        assert!(
+            h.owner
+                .delete_before_reallocation(THREAD, &authority, &name, &id)
+                .await
+                .is_err()
+        );
+    }
+    let requests = h.placement.delete_requests.lock().unwrap().clone();
+    assert_eq!(requests[0], requests[1]);
+    assert!(
+        !h.owner
+            .store
+            .get(THREAD)
+            .unwrap()
+            .pending_deletion
+            .as_ref()
+            .unwrap()
+            .acknowledged
+    );
+    *h.placement.delete_transport_fails.lock().unwrap() = false;
+    *h.placement.delete_rejected.lock().unwrap() = true;
+    assert!(
+        h.owner
+            .delete_before_reallocation(THREAD, &authority, &name, &id)
+            .await
+            .is_err()
+    );
+    assert!(
+        h.owner
+            .store
+            .get(THREAD)
+            .unwrap()
+            .pending_deletion
+            .as_ref()
+            .unwrap()
+            .acknowledged
+    );
+    assert!(
+        h.owner
+            .delete_before_reallocation(THREAD, &authority, &name, &id)
+            .await
+            .is_err()
+    );
+    let requests = h.placement.delete_requests.lock().unwrap();
+    assert_eq!(requests[1], requests[2]);
+    assert_ne!(requests[2], requests[3]);
+}
+
+#[tokio::test]
+async fn deleting_promotion_advances_only_physical_name_after_confirmed_absence() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let (name, _) = promotion_target(&mut h);
+    assert!(h.owner.converge(&desired("run", "lost")).await.is_err());
+    let record = h.owner.store.get(THREAD).unwrap();
+    let intent = record.promotion.as_ref().unwrap();
+    assert_eq!(intent.target_name, "tm-thread1-5");
+    assert_eq!(intent.target_id, None);
+    assert_eq!(intent.generation, 4);
+    assert_eq!(intent.requests, ["interrupted-command"]);
+    assert_eq!(record.name, NAME);
+    assert!(record.pending_deletion.is_none());
+    assert_eq!(h.placement.calls(), [format!("delete {name}")]);
+    *h.placement.transfer_fails.lock().unwrap() = true;
+    assert!(h.owner.converge(&desired("run", "lost")).await.is_err());
+    assert!(h.placement.calls().contains(&"create tm-thread1-5".into()));
+    assert_eq!(
+        h.owner
+            .store
+            .get(THREAD)
+            .unwrap()
+            .promotion
+            .as_ref()
+            .unwrap()
+            .generation,
+        4
+    );
+}
+
+#[tokio::test]
+async fn unknown_or_replaced_promotion_target_never_starts_deletes_or_reallocates() {
+    for replaced in [false, true] {
+        let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+        let (name, _) = promotion_target(&mut h);
+        if replaced {
+            h.placement
+                .sandboxes
+                .lock()
+                .unwrap()
+                .get_mut(&name)
+                .unwrap()
+                .0 = "foreign".into();
+        } else {
+            *h.placement.unreachable.lock().unwrap() = true;
+        }
+        let before = h.owner.store.get(THREAD).unwrap().clone();
+        assert!(h.owner.converge(&desired("run", "lost")).await.is_err());
+        assert_eq!(h.owner.store.get(THREAD).unwrap(), &before);
+        assert!(h.placement.calls().is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn deleting_initial_thread_and_workspace_wait_without_start_or_create() {
+    for workspace in [false, true] {
+        let mut h = Harness::thread(Some(Phase::Deleting), vec![]).await;
+        let mut work = desired("run", "lost");
+        if workspace {
+            let mut record = h.owner.store.get(THREAD).unwrap().clone();
+            record.kind = Some("workspace".into());
+            h.owner.store.remove(THREAD).unwrap();
+            h.owner
+                .store
+                .put(&workspace_key("project-1"), record)
+                .unwrap();
+            work["kind"] = json!("workspace");
+            work["projectId"] = json!("project-1");
+        }
+        *h.placement.delete_pending.lock().unwrap() = true;
+        assert!(h.owner.converge(&work).await.is_err());
+        assert_eq!(h.placement.calls(), [format!("delete {NAME}")]);
+        let key = if workspace {
+            workspace_key("project-1")
+        } else {
+            THREAD.into()
+        };
+        let record = h.owner.store.get(&key).unwrap();
+        assert_eq!(record.name, NAME);
+        assert_eq!(record.sandbox_id.as_deref(), Some(SANDBOX));
+        assert_eq!(record.generation, Some(3));
+        assert!(record.pending_deletion.is_some());
+    }
+}
+
+#[tokio::test]
+async fn uncertain_failed_workspace_records_cleanup_before_advancing_name() {
+    let mut h = Harness::thread(Some(Phase::Failed), vec![]).await;
+    let key = workspace_key("project-1");
+    let mut record = h.owner.store.get(THREAD).unwrap().clone();
+    record.kind = Some("workspace".into());
+    record.sandbox_id = None;
+    record.creation_request_id = Some(uuid::Uuid::new_v4().to_string());
+    h.owner.store.remove(THREAD).unwrap();
+    h.owner.store.put(&key, record).unwrap();
+    *h.placement.expected_delete_state.lock().unwrap() =
+        Some(h._root.path().join("owner-state.json"));
+    let work = json!({"kind":"workspace","projectId":"project-1", "organizationId":"org-1", "generation":3});
+    assert!(h.owner.provision_workspace(&work).await.is_err());
+    assert_eq!(h.placement.calls(), [format!("delete {NAME}")]);
+    let after = h.owner.store.get(&key).unwrap().clone();
+    assert_eq!(after.sandbox_id.as_deref(), Some(SANDBOX));
+    assert!(after.pending_deletion.is_none());
+    // Absence now permits a new physical allocation, not replay of the failed create.
+    assert!(h.owner.provision_workspace(&work).await.is_err());
+    assert_eq!(
+        h.placement.calls(),
+        [format!("delete {NAME}"), "create tm-thread1-4".into()]
+    );
+    assert_ne!(
+        h.owner.store.get(&key).unwrap().creation_request_id,
+        after.creation_request_id
+    );
 }

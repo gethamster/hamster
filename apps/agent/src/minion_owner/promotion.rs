@@ -138,34 +138,77 @@ impl Owner {
         let mut operation = [0u8; 16];
         operation.copy_from_slice(&digest[..16]);
         let operation = uuid::Uuid::from_bytes(operation).to_string();
-        if intent.target_id.is_none() {
-            // The journaled name is reconciled before any retry of an uncertain create.
-            let target = match self
-                .placement
-                .sandbox(&target_authority, &intent.target_name)
-                .await?
+        let observed = self
+            .placement
+            .sandbox(&target_authority, &intent.target_name)
+            .await?;
+        if let Some(target) = &observed {
+            ensure!(
+                intent.target_id.as_ref().is_none_or(|id| id == &target.id),
+                "promotion target identity changed"
+            );
+            if intent.target_id.is_none() {
+                intent.target_id = Some(target.id.clone());
+                self.store.update(&key, |r| Record {
+                    promotion: Some(intent.clone()),
+                    ..r
+                })?;
+            }
+            if target.phase == super::placement::Phase::Deleting
+                || source.pending_deletion.is_some()
             {
-                Some(target) => target,
-                None => {
-                    self.placement
-                        .create(
-                            &target_authority,
-                            &Create {
-                                request_id: Some(&operation),
-                                name: &intent.target_name,
-                                template: &template,
-                                policy: self.config.placement_policy(Runtime::Docker, workspace)?,
-                                providers: &providers,
-                                command: if workspace {
-                                    &[ENTRY, "/usr/local/bin/system-agent"]
-                                } else {
-                                    &[ENTRY]
-                                },
-                            },
-                        )
-                        .await?
-                }
-            };
+                self.delete_before_reallocation(
+                    &key,
+                    &target_authority,
+                    &intent.target_name,
+                    &target.id,
+                )
+                .await?;
+                intent.target_name =
+                    super::cleanup::next_name(&intent.target_name, intent.generation)?;
+                intent.target_id = None;
+                self.store.update(&key, |r| Record {
+                    promotion: Some(intent),
+                    ..r
+                })?;
+                anyhow::bail!(
+                    "promotion target deletion confirmed; retrying a fresh physical allocation"
+                );
+            }
+        } else if intent.target_id.is_some() {
+            // The exact lookup confirmed absence; never replay a completed create
+            // under a name whose immutable admission belongs to an older target.
+            self.store.update(&key, |r| Record {
+                pending_deletion: None,
+                ..r
+            })?;
+            intent.target_name = super::cleanup::next_name(&intent.target_name, intent.generation)?;
+            intent.target_id = None;
+            self.store.update(&key, |r| Record {
+                promotion: Some(intent),
+                ..r
+            })?;
+            anyhow::bail!("promotion target is absent; retrying a fresh physical allocation");
+        }
+        if intent.target_id.is_none() {
+            let target = self
+                .placement
+                .create(
+                    &target_authority,
+                    &Create {
+                        request_id: Some(&operation),
+                        name: &intent.target_name,
+                        template: &template,
+                        policy: self.config.placement_policy(Runtime::Docker, workspace)?,
+                        providers: &providers,
+                        command: if workspace {
+                            &[ENTRY, "/usr/local/bin/system-agent"]
+                        } else {
+                            &[ENTRY]
+                        },
+                    },
+                )
+                .await?;
             intent.target_id = Some(target.id);
             self.store.update(&key, |r| Record {
                 promotion: Some(intent.clone()),

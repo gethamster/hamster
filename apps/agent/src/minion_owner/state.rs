@@ -18,6 +18,8 @@ use std::{
 pub struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub promotion: Option<Promotion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_deletion: Option<PendingDeletion>,
     pub name: String,
     pub port: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -72,6 +74,16 @@ impl Record {
         uuid::Uuid::parse_str(request).context("invalid recorded creationRequestId")?;
         Ok(request)
     }
+}
+
+/// One recorded cleanup RPC; ambiguous transport retries preserve its identity.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingDeletion {
+    pub name: String,
+    pub sandbox_id: String,
+    pub request_id: String,
+    pub acknowledged: bool,
 }
 
 /// A recoverable transfer intent; the source record remains authoritative until commit.
