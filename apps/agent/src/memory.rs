@@ -171,6 +171,34 @@ fn finish_only(context: &crate::contracts::ExecutionContext) -> bool {
             .all(|capability| matches!(capability.as_str(), "invocation.finish" | "invocation.get"))
 }
 
+/// Formats `knowledge.search` hits (`{revision, results:[summary + score + snippet]}`)
+/// as citations within the remaining context budget.
+fn knowledge_messages(result: &Value, mut budget: usize) -> Vec<MemoryRecallMessage> {
+    let text = |value: &Value| value.as_str().unwrap_or("").to_owned();
+    let mut messages = Vec::new();
+    for hit in result["results"].as_array().into_iter().flatten() {
+        let content = format!(
+            "Knowledge citation [{}; revision {}; path {}; type {}; standing {}]: {}\n{}",
+            text(&hit["id"]),
+            text(&result["revision"]),
+            text(&hit["path"]),
+            text(&hit["type"]),
+            text(&hit["standing"]),
+            text(&hit["title"]),
+            text(&hit["snippet"]),
+        );
+        if content.len() > budget {
+            continue;
+        }
+        budget -= content.len();
+        messages.push(MemoryRecallMessage {
+            id: hit["id"].as_str().map(String::from),
+            content,
+        });
+    }
+    messages
+}
+
 async fn recall(
     operation: &adam::MemoryOperationContext,
     query: &str,
@@ -210,31 +238,11 @@ async fn recall(
             }
         },
     );
-    let (mut messages, mut budget) = recall_messages(&memory?, RECALL_BUDGET);
+    let (mut messages, budget) = recall_messages(&memory?, RECALL_BUDGET);
     if budget > 1000
         && let Some(result) = knowledge?
     {
-        for record in result["items"].as_array().into_iter().flatten() {
-            let body = record["body"].as_str().unwrap_or("");
-            let excerpt: String = body.chars().take(1800).collect();
-            let content = format!(
-                "Knowledge citation [{}; version {}; source {} version {}]: {}\n{}",
-                record["id"],
-                record["version"],
-                record["sourceResourceId"],
-                record["sourceVersion"],
-                record["title"].as_str().unwrap_or(""),
-                excerpt
-            );
-            if content.len() > budget {
-                continue;
-            }
-            budget -= content.len();
-            messages.push(MemoryRecallMessage {
-                id: record["id"].as_str().map(String::from),
-                content,
-            });
-        }
+        messages.extend(knowledge_messages(&result, budget));
     }
     Ok(if messages.is_empty() {
         None
@@ -302,6 +310,21 @@ mod tests {
         // A tight budget truncates in order and still reports the remainder truthfully.
         let (tight, _) = recall_messages(&page, 120);
         assert!(tight.last().unwrap().content.contains(" of 5 facts"));
+    }
+
+    #[test]
+    fn knowledge_search_results_become_citations() {
+        let result = json!({"revision":"r9","results":[
+            {"id":"k1","path":"decisions/tables.md","revision":"r9","type":"decision","title":"Tables",
+             "status":null,"standing":"accepted","appliesTo":[],"score":0.8,"snippet":"Use decision tables."}]});
+        let messages = knowledge_messages(&result, RECALL_BUDGET);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].id.as_deref(), Some("k1"));
+        assert_eq!(
+            messages[0].content,
+            "Knowledge citation [k1; revision r9; path decisions/tables.md; type decision; standing accepted]: Tables\nUse decision tables."
+        );
+        assert!(knowledge_messages(&result, 10).is_empty());
     }
 
     #[test]
