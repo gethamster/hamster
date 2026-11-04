@@ -68,8 +68,9 @@ state and owning application revision requirements.
 
 `system-agent` contains separate Discovery and Delivery definitions. An owner-
 prepared workspace binding selects Discovery; a thread binding selects Delivery.
-Delivery has no Discovery specialists or shared extensions and requires a valid
-thread binding before execution. Without a binding, the ordinary service runs
+Delivery has no Discovery specialists. It mounts only the shared policy
+extension, which adds instructions and no tools, and requires a valid thread
+binding before execution. Without a binding, the ordinary service runs
 Discovery. `SYSTEM_AGENT_ROLE=delivery` selects Delivery for offline compilation
 and inspection; a runtime override cannot contradict a prepared binding.
 

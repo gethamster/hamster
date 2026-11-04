@@ -216,6 +216,7 @@ where
                         client
                             .execute(capability, args)
                             .await
+                            .map(|result| crate::research::fence_result(capability, result))
                             .and_then(|result| crate::delivery_tools::tool_result(name, result))
                     }
                 }
