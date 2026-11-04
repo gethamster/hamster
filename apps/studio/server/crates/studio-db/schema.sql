@@ -832,6 +832,8 @@ CREATE TABLE public.conversation_sessions (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     ended_at timestamp with time zone,
     route_binding uuid,
+    host_context_sha256 text,
+    host_context_delivery text,
     CONSTRAINT conversation_sessions_check CHECK (((state = 'ended'::text) = (ended_reason IS NOT NULL))),
     CONSTRAINT conversation_sessions_generation_check CHECK ((generation > 0)),
     CONSTRAINT conversation_sessions_harness_session_id_check CHECK (((length(harness_session_id) >= 1) AND (length(harness_session_id) <= 256))),
@@ -3222,6 +3224,13 @@ ALTER TABLE ONLY public.commands
 
 ALTER TABLE ONLY public.conversation_events
     ADD CONSTRAINT conversation_events_pkey PRIMARY KEY (conversation_id, generation, harness_index);
+
+--
+-- Name: conversation_sessions conversation_sessions_host_context_bounds; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.conversation_sessions
+    ADD CONSTRAINT conversation_sessions_host_context_bounds CHECK ((((host_context_sha256 IS NULL) OR (host_context_sha256 ~ '^[0-9a-f]{64}$'::text)) AND ((host_context_delivery IS NULL) OR ((length(host_context_delivery) >= 1) AND (length(host_context_delivery) <= 512))))) NOT VALID;
 
 --
 -- Name: conversation_sessions conversation_sessions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
