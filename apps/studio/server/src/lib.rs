@@ -12,6 +12,7 @@ pub mod model_access;
 pub mod provider_models;
 pub mod providers;
 mod release_health;
+pub mod source;
 pub mod system_mcp;
 pub mod system_updates;
 pub mod telemetry;
@@ -88,6 +89,7 @@ pub fn router(state: AppState) -> Router {
         .merge(providers::router())
         .merge(provider_models::router())
         .merge(github::router())
+        .merge(source::router())
         .merge(variables::router())
         .merge(telemetry::router())
         .merge(knowledge_files::router())
