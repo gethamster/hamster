@@ -5,8 +5,8 @@ Select one GitHub repository and base branch in **Source**, then open **Releases
 and save the source-controlled recipe path, platform, and required checks. The
 first save creates Releases configuration from that selected source. Existing
 configured projects retain their source binding and optimistic revision checks.
-**Build and publish** is available only when the installation has configured an
-artifact destination for that project. Installation **Updates** stays separate.
+**Build and publish** uses either an installation-configured artifact destination
+or a source-controlled publication function. Installation **Updates** stays separate.
 
 ## Private service connection
 
@@ -35,9 +35,10 @@ picks up eligible builds automatically. GitHub must confirm the exact final PR
 merge before dispatch; a thread push alone does not qualify. Disabling Releases
 stops new dispatches and leaves Source usable.
 
-Publication destinations and their credentials are operator configuration in
-Releases. The controller receives source archives and returns artifact bytes and
-check evidence. Publication retries reuse those retained artifacts.
+Built-in publication destinations and their credentials are operator configuration
+in Releases. Recipe functions use authorized project variables and secret bindings.
+The controller receives source archives and returns artifact bytes and check
+evidence. Publication retries reuse those retained artifacts.
 
 ## Build variables and secrets
 
