@@ -145,16 +145,6 @@ export function approveArtifact(t, id, actor) {
     throw new Error("Only the requested approver can approve this artifact.");
   return setArtifactReview(t, id, actor, "approved");
 }
-export function setSecondApprover(t, id) {
-  const jobs = jobsFor(t);
-  if (jobs.signoffs.length || t.phase === "released")
-    throw new Error(
-      "Approval requirements are locked after the first approval.",
-    );
-  if (id && (id === "owner" || !t.members.some((m) => m.id === id)))
-    throw new Error("Choose a teammate as the second approver.");
-  return withJobs(t, { secondApprover: id });
-}
 export function collectSignoff(t, actor) {
   const jobs = jobsFor(t);
   if (

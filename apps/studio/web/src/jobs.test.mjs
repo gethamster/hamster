@@ -10,7 +10,7 @@ import {
 import {
   createArtifact,
   approveArtifact,
-  setSecondApprover,
+  jobsFor,
   collectSignoff,
   handoffContext,
 } from "./jobs.mjs";
@@ -43,7 +43,7 @@ test("artifacts require a known approver and preserve submitted content", () => 
 });
 test("second approval requires owner and a distinct selected teammate on the same version", () => {
   let t = addMember(ready(), "Sam");
-  t = setSecondApprover(t, "member-2");
+  t = { ...t, jobs: { ...jobsFor(t), secondApprover: "member-2" } };
   t = transition(t, "review", "owner");
   t = transition(t, "release", "owner");
   assert.equal(t.phase, "review");
@@ -55,17 +55,18 @@ test("second approval requires owner and a distinct selected teammate on the sam
   assert.equal(t.jobs.signoffs.length, 2);
   assert.equal(decode(encode([t]))[0].records.releases.length, 1);
 });
-test("feedback clears approvals, policy cannot change after a vote", () => {
-  let t = setSecondApprover(addMember(ready(), "Sam"), "member-2");
+test("feedback clears approvals while retaining saved policy", () => {
+  let t = addMember(ready(), "Sam");
+  t = { ...t, jobs: { ...jobsFor(t), secondApprover: "member-2" } };
   t = transition(transition(t, "review", "owner"), "release", "member-2");
-  assert.throws(() => setSecondApprover(t, ""));
   t = transition(t, "message", "owner", "Make it simpler");
   assert.equal(t.jobs.signoffs.length, 0);
   assert.equal(t.revision, 2);
   assert.equal(decode(encode([t]))[0].jobs.secondApprover, "member-2");
 });
 test("release import rejects inconsistent, duplicate, and invalid-time signoffs", () => {
-  let t = setSecondApprover(addMember(ready(), "Sam"), "member-2");
+  let t = addMember(ready(), "Sam");
+  t = { ...t, jobs: { ...jobsFor(t), secondApprover: "member-2" } };
   t = transition(
     transition(transition(t, "review", "owner"), "release", "owner"),
     "release",

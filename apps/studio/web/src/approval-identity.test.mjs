@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { currentUserId, setCurrentUserId, canCurrentUserApproveRelease } from "./approval-identity.mjs";
 import { createThread, addMember, transition } from "./workflow.mjs";
-import { createArtifact, approveArtifact, setSecondApprover } from "./jobs.mjs";
+import { createArtifact, approveArtifact, jobsFor } from "./jobs.mjs";
 setCurrentUserId("owner");
 const review = (thread) => ["build", "complete", "review"].reduce((t, action) => transition(t, action, currentUserId), thread);
 
@@ -26,7 +26,8 @@ test("release identity cannot substitute for a required reviewer", () => {
 });
 
 test("release permits current user once and waits for second approver", () => {
-  const t = review(setSecondApprover(addMember(createThread("Calculator", "identity"), "Sam"), "member-2"));
+  const member = addMember(createThread("Calculator", "identity"), "Sam");
+  const t = review({ ...member, jobs: { ...jobsFor(member), secondApprover: "member-2" } });
   assert.equal(canCurrentUserApproveRelease(t), true);
   const signed = transition(t, "release", currentUserId);
   assert.equal(canCurrentUserApproveRelease(signed), false);
