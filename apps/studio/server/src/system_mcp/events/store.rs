@@ -250,7 +250,9 @@ pub async fn swap(
 pub const CHANGED_LIMIT: usize = 200;
 
 /// MCP invocations of this grant's member in its project whose transcript grew since `since`,
-/// oldest change first, with the time of their newest copied event.
+/// oldest change first, with the time of their newest copied event. Also a teammate's private
+/// Chief conversation that routed a question to this member: its read shows them only that
+/// question, and nothing once no live route names them.
 pub async fn changed_invocations(
     pool: &PgPool,
     grant: &crate::agent_access::Grant,
@@ -267,7 +269,7 @@ pub async fn changed_invocations(
         CROSS JOIN LATERAL (SELECT GREATEST((SELECT e.recorded_at FROM conversation_events e WHERE e.conversation_id=c.id ORDER BY e.generation DESC,e.harness_index DESC LIMIT 1),(SELECT max(o.updated_at) FROM backend_operations o WHERE o.org_id=c.org_id AND o.actor_id=c.creator_id AND o.resource_id=c.id AND o.action='agent_message' AND o.state<>'rejected'),c.created_at) AS active, \
             (SELECT s.ended_at FROM conversation_sessions s WHERE s.conversation_id=c.id ORDER BY s.generation DESC LIMIT 1) AS ended) f \
         CROSS JOIN LATERAL (SELECT GREATEST(f.active,f.ended,CASE WHEN f.active+make_interval(mins=>$7)<=now() THEN f.active+make_interval(mins=>$7) END) AS at) changed \
-        WHERE c.creator_id=$1 AND c.org_id=$2 AND c.project_id=$3 AND c.creation_operation LIKE 'mcp-invocation-%' AND ($4::uuid IS NULL OR c.id=$4) AND changed.at>$5 ORDER BY changed.at LIMIT $6")
+        WHERE c.org_id=$2 AND c.project_id=$3 AND ((c.creator_id=$1 AND c.creation_operation LIKE 'mcp-invocation-%') OR EXISTS(SELECT 1 FROM intelligence_events r WHERE r.org_id=c.org_id AND r.resource_id=c.id AND r.producer='studio:teammate-outreach' AND r.direction='observe' AND r.kind='teammate.mcp-route' AND r.payload->>'respondentId'=$1::text)) AND ($4::uuid IS NULL OR c.id=$4) AND changed.at>$5 ORDER BY changed.at LIMIT $6")
         .bind(grant.actor_id).bind(grant.org_id).bind(grant.project_id).bind(only).bind(since).bind(CHANGED_LIMIT as i64).bind(lost)
         .fetch_all(pool).await?)
 }

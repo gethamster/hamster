@@ -1,0 +1,346 @@
+use super::*;
+use anyhow::Context;
+use std::sync::{Arc, Mutex};
+
+// A private Chief ask (Alice's) routes one question to Charlie's agent connection. Charlie reads
+// and answers only that question; Bob, with no route, sees nothing; the answer resumes Alice's
+// session as Alice; and no organization-wide authorization revision changes.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone, no live model"]
+async fn postgres_private_chief_asks_a_teammate_over_mcp() -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let scratch = studio_db::test_util::TestSchema::create("outreach_mcp", 8).await?;
+    let result = exercise(scratch.pool().clone()).await;
+    scratch.drop().await?;
+    result
+}
+
+async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use axum::{
+        Json, Router,
+        http::{HeaderMap, StatusCode},
+        routing::{get, post},
+    };
+    studio_db::migrate(&pool).await?;
+    let state = AppState {
+        pool: pool.clone(),
+        config: Arc::new(crate::config::Config {
+            local_auth: Default::default(),
+            federation: Default::default(),
+            bind: "127.0.0.1:0".parse()?,
+            database_url: String::new(),
+            public_origin: "http://localhost".into(),
+            web_dir: "web/dist".into(),
+            google_client_id: None,
+            google_client_secret: None,
+            bootstrap_subject: None,
+            installation: "outreach-mcp-regression".into(),
+            smoke_token: None,
+            local_container: false,
+            agent_oauth_clients: vec![],
+            harness_service_secret: None,
+        }),
+        authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+    };
+    let (alice, bob, charlie, dana) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    let (project, conversation) = (Uuid::new_v4(), Uuid::new_v4());
+    let session = "private-chief-session";
+    let mut tx = pool.begin().await?;
+    for actor in [alice, bob, charlie, dana] {
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Outreach MCP synthetic fixture')")
+            .bind(actor)
+            .execute(&mut *tx)
+            .await?;
+    }
+    let org = state.authz.bootstrap_org_in_tx(&mut tx, alice).await?;
+    for actor in [bob, charlie, dana] {
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+            .bind(org)
+            .bind(actor)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Fixture','fixture')")
+        .bind(project)
+        .bind(org)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(project).bind(org).bind(alice).execute(&mut *tx).await?;
+    // A Chief conversation: private, parented to the organization, so project access never reaches it.
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$2,'conversation',true,$4)")
+        .bind(conversation).bind(org).bind(project).bind(alice).execute(&mut *tx).await?;
+    // As conversations::ensure does: the creator owns their private conversation.
+    state
+        .authz
+        .grant_owner_in_tx(&mut tx, org, conversation, alice)
+        .await?;
+    for actor in [bob, charlie, dana] {
+        state
+            .authz
+            .grant_owner_in_tx(&mut tx, org, project, actor)
+            .await?;
+    }
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,harness_session_id,application_id,execution_tenant,execution_project,runtime_url,application_revision) VALUES($1,$2,$3,$4,'mcp-invocation-fixture',$5,'system-agent','synthetic','system','http://127.0.0.1:1','fixture')")
+        .bind(conversation).bind(org).bind(project).bind(alice).bind(session).execute(&mut *tx).await?;
+    // Only Charlie has an agent connection in the project to receive a question.
+    let charlie_connection = Uuid::new_v4();
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'fixture','Grok','fixture-hash',now()+interval '1 hour')")
+        .bind(charlie_connection).bind(charlie).bind(org).bind(project).execute(&mut *tx).await?;
+    tx.commit().await?;
+
+    // Chief's native context in Alice's private conversation, as native_context builds it.
+    let mut context = super::super::browser_context(&state, alice, org, Some(project)).await?;
+    context.conversation_id = Some(conversation);
+    context.project_id = Some(project);
+    assert!(context.audience.contains(&bob) && context.audience.contains(&charlie));
+    let revision = |pool: sqlx::PgPool| async move {
+        sqlx::query_scalar::<_, i64>("SELECT auth_revision FROM organizations WHERE id=$1")
+            .bind(org)
+            .fetch_one(&pool)
+            .await
+    };
+    let before = revision(pool.clone()).await?;
+
+    let prepare = |respondent: Uuid| json!({"operationId":Uuid::new_v4().to_string(),"respondentId":respondent});
+    let unconnected = execute(&state, &context, "outreach.prepare", prepare(bob)).await;
+    assert!(
+        matches!(unconnected, Err(AppError::Unavailable(_))),
+        "a teammate without an agent connection cannot receive the question: {:?}",
+        unconnected.map_err(|e| e.to_string())
+    );
+    assert!(
+        execute(&state, &context, "outreach.prepare", prepare(alice))
+            .await
+            .is_err()
+    );
+    // Bob connects Grok to the project; now Chief can ask him too.
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'fixture','Grok','fixture-hash-bob',now()+interval '1 hour')")
+        .bind(Uuid::new_v4()).bind(bob).bind(org).bind(project).execute(&pool).await?;
+    let args = prepare(charlie);
+    let prepared = execute(&state, &context, "outreach.prepare", args.clone())
+        .await
+        .context("prepare private route")?;
+    assert_eq!(prepared["destination"], "agent-connection");
+    assert_eq!(prepared["verified"], true);
+    assert_eq!(
+        execute(&state, &context, "outreach.prepare", args).await?["routeId"],
+        prepared["routeId"],
+        "a replayed prepare returns the same route"
+    );
+    let route = c::id(&prepared, "routeId")?;
+    let bob_route = c::id(
+        &execute(&state, &context, "outreach.prepare", prepare(bob)).await?,
+        "routeId",
+    )?;
+
+    // The harness: Alice's session asks Charlie about architecture and Bob about his related
+    // work, one routed question each, and accepts the answers.
+    let question = json!({"requestId":"q-mcp","kind":"question","prompt":"Which messaging layer should this feature use?","allowFreeform":true,"action":{"kind":"tool-call","callId":"q-mcp","toolName":"ask_question","input":{"teammateRouteId":route,"privateNote":"never shown"}}});
+    let bob_question = json!({"requestId":"q-bob","kind":"question","prompt":"Can this reuse the sync you are building?","allowFreeform":true,"action":{"kind":"tool-call","callId":"q-bob","toolName":"ask_question","input":{"teammateRouteId":bob_route}}});
+    let history = json!({"type":"input.requested","meta":{"id":"committed-mcp-question","deliveryIds":["fixture-delivery"]},"data":{"requests":[question,bob_question]}}).to_string() + "\n";
+    let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let posts = seen.clone();
+    let secret = Uuid::new_v4().to_string().repeat(2);
+    let verification = secret.clone();
+    let app = Router::new()
+        .route(
+            &format!("/eve/v1/session/{session}/stream"),
+            get(move || {
+                let history = history.clone();
+                async move { history }
+            }),
+        )
+        .route(
+            &format!("/eve/v1/session/{session}"),
+            post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let posts = posts.clone();
+                let secret = verification.clone();
+                async move {
+                    let claims = crate::identity_fixture::session_context(
+                        headers["x-studio-assertion"].to_str().unwrap(),
+                        &secret,
+                    );
+                    posts
+                        .lock()
+                        .unwrap()
+                        .push(json!({"claims":claims,"body":body}));
+                    (StatusCode::OK, Json(json!({"sessionId":session})))
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    unsafe {
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", &secret);
+        std::env::set_var("STUDIO_HARNESS_URL", format!("http://{address}"));
+    }
+    sqlx::query("UPDATE agent_conversations SET runtime_url=$2 WHERE id=$1")
+        .bind(conversation)
+        .bind(format!("http://{address}"))
+        .execute(&pool)
+        .await?;
+    let scope = json!({"organizationId":org,"actorId":alice,"conversationId":conversation,"sessionId":session});
+    let mut tx = pool.begin().await?;
+    let observed = events::enqueue_in_tx(
+        &mut tx,
+        org,
+        &events::Envelope {
+            resource_id: conversation,
+            producer: "system-agent:committed-runtime".into(),
+            operation_id: "committed-mcp-question".into(),
+            direction: "observe".into(),
+            kind: "input.requested".into(),
+            payload: json!({"eventId":"committed-mcp-question"}),
+            connection_id: None,
+            provider_message_id: None,
+            thread_key: None,
+            body_digest: None,
+        },
+    )
+    .await?;
+    sqlx::query("UPDATE intelligence_events SET context=$2 WHERE id=$1").bind(c::id(&observed,"id")?).bind(json!({"authority":"emitting-step","scope":scope,"eventId":"committed-mcp-question","inputRequestIds":["q-mcp","q-bob"]})).execute(&mut *tx).await?;
+    tx.commit().await?;
+
+    // Charlie never reads the conversation, only the routed question.
+    assert!(
+        crate::integrations::conversations::load(&state, charlie, conversation, "read")
+            .await
+            .is_err()
+    );
+    let requests = presentation::routed_requests(&state, charlie, project, conversation)
+        .await
+        .context("teammate reads the routed question")?;
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert_eq!(requests[0]["prompt"], question["prompt"]);
+    assert!(requests[0].get("action").is_none(), "no tool-call input");
+    assert!(!json!(requests).to_string().contains("never shown"));
+    // Each teammate sees only their own question and cannot answer the other's.
+    let bobs = presentation::routed_requests(&state, bob, project, conversation).await?;
+    assert_eq!(bobs.len(), 1, "{bobs:?}");
+    assert_eq!(bobs[0]["requestId"], "q-bob");
+    assert!(
+        presentation::routed_reply(
+            &state,
+            bob,
+            project,
+            conversation,
+            "q-mcp",
+            "op-bob-1",
+            "No"
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        matches!(
+            presentation::routed_requests(&state, dana, project, conversation).await,
+            Err(AppError::NotFound)
+        ),
+        "a member Chief did not ask sees nothing"
+    );
+    presentation::routed_reply(
+        &state,
+        bob,
+        project,
+        conversation,
+        "q-bob",
+        "op-bob-2",
+        "Yes: reuse wishlist-sync.",
+    )
+    .await
+    .context("Bob answers his own question")?;
+
+    // Over the System MCP, through Charlie's own connection: the event sweep finds the ask,
+    // `read discovery/<ask>` shows only the question, and `update` answers it.
+    let grant = crate::agent_access::active_grant(&state, charlie_connection).await?;
+    let changed = crate::system_mcp::events::store::changed_invocations(
+        &pool,
+        &grant,
+        None,
+        Utc::now() - chrono::Duration::hours(1),
+    )
+    .await?;
+    assert!(
+        changed.iter().any(|(id, _)| *id == conversation),
+        "{changed:?}"
+    );
+    let mcp = |operation: &'static str, args: Value| {
+        let (state, grant) = (state.clone(), grant.clone());
+        async move {
+            crate::integrations::external_agents::execute(&state, &grant, operation, &args).await
+        }
+    };
+    let read = mcp("chief.get", json!({"invocationId":conversation}))
+        .await
+        .context("teammate reads the ask over MCP")?;
+    assert_eq!(read["status"], "input_required", "{read}");
+    assert_eq!(read["teammateAsk"], true);
+    assert_eq!(read["inputRequests"]["q-mcp"]["prompt"], question["prompt"]);
+    assert!(read.get("result").is_none() && read.get("progress").is_none());
+    let answered = mcp(
+        "chief.update",
+        json!({"invocationId":conversation,"responses":[{"requestId":"q-mcp","text":"Use the event bus."}]}),
+    )
+    .await
+    .context("teammate answers over MCP")?;
+    assert_eq!(answered["answered"], json!(["q-mcp"]));
+    // Both answers reach Alice's session, each resumed as Alice, never as the teammate.
+    let posted = seen.lock().unwrap().clone();
+    assert_eq!(posted.len(), 2);
+    assert_eq!(
+        posted[0]["body"]["inputResponses"],
+        json!([{"requestId":"q-bob","text":"Yes: reuse wishlist-sync."}])
+    );
+    assert_eq!(
+        posted[1]["body"]["inputResponses"],
+        json!([{"requestId":"q-mcp","text":"Use the event bus."}])
+    );
+    for post in &posted {
+        let claims = post["claims"].to_string();
+        assert!(
+            claims.contains(&alice.to_string())
+                && !claims.contains(&charlie.to_string())
+                && !claims.contains(&bob.to_string()),
+            "the asker's session resumes as the asker: {claims}"
+        );
+    }
+    assert!(
+        presentation::routed_requests(&state, charlie, project, conversation)
+            .await?
+            .is_empty(),
+        "an answered question is no longer pending"
+    );
+    assert_eq!(
+        revision(pool.clone()).await?,
+        before,
+        "no organization-wide revision"
+    );
+
+    // Only the asker cancels; afterwards the teammate sees nothing of the ask.
+    let mut charlie_context = super::super::browser_context(&state, charlie, org, None).await?;
+    charlie_context.conversation_id = Some(conversation);
+    let cancel = json!({"operationId":Uuid::new_v4().to_string(),"routeId":route});
+    assert!(
+        execute(&state, &charlie_context, "outreach.cancel", cancel.clone())
+            .await
+            .is_err()
+    );
+    execute(&state, &context, "outreach.cancel", cancel).await?;
+    assert!(matches!(
+        presentation::routed_requests(&state, charlie, project, conversation).await,
+        Err(AppError::NotFound)
+    ));
+    assert!(matches!(
+        mcp("chief.get", json!({"invocationId":conversation})).await,
+        Err(AppError::NotFound)
+    ));
+    server.abort();
+    Ok(())
+}

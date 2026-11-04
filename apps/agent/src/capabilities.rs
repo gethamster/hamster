@@ -471,7 +471,7 @@ pub async fn native_tools(
         "system_teammate_prepare",
         "outreach.prepare",
         Collaboration,
-        "Prepare a verified Slack route for an existing authorized teammate in this shared work. Use a stable operation ID. Only after verification, call native ask_question with the returned teammateRouteId; protected approvals remain in Studio."
+        "Prepare a verified route to ask an existing teammate one question: a Slack DM in shared work, or, in a person's own Chief conversation, the teammate's agent connection (they see only that question, never this conversation). Use it when a project member's input matters, such as someone working on similar threads or someone who owns the architecture. Use a stable operation ID. Only after verification, call native ask_question with the returned teammateRouteId; you can ask several teammates, one route each. Protected approvals remain in Studio."
     );
     tool!(
         Empty,

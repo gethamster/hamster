@@ -38,11 +38,12 @@ pub async fn capture_native_inputs(state:&AppState,context:&ExecutionContext)->A
         }
         let event=native_request_event(events,&request_id)?;
         let routed=crate::intelligence::outreach::respondent_for_request(state,&conversation,&request,event).await?;
-        let respondent=match routed {Some(actor)=>actor,None=>native_respondent(state,&conversation,events,&request_id,&request).await?};
+        let respondent=match &routed {Some(routed)=>routed.actor_id,None=>native_respondent(state,&conversation,events,&request_id,&request).await?};
         let event_id=event["meta"]["id"].as_str().filter(|id|!id.is_empty()&&id.len()<=256).ok_or(AppError::Unavailable("The native request has no durable event identity.".into()))?;
         let deliveries:Vec<String>=event["meta"]["deliveryIds"].as_array().into_iter().flatten().filter_map(|value|value.as_str().map(str::to_owned)).collect();
         let target=conversation.thread.unwrap_or(id);
-        let mut scoped=browser_context(state,respondent,conversation.org,Some(target)).await?;
+        let private=routed.as_ref().is_some_and(|routed|routed.private);
+        let mut scoped=if private {private_respondent_context(state,respondent,&conversation).await?} else {browser_context(state,respondent,conversation.org,Some(target)).await?};
         scoped.conversation_id=Some(id);
         if routed.is_some() {scoped.audience=vec![respondent];}
         sources::revalidate(state,&scoped).await?;
@@ -60,6 +61,21 @@ pub async fn capture_native_inputs(state:&AppState,context:&ExecutionContext)->A
         sqlx::query("UPDATE intelligence_native_inputs SET state='resolved' WHERE conversation_id=$1 AND session_id=$2 AND input_request_id=$3").bind(id).bind(session).bind(request_id).execute(&state.pool).await?;
     }
     Ok(())
+}
+
+/// The respondent's context for a question routed from a private Chief conversation: the
+/// respondent's own membership and policy revision, with the conversation as the target but no
+/// read of it. Audience `[respondent]`, so only sources they may read stand behind it.
+async fn private_respondent_context(
+    state: &AppState,
+    respondent: Uuid,
+    conversation: &conversations::Conversation,
+) -> AppResult<ExecutionContext> {
+    let mut context = browser_context(state, respondent, conversation.org, None).await?;
+    context.conversation_id = Some(conversation.id);
+    context.resource_id = Some(conversation.id);
+    context.project_id = conversation.project;
+    Ok(context)
 }
 
 /// Eve's server-issued delivery ID binds exact native events to authenticated local
@@ -318,7 +334,10 @@ async fn input_reason_in_connection(
     if audience.is_empty() || audience.len() > 500 {
         return Ok(Some("The audience changed."));
     }
-    for actor in &audience {
+    // A live private teammate route stands in for its respondent's access to the conversation.
+    let private =
+        crate::intelligence::outreach::private_route_live_in_tx(state, conn, row.get("id")).await?;
+    for actor in audience.iter().filter(|_| !private) {
         match state
             .authz
             .check_in_tx(conn, *actor, context.organization_id, target, "read")
@@ -359,7 +378,7 @@ async fn input_reason_in_connection(
     if row.get::<Uuid, _>("respondent_id") != context.actor_id {
         return Ok(Some("This question is assigned to another person."));
     }
-    for resource in [conversation.id, target] {
+    for resource in [conversation.id, target].into_iter().filter(|_| !private) {
         match state
             .authz
             .check_in_tx(
@@ -520,6 +539,18 @@ async fn reply_as(state: &AppState, actor: Uuid, id: Uuid, input: Reply) -> AppR
     .await?;
     context.conversation_id = Some(id);
     capture_native_inputs(state, &context).await?;
+    reply_in(state, &context, &conversation, input).await
+}
+
+/// Reply to one captured native input as `context`'s actor, under today's authority.
+async fn reply_in(
+    state: &AppState,
+    context: &ExecutionContext,
+    conversation: &conversations::Conversation,
+    input: Reply,
+) -> AppResult<Value> {
+    operations::validate_operation(&input.operation_id)?;
+    let (actor, id) = (context.actor_id, conversation.id);
     let row=sqlx::query("SELECT * FROM intelligence_native_inputs WHERE org_id=$1 AND conversation_id=$2 AND input_request_id=$3 AND session_id=$4").bind(conversation.org).bind(id).bind(&input.input_request_id).bind(&conversation.session).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
     let response = native_response(
         &row.get("native_request"),
@@ -527,7 +558,7 @@ async fn reply_as(state: &AppState, actor: Uuid, id: Uuid, input: Reply) -> AppR
         &input.value,
     )?;
     // Replay may return the receipt, but it must still satisfy today's authority.
-    let reason = input_reason(state, &context, &conversation, &row).await?;
+    let reason = input_reason(state, context, conversation, &row).await?;
     if reason.is_some_and(|reason| reason != "This question has already been answered.") {
         return Err(AppError::Conflict(reason.unwrap().into()));
     }
@@ -576,8 +607,8 @@ async fn reply_as(state: &AppState, actor: Uuid, id: Uuid, input: Reply) -> AppR
     }
     let result = dispatch_reply(
         state,
-        &context,
-        &conversation,
+        context,
+        conversation,
         &row,
         &input.operation_id,
         &response,
@@ -688,6 +719,10 @@ async fn dispatch_reply(
     let execution_actor = continuation
         .as_ref()
         .map_or(context.actor_id, |identity| identity.actor_id);
+    let external_grant = continuation
+        .as_ref()
+        .and_then(|identity| identity.private_external_grant)
+        .unwrap_or_else(|| state.authz.external_grant_id());
     let receipt = json_response(
         clients
             .conversation_request_with_attributes(
@@ -695,7 +730,7 @@ async fn dispatch_reply(
                 &["eve", "v1", "session", session],
                 conversation,
                 execution_actor,
-                state.authz.external_grant_id(),
+                external_grant,
                 continuation
                     .as_ref()
                     .map(|identity| &identity.auth_attributes),
@@ -799,6 +834,84 @@ pub(crate) async fn channel_requests(
     capture_native_inputs(state, &context).await?;
     Ok(sqlx::query_scalar("SELECT native_request FROM intelligence_native_inputs WHERE conversation_id=$1 AND session_id=$2 AND state!='resolved' ORDER BY input_request_id")
         .bind(id).bind(&conversation.session).fetch_all(&state.pool).await?)
+}
+
+/// The asker's private conversation as the routed teammate `actor` sees it: the conversation
+/// record (loaded with the asker's authority, never shown) and `actor`'s own context. Questions
+/// are captured as the asker, whose conversation it is. `NotFound` without a live route.
+async fn private_routed(
+    state: &AppState,
+    actor: Uuid,
+    project: Uuid,
+    id: Uuid,
+) -> AppResult<(conversations::Conversation, ExecutionContext)> {
+    let asker = crate::intelligence::outreach::private_asker(state, id, actor, project)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let conversation = conversations::load(state, asker, id, "read").await?;
+    let mut owner = browser_context(state, asker, conversation.org, Some(id)).await?;
+    owner.conversation_id = Some(id);
+    capture_native_inputs(state, &owner).await?;
+    let context = private_respondent_context(state, actor, &conversation).await?;
+    Ok((conversation, context))
+}
+
+/// Questions routed to teammate `actor` from someone else's private Chief conversation,
+/// pending and answerable now: each native request alone, nothing else from the conversation.
+pub(crate) async fn routed_requests(
+    state: &AppState,
+    actor: Uuid,
+    project: Uuid,
+    id: Uuid,
+) -> AppResult<Vec<Value>> {
+    let (conversation, context) = private_routed(state, actor, project, id).await?;
+    let rows=sqlx::query("SELECT * FROM intelligence_native_inputs WHERE org_id=$1 AND conversation_id=$2 AND session_id=$3 AND respondent_id=$4 AND state='pending' ORDER BY input_request_id")
+        .bind(conversation.org).bind(id).bind(&conversation.session).bind(actor).fetch_all(&state.pool).await?;
+    let mut requests = vec![];
+    for row in rows {
+        if input_reason(state, &context, &conversation, &row)
+            .await?
+            .is_none()
+        {
+            // The question alone, as a Slack teammate DM shows it: never its tool-call input.
+            let request: Value = row.get("native_request");
+            requests.push(json!({"requestId":request["requestId"],"kind":request["kind"],"prompt":request["prompt"],"options":request["options"],"allowFreeform":freeform_allowed(&request)}));
+        }
+    }
+    Ok(requests)
+}
+
+/// Answer a question routed to teammate `actor` from someone else's private Chief conversation.
+pub(crate) async fn routed_reply(
+    state: &AppState,
+    actor: Uuid,
+    project: Uuid,
+    id: Uuid,
+    request_id: &str,
+    operation: &str,
+    answer: &str,
+) -> AppResult<Value> {
+    let (conversation, context) = private_routed(state, actor, project, id).await?;
+    let request:Value=sqlx::query_scalar("SELECT native_request FROM intelligence_native_inputs WHERE conversation_id=$1 AND org_id=$2 AND session_id=$3 AND input_request_id=$4 AND respondent_id=$5").bind(id).bind(conversation.org).bind(&conversation.session).bind(request_id).bind(actor).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
+    let value = if request["options"]
+        .as_array()
+        .is_some_and(|options| options.iter().any(|o| o["id"] == answer))
+    {
+        json!({"optionId":answer})
+    } else {
+        json!({"text":answer})
+    };
+    reply_in(
+        state,
+        &context,
+        &conversation,
+        Reply {
+            input_request_id: request_id.into(),
+            operation_id: operation.into(),
+            value,
+        },
+    )
+    .await
 }
 
 #[cfg(test)]
