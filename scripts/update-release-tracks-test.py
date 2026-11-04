@@ -74,6 +74,39 @@ class PublicationTests(unittest.TestCase):
         for target in self.event['targets'].values():
             target['manifest']['sha256'] = 'c' * 64
 
+    def test_private_target_metadata_is_mirrored_only_after_verification(self):
+        target = 'kubernetes-linux-x86_64'
+        selected = self.manifest['tracks']['developer-preview']
+        value = {'components': {name: {
+            'image': selected['components'][name]['artifacts'][target]['uri'].removeprefix('oci://'),
+            'version': selected['components'][name]['version'],
+            'source_commit': selected['components'][name]['source_commit'],
+        } for name in selected['targets'][target]['components']}}
+        data = json.dumps(value).encode()
+        pin = selected['targets'][target]['manifest']
+        pin.update(uri='https://github.com/gethamster/oss-system/releases/download/v1/target.json',
+                   bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'download.json'
+            source.write_bytes(data)
+            storage = mock.Mock()
+            def verify(destination, **kwargs):
+                proposal.verify_targets(self.manifest, {'targets': {target: {}}}, tracks,
+                    native_release, None, Path(directory) / destination, **kwargs)
+            for name in ('read-only', 'publish', 'corrupt'):
+                (Path(directory) / name).mkdir()
+            with mock.patch.object(proposal, 'fetch_event', return_value=source):
+                verify('read-only')
+                storage.immutable.assert_not_called()
+                verify('publish', metadata_store=storage)
+                storage.immutable.assert_called_once_with(source,
+                    'gs://test-system-artifacts/releases/metadata/' + pin['sha256'] + '.json')
+                storage.reset_mock()
+                source.write_bytes(data + b'corrupt')
+                with self.assertRaisesRegex(ValueError, 'immutable pin'):
+                    verify('corrupt', metadata_store=storage)
+                storage.immutable.assert_not_called()
+
     def test_changes_one_component_and_only_preview(self):
         updated = proposal.propose(self.manifest, self.event, tracks)
         self.assertEqual(updated['tracks']['general-release'], self.manifest['tracks']['general-release'])

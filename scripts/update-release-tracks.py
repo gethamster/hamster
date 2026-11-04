@@ -149,7 +149,7 @@ def verify_target(data, manifest, target, contracts, releases, key):
             raise ValueError('target metadata omits or changes a selected component')
 
 
-def verify_targets(manifest, event, contracts, releases, key, directory):
+def verify_targets(manifest, event, contracts, releases, key, directory, *, metadata_store=None):
     import operator_config
     project = operator_config.project()
     bucket = operator_config.bucket('SYSTEM_ARTIFACT_BUCKET')
@@ -171,6 +171,10 @@ def verify_targets(manifest, event, contracts, releases, key, directory):
         if path.stat().st_size > 2 * 1024**2:
             raise ValueError('target metadata exceeds verification limit')
         verify_target(path.read_bytes(), manifest, target, contracts, releases, key)
+        if (metadata_store is not None
+                and artifact['uri'].startswith('https://github.com/gethamster/oss-system/releases/download/')
+                and artifact['uri'].endswith('.json')):
+            metadata_store.immutable(path, 'gs://' + bucket + '/releases/metadata/' + artifact['sha256'] + '.json')
 
 
 def main():
