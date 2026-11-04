@@ -3,12 +3,14 @@
 import argparse
 import base64
 import hashlib
+import io
 import importlib.util
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -19,6 +21,25 @@ spec.loader.exec_module(smoke)
 
 
 class SmokeTests(unittest.TestCase):
+    def test_helper_accepts_packaged_license_and_rejects_unexpected_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for extra in ("LICENSE", "unexpected"):
+                archive = root / (extra + ".tar.gz")
+                with tarfile.open(archive, "w:gz") as bundle:
+                    for name, content in [("bin/system", b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01"), (extra, b"license")]:
+                        member = tarfile.TarInfo(name)
+                        member.size = len(content)
+                        bundle.addfile(member, io.BytesIO(content))
+                destination = root / extra
+                destination.mkdir()
+                if extra == "LICENSE":
+                    self.assertEqual(smoke.helper(archive, destination), destination / "bin/system")
+                    self.assertEqual((destination / "LICENSE").read_bytes(), b"license")
+                else:
+                    with self.assertRaisesRegex(ValueError, "invalid helper archive member"):
+                        smoke.helper(archive, destination)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
