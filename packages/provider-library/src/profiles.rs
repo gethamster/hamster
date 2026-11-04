@@ -62,6 +62,11 @@ pub fn resolve_for_scope(
     public: &Configuration,
     execution_scope: ExecutionScope,
 ) -> Result<Resolved, String> {
+    // Source credentials have their own settings and must not appear in the
+    // model-provider catalog. They still use the same exact-profile verifier.
+    if id == "our-git" {
+        return crate::our_git::resolve(method, connection, public, execution_scope);
+    }
     let entry = entry(id).ok_or("Unknown provider.")?;
     if !entry.methods.iter().any(|choice| choice.id == method) {
         return Err("Unsupported connection method.".into());
