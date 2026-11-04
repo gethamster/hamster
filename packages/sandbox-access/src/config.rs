@@ -68,6 +68,16 @@ impl ProjectPlacement {
     }
 }
 
+/// Whether `name` has the shape of a project template, `snap-<14 lowercase hex>`.
+pub fn is_project_template(name: &str) -> bool {
+    name.strip_prefix("snap-").is_some_and(|hex| {
+        hex.len() == 14
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
 /// One template the owner may place from, with its resolved image and resources.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Placement<'a> {
@@ -317,6 +327,23 @@ impl Config {
                 })
         });
         owner.chain(projects)
+    }
+    /// The placement the owner may create from `template`. A project template
+    /// (`snap-<14 hex>`) with no configured snapshot is the thread-minion placement
+    /// under that name, so the owner always names its project's template and this
+    /// configuration alone decides which projects have a snapshot.
+    pub fn placement<'a>(&'a self, template: &'a str) -> Option<Placement<'a>> {
+        self.placements()
+            .find(|placement| placement.template == template)
+            .or_else(|| {
+                is_project_template(template)
+                    .then(|| {
+                        self.placements()
+                            .find(|placement| placement.template == THREAD_TEMPLATE)
+                    })
+                    .flatten()
+                    .map(|thread| Placement { template, ..thread })
+            })
     }
     /// The project a project template belongs to, from operator configuration only.
     pub fn template_project(&self, template: &str) -> Option<uuid::Uuid> {
@@ -1029,6 +1056,91 @@ mod standalone_resource_tests {
 #[cfg(test)]
 mod project_placement_tests {
     use super::*;
+
+    /// New sandboxes default to the normal runtime, which has its own thread image,
+    /// policy and project placements: each runtime resolves project templates from
+    /// its own profile, never from the other.
+    #[tokio::test]
+    async fn each_runtime_resolves_project_templates_from_its_own_profile() {
+        let fixture = crate::test_fixture::fixture().await;
+        let mut config = fixture.app.config.as_ref().clone();
+        let docker_thread = config.owner_placements[0].clone();
+        let docker_policy = config.owner_policies[0].1.clone();
+        let normal_thread = OwnerPlacement {
+            image: format!("registry.example/normal-thread@sha256:{}", "7".repeat(64)),
+            ..docker_thread.clone()
+        };
+        let normal_policy = b"normal-thread-policy".to_vec();
+        let (configured, unconfigured) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let normal_snapshot = ProjectPlacement {
+            image: format!("registry.example/normal-snapshot@sha256:{}", "8".repeat(64)),
+            ..test_project_placement(configured)
+        };
+        config.standard_runtime = Some(crate::runtime::StandardRuntime {
+            gateway_endpoint: "https://normal.example".into(),
+            sandbox_image: config.sandbox_image.clone(),
+            sandbox_resource_profile: config.sandbox_resource_profile,
+            owner_placements: vec![normal_thread.clone()],
+            owner_policies: vec![(THREAD_TEMPLATE.into(), normal_policy.clone())],
+            project_placements: vec![normal_snapshot.clone()],
+        });
+        let docker_snapshot = test_project_placement(configured);
+        let config = config.with_project_placements(vec![docker_snapshot.clone()]);
+        let (snap, other) = (
+            ProjectPlacement::template_for(configured),
+            ProjectPlacement::template_for(unconfigured),
+        );
+
+        let normal = config
+            .for_runtime(crate::runtime::Runtime::Standard)
+            .expect("test fixture");
+        assert_eq!(
+            normal.placement(&snap).expect("test fixture").image,
+            normal_snapshot.image
+        );
+        let fallback = normal.placement(&other).expect("test fixture");
+        assert_eq!(
+            (fallback.template, fallback.image, fallback.resources),
+            (
+                other.as_str(),
+                normal_thread.image.as_str(),
+                normal_thread.resources
+            )
+        );
+        assert_eq!(normal.template_project(&snap), Some(configured));
+        assert_eq!(normal.template_project(&other), None);
+        // The policy access pins for a normal-runtime project template is the normal one.
+        let rules = crate::policy::OwnerRules::from_config(&normal);
+        assert!(
+            rules
+                .policies
+                .contains(&(snap.clone(), normal_policy.clone()))
+        );
+        assert!(
+            rules
+                .policies
+                .contains(&(THREAD_TEMPLATE.into(), normal_policy.clone()))
+        );
+        assert!(
+            !rules
+                .policies
+                .iter()
+                .any(|(_, bytes)| *bytes == docker_policy)
+        );
+
+        let docker = config
+            .for_runtime(crate::runtime::Runtime::Docker)
+            .expect("test fixture");
+        assert_eq!(
+            docker.placement(&snap).expect("test fixture").image,
+            docker_snapshot.image
+        );
+        assert_eq!(
+            docker.placement(&other).expect("test fixture").image,
+            docker_thread.image
+        );
+        assert!(docker.placement("not-a-template").is_none());
+    }
 
     #[tokio::test]
     async fn project_placements_are_bound_to_their_project_and_the_thread_policy() {

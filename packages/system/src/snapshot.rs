@@ -26,6 +26,9 @@ const RECIPE: &str = ".system/sandbox.Dockerfile";
 const BASE_TAG: &str = "system-snapshot-base";
 /// The local repository that names built snapshots, `system-snapshot:<template>`.
 const SNAPSHOT_REPOSITORY: &str = "system-snapshot";
+/// When set, a GitHub token is forwarded to the recipe as the secret `github_token`.
+const GITHUB_TOKEN_ENV: &str = "GITHUB_TOKEN";
+const GITHUB_TOKEN_SECRET: &str = "id=github_token,env=GITHUB_TOKEN";
 
 pub const USAGE: &str = "\
   system snapshot build --project <uuid> --repo <path> --base <image> --registry <snapshots.json>
@@ -391,6 +394,13 @@ fn project_tree(repo: &Path) -> Result<String> {
 fn docker_build(repo: &Path, source: &str, args: &[&str]) -> Result<String> {
     let mut build = Command::new("docker");
     build.env("DOCKER_BUILDKIT", "1").arg("build").args(args);
+    // A recipe that fetches private git dependencies reads this BuildKit secret; it is
+    // never part of a layer, the build arguments or the fingerprint.
+    if let Some(token) = github_token() {
+        build
+            .env(GITHUB_TOKEN_ENV, token)
+            .args(["--secret", GITHUB_TOKEN_SECRET]);
+    }
     if source.contains("+dirty:") {
         build.arg("-f").arg(repo.join(RECIPE)).arg(repo);
         return finish(
@@ -421,6 +431,20 @@ fn docker_build(repo: &Path, source: &str, args: &[&str]) -> Result<String> {
         bail!("`git archive {tree}` failed in {}", repo.display());
     }
     finish("docker build", output)
+}
+
+/// `GITHUB_TOKEN`, else the GitHub CLI's login (so `cargo dev` rebuilds need no setup).
+fn github_token() -> Option<String> {
+    std::env::var(GITHUB_TOKEN_ENV)
+        .ok()
+        .or_else(|| {
+            let output = Command::new("gh").args(["auth", "token"]).output().ok()?;
+            output
+                .status
+                .success()
+                .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        })
+        .filter(|token| !token.is_empty())
 }
 
 fn finish(what: &str, output: std::process::Output) -> Result<String> {
@@ -720,6 +744,49 @@ mod tests {
                 "test"
             ]
         );
+        // System's own recipe reads only manifests and lockfiles, so code-only commits
+        // keep its snapshot.
+        let system = include_str!("../../../.system/sandbox.Dockerfile");
+        let paths = context_paths(system).expect("explicit paths, not the whole repository");
+        assert!(paths.iter().all(|path| path.ends_with("Cargo.toml")
+            || path.ends_with("Cargo.lock")
+            || path.ends_with("package.json")
+            || path.ends_with("package-lock.json")));
+        // Every Cargo and npm manifest of System is in the snapshot, or a thread cannot
+        // build that workspace offline: add a COPY line for a new one.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut pending = vec![root.clone()];
+        while let Some(dir) = pending.pop() {
+            for entry in fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                if path.is_dir() {
+                    if ![
+                        "target",
+                        "node_modules",
+                        ".git",
+                        ".agents",
+                        "examples",
+                        "vendor",
+                    ]
+                    .contains(&name.as_str())
+                    {
+                        pending.push(path);
+                    }
+                } else if ["Cargo.toml", "Cargo.lock", "package-lock.json"].contains(&name.as_str())
+                {
+                    let relative = path
+                        .strip_prefix(&root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned();
+                    assert!(
+                        paths.contains(&relative),
+                        "{relative} is not copied by .system/sandbox.Dockerfile"
+                    );
+                }
+            }
+        }
         // Flags, the JSON form and continued lines; other stages and heredocs are skipped.
         let recipe = "COPY --chown=1:1 ./Cargo.lock \\\n  web/ /a/\n\
                       ADD [\"x y\", \"/b\"]\nCOPY --from=build /out /c\nCOPY <<EOF /d\n";

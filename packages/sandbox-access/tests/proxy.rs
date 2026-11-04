@@ -406,6 +406,7 @@ async fn upstream(
         "GetSandboxTemplate",
         "CreateSandboxTemplate",
         "DeleteSandboxTemplate",
+        "ListSandboxTemplates",
     ]
     .contains(&method.as_str())
         || (method == "DeleteSandbox" && authenticated.0);
@@ -552,6 +553,38 @@ async fn upstream(
                 grpc(
                     v::SandboxTemplateResponse {
                         template: Some(template),
+                    }
+                    .encode_to_vec(),
+                    0,
+                )
+            }
+            "ListSandboxTemplates" => {
+                let request =
+                    v::ListSandboxTemplatesRequest::decode(&body[5..]).expect("template request");
+                let prefix = format!("{}/", selected_workspace(request.workspace_scope));
+                let wanted: Vec<(&str, &str)> = request
+                    .label_selector
+                    .split(',')
+                    .filter_map(|pair| pair.split_once('='))
+                    .collect();
+                let templates = state
+                    .templates
+                    .lock()
+                    .await
+                    .iter()
+                    .filter(|(key, template)| {
+                        let labels = &template.metadata.as_ref().expect("metadata").labels;
+                        key.starts_with(&prefix)
+                            && wanted
+                                .iter()
+                                .all(|(k, v)| labels.get(*k).map(String::as_str) == Some(*v))
+                    })
+                    .map(|(_, template)| template.clone())
+                    .collect();
+                grpc(
+                    v::ListSandboxTemplatesResponse {
+                        templates,
+                        next_page_token: String::new(),
                     }
                     .encode_to_vec(),
                     0,

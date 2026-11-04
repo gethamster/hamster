@@ -37,6 +37,8 @@ struct Scripted {
     /// A create response is lost before the gateway reports a sandbox.
     ambiguous_create: Mutex<bool>,
     create_requests: Mutex<Vec<Option<String>>>,
+    /// (sandbox name, workload template) of each create.
+    created_templates: Mutex<Vec<(String, String)>>,
     expected_create_state: Mutex<Option<PathBuf>>,
     /// Deletion is refused, as when a driver operation is still pending.
     delete_fails: Mutex<bool>,
@@ -116,6 +118,10 @@ impl Placement for Scripted {
     }
     async fn create(&self, _: &Authority, spec: &Create<'_>) -> Result<Sandbox> {
         self.log(format!("create {}", spec.name));
+        self.created_templates
+            .lock()
+            .unwrap()
+            .push((spec.name.to_owned(), spec.template.to_owned()));
         if let Some(path) = self.expected_create_state.lock().unwrap().as_ref() {
             let records: BTreeMap<String, Record> = serde_json::from_slice(&std::fs::read(path)?)?;
             let saved = records
@@ -312,6 +318,7 @@ fn config(root: &Path, system: &str, identity: &Path) -> Config {
     Config {
         workspace_image_revision: None,
         retain_replaced_workspaces: false,
+        project_templates: false,
         root: root.to_owned(),
         sandbox_access: "http://127.0.0.1:1".into(),
         sandbox_workspace: "eval".into(),
@@ -330,7 +337,6 @@ fn config(root: &Path, system: &str, identity: &Path) -> Config {
         interval_ms: 100,
         identity_file: identity.to_owned(),
         identity: system_identity::ServiceClient::load(identity).unwrap(),
-        snapshots: Default::default(),
     }
 }
 
@@ -1209,4 +1215,39 @@ async fn failed_docker_transfer_keeps_the_source_and_retries_the_same_target() {
         1
     );
     assert_eq!(h.owner.store.get(THREAD).unwrap(), &first);
+}
+
+#[tokio::test]
+async fn promotion_places_the_docker_successor_from_the_projects_template() {
+    use crate::openshell::runtime::Runtime;
+    const PROJECT: &str = "8aa4ead3-395c-4c4c-b8cc-c7e132df1dcf";
+    for (project_templates, template) in [(true, "snap-8aa4ead3395c4c"), (false, "thread-minion")] {
+        let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+        h.owner.config.project_templates = project_templates;
+        h.owner
+            .store
+            .update(THREAD, |mut record| {
+                record.authority.as_mut().unwrap().runtime = Runtime::Standard;
+                record.promotion = Some(state::Promotion {
+                    target_name: "tm-thread1-4".into(),
+                    target_id: None,
+                    generation: 4,
+                    requests: vec![uuid::Uuid::new_v4().to_string()],
+                });
+                record
+            })
+            .unwrap();
+        let mut work = desired("run", "lost");
+        work["projectId"] = PROJECT.into();
+        let _ = h.owner.converge(&work).await;
+        assert!(
+            h.placement
+                .created_templates
+                .lock()
+                .unwrap()
+                .contains(&("tm-thread1-4".to_owned(), template.to_owned())),
+            "project_templates={project_templates}: {:?}",
+            h.placement.created_templates.lock().unwrap()
+        );
+    }
 }

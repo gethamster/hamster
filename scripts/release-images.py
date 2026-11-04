@@ -26,6 +26,9 @@ SETS = {
     'model-broker': ['model-broker'],
 }
 SDK_REPOSITORY = 'https://github.com/gethamster/oss-adam.git'
+# `system snapshot build` names a template from a project; the release image is the
+# same for every installation, which binds it to its own System project.
+SNAPSHOT_PROJECT = '00000000-0000-4000-8000-000000000000'
 REVISION_LABEL = 'org.opencontainers.image.revision'
 LIMIT = 2 * 1024**2
 
@@ -161,6 +164,45 @@ def build(args):
     print(json.dumps(result, sort_keys=True))
 
 
+def snapshot(args):
+    """Build System's project snapshot on a pushed thread image, then push and record it.
+
+    `system snapshot build` builds and verifies it (layers extend the base, runtime
+    unchanged). The image holds no project identity: sandbox access binds it to an
+    installation's System project in `project_placements`.
+    """
+    commit = args.source_commit
+    require(output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip() == commit,
+            'Checkout differs from the requested source commit')
+    require(re.fullmatch(r'[^@\s]+/thread-minion@sha256:[0-9a-f]{64}', args.base), 'Base must be a pinned thread-minion image')
+    reference = f'{repository_of(args.base).rsplit("/", 1)[0]}/system-snapshot:{args.tag or commit}'
+    exists = subprocess.run(['docker', 'buildx', 'imagetools', 'inspect', reference], capture_output=True)
+    require(exists.returncode != 0, 'Image tag already exists in the immutable repository; select a new tag')
+    require(os.environ.get('GITHUB_TOKEN'), 'GitHub token for the private Adam dependency required')
+    run(['docker', 'pull', '--quiet', args.base])
+    with tempfile.TemporaryDirectory(prefix='release-snapshot-', dir=os.environ.get('RUNNER_TEMP')) as temporary:
+        registry = Path(temporary) / 'snapshots.json'
+        # ponytail: the builder needs a project only to name a template; the image is project-free.
+        run([args.system, 'snapshot', 'build', '--project', SNAPSHOT_PROJECT, '--repo', str(ROOT),
+             '--base', args.base, '--registry', str(registry)])
+        entry = json.loads(registry.read_text())['snapshots'][0]
+    # BuildKit cannot start FROM a bare image ID, so use the builder's local tag after
+    # checking that it still names the verified image.
+    local = f'system-snapshot:{entry["template"]}'
+    require(json.loads(output(['docker', 'image', 'inspect', local]))[0]['Id'] == entry['image'],
+            'Local snapshot tag differs from the built snapshot')
+    # The release label goes on a config-only build: no layer changes, so the verified
+    # layers are exactly what is pushed.
+    run(['docker', 'build', '--provenance=false', '--sbom=false',
+         f'--label={REVISION_LABEL}={commit}', f'--tag={reference}', '-'],
+        input=f'FROM {local}\n'.encode(), env=dict(os.environ, DOCKER_BUILDKIT='1'))
+    run(['docker', 'push', '--quiet', reference])
+    result = dict(key='system-snapshot', image='system-snapshot', source_commit=commit, base=args.base,
+                  **record(reference, commit))
+    Path(args.output).write_text(json.dumps(result, indent=2, sort_keys=True) + '\n')
+    print(json.dumps(result, separators=(',', ':'), sort_keys=True))
+
+
 def collect(args):
     expected = [item['key'] for item in json.loads(args.matrix)['include']]
     fragments = [json.loads(path.read_text()) for path in sorted(Path(args.fragments).rglob('*.json'))]
@@ -193,12 +235,18 @@ def main():
     built.add_argument('--entry', required=True)
     built.add_argument('--source-commit', required=True)
     built.add_argument('--output', required=True)
+    snapshotted = commands.add_parser('snapshot')
+    snapshotted.add_argument('--base', required=True)
+    snapshotted.add_argument('--system', required=True)
+    snapshotted.add_argument('--source-commit', required=True)
+    snapshotted.add_argument('--tag', default='')
+    snapshotted.add_argument('--output', required=True)
     collected = commands.add_parser('collect')
     collected.add_argument('--matrix', required=True)
     collected.add_argument('--fragments', required=True)
     collected.add_argument('--output', required=True)
     args = parser.parse_args()
-    {'plan': plan, 'build': build, 'collect': collect}[args.command](args)
+    {'plan': plan, 'build': build, 'snapshot': snapshot, 'collect': collect}[args.command](args)
 
 
 if __name__ == '__main__':
