@@ -62,16 +62,31 @@ pub async fn capture_native_inputs(state:&AppState,context:&ExecutionContext)->A
     Ok(())
 }
 
-/// Eve's server-issued delivery hash binds exact native events to authenticated local receipts.
-pub(crate) fn eve_delivery(org: Uuid, conversation: Uuid, operation: &str) -> String {
-    let identity = json!([
-        "eve:create-session:v1",
-        "studio-service",
-        "studio",
-        "service",
-        format!("studio:{org}:{conversation}"),
-        operation
+/// Eve's server-issued delivery ID binds exact native events to authenticated local
+/// receipts. It is Adam's `eve:create-session:v2` identity for a Studio service message: the
+/// invocation owner (Studio's service principal and the message's organization, conversation
+/// and sending actor, as `channels` sends them) and the operation.
+pub(crate) fn eve_delivery(
+    principal: &system_identity::Principal,
+    org: Uuid,
+    conversation: Uuid,
+    actor: Uuid,
+    operation: &str,
+) -> String {
+    let owner = json!([
+        [
+            "studio-service",
+            principal.issuer(),
+            "service",
+            principal.gateway_subject(),
+            principal.subject()
+        ],
+        org.to_string(),
+        conversation.to_string(),
+        actor.to_string()
     ]);
+    let owner = hex::encode(Sha256::digest(owner.to_string().as_bytes()));
+    let identity = json!(["eve:create-session:v2", owner, operation]);
     let digest = hex::encode(Sha256::digest(identity.to_string().as_bytes()));
     format!("eve:browser:eve:op:{}", &digest[..32])
 }
@@ -101,16 +116,17 @@ async fn native_respondent(state:&AppState,conversation:&conversations::Conversa
     }
     let ids:Vec<&str>=event["meta"]["deliveryIds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     if ids.is_empty() || ids.len()>100 {return Err(AppError::Unavailable("The native request has no exact human delivery binding.".into()));}
+    let principal=crate::agent_access::local_principal().map_err(|_|AppError::Unavailable("The native question's exact human responder is unavailable.".into()))?;
     let mut actors=BTreeSet::new();
     let messages=sqlx::query("SELECT actor_id,operation_id FROM backend_operations WHERE org_id=$1 AND resource_id=$2 AND action='agent_message' AND request->>'sourceKind'='human' AND COALESCE(request->'provenance','null'::jsonb)='null'::jsonb AND state IN('dispatching','complete','unknown') ORDER BY updated_at DESC LIMIT 500").bind(conversation.org).bind(conversation.id).fetch_all(&state.pool).await?;
     for message in messages {
         let actor:Uuid=message.get("actor_id");
-        let delivery=eve_delivery(conversation.org,conversation.id,&format!("{actor}:{}",message.get::<String,_>("operation_id")));
+        let delivery=eve_delivery(&principal,conversation.org,conversation.id,actor,&format!("{actor}:{}",message.get::<String,_>("operation_id")));
         if ids.contains(&delivery.as_str()) {actors.insert(actor);}
     }
     let replies=sqlx::query("SELECT id,respondent_id FROM intelligence_native_inputs WHERE org_id=$1 AND conversation_id=$2 AND reply_operation_id IS NOT NULL").bind(conversation.org).bind(conversation.id).fetch_all(&state.pool).await?;
     for reply in replies {
-        let delivery=eve_delivery(conversation.org,conversation.id,&format!("studio-input:{}",reply.get::<Uuid,_>("id")));
+        let delivery=eve_delivery(&principal,conversation.org,conversation.id,reply.get::<Uuid,_>("respondent_id"),&format!("studio-input:{}",reply.get::<Uuid,_>("id")));
         if ids.contains(&delivery.as_str()) {actors.insert(reply.get::<Uuid,_>("respondent_id"));}
     }
     for delivery in ids {
@@ -804,11 +820,43 @@ mod tests {
     }
     #[test]
     fn delivery_binding_is_exact_and_private_action_fields_are_blocked() {
-        let org = Uuid::new_v4();
-        let conversation = Uuid::new_v4();
+        let principal =
+            system_identity::Principal::new("https://issuer.example", "studio").unwrap();
+        let (org, conversation) = (Uuid::new_v4(), Uuid::new_v4());
+        let (alice, bob) = (Uuid::new_v4(), Uuid::new_v4());
         assert_ne!(
-            eve_delivery(org, conversation, "alice:operation"),
-            eve_delivery(org, conversation, "bob:operation")
+            eve_delivery(
+                &principal,
+                org,
+                conversation,
+                alice,
+                &format!("{alice}:operation")
+            ),
+            eve_delivery(
+                &principal,
+                org,
+                conversation,
+                bob,
+                &format!("{bob}:operation")
+            )
+        );
+        // Adam 8e59dcc's derive_operation_continuation_token for this exact message, recorded
+        // from a live stack whose question bound to it.
+        let principal = system_identity::Principal::new(
+            "http://127.0.0.1:32783",
+            "625b9d51-792b-446a-87db-fe61842066a5",
+        )
+        .unwrap();
+        let actor = Uuid::parse_str("31abcae2-0619-4c1d-be4a-1013abfa31b4").unwrap();
+        assert_eq!(
+            eve_delivery(
+                &principal,
+                Uuid::parse_str("82acec3e-14fb-4db9-bf49-5aad8c357d6b").unwrap(),
+                Uuid::parse_str("c6391e0d-a678-403f-a972-ac0f5c2afb67").unwrap(),
+                actor,
+                &format!("{actor}:mcp-invocation-0abf251d8c39a92e33d02cbc9f23b5ef-start"),
+            ),
+            "eve:browser:eve:op:a648e1bf74366f114e9fa2376049d3ab"
         );
         assert!(contains_private_fields(
             &json!({"arguments":{"access_token":"private"}})
