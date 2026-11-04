@@ -25,6 +25,22 @@ class ProductionTests(unittest.TestCase):
         config = dict(preview_host_prefix='pv-r' + release[:12], release_cohort=descriptor)
         record = dict(digest=release, production_test=dict(workflow_run_id='123'))
         self.assertEqual(production.cohort_cleanup_descriptor(record, config), descriptor)
+        descriptor['dns'] = dict(project_id='oss-tenant-network', zone='platform-internal',
+                                owner=dict(release_id=release, workflow_run_id='123'),
+                                records=[dict(name=prefix + '-r' + release[:12] + '.internal.tryhamster.dev.',
+                                              address='10.128.0.' + str(index + 80))
+                                         for index, prefix in enumerate(('sandbox-access', 'sandbox-preview', 'openshell'))])
+        self.assertEqual(production.cohort_cleanup_descriptor(record, config), descriptor)
+        for field, value in (('project_id', 'other-project'), ('owner', dict(release_id=release, workflow_run_id='999'))):
+            changed = copy.deepcopy(config)
+            changed['release_cohort']['dns'][field] = value
+            with self.assertRaisesRegex(ValueError, 'DNS ownership'):
+                production.cohort_cleanup_descriptor(record, changed)
+        for field, value in (('name', 'sandbox-access.internal.tryhamster.dev.'), ('address', '10.128.0.2'), ('address', '8.8.8.8')):
+            changed = copy.deepcopy(config)
+            changed['release_cohort']['dns']['records'][0][field] = value
+            with self.assertRaises(ValueError):
+                production.cohort_cleanup_descriptor(record, changed)
         for field, value in (('name', 'tenant-standard-runtime'), ('cluster', 'systems'), ('namespace', 'tenant')):
             changed = copy.deepcopy(config)
             changed['release_cohort']['resources'][0][field] = value
