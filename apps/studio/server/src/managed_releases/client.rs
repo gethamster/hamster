@@ -126,6 +126,45 @@ impl Client {
     }
 }
 
+impl Client {
+    pub(super) async fn artifact(
+        &self,
+        build: &str,
+        digest: &str,
+    ) -> AppResult<(reqwest::Response, u64)> {
+        let mut endpoint = self.endpoint.clone();
+        endpoint
+            .path_segments_mut()
+            .map_err(|_| unavailable())?
+            .extend(["builds", build, "artifacts", digest]);
+        let response = self
+            .http
+            .get(endpoint)
+            .timeout(Duration::from_secs(300))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .map_err(|_| unavailable())?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err(AppError::NotFound);
+        }
+        if response.status() != reqwest::StatusCode::OK
+            || response
+                .headers()
+                .get("x-content-sha256")
+                .and_then(|value| value.to_str().ok())
+                != Some(digest)
+        {
+            return Err(unavailable());
+        }
+        let size = response
+            .content_length()
+            .filter(|size| *size <= 256 * 1024 * 1024)
+            .ok_or_else(unavailable)?;
+        Ok((response, size))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

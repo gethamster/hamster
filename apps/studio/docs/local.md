@@ -45,6 +45,20 @@ Configure optional Google or Hamster sign-in through the dedicated identity serv
 
 Current service URLs include `STUDIO_HARNESS_URL`, `STUDIO_RELEASES_URL`, and `STUDIO_SIGNALS_URL`. The retained Run adapter uses `STUDIO_HORDE_URL` and `hordeToken`; configure these only for an installation that still uses that integration. Transport is HTTPS or explicitly supported private service/loopback HTTP. `STUDIO_HARNESS_SERVICE_SECRET` and `STUDIO_HARNESS_SERVICE_AUDIENCE` must match the configured Adam service adapter. `STUDIO_BACKEND_CREDENTIALS_JSON` maps installed backend project IDs to trusted `organizationId`, `tenantId`, optional `hordeToken`, `releasesToken`, `signalsToken` and server-owned `repo`. Organization administrators cannot bind another organization's backend scope.
 
+Optional managed Releases uses `STUDIO_MANAGED_RELEASES_URL` for the private
+`oss-releases managed-serve` API. This endpoint is independent of
+`STUDIO_RELEASES_URL`; setting one never enables the other. The selected project's
+`releasesToken` must match that managed service and its explicit tenant/project
+allowlist. Keep both endpoints and tokens in private installation configuration.
+
+**Settings → Releases** reads the existing project source configuration and can
+enable or disable build-only execution, update the source-controlled recipe,
+platform, and required checks, inspect execution and publication results, and
+download retained artifacts. Source identity and credential references stay with
+the owning service. A project without a managed source configuration stays off.
+Publication destinations and deployment remain service configuration; existing
+publication modes are shown without activating unfinished settings controls.
+
 `STUDIO_ACCEPTANCE_KEY` is a base64-encoded 32-byte key matching Releases' `RELEASES_STUDIO_ACCEPTANCE_KEY`. Configure `RELEASES_STUDIO_PROJECTS_JSON` for the migrated tenant/project pairs; these projects reject legacy Adam acceptance proofs. Other projects retain their existing v1 behavior.
 
 ## Runtime layout

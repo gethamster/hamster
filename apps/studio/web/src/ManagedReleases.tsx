@@ -7,7 +7,7 @@ import { PanelContentHeader } from './components/PanelContentHeader';
 import { PillPicker } from './components/PillPicker';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
-import { loadReleases, saveReleaseSettings, loadBuildDetails, type ReleaseOverview, type ReleaseConfiguration, type BuildSettings, type BuildDetails } from './managed-releases';
+import { loadReleases, saveReleaseSettings, loadBuildDetails, artifactDownload, type ReleaseOverview, type ReleaseConfiguration, type BuildSettings, type BuildDetails } from './managed-releases';
 
 const stateLabel = { queued: 'Queued', running: 'Building', succeeded: 'Build passed', failed: 'Build failed' };
 function editable(config: ReleaseConfiguration | null): BuildSettings | null {
@@ -98,7 +98,7 @@ function ProjectReleases({ orgId, projectId }: { orgId: string; projectId: strin
             <code className="break-all">{details[build.id].build.source.commit_sha}</code>
             {details[build.id].result?.outcome.checks?.map(check => <p key={check.name}>{check.name}: {check.passed ? 'Passed' : 'Failed'}</p>)}
             {details[build.id].result?.outcome.code && <p>Failure: {details[build.id].result?.outcome.code}</p>}
-            {details[build.id].result?.outcome.artifacts?.map(artifact => <p key={artifact.name}>{artifact.name} · {artifact.size.toLocaleString()} bytes</p>)}
+            {details[build.id].result?.outcome.artifacts?.map(artifact => <p key={artifact.name}><a className="underline underline-offset-4" href={artifactDownload(orgId, projectId, build.id, artifact.sha256)} download={artifact.name.split('/').pop()}>{artifact.name}</a> · {artifact.size.toLocaleString()} bytes</p>)}
             {details[build.id].publications.map(publication => <p key={publication.id}>Publication {publication.state}{publication.failure_code ? ` · ${publication.failure_code.replaceAll('_', ' ')}` : ''}</p>)}
           </div> : <p role="status" className="mt-2 text-sm text-muted-foreground">Loading details…</p>}
         </details>
