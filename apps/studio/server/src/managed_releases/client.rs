@@ -125,3 +125,28 @@ mod tests {
         );
     }
 }
+
+impl Client {
+    pub(super) async fn configure(&self, configuration: &Value) -> AppResult<()> {
+        let mut endpoint = self.endpoint.clone();
+        endpoint
+            .path_segments_mut()
+            .map_err(|_| unavailable())?
+            .push("configuration");
+        let response = self
+            .http
+            .put(endpoint)
+            .bearer_auth(&self.token)
+            .json(configuration)
+            .send()
+            .await
+            .map_err(|_| unavailable())?;
+        match response.status() {
+            reqwest::StatusCode::NO_CONTENT => Ok(()),
+            reqwest::StatusCode::CONFLICT => Err(AppError::Conflict(
+                "Release settings changed. Reload before saving.".into(),
+            )),
+            _ => Err(unavailable()),
+        }
+    }
+}
