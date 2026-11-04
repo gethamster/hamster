@@ -1,0 +1,151 @@
+/* A sent message's files, after Studio v1's message file previews: above the bubble,
+   images first as a 48px grid (2 columns, 4 from 640px), then file chips. Your own
+   messages align them right, like the bubble. */
+.message-attachments {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1_5);
+  max-width: 100%;
+}
+.chat-message-outgoing .message-attachments {
+  align-items: flex-end;
+}
+.message-attachment-images {
+  display: grid;
+  grid-template-columns: repeat(2, 3rem);
+  gap: var(--space-1_5);
+}
+.chat-message-outgoing .message-attachment-images {
+  direction: rtl;
+}
+@media (min-width: 640px) {
+  .message-attachment-images { grid-template-columns: repeat(4, 3rem); }
+}
+.message-attachment-thumb {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 3rem;
+  height: 3rem;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--muted);
+  color: var(--text-muted);
+  cursor: zoom-in;
+  transition: transform 0.15s ease;
+}
+.message-attachment-thumb:hover { transform: scale(1.05); }
+.message-attachment-thumb:focus-visible { outline: 2px solid var(--stroke-strong); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  .message-attachment-thumb { transition: none; }
+  .message-attachment-thumb:hover { transform: none; }
+}
+.message-attachment-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.message-attachment-missing { cursor: default; }
+.message-attachment-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  max-width: 100%;
+}
+.chat-message-outgoing .message-attachment-files {
+  justify-content: flex-end;
+}
+.message-attachment-file {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  max-width: min(17.5rem, 100%);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-subtle);
+  color: inherit;
+  text-decoration: none;
+  white-space: normal;
+}
+.message-attachment-file:hover { background: var(--hover-solid); }
+.message-attachment-file:focus-visible { outline: 2px solid var(--stroke-strong); outline-offset: 2px; }
+.message-attachment-icon {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: var(--space-8);
+  height: var(--space-8);
+  border-radius: var(--radius-md);
+  background: var(--muted);
+  color: var(--text-muted);
+}
+.message-attachment-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.message-attachment-name,
+.message-attachment-type {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.message-attachment-name {
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+}
+.message-attachment-type {
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  color: var(--text-muted);
+}
+
+/* Full-size image, after v1's media lightbox. Modal dialogs appear without motion
+   (index.css); a click on the scrim or Escape closes it. */
+.attachment-lightbox-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: var(--scrim);
+}
+.attachment-lightbox {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  z-index: 101;
+  transform: translate(-50%, -50%);
+  outline: none;
+}
+.attachment-lightbox img {
+  display: block;
+  max-width: 90vw;
+  max-height: 90vh;
+  object-fit: contain;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-overlay);
+}
+.attachment-lightbox .attachment-lightbox-close {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+  border-radius: 50%;
+  background: oklch(0 0 0 / 50%);
+  color: oklch(1 0 0 / 85%);
+}
+.attachment-lightbox .attachment-lightbox-close:is(:hover, :focus-visible) {
+  background: oklch(0 0 0 / 70%);
+  color: oklch(1 0 0);
+}
+
+/* v1 keeps 6px between the files and their bubble; the message column gaps 12px. */
+.message-attachments + .chat-message-body {
+  margin-top: calc(var(--space-1_5) - var(--space-3));
+}

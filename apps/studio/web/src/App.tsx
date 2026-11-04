@@ -203,14 +203,14 @@ function WorkspaceApp() {
   const groupLabels=group==="Status"?statusGroupOrder(statusRanking):group==="Type"?[...new Set([...grouped.keys(),...(recordGroup?visibleNativeRecords.map(recordTypeGroup):[])])].sort(compareTypeGroups):[...grouped.keys()];
   const nativeRow=(record:any)=><ListRow key={record.id} icon={intelligenceRecordIcon(record.kind)} title={record.title} subtitle={descriptionLine(record.body,record.title)} trailing={recordStateLabels[record.data?.state as keyof typeof recordStateLabels]??""} onClick={()=>openNativeRecord(record.id)}/>;
   function startThread(kind:ThreadKind="work",parent:string|null=null){setNativeRecordId(null);setIdea(kind==="work"&&!parent?"":`/${kind==="work"?"brief":kind} `);setCreateError("");setNewParent(parent);history.replaceState(null,"",window.location.pathname);setSection("Threads");setCreating(true);setSelected(null);setRecordTarget(null);}
-  async function create(){
+  async function create(attachmentIds:string[]=[]){
     if(pending)return;
     const generation = organizationGeneration.current;
     try{
       const parsed=parseThreadCommand(idea);
       if(!withinTextLimit(parsed.idea))throw new Error("Keep the idea to 4,000 bytes or fewer.");
       setPending(true);setCreateError("");
-      const next=await post("/api/v1/threads",{orgId,projectId:projectId||undefined,idea:parsed.idea,threadKind:parsed.threadKind,parentThreadIds:newParent?[newParent]:[],operationId:operationId()});if(generation !== organizationGeneration.current)return;setItems(previous=>[next,...previous]);openThread(next.id);setQuery("");setFilter([]);setIdea("");
+      const next=await post("/api/v1/threads",{orgId,projectId:projectId||undefined,idea:parsed.idea,threadKind:parsed.threadKind,parentThreadIds:newParent?[newParent]:[],operationId:operationId(),...(attachmentIds.length?{attachmentIds}:{})});if(generation !== organizationGeneration.current)return;setItems(previous=>[next,...previous]);openThread(next.id);setQuery("");setFilter([]);setIdea("");
     }
     catch(error){if(generation === organizationGeneration.current)setCreateError((error as Error).message);}finally{if(generation === organizationGeneration.current)setPending(false);}
   }
@@ -360,8 +360,9 @@ function WorkspaceApp() {
                 value={idea}
                 onChange={value=>{setIdea(value);setCreateError("");}}
                 error={createError}
-                onSubmit={() => void create()}
+                onSubmit={attachmentIds => void create(attachmentIds)}
                 disabled={pending || !orgId}
+                target={orgId ? {orgId, ...(projectId ? {projectId} : {})} : null}
               />
             ) : thread ? (
               <Detail
@@ -395,7 +396,7 @@ function WorkspaceApp() {
                   const discussion = next.discussions?.at(-1);
                   if (discussion) openThread(discussion.id);
                 }}
-                onMessage={async text => { await dispatch(thread.id,"message", {text,resourceId:conversationResource(conversation)!==thread.id?conversationResource(conversation):undefined}); }}
+                onMessage={async (text, attachmentIds) => { await dispatch(thread.id,"message", {text,resourceId:conversationResource(conversation)!==thread.id?conversationResource(conversation):undefined,...(attachmentIds.length?{attachmentIds}:{})}); }}
                 onSend={async (destinationId, text) => { await dispatch(conversations.find(node=>node.id===destinationId)?.ownerId||thread.id,"forward_message", {destinationId:conversationResource(conversations.find(node=>node.id===destinationId)),text,sourceId:conversationResource(conversation)}); }}
                 currentUserId={session!.user.id}
                 projects={session!.projects.filter(project=>project.orgId===orgId)}

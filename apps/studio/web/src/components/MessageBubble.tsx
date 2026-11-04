@@ -3,7 +3,8 @@ import "./chat.css";
 
 /** One chat message: people get a bubble (`outgoing` for your own, right-aligned
  * with no visible label, as in v1); `assistant` replies render as plain prose
- * under the author label. */
+ * under the author label. `attachments` sit above the bubble, as in v1; a message
+ * of only attachments passes no children and shows no empty bubble. */
 export function MessageBubble({
   author,
   outgoing = false,
@@ -12,6 +13,7 @@ export function MessageBubble({
   actions,
   metadata,
   showAuthor = true,
+  attachments,
 }: {
   actions?: ReactNode;
   metadata?: ReactNode;
@@ -19,7 +21,8 @@ export function MessageBubble({
   author: string;
   outgoing?: boolean;
   assistant?: boolean;
-  children: ReactNode;
+  attachments?: ReactNode;
+  children?: ReactNode;
 }) {
   const name = author.replace(/\s*·\s*demo$/i, "");
   return (
@@ -32,7 +35,8 @@ export function MessageBubble({
         {showAuthor && metadata && <span className="chat-message-metadata"> · {metadata}</span>}
         {actions}
       </div>}
-      <div className="chat-message-body" dir="auto">{children}</div>
+      {attachments}
+      {children != null && children !== false && <div className="chat-message-body" dir="auto">{children}</div>}
     </article>
   );
 }

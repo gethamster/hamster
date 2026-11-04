@@ -166,6 +166,11 @@
   background: var(--hover);
 }
 .chat-composer-error { margin-top: var(--space-3); }
+/* Files dragged over the composer: the pill takes a dashed outline. */
+.chat-composer-dragging .chat-composer-bar {
+  outline: 2px dashed var(--stroke-strong);
+  outline-offset: 2px;
+}
 
 /* New thread: the conversation column. The empty view holds the composer at
    the optical centre: the bottom padding lifts it a fixed amount above true

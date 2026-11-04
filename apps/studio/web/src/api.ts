@@ -23,7 +23,8 @@ async function studioFetch(path: string, options: RequestInit) {
 }
 export async function request<T = any>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers);
-  if (options.body) headers.set('Content-Type', 'application/json');
+  // JSON is the default body; a caller sending raw bytes (a File) names its own type.
+  if (typeof options.body === 'string' && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   if (options.method && options.method !== 'GET') headers.set('X-Studio-CSRF', session?.csrfToken || '');
   const response = await studioFetch(path, { ...options, headers, credentials: 'same-origin' });
   if (!response.ok) {
@@ -38,6 +39,22 @@ export async function request<T = any>(path: string, options: RequestInit = {}):
 export const operationId = () => crypto.randomUUID();
 export function post<T = any>(path: string, body: unknown) {
   return request<T>(path, { method: 'POST', body: JSON.stringify(body) });
+}
+/** A file is uploaded to its thread, or on the new-thread page to the organization. */
+export type AttachmentTarget = { threadId: string } | { orgId: string; projectId?: string };
+export type UploadedAttachment = { id: string; name: string; mediaType: string; size: number };
+/** Sends the file's bytes as the body. */
+export async function uploadAttachment(target: AttachmentTarget, file: File): Promise<UploadedAttachment> {
+  const query = new URLSearchParams({ ...Object.fromEntries(Object.entries(target).filter(([, value]) => value)), name: file.name });
+  try {
+    return await request<UploadedAttachment>(`/api/v1/attachments?${query}`, {
+      method: 'POST', body: file, headers: { 'Content-Type': file.type || 'application/octet-stream' },
+    });
+  } catch (error) {
+    // The size cap answers before the handler runs, so it carries no message of its own.
+    if (error instanceof ApiError && error.status === 413) throw new ApiError(`${file.name} is over the 1 MB limit per message.`, 413);
+    throw error;
+  }
 }
 const pendingCommands = new Map<string,{operationId:string;expectedVersion?:number;action:string;payload:Record<string,unknown>}>();
 export async function command(id: string, version: number | undefined, action: string, payload: Record<string, unknown> = {}) {

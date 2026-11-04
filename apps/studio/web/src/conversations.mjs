@@ -8,6 +8,14 @@ const text = (value, limit = 20000) =>
 const identifier = (value) => text(value, 4000) && value.trim().length > 0;
 const resourceId = (ownerId, kind, key) =>
   `conversation:${JSON.stringify([ownerId, kind, key])}`;
+/** A sent message's files as the thread projection lists them. */
+const attachmentsOf = (value) => {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > 8 || !value.every((file) => file && identifier(file.id)
+    && identifier(file.name) && identifier(file.mediaType) && Number.isSafeInteger(file.size)))
+    throw Error("Invalid attachments");
+  return value.map(({ id, name, mediaType, size }) => ({ id, name, mediaType, size }));
+};
 
 export function decodeConversations(raw) {
   try {
@@ -41,11 +49,12 @@ export function decodeConversations(raw) {
       )
         throw Error("Invalid object");
       const messages = node.messages.map((message) => {
+        const attachments = message ? attachmentsOf(message.attachments) : undefined;
         if (
           !message ||
           !identifier(message.author) ||
           !text(message.text) ||
-          !message.text.trim()
+          (!message.text.trim() && !attachments?.length)
         )
           throw Error("Invalid message");
         const result = { author: message.author, text: message.text };
@@ -55,6 +64,7 @@ export function decodeConversations(raw) {
             result[key] = message[key];
           }
         }
+        if (attachments?.length) result.attachments = attachments;
         return result;
       });
       const recordIds = node.recordIds ?? (object ? [object.recordId] : []);
@@ -189,8 +199,8 @@ function resourceSpecs(item) {
   );
 }
 /** A server thread message keeps its identity, author id and time (for keys,
- * alignment and order) and its forwarding address (for the "From …" link). */
-function workflowMessage({ id, authorId, author, text, at, sourceId, destinationId, deliveryId }) {
+ * alignment and order), its forwarding address (for the "From …" link) and its files. */
+function workflowMessage({ id, authorId, author, text, at, sourceId, destinationId, deliveryId, attachments }) {
   return {
     ...(id ? { id } : {}),
     ...(authorId ? { authorId } : {}),
@@ -198,6 +208,7 @@ function workflowMessage({ id, authorId, author, text, at, sourceId, destination
     text,
     ...(at ? { at } : {}),
     ...(sourceId && destinationId && deliveryId ? { sourceId, destinationId, deliveryId } : {}),
+    ...(attachments?.length ? { attachments } : {}),
   };
 }
 /** @param {string | null} [parentId] */

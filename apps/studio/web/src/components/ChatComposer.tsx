@@ -3,14 +3,16 @@ import {
   useImperativeHandle,
   useLayoutEffect,
   useRef,
+  useState,
   type ReactNode,
   type Ref,
   type TextareaHTMLAttributes,
 } from "react";
 import { TEXT_LIMIT_BYTES } from "../text-limit.mjs";
+import { ATTACHMENT_ACCEPT } from "../attachments.mjs";
 import { ActionMenuContent } from "./ActionMenuContent";
 import { Menu } from "@base-ui/react/menu";
-import { Plus } from "lucide-react";
+import { Plus, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { shouldSubmitOnEnter } from "../composer-keyboard.mjs";
 import { FieldShell, FieldSubmit } from "./FieldShell";
@@ -36,6 +38,12 @@ type ChatComposerProps = {
   recoveryAction?: { label: string; onSelect: () => void };
   /** Compact controls (e.g. a project picker) placed beside `+`; on narrow screens they drop under the text. */
   controls?: ReactNode;
+  /** Files picked from `+` → Upload files, pasted, or dropped on the composer. */
+  onFiles?: (files: File[]) => void;
+  /** Pending attachments, shown above the text. */
+  attachments?: ReactNode;
+  /** Lets a message of only attachments send with empty text. */
+  canSubmitEmpty?: boolean;
 };
 
 export function ChatComposer({
@@ -53,7 +61,13 @@ export function ChatComposer({
   error,
   recoveryAction,
   controls,
+  onFiles,
+  attachments,
+  canSubmitEmpty = false,
 }: ChatComposerProps) {
+  const filePicker = useRef<HTMLInputElement>(null);
+  const [dragging, setDragging] = useState(false);
+  const ready = canSubmitEmpty || !!value.trim();
   const input = useRef<HTMLTextAreaElement>(null);
   const focusAfterSubmit = useRef(false);
   const focusFrame = useRef<number | undefined>(undefined);
@@ -120,7 +134,7 @@ export function ChatComposer({
     observer.observe(textarea);
     return () => observer.disconnect();
   }, [value]);
-  const addMenu = actions.length > 0 && (
+  const addMenu = (actions.length > 0 || onFiles) && (
     <Menu.Root modal={false}>
       <Menu.Trigger
         render={
@@ -137,6 +151,15 @@ export function ChatComposer({
         <Plus size={16} aria-hidden="true" />
       </Menu.Trigger>
       <ActionMenuContent label="Add to thread">
+        {onFiles && (
+          <Menu.Item
+            className="action-menu-item"
+            onClick={() => filePicker.current?.click()}
+          >
+            <Upload size={16} aria-hidden="true" />
+            <span>Upload files</span>
+          </Menu.Item>
+        )}
         {actions.map((action) => (
           <Menu.Item
             key={action.label}
@@ -150,22 +173,59 @@ export function ChatComposer({
       </ActionMenuContent>
     </Menu.Root>
   );
+  const hasFiles = (transfer: DataTransfer | null) => !!transfer && Array.from(transfer.types).includes("Files");
   return (
     <form
-      className="chat-composer"
+      className={`chat-composer${dragging ? " chat-composer-dragging" : ""}`}
       onSubmit={(event) => {
         event.preventDefault();
-        if (!disabled && !submitDisabled && !recoveryAction && value.trim()) {
+        if (!disabled && !submitDisabled && !recoveryAction && ready) {
           focusAfterSubmit.current = true;
           if (focusFrame.current !== undefined) cancelAnimationFrame(focusFrame.current);
           focusFrame.current = requestAnimationFrame(restoreInputFocus);
           onSubmit();
         }
       }}
+      onPaste={onFiles && ((event) => {
+        const files = Array.from(event.clipboardData.files);
+        if (!files.length || disabled) return;
+        event.preventDefault();
+        onFiles(files);
+      })}
+      onDragOver={onFiles && ((event) => {
+        if (!hasFiles(event.dataTransfer) || disabled) return;
+        event.preventDefault();
+        setDragging(true);
+      })}
+      onDragLeave={onFiles && ((event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
+      })}
+      onDrop={onFiles && ((event) => {
+        setDragging(false);
+        if (!hasFiles(event.dataTransfer) || disabled) return;
+        event.preventDefault();
+        onFiles(Array.from(event.dataTransfer.files));
+      })}
     >
+      {onFiles && (
+        <input
+          ref={filePicker}
+          type="file"
+          multiple
+          hidden
+          accept={ATTACHMENT_ACCEPT}
+          aria-label="Upload files"
+          onChange={(event) => {
+            const files = Array.from(event.currentTarget.files ?? []);
+            event.currentTarget.value = "";
+            if (files.length) onFiles(files);
+          }}
+        />
+      )}
       {suggestions && (
         <div className="chat-composer-suggestions">{suggestions}</div>
       )}
+      {attachments}
       <FieldShell className="chat-composer-bar">
         {controls ? (
           <div className="chat-composer-controls">
@@ -201,7 +261,8 @@ export function ChatComposer({
                   isComposing: event.nativeEvent.isComposing,
                   keyCode: event.nativeEvent.keyCode,
                 },
-                value,
+                // Files alone are a message too: Enter sends them with empty text.
+                canSubmitEmpty ? "files" : value,
               )
             ) {
               event.preventDefault();
@@ -209,7 +270,7 @@ export function ChatComposer({
             }
           }}
         />
-        <FieldSubmit label={submitLabel} disabled={disabled || submitDisabled || !!recoveryAction || !value.trim()} />
+        <FieldSubmit label={submitLabel} disabled={disabled || submitDisabled || !!recoveryAction || !ready} />
       </FieldShell>
       {hint && (
         <span id={hintId} className="sr-only">

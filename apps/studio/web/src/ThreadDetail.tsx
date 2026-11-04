@@ -31,6 +31,8 @@ import {
 import { Panel, ReorderablePanels, useStackedPanes } from "./components/ReorderablePanels";
 import { usePageScrollReset } from "./components/PageShell";
 import { ChatComposer } from "./components/ChatComposer";
+import { ComposerAttachments, useComposerAttachments } from "./components/ComposerAttachments";
+import { MessageAttachments, type MessageAttachment } from "./components/MessageAttachments";
 import { handleListboxKey } from "./components/listbox-keys";
 import { MessageBubble } from "./components/MessageBubble";
 import { sameMessageAuthor } from "./message-author.mjs";
@@ -111,6 +113,7 @@ export function Detail({
       sourceId?: string;
       destinationId?: string;
       deliveryId?: string;
+      attachments?: MessageAttachment[];
     }[];
     handoff: string;
   };
@@ -118,7 +121,7 @@ export function Detail({
   onOpenThread: (id: string) => void;
   onCreateChild: (title: string, handoff: string) => Promise<void>;
   onSend: (destinationId: string, text: string) => Promise<void>;
-  onMessage: (text: string) => Promise<void>;
+  onMessage: (text: string, attachmentIds: string[]) => Promise<void>;
   onOpenRecord: (kind: string, id: string, updated?: Thread) => void;
   thread: Thread;
   command: ThreadCommand;
@@ -162,6 +165,8 @@ export function Detail({
           : conversation.parentId === null && homeArtifactId ? "artifacts" : "conversation";
   const { view: storedView, setView, draft, setDraft, scrollRef, recordId, setRecordId } =
     useThreadViewState<View>(conversation.id, defaultView);
+  // Files for this conversation's next message upload to the thread as they are attached.
+  const files = useComposerAttachments({ threadId: thread.id }, conversation.id);
   const view = normalizeThreadView(storedView, thread.revision) as View;
   useEffect(() => { if (storedView !== view) setView(view); }, [storedView, view, setView]);
   useEffect(() => {
@@ -262,12 +267,12 @@ export function Detail({
     if(pending)return;
     setPending(true);
     try {
-      if(action === "message") await onMessage(draft);
+      if(action === "message") await onMessage(draft, files.ids);
       else {
         if(action === "revise" && !currentPrototype?.commit)throw new Error("This preview is unavailable for revision.");
         await command(action === "revise" ? "feedback" : action, action === "revise" ? {text:draft,commit:currentPrototype.commit} : {text:draft});
       }
-      if(action === "message")setDraft("");
+      if(action === "message"){setDraft("");files.clear();}
       setError("");if(next)setView(next);
     } catch(error){setError((error as Error).message);}finally{setPending(false);}
   }
@@ -276,7 +281,8 @@ export function Detail({
       const source = m.sourceId
         ? conversations.find((node) => node.id === m.sourceId)?.title
         : m.author;
-      return `${source || m.author}: ${m.text}`;
+      const names = (m.attachments ?? []).map((file) => `[file: ${file.name}]`);
+      return `${source || m.author}: ${[m.text, ...names].filter(Boolean).join("\n")}`;
     })
     .join("\n\n");
   const context = [
@@ -384,14 +390,16 @@ export function Detail({
                           : m.author === "You"
                     }
                     actions={
-                      <ThreadMessageAction
+                      m.text.trim() ? <ThreadMessageAction
                         currentId={conversation.id}
                         nodes={conversations}
                         text={m.text}
                         onSend={onSend}
-                      />
+                      /> : undefined
                     }
+                    attachments={m.attachments?.length ? <MessageAttachments files={m.attachments} /> : undefined}
                   >
+                    {m.text.trim() || m.sourceId || m.files?.length ? <>
                     {m.sourceId && (
                       <button
                         className="thread-message-link"
@@ -436,6 +444,7 @@ export function Detail({
                       files={m.files || []}
                       onOpen={(id) => onOpenRecord("artifact", id)}
                     />
+                    </> : undefined}
                   </MessageBubble>
                   </Fragment>
                 ),
@@ -447,6 +456,10 @@ export function Detail({
             <PageContent width="conversation" className="conversation-composer">
             {agentError && <p role="alert">{agentError}</p>}
             <ChatComposer
+              onFiles={files.attach}
+              attachments={<ComposerAttachments items={files.items} onRemove={files.remove} />}
+              canSubmitEmpty={files.items.length > 0 && files.canSend(draft)}
+              submitDisabled={files.busy}
               actions={[
                 {
                   label: "Add people",
