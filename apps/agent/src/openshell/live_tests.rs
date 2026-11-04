@@ -4,11 +4,13 @@ use crate::openshell::{
     backend::OpenShellBackend,
     config::{Config, Context},
     rpc::Rpc,
+    runtime::Runtime,
 };
 use adam::{
-    BoxError, SandboxBackend, SandboxBackendCreateInput, SandboxBackendPrewarmInput,
-    SandboxBackendRuntimeContext, SandboxDeleteOptions, SandboxReadTextFileOptions,
-    SandboxRemovePathOptions, SandboxSeedFile, SandboxSession, SandboxSpawnOptions,
+    BoxError, SandboxBackend, SandboxBackendCreateInput, SandboxBackendHandle,
+    SandboxBackendPrewarmInput, SandboxBackendRuntimeContext, SandboxBackendSessionState,
+    SandboxDeleteOptions, SandboxProcess, SandboxReadTextFileOptions, SandboxRemovePathOptions,
+    SandboxSeedFile, SandboxSession, SandboxSpawnOptions,
 };
 use bytes::Bytes;
 use futures::{StreamExt, TryStreamExt};
@@ -31,9 +33,13 @@ fn require(condition: bool, message: &str) -> Result<(), BoxError> {
 }
 
 #[tokio::test]
-#[ignore = "requires production sandbox-access, real OpenShell/Kata, scoped credentials and SYSTEM_TEST_OPENSHELL_SESSION_OPTIONS"]
+#[ignore = "requires configured normal and Docker runtimes, real sandbox-access/OpenShell, scoped credentials and SYSTEM_TEST_OPENSHELL_SESSION_OPTIONS"]
 async fn live_system_backend_uses_real_gateway_and_kata() -> Result<(), BoxError> {
     let config = Arc::new(Config::from_env()?);
+    require(
+        config.runtime == Runtime::Standard && config.docker.is_some(),
+        "the dual-runtime smoke requires a configured normal default and Docker catalog",
+    )?;
     let options: serde_json::Value =
         serde_json::from_str(&std::env::var("SYSTEM_TEST_OPENSHELL_SESSION_OPTIONS")?)?;
     let context = Context::parse(&options)?;
@@ -57,49 +63,70 @@ async fn live_system_backend_uses_real_gateway_and_kata() -> Result<(), BoxError
     let handle = backend
         .create(SandboxBackendCreateInput {
             template_key: Some(key.clone()),
-            session_key: key,
+            session_key: key.clone(),
             existing_metadata: None,
             tags: None,
-            runtime_context,
+            runtime_context: runtime_context.clone(),
         })
         .await?;
+    let mut source_name = None;
     let result: Result<(), BoxError> = async {
         let session = handle.use_session(Some(options.clone())).await?;
+        let normal = handle.capture_state().await?;
+        require(normal.metadata.get("runtime") == Some(&serde_json::json!("standard")), "new sandbox did not select the normal runtime")?;
+        require(normal.metadata.get("image") == Some(&serde_json::json!(config.image)), "normal sandbox used another image")?;
+        source_name = Some(identity(&normal)?.0.to_owned());
         exercise_files(session.as_ref()).await?;
         exercise_processes(session.as_ref()).await?;
+        let help = session.run(SandboxSpawnOptions::shell("echo docker && docker --help >/dev/null && docker --version && docker compose version && docker-compose --version && test ! -S /var/run/docker.sock")).await?;
+        require(help.exit_code == 0, "Docker help/version needs a daemon or normal sandbox has a Docker socket")?;
+        same_sandbox(handle.as_ref(), &normal).await?;
+        passed("normal_files_shell_and_docker_help_without_promotion");
+
+        let preview_process = normal_preview(session.as_ref()).await?;
+        let (name, id) = identity(&normal)?;
+        exercise_preview(config.clone(), context.clone(), name, id, b"system-normal-preview").await?;
+        same_sandbox(handle.as_ref(), &normal).await?;
+        passed("normal_preview_without_promotion");
+        prepare_transfer(session.as_ref()).await?;
+
+        let interrupted = session.run(SandboxSpawnOptions::shell(
+            "/sandbox/dogfood/promotion-probe.sh"
+        )).await?;
+        require(interrupted.exit_code == 125 && interrupted.stdout.contains("BEFORE_DOCKER") && interrupted.stderr.contains("not replayed"), "first daemon command was not reported interrupted after promotion")?;
+        let promoted = handle.capture_state().await?;
+        require(promoted.metadata.get("runtime") == Some(&serde_json::json!("docker")), "Docker request did not switch runtime")?;
+        let (target_name, target_id) = identity(&promoted)?;
+        require((target_name, target_id) != identity(&normal)?, "promotion retained the source sandbox identity")?;
+        require(session.read_binary_file("dogfood/promotion-attempts").await? == Some(Bytes::from_static(b"before\n")), "interrupted command was replayed or continued past Docker")?;
+        verify_transfer(session.as_ref()).await?;
+        passed("docker_request_interrupts_once_and_preserves_workspace");
+        let _ = tokio::time::timeout(Duration::from_secs(15), preview_process.wait()).await;
+        require(exercise_preview(config.clone(), context.clone(), name, id, b"system-normal-preview").await.is_err(), "stale source preview still accepts connections")?;
+
+        // This is a fresh command chosen after the interruption, never an automatic replay.
         exercise_docker(session.as_ref()).await?;
+        let docker_config = Arc::new(config.for_runtime(Runtime::Docker)?);
+        exercise_preview(docker_config, context.clone(), target_name, target_id, b"system-dogfood-preview").await?;
+        same_sandbox(handle.as_ref(), &promoted).await?;
         if config.network_profile.is_some() {
             network::exercise_managed_network(session.as_ref()).await?;
         }
-        let state = handle.capture_state().await?;
-        let name = state
-            .metadata
-            .get("name")
-            .and_then(serde_json::Value::as_str)
-            .ok_or("missing sandbox name")?;
-        let id = state
-            .metadata
-            .get("id")
-            .and_then(serde_json::Value::as_str)
-            .ok_or("missing sandbox identity")?;
-        exercise_preview(config.clone(), context.clone(), name, id).await?;
         let marker = uuid::Uuid::new_v4().to_string();
-        session
-            .write_text_file("dogfood/restart-marker", marker.clone())
-            .await?;
+        session.write_text_file("dogfood/restart-marker", marker.clone()).await?;
         handle.stop().await?;
-        let session = handle.use_session(Some(options)).await?;
-        require(
-            session
-                .read_text_file(SandboxReadTextFileOptions {
-                    path: "dogfood/restart-marker".into(),
-                    ..Default::default()
-                })
-                .await?
-                == Some(marker),
-            "fresh restart marker did not persist",
-        )?;
-        passed("stop_start_fresh_file_persistence");
+        let restored = backend.create(SandboxBackendCreateInput {
+            template_key: Some(key.clone()), session_key: key.clone(),
+            existing_metadata: Some(promoted.metadata.clone()), tags: None,
+            runtime_context: runtime_context.clone(),
+        }).await?;
+        let resumed = restored.use_session(Some(options.clone())).await?;
+        require(resumed.read_text_file(SandboxReadTextFileOptions {
+            path: "dogfood/restart-marker".into(), ..Default::default()
+        }).await? == Some(marker), "fresh restart marker did not persist")?;
+        verify_transfer(resumed.as_ref()).await?;
+        same_sandbox(restored.as_ref(), &promoted).await?;
+        passed("captured_docker_runtime_restores_same_generation");
         Ok(())
     }
     .await;
@@ -121,16 +148,156 @@ async fn live_system_backend_uses_real_gateway_and_kata() -> Result<(), BoxError
         .get("name")
         .and_then(serde_json::Value::as_str)
         .ok_or("missing deleted sandbox name")?;
-    let rpc = Rpc::connect(config, context).await?;
+    let mut rpc = Rpc::connect(config, context).await?;
+    rpc.runtime = None;
     tokio::time::timeout(Duration::from_secs(60), async {
-        while rpc.find(name).await?.is_some() {
+        while rpc.find(name).await?.is_some()
+            || match source_name.as_deref() {
+                Some(source) if source != name => rpc.find(source).await?.is_some(),
+                _ => false,
+            }
+        {
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
         Ok::<(), BoxError>(())
     })
     .await??;
-    passed("delete_and_gateway_absence");
+    passed("delete_source_and_destination_gateway_absence");
     Ok(())
+}
+
+fn identity(state: &SandboxBackendSessionState) -> Result<(&str, &str), BoxError> {
+    Ok((
+        state
+            .metadata
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("sandbox name missing")?,
+        state
+            .metadata
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("sandbox identity missing")?,
+    ))
+}
+
+async fn same_sandbox(
+    handle: &dyn SandboxBackendHandle,
+    expected: &SandboxBackendSessionState,
+) -> Result<(), BoxError> {
+    let observed = handle.capture_state().await?;
+    require(
+        identity(&observed)? == identity(expected)?
+            && observed.metadata.get("runtime") == expected.metadata.get("runtime"),
+        "operation unexpectedly changed sandbox runtime or generation",
+    )
+}
+
+async fn normal_preview(session: &dyn SandboxSession) -> Result<Box<dyn SandboxProcess>, BoxError> {
+    let process = session.spawn(SandboxSpawnOptions {
+        cmd: "python3".into(), args: vec!["-u".into(), "-c".into(), r#"
+import socket
+server = socket.socket()
+server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+server.bind(('127.0.0.1', 8080))
+server.listen()
+print('SYSTEM_NORMAL_PREVIEW_READY', flush=True)
+while True:
+    client, _ = server.accept()
+    client.recv(4096)
+    body = b'system-normal-preview'
+    client.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: ' + str(len(body)).encode() + b'\r\nConnection: close\r\n\r\n' + body)
+    client.close()
+"#.into()], ..Default::default()
+    }).await?;
+    process.close_stdin().await?;
+    let mut output = process.stdout();
+    let ready = tokio::time::timeout(Duration::from_secs(15), async {
+        let mut bytes = Vec::new();
+        while let Some(chunk) = output.next().await {
+            bytes.extend(chunk?);
+            require(
+                bytes.len() <= 4096,
+                "normal preview returned unexpected output",
+            )?;
+            if bytes.ends_with(b"SYSTEM_NORMAL_PREVIEW_READY\n") {
+                return Ok::<(), BoxError>(());
+            }
+        }
+        Err("normal preview stopped before readiness".into())
+    })
+    .await?;
+    drop(output);
+    ready?;
+    Ok(process)
+}
+
+async fn prepare_transfer(session: &dyn SandboxSession) -> Result<(), BoxError> {
+    let prepared = session
+        .run(SandboxSpawnOptions::shell(
+            r#"
+set -eu
+mkdir -p /sandbox/dogfood/repository
+cd /sandbox/dogfood/repository
+git init --quiet
+printf 'committed\n' > tracked.txt
+git add tracked.txt
+git -c user.name='Smoke' -c user.email='smoke@example.invalid' commit --quiet -m initial
+printf 'uncommitted\n' > tracked.txt
+printf 'hidden\n' > .hidden
+printf '#!/bin/sh\nprintf executable-preserved\n' > executable.sh
+chmod 755 executable.sh
+git rev-parse HEAD > /sandbox/dogfood/expected-head
+git status --porcelain --untracked-files=all > /sandbox/dogfood/expected-status
+cat > /sandbox/dogfood/promotion-probe.sh <<'PROBE'
+#!/bin/sh
+printf 'before\n' >> /sandbox/dogfood/promotion-attempts
+printf BEFORE_DOCKER
+docker info
+printf 'after\n' >> /sandbox/dogfood/promotion-attempts
+PROBE
+chmod 755 /sandbox/dogfood/promotion-probe.sh
+"#,
+        ))
+        .await?;
+    require(
+        prepared.exit_code == 0,
+        "could not prepare Git/workspace preservation probe",
+    )
+}
+
+async fn verify_transfer(session: &dyn SandboxSession) -> Result<(), BoxError> {
+    require(
+        session.read_binary_file("dogfood/seed.txt").await?
+            == Some(Bytes::from_static(b"system-seed\n")),
+        "seed was lost during promotion",
+    )?;
+    require(
+        session
+            .read_binary_file("dogfood/repository/.hidden")
+            .await?
+            == Some(Bytes::from_static(b"hidden\n")),
+        "hidden file was lost during promotion",
+    )?;
+    let verified = session
+        .run(SandboxSpawnOptions::shell(
+            r#"
+set -eu
+cd /sandbox/dogfood/repository
+test "$(git rev-parse HEAD)" = "$(cat /sandbox/dogfood/expected-head)"
+git status --porcelain --untracked-files=all > /sandbox/dogfood/actual-status
+cmp /sandbox/dogfood/expected-status /sandbox/dogfood/actual-status
+test "$(cat tracked.txt)" = uncommitted
+test "$(stat -c %a executable.sh)" = 755
+test "$(./executable.sh)" = executable-preserved
+printf SYSTEM_TRANSFER_OK
+"#,
+        ))
+        .await?;
+    require(
+        verified.exit_code == 0 && verified.stdout.contains("SYSTEM_TRANSFER_OK"),
+        "Git state, uncommitted files or executable modes changed during promotion",
+    )
 }
 
 async fn exercise_files(session: &dyn SandboxSession) -> Result<(), BoxError> {
@@ -246,8 +413,10 @@ async fn exercise_preview(
     context: Context,
     name: &str,
     id: &str,
+    expected: &[u8],
 ) -> Result<(), BoxError> {
     let mut rpc = Rpc::connect(config, context).await?;
+    rpc.runtime = None;
     let observed = rpc.find(name).await?.ok_or("live sandbox missing")?;
     rpc.verify(&observed, name, Some(id))?;
     rpc.sandbox_id = Some(id.into());
@@ -268,7 +437,7 @@ async fn exercise_preview(
     })
     .await??;
     require(
-        preview.starts_with(b"HTTP/1.1 200 OK") && preview.ends_with(b"system-dogfood-preview"),
+        preview.starts_with(b"HTTP/1.1 200 OK") && preview.ends_with(expected),
         "preview response mismatch",
     )?;
     passed("authorized_gateway_preview");

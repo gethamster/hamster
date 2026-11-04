@@ -337,3 +337,87 @@ async fn committed_source_cleanup_verifies_absence_and_clears_its_record() {
     assert!(observed.deleted.lock().unwrap().contains(&source.name));
     server.abort();
 }
+
+#[tokio::test]
+async fn interrupted_transfer_reuses_recorded_target_workload_after_catalog_update() {
+    let observed = Arc::new(Observed::default());
+    observed.fail_import.store(true, Ordering::SeqCst);
+    let (mut source, _root, _identity, server) = source(observed.clone()).await;
+    let original = source
+        .config
+        .for_runtime(Runtime::Docker)
+        .unwrap()
+        .workload();
+    let command = uuid::Uuid::new_v4().to_string();
+    assert!(source.request(&command).await.is_err());
+    let mut updated = (*source.config).clone();
+    let docker = updated.docker.as_mut().unwrap();
+    docker.image = format!("registry.invalid/new@sha256:{}", "b".repeat(64));
+    docker.version = "2".into();
+    source.config = Arc::new(updated);
+    assert!(source.request(&command).await.unwrap());
+    assert_eq!(
+        source.state.active.get().unwrap().config.workload(),
+        original
+    );
+    assert_eq!(observed.creates.load(Ordering::SeqCst), 1);
+    assert_eq!(observed.imports.load(Ordering::SeqCst), 2);
+    server.abort();
+}
+
+#[tokio::test]
+async fn restored_workload_requires_original_gateway_identity_and_never_recreates() {
+    let observed = Arc::new(Observed::default());
+    let (source, _root, _identity, server) = source(observed.clone()).await;
+    let old = source.config.for_runtime(Runtime::Docker).unwrap();
+    // Legacy metadata has no runtime. It still selects Docker and the recorded tuple.
+    let metadata = serde_json::to_value(old.workload())
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .clone();
+    let mut current = (*source.config).clone();
+    current.image = format!("registry.invalid/new@sha256:{}", "b".repeat(64));
+    current.workload_template = "new-standard".into();
+    current.template_version = "2".into();
+    current.docker.as_mut().unwrap().version = "3".into();
+    let restored = Arc::new(current.restore_workload(&metadata).unwrap());
+    assert_eq!(restored.runtime, Runtime::Docker);
+    assert_eq!(restored.workload(), old.workload());
+    let remote = Remote::new(
+        restored.clone(),
+        source.name.clone(),
+        Some(source.id.clone()),
+    );
+    admit_restored(&remote, &source.rpc.context).await.unwrap();
+    assert_eq!(remote.id().await.unwrap(), source.id);
+    let replaced = Remote::new(
+        restored.clone(),
+        source.name.clone(),
+        Some(uuid::Uuid::new_v4().to_string()),
+    );
+    assert!(
+        admit_restored(&replaced, &source.rpc.context)
+            .await
+            .is_err()
+    );
+    let mut wrong_provenance = (*restored).clone();
+    wrong_provenance.template_version = "unexpected".into();
+    let changed = Remote::new(
+        Arc::new(wrong_provenance),
+        source.name.clone(),
+        Some(source.id.clone()),
+    );
+    assert!(admit_restored(&changed, &source.rpc.context).await.is_err());
+    observed.deleted.lock().unwrap().insert(source.name.clone());
+    let missing = Remote::new(restored, source.name.clone(), Some(source.id.clone()));
+    assert!(admit_restored(&missing, &source.rpc.context).await.is_err());
+    assert_eq!(observed.creates.load(Ordering::SeqCst), 0);
+    server.abort();
+}
+
+async fn admit_restored(remote: &Remote, context: &Context) -> Result<()> {
+    remote
+        .admit_restored_network(context.clone(), Profile::empty(), Profile::empty())
+        .await
+}

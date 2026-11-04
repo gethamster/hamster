@@ -1,6 +1,6 @@
 //! One-way, recoverable replacement of a normal tool sandbox with its Docker runtime.
 use super::{
-    config::{Config, Context},
+    config::{Config, Context, Workload},
     network_profile::Profile,
     rpc::Rpc,
     runtime::Runtime,
@@ -46,6 +46,7 @@ struct Intent {
     context: Context,
     target_name: String,
     target_id: Option<String>,
+    target_workload: Workload,
     operation: String,
     committed: bool,
 }
@@ -105,6 +106,13 @@ pub(super) fn restore(
         .and_then(Value::as_str)
         .context("sandbox name missing")?;
     if name == intent.target_name {
+        ensure!(
+            previous.get("id").and_then(Value::as_str) == intent.target_id.as_deref()
+                && previous.get("identity") == Some(&serde_json::to_value(&intent.context)?)
+                && previous.get("runtime") == Some(&json!(Runtime::Docker))
+                && config.restore_workload(previous)?.workload() == intent.target_workload,
+            "promotion target identity changed"
+        );
         return Ok(());
     }
     ensure!(
@@ -113,7 +121,7 @@ pub(super) fn restore(
             && previous.get("identity") == Some(&serde_json::to_value(&intent.context)?),
         "promotion source identity changed"
     );
-    let target = config.for_runtime(Runtime::Docker)?;
+    let target = config.with_workload(Runtime::Docker, &intent.target_workload)?;
     previous.insert("origin_name".into(), json!(origin));
     previous.insert("name".into(), json!(intent.target_name));
     previous.insert(
@@ -206,6 +214,7 @@ impl Source {
                     context: self.rpc.context.clone(),
                     target_name: format!("d{}", &format!("{hash:x}")[..18]),
                     target_id: None,
+                    target_workload: self.config.for_runtime(Runtime::Docker)?.workload(),
                     operation: uuid::Uuid::new_v4().to_string(),
                     committed: false,
                 };
@@ -213,7 +222,10 @@ impl Source {
                 intent
             }
         };
-        let target_config = Arc::new(self.config.for_runtime(Runtime::Docker)?);
+        let target_config = Arc::new(
+            self.config
+                .with_workload(Runtime::Docker, &intent.target_workload)?,
+        );
         let mut target = Remote::new(
             target_config,
             intent.target_name.clone(),
@@ -389,6 +401,7 @@ mod tests {
             context: context.clone(),
             target_name: "target".into(),
             target_id: Some(uuid::Uuid::new_v4().to_string()),
+            target_workload: config.for_runtime(Runtime::Docker).unwrap().workload(),
             operation: uuid::Uuid::new_v4().to_string(),
             committed: false,
         };
@@ -418,6 +431,23 @@ mod tests {
         let once = previous.clone();
         restore(&config, "source", &mut previous).unwrap();
         assert_eq!(previous, once);
+    }
+
+    #[test]
+    fn committed_transfer_keeps_target_pins_after_catalog_update() {
+        let (_root, mut config, mut intent, mut previous) = fixture();
+        intent.committed = true;
+        write(&path(&config, "source"), &intent).unwrap();
+        config.docker.as_mut().unwrap().image =
+            format!("registry.invalid/new@sha256:{}", "b".repeat(64));
+        config.docker.as_mut().unwrap().version = "3".into();
+        restore(&config, "source", &mut previous).unwrap();
+        let restored = config.restore_workload(&previous).unwrap();
+        assert_eq!(restored.workload(), intent.target_workload);
+        assert_ne!(restored.image, config.docker.as_ref().unwrap().image);
+        restore(&config, "source", &mut previous).unwrap();
+        previous.insert("id".into(), json!(uuid::Uuid::new_v4().to_string()));
+        assert!(restore(&config, "source", &mut previous).is_err());
     }
 
     #[test]

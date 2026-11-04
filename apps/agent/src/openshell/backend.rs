@@ -124,12 +124,7 @@ impl SandboxBackend for OpenShellBackend {
                 super::promotion::restore(&selected, &origin, previous)?;
             }
             if let Some(previous) = &previous {
-                let runtime: super::runtime::Runtime = previous
-                    .get("runtime")
-                    .map(|value| serde_json::from_value(value.clone()))
-                    .transpose()?
-                    .unwrap_or_default();
-                selected = selected.for_runtime(runtime)?;
+                selected = selected.restore_workload(previous)?;
             }
             let config = Arc::new(selected);
             let name = previous
@@ -138,16 +133,15 @@ impl SandboxBackend for OpenShellBackend {
                 .and_then(Value::as_str)
                 .unwrap_or(&origin)
                 .to_owned();
-            if name != origin {
-                if !(previous
+            if name != origin
+                && !(previous
                     .as_ref()
                     .and_then(|p| p.get("origin_name"))
                     .and_then(Value::as_str)
                     == Some(origin.as_str())
                     && config.runtime == super::runtime::Runtime::Docker)
-                {
-                    return Err(BoxError::from("sandbox origin changed"));
-                }
+            {
+                return Err(BoxError::from("sandbox origin changed"));
             }
             let mut expected_id = None;
             let mut restored_identity = None;
@@ -155,10 +149,7 @@ impl SandboxBackend for OpenShellBackend {
                 for (field, expected) in [
                     ("name", json!(name)),
                     ("workspace", json!(config.workspace)),
-                    ("image", json!(config.image)),
                     ("template", json!(input.template_key)),
-                    ("workload_template", json!(config.workload_template)),
-                    ("template_version", json!(config.template_version)),
                 ] {
                     if previous.get(field) != Some(&expected) {
                         return Err(Box::new(adam::SandboxSessionStateIncompatibleError {

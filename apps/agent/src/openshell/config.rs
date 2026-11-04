@@ -4,13 +4,15 @@ use adam::SandboxSessionContext;
 use adam_protocol::AuthAttributeValue;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::{env, path::PathBuf};
 use url::Url;
 
-#[derive(Clone)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Workload {
+    #[serde(rename = "workload_template")]
     pub template: String,
+    #[serde(rename = "template_version")]
     pub version: String,
     pub image: String,
 }
@@ -80,6 +82,35 @@ impl Config {
         value.runtime = runtime;
         Ok(value)
     }
+    pub(super) fn workload(&self) -> Workload {
+        Workload {
+            template: self.workload_template.clone(),
+            version: self.template_version.clone(),
+            image: self.image.clone(),
+        }
+    }
+
+    pub(super) fn with_workload(&self, runtime: Runtime, workload: &Workload) -> Result<Self> {
+        let mut restored = self.clone();
+        restored.runtime = runtime;
+        restored.workload_template.clone_from(&workload.template);
+        restored.template_version.clone_from(&workload.version);
+        restored.image.clone_from(&workload.image);
+        restored.validate()?;
+        Ok(restored)
+    }
+
+    /// Reattach with the recorded immutable workload; transport and authority stay operator-owned.
+    pub(super) fn restore_workload(&self, metadata: &Map<String, Value>) -> Result<Self> {
+        let runtime = metadata
+            .get("runtime")
+            .map(|value| serde_json::from_value(value.clone()))
+            .transpose()?
+            .unwrap_or_default();
+        let workload: Workload = serde_json::from_value(Value::Object(metadata.clone()))?;
+        self.with_workload(runtime, &workload)
+    }
+
     pub fn validate(&self) -> Result<()> {
         if let Some(profile) = &self.network_profile {
             profile.canonical()?;
@@ -327,4 +358,53 @@ pub fn confined_path(path: &str) -> Result<String> {
         "sandbox path is outside the workspace"
     );
     Ok(resolved)
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+
+    #[test]
+    fn restore_retains_recorded_workload_and_operator_transport() {
+        let old = Config::fixture();
+        let mut metadata = serde_json::to_value(old.workload())
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .clone();
+        metadata.insert("endpoint".into(), json!("https://untrusted.invalid"));
+        let mut current = old.clone();
+        current.runtime = Runtime::Standard;
+        current.image = format!("registry.invalid/new@sha256:{}", "b".repeat(64));
+        current.workload_template = "new-template".into();
+        current.template_version = "2".into();
+        let restored = current.restore_workload(&metadata).unwrap();
+        assert_eq!(restored.runtime, Runtime::Docker);
+        assert_eq!(restored.workload(), old.workload());
+        assert_eq!(restored.endpoint, current.endpoint);
+        assert_eq!(restored.identity_file, current.identity_file);
+        assert_eq!(restored.workspace, current.workspace);
+        // Restoring does not change the catalog used to create a new session.
+        assert_eq!(current.template_version, "2");
+        metadata.insert("runtime".into(), json!("standard"));
+        assert_eq!(
+            current.restore_workload(&metadata).unwrap().runtime,
+            Runtime::Standard
+        );
+    }
+
+    #[test]
+    fn restore_rejects_unpinned_or_incomplete_workloads() {
+        let current = Config::fixture();
+        let mut metadata = serde_json::to_value(current.workload())
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .clone();
+        metadata.insert("image".into(), json!("registry.invalid/guest:latest"));
+        assert!(current.restore_workload(&metadata).is_err());
+        metadata.insert("image".into(), json!(current.image));
+        metadata.remove("template_version");
+        assert!(current.restore_workload(&metadata).is_err());
+    }
 }

@@ -86,7 +86,12 @@ runtimes behind the same authenticated sandbox-access endpoint. `standard` uses 
 normal OpenShell driver; `docker` uses the Kata adapter. The requested runtime is an
 authenticated routing input, never a caller-supplied gateway URL. Stored runtime and
 sandbox identities continue to govern execution, preview forwarding and cleanup.
-Records written before runtime selection remain on `docker`.
+Records written before runtime selection remain on `docker`. The tool backend
+restores each generation's recorded image and workload-template version after a
+catalog update, verifying them against its existing gateway UUID and provenance.
+Promotion records pin the destination workload before creation so retries retain
+that same version. Preview forwarding still requires an exact currently configured
+image/template/version tuple; older versions need an approved configured tuple.
 
 New owner placements use `standard` when both `--standard-policy` and
 `--standard-workspace-policy` are configured. The existing `--policy` and
