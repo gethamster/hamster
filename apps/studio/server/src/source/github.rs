@@ -238,6 +238,8 @@ mod branch_tests {
             assert_eq!(thread_repositories(&mut tx,thread,actor).await?.0[0]["defaultBranch"],"main");
             assert_eq!(thread_repositories(&mut tx,later,actor).await?.0[0]["defaultBranch"],"release/2026");
             assert_eq!(thread_repositories(&mut tx,other_thread,actor).await?.0,json!([]));
+            sqlx::query("UPDATE thread_source_bindings SET repositories='[{}]'::jsonb WHERE thread_id=$1").bind(thread).execute(&mut *tx).await?;
+            assert!(matches!(thread_repositories(&mut tx,thread,actor).await,Err(AppError::Unavailable(_))));
             tx.rollback().await?;
             Ok::<(),anyhow::Error>(())
         }.await;

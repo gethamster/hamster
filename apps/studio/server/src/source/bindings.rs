@@ -50,6 +50,7 @@ pub(crate) async fn thread_repositories(
                 || binding.repository_id.len() > 256
                 || binding.repository_id.chars().any(char::is_control)
                 || binding.full_name.split('/').count() != 2
+                || binding.full_name.split('/').any(str::is_empty)
                 || !binding
                     .full_name
                     .bytes()
