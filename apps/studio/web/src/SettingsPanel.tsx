@@ -80,7 +80,11 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   const navItem = ({ id, label, icon: Icon }: SettingsNavItem) => <Button key={id} variant="ghost" className="nav-row"
     aria-current={page === id ? "page" : undefined} onClick={() => setPage(id)}><Icon size={16} aria-hidden="true" /><span className="min-w-0 truncate" title={label}>{label}</span></Button>;
 
-  return <Dialog.Root open={open} onOpenChange={onOpenChange}>
+  // Esc that a control inside already handled (an inline edit, an open row panel) does not close Settings.
+  return <Dialog.Root open={open} onOpenChange={(next, details) => {
+    if (!next && details.reason === "escape-key" && details.event.defaultPrevented) { details.cancel(); return; }
+    onOpenChange(next);
+  }}>
     <Dialog.Portal>
       <Dialog.Backdrop className="settings-backdrop" />
       <Dialog.Popup className="settings-panel" aria-describedby={undefined}>

@@ -124,7 +124,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   }
   function rowPanel(connection: AgentConnection, mode: RowMode, webhook: AgentWebhookData | null) {
     const close = () => { webhooks.current.delete(connection.id); setOpen(null); };
-    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape' && !busy) { event.stopPropagation(); close(); } };
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape' && !busy) { event.preventDefault(); close(); } };
     if (mode === 'webhook') return <section aria-label="Webhook" className="grid gap-3 text-sm" onKeyDown={onKeyDown}>
       <h3 className="font-medium">Webhook</h3>
       <AgentWebhook connectionId={connection.id} initial={webhook} onClose={close} />
