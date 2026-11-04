@@ -137,8 +137,8 @@ fn chatgpt_instructions_route_in_the_preview() {
 
 #[test]
 fn resource_meta_and_shell() {
-    let listed = serde_json::to_value(resource("https://acme.example")).unwrap();
-    let read = serde_json::to_value(contents("https://acme.example")).unwrap();
+    let listed = serde_json::to_value(resource("https://acme.example", true)).unwrap();
+    let read = serde_json::to_value(contents("https://acme.example", true)).unwrap();
     assert_eq!(listed["mimeType"], "text/html;profile=mcp-app");
     assert_eq!(read["mimeType"], listed["mimeType"]);
     assert_eq!(listed["uri"], *VIEW_URI);
@@ -158,7 +158,18 @@ fn resource_meta_and_shell() {
     assert_eq!(meta["ui"]["prefersBorder"], true);
     assert_eq!(meta["openai/ui"]["preferredDisplayMode"], "inline");
 
-    let local = serde_json::to_value(resource("http://localhost:18420")).unwrap()["_meta"].clone();
+    let other = serde_json::to_value(resource("https://acme.example", false)).unwrap();
+    let other_read = serde_json::to_value(contents("https://acme.example", false)).unwrap();
+    assert_eq!(other["_meta"], other_read["_meta"]);
+    assert!(other["_meta"]["ui"].get("domain").is_none());
+    assert!(other["_meta"].get("openai/widgetDomain").is_none());
+    assert_eq!(
+        other["_meta"]["ui"]["csp"]["resourceDomains"],
+        json!(["https://acme.example"])
+    );
+
+    let local =
+        serde_json::to_value(resource("http://localhost:18420", true)).unwrap()["_meta"].clone();
     assert!(local["ui"].get("domain").is_none());
     assert!(local.get("openai/widgetDomain").is_none());
 
@@ -500,11 +511,11 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
     let resources = rpc(chatgpt(), "resources/list", json!({})).await?;
     let resources = resources["result"]["resources"].as_array().unwrap().clone();
     assert_eq!(resources.len(), 2);
-    assert_eq!(resources[1], serde_json::to_value(resource(ORIGIN))?);
+    assert_eq!(resources[1], serde_json::to_value(resource(ORIGIN, true))?);
     let read = rpc(chatgpt(), "resources/read", view.clone()).await?;
     assert_eq!(
         read["result"]["contents"][0],
-        serde_json::to_value(contents(ORIGIN))?,
+        serde_json::to_value(contents(ORIGIN, true))?,
         "{read}"
     );
     let handshake = rpc(chatgpt(), "initialize", initialize.clone()).await?;

@@ -735,9 +735,11 @@ impl CaptureInput {
 }
 
 /// The view resource's `_meta`, the same on the resource and on its contents. The view loads
-/// its script and styles from Studio and fetches nothing itself. `domain` names Studio's
-/// origin so the host's "Open in" goes there; only an https origin can be one.
-fn view_meta(origin: &str) -> MetaObject {
+/// its script and styles from Studio and fetches nothing itself. Only `ui.domain` and
+/// `openai/widgetDomain` are ChatGPT's alone: they name Studio's origin so "Open in" goes
+/// there, and only an https origin can be one. Other hosts' domain formats differ (Claude
+/// hashes the connector URL), so they get their default sandbox.
+fn view_meta(origin: &str, chatgpt: bool) -> MetaObject {
     let mut meta = json!({
         "ui": {
             "csp": {"connectDomains": [], "resourceDomains": [origin], "frameDomains": []},
@@ -748,7 +750,7 @@ fn view_meta(origin: &str) -> MetaObject {
         "openai/widgetDescription": "The card shows the result in full: every item, its standing and its link. Reply in one or two sentences, and don't list or restate what the card shows.",
         "openai/ui": {"availableDisplayModes": ["inline", "fullscreen"], "preferredDisplayMode": "inline"},
     });
-    if origin.starts_with("https://") {
+    if chatgpt && origin.starts_with("https://") {
         meta["ui"]["domain"] = json!(origin);
         meta["openai/widgetDomain"] = json!(origin);
     }
@@ -765,19 +767,19 @@ fn shell(origin: &str) -> String {
 }
 
 /// The view as `resources/list` lists it. `origin` is Studio's, without a trailing slash.
-pub fn resource(origin: &str) -> Resource {
+pub fn resource(origin: &str, chatgpt: bool) -> Resource {
     Resource::new(VIEW_URI.as_str(), "supabuild-view")
         .with_title("Supabuild cards")
         .with_description("The view that renders the decision, capture, thread and guidance cards.")
         .with_mime_type(VIEW_MIME)
-        .with_meta(view_meta(origin))
+        .with_meta(view_meta(origin, chatgpt))
 }
 
 /// The view as `resources/read` returns it.
-pub fn contents(origin: &str) -> ResourceContents {
+pub fn contents(origin: &str, chatgpt: bool) -> ResourceContents {
     ResourceContents::text(shell(origin), VIEW_URI.as_str())
         .with_mime_type(VIEW_MIME)
-        .with_meta(view_meta(origin))
+        .with_meta(view_meta(origin, chatgpt))
 }
 
 /// The view's two static files. Public: they hold no data. The host's sandbox loads them

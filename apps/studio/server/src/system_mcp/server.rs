@@ -336,8 +336,11 @@ impl ServerHandler for SystemMcp {
                 )
                 .with_mime_type("text/markdown"),
         ];
-        if self.mcp_apps(&context).await.is_some() {
-            listed.push(mcp_apps::resource(self.state.config.origin()));
+        if let Some(host) = self.mcp_apps(&context).await {
+            listed.push(mcp_apps::resource(
+                self.state.config.origin(),
+                mcp_apps::chatgpt(&host),
+            ));
         }
         Ok(ListResourcesResult::with_all_items(listed))
     }
@@ -352,7 +355,8 @@ impl ServerHandler for SystemMcp {
         {
             match mcp_apps::classify(&self.state, &access.grant).await {
                 Ok(Some(host)) if mcp_apps::cards(&host) => {
-                    let contents = mcp_apps::contents(self.state.config.origin());
+                    let contents =
+                        mcp_apps::contents(self.state.config.origin(), mcp_apps::chatgpt(&host));
                     return Ok(ReadResourceResult::new(vec![contents]).into());
                 }
                 Ok(_) => {}
