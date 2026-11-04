@@ -62,7 +62,8 @@ only the Source principal can advance the selected base branch, and reject
 non-fast-forward updates. Delivery's OpenShell token must not have that bypass;
 the release token must be read-only. These service credentials never enter a
 thread environment. Existing repositories and their stricter policies are retained.
-Repository creation remains an operator step in this increment.
+Repository creation is available in Source settings when the installation also
+configures `STUDIO_OUR_GIT_DELIVERY_TOKEN`.
 
 Delivery starts on `threads/<thread UUID>` in its bound repository. Push that
 branch, then submit its full commit SHA in Source settings. The API is
@@ -81,3 +82,31 @@ tree evidence goes into the Source merged-revision ledger even when managed
 Releases is disabled. For Studio-managed Our Git releases, the private
 `POST /internal/managed-releases/{tenant}/{project}/source-approval` readback must
 confirm that exact ledger identity before a build can be queued.
+
+## Create a repository
+
+Choose **Create repository** in Source settings, enter a name and base branch,
+and choose **Create and use repository**. Studio creates a README commit, protects
+the base branch for the Source principal, rejects non-fast-forward updates, and
+stores delivery access through the existing OpenShell provider. The UI selects
+the repository after creation. Managed Releases is not required.
+
+The operator supplies distinct authenticated principals through
+`STUDIO_OUR_GIT_MERGE_TOKEN` (repository creation and policy administration) and
+`STUDIO_OUR_GIT_DELIVERY_TOKEN` (delivery writes). Source derives an operation-owned
+host name from the organization, requested name, and operation UUID; the user
+cannot supply another host or an arbitrary repository path. The entered name is
+shown in settings. Credentials never appear in the creation response or database.
+
+`POST .../source/our-git/create` accepts `operationId` (UUID), `name`, and optional
+`baseBranch` (default `main`). It reserves the operation before contacting the
+host. Repeating the same request resumes or returns that repository; changing its
+project, name, or branch conflicts. Creation accepts only an empty repository or
+the exact initial commit for that operation, and preserves conflicting host
+policies. It never overwrites another repository's contents.
+
+Interrupted creation appears under **Finish creating a repository** after a
+reload. **Resume creation** keeps the original operation identity. A lost final
+response leaves the created repository available in the normal repository list.
+The initial README does not itself trigger a release; subsequent approved thread
+merges use the normal Source-to-Releases handoff.
