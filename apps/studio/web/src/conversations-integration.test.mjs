@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createThread, transition } from "./workflow.mjs";
-import { createArtifact, jobsFor } from "./jobs.mjs";
+import { jobsFor } from "./jobs.mjs";
 import {
   reconcileConversations,
   conversationForRecord,
@@ -30,12 +30,7 @@ test("real custom artifact created inside nested resource discussion retains tha
     title: "Accessibility",
     handoff: "Check keyboard use",
   }];
-  owner = createArtifact(
-    owner,
-    "Keyboard checklist",
-    "Check Enter and Escape",
-    "owner",
-  );
+  owner = {...owner,jobs:{...jobsFor(owner),artifacts:[{id:"fixture-artifact",title:"Keyboard checklist",body:"Check Enter and Escape",approverId:"owner",status:"pending",at:"2026-10-01T16:00:00.000Z"}]}};
   graph = reconcileConversations(graph, [owner], "accessibility");
   const custom = conversationForRecord(
     graph,

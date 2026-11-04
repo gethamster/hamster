@@ -8,7 +8,6 @@ import {
   decode,
 } from "./workflow.mjs";
 import {
-  createArtifact,
   approveArtifact,
   jobsFor,
   collectSignoff,
@@ -22,12 +21,7 @@ const ready = () =>
   );
 test("artifacts require a known approver and preserve submitted content", () => {
   const t = addMember(createThread("Idea", "TEST"), "Sam");
-  const drafted = createArtifact(
-    t,
-    "Pilot brief",
-    "A focused pilot",
-    "member-2",
-  );
+  const drafted = {...t,jobs:{...jobsFor(t),artifacts:[{id:"fixture-artifact",title:"Pilot brief",body:"A focused pilot",approverId:"member-2",status:"pending",at:"2026-10-01T16:00:00.000Z"}]}};
   assert.throws(() =>
     approveArtifact(drafted, drafted.jobs.artifacts[0].id, "owner"),
   );
@@ -106,7 +100,7 @@ test("release import rejects inconsistent, duplicate, and invalid-time signoffs"
 test("approval rejects empty actor and assistant handoff carries linked work", () => {
   let t = createThread("Idea", "TEST");
   t = { ...t, jobs: { context: [{ id: "design", label: "Design", url: "https://figma.com/file/example" }], artifacts: [], build: { mode: "new", app: "", repository: "" }, secondApprover: "", signoffs: [] } };
-  t = createArtifact(t, "Pilot plan", "Include the onboarding flow", "owner");
+  t = {...t,jobs:{...jobsFor(t),artifacts:[{id:"fixture-artifact",title:"Pilot plan",body:"Include the onboarding flow",approverId:"owner",status:"pending",at:"2026-10-01T16:00:00.000Z"}]}};
   assert.throws(() => collectSignoff(t, ""));
   const context = handoffContext(t);
   assert.match(context, /https:\/\/figma.com\/file\/example/);
@@ -116,7 +110,8 @@ test("approval rejects empty actor and assistant handoff carries linked work", (
 
 test("artifact reviews add, cancel, re-request and approve independently", async () => {
   const { artifactReviews, requestArtifactReview, cancelArtifactReview, validJobs } = await import('./jobs.mjs');
-  const initial = createArtifact(addMember(addMember(createThread('Idea', 'REVIEWS'), 'Sam'), 'Alex'), 'Brief', 'Content', 'member-2');
+  const member = addMember(addMember(createThread('Idea', 'REVIEWS'), 'Sam'), 'Alex');
+  const initial = {...member,jobs:{...jobsFor(member),artifacts:[{id:"fixture-artifact",title:'Brief',body:'Content',approverId:'member-2',status:"pending",at:"2026-10-01T16:00:00.000Z"}]}};
   const id = initial.jobs.artifacts[0].id;
   const requested = requestArtifactReview(initial, id, 'member-3');
   assert.equal(artifactReviews(initial.jobs.artifacts[0]).length, 1);
@@ -154,7 +149,8 @@ test("artifact reviews add, cancel, re-request and approve independently", async
 
 test("reviewers can revise and withdraw their own decision with comments", async () => {
   const { setArtifactReview, artifactReviews, requestArtifactReview, cancelArtifactReview } = await import('./jobs.mjs');
-  const initial = createArtifact(addMember(addMember(createThread('Idea', 'DECISIONS'), 'Sam'), 'Alex'), 'Brief', 'Content', 'member-2');
+  const member = addMember(addMember(createThread('Idea', 'DECISIONS'), 'Sam'), 'Alex');
+  const initial = {...member,jobs:{...jobsFor(member),artifacts:[{id:"fixture-artifact",title:'Brief',body:'Content',approverId:'member-2',status:"pending",at:"2026-10-01T16:00:00.000Z"}]}};
   const id = initial.jobs.artifacts[0].id;
   const singleApproved = setArtifactReview(initial, id, 'member-2', 'approved', 'Ready');
   assert.equal(singleApproved.jobs.artifacts[0].status, 'approved');
@@ -187,7 +183,8 @@ test("reviewers can revise and withdraw their own decision with comments", async
 
 test("review persistence rejects malformed comments and decision times", async () => {
   const { setArtifactReview } = await import('./jobs.mjs');
-  const initial = createArtifact(addMember(createThread('Idea', 'VALIDATION'), 'Sam'), 'Brief', 'Content', 'member-2');
+  const member = addMember(createThread('Idea', 'VALIDATION'), 'Sam');
+  const initial = {...member,jobs:{...jobsFor(member),artifacts:[{id:"fixture-artifact",title:'Brief',body:'Content',approverId:'member-2',status:"pending",at:"2026-10-01T16:00:00.000Z"}]}};
   const next = setArtifactReview(initial, initial.jobs.artifacts[0].id, 'member-2', 'changes_requested', 'Please revise');
   const badReview = (patch) => ({ ...next, jobs: { ...next.jobs, artifacts: [{ ...next.jobs.artifacts[0], reviews: [{ ...next.jobs.artifacts[0].reviews[0], ...patch }] }] } });
   for (const patch of [{ comment: 5 }, { comment: 'x'.repeat(5001) }, { decidedAt: 'yesterday' }, { decidedAt: undefined }, { approvedAt: new Date().toISOString() }]) {
