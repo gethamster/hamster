@@ -120,5 +120,28 @@ class TestManager(unittest.TestCase):
         self.assertEqual(value['manager_url'],config['manager_url']); self.assertEqual(value['identities'],config['identities'])
         self.assertEqual(value['test_manager'],target)
 
+    def test_private_setup_is_scoped_and_preserves_original_credentials(self):
+        import time
+        release = 'a' * 64
+        tenants = ['rt-' + release[:12] + '-' + role for role in ('p', 'e1', 'e2')]
+        private = dict(manager_url='https://original.test', identities={'private': 'preserved'},
+                       protected_tenant_ids=['stable'])
+        cohort = dict(release_id=release, workflow_run_id='123', tenant_ids=tenants,
+                      expires_at=int(time.time()) + 600)
+        knowledge = dict(endpoint='https://store.test', bucket='private', access_key='private',
+                         secret_key='private', region='auto')
+        setup = dict(release_id=release, workflow_run_id='123', knowledge={t: knowledge for t in tenants})
+        public = dict(preview_host_prefix='test', release_cohort=cohort, release_test_services={}, dependency_images={})
+        value = production.configuration_payload(json.dumps(private), json.dumps(public), tenant_setup=json.dumps(setup))
+        self.assertEqual(value['identities'], private['identities'])
+        self.assertEqual(value['tenant_setup'], setup)
+        for changed in (dict(setup, release_id='b' * 64), dict(setup, workflow_run_id='124'),
+                        dict(setup, knowledge={**setup['knowledge'], 'foreign': knowledge}),
+                        dict(setup, knowledge={tenants[0]: knowledge})):
+            with self.assertRaises(ValueError):
+                production.configuration_payload(json.dumps(private), json.dumps(public), tenant_setup=json.dumps(changed))
+        with self.assertRaises(ValueError):
+            production.configuration_payload(json.dumps(private), tenant_setup=json.dumps(setup))
+
 
 if __name__ == '__main__': unittest.main()

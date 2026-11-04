@@ -196,6 +196,7 @@ jobs:
           RELEASE_TEST_CONFIG: ${{ secrets.SYSTEM_RELEASE_TEST_CONFIG }}
           RELEASE_TEST_COHORT: ${{ vars.SYSTEM_RELEASE_TEST_COHORT }}
           RELEASE_TEST_MANAGER: ${{ vars.SYSTEM_RELEASE_TEST_MANAGER }}
+          RELEASE_TENANT_SETUP: ${{ secrets.SYSTEM_RELEASE_TENANT_SETUP }}
           RELEASE_OPERATION: ${{ steps.operation.outputs.kind }}
           CANDIDATE_DIGEST: ${{ inputs.candidate_digest }}
         run: |
@@ -210,10 +211,11 @@ jobs:
               raise SystemExit('Private production release-test configuration is required.')
           cohort = os.environ.pop('RELEASE_TEST_COHORT', '')
           test_manager = os.environ.pop('RELEASE_TEST_MANAGER', '')
+          tenant_setup = os.environ.pop('RELEASE_TENANT_SETUP', '')
           pathlib.Path(os.environ['SYSTEM_RELEASE_TEST_CONFIG_FILE']).write_text(
-              json.dumps(configuration_payload(value, cohort, test_manager)))
+              json.dumps(configuration_payload(value, cohort, test_manager, tenant_setup)))
           PYCONFIG
-          unset RELEASE_TEST_CONFIG RELEASE_TEST_COHORT RELEASE_TEST_MANAGER
+          unset RELEASE_TEST_CONFIG RELEASE_TEST_COHORT RELEASE_TEST_MANAGER RELEASE_TENANT_SETUP
           trap 'rm -f "$SYSTEM_RELEASE_TEST_CONFIG_FILE"' EXIT
           if [ "$RELEASE_OPERATION" = baseline ]; then
             python3 scripts/release-track-automation.py baseline --tools-dir release-tools/scripts --candidate-digest "$CANDIDATE_DIGEST"
