@@ -1,5 +1,5 @@
 //! GitHub repository selection owned by Source, independently of Releases.
-use super::{Provider, RepositoryBinding, config::valid_branch as valid_base_branch};
+use super::config::valid_branch as valid_base_branch;
 use crate::{
     AppState,
     auth::CurrentUser,
@@ -180,32 +180,10 @@ pub(crate) async fn github_providers_in(
     Ok(providers)
 }
 
-/// The repositories a thread clones and the git author its commits carry.
-pub(crate) async fn thread_repositories(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    thread: Uuid,
-    actor: Uuid,
-) -> AppResult<(Value, Value)> {
-    let repositories: Vec<(i64, String, String)> = sqlx::query_as("SELECT p.repository_id,p.full_name,COALESCE(p.base_branch,p.default_branch) FROM project_repositories p JOIN resources r ON r.project_id=p.project_id WHERE r.id=$1 ORDER BY p.full_name")
-        .bind(thread)
-        .fetch_all(&mut **tx)
-        .await?;
-    let author: Option<(i64, String)> =
-        sqlx::query_as("SELECT github_user_id,login FROM member_github_accounts WHERE user_id=$1")
-            .bind(actor)
-            .fetch_optional(&mut **tx)
-            .await?;
-    Ok((
-        json!(repositories.into_iter().map(|(id, full_name, base_branch)| RepositoryBinding { provider: Provider::Github, repository_id: id.to_string(), full_name, base_branch }).collect::<Vec<_>>()),
-        author.map_or(Value::Null, |(id, login)| {
-            json!({"name": login, "email": format!("{id}+{login}@users.noreply.github.com")})
-        }),
-    ))
-}
-
 #[cfg(test)]
 mod branch_tests {
     use super::*;
+    use crate::source::thread_repositories;
     #[test]
     fn source_base_branches_are_supported_by_thread_boot() {
         for valid in ["main", "release/2026.11", "feature_a/part-b"] {
@@ -252,8 +230,16 @@ mod branch_tests {
             assert_eq!(bindings[0]["provider"],"github");
             assert_eq!(bindings[0]["repositoryId"],"2");
             sqlx::query("UPDATE project_repositories SET base_branch='release/2026' WHERE project_id=$1").bind(project).execute(&mut *tx).await?;
-            assert_eq!(thread_repositories(&mut tx,thread,actor).await?.0[0]["defaultBranch"],"release/2026");
+            assert_eq!(thread_repositories(&mut tx,thread,actor).await?.0[0]["defaultBranch"],"main");
+            let later = Uuid::new_v4();
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,kind,creator_id) VALUES($1,$2,$3,'thread',$4)").bind(later).bind(org).bind(project).bind(actor).execute(&mut *tx).await?;
+            assert_eq!(thread_repositories(&mut tx,later,actor).await?.0[0]["defaultBranch"],"release/2026");
+            sqlx::query("DELETE FROM project_repositories WHERE project_id=$1").bind(project).execute(&mut *tx).await?;
+            assert_eq!(thread_repositories(&mut tx,thread,actor).await?.0[0]["defaultBranch"],"main");
+            assert_eq!(thread_repositories(&mut tx,later,actor).await?.0[0]["defaultBranch"],"release/2026");
             assert_eq!(thread_repositories(&mut tx,other_thread,actor).await?.0,json!([]));
+            sqlx::query("UPDATE thread_source_bindings SET repositories='[{}]'::jsonb WHERE thread_id=$1").bind(thread).execute(&mut *tx).await?;
+            assert!(matches!(thread_repositories(&mut tx,thread,actor).await,Err(AppError::Unavailable(_))));
             tx.rollback().await?;
             Ok::<(),anyhow::Error>(())
         }.await;

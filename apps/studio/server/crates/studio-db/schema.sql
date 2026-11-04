@@ -2781,6 +2781,18 @@ CREATE TABLE public.team_workspaces (
 );
 
 --
+-- Name: thread_source_bindings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.thread_source_bindings (
+    thread_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    repositories jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT thread_source_bindings_repositories_check CHECK (((jsonb_typeof(repositories) = 'array'::text) AND (jsonb_array_length(repositories) <= 10) AND (octet_length((repositories)::text) <= 65536)))
+);
+
+--
 -- Name: users; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4345,6 +4357,13 @@ ALTER TABLE ONLY public.team_workspaces
     ADD CONSTRAINT team_workspaces_pkey PRIMARY KEY (project_id);
 
 --
+-- Name: thread_source_bindings thread_source_bindings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_source_bindings
+    ADD CONSTRAINT thread_source_bindings_pkey PRIMARY KEY (thread_id);
+
+--
 -- Name: users users_google_subject_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4801,6 +4820,12 @@ CREATE INDEX team_delivery_order ON public.team_deliveries USING btree (thread_i
 --
 
 CREATE UNIQUE INDEX team_workspace_one_active ON public.team_workspace_bindings USING btree (project_id) WHERE (state = 'active'::text);
+
+--
+-- Name: thread_source_bindings_project_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX thread_source_bindings_project_idx ON public.thread_source_bindings USING btree (project_id);
 
 --
 -- Name: workspace_artifacts_thread; Type: INDEX; Schema: public; Owner: -
@@ -6960,6 +6985,20 @@ ALTER TABLE ONLY public.team_workspaces
 
 ALTER TABLE ONLY public.team_workspaces
     ADD CONSTRAINT team_workspaces_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id);
+
+--
+-- Name: thread_source_bindings thread_source_bindings_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_source_bindings
+    ADD CONSTRAINT thread_source_bindings_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_source_bindings thread_source_bindings_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_source_bindings
+    ADD CONSTRAINT thread_source_bindings_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
 
 --
 -- Name: workspace_artifacts workspace_artifacts_document_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
