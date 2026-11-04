@@ -2337,6 +2337,8 @@ CREATE TABLE public.projects (
     slug text NOT NULL,
     backend_tenant_id text,
     backend_project_id text,
+    delivery_variable_environment text DEFAULT ''::text NOT NULL,
+    delivery_variable_revision bigint DEFAULT 1 NOT NULL,
     CONSTRAINT projects_connection_pair CHECK ((((backend_tenant_id IS NULL) AND (backend_project_id IS NULL)) OR ((backend_tenant_id IS NOT NULL) AND (length(TRIM(BOTH FROM backend_tenant_id)) > 0) AND (backend_project_id IS NOT NULL) AND (length(TRIM(BOTH FROM backend_project_id)) > 0))))
 );
 
@@ -4059,6 +4061,13 @@ ALTER TABLE ONLY public.project_variables
 
 ALTER TABLE ONLY public.project_variables
     ADD CONSTRAINT project_variables_project_id_environment_name_key UNIQUE (project_id, environment, name);
+
+--
+-- Name: projects projects_delivery_variable_environment_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.projects
+    ADD CONSTRAINT projects_delivery_variable_environment_check CHECK (((length(delivery_variable_environment) <= 128) AND (delivery_variable_environment !~ '[^a-zA-Z0-9_.-]'::text) AND (delivery_variable_revision > 0))) NOT VALID;
 
 --
 -- Name: projects projects_org_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -

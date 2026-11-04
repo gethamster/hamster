@@ -90,6 +90,75 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
         user_id: stranger,
         session_id: Uuid::new_v4(),
     };
+    let select = |name: &str, revision: i64| {
+        serde_json::from_value::<environment::Selection>(
+            json!({"name":name,"expectedRevision":revision}),
+        )
+        .unwrap()
+    };
+    let initial = list(State(state.clone()), user, Path((org, project)))
+        .await?
+        .0;
+    assert_eq!(
+        initial["deliveryEnvironment"],
+        json!({"name":"","revision":1})
+    );
+    assert!(matches!(
+        environment::select(
+            State(state.clone()),
+            outsider,
+            Path((org, project)),
+            Json(select("preview", 1))
+        )
+        .await,
+        Err(AppError::Forbidden)
+    ));
+    let selected = environment::select(
+        State(state.clone()),
+        user,
+        Path((org, project)),
+        Json(select("preview", 1)),
+    )
+    .await?
+    .0;
+    assert_eq!(selected, json!({"name":"preview","revision":2}));
+    assert_eq!(
+        environment::select(
+            State(state.clone()),
+            user,
+            Path((org, project)),
+            Json(select("preview", 2))
+        )
+        .await?
+        .0,
+        selected
+    );
+    assert!(matches!(
+        environment::select(
+            State(state.clone()),
+            user,
+            Path((org, project)),
+            Json(select("production", 1))
+        )
+        .await,
+        Err(AppError::Conflict(_))
+    ));
+    assert!(matches!(
+        environment::select(
+            State(state.clone()),
+            user,
+            Path((org, project)),
+            Json(select("../preview", 2))
+        )
+        .await,
+        Err(AppError::Invalid(_))
+    ));
+    assert_eq!(
+        list(State(state.clone()), user, Path((org, other_project)))
+            .await?
+            .0["deliveryEnvironment"],
+        json!({"name":"","revision":1})
+    );
     let input = |value: &str, revision: Option<i64>| {
         serde_json::from_value::<Input>(json!({
         "name":"API_ORIGIN","environment":"production","value":value,"consumers":["build"],"expectedRevision":revision,
