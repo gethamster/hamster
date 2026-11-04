@@ -38,6 +38,7 @@ pub(crate) struct Fake {
     pub stalled_headers: AtomicBool,
     pub inspected: AtomicBool,
     pub calls: Mutex<Vec<Target>>,
+    pub owner: Mutex<Option<backend::OwnerBinding>>,
 }
 #[async_trait]
 impl Backend for Fake {
@@ -67,7 +68,7 @@ impl Backend for Fake {
         }
         Ok(self.org)
     }
-    async fn authorize(&self, _: &config::Tenant, target: &Target) -> Result<()> {
+    async fn authorize(&self, _: &config::Tenant, target: &Target) -> Result<Option<backend::OwnerBinding>> {
         self.calls
             .lock()
             .expect("fixture lock")
@@ -80,7 +81,7 @@ impl Backend for Fake {
         {
             return Err(Error::denied());
         }
-        Ok(())
+        Ok(self.owner.lock().expect("owner lock").clone())
     }
     async fn inspect(&self, _: &config::Tenant, _: &Target) -> Result<Uuid> {
         self.inspected.store(true, Ordering::SeqCst);
@@ -132,6 +133,7 @@ pub(crate) fn fixture() -> Fixture {
         stalled_headers: AtomicBool::new(false),
         inspected: AtomicBool::new(false),
         calls: Default::default(),
+        owner: Default::default(),
     });
     let identity_files = tempfile::tempdir().expect("identity directory");
     let tenants = ["tenant-a", "tenant-b"]
@@ -619,4 +621,24 @@ async fn same_site_foreign_preview_cannot_spend_the_victim_cookie_on_guest_mutat
         .await
         .expect("HTTP");
     assert_eq!(response.headers()["x-frame-options"], "DENY");
+}
+
+#[tokio::test]
+async fn changing_owner_generation_revokes_an_existing_preview() {
+    let f = fixture();
+    *f.backend.owner.lock().expect("owner") = Some(backend::OwnerBinding {
+        binding_id: Uuid::new_v4(), generation: 1, sandbox_id: f.sandbox,
+        workload_template: "team-workspace".into(),
+    });
+    let launch = issue(&f).await;
+    let (host, cookie) = activate(&f, &launch).await;
+    let response = public_router(f.app.clone()).oneshot(guest_request(&host, &cookie, "/")).await.expect("request");
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut changed = f.backend.owner.lock().expect("owner");
+    let binding = changed.as_mut().expect("binding");
+    binding.binding_id = Uuid::new_v4();
+    binding.generation += 1;
+    drop(changed);
+    let response = public_router(f.app.clone()).oneshot(guest_request(&host, &cookie, "/")).await.expect("request");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN, "even a reused sandbox UUID cannot preserve an older owner grant");
 }

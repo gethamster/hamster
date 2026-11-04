@@ -138,14 +138,15 @@ async fn launch(
     if !user.organizations.iter().any(|v| v.id == org) {
         return Err(Error::denied());
     }
-    let target = Target {
+    let mut target = Target {
         actor: user.id,
         organization: org,
         conversation: input.conversation_id,
         sandbox: input.sandbox_name,
         port: input.port,
+        owner_binding: None,
     };
-    app.backend.authorize(&tenant, &target).await?;
+    target.owner_binding = app.backend.authorize(&tenant, &target).await?;
     let id = app.backend.inspect(&tenant, &target).await?;
     Ok(private_json(
         serde_json::to_value(app.store.issue(
@@ -237,7 +238,9 @@ pub(crate) async fn check(app: &App, grant: &Grant) -> Result<()> {
         {
             return Err(Error::denied());
         }
-        app.backend.authorize(&grant.tenant, &grant.target).await
+        let owner = app.backend.authorize(&grant.tenant, &grant.target).await?;
+        if owner != grant.target.owner_binding { return Err(Error::denied()); }
+        Ok(())
     };
     tokio::time::timeout(Duration::from_secs(5), validation)
         .await

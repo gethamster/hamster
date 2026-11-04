@@ -149,7 +149,7 @@ async fn studio(State(w): State<Wire>, request: Request<Body>) -> Response<Body>
         json!({"user":{"id":w.actor,"name":"Owner","email":null},"csrfToken":"c".repeat(43),"organizations":[{"id":w.org,"name":"Tenant"}],"projects":[],"federationMode":"off"})
     } else if path == "/api/v1/conversations" {
         json!([{"id":w.conversation,"orgId":w.org,"title":"System work"}])
-    } else if path == format!("/api/v1/conversations/{}", w.conversation) {
+    } else if path == format!("/api/v1/conversations/{}/metadata", w.conversation) {
         json!({"id":w.conversation,"orgId":w.org,"applicationId":"system-agent","agentSessionId":"session"})
     } else {
         return StatusCode::NOT_FOUND.into_response();
@@ -324,6 +324,7 @@ async fn current_identity_session_and_fragmented_forward_preserve_final_guest_by
         conversation: fixture.conversation,
         sandbox: "system-work".into(),
         port: 8080,
+        owner_binding: None,
     };
     backend
         .authorize(&tenant, &target)
