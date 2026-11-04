@@ -2773,6 +2773,27 @@ CREATE TABLE public.workspace_artifacts (
 );
 
 --
+-- Name: workspace_attachments; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.workspace_attachments (
+    id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    thread_id uuid,
+    uploader_id uuid NOT NULL,
+    message_id uuid,
+    name text NOT NULL,
+    media_type text NOT NULL,
+    size bigint NOT NULL,
+    object jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT workspace_attachments_check CHECK (((message_id IS NULL) OR (thread_id IS NOT NULL))),
+    CONSTRAINT workspace_attachments_media_type_check CHECK ((media_type = ANY (ARRAY['image/png'::text, 'image/jpeg'::text, 'image/gif'::text, 'image/webp'::text, 'application/pdf'::text, 'text/plain'::text, 'text/markdown'::text, 'text/csv'::text, 'application/json'::text]))),
+    CONSTRAINT workspace_attachments_name_check CHECK (((octet_length(name) >= 1) AND (octet_length(name) <= 255))),
+    CONSTRAINT workspace_attachments_size_check CHECK (((size >= 1) AND (size <= 1048576)))
+);
+
+--
 -- Name: workspace_discussions; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4271,6 +4292,13 @@ ALTER TABLE ONLY public.workspace_artifacts
     ADD CONSTRAINT workspace_artifacts_pkey PRIMARY KEY (document_id);
 
 --
+-- Name: workspace_attachments workspace_attachments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.workspace_attachments
+    ADD CONSTRAINT workspace_attachments_pkey PRIMARY KEY (id);
+
+--
 -- Name: workspace_discussions workspace_discussions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4705,6 +4733,12 @@ CREATE UNIQUE INDEX team_workspace_one_active ON public.team_workspace_bindings 
 --
 
 CREATE INDEX workspace_artifacts_thread ON public.workspace_artifacts USING btree (thread_id, created_at, document_id);
+
+--
+-- Name: workspace_attachments_thread; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX workspace_attachments_thread ON public.workspace_attachments USING btree (thread_id, created_at, id);
 
 --
 -- Name: workspace_messages_thread; Type: INDEX; Schema: public; Owner: -
@@ -6852,6 +6886,34 @@ ALTER TABLE ONLY public.workspace_artifacts
 
 ALTER TABLE ONLY public.workspace_artifacts
     ADD CONSTRAINT workspace_artifacts_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.workspace_threads(id);
+
+--
+-- Name: workspace_attachments workspace_attachments_message_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.workspace_attachments
+    ADD CONSTRAINT workspace_attachments_message_id_fkey FOREIGN KEY (message_id) REFERENCES public.workspace_messages(id);
+
+--
+-- Name: workspace_attachments workspace_attachments_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.workspace_attachments
+    ADD CONSTRAINT workspace_attachments_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: workspace_attachments workspace_attachments_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.workspace_attachments
+    ADD CONSTRAINT workspace_attachments_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.workspace_threads(id);
+
+--
+-- Name: workspace_attachments workspace_attachments_uploader_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.workspace_attachments
+    ADD CONSTRAINT workspace_attachments_uploader_id_fkey FOREIGN KEY (uploader_id) REFERENCES public.users(id);
 
 --
 -- Name: workspace_discussions workspace_discussions_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
