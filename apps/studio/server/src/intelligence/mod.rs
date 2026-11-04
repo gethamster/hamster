@@ -888,8 +888,14 @@ async fn native_operation(
             );
     }
     let result = execute(&state, &context, &input.capability, arguments).await?;
-    // A delegation receipt references only the thread this call created.
-    if !routines::ceiling::finish_only(&context) && input.capability != "team.delegate" {
+    // A delegation receipt references only the thread this call created. A vocabulary
+    // run's snapshot lists knowledge file IDs, which a private thread may also hold as a
+    // linked artifact; the isolated run conversation cites nothing, so it records no
+    // context sources (ADR 0012).
+    if !routines::ceiling::finish_only(&context)
+        && input.capability != "team.delegate"
+        && !crate::vocabulary::dreaming::is_run_capability(&input.capability)
+    {
         sources::capture(&state, &context, &result).await?;
     }
     if let Some(guard) = guard {
