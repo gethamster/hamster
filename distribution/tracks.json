@@ -1945,7 +1945,7 @@
             "zitadel"
           ],
           "manifest": {
-            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.38-linux/manifest.json",
+            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.38-linux/system-update-local-linux-x86_64.json",
             "sha256": "1e67be9652ebbf0dd9cb582a5f7ddd5cdc926d6b959e5c0e9a90f4c836da46dd",
             "bytes": 11363
           }
