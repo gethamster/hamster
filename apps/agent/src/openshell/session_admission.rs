@@ -191,11 +191,11 @@ impl Remote {
             newly_created,
             delete_request,
         });
-        if sandbox
-            .status
-            .as_ref()
-            .is_some_and(|status| matches!(status.phase, 7 | 12))
-        {
+        if sandbox.status.as_ref().is_some_and(|status| {
+            matches!(status.phase, 7 | 12)
+                || (status.phase == 9
+                    && self.config.runtime == crate::openshell::runtime::Runtime::Standard)
+        }) {
             let operation = uuid::Uuid::new_v4().to_string();
             let _: wire::SandboxResponse = rpc
                 .unary(
@@ -320,7 +320,12 @@ impl Remote {
                 self.verify_active_network(rpc, version, requested).await?;
                 return Ok(());
             }
-            if resume && matches!(phase, 7 | 12) && !started {
+            if resume
+                && (matches!(phase, 7 | 12)
+                    || (phase == 9
+                        && self.config.runtime == crate::openshell::runtime::Runtime::Standard))
+                && !started
+            {
                 let operation = uuid::Uuid::new_v4().to_string();
                 let _: wire::SandboxResponse = rpc
                     .unary(
@@ -336,7 +341,9 @@ impl Remote {
                 started = true;
             }
             ensure!(
-                !matches!(phase, 3 | 4 | 9),
+                !matches!(phase, 3 | 4)
+                    && (phase != 9
+                        || self.config.runtime == crate::openshell::runtime::Runtime::Standard),
                 "OpenShell sandbox failed admission"
             );
             ensure!(

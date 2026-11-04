@@ -100,7 +100,7 @@ async fn live_system_backend_uses_real_gateway_and_kata() -> Result<(), BoxError
         )).await?;
         require(interrupted.exit_code == 125 && interrupted.stdout.contains("BEFORE_DOCKER") && interrupted.stderr.contains("not replayed"), "first daemon command was not reported interrupted after promotion")?;
         let promoted = handle.capture_state().await?;
-        require(promoted.metadata.get("runtime") == Some(&serde_json::json!("docker")), "Docker request did not switch runtime")?;
+        require(promoted.metadata.get("runtime") == Some(&serde_json::json!("docker")), &format!("Docker request did not switch runtime: {}", interrupted.stderr))?;
         let (target_name, target_id) = identity(&promoted)?;
         require((target_name, target_id) != identity(&normal)?, "promotion retained the source sandbox identity")?;
         require(session.read_binary_file("dogfood/promotion-attempts").await? == Some(Bytes::from_static(b"before\n")), "interrupted command was replayed or continued past Docker")?;

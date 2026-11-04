@@ -148,6 +148,26 @@ struct Capability {
 }
 
 impl Source {
+    async fn recover_source(&self) -> Result<()> {
+        let source = Remote::new(
+            self.config.clone(),
+            self.name.clone(),
+            Some(self.id.clone()),
+        );
+        source
+            .admit_restored_network(
+                self.rpc.context.clone(),
+                self.initial.clone(),
+                self.requested
+                    .read()
+                    .await
+                    .clone()
+                    .context("source network authority missing")?,
+            )
+            .await?;
+        thaw_pending(&self.config, &self.name, &self.id, source.rpc()?).await
+    }
+
     pub async fn request(&self, command: &str) -> Result<bool> {
         if self.config.runtime != Runtime::Standard {
             return Ok(false);
@@ -240,18 +260,12 @@ impl Source {
         write(&record_path, &intent)?;
         let target_rpc = target.rpc()?.clone();
         let transfer = async {
-            execute(
-                &self.rpc,
-                &self.name,
-                vec![HELPER.into(), "quiesce".into()],
-                Vec::new(),
-                4096,
-            )
-            .await?;
+            // The canonical main holder exits during quiescence, so the export
+            // must finish in the same already-admitted execution stream.
             let archive = execute(
                 &self.rpc,
                 &self.name,
-                vec![HELPER.into(), "export".into()],
+                vec![HELPER.into(), "quiesce-export".into()],
                 Vec::new(),
                 MAX_ARCHIVE,
             )
@@ -290,14 +304,9 @@ impl Source {
         }
         .await;
         if let Err(error) = transfer {
-            let _ = execute(
-                &self.rpc,
-                &self.name,
-                vec![HELPER.into(), "thaw".into()],
-                Vec::new(),
-                4096,
-            )
-            .await;
+            if let Err(recovery) = self.recover_source().await {
+                return Err(error.context(format!("source recovery pending: {recovery}")));
+            }
             return Err(error);
         }
         intent.committed = true;
@@ -325,6 +334,29 @@ impl Source {
     }
 }
 
+/// A retained uncommitted move can leave the canonical holder completed and
+/// launches frozen. Admission restarts that same sandbox before this thaw.
+pub(super) async fn thaw_pending(config: &Config, name: &str, id: &str, rpc: &Rpc) -> Result<()> {
+    let Some(intent) = read(&path(config, name))? else {
+        return Ok(());
+    };
+    ensure!(
+        intent.source_name == name && intent.source_id == id && intent.context == rpc.context,
+        "pending promotion source identity changed"
+    );
+    if !intent.committed {
+        execute(
+            rpc,
+            name,
+            vec![HELPER.into(), "thaw".into()],
+            Vec::new(),
+            4096,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 async fn execute(
     rpc: &Rpc,
     name: &str,
@@ -350,6 +382,7 @@ async fn execute(
         .await?;
     drop(sender);
     let mut output = Vec::new();
+    let mut stderr = Vec::new();
     while let Some(event) = events.message().await? {
         match event.payload {
             Some(wire::event::Payload::Stdout(bytes)) => {
@@ -359,11 +392,16 @@ async fn execute(
                 );
                 output.extend(bytes.data);
             }
+            Some(wire::event::Payload::Stderr(bytes)) => {
+                let remaining = 4096usize.saturating_sub(stderr.len());
+                stderr.extend(bytes.data.into_iter().take(remaining));
+            }
             Some(wire::event::Payload::Exit(exit)) => {
                 ensure!(
                     exit.exit_code == 0,
-                    "workspace helper failed ({})",
-                    exit.exit_code
+                    "workspace helper failed ({}): {}",
+                    exit.exit_code,
+                    String::from_utf8_lossy(&stderr)
                 );
                 return Ok(output);
             }
