@@ -26,6 +26,9 @@ pub struct Record {
     pub workspace_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_id: Option<String>,
+    /// Replay identity for this name's initial create, persisted before placement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creation_request_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -58,6 +61,17 @@ pub struct Record {
     /// Fields written by earlier owners are kept, not discarded.
     #[serde(flatten)]
     pub retained: Map<String, Value>,
+}
+
+impl Record {
+    /// Old pending records require recovery of their original Access operation.
+    pub fn creation_request_id(&self) -> Result<&str> {
+        let request = self.creation_request_id.as_deref().with_context(|| {
+            format!("creationRequestId missing for {}; recover the original sandbox access creation operation before retrying", self.name)
+        })?;
+        uuid::Uuid::parse_str(request).context("invalid recorded creationRequestId")?;
+        Ok(request)
+    }
 }
 
 /// A recoverable transfer intent; the source record remains authoritative until commit.

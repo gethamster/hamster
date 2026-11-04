@@ -542,6 +542,7 @@ impl Owner {
             Some(prior) if prior.sandbox_id.is_none() => prior.clone(),
             Some(prior) => Record {
                 name: format!("tm-{}-{generation}", compact(thread)),
+                creation_request_id: Some(uuid::Uuid::new_v4().to_string()),
                 port: prior.port,
                 relay_port: prior.relay_port,
                 workspace_id: prior.workspace_id.clone(),
@@ -565,6 +566,7 @@ impl Owner {
                 } else {
                     format!("tm-{}-{generation}", compact(thread))
                 },
+                creation_request_id: Some(uuid::Uuid::new_v4().to_string()),
                 port: self.free_port(self.config.first_port),
                 workspace_id: Some(text(env, "workspaceId")?.to_owned()),
                 member_id: Some(authority.actor.clone()),
@@ -676,7 +678,7 @@ impl Owner {
             .create(
                 &authority,
                 &Create {
-                    request_id: None,
+                    request_id: Some(record.creation_request_id()?),
                     name: &record.name,
                     template: &template,
                     policy: self.config.placement_policy(authority.runtime, false)?,
@@ -1080,6 +1082,7 @@ impl Owner {
                     .unwrap_or_default();
                 Record {
                     name: format!("tw-{}{suffix}", compact(project)),
+                    creation_request_id: Some(uuid::Uuid::new_v4().to_string()),
                     port: self.free_port(self.config.first_port + 40),
                     kind: Some("workspace".into()),
                     workspace_image_revision: self.config.workspace_image_revision.clone(),
@@ -1153,7 +1156,7 @@ impl Owner {
                     .create(
                         &authority,
                         &Create {
-                            request_id: None,
+                            request_id: Some(record.creation_request_id()?),
                             name: &record.name,
                             template: placement::WORKSPACE_TEMPLATE,
                             policy: &policy,
