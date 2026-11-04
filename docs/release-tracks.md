@@ -96,7 +96,12 @@ After qualification, the workflow verifies every release-owned tenant deletion
 before invoking the SRE cohort cleanup command. That command requires the reserved team and sandbox
 namespaces for all three test tenants to be absent and checks each remaining resource's
 UID and release ownership before deleting it. Cleanup remains available after
-the two-hour expiry. Its verified result is bound into durable cleanup
+the two-hour expiry. An optional `network_resources` list also binds the cohort
+network publisher, inventory, and access rules to their exact names and UIDs.
+It accepts at most 16 resources in `openshell-network`, `kata-system`, or the
+explicitly allowed cluster-scoped network rules. Shared namespaces, the guard
+DaemonSet, and the guarded RuntimeClass remain operator-owned dependencies.
+Its verified result is bound into durable cleanup
 evidence; a cleanup failure leaves the release incomplete.
 
 ## Isolated manager qualification
