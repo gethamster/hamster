@@ -53,6 +53,10 @@ struct HeaderHold {
 #[derive(Clone)]
 pub(crate) struct ServerState {
     allowed: Arc<AtomicBool>,
+    /// A full Studio authorization response replacing `{"authorized": allowed}`.
+    pub(crate) studio_reply: Arc<std::sync::Mutex<Option<Value>>>,
+    /// Every authorization request body Studio received.
+    pub(crate) studio_bodies: Arc<std::sync::Mutex<Vec<Value>>>,
     calls: Arc<AtomicUsize>,
     jwk: jsonwebtoken::jwk::Jwk,
     key: Arc<jsonwebtoken::EncodingKey>,
@@ -94,7 +98,7 @@ pub(crate) struct Fixture {
     pub(crate) _dir: tempfile::TempDir,
     server: tokio::task::JoinHandle<()>,
     pub(crate) state: ServerState,
-    token: String,
+    pub(crate) token: String,
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -187,6 +191,8 @@ pub(crate) async fn fixture() -> Fixture {
         ),
         issuer: base.clone(),
         allowed: Arc::new(AtomicBool::new(true)),
+        studio_reply: Default::default(),
+        studio_bodies: Default::default(),
         calls: Arc::new(AtomicUsize::new(0)),
         jwk: serde_json::from_value(jwk).expect("test fixture succeeds"),
         sandboxes: Default::default(),
@@ -217,9 +223,19 @@ pub(crate) async fn fixture() -> Fixture {
         }))
         .route(
             "/tenant/{tenant}/internal/sandbox/authorize",
-            post(|State(state): State<ServerState>| async move {
-                Json(json!({"authorized":state.allowed.load(Ordering::SeqCst)}))
-            }),
+            post(
+                |State(state): State<ServerState>, Json(body): Json<Value>| async move {
+                    state
+                        .studio_bodies
+                        .lock()
+                        .expect("studio fixture")
+                        .push(body);
+                    let reply = state.studio_reply.lock().expect("studio fixture").clone();
+                    Json(reply.unwrap_or_else(
+                        || json!({"authorized":state.allowed.load(Ordering::SeqCst)}),
+                    ))
+                },
+            ),
         )
         .route("/openshell.v1.OpenShell/{method}", post(upstream))
         .with_state(state.clone());
@@ -304,6 +320,7 @@ pub(crate) async fn fixture() -> Fixture {
         owner_placements: system_sandbox_access::config::test_owner_placements().0,
         owner_policies: system_sandbox_access::config::test_owner_placements().1,
         project_placements: Vec::new(),
+        snapshot_registry: None,
         owner_installation_providers: Default::default(),
         studio_endpoint_template: format!("{base}/tenant/{{tenant}}/internal/sandbox/authorize"),
         google_audience: base,

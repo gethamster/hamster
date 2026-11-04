@@ -1,0 +1,498 @@
+use super::*;
+use crate::{
+    config::{OwnerPlacement, ProjectPlacement, test_project_placement},
+    runtime::{Runtime, StandardRuntime},
+};
+use serde_json::json;
+
+/// Derived from the fixture's `registry.example/thread-minion@sha256:…`.
+const REGISTRY: &str = "registry.example/snapshots";
+
+fn hex(digit: char) -> String {
+    digit.to_string().repeat(64)
+}
+
+/// The fixture configuration as is: no operator snapshot input.
+async fn config() -> Config {
+    let fixture = crate::test_fixture::fixture().await;
+    let config = fixture.app.config.as_ref().clone();
+    assert_eq!(config.snapshot_registry, None);
+    config
+}
+
+fn thread_image(config: &Config) -> &str {
+    &config.owner_placements[0].image
+}
+
+/// A snapshot built on `config`'s current thread-minion image.
+fn ready(config: &Config) -> StudioSnapshot {
+    StudioSnapshot {
+        image: format!("{REGISTRY}/notes@sha256:{}", hex('1')),
+        base_image: thread_image(config).to_owned(),
+    }
+}
+
+fn template() -> String {
+    ProjectPlacement::template_for(uuid::Uuid::new_v4())
+}
+
+#[tokio::test]
+async fn an_accepted_record_is_served_with_the_thread_resources() {
+    let config = config().await;
+    config.validate().expect("valid snapshot registry");
+    let (template, snapshot) = (template(), ready(&config));
+    let placement = config
+        .placement_with(&template, Some(&snapshot))
+        .expect("project placement");
+    let thread = config.placement(THREAD_TEMPLATE).expect("thread placement");
+    assert_eq!(
+        (placement.template, placement.image, placement.resources),
+        (template.as_str(), snapshot.image.as_str(), thread.resources)
+    );
+    // The base matches by digest, whichever repository names it.
+    let mirrored = StudioSnapshot {
+        base_image: format!("mirror.example/thread@sha256:{}", hex('c')),
+        ..snapshot.clone()
+    };
+    assert_eq!(
+        config
+            .placement_with(&template, Some(&mirrored))
+            .expect("placement")
+            .image,
+        snapshot.image
+    );
+}
+
+/// Every refused record leaves the template the thread-minion placement.
+fn assert_fallback(config: &Config, snapshot: &StudioSnapshot, reason: &str) {
+    let template = template();
+    let placement = config
+        .placement_with(&template, Some(snapshot))
+        .expect("fallback placement");
+    assert_eq!(
+        (placement.template, placement.image),
+        (template.as_str(), thread_image(config)),
+        "{reason}"
+    );
+    assert!(!config.accepts_snapshot(snapshot), "{reason}");
+}
+
+#[tokio::test]
+async fn a_stale_base_falls_back_to_the_thread_image() {
+    let config = config().await;
+    let snapshot = ready(&config);
+    for base in [
+        format!("registry.example/thread-minion@sha256:{}", hex('9')),
+        format!("sha256:{}", hex('9')),
+        "registry.example/thread-minion:latest".to_owned(),
+        hex('c'),
+        String::new(),
+    ] {
+        assert_fallback(
+            &config,
+            &StudioSnapshot {
+                base_image: base.clone(),
+                ..snapshot.clone()
+            },
+            &base,
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_image_not_pinned_by_digest_falls_back() {
+    let config = config().await;
+    let snapshot = ready(&config);
+    for image in [
+        format!("{REGISTRY}/notes:latest"),
+        format!("{REGISTRY}/notes"),
+        format!("sha256:{}", hex('1')),
+        format!("{REGISTRY}/notes@sha256:{}", "1".repeat(63)),
+        format!("{REGISTRY}/notes@sha256:{}", "A".repeat(64)),
+        format!("{REGISTRY}/notes@sha512:{}", hex('1')),
+        format!("https://{REGISTRY}/notes@sha256:{}", hex('1')),
+    ] {
+        assert_fallback(
+            &config,
+            &StudioSnapshot {
+                image: image.clone(),
+                ..snapshot.clone()
+            },
+            &image,
+        );
+    }
+}
+
+#[test]
+fn the_snapshot_prefix_is_derived_beside_the_thread_image() {
+    let digest = hex('c');
+    for (thread, prefix) in [
+        (
+            format!("us-docker.pkg.dev/proj/dashboard/thread-minion@sha256:{digest}"),
+            Some("us-docker.pkg.dev/proj/dashboard/snapshots"),
+        ),
+        (
+            format!("localhost:5000/thread-minion:v1@sha256:{digest}"),
+            Some("localhost:5000/snapshots"),
+        ),
+        (format!("thread-minion@sha256:{digest}"), None),
+        (format!("sha256:{digest}"), None),
+        ("registry.example/thread-minion:latest".to_owned(), None),
+    ] {
+        assert_eq!(derived_registry(&thread).as_deref(), prefix, "{thread}");
+    }
+}
+
+#[tokio::test]
+async fn the_derived_prefix_admits_only_repositories_below_its_snapshots_path() {
+    let config = config().await;
+    assert_eq!(config.snapshot_prefix().as_deref(), Some(REGISTRY));
+    let base = thread_image(&config).to_owned();
+    let snapshot = |repository: &str| StudioSnapshot {
+        image: format!("{repository}@sha256:{}", hex('1')),
+        base_image: base.clone(),
+    };
+    for repository in [
+        "registry.example/snapshots/notes",
+        "registry.example/snapshots/a/b",
+    ] {
+        assert!(
+            config.accepts_snapshot(&snapshot(repository)),
+            "{repository}"
+        );
+    }
+    for repository in [
+        "registry.example/snapshots",
+        "registry.example/snapshots-evil/notes",
+        "registry.example/snapshotsx",
+        "registry.example/thread-minion",
+        "registry.example/other/snapshots/notes",
+        "evil.example/snapshots/notes",
+        "evil.example/registry.example/snapshots/notes",
+    ] {
+        assert_fallback(&config, &snapshot(repository), repository);
+    }
+}
+
+#[tokio::test]
+async fn an_override_prefix_admits_only_repositories_below_it_on_a_segment_boundary() {
+    let mut config = config().await;
+    config.snapshot_registry = Some("reg.example/foo".into());
+    let base = thread_image(&config).to_owned();
+    let snapshot = |repository: &str| StudioSnapshot {
+        image: format!("{repository}@sha256:{}", hex('1')),
+        base_image: base.clone(),
+    };
+    for repository in ["reg.example/foo/notes", "reg.example/foo/a/b"] {
+        assert!(
+            config.accepts_snapshot(&snapshot(repository)),
+            "{repository}"
+        );
+    }
+    for repository in [
+        "reg.example/foo",
+        "registry.example/snapshots/notes",
+        "reg.example/foo-evil",
+        "reg.example/foo-evil/notes",
+        "reg.example/foobar",
+        "reg.example/fo",
+        "reg.example",
+        "other.example/foo/notes",
+        "evil.example/reg.example/foo/notes",
+        "reg.example/foo/",
+    ] {
+        assert_fallback(&config, &snapshot(repository), repository);
+    }
+}
+
+#[tokio::test]
+async fn a_thread_image_without_a_repository_path_serves_no_records() {
+    let mut config = config().await;
+    let snapshot = ready(&config);
+    let local = format!("sha256:{}", hex('c'));
+    config.owner_placements[0].image = local.clone();
+    let snapshot = StudioSnapshot {
+        base_image: local,
+        ..snapshot
+    };
+    assert_eq!(config.snapshot_prefix(), None);
+    assert_fallback(&config, &snapshot, "local thread image ID, no override");
+    config.snapshot_registry = Some(REGISTRY.into());
+    assert!(config.accepts_snapshot(&snapshot), "an override serves it");
+}
+
+#[tokio::test]
+async fn operator_project_placements_win_over_records() {
+    let config = config().await;
+    let project = uuid::Uuid::new_v4();
+    let operator = test_project_placement(project);
+    let config = config.with_project_placements(vec![operator.clone()]);
+    let snapshot = ready(&config);
+    assert!(config.accepts_snapshot(&snapshot));
+    assert_eq!(
+        config
+            .placement_with(&operator.template, Some(&snapshot))
+            .expect("operator placement")
+            .image,
+        operator.image
+    );
+}
+
+#[tokio::test]
+async fn records_never_change_owner_templates_or_unknown_templates() {
+    let config = config().await;
+    let snapshot = ready(&config);
+    for (template, image) in [
+        (THREAD_TEMPLATE, thread_image(&config).to_owned()),
+        ("team-workspace", config.owner_placements[1].image.clone()),
+    ] {
+        assert_eq!(
+            config
+                .placement_with(template, Some(&snapshot))
+                .expect("owner placement")
+                .image,
+            image
+        );
+    }
+    for template in ["system-agent", "snap-XYZ", "snap-0123456789abcd0"] {
+        assert!(config.placement_with(template, Some(&snapshot)).is_none());
+    }
+}
+
+/// Each runtime checks a record against its own registry and thread image, so a
+/// snapshot built for one runtime's thread image is not served on the other.
+#[tokio::test]
+async fn each_runtime_verifies_records_against_its_own_profile() {
+    let mut config = config().await;
+    let normal_thread = OwnerPlacement {
+        image: format!("normal.example/system/thread-minion@sha256:{}", hex('7')),
+        ..config.owner_placements[0].clone()
+    };
+    config.standard_runtime = Some(StandardRuntime {
+        gateway_endpoint: "https://normal.example".into(),
+        sandbox_image: config.sandbox_image.clone(),
+        sandbox_resource_profile: config.sandbox_resource_profile,
+        owner_placements: vec![normal_thread.clone()],
+        owner_policies: vec![(THREAD_TEMPLATE.into(), config.owner_policies[0].1.clone())],
+        project_placements: Vec::new(),
+        snapshot_registry: None,
+    });
+    let docker = config.for_runtime(Runtime::Docker).expect("docker profile");
+    let normal = config
+        .for_runtime(Runtime::Standard)
+        .expect("normal profile");
+    let docker_record = ready(&docker);
+    let normal_record = StudioSnapshot {
+        image: format!("normal.example/system/snapshots/notes@sha256:{}", hex('2')),
+        base_image: normal_thread.image.clone(),
+    };
+    assert_eq!(
+        normal.snapshot_prefix().as_deref(),
+        Some("normal.example/system/snapshots")
+    );
+    assert!(docker.accepts_snapshot(&docker_record));
+    assert!(normal.accepts_snapshot(&normal_record));
+    assert!(!normal.accepts_snapshot(&docker_record));
+    assert!(!docker.accepts_snapshot(&normal_record));
+    // Another runtime's repository is refused even on this runtime's base.
+    let crossed = StudioSnapshot {
+        base_image: normal_thread.image.clone(),
+        ..docker_record
+    };
+    assert!(!normal.accepts_snapshot(&crossed));
+}
+
+#[test]
+fn malformed_records_fail_the_authorization_and_absent_ones_do_not() {
+    let base = format!("sha256:{}", hex('c'));
+    for absent in [
+        json!({"authorized":true}),
+        json!({"authorized":true,"snapshot":null}),
+    ] {
+        assert_eq!(from_authorization(&absent).expect("no snapshot"), None);
+    }
+    let record = json!({"image":"registry.example/a@sha256:x","base_image":base});
+    assert!(
+        from_authorization(&json!({"authorized":true,"snapshot":record}))
+            .expect("well formed")
+            .is_some()
+    );
+    for snapshot in [
+        json!("registry.example/a@sha256:x"),
+        json!({"image":"registry.example/a@sha256:x"}),
+        json!({"image":1,"base_image":base}),
+        json!({"image":"registry.example/a@sha256:x","base_image":base,"extra":true}),
+        json!({"image":"","base_image":base}),
+        json!({"image":"r".repeat(513),"base_image":base}),
+        json!([]),
+    ] {
+        assert!(
+            from_authorization(&json!({"authorized":true,"snapshot":snapshot})).is_err(),
+            "{snapshot}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn only_repository_prefixes_are_valid_snapshot_registries() {
+    let config = config().await;
+    for registry in [
+        "registry.example",
+        "localhost:5000/snapshots",
+        "us-docker.pkg.dev/project/system_snapshots",
+    ] {
+        let mut valid = config.clone();
+        valid.snapshot_registry = Some(registry.into());
+        valid.validate().expect(registry);
+    }
+    for registry in [
+        "",
+        "https://registry.example/snapshots",
+        "registry.example/snapshots/",
+        "/snapshots",
+        "registry.example//snapshots",
+        "registry.example/snapshots@sha256",
+        "Registry.example/snapshots",
+        "registry.example/snap shots",
+    ] {
+        let mut invalid = config.clone();
+        invalid.snapshot_registry = Some(registry.into());
+        assert!(invalid.validate().is_err(), "{registry:?}");
+    }
+}
+
+/// The template a placement converges carries the accepted record; a newer record
+/// replaces it, and a stale one converges it back to the thread-minion image.
+#[tokio::test]
+async fn templates_follow_the_current_accepted_record() {
+    // The unmodified fixture configuration: the derived prefix, no operator input.
+    let fixture = crate::test_fixture::fixture().await;
+    let thread = fixture.app.config.owner_placements[0].clone();
+    let binding = fixture
+        .app
+        .store
+        .prepare("tenant-a")
+        .expect("private fixture binding");
+    let template = template();
+    let key = format!("tenant-a/{template}");
+    let image = |fixture: &crate::test_fixture::Fixture| {
+        let templates = fixture.state.templates.try_lock().expect("templates");
+        templates[&key]
+            .spec
+            .as_ref()
+            .and_then(|spec| spec.workload.clone())
+            .map(|workload| (workload.image, workload.resources))
+            .expect("workload")
+    };
+    let first = StudioSnapshot {
+        image: format!("{REGISTRY}/notes@sha256:{}", hex('1')),
+        base_image: thread.image.clone(),
+    };
+    let converge = |snapshot: Option<StudioSnapshot>| {
+        let app = fixture.app.clone();
+        let binding = binding.clone();
+        let template = template.clone();
+        async move {
+            crate::templates::converge_owner_placement(&app, &binding, &template, snapshot.as_ref())
+                .await
+                .expect("converged")
+        }
+    };
+    converge(Some(first.clone())).await;
+    assert_eq!(
+        image(&fixture),
+        (first.image.clone(), Some(thread.resources.resources()))
+    );
+    let second = StudioSnapshot {
+        image: format!("{REGISTRY}/notes@sha256:{}", hex('2')),
+        ..first.clone()
+    };
+    converge(Some(second.clone())).await;
+    assert_eq!(image(&fixture).0, second.image);
+    let stale = StudioSnapshot {
+        base_image: format!("sha256:{}", hex('9')),
+        ..second
+    };
+    converge(Some(stale)).await;
+    assert_eq!(image(&fixture).0, thread.image);
+    converge(None).await;
+    assert_eq!(image(&fixture).0, thread.image);
+}
+
+/// Access names the template and runtime only for a project placement, and
+/// returns Studio's record for it; any other operation ignores a stray record.
+#[tokio::test]
+async fn authorization_carries_the_project_template_and_returns_its_record() {
+    let fixture = crate::test_fixture::fixture().await;
+    let binding = fixture
+        .app
+        .store
+        .binding("tenant-a")
+        .expect("store")
+        .expect("enrolled fixture tenant");
+    let context = crate::identity::ContextClaims {
+        actor_id: uuid::Uuid::new_v4(),
+        organization_id: uuid::Uuid::new_v4(),
+        conversation_id: uuid::Uuid::new_v4(),
+        operation_id: uuid::Uuid::new_v4(),
+        project_id: None,
+        external_grant_id: None,
+    };
+    let template = template();
+    let operation = crate::policy::Operation {
+        action: "create",
+        sandbox_ref: "tm-0123456789ab".into(),
+        method: "CreateSandbox".into(),
+        request_id: None,
+        update_profile: None,
+        providers: Vec::new(),
+        workload_template: Some(template.clone()),
+    };
+    let record = json!({"image":format!("{REGISTRY}/notes@sha256:{}", hex('1')),"base_image":format!("sha256:{}", hex('c'))});
+    *fixture.state.studio_reply.lock().expect("studio") =
+        Some(json!({"authorized":true,"thread_id":uuid::Uuid::new_v4(),"snapshot":record}));
+    let authorize = |runtime| {
+        crate::proxy::authorize(
+            &fixture.app,
+            &binding,
+            &context,
+            &operation,
+            &fixture.token,
+            runtime,
+        )
+    };
+    let snapshot = authorize(Some(Runtime::Docker))
+        .await
+        .expect("authorized")
+        .expect("record");
+    assert_eq!(
+        serde_json::to_value(&snapshot.image).expect("json"),
+        record["image"]
+    );
+    let body = fixture
+        .state
+        .studio_bodies
+        .lock()
+        .expect("studio")
+        .pop()
+        .expect("request");
+    assert_eq!(body["workload_template"], template);
+    assert_eq!(body["runtime"], "docker");
+    // The periodic recheck of other operations sends neither and ignores the record.
+    assert_eq!(authorize(None).await.expect("authorized"), None);
+    let body = fixture
+        .state
+        .studio_bodies
+        .lock()
+        .expect("studio")
+        .pop()
+        .expect("request");
+    assert!(body.get("workload_template").is_none() && body.get("runtime").is_none());
+    // A broken record fails closed; a denial stays a denial.
+    *fixture.state.studio_reply.lock().expect("studio") =
+        Some(json!({"authorized":true,"snapshot":{"image":"x"}}));
+    assert!(authorize(Some(Runtime::Docker)).await.is_err());
+    *fixture.state.studio_reply.lock().expect("studio") =
+        Some(json!({"authorized":false,"snapshot":record}));
+    assert!(authorize(Some(Runtime::Docker)).await.is_err());
+}
