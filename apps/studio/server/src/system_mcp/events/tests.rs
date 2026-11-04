@@ -790,6 +790,23 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
         )
     );
 
+    // Settings shows whether the receiver accepts events: delivered so far, then a 401.
+    let view = store::studio(&pool, owner.id).await?.expect("webhook");
+    assert!(view.last_delivery_at.is_some() && view.last_delivery_error.is_none());
+    callback.statuses.lock().unwrap().extend([401; 4]);
+    step(
+        &state,
+        thread,
+        "UPDATE team_work SET state='completed',updated_at=now() WHERE thread_id=$1",
+    )
+    .await?;
+    received(&callback, 8).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let view = store::studio(&pool, owner.id).await?.expect("webhook");
+    assert_eq!(
+        view.last_delivery_error.as_deref(),
+        Some("Not delivered after retries: callback answered 401.")
+    );
     let help = settings::help(&state, &owner).await?;
     assert_eq!(help["webhooks"][0]["setIn"], "studio");
     assert_eq!(help["webhooks"][0]["host"], "127.0.0.1");
