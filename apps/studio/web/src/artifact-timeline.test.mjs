@@ -21,7 +21,8 @@ const artifacts = [
 ];
 test('links existing artifacts to their creation messages in revision order', () => {
   const result = artifactTimeline(messages, artifacts);
-  assert.deepEqual(result[1].map(a => a.id), ['brief', 'criteria', 'plan']);
+  // Brief, criteria and plan are retired types: saved ones no longer attach to a milestone.
+  assert.deepEqual(result[1], []);
   assert.deepEqual(result[2].map(a => a.id), ['implementation-1', 'evidence-1']);
   assert.deepEqual(result[5].map(a => a.id), ['implementation-2']);
   assert.deepEqual(result[0], []);

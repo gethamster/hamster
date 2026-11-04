@@ -106,7 +106,9 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
                 doc["id"] = json!(doc_id);
                 doc["documentId"] = json!(doc_id);
                 doc["threadId"] = json!(id);
-                doc["kind"] = json!(reference.get::<String, _>("kind"));
+                doc["kind"] = json!(crate::knowledge_files::artifacts::kind_of(
+                    &reference.get::<String, _>("kind")
+                ));
                 doc["reviews"] = json!(
                     reviews
                         .iter()
@@ -179,12 +181,6 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
         );
     }
     let policy: String = row.get("release_policy");
-    let brief = artifacts
-        .iter()
-        .find(|a| a["kind"] == "brief")
-        .and_then(|a| a["body"].as_str())
-        .unwrap_or(&brief)
-        .to_string();
     let mut result = json!({"id":id,"orgId":org,"projectId":row.get::<Option<Uuid>,_>("project_id"),"version":row.get::<i64,_>("version"),"runId":row.get::<Option<String>,_>("run_id"),"threadKind":row.get::<String,_>("thread_kind"),"parentThreadIds":visible_parents,"title":row.get::<String,_>("title"),"brief":brief,"phase":phase,"revision":row.get::<i32,_>("revision"),"approvedRevision":null,"feedback":"","project":row.get::<Option<String>,_>("project_name").unwrap_or_else(||"Workspace".into()),"stage":match phase.as_str(){"building"=>"Execution in progress","prototype"=>"Review the preview","review"=>"Release review","released"=>"Released",_=>"Shape the idea"},"state":match phase.as_str(){"building"=>"Working","released"=>"Done",_=>"Needs you"},"summary":brief.chars().take(100).collect::<String>(),"age":"","members":members,"messages":messages,"permissions":permissions,"records":{"artifacts":artifacts,"prototypes":[],"approvals":[],"releases":[],"events":[],"migrated":false},"jobs":{"context":links,"artifacts":[],"build":row.get::<Value,_>("build_config"),"secondApprover":"","signoffs":[],"documentDrafts":[]},"lifecycle":{"currentVersionId":"","versions":[],"questions":[],"reviews":[],"findings":[],"release":{"versionId":"","policy":policy,"status":"awaiting-approval","requiredReviewerIds":[]},"events":[]}});
     result["viewerId"] = json!(actor);
     result["pinned"] = json!(pins.contains(&id));
@@ -196,9 +192,6 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     let (source_access, source_versions) = source_access(state, actor, org, id).await?;
     // External availability must not prevent access to durable human work.
     if source_access {
-        let frozen_brief =
-            crate::knowledge_files::artifacts::frozen_brief(state, id, &source_versions).await?;
-        result["executionBrief"] = json!(frozen_brief);
         result["executionArtifactVersions"] = source_versions;
         match crate::integrations::project_thread(state, actor, id).await {
             Ok(patch) => {

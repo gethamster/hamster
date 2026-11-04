@@ -168,7 +168,7 @@ test("submitting a draft preserves identity and archives the reviewed version", 
   assert.throws(() => submitArtifactDraft(edited, id, "unknown"));
 });
 test("generated artifact overlays preserve release evidence references", () => {
-  const t = transition(createThread("Idea", "GEN"), "build", "owner");
+  const t = transition(transition(createThread("Idea", "GEN"), "build", "owner"), "complete", "owner");
   const generated = t.records.artifacts[0];
   assert.ok(generated);
   const next = saveArtifactDraft(t, generated.id, {

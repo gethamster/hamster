@@ -82,9 +82,11 @@ pub(super) async fn validate_release_reviews(
     tx: &mut Transaction<'_, Postgres>,
     thread: Uuid,
 ) -> AppResult<()> {
-    let incomplete:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workspace_artifacts a JOIN resources r ON r.id=a.document_id WHERE a.thread_id=$1 AND a.kind IN ('brief','criteria','plan') AND NOT EXISTS(SELECT 1 FROM workspace_reviews v WHERE v.document_id=a.document_id AND v.document_version=r.version AND v.status='approved')) OR EXISTS(SELECT 1 FROM workspace_reviews v JOIN resources r ON r.id=v.document_id WHERE v.thread_id=$1 AND v.document_version=r.version AND v.status NOT IN ('approved','cancelled'))").bind(thread).fetch_one(&mut **tx).await?;
+    let incomplete:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workspace_reviews v JOIN resources r ON r.id=v.document_id WHERE v.thread_id=$1 AND v.document_version=r.version AND v.status NOT IN ('approved','cancelled'))").bind(thread).fetch_one(&mut **tx).await?;
     if incomplete {
-        return Err(AppError::Conflict("Approve the current primary artifact versions and complete pending reviews before accepting a release.".into()));
+        return Err(AppError::Conflict(
+            "Complete pending artifact reviews before accepting a release.".into(),
+        ));
     }
     Ok(())
 }

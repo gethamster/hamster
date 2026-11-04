@@ -642,7 +642,6 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
             "brief",
             "summary",
             "feedback",
-            "executionBrief",
             "messages",
             "discussions",
             "knowledgeProposals",

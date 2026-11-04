@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createThread, transition, addMember, encode, decode } from './workflow.mjs';
-import { primaryArtifacts } from './primary-artifacts.mjs';
 import { saveArtifactDraft, submitArtifactDraft } from './artifact-edits.mjs';
 import { threadKind, parentThreadId, parentThreadIds, addThreadMembership, removeThreadMembership, moveThreadMembership, threadParents, validThreadHierarchy, updateThreadHierarchy, hierarchyParentCandidates, threadChildren, threadAncestors } from './thread-hierarchy.mjs';
 const fixture = () => [createThread('Outcome','goal',{threadKind:'goal'}),createThread('Coordinate','initiative',{threadKind:'initiative',parentThreadId:'goal'}),createThread('Build','work',{parentThreadId:'initiative'})];
@@ -34,8 +33,8 @@ test('reparent and classification reject missing, self, cycles, wrong levels and
 });
 
 test('schema 3 migration adds organization defaults while preserving owned artifacts and drafts', () => {
-  const original = createThread('Original scope','old');
-  const artifactId = primaryArtifacts(original)[0].id;
+  const original = transition(transition(createThread('Original scope','old'),'build','owner'),'complete','owner');
+  const artifactId = original.records.artifacts[0].id;
   const edited = saveArtifactDraft(original,artifactId,{title:'Purpose',body:'Revised scope',document:{type:'doc',content:[{type:'paragraph',content:[{type:'text',text:'Revised scope'}]}]}});
   const {threadKind: ignoredKind,parentThreadIds: ignoredParents,parentThreadId: ignoredParent,...legacy} = edited;
   const restored = decode(JSON.stringify({version:3,threads:[legacy]}));
@@ -47,9 +46,9 @@ test('schema 3 migration adds organization defaults while preserving owned artif
   assert.equal(grouped[2].records,restored[0].records);
   assert.equal(grouped[2].jobs,restored[0].jobs);
   const roundTrip = decode(encode(grouped));
-  assert.deepEqual(primaryArtifacts(roundTrip[2]),primaryArtifacts(restored[0]));
-  assert.equal(primaryArtifacts(roundTrip[2])[0].id,artifactId);
-  assert.notEqual(primaryArtifacts(roundTrip[1])[0].id,artifactId);
+  assert.deepEqual(roundTrip[2].records.artifacts,restored[0].records.artifacts);
+  assert.equal(roundTrip[2].records.artifacts[0].id,artifactId);
+  assert.equal(roundTrip[1].records.artifacts.length,0);
 });
 
 test('invalid persisted hierarchy is rejected rather than silently detached or reclassified', () => {
@@ -68,10 +67,10 @@ test('invalid persisted hierarchy is rejected rather than silently detached or r
 test('organizational regrouping preserves reviewed artifact conversations and contextual children', async () => {
   const { reconcileConversations, conversationForRecord, createConversation } = await import('./conversations.mjs');
   const { approveArtifact } = await import('./jobs.mjs');
-  let work = transition(createThread('Calculator','owned-work'),'build','owner');
+  let work = transition(transition(createThread('Calculator','owned-work'),'build','owner'),'complete','owner');
   work = addMember(work,'Sam','reviewer');
   const reviewer = work.members.find(member=>member.name==='Sam').id;
-  const artifactId = primaryArtifacts(work)[0].id;
+  const artifactId = work.records.artifacts[0].id;
   work = saveArtifactDraft(work,artifactId,{title:'Calculator purpose',body:'Keyboard calculator',document:{type:'doc',content:[{type:'paragraph',content:[{type:'text',text:'Keyboard calculator'}]}]}});
   work = approveArtifact(submitArtifactDraft(work,artifactId,reviewer),artifactId,reviewer);
   const threads = [...fixture().slice(0,2),work];
