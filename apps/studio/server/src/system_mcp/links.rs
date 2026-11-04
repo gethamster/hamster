@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 /// `{origin}/#knowledge&project=…&doc=…&revision=…`, as the Knowledge page shares documents.
-fn document(origin: &str, project: Uuid, id: &str, revision: Option<&str>) -> String {
+pub(crate) fn document(origin: &str, project: Uuid, id: &str, revision: Option<&str>) -> String {
     let mut url = format!("{origin}/#knowledge&project={project}&doc={id}");
     if let Some(revision) = revision {
         url.push_str("&revision=");
@@ -43,6 +43,11 @@ pub fn annotate(operation: &str, result: &mut Value, origin: &str, project: Uuid
         }
     };
     match operation {
+        "knowledge.create" => {
+            if let Some(id) = uuid(&result["documentId"]) {
+                result["studioUrl"] = json!(document(origin, project, &id, revision.as_deref()));
+            }
+        }
         "knowledge.get" => {
             if let Some(document) = result.get_mut("document") {
                 link_document(document);
@@ -111,6 +116,12 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .ends_with(&format!("revision={other}"))
+        );
+        let mut created = json!({"documentId":doc,"path":"scopes/a.md","revision":rev});
+        annotate("knowledge.create", &mut created, ORIGIN, project);
+        assert_eq!(
+            created["studioUrl"],
+            format!("https://studio.example/#knowledge&project={project}&doc={doc}&revision={rev}")
         );
         let thread_id = Uuid::new_v4();
         let mut threads = json!([{"id":thread_id}]);

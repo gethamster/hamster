@@ -159,7 +159,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 25] = [
+pub(super) static ROUTES: [Route; 26] = [
     base(&[Seg::Lit("threads")], "threads.list"),
     base(&[Seg::Lit("threads"), THREAD], "team.get"),
     Route {
@@ -327,6 +327,23 @@ pub(super) static ROUTES: [Route; 25] = [
                 },
             ],
             "knowledge.get",
+        )
+    },
+    // A new proposed document, published from the caller's exact bytes with no agent turn.
+    // Changing an existing document still goes through the Discovery agent.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Required("content"),
+        ..base(
+            &[
+                Seg::Lit("knowledge"),
+                Seg::Rest {
+                    name: "document path",
+                    arg: "path",
+                },
+            ],
+            "knowledge.create",
         )
     },
     // What this connection's client needs to receive System events.
@@ -626,7 +643,7 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
         let recovery = match (entity, verb) {
             ("threads", Verb::Create) => "Threads start through the Discovery agent: create discovery?key=<key> with the request in body.".to_owned(),
             ("memory", Verb::Message) => "Memory is facts, not a conversation: create memory?key=<key> with the fact as body.".to_owned(),
-            ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => "Knowledge changes go through the Discovery agent: create discovery?key=<key> with the change in body. Accepting a proposal is a person's decision in Studio; give them the studioUrl.".to_owned(),
+            ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => "Add a new document with create knowledge/<document path>?key=<key> and its full OKF Markdown as body. Change an existing one through the Discovery agent: create discovery?key=<key> with the change in body. Accepting a proposal is a person's decision in Studio; give them the studioUrl.".to_owned(),
             _ => format!("Use {} on this path, or another path from ontology.", names.join(" or ")),
         };
         return Err(misrouted(
