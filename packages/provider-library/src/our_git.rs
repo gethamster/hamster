@@ -82,9 +82,13 @@ pub(super) fn resolve(
             "Unencrypted Our Git transport requires explicit private service addresses.".into(),
         );
     }
-    if let Ok(address) = remote.host_str().unwrap_or_default().parse::<IpAddr>()
-        && !addresses.contains(&address)
-    {
+    let (host, address) = match remote.host() {
+        Some(url::Host::Domain(host)) => (host.to_owned(), None),
+        Some(url::Host::Ipv4(ip)) => (ip.to_string(), Some(IpAddr::V4(ip))),
+        Some(url::Host::Ipv6(ip)) => (ip.to_string(), Some(IpAddr::V6(ip))),
+        None => return Err("Our Git needs a host.".into()),
+    };
+    if address.is_some_and(|address| !addresses.contains(&address)) {
         return Err("An IP-literal Our Git URL requires that exact allowed address.".into());
     }
     let base = remote.path();
@@ -111,7 +115,7 @@ pub(super) fn resolve(
     let encoded = serde_json::to_string(public).map_err(|_| "Invalid Our Git configuration.")?;
     let mut profile = json!({"id":profile_name(connection),"displayName":"Our Git","category":4,"inferenceCapable":false,
         "credentials":[{"name":"OUR_GIT_TOKEN","envVars":["OUR_GIT_TOKEN"],"required":true,"authStyle":"bearer","headerName":"authorization"}],
-        "endpoints":[{"host":remote.host_str(),"port":remote.port_or_known_default(),"protocol":"rest","enforcement":1,"path":format!("{base}/**"),"rules":rules,"allowedIps":addresses}],
+        "endpoints":[{"host":host,"port":remote.port_or_known_default(),"protocol":"rest","enforcement":1,"path":format!("{base}/**"),"rules":rules,"allowedIps":addresses}],
         "binaries":binaries.into_iter().map(|path|json!({"path":path})).collect::<Vec<_>>(),
         "annotations":{"system.library":"our-git","system.method":"token","system.config":encoded}});
     let mut config = Configuration::from([
@@ -174,6 +178,25 @@ mod tests {
             );
         }
         assert!(crate::catalog().iter().all(|entry| entry.id != "our-git"));
+        let public = Configuration::from([
+            ("remote".into(), "https://[fd00::1]/team/app.git".into()),
+            ("allowedIps".into(), "[\"fd00::1\"]".into()),
+        ]);
+        assert_eq!(
+            resolve("token", ID, &public, ExecutionScope::Process)
+                .unwrap()
+                .profile["endpoints"][0]["host"],
+            "fd00::1"
+        );
+        assert!(
+            resolve(
+                "token",
+                ID,
+                &Configuration::from([("remote".into(), "https://[fd00::1]/team/app.git".into())]),
+                ExecutionScope::Process
+            )
+            .is_err()
+        );
     }
 
     #[test]
