@@ -277,7 +277,7 @@ fn verify_status(
     status: &wire::PolicyStatus,
     updated: &wire::UpdatedPolicy,
     requested: &Profile,
-    runtime: super::runtime::Runtime,
+    runtime: crate::openshell::runtime::Runtime,
 ) -> Result<bool> {
     let revision = status
         .revision
@@ -333,7 +333,7 @@ mod tests {
                 &status,
                 &update,
                 &Profile::empty(),
-                super::super::runtime::Runtime::Docker
+                crate::openshell::runtime::Runtime::Docker
             )
             .expect("loaded")
         );
@@ -345,7 +345,7 @@ mod tests {
                     &invalid,
                     &update,
                     &Profile::empty(),
-                    super::super::runtime::Runtime::Docker
+                    crate::openshell::runtime::Runtime::Docker
                 )
                 .is_err()
             );
@@ -357,7 +357,7 @@ mod tests {
                 &stale,
                 &update,
                 &Profile::empty(),
-                super::super::runtime::Runtime::Docker
+                crate::openshell::runtime::Runtime::Docker
             )
             .is_err()
         );
@@ -368,7 +368,7 @@ mod tests {
                 &stale,
                 &update,
                 &Profile::empty(),
-                super::super::runtime::Runtime::Docker
+                crate::openshell::runtime::Runtime::Docker
             )
             .is_err()
         );
