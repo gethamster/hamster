@@ -56,6 +56,7 @@ pub async fn tick(state: &AppState) -> AppResult<()> {
     }
     expire_leases(state).await?;
     evidence::expire(state).await?;
+    retry_pending(state).await?;
     if let Some(run) = claim(state).await? {
         dispatch(state, &run).await?;
     }
@@ -101,7 +102,7 @@ pub async fn claim(state: &AppState) -> AppResult<Option<Claimed>> {
     let row = sqlx::query(
         "SELECT s.project_id,s.org_id,s.due_reason,(s.review_due_at<=now()) AS review FROM vocabulary_settings s \
          WHERE NOT s.paused \
-         AND ((s.next_due_at<=now() AND EXISTS(SELECT 1 FROM vocabulary_evidence e WHERE e.project_id=s.project_id AND e.state='pending')) \
+         AND ((s.next_due_at<=now() AND EXISTS(SELECT 1 FROM vocabulary_evidence e WHERE e.project_id=s.project_id AND e.state='pending' AND e.excerpt IS NOT NULL)) \
               OR (s.review_due_at<=now() AND EXISTS(SELECT 1 FROM knowledge_file_heads h WHERE h.project_id=s.project_id AND h.revision IS NOT NULL))) \
          AND NOT EXISTS(SELECT 1 FROM vocabulary_runs r WHERE r.project_id=s.project_id AND r.state='proposing') \
          AND (s.due_reason<>'schedule' OR NOT EXISTS(SELECT 1 FROM team_work w WHERE w.project_id=s.project_id AND w.state NOT IN ('completed','failed','cancelled'))) \
@@ -118,11 +119,11 @@ pub async fn claim(state: &AppState) -> AppResult<Option<Claimed>> {
         .bind(project).bind(settings::CADENCE_HOURS).bind(settings::REVIEW_HOURS).execute(&mut *tx).await?;
     // At most one author's private text per run: the author of the oldest private item.
     // Their run conversation is their own, so the text stays with them.
-    let private_author: Option<Uuid> = sqlx::query_scalar("SELECT author_id FROM vocabulary_evidence WHERE project_id=$1 AND state='pending' AND private ORDER BY captured_at,id LIMIT 1")
+    let private_author: Option<Uuid> = sqlx::query_scalar("SELECT author_id FROM vocabulary_evidence WHERE project_id=$1 AND state='pending' AND excerpt IS NOT NULL AND private ORDER BY captured_at,id LIMIT 1")
         .bind(project).fetch_optional(&mut *tx).await?.flatten();
     // Bootstrap reads one code area per run, most identifier-rich first, so the first
     // vocabulary arrives in bounded batches; the project stays due until every area ran.
-    let area: Option<Uuid> = sqlx::query_scalar("SELECT id FROM vocabulary_evidence WHERE project_id=$1 AND state='pending' AND source='inventory' AND reference LIKE 'inventory:%#%' ORDER BY captured_at,id LIMIT 1 FOR UPDATE SKIP LOCKED")
+    let area: Option<Uuid> = sqlx::query_scalar("SELECT id FROM vocabulary_evidence WHERE project_id=$1 AND state='pending' AND excerpt IS NOT NULL AND source='inventory' AND reference LIKE 'inventory:%#%' ORDER BY captured_at,id LIMIT 1 FOR UPDATE SKIP LOCKED")
         .bind(project).fetch_optional(&mut *tx).await?;
     let (leased, private_author): (Vec<Uuid>, Option<Uuid>) = match area {
         Some(area) => {
@@ -131,7 +132,7 @@ pub async fn claim(state: &AppState) -> AppResult<Option<Claimed>> {
             (vec![area], None)
         }
         None => (
-            sqlx::query_scalar("SELECT id FROM vocabulary_evidence WHERE project_id=$1 AND state='pending' AND (NOT private OR author_id=$2) ORDER BY captured_at,id LIMIT $3 FOR UPDATE SKIP LOCKED")
+            sqlx::query_scalar("SELECT id FROM vocabulary_evidence WHERE project_id=$1 AND state='pending' AND excerpt IS NOT NULL AND (NOT private OR author_id=$2) ORDER BY captured_at,id LIMIT $3 FOR UPDATE SKIP LOCKED")
                 .bind(project).bind(private_author).bind(BATCH).fetch_all(&mut *tx).await?,
             private_author,
         ),
@@ -238,31 +239,84 @@ If the proposal is rejected or stale, stop; System schedules a later run.",
 }
 
 async fn dispatch(state: &AppState, run: &Claimed) -> AppResult<()> {
-    let sent = async {
-        let conversation = crate::integrations::conversations::ensure_isolated(
-            state,
-            run.actor,
-            run.org,
-            None,
-            Some(run.project),
-            &format!("{RUN_PREFIX}{}", run.project),
-        )
-        .await?;
-        let operation = format!("vocabulary-dream-{}", run.id);
-        sqlx::query("UPDATE vocabulary_runs SET conversation_id=$2,dispatch_operation=$3,updated_at=now() WHERE id=$1")
-            .bind(run.id).bind(conversation).bind(&operation).execute(&state.pool).await?;
-        crate::integrations::conversations::send_system(state, run.actor, conversation, &operation, &instructions(run.id)).await
-    }
+    // Each run has its own conversation, so a send left uncertain by one run never
+    // blocks the next one.
+    let conversation = crate::integrations::conversations::ensure_isolated(
+        state,
+        run.actor,
+        run.org,
+        None,
+        Some(run.project),
+        &format!("{RUN_PREFIX}{}:{}", run.project, run.id),
+    )
     .await;
-    if let Err(error) = sent {
-        let mut tx = state.pool.begin().await?;
-        let changed = sqlx::query("UPDATE vocabulary_runs SET state='failed',error=$2,updated_at=now() WHERE id=$1 AND state='proposing'")
-            .bind(run.id).bind(format!("Dispatch failed: {error}")).execute(&mut *tx).await?.rows_affected();
-        if changed == 1 {
-            release(&mut tx, run.id, true).await?;
+    let conversation = match conversation {
+        Ok(conversation) => conversation,
+        Err(error) => return fail_dispatch(state, run.id, &error).await,
+    };
+    let operation = format!("vocabulary-dream-{}", run.id);
+    sqlx::query("UPDATE vocabulary_runs SET conversation_id=$2,dispatch_operation=$3,updated_at=now() WHERE id=$1")
+        .bind(run.id).bind(conversation).bind(&operation).execute(&state.pool).await?;
+    send(state, run.id, run.actor, conversation, &operation).await
+}
+
+/// Sends (or, after an uncertain result, resends with the same operation ID, which
+/// reconciles) the run's instruction. An uncertain or not-yet-ready runtime keeps the
+/// run leased for a retry; a definite refusal fails it.
+async fn send(
+    state: &AppState,
+    run: Uuid,
+    actor: Uuid,
+    conversation: Uuid,
+    operation: &str,
+) -> AppResult<()> {
+    match crate::integrations::conversations::send_system(
+        state,
+        actor,
+        conversation,
+        operation,
+        &instructions(run),
+    )
+    .await
+    {
+        Ok(_) => {
+            sqlx::query("UPDATE vocabulary_runs SET error=NULL,updated_at=now() WHERE id=$1")
+                .bind(run)
+                .execute(&state.pool)
+                .await?;
+            Ok(())
         }
-        tx.commit().await?;
-        tracing::warn!(%error, run = %run.id, "Vocabulary dispatch failed");
+        Err(error @ (AppError::Unavailable(_) | AppError::AgentSessionStarting)) => {
+            sqlx::query("UPDATE vocabulary_runs SET error=$2,updated_at=now() WHERE id=$1 AND state='proposing'")
+                .bind(run).bind(format!("Dispatch pending: {error}")).execute(&state.pool).await?;
+            tracing::info!(%error, %run, "Vocabulary dispatch will be retried");
+            Ok(())
+        }
+        Err(error) => fail_dispatch(state, run, &error).await,
+    }
+}
+
+async fn fail_dispatch(state: &AppState, run: Uuid, error: &AppError) -> AppResult<()> {
+    let mut tx = state.pool.begin().await?;
+    let changed = sqlx::query("UPDATE vocabulary_runs SET state='failed',error=$2,updated_at=now() WHERE id=$1 AND state='proposing'")
+        .bind(run).bind(format!("Dispatch failed: {error}")).execute(&mut *tx).await?.rows_affected();
+    if changed == 1 {
+        release(&mut tx, run, true).await?;
+        // Back off rather than claiming the same project again at once.
+        sqlx::query("UPDATE vocabulary_settings s SET next_due_at=now()+interval '5 minutes' FROM vocabulary_runs r WHERE r.id=$1 AND s.project_id=r.project_id")
+            .bind(run).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    tracing::warn!(%error, %run, "Vocabulary dispatch failed");
+    Ok(())
+}
+
+/// Retries runs whose instruction is still pending, at most every 15 seconds each.
+async fn retry_pending(state: &AppState) -> AppResult<()> {
+    let pending: Vec<(Uuid, Uuid, Uuid, String)> = sqlx::query_as("SELECT id,actor_id,conversation_id,dispatch_operation FROM vocabulary_runs WHERE state='proposing' AND lease_until>now() AND error LIKE 'Dispatch pending:%' AND conversation_id IS NOT NULL AND dispatch_operation IS NOT NULL AND updated_at<now()-interval '15 seconds' ORDER BY updated_at LIMIT 2")
+        .fetch_all(&state.pool).await?;
+    for (run, actor, conversation, operation) in pending {
+        send(state, run, actor, conversation, &operation).await?;
     }
     Ok(())
 }
