@@ -124,9 +124,9 @@ impl FixtureConfig {
             standard_runtime: None,
             selected_runtime: Default::default(),
             sandbox_image: self.sandbox_image.clone(),
-            deployment_profile: Default::default(),
+            deployment_profile: crate::config::DeploymentProfile::Local,
             provider_execution_scope: Default::default(),
-            instance_id: None,
+            instance_id: Some("local-dogfood".into()),
             sandbox_resource_profile: SandboxResourceProfile::Local1Cpu2Gib,
             network_profile_file: self.network_profile_file.clone(),
             network_profile: self
@@ -179,7 +179,11 @@ async fn serve_real_gateway() -> Result<()> {
     fs::DirBuilder::new().mode(0o700).create(&fixture.root)?;
     let config = fixture.app_config()?;
     let ca = fs::read(&config.private_ca_file)?;
-    let store = Store::open(&config.state_dir)?;
+    let store = Store::open_for_profile(
+        &config.state_dir,
+        config.deployment_profile,
+        config.instance_id.as_deref(),
+    )?;
     let mut binding = store.prepare("local-dogfood")?;
     binding.studio_ca_pem = Some(String::from_utf8(ca.clone())?);
     let service = system_identity::ServiceClient::load(&config.service_identity_file)?;
