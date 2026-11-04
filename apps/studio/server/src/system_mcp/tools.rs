@@ -157,7 +157,7 @@ pub fn definitions() -> Vec<Value> {
 const REPLACED: [(&str, &str); 14] = [
     (
         "discovery_ask",
-        "create with path discovery?key=<key> and the message as body",
+        "create with path discovery?key=<key> and the message as body to ask, or message with path discovery/<invocationId>?key=<key> to follow up an ask",
     ),
     (
         "discovery_status",

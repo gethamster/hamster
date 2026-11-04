@@ -817,7 +817,15 @@ fn former_tools_name_their_verb_and_path() {
         assert!(message.contains(r#"path "/""#), "{message}");
     }
     assert!(unknown_tool("thread_status").contains("read with path threads/<threadId>"));
-    assert!(unknown_tool("discovery_ask").contains("create with path discovery?key=<key>"));
+    let ask = unknown_tool("discovery_ask");
+    assert!(
+        ask.contains("create with path discovery?key=<key>"),
+        "{ask}"
+    );
+    assert!(
+        ask.contains("message with path discovery/<invocationId>?key=<key>"),
+        "a cached follow-up learns its new call: {ask}"
+    );
     assert!(
         unknown_tool("thread_steer").contains("message with path threads/<threadId>?key=<key>")
     );
