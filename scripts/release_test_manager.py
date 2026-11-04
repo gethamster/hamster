@@ -49,6 +49,11 @@ def verify(value, config, runner=subprocess.check_output):
     status = service['status']
     require(status.get('url') == value['url'] and any(c.get('type') == 'Ready' and c.get('status') == 'True'
             for c in status.get('conditions', [])), 'Test manager origin or readiness changed')
+    ready = status.get('latestReadyRevisionName')
+    require(isinstance(ready, str) and ready and status.get('latestCreatedRevisionName') == ready
+            and sum(row.get('percent', 0) for row in status.get('traffic', [])
+                    if row.get('revisionName') == ready) == 100,
+            'Test manager traffic does not select the verified revision')
     spec = service['spec']['template']['spec']
     require(len(spec['containers']) == 1 and spec['containers'][0]['image'] == value['image']
             and re.fullmatch(r'candidate-[a-z0-9-]+@oss-dashboard-512906.iam.gserviceaccount.com', spec['serviceAccountName']),

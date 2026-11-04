@@ -100,6 +100,7 @@ jobs:
       - name: Check release automation
         run: |
           python3 -B scripts/release_production_tests_test.py
+          python3 -B scripts/test_release_test_manager.py
           python3 -B scripts/public_release_mirror_test.py
           node --test scripts/release-public-smoke.test.mjs
           env -u SYSTEM_PROJECT_ID -u SYSTEM_ARTIFACT_BUCKET -u SYSTEM_STATE_BUCKET \
@@ -194,6 +195,7 @@ jobs:
           EARLY_SECONDS: ${{ vars.SYSTEM_RELEASE_EARLY_SECONDS || '1800' }}
           RELEASE_TEST_CONFIG: ${{ secrets.SYSTEM_RELEASE_TEST_CONFIG }}
           RELEASE_TEST_COHORT: ${{ vars.SYSTEM_RELEASE_TEST_COHORT }}
+          RELEASE_TEST_MANAGER: ${{ vars.SYSTEM_RELEASE_TEST_MANAGER }}
           RELEASE_OPERATION: ${{ steps.operation.outputs.kind }}
           CANDIDATE_DIGEST: ${{ inputs.candidate_digest }}
         run: |
@@ -207,10 +209,11 @@ jobs:
           if not value:
               raise SystemExit('Private production release-test configuration is required.')
           cohort = os.environ.pop('RELEASE_TEST_COHORT', '')
+          test_manager = os.environ.pop('RELEASE_TEST_MANAGER', '')
           pathlib.Path(os.environ['SYSTEM_RELEASE_TEST_CONFIG_FILE']).write_text(
-              json.dumps(configuration_payload(value, cohort)))
+              json.dumps(configuration_payload(value, cohort, test_manager)))
           PYCONFIG
-          unset RELEASE_TEST_CONFIG RELEASE_TEST_COHORT
+          unset RELEASE_TEST_CONFIG RELEASE_TEST_COHORT RELEASE_TEST_MANAGER
           trap 'rm -f "$SYSTEM_RELEASE_TEST_CONFIG_FILE"' EXIT
           if [ "$RELEASE_OPERATION" = baseline ]; then
             python3 scripts/release-track-automation.py baseline --tools-dir release-tools/scripts --candidate-digest "$CANDIDATE_DIGEST"

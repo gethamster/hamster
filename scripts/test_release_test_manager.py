@@ -21,7 +21,9 @@ def fixture():
     service = dict(metadata=dict(name=target['service'], uid=target['uid'], labels={
         'managed-by':'dashboard-manager-candidate', 'dashboard-candidate':target['service'],
         'system-release-prefix':release[:32], 'system-release-suffix':release[32:], 'system-release-workflow':'123'}),
-        status=dict(url=target['url'], conditions=[dict(type='Ready', status='True')]),
+        status=dict(url=target['url'], conditions=[dict(type='Ready', status='True')],
+                    latestReadyRevisionName='candidate-00001', latestCreatedRevisionName='candidate-00001',
+                    traffic=[dict(revisionName='candidate-00001',percent=100)]),
         spec=dict(template=dict(spec=dict(serviceAccountName='candidate-test@oss-dashboard-512906.iam.gserviceaccount.com',
                                          containers=[dict(image=target['image'])]))))
     policy = dict(bindings=[dict(role='roles/run.invoker', members=[
@@ -39,6 +41,7 @@ class TestManager(unittest.TestCase):
             self.assertIn('--region=us-central1', call.args[0])
         for mutate in (lambda s:s['metadata'].update(uid='changed'),
                        lambda s:s['status'].update(url='https://other.run.app'),
+                       lambda s:s['status'].update(traffic=[dict(revisionName='old',percent=100)]),
                        lambda s:s['metadata']['labels'].update({'system-release-workflow':'456'}),
                        lambda s:s['spec']['template']['spec']['containers'][0].update(image='changed')):
             changed = copy.deepcopy(service); mutate(changed)
@@ -84,6 +87,27 @@ class TestManager(unittest.TestCase):
     def test_empty_override_preserves_existing_transport(self):
         config, _, _ = fixture(); config.pop('test_manager'); route = manager.Route(config)
         self.assertEqual(route.select('GET','/existing',None),(config['manager_url'],config['manager_invoker_service_account']))
+
+    def test_audience_is_selected_before_token_minting(self):
+        config, _, _ = fixture(); tenant=config['test_manager']['tenant_ids'][0]
+        response=Mock(); response.__enter__=Mock(return_value=response); response.__exit__=Mock(return_value=False)
+        response.status=200; response.read.return_value=json.dumps({'success':True,'data':{}}).encode()
+        with patch.object(manager,'verify',return_value=config['test_manager']), \
+             patch.object(production.subprocess,'check_output',return_value='private-token') as token, \
+             patch.object(production.urllib.request,'urlopen',return_value=response) as request, \
+             patch.dict('os.environ',{'GITHUB_ACTIONS':'true'}):
+            client=production.Manager(config)
+            client.call('GET','/v1/tenants/'+tenant)
+            self.assertIn('--audiences='+config['test_manager']['url'],token.call_args.args[0])
+            self.assertFalse(any(x.startswith('--impersonate') for x in token.call_args.args[0]))
+            self.assertEqual(request.call_args.args[0].full_url,config['test_manager']['url']+'/v1/tenants/'+tenant)
+            client.call('GET','/v1/tenants/stable/runtime')
+            self.assertIn('--audiences='+config['manager_url'],token.call_args.args[0])
+            self.assertIn('--impersonate-service-account='+config['manager_invoker_service_account'],token.call_args.args[0])
+            self.assertEqual(request.call_args.args[0].full_url,config['manager_url']+'/v1/tenants/stable/runtime')
+            token.reset_mock()
+            with self.assertRaises(ValueError):client.call('PUT','/v1/tenants/stable')
+            token.assert_not_called()
 
     def test_public_override_preserves_private_inputs(self):
         config, _, _ = fixture(); target=config.pop('test_manager'); config['identities']={'private':'unchanged'}
