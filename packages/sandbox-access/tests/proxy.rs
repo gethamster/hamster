@@ -292,6 +292,7 @@ pub(crate) async fn fixture() -> Fixture {
         issuer: base.clone(),
         audience: "openshell".into(),
         gateway_endpoint: base.clone(),
+        standard_runtime: None,
         sandbox_image: format!("registry.example/guest@sha256:{}", "a".repeat(64)),
         deployment_profile: Default::default(),
         provider_execution_scope: Default::default(),
@@ -1258,6 +1259,7 @@ async fn standalone_studio_keeps_request_identity_and_workspace_checks() {
         listen: "127.0.0.1:17320".parse().expect("loopback"),
         google_audience: "https://127.0.0.1:17321".into(),
         gateway_endpoint: "https://127.0.0.1:29670".into(),
+        standard_runtime: None,
         studio_endpoint_template: "https://127.0.0.1:17311/internal/sandbox/authorize".into(),
         state_dir,
         ..f.app.config.as_ref().clone()

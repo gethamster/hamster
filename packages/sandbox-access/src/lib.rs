@@ -8,6 +8,7 @@ pub mod network_profile;
 pub mod policy;
 pub mod provision;
 pub mod proxy;
+pub mod runtime;
 mod snapshot;
 pub mod store;
 mod templates;

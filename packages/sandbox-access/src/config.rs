@@ -127,6 +127,9 @@ pub struct Config {
     pub issuer: String,
     pub audience: String,
     pub gateway_endpoint: String,
+    /// Separately enrolled normal runtime; the original gateway retains Docker sessions.
+    #[serde(default)]
+    pub standard_runtime: Option<crate::runtime::StandardRuntime>,
     /// Qualified guest image selected by the operator, never by an enrollment caller.
     pub sandbox_image: String,
     /// Immutable operator capacity profile; existing deployments retain hosted defaults.
@@ -167,6 +170,25 @@ fn default_recheck() -> u64 {
     30
 }
 impl Config {
+    pub fn default_runtime(&self) -> crate::runtime::Runtime {
+        if self.standard_runtime.is_some() {
+            crate::runtime::Runtime::Standard
+        } else {
+            crate::runtime::Runtime::Docker
+        }
+    }
+
+    pub fn gateway_for(&self, runtime: crate::runtime::Runtime) -> anyhow::Result<&str> {
+        match runtime {
+            crate::runtime::Runtime::Docker => Ok(&self.gateway_endpoint),
+            crate::runtime::Runtime::Standard => self
+                .standard_runtime
+                .as_ref()
+                .map(|profile| profile.gateway_endpoint.as_str())
+                .ok_or_else(|| anyhow::anyhow!("standard runtime is not configured")),
+        }
+    }
+
     /// Validate and derive placement for a tenant within this deployment.
     pub fn tenant_name(&self, tenant: &str) -> anyhow::Result<String> {
         let name = self.deployment_profile.tenant_name(tenant)?;
@@ -368,6 +390,25 @@ impl Config {
             for endpoint in [&self.issuer, &self.gateway_endpoint, &self.google_audience] {
                 secure_url(endpoint)?;
             }
+        }
+        if let Some(runtime) = &self.standard_runtime {
+            validate_image(&runtime.sandbox_image, local)?;
+            ensure!(
+                runtime.gateway_endpoint != self.gateway_endpoint,
+                "normal and Docker runtimes require distinct gateways"
+            );
+            if local {
+                loopback_url(&runtime.gateway_endpoint)?;
+            } else {
+                secure_url(&runtime.gateway_endpoint)?;
+            }
+            ensure!(
+                matches!(
+                    runtime.sandbox_resource_profile,
+                    SandboxResourceProfile::Hosted2Cpu4Gib | SandboxResourceProfile::Local1Cpu2Gib
+                ),
+                "normal runtime requires a normal workload capacity profile"
+            );
         }
         match self.deployment_profile {
             DeploymentProfile::Local => {}
@@ -790,6 +831,7 @@ mod standalone_tests {
             issuer: "https://127.0.0.1:17321".into(),
             google_audience: "https://127.0.0.1:17321".into(),
             gateway_endpoint: "https://127.0.0.1:29670".into(),
+            standard_runtime: None,
             studio_endpoint_template: "https://127.0.0.1:17311/internal/sandbox/authorize".into(),
             ..fixture.app.config.as_ref().clone()
         };
@@ -857,6 +899,7 @@ mod standalone_tests {
         assert!(
             Config {
                 gateway_endpoint: "https://localhost:29670".into(),
+                standard_runtime: None,
                 ..config.clone()
             }
             .validate()
@@ -895,6 +938,7 @@ mod standalone_resource_tests {
             issuer: "https://127.0.0.1:17321".into(),
             google_audience: "https://127.0.0.1:17321".into(),
             gateway_endpoint: "https://127.0.0.1:29670".into(),
+            standard_runtime: None,
             studio_endpoint_template: "https://127.0.0.1:17311/internal/sandbox/authorize".into(),
             ..hosted
         };

@@ -72,17 +72,28 @@ pub(crate) async fn client(
 }
 /// Connect ordinary tenant calls with the same verified private gateway TLS.
 pub(crate) async fn channel(app: &App) -> Result<Channel, ApiError> {
+    channel_for(app, crate::runtime::Runtime::Docker).await
+}
+pub(crate) async fn channel_for(
+    app: &App,
+    runtime: crate::runtime::Runtime,
+) -> Result<Channel, ApiError> {
     let ca = std::fs::read(&app.config.private_ca_file)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "trust_unavailable"))?;
-    let channel = Channel::from_shared(app.config.gateway_endpoint.clone())
-        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "configuration_invalid"))?
-        .tls_config(ClientTlsConfig::new().ca_certificate(Certificate::from_pem(ca)))
-        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "trust_unavailable"))?
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(10))
-        .connect()
-        .await
-        .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "gateway_unavailable"))?;
+    let channel = Channel::from_shared(
+        app.config
+            .gateway_for(runtime)
+            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable"))?
+            .to_owned(),
+    )
+    .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "configuration_invalid"))?
+    .tls_config(ClientTlsConfig::new().ca_certificate(Certificate::from_pem(ca)))
+    .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "trust_unavailable"))?
+    .connect_timeout(std::time::Duration::from_secs(5))
+    .timeout(std::time::Duration::from_secs(10))
+    .connect()
+    .await
+    .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "gateway_unavailable"))?;
     Ok(channel)
 }
 fn request<T>(_app: &App, value: T) -> Result<Request<T>, ApiError> {
@@ -90,6 +101,12 @@ fn request<T>(_app: &App, value: T) -> Result<Request<T>, ApiError> {
 }
 pub(crate) async fn admin_client(
     app: &App,
+) -> Result<open_shell_client::OpenShellClient<Channel>, ApiError> {
+    admin_client_for(app, crate::runtime::Runtime::Docker).await
+}
+pub(crate) async fn admin_client_for(
+    app: &App,
+    runtime: crate::runtime::Runtime,
 ) -> Result<open_shell_client::OpenShellClient<Channel>, ApiError> {
     let ca = std::fs::read(&app.config.private_ca_file)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "trust_unavailable"))?;
@@ -108,15 +125,20 @@ pub(crate) async fn admin_client(
     let tls = ClientTlsConfig::new()
         .ca_certificate(Certificate::from_pem(ca))
         .identity(tonic::transport::Identity::from_pem(certificate, key));
-    let channel = Channel::from_shared(app.config.gateway_endpoint.clone())
-        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "configuration_invalid"))?
-        .tls_config(tls)
-        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "trust_unavailable"))?
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(10))
-        .connect()
-        .await
-        .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "gateway_unavailable"))?;
+    let channel = Channel::from_shared(
+        app.config
+            .gateway_for(runtime)
+            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable"))?
+            .to_owned(),
+    )
+    .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "configuration_invalid"))?
+    .tls_config(tls)
+    .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "trust_unavailable"))?
+    .connect_timeout(std::time::Duration::from_secs(5))
+    .timeout(std::time::Duration::from_secs(10))
+    .connect()
+    .await
+    .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "gateway_unavailable"))?;
     Ok(open_shell_client::OpenShellClient::new(channel))
 }
 

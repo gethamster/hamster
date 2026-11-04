@@ -101,6 +101,7 @@ impl FixtureConfig {
             issuer: issuer.clone(),
             audience: identity.audience().into(),
             gateway_endpoint: self.gateway_endpoint.clone(),
+            standard_runtime: None,
             sandbox_image: self.sandbox_image.clone(),
             deployment_profile: Default::default(),
             provider_execution_scope: Default::default(),
