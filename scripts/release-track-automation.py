@@ -243,7 +243,7 @@ def smoke_candidate(payload, result, key, tools, directory, commit, repository):
     target_dir = directory / ('smoke-targets-' + digest)
     target_dir.mkdir()
     verifier.verify_targets({'tracks': {'developer-preview': entry}}, {'targets': entry['targets']},
-                            rollout.tracks, rollout.release, key, target_dir)
+                            rollout.tracks, rollout.release, key, target_dir, metadata_store=storage)
     studio_commit = entry['components']['studio']['source_commit']
     # The ignored test is only a harness. Its production evaluator and wire
     # types must be exactly those in the selected Studio component.
