@@ -27,6 +27,12 @@ class ProductionTests(unittest.TestCase):
         config = dict(preview_host_prefix='pv-r' + release[:12], release_cohort=descriptor)
         record = dict(digest=release, production_test=dict(workflow_run_id='123'))
         self.assertEqual(production.cohort_cleanup_descriptor(record, config), descriptor)
+        with mock.patch.dict(os.environ, {'GITHUB_RUN_ID': '999'}):
+            self.assertEqual(production.cohort_cleanup_descriptor(dict(digest=release), config), descriptor)
+            self.assertEqual(production.cohort_workflow(dict(digest=release), config), 123)
+            with self.assertRaisesRegex(ValueError, 'differs from the enrolled release'):
+                production.cohort_cleanup_descriptor(
+                    dict(digest=release, production_test=dict(workflow_run_id=999)), config)
         descriptor['dns'] = dict(project_id='oss-tenant-network', zone='platform-internal',
                                 owner=dict(release_id=release, workflow_run_id='123'),
                                 records=[dict(name=prefix + '-r' + release[:12] + '.internal.tryhamster.dev.',
