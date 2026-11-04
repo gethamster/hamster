@@ -78,7 +78,7 @@ async fn live_system_backend_uses_real_gateway_and_kata() -> Result<(), BoxError
         source_name = Some(identity(&normal)?.0.to_owned());
         exercise_files(session.as_ref()).await?;
         exercise_processes(session.as_ref()).await?;
-        let help = session.run(SandboxSpawnOptions::shell("docker --help >/dev/null && docker --version && docker compose version && docker-compose --version && test ! -S /var/run/docker.sock")).await?;
+        let help = session.run(SandboxSpawnOptions::shell("echo docker && docker --help >/dev/null && docker --version && docker compose version && docker-compose --version && test ! -S /var/run/docker.sock")).await?;
         require(help.exit_code == 0, "Docker help/version needs a daemon or normal sandbox has a Docker socket")?;
         same_sandbox(handle.as_ref(), &normal).await?;
         passed("normal_files_shell_and_docker_help_without_promotion");
@@ -91,7 +91,7 @@ async fn live_system_backend_uses_real_gateway_and_kata() -> Result<(), BoxError
         prepare_transfer(session.as_ref()).await?;
 
         let interrupted = session.run(SandboxSpawnOptions::shell(
-            "printf 'before\n' >> /sandbox/dogfood/promotion-attempts; printf BEFORE_DOCKER; docker info; printf 'after\n' >> /sandbox/dogfood/promotion-attempts"
+            "/sandbox/dogfood/promotion-probe.sh"
         )).await?;
         require(interrupted.exit_code == 125 && interrupted.stdout.contains("BEFORE_DOCKER") && interrupted.stderr.contains("not replayed"), "first daemon command was not reported interrupted after promotion")?;
         let promoted = handle.capture_state().await?;
@@ -249,6 +249,14 @@ printf '#!/bin/sh\nprintf executable-preserved\n' > executable.sh
 chmod 755 executable.sh
 git rev-parse HEAD > /sandbox/dogfood/expected-head
 git status --porcelain --untracked-files=all > /sandbox/dogfood/expected-status
+cat > /sandbox/dogfood/promotion-probe.sh <<'PROBE'
+#!/bin/sh
+printf 'before\n' >> /sandbox/dogfood/promotion-attempts
+printf BEFORE_DOCKER
+docker info
+printf 'after\n' >> /sandbox/dogfood/promotion-attempts
+PROBE
+chmod 755 /sandbox/dogfood/promotion-probe.sh
 "#,
         ))
         .await?;
