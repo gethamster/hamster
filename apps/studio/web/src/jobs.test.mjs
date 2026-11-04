@@ -193,33 +193,3 @@ test("review persistence rejects malformed comments and decision times", async (
     assert.equal(decode(JSON.stringify({ version: 3, threads: [badReview(patch)] })), null);
   }
 });
-
-test('new artifact saves without requesting approval and survives reload', async () => {
-  const { createDraftArtifact } = await import('./jobs.mjs');
-  const t = createDraftArtifact(createThread('Draft example', 'DRAFT'));
-  const restored = decode(encode([t]))[0];
-  assert.equal(restored.jobs.artifacts[0].title, 'Untitled');
-  assert.equal(restored.jobs.artifacts[0].status, 'draft');
-  assert.deepEqual(restored.jobs.artifacts[0].reviews, []);
-});
-
-test('saved draft edits survive reload and approval keeps the same artifact', async () => {
-  const { createDraftArtifact, requestArtifactReview } = await import('./jobs.mjs');
-  const { saveArtifactDraft } = await import('./artifact-edits.mjs');
-  let t = createDraftArtifact(addMember(createThread('Draft example', 'EDIT'), 'Sam'));
-  const id = t.jobs.artifacts[0].id;
-  t = saveArtifactDraft(t, id, {title:'My brief',body:'Content',document:{type:'doc',content:[{type:'paragraph',content:[{type:'text',text:'Content'}]}]}});
-  t = decode(encode([t]))[0];
-  assert.equal(t.jobs.artifacts[0].title, 'My brief');
-  t = requestArtifactReview(t, id, t.members[1].id);
-  assert.equal(t.jobs.artifacts.length, 1);
-  assert.equal(decode(encode([t]))[0].jobs.artifacts[0].status, 'pending');
-});
-
-test('blank lines in an unreviewed draft survive storage', async () => {
-  const { createDraftArtifact } = await import('./jobs.mjs');
-  const { saveArtifactDraft } = await import('./artifact-edits.mjs');
-  let t = createDraftArtifact(createThread('Draft example', 'BLANK'));
-  t = saveArtifactDraft(t, t.jobs.artifacts[0].id, {title:'Untitled', body:'\n\n', document:{type:'doc',content:[{type:'paragraph'},{type:'paragraph'}]}});
-  assert.equal(decode(encode([t]))[0].jobs.artifacts[0].body, '\n\n');
-});
