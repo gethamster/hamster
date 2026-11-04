@@ -44,7 +44,7 @@ pub(crate) struct Run {
 const RUN_CAPABILITIES: [&str; 2] = ["memory.dream_snapshot", "memory.dream_propose"];
 
 /// Only the background process dreams. A dreaming run's conversation (created by Studio,
-/// isolated, never reachable from the browser API) may read its snapshot and submit its
+/// isolated, one per owner and project, never reachable from the browser API) may read its snapshot and submit its
 /// proposal and nothing else; every other conversation, including any Chief session an
 /// MCP client starts, holds no dreaming capability, listed or callable. Consent and status
 /// belong to the person (`memory.dreaming` from Studio or their own client), not an agent.
@@ -56,7 +56,7 @@ pub(crate) async fn confine(
     let Some(conversation) = context.conversation_id else {
         return Ok(());
     };
-    let run: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations WHERE id=$1 AND creator_id=$2 AND creation_operation='memory-dream' AND isolated)")
+    let run: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations WHERE id=$1 AND creator_id=$2 AND creation_operation LIKE 'memory-dream:%' AND isolated)")
         .bind(conversation).bind(context.initiating_actor_id).fetch_one(&state.pool).await?;
     let allowed = |cap: &str| {
         if run {
@@ -199,15 +199,29 @@ If the proposal is rejected or stale, stop; System schedules a later run."
     )
 }
 
+/// The project whose Chief sandbox runs this dream: where the owner most recently said
+/// something this run consolidates. Every conversation belongs to a project or a thread,
+/// so a run reasons in a project's workspace like any Chief session, never on the host.
+async fn run_project(state: &AppState, run: &Run) -> AppResult<Uuid> {
+    let project: Option<Uuid> = sqlx::query_scalar("SELECT c.project_id FROM memory_dream_runs d JOIN memory_evidence e ON e.id=ANY(d.evidence_ids) JOIN agent_conversations c ON c.id=e.conversation_id WHERE d.id=$1 AND c.project_id IS NOT NULL AND authz_permission_valid(c.org_id,d.owner_id,c.project_id,'read',false,ARRAY[]::uuid[]) ORDER BY e.captured_at DESC LIMIT 1")
+        .bind(run.id).fetch_optional(&state.pool).await?.flatten();
+    project.ok_or_else(|| {
+        AppError::Unavailable(
+            "None of this run's evidence is in a project the owner can still read.".into(),
+        )
+    })
+}
+
 async fn dispatch(state: &AppState, run: &Run) -> AppResult<()> {
     let sent = async {
+        let project = run_project(state, run).await?;
         let conversation = crate::integrations::conversations::ensure_isolated(
             state,
             run.scope.owner,
             run.scope.org,
             None,
-            None,
-            "memory-dream",
+            Some(project),
+            &format!("memory-dream:{project}"),
         )
         .await?;
         let operation = format!("memory-dream-{}", run.id);

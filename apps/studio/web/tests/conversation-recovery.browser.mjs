@@ -12,7 +12,7 @@ const origin = server.resolvedUrls.local[0];
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
 const draftKey = id => `studio:draft:${JSON.stringify(['recovery-user','org','chief',id,'composer'])}`;
 const operationKey = 'studio:recovery-user:operation:chief-message:old';
-const selectedKey = 'studio:recovery-user:org:chief';
+const selectedKey = 'studio:recovery-user:org:project:chief';
 const replyEvents = text => text ? [
   { type: 'turn.started', meta: { id: 'test-turn' }, data: { turnId: 'turn-1' } },
   { type: 'message.received', meta: { id: 'test-user' }, data: { turnId: 'turn-1', message: text } },
@@ -26,7 +26,7 @@ async function fixture({ scope = 'personal', status = 410, code = 'agent_session
   page.setDefaultTimeout(8000);
   const errors = [];
   page.on('pageerror', error => { errors.push(error.message); console.error(error.message); });
-  const old = { id: 'old', orgId: 'org', scope, title: 'Old conversation', agentSessionId: 'old-session', events: [{ type: 'message.completed', meta: { id: 'old-reply' }, data: { message: 'Existing conversation history' } }] };
+  const old = { id: 'old', orgId: 'org', projectId: 'project', scope, title: 'Old conversation', agentSessionId: 'old-session', events: [{ type: 'message.completed', meta: { id: 'old-reply' }, data: { message: 'Existing conversation history' } }] };
   const created = [];
   const sent = [];
   await page.addInitScript(({ selectedKey }) => {
@@ -41,11 +41,11 @@ async function fixture({ scope = 'personal', status = 410, code = 'agent_session
     if (path.endsWith('/outbound-connections')) return json({ requests: [] });
     if (path === '/api/v1/conversations' && request.method() === 'GET') return json([old]);
     if (path === '/api/v1/conversations/old') return json(old);
-    if (path === '/api/v1/conversations/new') return json({ id: 'new', orgId: 'org', scope, events: replyEvents(sent.find(item => item.path.includes('/new/'))?.body.text) });
+    if (path === '/api/v1/conversations/new') return json({ id: 'new', orgId: 'org', projectId: 'project', scope, events: replyEvents(sent.find(item => item.path.includes('/new/'))?.body.text) });
     if (path === '/api/v1/conversations' && request.method() === 'POST') {
       created.push(request.postDataJSON());
       if (failCreate && created.length === 1) return json({ error: 'Creation temporarily unavailable' }, 503);
-      return json({ id: 'new', orgId: 'org', scope, title: 'New conversation' });
+      return json({ id: 'new', orgId: 'org', projectId: 'project', scope, title: 'New conversation' });
     }
     if (path.endsWith('/messages')) {
       sent.push({ path, body: request.postDataJSON() });
@@ -81,9 +81,9 @@ try {
         created.push(body);
         if (body.scope === 'personal' && created.filter(item => item.scope === 'personal').length <= 2)
           return json({ error: 'Creation temporarily unavailable' }, 503);
-        return json({ id: 'personal', orgId: 'org', scope: 'personal' });
+        return json({ id: 'personal', orgId: 'org', projectId: 'project', scope: 'personal' });
       }
-      if (path === '/api/v1/conversations/personal') return json({ id: 'personal', orgId: 'org', scope: 'personal', events: replyEvents(sent.at(-1)?.text) });
+      if (path === '/api/v1/conversations/personal') return json({ id: 'personal', orgId: 'org', projectId: 'project', scope: 'personal', events: replyEvents(sent.at(-1)?.text) });
       if (path.endsWith('/messages')) { sent.push(request.postDataJSON()); return json({}); }
       if (path.endsWith('/stream')) return route.fulfill({ status: 200, contentType: 'application/x-ndjson', body: replyEvents(sent.at(-1)?.text).map(event => JSON.stringify(event) + '\n').join('') });
       return json({ error: `Unexpected test request: ${path}` }, 404);

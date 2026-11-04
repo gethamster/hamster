@@ -139,7 +139,16 @@ impl World {
     ) -> AppResult<Value> {
         execute_with(
             &self.state,
-            &Caller { ctx, channel },
+            &Caller {
+                ctx,
+                channel,
+                own_session: match channel {
+                    Channel::Conversation(conversation) => {
+                        super::own_session(&self.state, ctx, conversation).await?
+                    }
+                    _ => false,
+                },
+            },
             op,
             args,
             &self.storage,
@@ -174,14 +183,15 @@ impl World {
     async fn conversation(&self, user: Uuid) -> anyhow::Result<Uuid> {
         let id = Uuid::new_v4();
         let mut tx = self.state.pool.begin().await?;
-        sqlx::query("INSERT INTO resources(id,org_id,parent_id,kind,private,creator_id) VALUES($1,$2,$2,'conversation',true,$3)")
-            .bind(id).bind(self.org).bind(user).execute(&mut *tx).await?;
+        // A Chief session the person started in the project, as the Chief panel creates it.
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$4,$2,'conversation',true,$3)")
+            .bind(id).bind(self.org).bind(user).bind(self.project).execute(&mut *tx).await?;
         self.state
             .authz
             .grant_owner_in_tx(&mut tx, self.org, id, user)
             .await?;
-        sqlx::query("INSERT INTO agent_conversations(id,org_id,creator_id,creation_operation,application_id) VALUES($1,$2,$3,$4,'system-agent')")
-            .bind(id).bind(self.org).bind(user).bind(format!("test-{id}")).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,application_id) VALUES($1,$2,$5,$3,$4,'system-agent')")
+            .bind(id).bind(self.org).bind(user).bind(format!("test-{id}")).bind(self.project).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(id)
     }
@@ -423,18 +433,26 @@ async fn postgres_s3_dreaming_verifies_batches_and_settles_once() -> anyhow::Res
         assert!(matches!(by_agent, Err(AppError::Forbidden)), "{by_agent:?}");
         let by_client = w.client(w.alice, "memory.dreaming", json!({"action":"status"})).await;
         assert!(matches!(by_client, Err(AppError::Forbidden)), "{by_client:?}");
+        // Private memory follows the person into their own Chief sessions in any project,
+        // never into thread work; and nothing can open an organization-level conversation.
+        assert!(super::own_session(&w.state, &agent_ctx, conversation).await?);
+        let thread_work = w.conversation(w.alice).await?;
+        sqlx::query("UPDATE agent_conversations SET thread_id=$2 WHERE id=$1").bind(thread_work).bind(w.project).execute(&w.state.pool).await?;
+        assert!(!super::own_session(&w.state, &agent_ctx, thread_work).await?);
+        let org_level = crate::integrations::conversations::ensure(&w.state, w.alice, w.org, None, None, "org-level-chief").await;
+        assert!(matches!(org_level, Err(AppError::Invalid(_))), "{org_level:?}");
         // An ordinary conversation (a Chief session, including one an MCP client starts)
         // is never offered dreaming; a run's own conversation holds only its two tools.
         let mut chief = agent_ctx.clone();
         assert!(matches!(dreaming::confine(&w.state, &mut chief, "memory.dream_snapshot").await, Err(AppError::Forbidden)));
         assert!(!chief.capabilities.iter().any(|c| c.starts_with("memory.dream")), "{:?}", chief.capabilities);
         assert!(chief.capabilities.iter().any(|c| c == "memory.recall"));
-        // As `dispatch` creates it: isolated, named `memory-dream`, owned by the person.
+        // As `dispatch` creates it: isolated, `memory-dream:<project>`, owned by the person.
         let run_conversation = w.conversation(w.alice).await?;
-        sqlx::query("UPDATE agent_conversations SET creation_operation='memory-dream',isolated=true WHERE id=$1").bind(run_conversation).execute(&w.state.pool).await?;
+        sqlx::query("UPDATE agent_conversations SET creation_operation='memory-dream:'||$2,isolated=true WHERE id=$1").bind(run_conversation).bind(w.project.to_string()).execute(&w.state.pool).await?;
         let mut forged = w.ctx(w.bob, w.org).await?;
         forged.conversation_id = Some(w.conversation(w.bob).await?);
-        sqlx::query("UPDATE agent_conversations SET creation_operation='memory-dream' WHERE id=$1").bind(forged.conversation_id).execute(&w.state.pool).await?;
+        sqlx::query("UPDATE agent_conversations SET creation_operation='memory-dream:'||$2 WHERE id=$1").bind(forged.conversation_id).bind(w.project.to_string()).execute(&w.state.pool).await?;
         assert!(matches!(dreaming::confine(&w.state, &mut forged, "memory.dream_snapshot").await, Err(AppError::Forbidden)), "a browser-created conversation named memory-dream is not a run");
         let mut run_ctx = w.ctx(w.alice, w.org).await?;
         run_ctx.conversation_id = Some(run_conversation);

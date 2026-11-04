@@ -68,8 +68,15 @@ person's words but cannot add claims they did not make),
 `agent_source` or `dreaming`. Correction targets a `factId` at an
 `expectedVersion`; forget targets an exact `factId` and version, never a fuzzy match.
 
-**Scope.** Every operation requires an audience of exactly the owner. A shared
-audience gets `excluded: shared_audience` and no count; writes are refused. Another
+**Scope.** Every operation requires the owner alone: Studio, their own MCP client, or
+their own Chief session. A Chief session is the person's own: they started it (from the
+Chief panel or a Discovery ask from their MCP client) in one of their projects, and it is
+not thread work or an automation (`memory::own_session`). Memory belongs to the person,
+not the project, so their facts follow them into every project's sessions. Such a
+session runs in the project's workspace and can write project files, so the agent may
+apply the person's preferences in what it writes there, as the person would. Any other
+conversation is a shared audience: it gets `excluded: shared_audience` and no count;
+writes are refused. Another
 member, a same-named principal from another issuer, or the same person in another
 organization resolves to a different scope. Membership and policy revision are
 rechecked inside each operation's transaction.
@@ -105,7 +112,7 @@ evidence or status claims are refused.
 checks or enables it. The person can turn it off (and back on) as a Studio setting;
 no agent conversation or MCP client can read or change it. Studio records their
 human-sourced messages
-in their own private, projectless conversations as `memory_evidence`: stable ID,
+in their own Chief sessions as `memory_evidence`: stable ID,
 conversation and source operation, 2,000-character excerpt, digest, capture time and
 14-day expiry. System-sourced, forwarded, external-agent and shared-audience messages
 are never captured. At most 200 pending items per owner; overflow, expiry and capture
@@ -118,10 +125,13 @@ leases and evidence, then claim at most one owner (the
 most overdue; one active run per owner; two runs installation-wide) with up to 20
 pending items and due on a 6-hour cadence (a person's first run is one cadence after
 their first captured message), leased for 10 minutes against the exact head revision and suppression
-sequence. Dispatch sends a System-sourced instruction message to the owner's private
-`memory-dream` conversation on the organization execution route of `system-agent`;
+sequence. Every agent conversation belongs to a project or a thread, so a run reasons in a
+project's Chief workspace sandbox like any session, never on the host: dispatch picks
+the project of the run's newest evidence that the owner can still read and sends a
+System-sourced instruction message to the owner's private, isolated
+`memory-dream:<project>` conversation there;
 the agent calls `memory.dream_snapshot` and then `memory.dream_propose` once. Only
-that conversation (created by Studio, isolated, named `memory-dream`) holds these two
+that conversation (created by Studio, isolated, named `memory-dream:<project>`) holds these two
 capabilities, and it holds nothing else; every other conversation, including any
 Chief session an MCP client starts, is never offered them (`dreaming::confine`). Rust
 verifies the whole batch: run, lease and calling conversation; current membership;
@@ -153,11 +163,11 @@ truth and builds up from new remembers and dreaming. The legacy code is removed.
 
 ## Consequences and limits
 
-- A project Discovery conversation's audience is every reader of the project, so it
-  receives no private facts; private recall applies in the person's own projectless
-  conversations, their MCP client and Studio. This is unchanged from main. Bringing a
-  person's memory into a shared project session needs an explicit per-turn,
-  owner-only delivery design, not a wider audience.
+- There are no organization-level conversations: Studio refuses an agent conversation
+  without a project or a thread, and the Chief panel always opens a session in the
+  selected project. Private recall applies in the person's own Chief sessions, their
+  MCP client and Studio; thread work and automations, which other people share, get
+  none.
 - Recall is lexical PostgreSQL full-text search over the derived index, with a
   12,000-character budget, deterministic order (protected, relevance, current before
   past-dated, newest, ID) and `total`, `complete`, `nextOffset`. Agents are told when a

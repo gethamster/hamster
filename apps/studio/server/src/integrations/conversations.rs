@@ -256,13 +256,16 @@ struct ListQuery {
     personal: Option<bool>,
     #[serde(default)]
     chief: Option<bool>,
+    /// With `chief`: only the person's Chief sessions in this project.
+    #[serde(default)]
+    project_id: Option<Uuid>,
 }
 async fn list(
     State(state): State<AppState>,
     user: CurrentUser,
     Query(query): Query<ListQuery>,
 ) -> AppResult<Json<Value>> {
-    let ids:Vec<Uuid>=sqlx::query_scalar("SELECT c.id FROM agent_conversations c WHERE c.org_id=$1 AND ($3::boolean IS DISTINCT FROM true OR (c.creator_id=$2 AND c.thread_id IS NULL)) AND ($4::boolean IS DISTINCT FROM true OR (c.creator_id=$2 AND (c.thread_id IS NULL OR c.thread_id=c.org_id))) AND authz_permission_valid(c.org_id,$2,c.id,'read',false,ARRAY[]::uuid[]) ORDER BY c.created_at DESC,c.id LIMIT 100").bind(query.org_id).bind(user.user_id).bind(query.personal).bind(query.chief).fetch_all(&state.pool).await?;
+    let ids:Vec<Uuid>=sqlx::query_scalar("SELECT c.id FROM agent_conversations c WHERE c.org_id=$1 AND ($3::boolean IS DISTINCT FROM true OR (c.creator_id=$2 AND c.thread_id IS NULL)) AND ($4::boolean IS DISTINCT FROM true OR (c.creator_id=$2 AND c.thread_id IS NULL AND NOT c.isolated AND c.project_id IS NOT NULL AND ($5::uuid IS NULL OR c.project_id=$5))) AND authz_permission_valid(c.org_id,$2,c.id,'read',false,ARRAY[]::uuid[]) ORDER BY c.created_at DESC,c.id LIMIT 100").bind(query.org_id).bind(user.user_id).bind(query.personal).bind(query.chief).bind(query.project_id).fetch_all(&state.pool).await?;
     let mut visible = Vec::new();
     for id in ids {
         match authorized(&state, user.user_id, id, "read").await {
@@ -317,15 +320,17 @@ async fn create_chief(
     input: &Create,
     scope: ChiefScope,
 ) -> AppResult<Uuid> {
-    if input.thread_id.is_some() || input.project_id.is_some() {
+    // A Chief session is the person's own, in the project they chose: it runs in that
+    // project's workspace sandbox with its files. There are no organization-level sessions.
+    let Some(project) = input.project_id.filter(|_| input.thread_id.is_none()) else {
         return Err(AppError::Invalid(
-            "Choose a conversation scope without a thread or project.".into(),
+            "Choose the project for this Chief session, without a thread.".into(),
         ));
-    }
+    };
     operations::validate_operation(&input.operation_id)?;
     let ChiefScope::Personal = scope;
     let thread = None;
-    let project = team_workspace_project(state, input.org_id).await?;
+    let project = Some(project);
     let previous:Option<Uuid>=sqlx::query_scalar("SELECT id FROM agent_conversations WHERE org_id=$1 AND creator_id=$2 AND creation_operation=$3").bind(input.org_id).bind(actor).bind(&input.operation_id).fetch_optional(&state.pool).await?;
     if let Some(id) = previous {
         let previous = load(state, actor, id, "comment").await?;
@@ -345,20 +350,6 @@ async fn create_chief(
         &input.operation_id,
     )
     .await
-}
-/// Chief serves members from a project's team workspace (ADR 0006). When the
-/// organization has exactly one, Chief panel conversations belong to that project
-/// so they reach the workspace Chief; otherwise they stay organization-level.
-async fn team_workspace_project(state: &AppState, org: Uuid) -> AppResult<Option<Uuid>> {
-    let projects: Vec<Uuid> =
-        sqlx::query_scalar("SELECT project_id FROM team_workspaces WHERE org_id=$1 LIMIT 2")
-            .bind(org)
-            .fetch_all(&state.pool)
-            .await?;
-    Ok(match projects[..] {
-        [only] => Some(only),
-        _ => None,
-    })
 }
 pub async fn ensure(
     state: &AppState,
@@ -412,6 +403,13 @@ async fn ensure_internal(
     owner: Option<&crate::intelligence::runtime_affinity::Profile>,
 ) -> AppResult<Uuid> {
     operations::validate_operation(operation)?;
+    // Every agent conversation runs in a project's workspace or for a thread; nothing runs
+    // at organization level.
+    if thread.is_none() && project.is_none() {
+        return Err(AppError::Invalid(
+            "An agent conversation belongs to a project or a thread.".into(),
+        ));
+    }
     let mut tx = state.pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!(

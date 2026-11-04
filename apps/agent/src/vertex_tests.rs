@@ -268,30 +268,3 @@ fn metadata_and_inference_transport_ignore_proxy_environment_and_redirects() {
         String::from_utf8_lossy(&result.stderr)
     );
 }
-
-#[test]
-fn local_token_prefers_the_sandbox_placeholder_then_the_host_file() {
-    let dir = std::env::temp_dir().join(format!("vertex-token-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("token");
-    std::fs::write(&file, "host-token\n").unwrap();
-    assert_eq!(
-        local_token(Some("injected".into()), Some(file.clone())).unwrap(),
-        "injected"
-    );
-    assert_eq!(
-        local_token(Some(String::new()), Some(file.clone())).unwrap(),
-        "host-token",
-        "renewed tokens are read from the file, trimmed"
-    );
-    assert!(local_token(None, None).is_err());
-    assert!(local_token(None, Some(dir.join("missing"))).is_err());
-    std::fs::write(&file, "  ").unwrap();
-    assert!(local_token(None, Some(file.clone())).is_err());
-    std::fs::write(&file, "x".repeat(9 * 1024)).unwrap();
-    assert!(
-        local_token(None, Some(file)).is_err(),
-        "oversized files are refused"
-    );
-    std::fs::remove_dir_all(dir).unwrap();
-}

@@ -259,9 +259,7 @@ fn native_model(
         .with_vertex_base_url(base_url)
         .with_http_client(client))
 }
-/// In a sandbox, OpenShell replaces the `GOOGLE_VERTEX_AI_TOKEN` placeholder with its
-/// refreshed ADC token. On the host, `cargo dev` keeps a short-lived token in the private
-/// file `SYSTEM_AGENT_VERTEX_TOKEN_FILE`, read on every call so renewals apply at once.
+/// OpenShell replaces this endpoint-bound placeholder with its refreshed ADC token.
 struct GatewaySource;
 impl ModelCredentialSource for GatewaySource {
     fn resolve<'a>(
@@ -270,42 +268,16 @@ impl ModelCredentialSource for GatewaySource {
         _: Option<&'a CancelToken>,
     ) -> BoxFuture<'a, ModelResult<DevelopmentModelCredential>> {
         Box::pin(async {
-            let token = local_token(
-                std::env::var("GOOGLE_VERTEX_AI_TOKEN").ok(),
-                std::env::var_os("SYSTEM_AGENT_VERTEX_TOKEN_FILE").map(std::path::PathBuf::from),
-            )?;
+            let token = std::env::var("GOOGLE_VERTEX_AI_TOKEN").map_err(|_| ModelError::config("Connect Google Application Default Credentials to the local OpenShell Vertex provider."))?;
+            if token.is_empty() {
+                return Err(ModelError::config("OpenShell Vertex token is missing."));
+            }
             Ok(DevelopmentModelCredential::new(CredentialKind::Oidc, token))
         })
     }
     fn retry_unauthorized(&self, _: &DevelopmentModelCredential) -> bool {
         false
     }
-}
-
-/// Largest token file accepted; Google access tokens are a few hundred bytes.
-const TOKEN_FILE_LIMIT: u64 = 8 * 1024;
-
-#[expect(
-    clippy::result_large_err,
-    reason = "Preserve Adam model errors at the adapter boundary."
-)]
-fn local_token(injected: Option<String>, file: Option<std::path::PathBuf>) -> ModelResult<String> {
-    if let Some(token) = injected.filter(|token| !token.is_empty()) {
-        return Ok(token);
-    }
-    let missing = || {
-        ModelError::config(
-            "Connect Google Application Default Credentials (`gcloud auth application-default login`) and restart cargo dev.",
-        )
-    };
-    let path = file.ok_or_else(missing)?;
-    let too_large = std::fs::metadata(&path).map_err(|_| missing())?.len() > TOKEN_FILE_LIMIT;
-    let token = std::fs::read_to_string(&path).map_err(|_| missing())?;
-    let token = token.trim();
-    if too_large || token.is_empty() {
-        return Err(missing());
-    }
-    Ok(token.to_owned())
 }
 
 #[expect(
