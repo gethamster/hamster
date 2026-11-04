@@ -494,7 +494,7 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
     let mut tx = state.pool.begin().await?;
     // A lost environment's updated_at is when the loss was accepted (nothing else
     // touches it until the next activation); a suspended one stopped at its suspension.
-    let env = sqlx::query("SELECT e.phase,e.generation,e.sandbox_id,e.wake_requested_at IS NOT NULL AS wake_requested,e.lost_reason,CASE WHEN e.phase='lost' THEN e.updated_at ELSE COALESCE((SELECT max(s.stopped_at) FROM team_delivery_suspensions s WHERE s.thread_id=e.thread_id AND s.generation=e.generation),e.updated_at) END AS lost_at,w.conversation_id,w.org_id,w.project_id,w.actor_id,w.workspace_id,w.progress FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.thread_id=$1 FOR UPDATE OF e")
+    let env = sqlx::query("SELECT e.phase,e.generation,e.sandbox_id,e.wake_requested_at IS NOT NULL AS wake_requested,e.lost_reason,CASE WHEN e.phase='lost' THEN e.updated_at ELSE COALESCE((SELECT max(s.stopped_at) FROM team_delivery_suspensions s WHERE s.thread_id=e.thread_id AND s.generation=e.generation),e.updated_at) END AS lost_at,w.conversation_id,w.org_id,w.project_id,w.actor_id,w.workspace_id,w.progress,p.delivery_variable_environment FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN projects p ON p.id=w.project_id WHERE e.thread_id=$1 FOR UPDATE OF e")
         .bind(thread).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
     let phase: String = env.get("phase");
     let current: i64 = env.get("generation");
@@ -539,8 +539,13 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                 let binding = Uuid::new_v4();
                 sqlx::query("UPDATE team_delivery_bindings SET state='revoked',revoked_at=now(),revoke_reason='superseded' WHERE thread_id=$1 AND state='active'")
                     .bind(thread).execute(&mut *tx).await?;
-                let variables =
-                    crate::variables::delivery_snapshot(&mut tx, env.get("project_id"), "").await?;
+                let variable_environment: String = env.get("delivery_variable_environment");
+                let variables = crate::variables::delivery_snapshot(
+                    &mut tx,
+                    env.get("project_id"),
+                    &variable_environment,
+                )
+                .await?;
                 sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url,variables_snapshot) VALUES($1,$2,$3,$4,$5,$6,$7)")
                     .bind(binding).bind(thread).bind(generation).bind(sandbox).bind(name).bind(route).bind(variables).execute(&mut *tx).await?;
                 // A new generation boots with the organization's current execution grant,
