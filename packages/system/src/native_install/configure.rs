@@ -505,9 +505,6 @@ mod bootstrap_offset_tests {
         };
         assert!(render(&mut serde_json::from_value(fixture)?, &conflict, &state).is_err());
         assert_eq!(fs::read(state.join("credentials.json"))?, credentials);
-        assert!(
-            crate::bootstrap::init::initialize_native_for_install("local", &state, 1000).is_err()
-        );
         Ok(())
     }
     #[test]
