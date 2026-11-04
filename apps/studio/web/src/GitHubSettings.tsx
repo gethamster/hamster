@@ -62,7 +62,7 @@ export function GitHubAccount() {
 }
 
 /** Organization: connect App installations and choose each project's repositories. */
-export function GitHubOrganization({ orgId }: { orgId: string }) {
+export function GitHubOrganization({ orgId, hideHeader = false }: { orgId: string; hideHeader?: boolean }) {
   const [data, setData] = useState<GitHubOrganizationData | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [chosen, setChosen] = useState<number[]>([]);
@@ -106,7 +106,7 @@ export function GitHubOrganization({ orgId }: { orgId: string }) {
   }
 
   return <section aria-label="Source" className="grid gap-5" aria-busy={busy}>
-    <PanelContentHeader title="Source" actions={<Button variant="ghost" size="icon-sm" aria-label="Refresh GitHub" disabled={busy} onClick={() => void act(() => refresh())}><RefreshCw size={16} /></Button>} />
+    {!hideHeader && <PanelContentHeader title="Source" actions={<Button variant="ghost" size="icon-sm" aria-label="Refresh GitHub" disabled={busy} onClick={() => void act(() => refresh())}><RefreshCw size={16} /></Button>} />}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}

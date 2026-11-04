@@ -32,6 +32,10 @@ pub(super) async fn get(
     if project_exists.is_none() {
         return Err(AppError::NotFound);
     }
+    let choices=sqlx::query("SELECT r.id,r.full_name,r.base_branch,p.state FROM our_git_repositories r JOIN provider_connections p ON p.id=r.id WHERE r.project_id=$1 AND p.org_id=$2 AND p.state='active' ORDER BY r.full_name")
+        .bind(project).bind(org).fetch_all(&mut *tx).await?;
+    let choices=choices.into_iter().map(|row|json!({"repositoryId":row.get::<Uuid,_>("id"),"fullName":row.get::<String,_>("full_name"),"baseBranch":row.get::<String,_>("base_branch")})).collect::<Vec<_>>();
+    let available = studio_core::env::var("STUDIO_OUR_GIT_URL").is_ok();
     let selected=sqlx::query("SELECT r.id,r.full_name,r.base_branch,p.state,p.revision,p.org_id,p.tenant_id,p.public_config->>'remote' AS remote FROM our_git_repositories r JOIN provider_connections p ON p.id=r.id WHERE r.project_id=$1 AND r.selected")
         .bind(project).fetch_optional(&mut *tx).await?;
     if let Some(selected) = selected {
@@ -54,7 +58,7 @@ pub(super) async fn get(
             remote: selected.get("remote"),
         };
         return Ok(Json(
-            json!({"provider":"our_git","repositories":[repository],"connection":{"id":id,"state":selected.get::<String,_>("state"),"revision":selected.get::<i64,_>("revision")}}),
+            json!({"ourGitAvailable":available,"ourGitRepositories":choices,"provider":"our_git","repositories":[repository],"connection":{"id":id,"state":selected.get::<String,_>("state"),"revision":selected.get::<i64,_>("revision")}}),
         ));
     }
     let rows:Vec<(i64,String,String)>=sqlx::query_as("SELECT repository_id,full_name,COALESCE(base_branch,default_branch) FROM project_repositories WHERE project_id=$1 AND org_id=$2 ORDER BY full_name")
@@ -70,6 +74,6 @@ pub(super) async fn get(
         })
         .collect();
     Ok(Json(
-        json!({"provider":"github","repositories":repositories}),
+        json!({"ourGitAvailable":available,"ourGitRepositories":choices,"provider":"github","repositories":repositories}),
     ))
 }

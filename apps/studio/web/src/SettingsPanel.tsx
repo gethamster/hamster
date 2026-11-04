@@ -15,7 +15,8 @@ import { Providers } from "./Providers";
 import { Models } from "./Models";
 import { PillPicker } from "./components/PillPicker";
 import { AgentConnections } from "./AgentConnections";
-import { GitHubAccount, GitHubOrganization } from "./GitHubSettings";
+import { GitHubAccount } from "./GitHubSettings";
+import { SourceSettings } from "./SourceSettings";
 import { IntelligenceRoutines } from "./IntelligenceRecords";
 import { IdentitySettings } from "./admin/IdentitySettings";
 import { AccountSecurity } from "./AccountSecurity";
@@ -124,7 +125,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
             {open && page === "models" && <Models onOpenProviders={()=>setPage("providers")} />}
             {open && page === "agents" && <AgentConnections orgId={orgId} />}
             {open && page === "github" && <GitHubAccount />}
-            {open && page === "github-organization" && orgId && <GitHubOrganization orgId={orgId} />}
+            {open && page === "github-organization" && orgId && <SourceSettings orgId={orgId} />}
             {open && page === "releases" && orgId && <ManagedReleases orgId={orgId} projectId={projectId} />}
             {open && page === "variables" && orgId && <ProjectVariables orgId={orgId} projectId={projectId} />}
             {open && page === "routines" && <IntelligenceRoutines orgId={orgId}/>}
