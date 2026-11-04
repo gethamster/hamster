@@ -7,6 +7,7 @@ use std::{collections::BTreeSet, path::Component};
 pub(super) enum Mode {
     Disabled,
     BuildOnly,
+    Publish,
 }
 
 #[derive(Deserialize)]
@@ -21,8 +22,7 @@ pub(super) struct Input {
 
 impl Input {
     fn validate(&self) -> AppResult<()> {
-        if self.expected_revision == 0
-            || self.expected_revision >= i64::MAX as u64
+        if self.expected_revision >= i64::MAX as u64
             || self.recipe.is_empty()
             || self.recipe.len() > 1024
             || self.recipe.chars().any(char::is_control)
@@ -58,18 +58,41 @@ pub(super) async fn save(
             AppError::Unavailable("Managed Releases is not configured for this project.".into())
         })?;
     let mut configuration = client.get("configuration").await?;
-    if configuration.is_null() {
-        return Err(AppError::Unavailable(
-            "Connect this project's source to managed Releases first.".into(),
-        ));
+    let creating = configuration.is_null();
+    if creating {
+        if input.expected_revision != 0 {
+            return Err(AppError::Conflict(
+                "Release settings changed. Reload before saving.".into(),
+            ));
+        }
+        let source = selected_source(&state, org, project)
+            .await?
+            .ok_or_else(|| {
+                AppError::Invalid(
+                    "Select one GitHub repository in Source before configuring Releases.".into(),
+                )
+            })?;
+        configuration = json!({"revision":0,"source":{
+            "provider":"github","tenant_id":client.tenant,"project_id":client.project,
+            "repository_id":source["repositoryId"],"remote":source["remote"],"branch":source["branch"],
+            "credential_env":null,"credential_broker":"studio"
+        }});
     }
     if configuration["revision"].as_u64() != Some(input.expected_revision) {
         return Err(AppError::Conflict(
             "Release settings changed. Reload before saving.".into(),
         ));
     }
+    if matches!(input.mode, Mode::Publish)
+        && client.get("capabilities").await?["publication"] != true
+    {
+        return Err(AppError::Invalid(
+            "Configure an artifact destination before enabling publication.".into(),
+        ));
+    }
     let mode = serde_json::to_value(&input.mode).map_err(|e| AppError::Internal(e.into()))?;
-    if configuration["mode"] == mode
+    if !creating
+        && configuration["mode"] == mode
         && configuration["recipe"] == json!(input.recipe)
         && configuration["platform"] == json!(input.platform)
         && configuration["required_checks"] == json!(input.required_checks)

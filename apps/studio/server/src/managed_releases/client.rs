@@ -9,6 +9,8 @@ pub(super) struct Client {
     http: reqwest::Client,
     endpoint: Url,
     token: String,
+    pub(super) tenant: String,
+    pub(super) project: String,
 }
 
 fn unavailable() -> AppError {
@@ -52,6 +54,8 @@ impl Client {
             http,
             endpoint,
             token: token.into(),
+            tenant: tenant.into(),
+            project: project.into(),
         })
     }
 
