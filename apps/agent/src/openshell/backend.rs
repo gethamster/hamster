@@ -133,16 +133,15 @@ impl SandboxBackend for OpenShellBackend {
                 .and_then(Value::as_str)
                 .unwrap_or(&origin)
                 .to_owned();
-            if name != origin {
-                if !(previous
+            if name != origin
+                && !(previous
                     .as_ref()
                     .and_then(|p| p.get("origin_name"))
                     .and_then(Value::as_str)
                     == Some(origin.as_str())
                     && config.runtime == super::runtime::Runtime::Docker)
-                {
-                    return Err(BoxError::from("sandbox origin changed"));
-                }
+            {
+                return Err(BoxError::from("sandbox origin changed"));
             }
             let mut expected_id = None;
             let mut restored_identity = None;
