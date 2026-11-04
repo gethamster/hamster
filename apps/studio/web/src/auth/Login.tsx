@@ -195,7 +195,9 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
               const enrollment = await send('/auth/mfa/enroll', { flowId: flow.id, loginToken: binding.loginToken });
               if (alive.current) setFlow({ ...flow, token: binding.loginToken, secret: enrollment.secret });
             })}>Set up authenticator</Button>}
-            <Field label="Authenticator code"><Input autoFocus autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} value={code} onChange={e => setCode(e.target.value)} required /></Field>
+            {/* Password managers fill the username into the first text field; give them this one so the code field stays empty. */}
+            <input type="text" name="username" autoComplete="username" value={loginName} readOnly hidden />
+            <Field label="Authenticator code"><Input autoFocus name="one-time-code" autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} value={code} onChange={e => setCode(e.target.value)} required /></Field>
             <Button type="submit" disabled={flow.enrollment && !flow.secret}>{busy ? 'Verifying…' : 'Verify'}</Button>
           </> : <>
             {!recovery && <Field label="Email"><Input type="email" name="email" autoFocus={normalLogin} autoComplete={normalLogin ? 'username webauthn' : 'username'} autoCapitalize="none" spellCheck={false} value={loginName} onChange={e => setLoginName(e.target.value)} required /></Field>}
