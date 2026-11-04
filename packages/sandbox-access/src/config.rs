@@ -68,6 +68,16 @@ impl ProjectPlacement {
     }
 }
 
+/// Whether `name` has the shape of a project template, `snap-<14 lowercase hex>`.
+pub fn is_project_template(name: &str) -> bool {
+    name.strip_prefix("snap-").is_some_and(|hex| {
+        hex.len() == 14
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
 /// One template the owner may place from, with its resolved image and resources.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Placement<'a> {
@@ -317,6 +327,23 @@ impl Config {
                 })
         });
         owner.chain(projects)
+    }
+    /// The placement the owner may create from `template`. A project template
+    /// (`snap-<14 hex>`) with no configured snapshot is the thread-minion placement
+    /// under that name, so the owner always names its project's template and this
+    /// configuration alone decides which projects have a snapshot.
+    pub fn placement<'a>(&'a self, template: &'a str) -> Option<Placement<'a>> {
+        self.placements()
+            .find(|placement| placement.template == template)
+            .or_else(|| {
+                is_project_template(template)
+                    .then(|| {
+                        self.placements()
+                            .find(|placement| placement.template == THREAD_TEMPLATE)
+                    })
+                    .flatten()
+                    .map(|thread| Placement { template, ..thread })
+            })
     }
     /// The project a project template belongs to, from operator configuration only.
     pub fn template_project(&self, template: &str) -> Option<uuid::Uuid> {

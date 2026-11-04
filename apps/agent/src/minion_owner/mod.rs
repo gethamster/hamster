@@ -78,12 +78,17 @@ struct Owner {
     backoff: backoff::Backoff,
 }
 
-/// A project with a snapshot gets its own template; otherwise the shared one.
-fn thread_template<'a>(snapshots: &'a HashMap<String, String>, work: &Value) -> &'a str {
+/// A thread of a project is placed from that project's template,
+/// `snap-<first 14 hex of the project ID>`. Sandbox access alone decides what it is:
+/// the project's snapshot when one is configured, otherwise the thread-minion image.
+fn thread_template(work: &Value) -> String {
     work["projectId"]
         .as_str()
-        .and_then(|project| snapshots.get(&project.to_ascii_lowercase()))
-        .map_or(placement::THREAD_TEMPLATE, String::as_str)
+        .and_then(|project| uuid::Uuid::parse_str(project).ok())
+        .map_or_else(
+            || placement::THREAD_TEMPLATE.to_owned(),
+            |project| format!("snap-{}", &project.simple().to_string()[..14]),
+        )
 }
 
 /// How recovery reuses a recorded sandbox after consecutive not-serving losses.
@@ -668,7 +673,7 @@ impl Owner {
             subscribed.then_some(member.as_str()),
             work,
         );
-        let template = thread_template(&self.config.snapshots, work).to_owned();
+        let template = thread_template(work);
         let command = promotion::command(&record.name, authority.runtime, &[ENTRY])?;
         let command = command.iter().map(String::as_str).collect::<Vec<_>>();
         let sandbox = self
@@ -1546,20 +1551,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_projects_snapshot_chooses_its_template() {
-        let snapshots = HashMap::from([("p1".to_owned(), "project-p1".to_owned())]);
+    fn a_projects_thread_names_its_project_template() {
         assert_eq!(
-            thread_template(&snapshots, &json!({"projectId": "P1"})),
-            "project-p1"
+            thread_template(&json!({"projectId": "8AA4EAD3-395C-4C4C-B8CC-C7E132DF1DCF"})),
+            "snap-8aa4ead3395c4c"
         );
-        assert_eq!(
-            thread_template(&snapshots, &json!({"projectId": "p2"})),
-            placement::THREAD_TEMPLATE
-        );
-        assert_eq!(
-            thread_template(&snapshots, &json!({})),
-            placement::THREAD_TEMPLATE
-        );
+        for work in [json!({}), json!({"projectId": "not-a-uuid"})] {
+            assert_eq!(thread_template(&work), placement::THREAD_TEMPLATE);
+        }
     }
 }
 

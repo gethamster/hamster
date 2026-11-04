@@ -433,6 +433,7 @@ async fn remove_runtime(app: &App, binding: &Binding, cascade: bool) -> Result<(
     for placement in app.config.placements() {
         crate::templates::remove_named(&mut client, binding, placement.template).await?;
     }
+    crate::templates::remove_project_templates(&mut client, binding).await?;
     membership::remove_members(&mut client, binding, app.config.deployment_profile).await?;
     client
         .delete_workspace(request(

@@ -303,7 +303,6 @@ fn config(root: &Path, system: &str, identity: &Path) -> Config {
         interval_ms: 100,
         identity_file: identity.to_owned(),
         identity: system_identity::ServiceClient::load(identity).unwrap(),
-        snapshots: Default::default(),
     }
 }
 

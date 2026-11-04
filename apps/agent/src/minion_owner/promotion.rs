@@ -130,9 +130,9 @@ impl Owner {
             )
         };
         let template = if workspace {
-            WORKSPACE_TEMPLATE
+            WORKSPACE_TEMPLATE.to_owned()
         } else {
-            thread_template(&self.config.snapshots, work)
+            thread_template(work)
         };
         let digest = Sha256::digest(format!("{source_id}/{}", intent.target_name).as_bytes());
         let mut operation = [0u8; 16];
@@ -153,7 +153,7 @@ impl Owner {
                             &Create {
                                 request_id: Some(&operation),
                                 name: &intent.target_name,
-                                template,
+                                template: &template,
                                 policy: self.config.placement_policy(Runtime::Docker, workspace)?,
                                 providers: &providers,
                                 command: if workspace {

@@ -310,8 +310,7 @@ pub(crate) async fn converge_owner_placement(
 ) -> Result<(), ApiError> {
     let placement = app
         .config
-        .placements()
-        .find(|placement| placement.template == template)
+        .placement(template)
         .ok_or(ApiError(StatusCode::FORBIDDEN, "template_denied"))?;
     let _guard = app.store.mutation.lock().await;
     let mut client = crate::provision::admin_client(app).await?;
@@ -381,6 +380,48 @@ pub(crate) async fn remove_named(
     };
     owned(&template, binding, name)?;
     delete_named(client, binding, name).await
+}
+
+/// Removes every project template (`snap-…`) this service created in the tenant's
+/// workspace, whether or not it is still configured: a project without a snapshot
+/// gets one on its first thread.
+pub(crate) async fn remove_project_templates(
+    client: &mut open_shell_client::OpenShellClient<Channel>,
+    binding: &Binding,
+) -> Result<(), ApiError> {
+    let labels = expected_named(binding, NAME, "", Default::default())
+        .metadata
+        .expect("expected metadata")
+        .labels;
+    let mut selector: Vec<String> = labels.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    selector.sort_unstable();
+    let (mut names, mut page_token) = (Vec::new(), String::new());
+    loop {
+        let page = client
+            .list_sandbox_templates(ListSandboxTemplatesRequest {
+                workspace_scope: crate::provision::scope(&binding.workspace_id),
+                page_size: 1000,
+                page_token,
+                label_selector: selector.join(","),
+            })
+            .await
+            .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "template_list_failed"))?
+            .into_inner();
+        names.extend(
+            page.templates
+                .into_iter()
+                .filter_map(|template| template.metadata.map(|metadata| metadata.name))
+                .filter(|name| crate::config::is_project_template(name)),
+        );
+        if page.next_page_token.is_empty() {
+            break;
+        }
+        page_token = page.next_page_token;
+    }
+    for name in names {
+        remove_named(client, binding, &name).await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -623,17 +664,36 @@ mod tests {
             .expect("workload");
         assert_eq!(workload.image, project.image);
         assert_eq!(workload.resources, Some(thread.resources.resources()));
-        assert_eq!(
-            converge_owner_placement(
-                &fixture.app,
-                &binding,
-                &crate::config::ProjectPlacement::template_for(uuid::Uuid::new_v4())
-            )
+        // A project without a configured snapshot gets the thread-minion image and
+        // resources under its own template name.
+        let other = crate::config::ProjectPlacement::template_for(uuid::Uuid::new_v4());
+        converge_owner_placement(&fixture.app, &binding, &other)
             .await
-            .expect_err("unknown project template")
-            .0,
+            .expect("unconfigured project template converged as thread-minion");
+        let template = fixture.state.templates.lock().await[&format!("tenant-a/{other}")].clone();
+        let workload = template
+            .spec
+            .as_ref()
+            .and_then(|spec| spec.workload.as_ref())
+            .expect("workload");
+        assert_eq!(workload.image, thread.image);
+        assert_eq!(workload.resources, Some(thread.resources.resources()));
+        assert_eq!(
+            converge_owner_placement(&fixture.app, &binding, "project-x")
+                .await
+                .expect_err("not a project template")
+                .0,
             StatusCode::FORBIDDEN
         );
+        // Tenant removal deletes both project templates, configured or not.
+        let mut client = crate::provision::admin_client(&fixture.app)
+            .await
+            .expect("fixture admin client");
+        remove_project_templates(&mut client, &binding)
+            .await
+            .expect("project templates removed");
+        let left = fixture.state.templates.lock().await;
+        assert!(!left.contains_key(&key) && !left.contains_key(&format!("tenant-a/{other}")));
     }
 
     #[test]
