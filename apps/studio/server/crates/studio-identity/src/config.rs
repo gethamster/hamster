@@ -19,10 +19,16 @@ pub struct Config {
 }
 
 impl Config {
+    /// Studio's public origin without a trailing slash: the OAuth issuer, and the base of
+    /// every link Studio gives a client.
+    pub fn origin(&self) -> &str {
+        self.public_origin.trim_end_matches('/')
+    }
+
     /// Studio serves System MCP itself at `{public_origin}/mcp`; this is the OAuth resource
     /// every agent token is bound to.
     pub fn agent_mcp_url(&self) -> String {
-        format!("{}/mcp", self.public_origin.trim_end_matches('/'))
+        format!("{}/mcp", self.origin())
     }
 
     pub fn google_oauth_allowed(&self) -> bool {
