@@ -486,6 +486,19 @@ async fn correct_from_conversation(
         return Ok(json!({"applied":false,"queued":true,
             "detail":"The person's latest message does not state every name and the definition in this correction, so it was not applied as theirs. Their message is evidence; the next vocabulary run learns from it. Use their words, or ask them to confirm."}));
     }
+    // A brand-new term named only in a person's own private session waits for shared
+    // corroboration, as learning does (ADR 0012): a private nickname never becomes team
+    // vocabulary because one person used it. Corrections to existing terms are theirs.
+    if input.term_id.is_none() && private_session(state, conversation).await? {
+        let names: Vec<String> = std::iter::once(draft.preferred.clone())
+            .chain(draft.aliases.clone())
+            .collect();
+        if !corroborated(state, project, &graph, &names).await? {
+            settings::due_now(state, org, project, "code").await?;
+            return Ok(json!({"applied":false,"held":true,
+                "detail":"This name is new and only this private conversation uses it, so it waits until the project's shared material (code, docs or a project thread) uses it too. Nothing was published; tell the person it will be added once the team uses the name."}));
+        }
+    }
     let source = format!("message:{conversation}/{operation}");
     let mut result = terms::correct(
         state,
@@ -500,4 +513,39 @@ async fn correct_from_conversation(
     .await?;
     result["applied"] = json!(true);
     Ok(result)
+}
+
+/// Whether a conversation is someone's own private Chief session rather than shared work.
+async fn private_session(state: &AppState, conversation: Uuid) -> AppResult<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations c JOIN resources r ON r.id=c.id WHERE c.id=$1 AND c.thread_id IS NULL AND r.private)")
+        .bind(conversation).fetch_one(&state.pool).await?)
+}
+
+/// Whether the project's shared material uses one of the names: its code, its
+/// published non-term knowledge, or a shared message.
+async fn corroborated(
+    state: &AppState,
+    project: Uuid,
+    graph: &crate::knowledge_files::graph::Graph,
+    names: &[String],
+) -> AppResult<bool> {
+    let inventories = inventory::latest(state, project).await?;
+    if names.iter().any(|n| inventories.iter().any(|i| i.names(n))) {
+        return Ok(true);
+    }
+    let documents = graph.nodes.values().filter(|n| {
+        !n.concept
+            .as_ref()
+            .is_some_and(|c| crate::knowledge_files::okf::is_term(&c.kind))
+    });
+    for node in documents {
+        if names.iter().any(|n| verify::phrase_in(&node.content, n)) {
+            return Ok(true);
+        }
+    }
+    let shared: Vec<String> = sqlx::query_scalar("SELECT excerpt FROM vocabulary_evidence WHERE project_id=$1 AND NOT private AND excerpt IS NOT NULL ORDER BY captured_at DESC LIMIT 500")
+        .bind(project).fetch_all(&state.pool).await?;
+    Ok(shared
+        .iter()
+        .any(|text| names.iter().any(|n| verify::phrase_in(text, n))))
 }
