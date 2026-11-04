@@ -83,6 +83,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
             consumers: event.target.checked ? [...form.consumers, consumer.value] : form.consumers.filter(value => value !== consumer.value) })} />{consumer.label}
         </label>)}</div>
       </fieldset>
+      {form.consumers.includes('delivery') && <p className="text-sm text-muted-foreground">Delivery values apply when a new delivery environment starts.</p>}
       <div><Button type="submit" size="sm" disabled={busy}>Save variable</Button></div>
     </form>}
     {!records && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}

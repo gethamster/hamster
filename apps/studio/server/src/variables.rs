@@ -81,11 +81,16 @@ impl Input {
             || self.value.len() > 65_536
             || self.value.contains('\0')
             || self.expected_revision.is_some_and(|r| r < 1)
-            || (self.consumers.contains(&Consumer::Delivery)
-                && !resolution::delivery_name_allowed(&self.name))
         {
             return Err(AppError::Invalid(
                 "Provide a valid variable name, environment, value, and revision.".into(),
+            ));
+        }
+        if self.consumers.contains(&Consumer::Delivery)
+            && !resolution::delivery_name_allowed(&self.name)
+        {
+            return Err(AppError::Invalid(
+                "This name is reserved for delivery runtime or provider settings.".into(),
             ));
         }
         Ok(())
