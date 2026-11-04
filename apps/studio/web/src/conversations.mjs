@@ -129,36 +129,6 @@ export function decodeConversations(raw) {
     return null;
   }
 }
-export function encodeConversations(graph) {
-  const decoded = decodeConversations(graph);
-  if (!decoded) throw Error("Invalid conversation graph");
-  return JSON.stringify(decoded);
-}
-export function createConversation(
-  graph,
-  { id, ownerId, parentId, title, handoff = "" },
-) {
-  if (
-    parentId === null ||
-    !graph.some((node) => node.id === parentId && node.ownerId === ownerId)
-  )
-    throw Error("Parent conversation not found");
-  const next = [
-    ...graph,
-    {
-      id,
-      ownerId,
-      parentId,
-      title,
-      object: null,
-      messages: [],
-      handoff,
-      recordIds: [],
-    },
-  ];
-  if (!decodeConversations(next)) throw Error("Invalid conversation");
-  return next;
-}
 function resourceSpecs(item) {
   const records = item.records ?? {};
   const artifacts = (records.artifacts ?? []).map((record) => ({
@@ -304,57 +274,6 @@ export function conversationForRecord(graph, ownerId, kind, recordId) {
       node.ownerId === ownerId &&
       node.object?.kind === kind &&
       (node.object.recordId === recordId || node.recordIds?.includes(recordId)),
-  );
-}
-export function appendConversationMessage(graph, id, messageText) {
-  if (
-    !text(messageText) ||
-    !messageText.trim() ||
-    !graph.some((node) => node.id === id)
-  )
-    throw Error("Invalid conversation message");
-  return graph.map((node) =>
-    node.id === id
-      ? {
-          ...node,
-          messages: [
-            ...node.messages,
-            { author: "You", text: messageText.trim() },
-          ],
-        }
-      : node,
-  );
-}
-export function sendConversationMessage(
-  graph,
-  { id, sourceId, destinationId, text: messageText },
-) {
-  if (
-    !identifier(id) ||
-    sourceId === destinationId ||
-    !text(messageText) ||
-    !messageText.trim() ||
-    !graph.some((node) => node.id === sourceId) ||
-    !graph.some((node) => node.id === destinationId)
-  )
-    throw Error("Invalid addressed message");
-  if (
-    graph.some((node) =>
-      node.messages.some((message) => message.deliveryId === id),
-    )
-  )
-    return graph;
-  const message = {
-    deliveryId: id,
-    sourceId,
-    destinationId,
-    author: "You",
-    text: messageText.trim(),
-  };
-  return graph.map((node) =>
-    [sourceId, destinationId].includes(node.id)
-      ? { ...node, messages: [...node.messages, { ...message }] }
-      : node,
   );
 }
 function conversationState(node, owner, actorId) {
