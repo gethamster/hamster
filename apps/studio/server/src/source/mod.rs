@@ -4,6 +4,8 @@ mod config;
 pub use config::{Provider, RepositoryBinding};
 mod bindings;
 mod git;
+mod merge;
+pub use merge::run;
 mod github;
 mod github_observer;
 mod our_git;
