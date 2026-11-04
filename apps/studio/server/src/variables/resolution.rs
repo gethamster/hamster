@@ -101,7 +101,7 @@ pub(crate) async fn delivery_snapshot(
     Ok(json!({"schemaVersion":1,"environment":environment,"values":values,"revisions":revisions}))
 }
 
-/// Resolve only plain values bound to a build, after environment overrides.
+/// Resolve plain values bound to a build, after environment overrides.
 pub(crate) async fn build_snapshot(
     conn: &mut sqlx::PgConnection,
     project: Uuid,
@@ -124,9 +124,7 @@ pub(crate) async fn build_snapshot(
     let mut values = BTreeMap::new();
     for row in rows {
         if row.get::<String, _>("kind") != "variable" {
-            return Err(AppError::Unavailable(
-                "Build secrets require an authorized credential broker.".into(),
-            ));
+            continue;
         }
         values.insert(
             row.get::<String, _>("name"),
@@ -142,4 +140,29 @@ pub(crate) async fn build_snapshot(
         return Err(AppError::Invalid("Build variables exceed 32 KiB.".into()));
     }
     Ok(values)
+}
+
+/// Capture secret identity and version, never its storage reference or bytes.
+pub(crate) async fn build_secrets_snapshot(
+    conn: &mut sqlx::PgConnection,
+    project: Uuid,
+    environment: &str,
+) -> AppResult<Value> {
+    let rows = sqlx::query("WITH effective AS (SELECT DISTINCT ON (name) id,name,kind,consumers,revision FROM project_variables WHERE project_id=$1 AND environment IN ('',$2) ORDER BY name,(environment=$2) DESC) SELECT id,name,revision FROM effective WHERE kind='secret' AND 'build'=ANY(consumers) ORDER BY name LIMIT 65")
+        .bind(project).bind(environment).fetch_all(conn).await?;
+    if rows.len() > 64 {
+        return Err(AppError::Invalid(
+            "A build may use at most 64 secrets.".into(),
+        ));
+    }
+    let values: BTreeMap<String, Value> = rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.get("name"),
+                json!({"id":row.get::<Uuid,_>("id"),"revision":row.get::<i64,_>("revision")}),
+            )
+        })
+        .collect();
+    Ok(json!(values))
 }

@@ -286,10 +286,7 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
         json!({"BUILD_ONLY":"not-for-delivery"})
     );
     sqlx::query("UPDATE project_variables SET consumers=ARRAY['build'] WHERE project_id=$1 AND kind='secret'").bind(project).execute(&mut *conn).await?;
-    assert!(matches!(
-        build_snapshot(&mut conn, project, "").await,
-        Err(AppError::Unavailable(_))
-    ));
+    assert!(build_secrets_snapshot(&mut conn, project, "").await?["DEPLOY_KEY"]["id"].is_string());
     sqlx::query("UPDATE project_variables SET consumers=ARRAY['delivery'] WHERE project_id=$1 AND kind='secret'").bind(project).execute(&mut *conn).await?;
     assert!(matches!(
         delivery_snapshot(&mut conn, project, "").await,

@@ -19,21 +19,7 @@ pub(super) async fn lease(
     headers: HeaderMap,
     Json(input): Json<Request>,
 ) -> AppResult<(HeaderMap, Json<Value>)> {
-    let rows:Vec<(Uuid,Uuid)>=sqlx::query_as("SELECT id,org_id FROM projects WHERE (backend_tenant_id=$1 AND backend_project_id=$2) OR (org_id::text=$1 AND id::text=$2 AND backend_project_id IS NULL) LIMIT 2")
-        .bind(&tenant).bind(&backend).fetch_all(&state.pool).await?;
-    let [(project, org)] = rows.as_slice() else {
-        return Err(AppError::Unauthorized);
-    };
-    let expected = client::token_for(*org, &tenant, &backend)?.ok_or(AppError::Unauthorized)?;
-    let supplied = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .ok_or(AppError::Unauthorized)?;
-    if !bool::from(Sha256::digest(supplied.as_bytes()).ct_eq(&Sha256::digest(expected.as_bytes())))
-    {
-        return Err(AppError::Unauthorized);
-    }
+    let (project, org) = authorize_service(&state, &tenant, &backend, &headers).await?;
     let repository_id = input
         .repository_id
         .parse::<i64>()
@@ -56,4 +42,28 @@ pub(super) async fn lease(
         headers,
         Json(json!({"token":token.token,"expires_at":token.expires_at})),
     ))
+}
+
+pub(super) async fn authorize_service(
+    state: &AppState,
+    tenant: &str,
+    backend: &str,
+    headers: &HeaderMap,
+) -> AppResult<(Uuid, Uuid)> {
+    let rows:Vec<(Uuid,Uuid)>=sqlx::query_as("SELECT id,org_id FROM projects WHERE (backend_tenant_id=$1 AND backend_project_id=$2) OR (org_id::text=$1 AND id::text=$2 AND backend_project_id IS NULL) LIMIT 2")
+        .bind(tenant).bind(backend).fetch_all(&state.pool).await?;
+    let [(project, org)] = rows.as_slice() else {
+        return Err(AppError::Unauthorized);
+    };
+    let expected = client::token_for(*org, tenant, backend)?.ok_or(AppError::Unauthorized)?;
+    let supplied = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .ok_or(AppError::Unauthorized)?;
+    if !bool::from(Sha256::digest(supplied.as_bytes()).ct_eq(&Sha256::digest(expected.as_bytes())))
+    {
+        return Err(AppError::Unauthorized);
+    }
+    Ok((*project, *org))
 }

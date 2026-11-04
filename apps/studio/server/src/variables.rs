@@ -23,7 +23,7 @@ pub(crate) mod secret_store;
 mod secrets;
 #[cfg(test)]
 mod tests;
-pub(crate) use resolution::{build_snapshot, delivery_snapshot};
+pub(crate) use resolution::{build_secrets_snapshot, build_snapshot, delivery_snapshot};
 
 pub fn router() -> Router<AppState> {
     Router::new()

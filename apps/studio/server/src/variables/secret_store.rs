@@ -94,6 +94,15 @@ fn validate(project: Uuid, reference: &str) -> AppResult<()> {
     Uuid::parse_str(suffix).map_err(|_| AppError::Forbidden)?;
     Ok(())
 }
+pub(crate) async fn read(project: Uuid, reference: &str) -> AppResult<String> {
+    validate(project, reference)?;
+    let bytes = run(
+        &["secrets", "versions", "access", "1", "--secret", reference],
+        None,
+    )
+    .await?;
+    String::from_utf8(bytes).map_err(|_| unavailable())
+}
 pub(super) async fn revoke(project: Uuid, reference: &str) -> AppResult<()> {
     validate(project, reference)?;
     run(

@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
 mod artifacts;
+mod build_secrets;
 mod client;
 mod mutations;
 mod source_credentials;
@@ -21,6 +22,7 @@ mod tests;
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/internal/managed-releases/{tenant}/{project}/build-secrets", axum::routing::post(build_secrets::lease))
         .route("/internal/managed-releases/{tenant}/{project}/source-credential", axum::routing::post(source_credentials::lease))
         .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/releases",
@@ -72,13 +74,24 @@ async fn overview(
         configuration["environment"].as_str().unwrap_or(""),
     )
     .await;
-    let variables_changed = current.map_or(true, |values| {
-        json!(values)
-            != configuration
-                .get("variables")
-                .cloned()
-                .unwrap_or_else(|| json!({}))
-    });
+    let secrets = crate::variables::build_secrets_snapshot(
+        &mut connection,
+        project,
+        configuration["environment"].as_str().unwrap_or(""),
+    )
+    .await?;
+    let variables_changed = secrets
+        != configuration
+            .get("secrets")
+            .cloned()
+            .unwrap_or_else(|| json!({}))
+        || current.map_or(true, |values| {
+            json!(values)
+                != configuration
+                    .get("variables")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}))
+        });
     Ok(Json(
         json!({"available":true,"configuration":projection(&configuration),"builds":builds,"source":source,"publicationAvailable":capabilities["publication"]==true,"variablesChanged":variables_changed}),
     ))
@@ -130,6 +143,7 @@ fn projection(configuration: &Value) -> Value {
             "mode":configuration["mode"], "revision":configuration["revision"], "recipe":configuration["recipe"],
             "platform":configuration["platform"], "requiredChecks":configuration["required_checks"],
             "environment":configuration["environment"].as_str().unwrap_or(""),
+            "secretNames":configuration["secrets"].as_object().map(|values| values.keys().collect::<Vec<_>>()).unwrap_or_default(),
             "variableNames":configuration["variables"].as_object().map(|values| values.keys().collect::<Vec<_>>()).unwrap_or_default(),
             "source":{"provider":configuration["source"]["provider"],"repositoryId":configuration["source"]["repository_id"],"branch":configuration["source"]["branch"]}
         })
