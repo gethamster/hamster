@@ -104,11 +104,9 @@ pub(super) async fn accept_in_connection(
             return Err(AppError::Conflict("Artifacts changed after this Run began. Build or revise against their new versions.".into()));
         }
         let rows=sqlx::query("SELECT reviewer_id,status FROM workspace_reviews WHERE document_id=$1 AND document_version=$2 AND status<>'cancelled' ORDER BY id FOR UPDATE").bind(document).bind(current).fetch_all(&mut *tx).await?;
-        let primary:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workspace_artifacts WHERE thread_id=$1 AND document_id=$2 AND kind IN ('brief','criteria','plan'))").bind(scope.id).bind(document).fetch_one(&mut *tx).await?;
-        if (primary && rows.is_empty())
-            || rows
-                .iter()
-                .any(|r| r.get::<String, _>("status") != "approved")
+        if rows
+            .iter()
+            .any(|r| r.get::<String, _>("status") != "approved")
         {
             return Err(AppError::Conflict(
                 "Required artifact reviews are incomplete.".into(),
@@ -548,11 +546,9 @@ pub(super) async fn release_in_connection(
             ));
         }
         let reviews=sqlx::query("SELECT reviewer_id,status FROM workspace_reviews WHERE document_id=$1 AND document_version=$2 AND status<>'cancelled' ORDER BY id FOR UPDATE").bind(document).bind(current).fetch_all(&mut *decision).await?;
-        let primary:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workspace_artifacts WHERE thread_id=$1 AND document_id=$2 AND kind IN ('brief','criteria','plan'))").bind(scope.id).bind(document).fetch_one(&mut *decision).await?;
-        if (primary && reviews.is_empty())
-            || reviews
-                .iter()
-                .any(|r| r.get::<String, _>("status") != "approved")
+        if reviews
+            .iter()
+            .any(|r| r.get::<String, _>("status") != "approved")
         {
             return Err(AppError::Conflict(
                 "A required review was withdrawn or changed.".into(),
@@ -662,11 +658,9 @@ pub(super) async fn acceptance_eligible(
             return Ok(false);
         }
         let rows=sqlx::query("SELECT reviewer_id,status FROM workspace_reviews WHERE document_id=$1 AND document_version=$2 AND status<>'cancelled'").bind(document).bind(current).fetch_all(&state.pool).await?;
-        let primary:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workspace_artifacts WHERE thread_id=$1 AND document_id=$2 AND kind IN ('brief','criteria','plan'))").bind(scope.id).bind(document).fetch_one(&state.pool).await?;
-        if (primary && rows.is_empty())
-            || rows
-                .iter()
-                .any(|row| row.get::<String, _>("status") != "approved")
+        if rows
+            .iter()
+            .any(|row| row.get::<String, _>("status") != "approved")
         {
             return Ok(false);
         }

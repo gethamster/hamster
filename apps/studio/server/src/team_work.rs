@@ -403,6 +403,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                     | "team.coding"
                     | "team.validation"
                     | "team.code_checkpoint"
+                    | "terminology.check"
                     | "team.progress"
                     | "team.complete"
                     | "team.question"
@@ -440,6 +441,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 | "team.coding"
                 | "team.validation"
                 | "team.code_checkpoint"
+                | "terminology.check"
         )
     });
     Ok(())
@@ -505,6 +507,43 @@ pub(crate) async fn native(
     } else if operation == "team.validation" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         validation::record(&mut tx, binding, &args).await?;
+    } else if operation == "terminology.check" {
+        // Report-only: recorded with this environment's revisions like a validation run,
+        // so a recovered environment reruns it, and carried into the Result.
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        let added = args["added"].as_str().unwrap_or_default();
+        if added.len() > 256 * 1024 {
+            return Err(AppError::Invalid(
+                "The added text is too large to check.".into(),
+            ));
+        }
+        let vocabulary: Option<Value> = sqlx::query_scalar(
+            "SELECT scope_binding->'vocabulary' FROM team_work WHERE thread_id=$1",
+        )
+        .bind(thread)
+        .fetch_one(&mut *tx)
+        .await?;
+        let findings =
+            crate::vocabulary::terminology::findings(&vocabulary.unwrap_or(Value::Null), added);
+        let mut record = json!({
+            "operationId": args["operationId"],
+            "generation": args["generation"],
+            "command": ["system", "terminology-check"],
+            "exitCode": 0,
+            "revisions": args["revisions"],
+            "environment": {"check":"terminology","findings":findings},
+            "outputTail": crate::vocabulary::terminology::summary(&findings),
+            "startedAt": args["startedAt"],
+            "finishedAt": args["finishedAt"],
+        });
+        if record["revisions"].as_object().is_none_or(|m| m.is_empty()) {
+            record["revisions"] = json!({});
+        }
+        validation::record(&mut tx, binding, &record).await?;
+        tx.commit().await?;
+        return Ok(
+            json!({"recorded":args["operationId"],"findings":findings,"note":"Reported in the Result; it does not block completion. Prefer the project's terms in names you add."}),
+        );
     } else if operation == "team.coding" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         minion::record_coding(&mut tx, binding, &args).await?;
@@ -819,8 +858,9 @@ pub(crate) async fn delegate(
             .collect::<Vec<_>>()
             .join("\n")
     };
+    let vocabulary = vocabulary_block(&binding["vocabulary"]);
     let work = format!(
-        "{message}\n\nBaseline: knowledge revision {}. Deliver scope {} ({}, file {}).\nRequired accepted decisions (complete at this revision):\n{}\nMethods and lessons (follow each in this work):\n{}\nThe published knowledge tree at exactly this revision is on disk read-only at {}; the files above (and any references below) are paths in it. Read them there. Do not substitute a newer, proposed or unaccepted revision.{}",
+        "{message}\n\nBaseline: knowledge revision {}. Deliver scope {} ({}, file {}).\nRequired accepted decisions (complete at this revision):\n{}\nMethods and lessons (follow each in this work):\n{}\nThe published knowledge tree at exactly this revision is on disk read-only at {}; the files above (and any references below) are paths in it. Read them there. Do not substitute a newer, proposed or unaccepted revision.{}{vocabulary}",
         binding["revision"],
         binding["scope"]["title"],
         binding["scope"]["path"],
@@ -1131,3 +1171,68 @@ pub(crate) mod knowledge_bundle;
 pub mod minion;
 pub mod oauth_vault;
 pub mod workspace;
+
+/// The project's own names for what this work touches, for the delegation message:
+/// the preferred name to use, the names never to use, and where each lives in code.
+fn vocabulary_block(terms: &Value) -> String {
+    let lines: Vec<String> = terms
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| {
+            let term = &t["term"];
+            let preferred = term["preferred"].as_str()?;
+            let names = |key: &str, field: Option<&str>| {
+                term[key]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| match field {
+                        Some(f) => v[f].as_str(),
+                        None => v.as_str(),
+                    })
+                    .map(|n| format!("\"{n}\""))
+                    .collect::<Vec<_>>()
+            };
+            let mut line = format!(
+                "- {preferred} ({}, file {})",
+                t["path"].as_str().unwrap_or(""),
+                t["fileId"]
+            );
+            let aliases = names("aliases", None);
+            if !aliases.is_empty() {
+                line.push_str(&format!("; also called {}", aliases.join(", ")));
+            }
+            let avoid = names("avoid", Some("name"));
+            if !avoid.is_empty() {
+                line.push_str(&format!("; never say {}", avoid.join(", ")));
+            }
+            let anchors = names("represents", None);
+            if !anchors.is_empty() {
+                line.push_str(&format!(
+                    "; lives in {}",
+                    anchors.join(", ").replace('"', "")
+                ));
+            }
+            Some(line)
+        })
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nVocabulary (use these names in code identifiers, UI copy, docs and commits; never the avoided names. If you must name a concept that is not here, follow the neighbouring code's naming and list the new name in your result's newTerms):\n{}",
+        lines.join("\n")
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn the_delegation_names_the_vocabulary_to_use_and_avoid() {
+    let block = vocabulary_block(&serde_json::json!([{
+        "path":"vocabulary/pitch.md","fileId":"f1",
+        "term":{"preferred":"Pitch","aliases":["spec"],"avoid":[{"name":"brief","reason":"renamed"}],"represents":["table:pitches"]}
+    }]));
+    assert!(block.contains("- Pitch (vocabulary/pitch.md, file \"f1\"); also called \"spec\"; never say \"brief\"; lives in table:pitches"));
+    assert_eq!(vocabulary_block(&serde_json::Value::Null), "");
+}

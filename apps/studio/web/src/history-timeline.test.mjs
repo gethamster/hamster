@@ -12,8 +12,9 @@ const artifacts = [
 ];
 test('creation links belong to their matching event even at identical timestamps', () => {
   const rows = historyTimeline(events, artifacts);
-  assert.deepEqual(rows.map(row => row.title), ['Prototype v1 ready', 'Brief agreed · handed to Delivery']);
-  assert.deepEqual(rows.map(row => row.files.map(file => file.id)), [['code'], ['brief']]);
+  // A saved brief is a retired type: it keeps its own creation row instead of joining the milestone.
+  assert.deepEqual(rows.map(row => row.title), ['Brief created', 'Prototype v1 ready', 'Brief agreed · handed to Delivery']);
+  assert.deepEqual(rows.map(row => row.files.map(file => file.id)), [['brief'], ['code'], []]);
 });
 test('custom and unmatched migrated files retain creation events in date order', () => {
   const rows = historyTimeline([], artifacts, [{ id: 'custom', title: 'Checklist', at: '2026-10-02T12:00:00Z' }]);

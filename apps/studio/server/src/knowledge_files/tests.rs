@@ -653,3 +653,324 @@ fn linked_records_without_effective_guidance_are_unresolved() {
     let s = selection::select(&rejected, &seeds, &Default::default(), &[]);
     assert_eq!(s.unresolved[0]["gap"], "no_effective_guidance");
 }
+
+fn stored_object() -> ObjectRef {
+    serde_json::from_value(json!({"store":"s3","key":"k","version":"v","sha256":"0"}))
+        .expect("object reference")
+}
+
+fn okf(title: &str) -> String {
+    format!("---\ntype: note\ntitle: {title}\n---\n# {title}\n")
+}
+
+#[test]
+fn a_delta_applies_changes_and_removals_to_its_base() {
+    let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let base = vec![
+        (a, "notes/a.md".to_owned(), okf("A"), stored_object()),
+        (b, "notes/b.md".to_owned(), okf("B"), stored_object()),
+    ];
+    let changed = vec![
+        File {
+            id: a,
+            path: "notes/a.md".into(),
+            content: okf("A2"),
+        },
+        File {
+            id: c,
+            path: "notes/c.md".into(),
+            content: okf("C"),
+        },
+    ];
+    let files = proposed_files(&base, None, Some(changed), Some(vec![b]), true).expect("delta");
+    let mut ids: Vec<Uuid> = files.iter().map(|f| f.id).collect();
+    ids.sort();
+    let mut expected = vec![a, c];
+    expected.sort();
+    assert_eq!(ids, expected);
+    assert!(files.iter().any(|f| f.id == a && f.content == okf("A2")));
+}
+
+#[test]
+fn a_delta_is_refused_without_a_base_or_when_it_is_inconsistent() {
+    let a = Uuid::new_v4();
+    let file = File {
+        id: a,
+        path: "notes/a.md".into(),
+        content: okf("A"),
+    };
+    assert!(proposed_files(&[], None, Some(vec![file.clone()]), None, false).is_err());
+    let base = vec![(a, "notes/a.md".to_owned(), okf("A"), stored_object())];
+    // Removing a file that is not in the base, or changing one it removes.
+    assert!(proposed_files(&base, None, None, Some(vec![Uuid::new_v4()]), true).is_err());
+    assert!(proposed_files(&base, None, Some(vec![file.clone()]), Some(vec![a]), true).is_err());
+    // A snapshot and a delta together are ambiguous; neither is empty.
+    assert!(
+        proposed_files(
+            &base,
+            Some(vec![file.clone()]),
+            Some(vec![file]),
+            None,
+            true
+        )
+        .is_err()
+    );
+    assert!(proposed_files(&base, None, None, None, true).is_err());
+}
+
+#[test]
+fn a_revision_holds_up_to_the_raised_limits() {
+    let files: Vec<File> = (0..MAX_FILES)
+        .map(|i| File {
+            id: Uuid::new_v4(),
+            path: format!("notes/n{i}.md"),
+            content: okf(&format!("Note {i}")),
+        })
+        .collect();
+    validate(&files).expect("a full revision at the file limit");
+    let over: Vec<File> = (0..=MAX_FILES)
+        .map(|i| File {
+            id: Uuid::new_v4(),
+            path: format!("notes/o{i}.md"),
+            content: okf("x"),
+        })
+        .collect();
+    assert!(validate(&over).is_err());
+}
+
+#[test]
+fn graph_build_over_fifteen_hundred_files_stays_fast() {
+    let files: Vec<(Uuid, String, String)> = (0..1500)
+        .map(|i| {
+            (
+                Uuid::new_v4(),
+                format!("features/f{i}.md"),
+                format!(
+                    "---\ntype: feature\ntitle: Feature {i}\nsupabuild:\n  applies_to: [area-{}]\n---\n# Feature {i}\n\nCohort enrollment, release tracks and promotion rules for area {}.\n",
+                    i % 40,
+                    i % 40
+                ),
+            )
+        })
+        .collect();
+    let started = std::time::Instant::now();
+    let graph = graph::Graph::build(Uuid::new_v4(), files);
+    let elapsed = started.elapsed();
+    assert!(!graph.search("cohort enrollment", None, &[], 5).is_empty());
+    eprintln!("graph build for 1500 files: {elapsed:?}");
+    assert!(elapsed < std::time::Duration::from_secs(5));
+}
+
+fn term_file(path: &str, status: &str, preferred: &str, aliases: &str, extra: &str) -> File {
+    File {
+        id: Uuid::new_v4(),
+        path: path.into(),
+        content: format!(
+            "---\ntype: term\ntitle: {preferred}\nsupabuild:\n  status: {status}\n  source: [inventory:repo@abc]\n{extra}  term:\n    preferred: {preferred}\n    aliases: {aliases}\n    definition: A named set of installations that receive one release track.\n---\n# {preferred}\n"
+        ),
+    }
+}
+
+#[test]
+fn a_term_must_be_well_formed_and_cite_its_evidence() {
+    let good = term_file(
+        "vocabulary/cohort.md",
+        "proposed",
+        "Release cohort",
+        "[cohort]",
+        "",
+    );
+    validate(std::slice::from_ref(&good)).expect("valid term");
+    let parsed = okf::parse(&good.content).expect("parses");
+    assert_eq!(parsed.term.expect("term").aliases, vec!["cohort"]);
+    let unsourced = File {
+        content: good.content.replace("  source: [inventory:repo@abc]\n", ""),
+        ..good.clone()
+    };
+    assert!(validate(&[unsourced]).is_err());
+    let undefined = File {
+        content: good.content.replace(
+            "    definition: A named set of installations that receive one release track.\n",
+            "",
+        ),
+        ..good.clone()
+    };
+    assert!(validate(&[undefined]).is_err());
+    let too_many = term_file(
+        "vocabulary/x.md",
+        "proposed",
+        "X",
+        "[a, b, c, d, e, f, g, h, i, j, k]",
+        "",
+    );
+    assert!(validate(&[too_many]).is_err());
+}
+
+#[test]
+fn two_current_terms_cannot_silently_share_a_name() {
+    let cohort = term_file(
+        "vocabulary/cohort.md",
+        "accepted",
+        "Release cohort",
+        "[track]",
+        "",
+    );
+    let track = term_file(
+        "vocabulary/track.md",
+        "accepted",
+        "Release track",
+        "[track]",
+        "",
+    );
+    assert!(validate(&[cohort.clone(), track.clone()]).is_err());
+    let declared = term_file(
+        "vocabulary/track.md",
+        "accepted",
+        "Release track",
+        "[track]",
+        "  links:\n    - {rel: ambiguous_with, target: cohort.md}\n",
+    );
+    validate(&[cohort.clone(), declared]).expect("a declared ambiguity is allowed");
+    let revision = term_file(
+        "vocabulary/cohort-v2.md",
+        "proposed",
+        "Release cohort",
+        "[cohort]",
+        "  supersedes: cohort.md\n",
+    );
+    validate(&[cohort.clone(), revision]).expect("a superseding revision may reuse names");
+    let retired = term_file(
+        "vocabulary/old.md",
+        "superseded",
+        "Release cohort",
+        "[]",
+        "",
+    );
+    validate(&[cohort, retired]).expect("historical terms name nothing");
+}
+
+fn doc(id: Uuid, path: &str, body: &str) -> (Uuid, String, String) {
+    (id, path.to_owned(), body.to_owned())
+}
+
+fn vocabulary_corpus(term_status: &str) -> (graph::Graph, Uuid, Uuid, Uuid, Uuid) {
+    let (term, rule, keyed, scope) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    let files = vec![
+        doc(
+            term,
+            "vocabulary/cohort.md",
+            &format!(
+                "---\ntype: term\ntitle: Release cohort\nsupabuild:\n  status: {term_status}\n  source: [seed]\n  applies_to: [releases]\n  links:\n    - {{rel: constrained_by, target: {rule}}}\n  term:\n    preferred: Release cohort\n    aliases: [cohort]\n    avoid: [tenant group]\n    definition: A named set of installations that receive one release track together.\n---\n# Release cohort\n"
+            ),
+        ),
+        doc(
+            rule,
+            "decisions/one-promotion.md",
+            "---\ntype: decision\ntitle: One active promotion\nsupabuild:\n  status: accepted\n---\nOnly one promotion runs per track at a time.\n",
+        ),
+        doc(
+            keyed,
+            "decisions/cohort-names.md",
+            "---\ntype: decision\ntitle: Names are unique\nsupabuild:\n  status: accepted\n  applies_to: [release cohort]\n---\nEach name is unique per catalog.\n",
+        ),
+        doc(
+            scope,
+            "scopes/ui.md",
+            "---\ntype: scope\ntitle: Settings page\nsupabuild:\n  status: accepted\n---\nA settings page.\n",
+        ),
+    ];
+    (
+        graph::Graph::build(Uuid::new_v4(), files),
+        term,
+        rule,
+        keyed,
+        scope,
+    )
+}
+
+fn select_request(graph: &graph::Graph, scope: Uuid, request: &str) -> selection::Selection {
+    let seeds = [selection::Seed {
+        id: scope,
+        why: json!({"kind":"explicit"}),
+    }];
+    let terms = graph::tokens(request).into_iter().collect();
+    selection::select_for(graph, &seeds, &terms, &[], request)
+}
+
+#[test]
+fn a_named_term_pulls_in_the_rules_linked_to_it_whichever_name_is_used() {
+    let (graph, term, rule, keyed, scope) = vocabulary_corpus("accepted");
+    for request in [
+        "Rename the cohort column",
+        "List every tenant group",
+        "Show the release cohort",
+    ] {
+        let s = select_request(&graph, scope, request);
+        assert!(s.complete());
+        let required: Vec<Uuid> = s.required.iter().map(|r| r.0).collect();
+        assert!(
+            required.contains(&rule),
+            "{request}: linked rule is required"
+        );
+        assert!(
+            required.contains(&keyed),
+            "{request}: keyed rule matches through the term"
+        );
+        assert!(
+            !required.contains(&term),
+            "terms are vocabulary, not guidance"
+        );
+        assert_eq!(s.vocabulary.len(), 1);
+        assert_eq!(s.vocabulary[0].0, term);
+        let link = &s.required.iter().find(|r| r.0 == rule).unwrap().1[0];
+        assert_eq!(link["path"][0]["from"], json!(term));
+    }
+    let keyed_reason = select_request(&graph, scope, "Rename the cohort column")
+        .required
+        .into_iter()
+        .find(|r| r.0 == keyed)
+        .unwrap()
+        .1;
+    assert_eq!(keyed_reason[0]["matched"], "alias");
+    assert_eq!(keyed_reason[0]["term"], json!(term));
+}
+
+#[test]
+fn a_proposed_term_seeds_nothing_and_is_never_vocabulary() {
+    let (graph, _, rule, keyed, scope) = vocabulary_corpus("proposed");
+    let s = select_request(&graph, scope, "Rename the cohort column");
+    let required: Vec<Uuid> = s.required.iter().map(|r| r.0).collect();
+    assert!(!required.contains(&rule));
+    assert!(!required.contains(&keyed));
+    assert!(s.vocabulary.is_empty());
+}
+
+#[test]
+fn selection_without_terms_is_unchanged_by_request_text() {
+    let c = billing_corpus(false);
+    let request = "Let finance download invoices as a spreadsheet";
+    let seeds = [selection::Seed {
+        id: c.feature,
+        why: json!({"kind":"explicit"}),
+    }];
+    let terms = graph::tokens(request).into_iter().collect();
+    let plain = selection::select(&c.graph, &seeds, &terms, &[]);
+    let read = selection::select_for(&c.graph, &seeds, &terms, &[], request);
+    let shape = |s: &selection::Selection| {
+        json!({"required":s.required.iter().map(|r| json!([r.0, r.1])).collect::<Vec<_>>(),
+            "methods":s.methods.iter().map(|r| json!([r.0, r.1])).collect::<Vec<_>>(),
+            "excluded":s.excluded_methods.iter().map(|r| json!([r.0, r.1])).collect::<Vec<_>>(),
+            "dependencies":s.dependencies.iter().map(|r| json!([r.0, r.1])).collect::<Vec<_>>(),
+            "pending":s.pending_constraints.iter().map(|r| json!([r.0, r.1])).collect::<Vec<_>>(),
+            "unresolved":s.unresolved})
+        .to_string()
+    };
+    assert_eq!(shape(&plain), shape(&read));
+    assert!(read.vocabulary.is_empty());
+    assert!(c.graph.vocabulary().is_empty());
+}

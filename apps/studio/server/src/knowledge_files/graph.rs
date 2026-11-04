@@ -19,6 +19,7 @@ pub struct Edge {
     pub from: Uuid,
     pub to: Uuid,
     pub rel: String,
+    pub cardinality: Option<okf::Cardinality>,
 }
 
 #[derive(Default)]
@@ -44,6 +45,7 @@ pub struct Graph {
     pub dangling: Vec<(Uuid, String, String)>,
     document_frequency: HashMap<String, usize>,
     average_length: f64,
+    vocabulary: OnceLock<super::vocabulary::TermIndex>,
 }
 
 const STOP: &[&str] = &[
@@ -99,6 +101,17 @@ impl Graph {
                 add(&c.applies_to.join(" "), 3.0);
                 add(c.rationale.as_deref().unwrap_or(""), 1.0);
                 add(&c.body, 1.0);
+                // A term is found by any name it answers to as readily as by its title.
+                if let Some(term) = &c.term {
+                    for name in term
+                        .aliases
+                        .iter()
+                        .chain(term.avoid.iter().map(|a| &a.name))
+                    {
+                        add(name, 3.0);
+                    }
+                    add(&term.definition, 1.0);
+                }
             } else {
                 add(&content, 1.0);
             }
@@ -134,6 +147,7 @@ impl Graph {
                         from: node.id,
                         to,
                         rel: link.rel.clone(),
+                        cardinality: link.cardinality,
                     }),
                     Some(_) => {}
                     None => dangling.push((node.id, link.rel.clone(), link.target.clone())),
@@ -152,7 +166,14 @@ impl Graph {
             dangling,
             document_frequency,
             average_length,
+            vocabulary: OnceLock::new(),
         }
+    }
+
+    /// The revision's term index, built on first use.
+    pub fn vocabulary(&self) -> &super::vocabulary::TermIndex {
+        self.vocabulary
+            .get_or_init(|| super::vocabulary::TermIndex::build(self))
     }
 
     pub fn status(&self, id: Uuid) -> Option<Status> {
@@ -287,7 +308,7 @@ impl Graph {
             return Value::Null;
         };
         let c = node.concept.as_ref();
-        json!({
+        let mut summary = json!({
             "id": id,
             "path": node.path,
             "revision": self.revision,
@@ -296,7 +317,11 @@ impl Graph {
             "status": c.and_then(|c| c.status).map(Status::as_str),
             "standing": self.standing(id),
             "appliesTo": c.map(|c| c.applies_to.clone()).unwrap_or_default(),
-        })
+        });
+        if let Some(term) = c.and_then(|c| c.term.as_ref()) {
+            summary["term"] = term_json(term);
+        }
+        summary
     }
 
     pub fn snippet(&self, id: Uuid, query: &str) -> String {
@@ -318,11 +343,25 @@ impl Graph {
 
     pub fn links(&self, id: Uuid) -> Value {
         json!({
-            "outgoing": self.outgoing(id).map(|e| json!({"rel":e.rel,"document":self.summary(e.to)})).collect::<Vec<_>>(),
+            "outgoing": self.outgoing(id).map(|e| json!({"rel":e.rel,"cardinality":e.cardinality.map(okf::Cardinality::as_str),"document":self.summary(e.to)})).collect::<Vec<_>>(),
             "backlinks": self.incoming(id).map(|e| json!({"rel":e.rel,"document":self.summary(e.from)})).collect::<Vec<_>>(),
             "unresolved": self.dangling.iter().filter(|d| d.0 == id).map(|d| json!({"rel":d.1,"target":d.2})).collect::<Vec<_>>(),
         })
     }
+}
+
+/// A term's names and meaning as readers see them.
+pub fn term_json(term: &okf::TermSpec) -> Value {
+    json!({
+        "origin": term.origin.as_str(),
+        "preferred": term.preferred,
+        "aliases": term.aliases,
+        "avoid": term.avoid.iter().map(|a| json!({"name":a.name,"reason":a.reason})).collect::<Vec<_>>(),
+        "definition": term.definition,
+        "identity": term.identity,
+        "states": term.states,
+        "represents": term.represents,
+    })
 }
 
 type Cache = Mutex<VecDeque<((Uuid, Uuid), Arc<Graph>)>>;

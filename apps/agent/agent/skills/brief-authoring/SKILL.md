@@ -1,11 +1,11 @@
 ---
 name: brief-authoring
-description: Create or update a concise product brief connecting the user's problem, desired behavior, scope, constraints, and success evidence.
+description: Create or update a concise product write-up (what many teams call a brief) connecting the user's problem, desired behavior, scope, constraints, and success evidence.
 ---
 
 # Brief Authoring
 
-Read the existing brief or capture instruction and relevant evidence first. Describe the problem, intended users, desired behavior, scope, constraints, and evidence of success. Use established product and domain names. Include non-goals only where they resolve a real ambiguity. Do not expand the request into architecture, a task list, invented research, or future flexibility.
+Read the existing write-up or capture instruction and relevant evidence first. Call it what the project's vocabulary calls it (often "brief", "spec" or "pitch"); it has no fixed document type. File what the team agreed to build as a `scope` in `scopes/`, and background write-ups as a `document` in `notes/`. Describe the problem, intended users, desired behavior, scope, constraints, and evidence of success. Use the project vocabulary's preferred names, never an avoided name. Include non-goals only where they resolve a real ambiguity. Do not expand the request into architecture, a task list, invented research, or future flexibility.
 
 Preserve settled decisions and separate assumptions from observed facts. Recommend a clear outcome when the evidence supports one. Request a decision only when the unresolved choice materially changes that outcome; otherwise produce the useful draft. Use the current document version and actual editing contract. Replace or withdraw superseded proposals when supported instead of creating competing copies.
 

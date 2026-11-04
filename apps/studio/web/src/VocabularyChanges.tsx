@@ -1,0 +1,74 @@
+import { useEffect, useState } from "react";
+import { X } from "lucide-react";
+import { request, post } from "./api";
+import { Button } from "./components/ui/button";
+import { PanelContentHeader } from "./components/PanelContentHeader";
+import { describeChange, changeDetail, canUndo, names } from "./vocabulary-feed.mjs";
+
+type Change = { id: string; termId: string; operation: string; origin: string; summary: Record<string, any>; evidenceCount: number; at: string; by: string; undoneAt?: string | null; undoneBy?: string | null };
+type Status = { paused: boolean; capture: boolean; lastRunAt?: string | null; nextDueAt?: string | null; held: { name: string; reason: string }[]; runs: { runId: string; mode: string; state: string; createdAt: string; summary?: any }[] };
+
+/** The Vocabulary changed feed: every applied change, with Undo, Not a term and Correct. */
+export function VocabularyChanges({ projectId, onClose, onOpenTerm }: { projectId: string; onClose: () => void; onOpenTerm: (id: string) => void }) {
+  const [changes, setChanges] = useState<Change[]>([]);
+  const [canEdit, setCanEdit] = useState(false);
+  const [status, setStatus] = useState<Status | null>(null);
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState("");
+  const [correcting, setCorrecting] = useState<Change | null>(null);
+  const [reload, setReload] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    void Promise.all([
+      request<{ changes: Change[]; canEdit: boolean }>(`/api/v1/projects/${projectId}/vocabulary/changes`, { signal: controller.signal }),
+      request<Status>(`/api/v1/projects/${projectId}/vocabulary`, { signal: controller.signal }),
+    ]).then(([feed, current]) => { setChanges(feed.changes); setCanEdit(feed.canEdit); setStatus(current); setError(""); })
+      .catch(failure => { if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "The vocabulary feed is unavailable."); });
+    return () => controller.abort();
+  }, [projectId, reload]);
+  async function act(key: string, path: string, body: unknown = {}) {
+    setPending(key); setError("");
+    try { await post(path, body); setCorrecting(null); setReload(v => v + 1); }
+    catch (failure) { setError(failure instanceof Error ? failure.message : "The change was not saved."); }
+    finally { setPending(""); }
+  }
+  return <section className="vocabulary-changes" aria-label="Vocabulary changed">
+    <div className="docked-page-heading"><PanelContentHeader title="Vocabulary changed" /><Button variant="ghost" size="icon-sm" aria-label="Close vocabulary changes" onClick={onClose}><X size={16} /></Button></div>
+    {status && <p className="muted-note" role="status">
+      {status.paused ? "Learning is paused for this project." : `Learning is on${status.lastRunAt ? `; last run ${new Date(status.lastRunAt).toLocaleString()}` : ""}.`}
+      {status.held.length > 0 && ` Waiting for shared use: ${status.held.map(h => h.name).join(", ")}.`}
+    </p>}
+    {error && <p role="alert">{error}</p>}
+    {changes.length === 0 && !error && <p className="muted-note">No vocabulary changes yet.</p>}
+    <ol className="vocabulary-feed">{changes.map(change => <li key={change.id} data-undone={change.undoneAt ? "true" : undefined}>
+      <div>
+        <button type="button" className="link-button" onClick={() => onOpenTerm(change.termId)}>{describeChange(change)}</button>
+        {changeDetail(change) && <p className="muted-note">{changeDetail(change)}</p>}
+        <time dateTime={change.at}>{new Date(change.at).toLocaleString()}</time>
+        {change.evidenceCount > 0 && <span className="muted-note"> · from {change.evidenceCount} piece{change.evidenceCount === 1 ? "" : "s"} of evidence</span>}
+        {change.undoneAt && <span className="muted-note"> · undone by {change.undoneBy}</span>}
+      </div>
+      {canEdit && <div className="vocabulary-feed-actions">
+        {canUndo(change, canEdit) && <Button size="sm" variant="secondary" disabled={!!pending} onClick={() => void act(`undo:${change.id}`, `/api/v1/projects/${projectId}/vocabulary/changes/${change.id}/undo`)}>Undo</Button>}
+        {!change.undoneAt && change.operation !== "not_a_term" && <Button size="sm" variant="ghost" disabled={!!pending} onClick={() => void act(`nat:${change.id}`, `/api/v1/projects/${projectId}/vocabulary/terms/${change.termId}/not-a-term`)}>Not a term</Button>}
+        {!change.undoneAt && <Button size="sm" variant="ghost" disabled={!!pending} onClick={() => setCorrecting(change)}>Correct</Button>}
+      </div>}
+      {correcting?.id === change.id && <CorrectForm change={change} pending={!!pending} onCancel={() => setCorrecting(null)}
+        onSave={draft => void act(`correct:${change.id}`, `/api/v1/projects/${projectId}/vocabulary/terms/${change.termId}/correct`, draft)} />}
+    </li>)}</ol>
+  </section>;
+}
+
+function CorrectForm({ change, pending, onSave, onCancel }: { change: Change; pending: boolean; onSave: (draft: unknown) => void; onCancel: () => void }) {
+  const [preferred, setPreferred] = useState(change.summary.preferred || "");
+  const [aliases, setAliases] = useState("");
+  const [avoid, setAvoid] = useState("");
+  const [definition, setDefinition] = useState(change.summary.definition || "");
+  return <form className="vocabulary-correct" onSubmit={event => { event.preventDefault(); onSave({ preferred, aliases: names(aliases), avoid: names(avoid).map(name => ({ name, reason: "Corrected by a person." })), definition }); }}>
+    <label>Use<input value={preferred} onChange={event => setPreferred(event.target.value)} required maxLength={64} /></label>
+    <label>Also called<input value={aliases} onChange={event => setAliases(event.target.value)} placeholder="comma separated" /></label>
+    <label>Never say<input value={avoid} onChange={event => setAvoid(event.target.value)} placeholder="comma separated" /></label>
+    <label>Means<textarea value={definition} onChange={event => setDefinition(event.target.value)} required maxLength={600} /></label>
+    <div className="vocabulary-feed-actions"><Button size="sm" type="submit" disabled={pending}>Save correction</Button><Button size="sm" variant="ghost" type="button" onClick={onCancel}>Cancel</Button></div>
+  </form>;
+}

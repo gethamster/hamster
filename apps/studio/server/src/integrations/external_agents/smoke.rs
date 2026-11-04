@@ -296,7 +296,9 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         ok(&state, &grant, "knowledge.publish", publish).await?,
         first
     );
-    ok(&state,&grant,"threads.command",json!({"threadId":thread_id,"operationId":"link-brief","action":"create_artifact","payload":{"fileId":file,"kind":"brief"}})).await?;
+    // Brief, criteria and plan are retired artifact types; a file links as a document.
+    assert_eq!(call(&state,&grant,"threads.command",json!({"threadId":thread_id,"operationId":"link-retired","action":"create_artifact","payload":{"fileId":file,"kind":"brief"}})).await?.0,StatusCode::BAD_REQUEST);
+    ok(&state,&grant,"threads.command",json!({"threadId":thread_id,"operationId":"link-brief","action":"create_artifact","payload":{"fileId":file,"kind":"document"}})).await?;
     assert_eq!(call(&state,&grant,"threads.command",json!({"threadId":thread_id,"operationId":"author-in-studio","action":"create_artifact","payload":{"kind":"document","title":"T","body":"typed"}})).await?.0,StatusCode::BAD_REQUEST);
     let linked = ok(&state, &grant, "threads.get", json!({"threadId":thread_id})).await?;
     let changed = linked["records"]["artifacts"][0].clone();

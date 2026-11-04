@@ -136,6 +136,10 @@ const DOCUMENT: Seg = Seg::Id {
     name: "documentId",
     arg: "id",
 };
+const TERM: Seg = Seg::Id {
+    name: "termId",
+    arg: "id",
+};
 const FACT: Seg = Seg::Id {
     name: "factId",
     arg: "factId",
@@ -159,7 +163,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 29] = [
+pub(super) static ROUTES: [Route; 32] = [
     base(&[Seg::Lit("threads")], "threads.list"),
     base(&[Seg::Lit("threads"), THREAD], "team.get"),
     Route {
@@ -293,7 +297,11 @@ pub(super) static ROUTES: [Route; 29] = [
     Route {
         verb: Verb::Search,
         body: Body::Required("request"),
-        query: &[Query::List("seed", "seeds"), REVISION],
+        query: &[
+            Query::List("seed", "seeds"),
+            Query::List("term", "terms"),
+            REVISION,
+        ],
         ..base(
             &[Seg::Lit("knowledge"), Seg::Lit("context")],
             "knowledge.context",
@@ -360,6 +368,21 @@ pub(super) static ROUTES: [Route; 29] = [
     Route {
         verb: Verb::Delete,
         ..base(&[Seg::Lit("webhook")], "webhook.remove")
+    },
+    // The project's vocabulary: its own names for its concepts (ADR 0012). Read-only here.
+    Route {
+        query: &[STANDING, LIMIT, REVISION],
+        ..base(&[Seg::Lit("vocabulary")], "vocabulary.terms")
+    },
+    Route {
+        verb: Verb::Search,
+        query: &[Query::Text("q", "text"), LIMIT, REVISION],
+        requires: Some("q"),
+        ..base(&[Seg::Lit("vocabulary")], "vocabulary.glossary")
+    },
+    Route {
+        query: &[REVISION],
+        ..base(&[Seg::Lit("vocabulary"), TERM], "vocabulary.term")
     },
     // The person's own private memory (ADR 0011). Every call acts for the grant's member
     // only; facts are theirs alone and never another member's.
