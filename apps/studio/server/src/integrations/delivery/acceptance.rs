@@ -227,8 +227,7 @@ pub(super) async fn accepted_result_guarded(
             )
             .await?
             {
-                operations::finish_observed(state, scope.org, actor, &child, &Ok(released.clone()))
-                    .await?;
+                operations::finish_observed(state, scope.org, actor, &child, &released).await?;
                 return Ok(with_auto_release(result, released, &child));
             }
         }

@@ -81,16 +81,15 @@ pub async fn finish(
     }
     Ok(())
 }
-/// Records already-committed truth without holding a reservation; never overwrites `complete`.
+/// Records a committed receipt without holding a reservation; never overwrites `complete`.
 pub async fn finish_observed(
     state: &AppState,
     org: Uuid,
     actor: Uuid,
     operation: &str,
-    result: &AppResult<Value>,
+    receipt: &Value,
 ) -> AppResult<()> {
-    let (status, data) = outcome(result);
-    sqlx::query("UPDATE backend_operations SET state=$4,result=$5,lease_until=NULL,updated_at=now() WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND state<>'complete'").bind(org).bind(actor).bind(operation).bind(status).bind(data).execute(&state.pool).await?;
+    sqlx::query("UPDATE backend_operations SET state='complete',result=$4,lease_until=NULL,updated_at=now() WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND state<>'complete'").bind(org).bind(actor).bind(operation).bind(receipt).execute(&state.pool).await?;
     Ok(())
 }
 pub async fn frozen_request(

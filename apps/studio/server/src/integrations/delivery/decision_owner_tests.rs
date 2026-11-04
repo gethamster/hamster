@@ -673,7 +673,7 @@ async fn postgres_guarded_acceptance_recovery() -> anyhow::Result<()> {
     assert_eq!(mock.posts.load(Ordering::SeqCst), 0);
     let release =
         json!({"phase":"released","backend":{"release":{"state":"succeeded","exact":"ledger"}}});
-    operations::finish_observed(&state, org, actor, &child, &Ok(release.clone())).await?;
+    operations::finish_observed(&state, org, actor, &child, &release).await?;
     let gets_before_replay = mock.gets.load(Ordering::SeqCst);
     let replay =
         complete_decision_acceptance(&state, actor, thread, operation, recovered.clone(), &Deny)

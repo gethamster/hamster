@@ -403,7 +403,7 @@ impl WorkspaceDecisionOwner {
             challenge.org_id,
             human.user_id,
             operation,
-            &Ok(receipt.clone()),
+            &receipt,
         )
         .await
         .map_err(|e| (e, true))?;
@@ -497,7 +497,7 @@ impl WorkspaceDecisionOwner {
                 challenge.org_id,
                 human.user_id,
                 operation,
-                &Ok(receipt.clone()),
+                &receipt,
             )
             .await
             .map_err(|error| (error, true))?;
