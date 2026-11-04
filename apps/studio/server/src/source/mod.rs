@@ -3,6 +3,7 @@
 mod config;
 pub use config::{Provider, RepositoryBinding};
 mod bindings;
+mod git;
 mod github;
 mod github_observer;
 mod our_git;
@@ -10,6 +11,7 @@ mod providers;
 mod revisions;
 mod selection;
 mod status;
+mod submissions;
 pub(crate) use bindings::thread_repositories;
 pub(crate) use providers::providers_in;
 
@@ -21,6 +23,8 @@ use axum::{
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/submissions", get(submissions::list).post(submissions::submit))
+        .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/submissions/{id}/approve", post(submissions::approve))
         .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/source/github/refresh",
             post(github_observer::refresh),
