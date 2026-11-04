@@ -129,8 +129,8 @@ fn failed(code: &str, message: String, recovery: &str) -> Verdict {
     Verdict::Failed(json!({"code":-32000,"reason":code,"message":message,"recovery":recovery}))
 }
 
-const ASK_AGAIN: &str = "Ask again with discovery_ask and a new idempotencyKey; pass continueInvocationId with this invocationId to keep its conversation's context.";
-const REDELIVER: &str = "Call discovery_ask again with the same idempotencyKey and message to deliver it now (it is delivered at most once), or a new key to ask separately.";
+const ASK_AGAIN: &str = r#"Ask again (create discovery?key=<key>) with a new key; to keep this conversation's context, follow up instead (message discovery/<invocationId>?key=<key>)."#;
+const REDELIVER: &str = r#"Call the same tool again with the same path, key and body to deliver it now (it is delivered at most once), or with a new key to ask separately."#;
 
 pub(super) fn verdict(facts: &Facts, now: DateTime<Utc>) -> Verdict {
     if let Some(reason) = &facts.ended {
@@ -185,7 +185,7 @@ pub(super) fn verdict(facts: &Facts, now: DateTime<Utc>) -> Verdict {
         return failed(
             "stalled",
             format!(
-                "The Discovery agent has recorded no activity on this ask for over {} minutes; it is treated as lost. If it does finish later, discovery_status shows the answer.",
+                r#"The Discovery agent has recorded no activity on this ask for over {} minutes; it is treated as lost. If it does finish later, read discovery/<invocationId> shows the answer."#,
                 LOST_AFTER.num_minutes()
             ),
             ASK_AGAIN,
@@ -301,7 +301,7 @@ mod tests {
             error["recovery"]
                 .as_str()
                 .unwrap()
-                .contains("continueInvocationId")
+                .contains("message discovery/<invocationId>?key=<key>")
         );
     }
 
@@ -316,7 +316,7 @@ mod tests {
             working(&facts).unwrap()["recovery"]
                 .as_str()
                 .unwrap()
-                .contains("same idempotencyKey")
+                .contains("same path, key and body")
         );
         facts.delivery = Some(("unknown".into(), at(90)));
         let error = failure(&facts);
@@ -325,7 +325,7 @@ mod tests {
             error["recovery"]
                 .as_str()
                 .unwrap()
-                .contains("same idempotencyKey")
+                .contains("same path, key and body")
         );
         facts.delivery = None;
         facts.refused = true;

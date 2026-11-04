@@ -70,8 +70,8 @@ pub(crate) async fn perform(
 /// The wait reads the ask's session as it runs (`transcripts::Live`): events are stored as they
 /// arrive and the ask is re-read only when one can change its status. Each re-read is its own
 /// admitted `chief.get` call with a fresh revocation guard and grant, exactly as
-/// `discovery_status` is: a held ask pins no guard slot, and a revocation takes effect at the
-/// next re-read (at most `chief::ASK_REVALIDATE` apart). `report(elapsed, activity)` sends
+/// `read discovery/<invocationId>` is: a held ask pins no guard slot, and a revocation takes effect at
+/// the next re-read (at most `chief::ASK_REVALIDATE` apart). `report(elapsed, activity)` sends
 /// progress with the tool the agent is running, if any.
 pub(crate) async fn call<P, PF>(
     state: &AppState,

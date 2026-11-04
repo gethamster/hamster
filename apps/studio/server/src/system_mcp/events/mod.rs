@@ -1,8 +1,8 @@
 //! MCP Events (OpenAI's webhook profile, MCP 2026-07-28): `events/list`, `events/subscribe`
 //! and `events/unsubscribe`, and a sweep that turns stored Discovery and delivery-thread
 //! changes into signed webhook deliveries. A subscription belongs to the grant that made it
-//! and only ever reports what that grant can read through `discovery_status` and
-//! `thread_status`, checked again for every event.
+//! and only ever reports what that grant can read through `read discovery/<invocationId>` and
+//! `read threads/<threadId>`, checked again for every event.
 use super::Access;
 use crate::{
     AppState, agent_access,
@@ -66,7 +66,7 @@ pub fn definitions() -> Value {
     json!({"events": [
         {
             "name": DISCOVERY_UPDATED,
-            "description": "A Discovery agent ask you started with discovery_ask changed: it completed, needs your input (answer with discovery_reply), or failed. The payload is the discovery_status result plus change.",
+            "description": r#"A Discovery agent ask you started (create discovery) changed: it completed, needs your input (answer it: update discovery/<invocationId>/requests/<requestId>), or failed. The payload is the result of read discovery/<invocationId>, plus change."#,
             "delivery": ["webhook"],
             "inputSchema": {
                 "type": "object",
@@ -90,7 +90,7 @@ pub fn definitions() -> Value {
         },
         {
             "name": THREAD_UPDATED,
-            "description": "A delivery thread in your project changed: started, ready for your next message, asked a question (answer with thread_answer), blocked (see deliveries; retry with thread_retry), completed with results, or failed. Read everything else with thread_status.",
+            "description": r#"A delivery thread in your project changed: started, ready for your next message, asked a question (answer it: update threads/<threadId>/questions/<questionId>?key=<key>), blocked (see deliveries; retry: create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>), completed with results, or failed. Read everything else: read threads/<threadId>."#,
             "delivery": ["webhook"],
             "inputSchema": {
                 "type": "object",
@@ -380,4 +380,4 @@ pub async fn handle(
 #[cfg(test)]
 mod liveness_tests;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

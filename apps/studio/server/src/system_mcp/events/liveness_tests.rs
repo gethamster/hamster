@@ -10,7 +10,7 @@ async fn postgres_lost_and_ended_asks_fail_with_recovery() -> anyhow::Result<()>
 }
 
 /// An ask lost across a restart, or whose session ended, stops reporting `working` forever:
-/// `discovery_status` fails it with a recovery step, and the events sweep sees the change.
+/// `read discovery/<invocationId>` fails it with a recovery step, and the events sweep sees the change.
 async fn lost_asks(pool: PgPool) -> anyhow::Result<()> {
     let state = state_for(pool.clone()).await?;
     let owner = member(&state, "Owner").await?;
@@ -123,7 +123,7 @@ async fn lost_asks(pool: PgPool) -> anyhow::Result<()> {
         status["error"]["recovery"]
             .as_str()
             .unwrap()
-            .contains("continueInvocationId")
+            .contains("message discovery/<invocationId>?key=<key>")
     );
 
     // A send in progress ends a lost session itself before starting the next one.

@@ -1,4 +1,4 @@
-//! The Discovery agent (Chief) over System MCP. Each `discovery_ask` is one Chief conversation in the
+//! The Discovery agent (Chief) over System MCP. Each `create discovery` ask is one Chief conversation in the
 //! team workspace sandbox, keyed by the caller's idempotency key; Studio's MCP server
 //! never runs Chief itself. State is read from Studio's stored transcript (ADR 0008),
 //! in the invocation shape MCP clients already understand.
@@ -12,16 +12,16 @@ mod liveness;
 pub(crate) use liveness::LOST_AFTER;
 
 const POLL_AFTER_MS: u64 = 2000;
-/// How long `discovery_ask` holds the call open for the turn to settle: below the 60 s
+/// How long a `create discovery` ask holds the call open for the turn to settle: below the 60 s
 /// tool-call timeout common MCP clients use, so a long turn returns `working` and the
-/// client continues with `discovery_status`.
+/// client continues with `read discovery/<invocationId>`.
 pub(crate) const ASK_WAIT: Duration = Duration::from_secs(50);
-/// How long a held `discovery_ask` waits when the client asked for progress: a
+/// How long a held `create discovery` ask waits when the client asked for progress: a
 /// notification on each step and harness heartbeat keeps the stream alive, so long turns
-/// still answer in the same call instead of falling back to `discovery_status` polling.
+/// still answer in the same call instead of falling back to `read discovery/<invocationId>` polling.
 pub(crate) const ASK_WAIT_WITH_PROGRESS: Duration = Duration::from_secs(600);
-/// Longest a held `discovery_ask` goes without re-checking its grant and stored status while
-/// the agent is quiet. Turn events re-check at once.
+/// Longest a held `create discovery` ask goes without re-checking its grant and stored status
+/// while the agent is quiet. Turn events re-check at once.
 pub(super) const ASK_REVALIDATE: Duration = Duration::from_secs(10);
 /// Events that can change what an ask reports.
 const DECISIVE: [&str; 9] = [
@@ -38,27 +38,18 @@ const DECISIVE: [&str; 9] = [
 
 /// Stable operation IDs derived from the client's key; retries reuse the same run.
 fn operations(key: &str) -> AppResult<(String, String)> {
-    if key.is_empty() || key.len() > 256 || key.chars().any(char::is_control) {
-        return Err(AppError::Invalid(
-            "Provide an idempotencyKey of at most 256 characters.".into(),
-        ));
-    }
+    crate::integrations::operations::validate_operation(key)?;
     let digest = format!("{:x}", Sha256::digest(key.as_bytes()));
     let base = format!("mcp-invocation-{}", &digest[..32]);
     Ok((base.clone(), format!("{base}-start")))
 }
 
 fn message(args: &Value) -> AppResult<String> {
-    let text = args["message"]
+    args["message"]
         .as_str()
         .filter(|m| !m.trim().is_empty())
-        .ok_or_else(|| AppError::Invalid("message is required.".into()))?;
-    Ok(match args.get("outputSchema").filter(|s| s.is_object()) {
-        Some(schema) => format!(
-            "{text}\n\nReturn your final answer as a single JSON value that matches this JSON Schema:\n{schema}"
-        ),
-        None => text.to_owned(),
-    })
+        .map(str::to_owned)
+        .ok_or_else(|| AppError::Invalid("message is required.".into()))
 }
 
 /// The caller's own invocation: a conversation it started through MCP.
@@ -159,7 +150,7 @@ async fn continuation(
     if !retried {
         if liveness::deliveries(state, id).await?.unconfirmed() {
             return Err(AppError::Conflict(
-                "An earlier message in that conversation is not confirmed yet. Retry that ask with its own idempotencyKey and message, then continue.".into(),
+                "An earlier message in that conversation is not confirmed yet. Retry that ask with its own path, key and body, then continue.".into(),
             ));
         }
         let earlier = invocation(state, grant, id, None).await?;
@@ -168,7 +159,7 @@ async fn continuation(
             Some("working" | "input_required")
         ) {
             return Err(AppError::Conflict(
-                "That ask has not finished. Wait for it with discovery_status, or answer it with discovery_reply, before continuing its conversation.".into(),
+                r#"That ask has not finished. Wait for it (read discovery/<invocationId>) or answer it (update discovery/<invocationId>/requests/<requestId>) before continuing its conversation."#.into(),
             ));
         }
     }
@@ -233,23 +224,13 @@ pub(super) fn progress(turn: &[Value]) -> Value {
     json!({"summary": summary, "stepsCompleted": steps, "recentTools": recent})
 }
 
-/// The final reply as a result object; structured when the caller asked for a schema.
-fn result(reply: Value, structured: bool) -> Value {
+/// The final reply as a result object. A caller that wants JSON asks for it in the body and
+/// parses `text` itself.
+fn result(reply: Value) -> Value {
     let text = reply
         .as_str()
         .map(str::to_owned)
         .unwrap_or_else(|| reply.to_string());
-    if structured
-        && let Ok(parsed) = serde_json::from_str::<Value>(
-            text.trim()
-                .trim_start_matches("```json")
-                .trim_start_matches("```")
-                .trim_end_matches("```")
-                .trim(),
-        )
-    {
-        return parsed;
-    }
     json!({ "text": text })
 }
 
@@ -293,13 +274,6 @@ async fn invocation(
             .fetch_one(&state.pool)
             .await?;
     let created: chrono::DateTime<chrono::Utc> = row.get("created_at");
-    // Whether this ask asked for a schema.
-    let structured: bool = sqlx::query_scalar("SELECT coalesce((SELECT o.request->>'text' LIKE '%matches this JSON Schema:%' FROM agent_conversations c JOIN backend_operations o ON o.org_id=c.org_id AND o.actor_id=c.creator_id AND o.resource_id=c.id WHERE c.id=$1 AND o.operation_id=$2 AND o.action='agent_message'),false)")
-        .bind(id)
-        .bind(ask.map(|d| d.operation.as_str()))
-        .fetch_one(&state.pool)
-        .await
-        .unwrap_or(false);
     let mut value = json!({
         "invocationId": id,
         "createdAt": created.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
@@ -322,7 +296,7 @@ async fn invocation(
         }
         ("completed", reply) => {
             value["status"] = json!("completed");
-            value["result"] = result(reply.unwrap_or(Value::Null), structured);
+            value["result"] = result(reply.unwrap_or(Value::Null));
         }
         _ => {
             let facts =
@@ -391,7 +365,7 @@ pub(super) fn signal(events: &[Value]) -> Signal {
 /// the agent is quiet, so a revocation still takes effect promptly. `report` sends progress:
 /// the running tool when it changes, and again (as a keep-alive) on quiet steps. Every step and re-read is
 /// bounded by `deadline`; a failed read or re-read ends the wait with the last result, and the
-/// client continues with `discovery_status`.
+/// client continues with `read discovery/<invocationId>`.
 pub(super) async fn settle<N, NF, R, RF, P, PF>(
     mut current: Value,
     deadline: Instant,
@@ -533,7 +507,7 @@ pub(super) async fn execute(
                 return Ok(current);
             }
             Err(AppError::Conflict(
-                "Cancelling a running Discovery agent turn is not supported yet; poll discovery_status until it finishes.".into(),
+                r#"Cancelling a running Discovery agent turn is not supported yet; poll read discovery/<invocationId> until it finishes."#.into(),
             ))
         }
         _ => Err(AppError::Invalid("Unsupported Chief operation.".into())),
@@ -918,19 +892,17 @@ mod tests {
         let (a, b) = operations("task-123").unwrap();
         assert_eq!(operations("task-123").unwrap(), (a.clone(), b.clone()));
         assert!(a.starts_with("mcp-invocation-") && b.ends_with("-start"));
-        assert!(operations("").is_err() && operations(&"x".repeat(300)).is_err());
+        assert!(operations("").is_err() && operations(&"x".repeat(129)).is_err());
+        assert!(operations(&"x".repeat(128)).is_ok());
     }
 
     #[test]
-    fn structured_results_parse_json_and_fall_back_to_text() {
+    fn results_are_the_reply_text() {
+        assert_eq!(result(json!("plain")), json!({"text":"plain"}));
         assert_eq!(
-            result(json!("```json\n{\"ok\":true}\n```"), true),
-            json!({"ok":true})
-        );
-        assert_eq!(result(json!("plain"), true), json!({"text":"plain"}));
-        assert_eq!(
-            result(json!("{\"ok\":1}"), false),
-            json!({"text":"{\"ok\":1}"})
+            result(json!("{\"ok\":1}")),
+            json!({"text":"{\"ok\":1}"}),
+            "a reply that looks like JSON stays text, whatever the body asked for"
         );
     }
 }

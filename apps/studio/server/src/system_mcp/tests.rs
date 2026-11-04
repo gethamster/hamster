@@ -153,6 +153,7 @@ async fn connection_era_handshake_names_system_and_its_tools() -> anyhow::Result
     assert_eq!(result["serverInfo"]["name"], "System");
     assert_eq!(result["instructions"], server::INSTRUCTIONS);
     assert!(result["capabilities"]["tools"].is_object());
+    assert!(result["capabilities"]["resources"].is_object());
 
     let headers = [("mcp-protocol-version", "2025-06-18")];
     let (status, _) = exchange(
@@ -167,12 +168,32 @@ async fn connection_era_handshake_names_system_and_its_tools() -> anyhow::Result
     )
     .await?;
     let listed = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(listed.len(), 13);
+    let names: Vec<_> = listed.iter().map(|tool| tool["name"].clone()).collect();
+    assert_eq!(
+        names,
+        ["create", "read", "update", "delete", "search", "message"]
+    );
     for (listed, expected) in listed.iter().zip(tools::definitions()) {
-        assert_eq!(listed["name"], expected["name"]);
-        assert_eq!(listed["description"], expected["description"]);
-        assert_eq!(listed["inputSchema"], expected["inputSchema"]);
-        assert_eq!(listed["annotations"], expected["annotations"]);
+        // The SDK passes every field through: name, title, description, schema and hints.
+        for field in [
+            "name",
+            "title",
+            "description",
+            "inputSchema",
+            "annotations",
+            "_meta",
+        ] {
+            assert_eq!(listed[field], expected[field], "{field}");
+        }
+        let name = listed["name"].as_str().unwrap();
+        assert!(
+            listed["inputSchema"]["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("path")),
+            "{name}"
+        );
+        assert!(listed.get("outputSchema").is_none(), "{name}");
     }
     let (_, ping) = exchange(r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#, &headers).await?;
     assert_eq!(ping["result"], json!({}));
@@ -182,12 +203,57 @@ async fn connection_era_handshake_names_system_and_its_tools() -> anyhow::Result
     )
     .await?;
     assert_eq!(unknown["error"]["code"], -32601);
-    let (_, tool) = exchange(
-        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"agent_start","arguments":{}}}"#,
+    // Former and unknown tool names are protocol errors that point at the new verb and path.
+    for (name, names) in [
+        ("agent_start", "read"),
+        ("system_workflow", "read"),
+        ("thread_status", "read with path threads/<threadId>"),
+        (
+            "thread_steer",
+            "message with path threads/<threadId>?key=<key>",
+        ),
+        ("discovery_ask", "create with path discovery?key=<key>"),
+    ] {
+        let (_, tool) = exchange(
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"{name}","arguments":{{"action":"get"}}}}}}"#
+            ),
+            &headers,
+        )
+        .await?;
+        assert_eq!(tool["error"]["code"], -32602, "{name}");
+        let message = tool["error"]["message"].as_str().unwrap();
+        assert!(message.contains(names), "{name}: {message}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_ontology_is_a_resource() -> anyhow::Result<()> {
+    let headers = [("mcp-protocol-version", "2025-06-18")];
+    let (_, listed) = exchange(
+        r#"{"jsonrpc":"2.0","id":2,"method":"resources/list"}"#,
         &headers,
     )
     .await?;
-    assert_eq!(tool["error"]["code"], -32602);
+    let resources = listed["result"]["resources"].as_array().unwrap();
+    assert_eq!(resources.len(), 1, "{listed}");
+    assert_eq!(resources[0]["uri"], tools::ONTOLOGY_URI);
+    assert_eq!(resources[0]["mimeType"], "text/markdown");
+    let (_, read) = exchange(
+        r#"{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"system://ontology"}}"#,
+        &headers,
+    )
+    .await?;
+    let contents = &read["result"]["contents"][0];
+    assert_eq!(contents["text"], tools::ONTOLOGY, "{read}");
+    assert_eq!(contents["mimeType"], "text/markdown");
+    let (_, missing) = exchange(
+        r#"{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"system://threads"}}"#,
+        &headers,
+    )
+    .await?;
+    assert_eq!(missing["error"]["code"], -32002, "{missing}");
     Ok(())
 }
 
@@ -213,5 +279,302 @@ async fn modern_discovery_is_accepted() -> anyhow::Result<()> {
         "{body}"
     );
     assert_eq!(result["instructions"], server::INSTRUCTIONS);
+    Ok(())
+}
+
+/// A `tools/call` through the SDK service as an authenticated request arrives. Without a
+/// revocation guard only what is answered before Studio runs can succeed.
+async fn call_as(
+    state: AppState,
+    grant: Grant,
+    guard: Option<OperationGuard>,
+    name: &str,
+    arguments: Value,
+) -> anyhow::Result<Value> {
+    let body = json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":name,"arguments":arguments}});
+    let mut request = post(&body.to_string(), &[("mcp-protocol-version", "2025-06-18")]);
+    request.extensions_mut().insert(Access {
+        grant,
+        guard: Arc::new(tokio::sync::Mutex::new(guard)),
+    });
+    let response = Router::new()
+        .route_service("/mcp", service(state))
+        .oneshot(request)
+        .await?;
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+async fn call_tool(name: &str, arguments: Value) -> anyhow::Result<Value> {
+    let grant = Grant {
+        id: uuid::Uuid::new_v4(),
+        actor_id: uuid::Uuid::new_v4(),
+        org_id: uuid::Uuid::new_v4(),
+        project_id: uuid::Uuid::new_v4(),
+        client_id: "claude-code".into(),
+    };
+    call_as(state().await?, grant, None, name, arguments).await
+}
+
+#[tokio::test]
+async fn tools_call_teaches_the_ontology_without_studio() -> anyhow::Result<()> {
+    // A tools call always carries the grant's guard; without one, read / is an internal error.
+    let root = call_tool("read", json!({"path":"/"})).await?;
+    assert_eq!(root["error"]["code"], -32603, "{root}");
+
+    let old = call_tool("thread_status", json!({"threadId": uuid::Uuid::new_v4()})).await?;
+    assert_eq!(old["error"]["code"], -32602, "{old}");
+
+    let cancel = call_tool(
+        "update",
+        json!({"path":"discovery/11111111-1111-4111-8111-111111111111?state=cancelled"}),
+    )
+    .await?;
+    let error = &cancel["result"]["structuredContent"]["error"];
+    assert_eq!(error["allow"], json!(["delete"]), "{cancel}");
+
+    let update = call_tool("update", json!({"path":"threads/x","body":"stop"})).await?;
+    assert_eq!(update["result"]["isError"], true, "{update}");
+    let error = &update["result"]["structuredContent"]["error"];
+    assert_eq!(error["code"], "method_not_allowed");
+    assert_eq!(error["allow"], json!(["read", "message"]));
+    assert!(
+        error["ontology"]
+            .as_str()
+            .unwrap()
+            .starts_with("## threads\n"),
+        "{error}"
+    );
+
+    let moved = call_tool("read", json!({"path":"knowledge?q=checkout"})).await?;
+    let error = &moved["result"]["structuredContent"]["error"];
+    assert_eq!(error["allow"], json!(["search"]), "{moved}");
+
+    let standard = call_tool("search", json!({"query":"checkout"})).await?;
+    let error = &standard["result"]["structuredContent"]["error"];
+    assert_eq!(error["code"], "invalid_input", "{standard}");
+    assert!(
+        error["recovery"]
+            .as_str()
+            .unwrap()
+            .contains("knowledge?q=<words>"),
+        "{error}"
+    );
+
+    let keyless = call_tool(
+        "message",
+        json!({"path":"threads/11111111-1111-4111-8111-111111111111","body":"Go"}),
+    )
+    .await?;
+    let error = &keyless["result"]["structuredContent"]["error"];
+    assert_eq!(error["code"], "invalid_input", "{keyless}");
+    assert!(
+        error["message"].as_str().unwrap().contains("?key="),
+        "{error}"
+    );
+
+    let keyless = call_tool(
+        "create",
+        json!({"path":"discovery","body":"What is blocking?"}),
+    )
+    .await?;
+    let error = &keyless["result"]["structuredContent"]["error"];
+    assert_eq!(error["code"], "invalid_input", "{keyless}");
+    assert!(
+        error["message"].as_str().unwrap().contains("?key="),
+        "{error}"
+    );
+    assert!(error["recovery"].as_str().unwrap().starts_with("Add ?key="));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_paths_run_their_studio_operations_under_the_grant() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_crud_tools", crud_paths).await
+}
+
+async fn crud_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use events::tests::{member, state_for, work};
+    let state = state_for(pool.clone()).await?;
+    let owner = member(&state, "Owner").await?;
+    let outsider = member(&state, "Outsider").await?;
+    let (thread, invocation) = work(&pool, &owner).await?;
+    let call = |grant: &Grant, name: &'static str, arguments: Value| {
+        let (state, grant) = (state.clone(), grant.clone());
+        async move {
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            let response = call_as(state, grant, Some(guard), name, arguments).await?;
+            anyhow::Ok(response["result"].clone())
+        }
+    };
+    let structured = |result: &Value| result["structuredContent"].clone();
+
+    let listed = call(&owner, "read", json!({"path":"threads"})).await?;
+    assert_eq!(listed["isError"], false, "{listed}");
+    let threads = structured(&listed);
+    let threads = threads["result"]
+        .as_array()
+        .or(threads.as_array())
+        .unwrap()
+        .clone();
+    assert!(
+        threads
+            .iter()
+            .any(|t| t["id"] == json!(thread) && t["studioUrl"].is_string()),
+        "{threads:?}"
+    );
+    let read = call(&owner, "read", json!({"path":format!("threads/{thread}")})).await?;
+    assert_eq!(structured(&read)["threadId"], json!(thread), "{read}");
+    assert!(structured(&read)["studioUrl"].is_string());
+    assert!(
+        structured(&read)["untrusted"].is_array(),
+        "agent-written fields are named: {read}"
+    );
+    let questions = call(
+        &owner,
+        "read",
+        json!({"path":format!("threads/{thread}/questions")}),
+    )
+    .await?;
+    assert_eq!(questions["isError"], false, "{questions}");
+
+    let steer = json!({"path":format!("threads/{thread}?key=steer-1"),"body":"Add a test for the empty cart."});
+    let first = call(&owner, "message", steer.clone()).await?;
+    assert_eq!(first["isError"], false, "{first}");
+    let replay = call(&owner, "message", steer).await?;
+    assert_eq!(
+        replay["isError"], false,
+        "the same key and body replay: {replay}"
+    );
+    let sent: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM team_deliveries WHERE thread_id=$1 AND operation_id='steer-1'",
+    )
+    .bind(thread)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(sent, 1, "a replayed key applies once");
+    let audited: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT data->>'operationId' FROM audit_events WHERE action='agent.operation' AND data->>'grantId'=$1 AND data->>'operation'='team.message'",
+    )
+    .bind(owner.id.to_string())
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        audited,
+        vec![Some("steer-1".to_owned()); 2],
+        "each call is audited with its key"
+    );
+    // A Discovery ask is keyed by idempotencyKey; its audit row keeps that key.
+    agent_access::audit_operation(
+        &state,
+        &owner,
+        "chief.start",
+        &json!({"message":"Hi","idempotencyKey":"ask-1"}),
+        true,
+    )
+    .await?;
+    let ask: Option<String> = sqlx::query_scalar(
+        "SELECT data->>'operationId' FROM audit_events WHERE action='agent.operation' AND data->>'operation'='chief.start' AND data->>'grantId'=$1",
+    )
+    .bind(owner.id.to_string())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(ask.as_deref(), Some("ask-1"));
+    let changed = call(
+        &owner,
+        "message",
+        json!({"path":format!("threads/{thread}?key=steer-1"),"body":"Something else."}),
+    )
+    .await?;
+    let error = &changed["structuredContent"]["error"];
+    assert_eq!(error["code"], "conflict", "{changed}");
+    assert!(
+        error["recovery"]
+            .as_str()
+            .unwrap()
+            .contains("read threads/<threadId>")
+    );
+
+    // Paths name resources; the grant decides whether they are visible.
+    let foreign = call(
+        &outsider,
+        "read",
+        json!({"path":format!("threads/{thread}")}),
+    )
+    .await?;
+    assert_eq!(foreign["isError"], true, "{foreign}");
+    let code = foreign["structuredContent"]["error"]["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(matches!(code.as_str(), "not_found" | "forbidden"), "{code}");
+    let unsent = call(
+        &outsider,
+        "message",
+        json!({"path":format!("threads/{thread}?key=steer-2"),"body":"Hi"}),
+    )
+    .await?;
+    assert_eq!(unsent["isError"], true, "{unsent}");
+
+    let update = call(
+        &owner,
+        "update",
+        json!({"path":format!("threads/{thread}"),"body":"done"}),
+    )
+    .await?;
+    assert_eq!(
+        update["structuredContent"]["error"]["code"], "method_not_allowed",
+        "{update}"
+    );
+    let knowledge = call(&owner, "read", json!({"path":"knowledge"})).await?;
+    assert_eq!(knowledge["isError"], false, "{knowledge}");
+    assert_eq!(
+        structured(&knowledge),
+        json!({"revision":null,"documents":[],"untrusted":["documents"]})
+    );
+    // read / lists the team's own knowledge types under the grant; none are published yet.
+    let root = call(&owner, "read", json!({"path":"/"})).await?;
+    assert_eq!(
+        structured(&root)["knowledgeTypes"],
+        json!({"revision":null,"types":[],"complete":true}),
+        "{root}"
+    );
+    let found = call(&owner, "search", json!({"path":"knowledge?q=checkout"})).await?;
+    assert_eq!(found["isError"], false, "{found}");
+    assert_eq!(
+        structured(&found),
+        json!({"revision":null,"results":[],"untrusted":["results"]})
+    );
+    let context = call(
+        &owner,
+        "search",
+        json!({"path":"knowledge/context","body":"Add saved carts."}),
+    )
+    .await?;
+    assert_eq!(context["isError"], false, "{context}");
+    assert!(
+        structured(&context)["applicableDecisions"].is_array(),
+        "{context}"
+    );
+    // Cancelling an ask is a delete; it runs chief.cancel under the grant.
+    let cancel = call(
+        &owner,
+        "delete",
+        json!({"path":format!("discovery/{invocation}")}),
+    )
+    .await?;
+    let code = cancel["structuredContent"]["error"]["code"].as_str();
+    assert!(
+        !matches!(code, Some("invalid_input" | "method_not_allowed")),
+        "routed to Studio: {cancel}"
+    );
+    let cancels: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'operation'='chief.cancel' AND data->>'grantId'=$1",
+    )
+    .bind(owner.id.to_string())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(cancels, 1, "the cancel reached chief.cancel once");
     Ok(())
 }

@@ -399,7 +399,8 @@ async fn audit(conn: &mut sqlx::PgConnection, grant: &Grant, action: &str) -> Ap
     Ok(())
 }
 
-/// Record only operation provenance; never document contents or opaque credentials.
+/// Record only operation provenance; never document contents or opaque credentials. The
+/// change's key is `operationId`, or `idempotencyKey` for a Discovery ask.
 pub async fn audit_operation(
     state: &AppState,
     grant: &Grant,
@@ -407,9 +408,13 @@ pub async fn audit_operation(
     arguments: &serde_json::Value,
     succeeded: bool,
 ) -> AppResult<()> {
+    let key = ["operationId", "idempotencyKey"]
+        .into_iter()
+        .find_map(|name| arguments[name].as_str())
+        .filter(|id| studio_core::operation_ids::validate_operation(id).is_ok());
     sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) VALUES($1,$2,$3,'agent.operation',$4)")
         .bind(grant.org_id).bind(grant.actor_id).bind(grant.project_id)
-        .bind(serde_json::json!({"grantId":grant.id,"clientId":grant.client_id,"operation":operation,"operationId":arguments["operationId"].as_str().filter(|id| studio_core::operation_ids::validate_operation(id).is_ok()),"succeeded":succeeded}))
+        .bind(serde_json::json!({"grantId":grant.id,"clientId":grant.client_id,"operation":operation,"operationId":key,"succeeded":succeeded}))
         .execute(&state.pool).await?;
     Ok(())
 }

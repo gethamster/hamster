@@ -1,10 +1,12 @@
-//! What a subscriber observes. Each event reduces the same stored status its read tool
-//! returns (`discovery_status`, `thread_status`) to a comparable key, derives the changes
+//! What a subscriber observes. Each event reduces the same stored status its read
+//! returns (`read discovery/<invocationId>`, `read threads/<threadId>`) to a comparable key, derives the changes
 //! between two keys, and shapes the delivered payload. Agent-written text is untrusted
 //! content: it is marked as such and truncated.
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+
+use crate::system_mcp::tools::{DISCOVERY_UNTRUSTED, THREAD_UNTRUSTED};
 
 /// Longest piece of agent-written text a payload carries, in characters.
 pub const TEXT_LIMIT: usize = 4000;
@@ -31,7 +33,7 @@ fn truncate_field(object: &mut Value, key: &str) {
     }
 }
 
-/// A Discovery ask as `discovery_status` reports it.
+/// A Discovery ask as `read discovery/<invocationId>` reports it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InvocationKey {
     pub status: String,
@@ -76,7 +78,7 @@ impl InvocationKey {
     }
 }
 
-/// The `discovery.updated` payload: the `discovery_status` result and the change.
+/// The `discovery.updated` payload: the `read discovery/<invocationId>` result and the change.
 pub fn invocation_payload(change: &str, status: &Value) -> Value {
     let mut data = status.clone();
     let Some(object) = data.as_object_mut() else {
@@ -84,7 +86,6 @@ pub fn invocation_payload(change: &str, status: &Value) -> Value {
     };
     object.remove("pollAfterMs");
     object.insert("change".into(), json!(change));
-    let mut untrusted = Vec::new();
     if let Some(result) = object.get_mut("result") {
         let text_only = result
             .as_object()
@@ -98,11 +99,9 @@ pub fn invocation_payload(change: &str, status: &Value) -> Value {
                 *result = json!({"text": kept, "truncated": true});
             }
         }
-        untrusted.push("result");
     }
     if let Some(error) = object.get_mut("error") {
         truncate_field(error, "message");
-        untrusted.push("error");
     }
     if let Some(requests) = object
         .get_mut("inputRequests")
@@ -111,15 +110,18 @@ pub fn invocation_payload(change: &str, status: &Value) -> Value {
         for request in requests.values_mut() {
             truncate_field(request, "prompt");
         }
-        untrusted.push("inputRequests");
     }
-    if !untrusted.is_empty() {
-        object.insert("untrusted".into(), json!(untrusted));
+    let carried: Vec<&str> = DISCOVERY_UNTRUSTED
+        .into_iter()
+        .filter(|field| object.contains_key(*field))
+        .collect();
+    if !carried.is_empty() {
+        object.insert("untrusted".into(), json!(carried));
     }
     data
 }
 
-/// A delivery thread as `thread_status` reports it.
+/// A delivery thread as `read threads/<threadId>` reports it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadKey {
     pub state: String,
@@ -175,8 +177,8 @@ fn open_questions(status: &Value) -> impl Iterator<Item = &Value> {
         .filter(|q| q["answer"].is_null())
 }
 
-/// The `thread.updated` payload: the change and the parts of `thread_status` a client acts
-/// on. `thread_status` returns the rest.
+/// The `thread.updated` payload: the change and the parts of `read threads/<threadId>` a client
+/// acts on. `read threads/<threadId>` returns the rest.
 pub fn thread_payload(change: &str, status: &Value) -> Value {
     let (progress, cut) = truncated(status["progress"].as_str().unwrap_or_default());
     let questions: Vec<Value> = open_questions(status)
@@ -215,8 +217,12 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
         "questions": questions,
         "results": results,
         "deliveries": deliveries,
-        "untrusted": ["progress", "questions"],
     });
+    let carried: Vec<&str> = THREAD_UNTRUSTED
+        .into_iter()
+        .filter(|field| data.get(field).is_some())
+        .collect();
+    data["untrusted"] = json!(carried);
     if cut {
         data["progressTruncated"] = json!(true);
     }
@@ -338,6 +344,9 @@ mod tests {
             json!({"fileId":"f","title":"Delivery result","path":"x.md","revision":"r"})
         );
         assert_eq!(data["deliveries"], json!([{"id":"e","state":"exhausted"}]));
-        assert_eq!(data["untrusted"], json!(["progress", "questions"]));
+        assert_eq!(
+            data["untrusted"],
+            json!(["results", "progress", "questions"])
+        );
     }
 }
