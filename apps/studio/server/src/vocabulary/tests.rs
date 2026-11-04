@@ -78,24 +78,32 @@ async fn world(pool: PgPool) -> anyhow::Result<World> {
 impl World {
     /// A conversation as Studio creates it: a private Chief session, or a project thread's.
     async fn conversation(&self, user: Uuid, thread: bool) -> anyhow::Result<Uuid> {
+        self.conversation_in(user, thread, self.project).await
+    }
+    async fn conversation_in(
+        &self,
+        user: Uuid,
+        thread: bool,
+        project: Uuid,
+    ) -> anyhow::Result<Uuid> {
         let id = Uuid::new_v4();
         let mut tx = self.state.pool.begin().await?;
         let thread_id = if thread {
             let thread = Uuid::new_v4();
             sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$3,'thread',false,$4)")
-                .bind(thread).bind(self.org).bind(self.project).bind(user).execute(&mut *tx).await?;
+                .bind(thread).bind(self.org).bind(project).bind(user).execute(&mut *tx).await?;
             Some(thread)
         } else {
             None
         };
         sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$4,$2,'conversation',$5,$3)")
-            .bind(id).bind(self.org).bind(user).bind(self.project).bind(!thread).execute(&mut *tx).await?;
+            .bind(id).bind(self.org).bind(user).bind(project).bind(!thread).execute(&mut *tx).await?;
         self.state
             .authz
             .grant_owner_in_tx(&mut tx, self.org, id, user)
             .await?;
         sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,thread_id,creator_id,creation_operation,application_id) VALUES($1,$2,$5,$6,$3,$4,'system-agent')")
-            .bind(id).bind(self.org).bind(user).bind(format!("test-{id}")).bind(self.project).bind(thread_id).execute(&mut *tx).await?;
+            .bind(id).bind(self.org).bind(user).bind(format!("test-{id}")).bind(project).bind(thread_id).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(id)
     }
@@ -183,6 +191,18 @@ async fn postgres_s3_vocabulary_runs_learn_apply_undo_and_hold() -> anyhow::Resu
         w.say(w.alice, thread, "A pitch is the agreed thing we build, and it is split into tasks.").await?;
         w.say(w.alice, alices, "Lighthouse is behind schedule.").await?;
         w.say(w.bob, bobs, "Bob's private codename is Nightjar.").await?;
+        // A session belongs to its own project: a name Alice uses in another project's
+        // session never becomes evidence here, even though this project could use it.
+        let other = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Other','other')")
+            .bind(other).bind(w.org).execute(&w.state.pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(other).bind(w.org).bind(w.alice).execute(&w.state.pool).await?;
+        let elsewhere = w.conversation_in(w.alice, false, other).await?;
+        w.say(w.alice, elsewhere, "We call the overview card the Brief Summary.").await?;
+        let there: i64 = sqlx::query_scalar("SELECT count(*) FROM vocabulary_evidence WHERE project_id=$1 AND private")
+            .bind(other).fetch_one(&w.state.pool).await?;
+        assert_eq!(there, 1);
         let counts: Vec<(bool, i64)> = sqlx::query_as("SELECT private,count(*) FROM vocabulary_evidence WHERE project_id=$1 GROUP BY private ORDER BY private")
             .bind(w.project).fetch_all(&w.state.pool).await?;
         assert_eq!(counts, vec![(false, 1), (true, 2)]);
