@@ -125,16 +125,17 @@ fn advertised_tip(mut bytes: &[u8], branch: &str) -> Option<String> {
             .split('\0')
             .next()?
             .trim_end_matches('\n');
-        if let Some((commit, name)) = line.split_once(' ') {
-            if name == wanted {
-                if !matches!(commit.len(), 40 | 64)
-                    || !commit.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    || tip.is_some()
-                {
-                    return None;
-                }
-                tip = Some(commit.to_ascii_lowercase());
+        if let Some((commit, name)) = line.split_once(' ')
+            && name == wanted
+        {
+            if !matches!(commit.len(), 40 | 64)
+                || !commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+                || commit.bytes().all(|byte| byte == b'0')
+                || tip.is_some()
+            {
+                return None;
             }
+            tip = Some(commit.to_ascii_lowercase());
         }
         bytes = &bytes[size..];
     }
