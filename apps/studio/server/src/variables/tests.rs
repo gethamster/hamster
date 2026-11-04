@@ -292,5 +292,32 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
         delivery_snapshot(&mut conn, project, "").await,
         Err(AppError::Unavailable(_))
     ));
+    let default_id = Uuid::new_v4();
+    let override_id = Uuid::new_v4();
+    for (id, environment, consumer) in [
+        (default_id, "", "publication"),
+        (override_id, "release", "deployment"),
+    ] {
+        sqlx::query("INSERT INTO project_variables(id,project_id,environment,name,kind,secret_reference,consumers) VALUES($1,$2,$3,'STEP_TOKEN','secret','test-reference',$4)")
+            .bind(id).bind(project).bind(environment).bind(vec![consumer]).execute(&mut *conn).await?;
+    }
+    let publication = binding_snapshot(&mut conn, project, "release", "publication").await?;
+    let deployment = binding_snapshot(&mut conn, project, "release", "deployment").await?;
+    assert_eq!(publication["secrets"], json!({}));
+    assert_eq!(
+        deployment["secrets"]["STEP_TOKEN"]["id"],
+        json!(override_id)
+    );
+    assert!(
+        binding_snapshot(&mut conn, other_project, "release", "deployment").await?["secrets"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        binding_snapshot(&mut conn, project, "release", "build").await?["secrets"]
+            .get("STEP_TOKEN")
+            .is_none()
+    );
     Ok(())
 }
