@@ -5,8 +5,10 @@ pub use config::{Provider, RepositoryBinding};
 mod bindings;
 mod github;
 mod our_git;
+mod providers;
+mod selection;
 pub(crate) use bindings::thread_repositories;
-pub(crate) use github::github_providers_in;
+pub(crate) use providers::providers_in;
 
 use crate::AppState;
 use axum::{
@@ -23,5 +25,9 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git",
             post(our_git::enroll),
+        )
+        .route(
+            "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/selection",
+            put(selection::select),
         )
 }

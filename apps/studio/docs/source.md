@@ -26,4 +26,10 @@ are excluded from model-provider listing and selection.
 
 Enrollment does not select the repository, attach it to a thread, or approve a
 merge. Those Source operations are separate. Our Git settings remain unavailable
-until the selection and approval flow is implemented.
+until the approval flow is implemented.
+
+`PUT /api/v1/admin/organizations/{org}/projects/{project}/source/our-git/selection`
+selects an enrolled repository using `{ "repositoryId": "UUID" }`. It affects new
+threads. Existing threads retain their source identity and credential binding;
+credential revocation still stops future access. Selecting GitHub clears the
+Our Git selection without rewriting retained thread bindings.

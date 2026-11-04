@@ -18,6 +18,8 @@ pub struct RepositoryBinding {
     // Preserve the activation field consumed by existing delivery agents.
     #[serde(rename = "defaultBranch")]
     pub base_branch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
 }
 
 pub(super) fn valid_branch(branch: &str) -> bool {
