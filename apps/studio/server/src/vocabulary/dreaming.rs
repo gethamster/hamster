@@ -482,6 +482,8 @@ async fn context(
     .await?
     .into_iter()
     .collect();
+    // A term whose private message evidence was all withdrawn and whose code anchors no
+    // longer resolve rests on nothing a person still stands behind.
     let withdrawn: BTreeSet<Uuid> = terms
         .values()
         .filter(|t| {
@@ -490,9 +492,15 @@ async fn context(
                 .iter()
                 .filter(|s| s.starts_with("message:"))
                 .collect();
-            !messages.is_empty()
-                && messages.len() == t.sources.len()
-                && messages.iter().all(|s| revoked.contains(*s))
+            let anchored = t.spec.represents.iter().any(|a| {
+                a.parse::<system_product_inventory::Anchor>()
+                    .is_ok_and(|a| {
+                        inventories.iter().any(|i| {
+                            i.resolve(&a) == system_product_inventory::Resolution::Resolved
+                        })
+                    })
+            });
+            !messages.is_empty() && messages.iter().all(|s| revoked.contains(*s)) && !anchored
         })
         .map(|t| t.id)
         .collect();

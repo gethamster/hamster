@@ -655,7 +655,33 @@ async fn forget(
         "operationId": input.operation_id,
         "retention": "Removed from recall, search, new context and automated re-learning. Earlier object versions and delivered transcripts are retained history, not erased.",
     });
+    // The messages this fact came from stop counting as private vocabulary evidence too
+    // (ADR 0012): a term resting only on them is retired by the next review.
+    let mut messages: Vec<String> = fact
+        .meta
+        .evidence
+        .iter()
+        .filter(|r| r.starts_with("message:"))
+        .cloned()
+        .collect();
+    let ids: Vec<Uuid> = fact
+        .meta
+        .evidence
+        .iter()
+        .filter_map(|r| r.strip_prefix("evidence:")?.parse().ok())
+        .collect();
+    if !ids.is_empty() {
+        let sources: Vec<(Uuid, String)> = sqlx::query_as("SELECT conversation_id,source_operation_id FROM memory_evidence WHERE org_id=$1 AND owner_id=$2 AND id=ANY($3)")
+            .bind(scope.org).bind(scope.owner).bind(&ids).fetch_all(&mut *tx).await?;
+        messages.extend(sources.into_iter().map(|(c, o)| format!("message:{c}/{o}")));
+    }
     records::finish(&mut tx, ctx, "memory.forget", &args, scope.org, &result).await?;
     tx.commit().await?;
+    if !messages.is_empty()
+        && let Err(error) =
+            crate::vocabulary::evidence::withdraw(state, scope.owner, &messages).await
+    {
+        tracing::warn!(%error, "Withdrawing forgotten vocabulary evidence is pending");
+    }
     Ok(result)
 }
