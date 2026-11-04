@@ -521,14 +521,18 @@ pub async fn send(
     operation: &str,
     text: &str,
 ) -> AppResult<Value> {
-    send_with_provenance(state, actor, id, operation, text, None).await
+    send_with_provenance(state, actor, id, operation, text, &[], &[], None).await
 }
+/// `files` are Eve message parts sent after `text`; `file_ids` name the message's own
+/// attachments so a replay with different files is refused.
 pub(super) async fn send_with_provenance(
     state: &AppState,
     actor: Uuid,
     id: Uuid,
     operation: &str,
     text: &str,
+    files: &[Value],
+    file_ids: &[Uuid],
     provenance: Option<&Value>,
 ) -> AppResult<Value> {
     let origin = if state.authz.external_grant_id().is_some() {
@@ -536,7 +540,10 @@ pub(super) async fn send_with_provenance(
     } else {
         MessageOrigin::Ordinary("human")
     };
-    send_scoped(state, actor, id, operation, text, provenance, origin).await
+    send_scoped(
+        state, actor, id, operation, text, files, file_ids, provenance, origin,
+    )
+    .await
 }
 /// A System-authored task message (for example a private dreaming run). Its source
 /// kind is never `human`, so it can neither prove an explicit preference nor become
@@ -554,6 +561,8 @@ pub(crate) async fn send_system(
         id,
         operation,
         text,
+        &[],
+        &[],
         None,
         MessageOrigin::Ordinary("system"),
     )
@@ -566,7 +575,18 @@ pub(crate) async fn send_team(
     operation: &str,
     text: &str,
 ) -> AppResult<Value> {
-    send_scoped(state, actor, id, operation, text, None, MessageOrigin::Team).await
+    send_scoped(
+        state,
+        actor,
+        id,
+        operation,
+        text,
+        &[],
+        &[],
+        None,
+        MessageOrigin::Team,
+    )
+    .await
 }
 enum MessageOrigin {
     Ordinary(&'static str),
@@ -579,6 +599,8 @@ async fn send_scoped(
     id: Uuid,
     operation: &str,
     text: &str,
+    files: &[Value],
+    file_ids: &[Uuid],
     provenance: Option<&Value>,
     origin: MessageOrigin,
 ) -> AppResult<Value> {
@@ -594,7 +616,7 @@ async fn send_scoped(
             ));
         }
     }
-    if text.trim().is_empty() || text.len() > 32_000 {
+    if (text.trim().is_empty() && files.is_empty()) || text.len() > 32_000 {
         return Err(AppError::Invalid(
             "Enter a message of at most 32,000 bytes.".into(),
         ));
@@ -607,6 +629,9 @@ async fn send_scoped(
     let mut payload = json!({"text":text,"sourceKind":source_kind});
     if let Some(provenance) = provenance {
         payload["provenance"] = provenance.clone();
+    }
+    if !file_ids.is_empty() {
+        payload["attachments"] = json!(file_ids);
     }
     // Requests reserved before the source-kind migration must reconcile with
     // their original hash. They cannot later prove an explicit human preference.
@@ -630,12 +655,13 @@ async fn send_scoped(
     {
         return Ok(receipt);
     }
+    let message = message_body(text, files);
     let result = send_upstream(
         state,
         actor,
         &conversation,
         operation,
-        text,
+        &message,
         provenance,
         source_kind,
         legacy_reservation,
@@ -669,7 +695,7 @@ async fn send_upstream(
     actor: Uuid,
     conversation: &Conversation,
     operation: &str,
-    text: &str,
+    message: &Value,
     provenance: Option<&Value>,
     source_kind: &str,
     legacy_reservation: bool,
@@ -680,7 +706,7 @@ async fn send_upstream(
             actor,
             conversation,
             operation,
-            text,
+            message,
             provenance,
             source_kind,
             legacy_reservation,
@@ -702,12 +728,24 @@ async fn send_upstream(
         }
     }
 }
+/// The Eve `message`: plain text, or text then file parts when files ride along.
+pub(crate) fn message_body(text: &str, files: &[Value]) -> Value {
+    if files.is_empty() {
+        return json!(text);
+    }
+    let mut parts = Vec::with_capacity(files.len() + 1);
+    if !text.trim().is_empty() {
+        parts.push(json!({"type":"text","text":text}));
+    }
+    parts.extend_from_slice(files);
+    Value::Array(parts)
+}
 async fn send_upstream_once(
     state: &AppState,
     actor: Uuid,
     conversation: &Conversation,
     operation: &str,
-    text: &str,
+    message: &Value,
     provenance: Option<&Value>,
     source_kind: &str,
     legacy_reservation: bool,
@@ -835,13 +873,12 @@ async fn send_upstream_once(
     };
     let has_session = session.is_some();
     let upstream_id = format!("{}:{}", actor, operation);
-    let mut body = json!({"message":text,"clientContext":[format!("Verified initiating Studio user: {actor}. Organization: {}. Conversation: {}. Only use authorized sources. Human approval must come from Studio assigned decisions; never manufacture approval or completed evidence.",conversation.org,conversation.id)]});
+    let mut body = json!({"message":message,"clientContext":[format!("Verified initiating Studio user: {actor}. Organization: {}. Conversation: {}. Only use authorized sources. Human approval must come from Studio assigned decisions; never manufacture approval or completed evidence.",conversation.org,conversation.id)]});
     if let Some(thread) = conversation.thread {
         // Only the original thread creation message is shared here. Documents,
         // current briefs and contextual/forwarded messages have separate scopes.
-        let opening: Option<String> = sqlx::query_scalar("SELECT m.text FROM workspace_threads t JOIN resources r ON r.id=t.id JOIN commands c ON c.org_id=r.org_id AND c.kind='thread_create' AND c.state='complete' AND c.result->>'id'=t.id::text JOIN workspace_messages m ON m.thread_id=t.id AND m.operation_id=c.operation_id AND m.author_id=c.actor_id AND m.context_id IS NULL AND m.provenance='{}'::jsonb WHERE t.id=$1 AND r.org_id=$2 AND r.kind='thread' ORDER BY m.created_at,m.id LIMIT 1")
-            .bind(thread).bind(conversation.org).fetch_optional(&mut *tx).await?;
-        if let Some(opening) = opening {
+        let opening = crate::workspace::opening_message(&mut tx, conversation.org, thread).await?;
+        if let Some((_, opening)) = opening {
             state
                 .authz
                 .check(actor, conversation.org, thread, "read")

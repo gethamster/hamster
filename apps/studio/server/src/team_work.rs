@@ -743,6 +743,7 @@ pub(crate) async fn delegate(
             thread_kind: "work".into(),
             parent_thread_ids: vec![],
             operation_id: format!("delegate-thread:{op}"),
+            attachment_ids: vec![],
         },
         parent,
     )

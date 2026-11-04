@@ -1,4 +1,7 @@
 //! Durable human workspace. External workflow state is only accepted from services.
+pub(crate) mod attachments;
+#[cfg(test)]
+mod attachments_smoke;
 pub(crate) mod commands;
 pub use commands::{Command, execute as execute_command};
 mod projection;
@@ -31,6 +34,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/threads/{id}/commands", post(commands::command))
         .route("/api/v1/threads/{id}/events", get(events))
         .route("/api/v1/artifacts/{id}", get(artifact))
+        .merge(attachments::routes())
 }
 
 /// Read-only view of a linked OKF artifact at its bound exact revision.
@@ -161,6 +165,9 @@ pub struct CreateThread {
     #[serde(default)]
     pub parent_thread_ids: Vec<Uuid>,
     pub operation_id: String,
+    /// Files uploaded on the new-thread page, linked to the opening message.
+    #[serde(default)]
+    pub attachment_ids: Vec<Uuid>,
 }
 fn work_kind() -> String {
     "work".into()
@@ -190,6 +197,7 @@ pub async fn create_thread_in_context(
     parent: Option<Uuid>,
 ) -> AppResult<Value> {
     validate_text(&input.idea, 4000, "Add an idea of up to 4,000 characters.")?;
+    attachments::check_ids(&input.attachment_ids)?;
     if !["work", "goal", "initiative"].contains(&input.thread_kind.as_str()) {
         return Err(AppError::Invalid("Invalid thread type.".into()));
     }
@@ -210,6 +218,9 @@ pub async fn create_thread_in_context(
     let mut request = json!({"orgId":input.org_id,"projectId":input.project_id,"idea":input.idea,"threadKind":input.thread_kind,"parentThreadIds":input.parent_thread_ids});
     if let Some(parent) = parent {
         request["scopeParentId"] = json!(parent);
+    }
+    if !input.attachment_ids.is_empty() {
+        request["attachmentIds"] = json!(input.attachment_ids);
     }
     if let Some(result) = claim_operation(
         &mut tx,
@@ -258,7 +269,18 @@ pub async fn create_thread_in_context(
     )
     .await?;
     // The brief is the thread text; documents are agent-authored OKF files (ADR 0007).
-    sqlx::query("INSERT INTO workspace_messages(id,thread_id,author_id,text,operation_id) VALUES($1,$2,$3,$4,$5)").bind(Uuid::new_v4()).bind(id).bind(actor).bind(input.idea.trim()).bind(&input.operation_id).execute(&mut *tx).await?;
+    let opening = Uuid::new_v4();
+    sqlx::query("INSERT INTO workspace_messages(id,thread_id,author_id,text,operation_id) VALUES($1,$2,$3,$4,$5)").bind(opening).bind(id).bind(actor).bind(input.idea.trim()).bind(&input.operation_id).execute(&mut *tx).await?;
+    attachments::link(
+        &mut tx,
+        input.org_id,
+        id,
+        actor,
+        opening,
+        &input.attachment_ids,
+        false,
+    )
+    .await?;
     audit(
         &mut tx,
         input.org_id,
@@ -281,6 +303,16 @@ pub async fn create_thread_in_context(
     project_thread(state, actor, id).await
 }
 
+/// The message a thread was created with: its id and text. The agent is shown its text as
+/// the thread's opening context on every turn, and its files with the first delivered turn.
+pub(crate) async fn opening_message(
+    conn: &mut sqlx::PgConnection,
+    org: Uuid,
+    thread: Uuid,
+) -> AppResult<Option<(Uuid, String)>> {
+    Ok(sqlx::query_as("SELECT m.id,m.text FROM workspace_threads t JOIN resources r ON r.id=t.id JOIN commands c ON c.org_id=r.org_id AND c.kind='thread_create' AND c.state='complete' AND c.result->>'id'=t.id::text JOIN workspace_messages m ON m.thread_id=t.id AND m.operation_id=c.operation_id AND m.author_id=c.actor_id AND m.context_id IS NULL AND m.provenance='{}'::jsonb WHERE t.id=$1 AND r.org_id=$2 AND r.kind='thread' ORDER BY m.created_at,m.id LIMIT 1")
+        .bind(thread).bind(org).fetch_optional(conn).await?)
+}
 pub(crate) async fn resource_org(state: &AppState, id: Uuid) -> AppResult<Uuid> {
     sqlx::query_scalar("SELECT org_id FROM resources WHERE id=$1")
         .bind(id)

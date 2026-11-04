@@ -115,7 +115,7 @@ async fn message(
         )
             .into_response();
     };
-    let text = body["message"].as_str().unwrap_or_default().to_owned();
+    let text = summary(&body["message"]);
     let turn = events.len();
     events.push(json!({"type":"message.received","data":{"message":text,"turnId":turn}}));
     if !harness.scripted.load(Ordering::SeqCst) {
@@ -123,6 +123,25 @@ async fn message(
     }
     harness.messages.lock().unwrap().push(body);
     Json(json!({"sessionId":session,"accepted":true})).into_response()
+}
+
+/// Adam's `message.received` text: a string as is; parts joined, files as `[file: …]`.
+fn summary(message: &Value) -> String {
+    match message {
+        Value::Array(parts) => parts
+            .iter()
+            .map(|part| match part["type"].as_str() {
+                Some("file") => format!(
+                    "[file: {} ({})]",
+                    part["filename"].as_str().unwrap_or_default(),
+                    part["mediaType"].as_str().unwrap_or_default()
+                ),
+                _ => part["text"].as_str().unwrap_or_default().to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        other => other.as_str().unwrap_or_default().to_owned(),
+    }
 }
 
 async fn stream(

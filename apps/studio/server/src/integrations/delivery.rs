@@ -24,6 +24,7 @@ use super::{clients::Clients, conversations, operations};
 use crate::{
     AppState,
     error::{AppError, AppResult},
+    workspace::attachments,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -188,12 +189,27 @@ async fn dispatch_as(
             .as_str()
             .or_else(|| payload["body"].as_str())
             .ok_or_else(|| AppError::Invalid("Enter a message.".into()))?;
+        let attachment_ids = attachments::payload_ids(payload)?;
+        let mut files = Vec::new();
+        let mut text_budget = attachments::MAX_TEXT_CHARS_PER_MESSAGE;
+        if context.is_none() {
+            let opening =
+                attachments::opening_ids(&mut *state.pool.acquire().await?, org, id).await?;
+            let opening = attachments::agent_parts(state, id, &opening, &mut text_budget).await?;
+            if !opening.is_empty() {
+                files.push(json!({"type":"text","text":"Files attached to this thread's opening message:"}));
+                files.extend(opening);
+            }
+        }
+        files.extend(attachments::agent_parts(state, id, &attachment_ids, &mut text_budget).await?);
         let receipt = conversations::send_with_provenance(
             state,
             actor,
             conversation,
             operation_id,
             text,
+            &files,
+            &attachment_ids,
             payload.get("provenance"),
         )
         .await?;

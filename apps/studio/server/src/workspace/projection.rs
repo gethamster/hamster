@@ -41,6 +41,7 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     .await?;
     let links=links.into_iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"label":r.get::<String,_>("label"),"url":r.get::<String,_>("url")})).collect::<Vec<_>>();
     let message_rows=sqlx::query("SELECT m.id,m.author_id,m.text,m.context_id,m.provenance,m.created_at,u.name FROM workspace_messages m JOIN users u ON u.id=m.author_id WHERE thread_id=$1 ORDER BY m.created_at,m.id LIMIT 1000").bind(id).fetch_all(&state.pool).await?;
+    let mut files = super::attachments::by_message(state, id).await?;
     let mut messages = Vec::new();
     let mut context_messages = std::collections::HashMap::<Uuid, Vec<Value>>::new();
     for r in message_rows {
@@ -57,6 +58,9 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
             for (key, value) in provenance {
                 item[key] = value.clone();
             }
+        }
+        if let Some(files) = files.remove(&r.get::<Uuid, _>("id")) {
+            item["attachments"] = json!(files);
         }
         if let Some(context) = r.get::<Option<Uuid>, _>("context_id") {
             context_messages.entry(context).or_default().push(item)

@@ -304,6 +304,7 @@ pub(crate) async fn execute(
                     thread_kind: args["threadKind"].as_str().unwrap_or("work").into(),
                     parent_thread_ids: parents,
                     operation_id: operation_id(args)?.into(),
+                    attachment_ids: vec![],
                 },
             )
             .await

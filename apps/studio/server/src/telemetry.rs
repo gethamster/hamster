@@ -180,6 +180,7 @@ async fn create(
             thread_kind: "work".into(),
             parent_thread_ids: vec![],
             operation_id: format!("telemetry-diagnostics:{project}"),
+            attachment_ids: vec![],
         },
     )
     .await?;

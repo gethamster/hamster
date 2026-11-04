@@ -732,7 +732,19 @@ async fn store_message(
     thread: Uuid,
     c: &Command,
 ) -> AppResult<()> {
-    let content = text(&c.payload, "text", 32000)?;
+    let attachment_ids = super::attachments::payload_ids(&c.payload)?;
+    // A message may be only files; its text is then empty.
+    let content = if attachment_ids.is_empty()
+        || !c.payload["text"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .is_empty()
+    {
+        text(&c.payload, "text", 32000)?
+    } else {
+        ""
+    };
     let context = c
         .payload
         .get("resourceId")
@@ -749,6 +761,37 @@ async fn store_message(
             .await?;
     }
     sqlx::query("INSERT INTO workspace_messages(id,thread_id,author_id,text,operation_id,context_id,provenance) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(thread_id,author_id,operation_id) DO NOTHING").bind(Uuid::new_v4()).bind(thread).bind(actor).bind(content).bind(&c.operation_id).bind(context).bind(c.payload.get("provenance").cloned().unwrap_or_else(||json!({}))).execute(&mut **tx).await?;
+    // The one check that files never go to an automation run: that route takes text only
+    // (and caps bodies at 64 KB). Refusing here, before commit, also rolls the message back.
+    // A root message also carries the thread's undelivered opening files; that lookup only
+    // runs for an automation conversation, so ordinary messages skip it.
+    let automated: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations WHERE org_id=$1 AND thread_id=$2 AND NOT isolated AND automation_grant_id IS NOT NULL)")
+        .bind(org).bind(context.unwrap_or(thread)).fetch_one(&mut **tx).await?;
+    if automated
+        && (!attachment_ids.is_empty()
+            || (context.is_none()
+                && !super::attachments::opening_ids(tx, org, thread)
+                    .await?
+                    .is_empty()))
+    {
+        return Err(AppError::Invalid(
+            "Attachments can't be sent to an automation run.".into(),
+        ));
+    }
+    if !attachment_ids.is_empty() {
+        let message: Uuid = sqlx::query_scalar("SELECT id FROM workspace_messages WHERE thread_id=$1 AND author_id=$2 AND operation_id=$3")
+            .bind(thread).bind(actor).bind(&c.operation_id).fetch_one(&mut **tx).await?;
+        super::attachments::link(
+            tx,
+            org,
+            thread,
+            actor,
+            message,
+            &attachment_ids,
+            context.is_none(),
+        )
+        .await?;
+    }
     Ok(())
 }
 async fn forward_payload(
