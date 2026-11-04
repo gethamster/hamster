@@ -65,19 +65,24 @@ Rules:
 - Install every tool the project needs. The thread image has `node` but not `npm`;
   Hello Node installs the `npm` of that exact Node release.
 - Fill the dependency caches under `/sandbox` from the lockfiles, owned by
-  `1000:1000`, and add configuration that keeps the package manager offline and
-  that applies whatever `HOME` is (the agent runs with `HOME=/sandbox`, coding
-  sessions with another `HOME`). Thread sandboxes are offline, and the image's
-  `/sandbox` content is in each new thread environment.
-  - Rust: `cargo vendor --locked /sandbox/.cargo/vendor` and its source
-    replacement plus `[net] offline = true` in `/sandbox/.cargo/config.toml`.
-    Cargo reads that file in every directory under `/sandbox`.
+  `1000:1000`. The snapshot is a warm cache: a thread builds from it without
+  downloading, and a thread that adds or bumps a dependency downloads it, because
+  the thread policy admits crates.io for `cargo` and `registry.npmjs.org` for
+  `node`, read-only. Other registries are not reachable from a thread.
+  - Rust: `CARGO_HOME=/sandbox/.cargo cargo fetch --locked` for each workspace,
+    and `CARGO_HOME=/sandbox/.cargo` in `/etc/system/sandbox.env`.
   - npm: `npm ci --cache /sandbox/.npm`, then `cache=/sandbox/.npm` and
-    `offline=true` in npm's global config (`npm config get globalconfig`).
-
-  A thread that adds a dependency the cache does not hold gets the package
-  manager's offline error (cargo "no matching package", npm `ENOTCACHED`).
-  Rebuild the snapshot from the new lockfile.
+    `prefer-offline=true` in npm's global config (`npm config get globalconfig`),
+    which applies whatever `HOME` is. Keep `audit=false`: audit posts to the
+    registry, which the policy refuses.
+- Coding sessions and validation commands start with a cleared environment and
+  their own `HOME`, so variables the tools need go in `/etc/system/sandbox.env`:
+  `KEY=VALUE` lines, `#` comments and blank lines, values taken literally. Keys
+  match `[A-Z_][A-Z0-9_]*`. The agent applies them before its own variables and
+  ignores keys it sets or that change loading, proxies, trust or credentials
+  (`PATH`, `HOME`, `LD_*`, `*_PROXY`, `SSL_CERT_*`, `GIT_*`, `GITHUB_*` and
+  others). A file over 64 KiB or 128 entries is ignored. Cache locations such as
+  `CARGO_HOME`, `GOMODCACHE`, `GRADLE_USER_HOME` or `PIP_CACHE_DIR` belong here.
 - Copy the lockfiles and manifests and fill the caches first. Copy only the files
   that step needs: the builder fingerprints the base image, the recipe and the
   files the recipe copies, so a code-only commit needs no rebuild while a
@@ -93,10 +98,11 @@ Rules:
   tools for `uname -m`.
 - End with `WORKDIR /sandbox`, and do not set `USER`, `ENTRYPOINT`, `CMD` or `ENV`.
   The sandbox policy makes the image's working directory writable, so a different
-  `WORKDIR` makes `/sandbox` read-only and the thread cannot start. Sandboxes keep
-  some image `ENV` (`PATH`) and drop the rest, so put tools on the default `PATH`
-  (Notes links its toolchain into `/usr/local/bin`). The builder refuses a snapshot
-  that starts differently from its base.
+  `WORKDIR` makes `/sandbox` read-only and the thread cannot start. Commands get
+  `PATH=/usr/local/bin:/usr/bin:/bin`, so put tools there (Notes links its
+  toolchain into `/usr/local/bin`) and other variables in
+  `/etc/system/sandbox.env`. The builder refuses a snapshot that starts
+  differently from its base.
 
 Build a snapshot for the running dev stack:
 

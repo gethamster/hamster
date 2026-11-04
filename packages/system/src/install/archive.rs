@@ -1,10 +1,16 @@
-use anyhow::{Result, bail, ensure};
+#[cfg(test)]
+use anyhow::bail;
+use anyhow::{Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
-    path::{Component, Path},
+    path::Path,
+};
+#[cfg(test)]
+use std::{
+    path::Component,
     process::{Command, Stdio},
 };
 
@@ -50,6 +56,7 @@ pub fn verify(path: &Path, expected: &serde_json::Value) -> Result<()> {
     );
     Ok(())
 }
+#[cfg(test)]
 pub fn extract(path: &Path, destination: &Path) -> Result<()> {
     let parent = destination
         .parent()
@@ -78,6 +85,7 @@ pub fn extract(path: &Path, destination: &Path) -> Result<()> {
     }
     Ok(())
 }
+#[cfg(test)]
 pub fn extract_tar(reader: impl Read, destination: &Path) -> Result<()> {
     let mut archive = tar::Archive::new(reader);
     for entry in archive.entries()? {
@@ -106,6 +114,7 @@ pub fn extract_tar(reader: impl Read, destination: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn verify_existing(expected: &Path, installed: &Path) -> Result<()> {
     let metadata = fs::symlink_metadata(installed)?;
     ensure!(

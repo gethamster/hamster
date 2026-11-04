@@ -92,3 +92,38 @@ network_policies:
         protocol: rest
         access: read-write
         enforcement: enforce
+  # Public package registries, read-only and uncredentialed: a project snapshot is a
+  # warm cache, and a thread that adds or bumps a dependency downloads it. Only the
+  # package managers' own binaries (and processes they start) reach them. OpenShell
+  # matches the resolved executable, so cargo is the toolchain binary behind the
+  # /usr/local/bin link; crate archives redirect from crates.io to static.crates.io.
+  crates_io:
+    name: crates_io
+    binaries:
+      - path: /usr/local/rustup/toolchains/*/bin/cargo
+    endpoints:
+      - host: index.crates.io
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+      - host: static.crates.io
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+      - host: crates.io
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+  npm_registry:
+    name: npm_registry
+    binaries:
+      - path: /usr/local/bin/node
+    endpoints:
+      - host: registry.npmjs.org
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce

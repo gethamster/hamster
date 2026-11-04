@@ -1,7 +1,8 @@
 # Project snapshot recipe. `system snapshot build` passes BASE (the pinned
 # thread-minion image) and uses the committed project tree as the build context.
-# Thread sandboxes have no package-registry access, so the toolchain and a cache
-# of every dependency in the lockfile are installed here.
+# The snapshot is a warm cache: the toolchain and every dependency of the lockfile
+# are installed here; a thread downloads only what it adds (the npm registry,
+# read-only).
 ARG BASE
 FROM ${BASE}
 
@@ -20,12 +21,12 @@ RUN version=$(node --version) \
 
 # Dependency cache: npm's cache under /sandbox, filled by `npm ci` from the
 # lockfile, and npm's global config (/usr/local/etc/npmrc) that points every user
-# at it and keeps npm offline. A global config applies whatever HOME is (coding
-# sessions use another HOME), so `npm ci` in any clone of the project installs
-# offline. This layer is reused while the lockfile is unchanged.
+# at it and prefers it. A global config applies whatever HOME is (coding sessions
+# use another HOME), so `npm ci` in any clone of the project installs from the
+# cache. This layer is reused while the lockfile is unchanged.
 COPY package.json package-lock.json /tmp/deps/
 RUN cd /tmp/deps && npm ci --no-audit --no-fund --cache /sandbox/.npm \
- && printf 'cache=/sandbox/.npm\noffline=true\naudit=false\nfund=false\nupdate-notifier=false\n' \
+ && printf 'cache=/sandbox/.npm\nprefer-offline=true\naudit=false\nfund=false\nupdate-notifier=false\n' \
     > "$(npm config get globalconfig)" \
  && chown -R 1000:1000 /sandbox/.npm && rm -rf /tmp/deps
 
@@ -37,7 +38,7 @@ RUN rm -rf ${APP} && mkdir -p ${APP}
 # The thread commits the app tree to git, so git ignores node_modules (.gitignore).
 COPY package.json package-lock.json .gitignore index.js ./
 COPY test ./test
-# Installed from the cache, offline, so `npm test` works at once.
+# Installed from the cache, so `npm test` works at once.
 RUN npm ci && rm -rf /sandbox/.npm/_logs && chown -R 1000:1000 ${APP}
 
 # The sandbox policy makes the image's working directory writable; keep the base's.

@@ -106,7 +106,6 @@ CLI_NON_BUILD_FILES = {
     '.github/workflows/check.yml', '.github/workflows/release-tracks.yml',
     'docs/release-tracks.md',
     'scripts/native-local-darwin-build.py', 'scripts/native-local-darwin-build-test.py',
-    'scripts/native-reader-bridge.py', 'scripts/native-reader-bridge-test.py',
     'scripts/release-public-smoke.mjs', 'scripts/release-public-smoke.test.mjs',
     'scripts/mirror-public-releases.py', 'scripts/public_release_mirror_test.py',
     'scripts/release-track-automation.py', 'scripts/release_baseline_repair.py',

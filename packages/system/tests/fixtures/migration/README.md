@@ -1,1 +1,0 @@
-Captured from System 4910c5777a000e479b95ad71ad4d3783fc9f5fbb before relocation. These test-only fixtures prove resource equivalence; production sources are module fragments and distribution assembly inputs.

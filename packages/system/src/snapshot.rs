@@ -752,8 +752,8 @@ mod tests {
             || path.ends_with("Cargo.lock")
             || path.ends_with("package.json")
             || path.ends_with("package-lock.json")));
-        // Every Cargo and npm manifest of System is in the snapshot, or a thread cannot
-        // build that workspace offline: add a COPY line for a new one.
+        // Every Cargo and npm manifest of System is in the snapshot, or a thread
+        // downloads that workspace's dependencies: add a COPY line for a new one.
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut pending = vec![root.clone()];
         while let Some(dir) = pending.pop() {
