@@ -88,7 +88,7 @@ doing the work.
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | read | `threads` | none | Lists the project's delivery threads, each with a `studioUrl`. |
-| read | `threads/<threadId>` | none | State, progress, bound baseline, coding attempts, validation runs, deliveries, open questions and respondents. `attention.waitingFor` says what the thread needs and whether a person must act; `recovery` describes the latest time the thread's environment was lost and replaced (`lostReason`, the lost and new sandbox, the checkpoint it resumed from); `studioUrl` opens it for them. |
+| read | `threads/<threadId>` | none | The thread's `title` (as `read threads` lists it), state, progress, bound baseline, coding attempts, validation runs, deliveries, open questions and respondents. `attention.waitingFor` says what the thread needs and whether a person must act; `recovery` describes the latest time the thread's environment was lost and replaced (`lostReason`, the lost and new sandbox, the checkpoint it resumed from); `studioUrl` opens it for them. |
 | read | `threads/<threadId>/questions` | none | Only the thread's `questions`. |
 | read | `threads/<threadId>/deliveries` | none | Only the thread's `deliveries`. |
 | message | `threads/<threadId>?key=<key>` | required: guidance for the thread's agent | Steers the thread: its agent continues the same work with your message. |
@@ -109,9 +109,9 @@ accepting a proposal is a person's decision in Studio.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| search | `knowledge?q=<words>[&standing=…][&limit=1-50][&revision=<revision>]` | none | Searches documents by words; each result has its id, path, type, standing, score and snippet. |
+| search | `knowledge?q=<words>[&type=<type>,<type>][&standing=…][&limit=1-50][&revision=<revision>]` | none | Searches documents by words, only of the given types when `type` is set; each result has its id, path, type, standing, score and snippet. |
 | search | `knowledge/context[?seed=<documentId>,<documentId>][&revision=<revision>]` | required: the feature request | The guidance a feature must follow: `applicableDecisions` and `method` are the complete required guidance, each with why it applies; `selection` reports completeness, gaps and omitted items. Also pending replacements, open proposals, relevant documents, open questions and related work. |
-| read | `knowledge[?type=<type>,<type>][&standing=<standing>][&limit=1-500][&revision=<revision>]` | none | Lists documents, each with its `type`. To list one kind, filter by its type instead of listing everything: a team that writes `decision` documents lists its accepted decisions with `knowledge?type=decision&standing=accepted`. `read /` lists the types your team uses. An empty list with `revision` null means nothing is published yet. |
+| read | `knowledge[?type=<type>,<type>][&standing=<standing>][&proposed=any][&limit=1-500][&revision=<revision>]` | none | Lists documents, each with its `type` and a one-line `snippet`. To list one kind, filter by its type instead of listing everything: a team that writes `decision` documents lists its accepted decisions with `knowledge?type=decision&standing=accepted`. `proposed=any` also lists every proposed document, whatever its type, so `knowledge?type=decision&proposed=any` is the team's decisions and everything awaiting a person. `read /` lists the types your team uses. An empty list with `revision` null means nothing is published yet. |
 | read | `knowledge/<documentId>[?revision=<revision>]` | none | One document: Markdown content, standing, rationale, links, backlinks and `studioUrl`. |
 | read | `knowledge/<document path>[?revision=<revision>]` | none | The same, by path, for example `knowledge/notes/checkout.md`. |
 | read | `knowledge/<documentId>/links[?depth=1-4][&rel=constrained_by,supersedes][&direction=in\|out\|both][&limit=1-100][&revision=<revision>]` | none | Follows typed links from the document. |

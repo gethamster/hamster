@@ -102,9 +102,29 @@ pub(crate) async fn status(
             respondents.push(member);
         }
     }
-    let attention = attention::attention(state, thread, actor).await?;
+    // The thread's title, phase and last recorded execution status, as the thread list reads
+    // them, so a status names its thread and gives the same stage and state the list does.
+    let thread_row: Option<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT t.title,t.phase,r.data->'backend'->'summary'->>'status' FROM workspace_threads t JOIN resources r ON r.id=t.id WHERE t.id=$1 AND r.org_id=$2",
+    )
+    .bind(thread)
+    .bind(org)
+    .fetch_optional(&state.pool)
+    .await?;
+    let (title, phase, execution) = match &thread_row {
+        Some((title, phase, execution)) => (Some(title), phase.as_str(), execution.as_deref()),
+        None => (None, "discovery", None),
+    };
+    let mut attention = attention::attention(state, thread, actor)
+        .await?
+        .unwrap_or_else(|| json!({"waitingFor": null}));
+    let (source_access, _) = crate::workspace::source_access(state, actor, org, thread).await?;
+    let (stage, shown) = crate::workspace::lifecycle(phase, execution, &attention, source_access);
+    let (stage, shown) = (stage.to_owned(), shown.to_owned());
+    attention["stage"] = json!(stage);
+    attention["state"] = json!(shown);
     Ok(
-        json!({"threadId":thread,"attention":attention,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":work.as_ref().map(|r|r.get::<String,_>("progress")),"questions":questions.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
+        json!({"threadId":thread,"title":title,"attention":attention,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":work.as_ref().map(|r|r.get::<String,_>("progress")),"questions":questions.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
     )
 }
 pub(crate) async fn external(

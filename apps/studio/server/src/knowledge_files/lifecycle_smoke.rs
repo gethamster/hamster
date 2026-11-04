@@ -192,6 +192,20 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         {"id":feature,"path":"features/reviewer-settings.md","content":okf("Feature","Reviewer settings page","  links:\n    - rel: constrained_by\n      target: ../decisions/review-checks.md\n","Per-repository reviewer configuration.")},
     ]})).await?;
     let r1: Uuid = serde_json::from_value(first["revision"].clone())?;
+    // A listing gives each document the same one-line snippet search does, from the body.
+    let listed = w
+        .agent(&w.a, "knowledge.list", json!({"types":["decision"]}))
+        .await?;
+    let spelling = listed["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"] == json!(control))
+        .unwrap_or_else(|| panic!("{listed}"));
+    assert_eq!(
+        spelling["snippet"],
+        "Write colour, organisation and behaviour in release notes."
+    );
 
     // Agents cannot self-accept.
     let forged = w

@@ -10,6 +10,8 @@ struct Search {
     query: String,
     revision: Option<Uuid>,
     standing: Option<String>,
+    #[serde(default)]
+    types: Vec<String>,
     limit: Option<usize>,
 }
 
@@ -20,7 +22,15 @@ struct List {
     #[serde(default)]
     types: Vec<String>,
     standing: Option<String>,
+    /// `any`: also every proposed document, whatever its type.
+    proposed: Option<Proposed>,
     limit: Option<usize>,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum Proposed {
+    Any,
 }
 
 #[derive(Deserialize)]
@@ -109,6 +119,7 @@ pub(super) async fn execute(
             let hits = graph.search(
                 &input.query,
                 input.standing.as_deref(),
+                &input.types,
                 input.limit.unwrap_or(10).clamp(1, 50),
             );
             Ok(json!({
@@ -122,26 +133,22 @@ pub(super) async fn execute(
             }))
         }
         "knowledge.list" => {
-            let input: List = serde_json::from_value(args.clone())
-                .map_err(|_| invalid("Provide optional revision, types, standing, limit."))?;
+            let input: List = serde_json::from_value(args.clone()).map_err(|_| {
+                invalid("Provide optional revision, types, standing, proposed, limit.")
+            })?;
             let graph = graph_at(state, authority, input.revision, storage).await?;
+            let proposed = matches!(input.proposed, Some(Proposed::Any));
             let documents: Vec<Value> = graph
                 .nodes
                 .values()
-                .filter(|n| {
-                    input.types.is_empty()
-                        || n.concept.as_ref().is_some_and(|c| {
-                            input.types.iter().any(|t| t.eq_ignore_ascii_case(&c.kind))
-                        })
-                })
-                .filter(|n| {
-                    input
-                        .standing
-                        .as_deref()
-                        .is_none_or(|s| graph.standing(n.id) == s)
-                })
+                .filter(|n| graph.lists(n.id, &input.types, input.standing.as_deref(), proposed))
                 .take(input.limit.unwrap_or(100).clamp(1, 500))
-                .map(|n| graph.summary(n.id))
+                // The body is already in the graph, so a one-line summary costs no read.
+                .map(|n| {
+                    let mut document = graph.summary(n.id);
+                    document["snippet"] = json!(graph.snippet(n.id, ""));
+                    document
+                })
                 .collect();
             Ok(json!({"revision":graph.revision,"documents":documents}))
         }
