@@ -15,8 +15,20 @@ const CONTEXT: &[u8] = b"system-local-sign-in:v1:";
 pub const FOUNDER: (&str, &str) = ("team-founder", "Local founder");
 pub const TEAMMATE: (&str, &str) = ("team-demo", "Demo teammate");
 
+/// Studio's browser origin. SUPABUILD_DEV_PUBLIC_ORIGIN puts it behind a public HTTPS
+/// tunnel (for example a cloudflared quick tunnel to the web port), so hosted MCP clients
+/// such as ChatGPT or Grok can reach this stack; sign-in redirects follow it.
 pub fn origin() -> String {
-    format!("http://localhost:{}", ports().web)
+    public_origin(std::env::var("SUPABUILD_DEV_PUBLIC_ORIGIN").ok().as_deref())
+        .unwrap_or_else(|| format!("http://localhost:{}", ports().web))
+}
+
+/// An `https://host[:port]` origin without a path, or none.
+fn public_origin(value: Option<&str>) -> Option<String> {
+    let url = url::Url::parse(value?.trim()).ok()?;
+    let bare = url.path() == "/" && url.query().is_none() && url.fragment().is_none();
+    (url.scheme() == "https" && url.host_str().is_some() && bare)
+        .then(|| url.origin().ascii_serialization())
 }
 
 pub fn link(secrets: &Secrets, (identity, name): (&str, &str)) -> String {
@@ -52,6 +64,28 @@ pub fn sign_in(layout: &Layout, secrets: &Secrets, who: (&str, &str)) -> (String
         None => {
             let link = link(secrets, who);
             (link.clone(), link)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::public_origin;
+
+    #[test]
+    fn only_a_bare_https_origin_replaces_localhost() {
+        assert_eq!(
+            public_origin(Some("https://a-b.trycloudflare.com/")).as_deref(),
+            Some("https://a-b.trycloudflare.com")
+        );
+        for refused in [
+            None,
+            Some(""),
+            Some("http://a.example"),
+            Some("https://a.example/x"),
+            Some("a.example"),
+        ] {
+            assert_eq!(public_origin(refused), None, "{refused:?}");
         }
     }
 }
