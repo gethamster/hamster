@@ -471,7 +471,7 @@ pub async fn native_tools(
         "system_teammate_prepare",
         "outreach.prepare",
         Collaboration,
-        "Prepare a verified route to ask an existing project teammate one question over their own bot (their agent connection, such as Grok). They see only that question, never this conversation. Use it when a teammate's input matters, such as someone working on similar threads or someone who owns the architecture. Use a stable operation ID. Only after verification, call native ask_question with the returned teammateRouteId; you can ask several teammates, one route each. Protected approvals remain in Studio."
+        "Prepare a verified route to ask an existing project teammate one question over their own bot (their agent connection, such as Grok). They see only that question, never this conversation. Use it when a teammate's input matters, such as someone working on similar threads or someone who owns the architecture. Use a stable operation ID. Only after verification, call native ask_question with the returned teammateRouteId; you can ask several teammates, one route each. If it fails because the teammate has no bot connected, or returns tellPerson, tell the person that message in your next reply; do not retry. Protected approvals remain in Studio."
     );
     tool!(
         Empty,

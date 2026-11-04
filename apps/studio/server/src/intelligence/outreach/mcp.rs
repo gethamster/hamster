@@ -64,8 +64,9 @@ pub(super) async fn prepare(
         }
         let id: Uuid = row.get("id");
         authorized(state, &mut tx, id, &route).await?;
+        let notified = notified(&mut tx, &route).await?;
         tx.commit().await?;
-        return Ok(metadata(id, &route));
+        return Ok(metadata(id, &route, notified));
     }
     // Only sources the teammate may read can stand behind the question.
     let destination = ExecutionContext {
@@ -103,12 +104,27 @@ pub(super) async fn prepare(
     .await?;
     let id = c::id(&event, "id")?;
     authorized(state, &mut tx, id, &route).await?;
+    let notified = notified(&mut tx, &route).await?;
     tx.commit().await?;
-    Ok(metadata(id, &route))
+    Ok(metadata(id, &route, notified))
 }
 
-fn metadata(id: Uuid, route: &McpRoute) -> Value {
-    json!({"routeId":id,"respondentId":route.respondent_id,"destination":"agent-connection","expiresAt":route.expires_at,"verified":true})
+/// Whether the teammate's bot is alerted to the question: one of their live connections in
+/// the project has a `discovery.updated` webhook or subscription that covers every ask.
+async fn notified(conn: &mut PgConnection, route: &McpRoute) -> AppResult<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id WHERE c.actor_id=$1 AND c.org_id=$2 AND c.project_id=$3 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND s.event='discovery.updated' AND s.arguments->>'invocationId' IS NULL AND (s.expires_at IS NULL OR s.expires_at>now()))")
+        .bind(route.respondent_id).bind(route.context.organization_id).bind(route.project_id).fetch_one(&mut *conn).await?)
+}
+
+fn metadata(id: Uuid, route: &McpRoute, notified: bool) -> Value {
+    let mut metadata = json!({"routeId":id,"respondentId":route.respondent_id,"destination":"agent-connection","expiresAt":route.expires_at,"verified":true,"notified":notified});
+    if !notified {
+        // The route works, but nothing alerts the teammate: the asker must know to tell them.
+        metadata["tellPerson"] = json!(
+            "Your teammate's bot is connected but does not get Studio updates, so it will not alert them. Ask them to check their bot for your question, or ask them directly."
+        );
+    }
+    metadata
 }
 
 pub(super) async fn load(conn: &mut PgConnection, id: Uuid) -> AppResult<Option<McpRoute>> {
@@ -155,7 +171,7 @@ pub(super) async fn authorized(
         .bind(route.respondent_id).bind(org).bind(route.project_id).fetch_one(&mut *conn).await?;
     if !connected {
         return Err(AppError::Unavailable(
-            "This teammate has no agent connection in this project to receive the question.".into(),
+            "Your teammate has no bot connected to this project, so they cannot receive this question. Ask them to connect one (such as Grok) to the project, or ask them directly.".into(),
         ));
     }
     if let Some(grant) = ctx.external_grant_id {

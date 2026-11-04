@@ -109,10 +109,14 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
     let prepare = |respondent: Uuid| json!({"operationId":Uuid::new_v4().to_string(),"respondentId":respondent});
     let unconnected = execute(&state, &context, "outreach.prepare", prepare(bob)).await;
+    let refusal = unconnected.as_ref().map_err(|e| e.to_string()).err();
     assert!(
         matches!(unconnected, Err(AppError::Unavailable(_))),
-        "a teammate without an agent connection cannot receive the question: {:?}",
-        unconnected.map_err(|e| e.to_string())
+        "a teammate without an agent connection cannot receive the question: {refusal:?}"
+    );
+    assert!(
+        refusal.unwrap().contains("no bot connected"),
+        "the refusal is something Chief can tell the person"
     );
     assert!(
         execute(&state, &context, "outreach.prepare", prepare(alice))
@@ -122,22 +126,32 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     // Bob connects Grok to the project; now Chief can ask him too.
     sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'fixture','Grok','fixture-hash-bob',now()+interval '1 hour')")
         .bind(Uuid::new_v4()).bind(bob).bind(org).bind(project).execute(&pool).await?;
+    // Charlie's bot gets Studio updates for every ask; Bob's does not.
+    sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin) VALUES($1,$2,'discovery.updated','{}','https://example.com/hook','whsec_fixture','studio')")
+        .bind(format!("sub_{}", Uuid::new_v4().simple())).bind(charlie_connection).execute(&pool).await?;
     let args = prepare(charlie);
     let prepared = execute(&state, &context, "outreach.prepare", args.clone())
         .await
         .context("prepare private route")?;
     assert_eq!(prepared["destination"], "agent-connection");
     assert_eq!(prepared["verified"], true);
+    assert_eq!(prepared["notified"], true);
+    assert!(prepared.get("tellPerson").is_none());
     assert_eq!(
         execute(&state, &context, "outreach.prepare", args).await?["routeId"],
         prepared["routeId"],
         "a replayed prepare returns the same route"
     );
     let route = c::id(&prepared, "routeId")?;
-    let bob_route = c::id(
-        &execute(&state, &context, "outreach.prepare", prepare(bob)).await?,
-        "routeId",
-    )?;
+    let bob_prepared = execute(&state, &context, "outreach.prepare", prepare(bob)).await?;
+    assert_eq!(bob_prepared["notified"], false, "nothing alerts Bob's bot");
+    assert!(
+        bob_prepared["tellPerson"]
+            .as_str()
+            .is_some_and(|t| t.contains("will not alert")),
+        "{bob_prepared}"
+    );
+    let bob_route = c::id(&bob_prepared, "routeId")?;
 
     // The harness: Alice's session asks Charlie about architecture and Bob about his related
     // work, one routed question each, and accepts the answers.
