@@ -1,0 +1,284 @@
+//! Durable replacement of a normal environment after a Docker capability request.
+use super::placement::{Authority, WORKSPACE_TEMPLATE};
+use super::state::Promotion;
+use super::{
+    Create, ENTRY, Owner, Record, compact, text, thread_providers, thread_template, workspace_key,
+};
+use crate::openshell::runtime::Runtime;
+use anyhow::{Context, Result, ensure};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+const HELPER: &str = "/usr/local/bin/kata-workspace";
+
+/// Keep the transport alive after the controlled workload stops so the owner can export it.
+pub(super) fn command(name: &str, runtime: Runtime, argv: &[&str]) -> Result<Vec<String>> {
+    if runtime == Runtime::Docker {
+        return Ok(argv.iter().map(|part| (*part).to_owned()).collect());
+    }
+    let digest = Sha256::digest(name.as_bytes());
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    let id = uuid::Uuid::from_bytes(bytes);
+    let arguments = serde_json::to_string(argv)?.replace('\'', "'\\''");
+    Ok(vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        format!("{HELPER} run {id} '{arguments}'; exec /usr/local/bin/kata-workspace hold {id}"),
+    ])
+}
+
+impl Owner {
+    /// A capability signal is a request, never permission to change policy or identity.
+    pub(super) async fn poll_docker(
+        &mut self,
+        key: &str,
+        work: &serde_json::Value,
+    ) -> Result<bool> {
+        let record = self.store.get(key)?.clone();
+        let authority = record
+            .authority
+            .as_ref()
+            .context("placement authority missing")?;
+        if authority.runtime != Runtime::Standard {
+            return Ok(false);
+        }
+        if record.promotion.is_none() {
+            let id = record
+                .sandbox_id
+                .as_deref()
+                .context("placement identity missing")?;
+            let requests = self
+                .placement
+                .docker_requests(authority, &record.name, id)
+                .await?;
+            if requests.is_empty() {
+                return Ok(false);
+            }
+            let generation = work["generation"].as_i64().context("generation missing")? + 1;
+            let target_name = if let Some(project) = key.strip_prefix("workspace:") {
+                format!("tw-{}-{generation}", compact(project))
+            } else {
+                format!("tm-{}-{generation}", compact(key))
+            };
+            self.store.update(key, |r| Record {
+                promotion: Some(Promotion {
+                    target_name,
+                    target_id: None,
+                    generation,
+                    requests,
+                }),
+                ..r
+            })?;
+        }
+        self.unforward(key).await;
+        // Studio fences the old binding before authorizing the next generation.
+        let body = match key.strip_prefix("workspace:") {
+            Some(project) => {
+                json!({"action":"workspace_lost","projectId":project,"generation":work["generation"],"reason":"Docker capability requested; interrupted commands must not be replayed automatically"})
+            }
+            None => {
+                json!({"action":"lost","threadId":key,"generation":work["generation"],"reason":"Docker capability requested; interrupted commands must not be replayed automatically"})
+            }
+        };
+        self.api(body).await?;
+        self.store
+            .record(json!({"event":"docker_promotion_requested","subject":key,"runtime":"docker"}));
+        Ok(true)
+    }
+
+    pub(super) async fn promote(&mut self, work: &serde_json::Value) -> Result<()> {
+        let workspace = work["kind"] == "workspace";
+        let key = if workspace {
+            workspace_key(text(work, "projectId")?)
+        } else {
+            text(work, "threadId")?.to_owned()
+        };
+        let source = self.store.get(&key)?.clone();
+        let mut intent = source
+            .promotion
+            .clone()
+            .context("promotion intent missing")?;
+        let source_authority = source
+            .authority
+            .clone()
+            .context("source authority missing")?;
+        ensure!(
+            source_authority.runtime == Runtime::Standard,
+            "only normal sandboxes are promoted"
+        );
+        let source_id = source
+            .sandbox_id
+            .as_deref()
+            .context("source sandbox identity missing")?;
+        let target_authority = Authority {
+            runtime: Runtime::Docker,
+            ..source_authority.clone()
+        };
+        let providers = if workspace {
+            self.installation_model_provider(work)
+                .into_iter()
+                .chain(self.selected_model_providers(work))
+                .collect::<Vec<_>>()
+        } else {
+            let member = format!("claude-sub-{}", compact(&source_authority.actor));
+            thread_providers(
+                self.installation_model_provider(work),
+                self.selected_model_providers(work),
+                (work["claudeSubscription"].as_bool() == Some(true)).then_some(member.as_str()),
+                work,
+            )
+        };
+        let template = if workspace {
+            WORKSPACE_TEMPLATE
+        } else {
+            thread_template(&self.config.snapshots, work)
+        };
+        if intent.target_id.is_none() {
+            // The journaled name is reconciled before any retry of an uncertain create.
+            let target = match self
+                .placement
+                .sandbox(&target_authority, &intent.target_name)
+                .await?
+            {
+                Some(target) => target,
+                None => {
+                    self.placement
+                        .create(
+                            &target_authority,
+                            &Create {
+                                name: &intent.target_name,
+                                template,
+                                policy: self.config.placement_policy(Runtime::Docker, workspace)?,
+                                providers: &providers,
+                                command: if workspace {
+                                    &[ENTRY, "/usr/local/bin/system-agent"]
+                                } else {
+                                    &[ENTRY]
+                                },
+                            },
+                        )
+                        .await?
+                }
+            };
+            intent.target_id = Some(target.id);
+            self.store.update(&key, |r| Record {
+                promotion: Some(intent.clone()),
+                ..r
+            })?;
+        }
+        let target_id = intent
+            .target_id
+            .as_deref()
+            .context("target identity missing")?;
+        self.placement
+            .start(&target_authority, &intent.target_name, target_id)
+            .await?;
+        let transfer = async {
+            self.placement
+                .exec(
+                    &source_authority,
+                    &source.name,
+                    source_id,
+                    vec![HELPER.into(), "quiesce".into()],
+                    vec![],
+                )
+                .await?;
+            self.placement
+                .transfer_workspace(
+                    &source_authority,
+                    &source.name,
+                    source_id,
+                    &target_authority,
+                    &intent.target_name,
+                    target_id,
+                )
+                .await?;
+            ensure!(
+                self.placement
+                    .capture(
+                        &target_authority,
+                        &intent.target_name,
+                        target_id,
+                        vec![HELPER.into(), "protocol".into()]
+                    )
+                    .await?
+                    == b"openshell-kata-workspace/1\n",
+                "target helper protocol mismatch"
+            );
+            self.placement
+                .exec(
+                    &target_authority,
+                    &intent.target_name,
+                    target_id,
+                    vec!["docker".into(), "info".into()],
+                    vec![],
+                )
+                .await?;
+            Ok::<(), anyhow::Error>(())
+        }
+        .await;
+        if let Err(error) = transfer {
+            // Source files and identity remain authoritative. A retry uses the same target.
+            let _ = self
+                .placement
+                .exec(
+                    &source_authority,
+                    &source.name,
+                    source_id,
+                    vec![HELPER.into(), "thaw".into()],
+                    vec![],
+                )
+                .await;
+            return Err(error);
+        }
+        let mut retained = source.clone();
+        retained.promotion = None;
+        retained.replaced.clear();
+        let mut replaced = source.replaced.clone();
+        replaced.push(serde_json::to_value(retained)?);
+        let target = Record {
+            name: intent.target_name.clone(),
+            sandbox_id: Some(target_id.to_owned()),
+            authority: Some(target_authority),
+            promotion: None,
+            replaced,
+            ..source.clone()
+        };
+        // Only a fully copied, checked destination can become the durable active record.
+        self.store.put(&key, target)?;
+        self.store.record(json!({"event":"docker_promotion_committed","subject":key,"sandboxId":target_id,"interruptedCommands":intent.requests,"automaticReplay":false}));
+        if workspace {
+            self.boot_workspace(text(work, "projectId")?, target_id, intent.generation)
+                .await?;
+        } else {
+            self.start_thread(&key, target_id, intent.generation)
+                .await?;
+        }
+        // Keep a stopped source in the replacement record until ordinary owned cleanup.
+        self.placement
+            .stop(&source_authority, &source.name, source_id)
+            .await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn standard_workloads_are_cancellable_without_ending_the_transport() {
+        let command = command("tm-test", Runtime::Standard, &[ENTRY]).unwrap();
+        assert_eq!(&command[..2], ["/bin/sh", "-c"]);
+        assert!(command[2].contains("kata-workspace run"));
+        assert!(command[2].contains("exec /usr/local/bin/kata-workspace hold"));
+        assert_eq!(
+            command,
+            super::command("tm-test", Runtime::Standard, &[ENTRY]).unwrap()
+        );
+        assert_eq!(
+            super::command("tm-test", Runtime::Docker, &[ENTRY]).unwrap(),
+            [ENTRY]
+        );
+    }
+}

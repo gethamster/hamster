@@ -12,6 +12,7 @@ mod ingress;
 mod model_relay;
 mod placement;
 mod presence;
+mod promotion;
 mod providers;
 #[cfg(test)]
 mod recovery_tests;
@@ -366,9 +367,9 @@ impl Owner {
             && record.authority.is_none()
         {
             let authority = if workspace {
-                workspace_authority(env, self.config.runtime())?
+                workspace_authority(env, crate::openshell::runtime::Runtime::Docker)?
             } else {
-                thread_authority(env, self.config.runtime())?
+                thread_authority(env, crate::openshell::runtime::Runtime::Docker)?
             };
             self.store.update(&key, |r| Record {
                 authority: Some(authority),
@@ -389,10 +390,15 @@ impl Owner {
                     || revision.is_some_and(|revision| {
                         self.checked_provider_bindings.get(&key) != Some(&revision)
                     });
-                if self.check(&key, generation).await && providers_changed {
-                    self.refresh_provider_bindings(env).await?;
-                    if let Some(revision) = revision {
-                        self.checked_provider_bindings.insert(key, revision);
+                if self.check(&key, generation).await {
+                    if self.poll_docker(&key, env).await? {
+                        return Ok(());
+                    }
+                    if providers_changed {
+                        self.refresh_provider_bindings(env).await?;
+                        if let Some(revision) = revision {
+                            self.checked_provider_bindings.insert(key, revision);
+                        }
                     }
                 }
                 Ok(())
@@ -425,6 +431,14 @@ impl Owner {
     /// generation, so a stale or concurrent owner cannot activate.
     async fn recover(&mut self, env: &Value) -> Result<()> {
         let thread = text(env, "threadId")?;
+        if self
+            .store
+            .records
+            .get(thread)
+            .is_some_and(|record| record.promotion.is_some())
+        {
+            return self.promote(env).await;
+        }
         let generation = env["generation"].as_i64().context("generation")? + 1;
         self.reconcile_thread_launch(thread).await?;
         if let Some(prior) = self.store.records.get(thread).cloned()
@@ -647,6 +661,8 @@ impl Owner {
             work,
         );
         let template = thread_template(&self.config.snapshots, work).to_owned();
+        let command = promotion::command(&record.name, authority.runtime, &[ENTRY])?;
+        let command = command.iter().map(String::as_str).collect::<Vec<_>>();
         let sandbox = self
             .placement
             .create(
@@ -656,7 +672,7 @@ impl Owner {
                     template: &template,
                     policy: self.config.placement_policy(authority.runtime, false)?,
                     providers: &providers,
-                    command: &[ENTRY],
+                    command: &command,
                 },
             )
             .await?;
@@ -864,6 +880,14 @@ impl Owner {
     async fn provision_workspace(&mut self, work: &Value) -> Result<()> {
         let project = text(work, "projectId")?;
         let key = workspace_key(project);
+        if self
+            .store
+            .records
+            .get(&key)
+            .is_some_and(|record| record.promotion.is_some())
+        {
+            return self.promote(work).await;
+        }
         let generation = work["generation"].as_i64().context("generation")? + 1;
         let prior = self.store.records.get(&key).cloned();
         if let Some(sandbox) = prior
@@ -1088,6 +1112,12 @@ impl Owner {
         let sandbox = match launched {
             Some(sandbox) => sandbox,
             None => {
+                let command = promotion::command(
+                    &record.name,
+                    authority.runtime,
+                    &[ENTRY, "/usr/local/bin/system-agent"],
+                )?;
+                let command = command.iter().map(String::as_str).collect::<Vec<_>>();
                 self.placement
                     .create(
                         &authority,
@@ -1096,7 +1126,7 @@ impl Owner {
                             template: placement::WORKSPACE_TEMPLATE,
                             policy: &policy,
                             providers: &providers,
-                            command: &[ENTRY, "/usr/local/bin/system-agent"],
+                            command: &command,
                         },
                     )
                     .await?
