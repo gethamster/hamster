@@ -8,6 +8,7 @@ pub(super) enum Mode {
     Disabled,
     BuildOnly,
     Publish,
+    Deploy,
 }
 
 #[derive(Deserialize)]
@@ -20,6 +21,23 @@ pub(super) struct Input {
     expected_revision: u64,
     #[serde(default)]
     environment: String,
+    #[serde(default)]
+    publication_method: PublicationMethod,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+enum PublicationMethod {
+    #[default]
+    Destination,
+    Recipe,
+}
+
+fn compact(mut value: Value) -> Value {
+    if let Some(map) = value.as_object_mut() {
+        map.retain(|_, value| value != &json!({}));
+    }
+    value
 }
 
 impl Input {
@@ -94,14 +112,15 @@ pub(super) async fn save(
             "Release settings changed. Reload before saving.".into(),
         ));
     }
-    if matches!(input.mode, Mode::Publish)
+    if matches!(input.mode, Mode::Publish | Mode::Deploy)
+        && matches!(input.publication_method, PublicationMethod::Destination)
         && client.get("capabilities").await?["publication"] != true
     {
         return Err(AppError::Invalid(
             "Configure an artifact destination before enabling publication.".into(),
         ));
     }
-    let (variables, secrets) = if matches!(input.mode, Mode::Disabled) {
+    let (variables, secrets, publication, deployment) = if matches!(input.mode, Mode::Disabled) {
         (
             configuration
                 .get("variables")
@@ -111,6 +130,14 @@ pub(super) async fn save(
                 .get("secrets")
                 .cloned()
                 .unwrap_or_else(|| json!({})),
+            configuration
+                .get("publication")
+                .cloned()
+                .unwrap_or(Value::Null),
+            configuration
+                .get("deployment")
+                .cloned()
+                .unwrap_or(Value::Null),
         )
     } else {
         let mut tx = state.pool.begin().await?;
@@ -121,8 +148,36 @@ pub(super) async fn save(
             json!(crate::variables::build_snapshot(&mut tx, project, &input.environment).await?);
         let secrets =
             crate::variables::build_secrets_snapshot(&mut tx, project, &input.environment).await?;
+        let publication = if matches!(input.mode, Mode::Publish | Mode::Deploy)
+            && matches!(input.publication_method, PublicationMethod::Recipe)
+        {
+            compact(
+                crate::variables::binding_snapshot(
+                    &mut tx,
+                    project,
+                    &input.environment,
+                    "publication",
+                )
+                .await?,
+            )
+        } else {
+            Value::Null
+        };
+        let deployment = if matches!(input.mode, Mode::Deploy) {
+            compact(
+                crate::variables::binding_snapshot(
+                    &mut tx,
+                    project,
+                    &input.environment,
+                    "deployment",
+                )
+                .await?,
+            )
+        } else {
+            Value::Null
+        };
         tx.commit().await?;
-        (variables, secrets)
+        (variables, secrets, publication, deployment)
     };
     let mode = serde_json::to_value(&input.mode).map_err(|e| AppError::Internal(e.into()))?;
     if !creating
@@ -141,6 +196,8 @@ pub(super) async fn save(
             .cloned()
             .unwrap_or_else(|| json!({}))
             == secrets
+        && configuration.get("publication").unwrap_or(&Value::Null) == &publication
+        && configuration.get("deployment").unwrap_or(&Value::Null) == &deployment
     {
         return Ok(Json(projection(&configuration)));
     }
@@ -167,6 +224,16 @@ pub(super) async fn save(
             .as_object_mut()
             .expect("configuration object")
             .remove("secrets");
+    }
+    for (name, value) in [("publication", publication), ("deployment", deployment)] {
+        if value.is_null() {
+            configuration
+                .as_object_mut()
+                .expect("configuration object")
+                .remove(name);
+        } else {
+            configuration[name] = value;
+        }
     }
     configuration["mode"] = mode;
     configuration["recipe"] = json!(input.recipe);
