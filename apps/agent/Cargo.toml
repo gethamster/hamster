@@ -73,6 +73,11 @@ tower = { version = "0.5", features = ["util"] }
 [profile.dev]
 debug = 0
 
+# Adam hashes the whole (~240 MB) binary at startup for its deployment identity;
+# unoptimized SHA-256 made that take ~10 s on every `cargo dev` start.
+[profile.dev.package.sha2]
+opt-level = 3
+
 [[test]]
 name = "tools_smoke"
 path = "evals/tools_smoke.rs"

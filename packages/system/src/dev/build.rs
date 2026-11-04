@@ -326,6 +326,7 @@ fn image(layout: &Layout, adam: &Path, what: &str, folder: &str, tag: &str) -> R
         .args(["--build-arg", "SOURCE=checkout"])
         .args(["--build-arg", "MODEL_PROVIDER=vertex"])
         .args(["--build-arg", &format!("MODEL_ID={}", super::stack::MODEL)])
+        .args(["--build-arg", "CARGO_INCREMENTAL=1"])
         .arg("--build-context")
         .arg(format!("override={}", layout.path("build/image").display()))
         .arg("--build-context")
@@ -441,30 +442,65 @@ pub fn minion_image(layout: &Layout) -> Result<String> {
 
 pub fn all(layout: &Layout) -> Result<Artifacts> {
     let system = &layout.system;
-    cargo(
-        layout,
-        "Build Studio API",
-        &system.join("apps/studio/server/Cargo.toml"),
-        &["--example", "local_team"],
-    )?;
-    cargo(
-        layout,
-        "Build sandbox access",
-        &system.join("packages/sandbox-access/Cargo.toml"),
-        &[],
-    )?;
     let adam = Adam::resolve(layout)?;
     match &adam {
         Adam::Pinned(root) => eprintln!("==> Adam: pinned revision ({})", root.display()),
         Adam::Local(root) => eprintln!("==> Adam: local checkout {}", root.display()),
     }
-    chief(layout, &adam)?;
     private_dir(&layout.path("build/image"))?;
     private_file(
         &layout.path("build/image/adam-override.toml"),
         render_override(&adam_crates(adam.root())?, "/src/adam").as_bytes(),
     )?;
+    // The three host builds use separate target directories and the images build in
+    // Docker, so they run side by side: their single-threaded tails (the last crate,
+    // linking) overlap instead of adding up. Their progress output interleaves.
+    let (images, host) = std::thread::scope(|scope| {
+        let studio = scope.spawn(|| {
+            cargo(
+                layout,
+                "Build Studio API",
+                &system.join("apps/studio/server/Cargo.toml"),
+                &["--example", "local_team"],
+            )
+        });
+        let access = scope.spawn(|| {
+            cargo(
+                layout,
+                "Build sandbox access",
+                &system.join("packages/sandbox-access/Cargo.toml"),
+                &[],
+            )
+        });
+        let chief = scope.spawn(|| chief(layout, &adam));
+        let images = scope.spawn(|| images(layout, &adam));
+        let host = [studio, access, chief]
+            .into_iter()
+            .map(joined)
+            .collect::<Result<Vec<()>>>();
+        (joined(images), host)
+    });
+    host?;
+    let (minion_image, workspace_image) = images?;
+    Ok(Artifacts {
+        studio: system.join("apps/studio/server/target/debug/examples/local_team"),
+        agent: system.join("apps/agent/target/debug/system-agent"),
+        sandbox_access: system.join("packages/sandbox-access/target/debug/system-sandbox-access"),
+        minion_image,
+        workspace_image,
+    })
+}
+
+fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> {
+    handle
+        .join()
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("a build step panicked")))
+}
+
+/// The thread and team environment images, the sandbox base image and the policies.
+fn images(layout: &Layout, adam: &Adam) -> Result<(String, String)> {
     let tag = |folder: &str| format!("{}/{folder}:latest", slot().gateway());
+    // The workspace image reuses the minion image's builder layers, so these run in order.
     let minion_image = image(
         layout,
         adam.root(),
@@ -481,13 +517,7 @@ pub fn all(layout: &Layout) -> Result<Artifacts> {
     )?;
     base_image(layout)?;
     render_policies(layout)?;
-    Ok(Artifacts {
-        studio: system.join("apps/studio/server/target/debug/examples/local_team"),
-        agent: system.join("apps/agent/target/debug/system-agent"),
-        sandbox_access: system.join("packages/sandbox-access/target/debug/system-sandbox-access"),
-        minion_image,
-        workspace_image,
-    })
+    Ok((minion_image, workspace_image))
 }
 
 #[cfg(test)]
