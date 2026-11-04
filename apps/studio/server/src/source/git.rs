@@ -116,6 +116,11 @@ impl Checkout {
                 "Our Git revision changed or could not be read. Refresh before retrying.".into(),
             ));
         }
+        if output.stdout.len() > 1024 * 1024 {
+            return Err(AppError::Invalid(
+                "Source review exceeds 1 MiB. Review this commit in your Git client.".into(),
+            ));
+        }
         String::from_utf8(output.stdout)
             .map(|value| value.trim().to_owned())
             .map_err(|e| AppError::Internal(e.into()))

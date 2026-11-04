@@ -171,3 +171,37 @@ pub(super) async fn approve(
     tx.commit().await?;
     Ok(Json(json!({"id":id})))
 }
+
+/// Read the frozen submission, so review never silently follows a moving branch.
+pub(super) async fn detail(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project, id)): Path<(Uuid, Uuid, Uuid)>,
+) -> AppResult<Json<Value>> {
+    state
+        .authz
+        .check(user.user_id, org, org, "manage_org")
+        .await?;
+    let row=sqlx::query("SELECT s.thread_id,s.base_sha,s.head_sha,s.tree_sha FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3")
+        .bind(id).bind(project).bind(org).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
+    let thread: Uuid = row.get("thread_id");
+    let binding = repository(&state, org, project, thread).await?;
+    let checkout = Checkout::fetch(
+        binding.remote.as_deref().ok_or(AppError::Forbidden)?,
+        &binding.base_branch,
+        &format!("threads/{thread}"),
+    )
+    .await?;
+    let base: String = row.get("base_sha");
+    let head: String = row.get("head_sha");
+    let diff = checkout
+        .run(
+            &["diff", "--no-ext-diff", "--no-textconv", &base, &head, "--"],
+            None,
+            None,
+        )
+        .await?;
+    Ok(Json(
+        json!({"id":id,"headSha":head,"treeSha":row.get::<String,_>("tree_sha"),"diff":diff}),
+    ))
+}
