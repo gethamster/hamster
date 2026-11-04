@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createThread, encode, decode } from "./workflow.mjs";
-import { createArtifact, approveArtifact } from "./jobs.mjs";
+import { jobsFor, approveArtifact } from "./jobs.mjs";
 import {
   validArtifactDrafts,
 } from "./artifact-edits.mjs";
@@ -11,8 +11,10 @@ const doc = {
     { type: "paragraph", content: [{ type: "text", text: "Changed" }] },
   ],
 };
-const fixture = () =>
-  createArtifact(createThread("Idea", "TEST"), "Brief", "Original", "owner");
+const fixture = () => {
+  const t = createThread("Idea", "TEST");
+  return {...t,jobs:{...jobsFor(t),artifacts:[{id:"fixture-artifact",title:"Brief",body:"Original",approverId:"owner",status:"pending",at:"2026-10-01T16:00:00.000Z"}]}};
+};
 test("edits roundtrip independently of approved evidence", () => {
   const t = fixture(), id = t.jobs.artifacts[0].id, approved = approveArtifact(t, id, "owner");
   const draft = { artifactId: id, title: "Revised", body: "Changed", document: doc, updatedAt: "2026-10-01T16:00:00.000Z" };

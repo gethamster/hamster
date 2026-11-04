@@ -25,34 +25,6 @@ export const jobsFor = (t) =>
     signoffs: [],
   };
 const withJobs = (t, patch) => ({ ...t, jobs: { ...jobsFor(t), ...patch } });
-export function createArtifact(t, title, body, approverId, document) {
-  const jobs = jobsFor(t);
-  if (
-    !text(title, 120) ||
-    !text(body, 100000) ||
-    (document !== undefined && !validArtifactDocument(document)) ||
-    !t.members.some((m) => m.id === approverId)
-  )
-    throw new Error("Add a title, content, and approver.");
-  if (jobs.artifacts.length >= 30)
-    throw new Error("This thread supports up to 30 custom artifacts.");
-  return withJobs(t, {
-    artifacts: [
-      ...jobs.artifacts,
-      {
-        id: `${t.id}:custom:${jobs.artifacts.length + 1}`,
-        title: title.trim(),
-        body: body.trim(),
-        ...(document === undefined
-          ? {}
-          : { document: structuredClone(document) }),
-        approverId,
-        status: "pending",
-        at: new Date().toISOString(),
-      },
-    ],
-  });
-}
 export function artifactReviews(artifact) {
   if (artifact.reviews !== undefined) return artifact.reviews;
   return [{ reviewerId: artifact.approverId, status: artifact.status, at: artifact.at,
