@@ -7,17 +7,22 @@ mod github;
 mod our_git;
 mod providers;
 mod selection;
+mod status;
 pub(crate) use bindings::thread_repositories;
 pub(crate) use providers::providers_in;
 
 use crate::AppState;
 use axum::{
     Router,
-    routing::{post, put},
+    routing::{get, post, put},
 };
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route(
+            "/api/v1/admin/organizations/{org}/projects/{project}/source",
+            get(status::get),
+        )
         .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/repositories",
             put(github::select),
