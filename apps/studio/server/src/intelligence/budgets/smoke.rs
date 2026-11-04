@@ -249,18 +249,31 @@ async fn exercise(pool: PgPool, options: PgConnectOptions) -> anyhow::Result<()>
     execute(
         &restarted,
         "budget.settle",
-        json!({"scope":child,"callId":second_call,"inputTokens":42,"outputTokens":8,"outputBytes":100}),
+        json!({"scope":child,"callId":second_call,"inputTokens":12,"cacheReadTokens":25,"cacheWriteTokens":5,"outputTokens":8,"outputBytes":100}),
     )
     .await?;
-    assert_eq!(
-        usage_for_invocation(&restarted, &context, invocation).await?["inputTokens"],
-        42
-    );
+    // Cache reads and writes are stored apart from uncached input and still charged with it.
+    let stored: (i64, i64, i64) = sqlx::query_as(
+        "SELECT input_actual,cache_read_actual,cache_write_actual FROM intelligence_model_calls WHERE id=$1",
+    )
+    .bind(second_call)
+    .fetch_one(&restarted.pool)
+    .await?;
+    assert_eq!(stored, (42, 25, 5));
+    let usage = usage_for_invocation(&restarted, &context, invocation).await?;
+    assert_eq!(usage["inputTokens"], 12);
+    assert_eq!(usage["cacheReadTokens"], 25);
+    assert_eq!(usage["cacheWriteTokens"], 5);
     // Settlement is idempotent, cannot change reported usage, and cannot cross actors.
-    let settled = json!({"scope":child,"callId":second_call,"inputTokens":42,"outputTokens":8,"outputBytes":100});
+    let settled = json!({"scope":child,"callId":second_call,"inputTokens":12,"cacheReadTokens":25,"cacheWriteTokens":5,"outputTokens":8,"outputBytes":100});
     execute(&restarted, "budget.settle", settled.clone()).await?;
     let mut changed = settled.clone();
     changed["outputTokens"] = json!(7);
+    assert!(execute(&restarted, "budget.settle", changed).await.is_err());
+    // Moving tokens between cached and uncached input is a changed receipt too.
+    let mut changed = settled.clone();
+    changed["inputTokens"] = json!(37);
+    changed["cacheReadTokens"] = json!(0);
     assert!(execute(&restarted, "budget.settle", changed).await.is_err());
     let mut changed = settled.clone();
     changed["outputBytes"] = json!(99);
@@ -318,9 +331,10 @@ async fn exercise(pool: PgPool, options: PgConnectOptions) -> anyhow::Result<()>
     execute(
         &restarted,
         "budget.settle",
-        json!({"scope":strict,"callId":strict_call,"inputTokens":80,"outputTokens":10,"outputBytes":100}),
+        json!({"scope":strict,"callId":strict_call,"inputTokens":50,"cacheReadTokens":20,"cacheWriteTokens":10,"outputTokens":10,"outputBytes":100}),
     )
     .await?;
+    // Cached input counts against a strict budget exactly as uncached input did.
     assert_eq!(
         execute(
             &restarted,

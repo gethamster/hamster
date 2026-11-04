@@ -479,11 +479,14 @@ impl LanguageModel for BudgetedModel {
                     crate::model_broker::stream(model.clone(), request, scope, bytes).await;
                 return timing.open(result);
             }
-            let observation = crate::telemetry::inference::Observation::new(
+            let mut observation = crate::telemetry::inference::Observation::new(
                 model.provider(),
                 model.model_id(),
                 &scope,
             );
+            if let Some(hash) = static_prefix_hash(&request) {
+                observation.static_prefix_hash(&hash);
+            }
             let original = policy(&client, &scope, model.provider(), model.model_id()).await?;
             if vertex {
                 vertex_policy(
@@ -664,11 +667,7 @@ async fn metered_stream(
                     // Finish settles observed bytes even when token usage is unknown.
                     let mut receipt = json!({"scope":state.scope,"callId":state.call_id,"outputBytes":state.bytes});
                     if let Some(usage) = usage {
-                        let Some(input) = usage
-                            .input_tokens
-                            .checked_add(usage.cache_read_tokens)
-                            .and_then(|n| n.checked_add(usage.cache_write_tokens))
-                        else {
+                        let Some(tokens) = token_receipt(&usage) else {
                             state.ended = true;
                             return Some((
                                 Err(error(
@@ -677,8 +676,11 @@ async fn metered_stream(
                                 state,
                             ));
                         };
-                        receipt["inputTokens"] = json!(input);
-                        receipt["outputTokens"] = json!(usage.output_tokens);
+                        if let (Value::Object(receipt), Value::Object(tokens)) =
+                            (&mut receipt, tokens)
+                        {
+                            receipt.extend(tokens);
+                        }
                     }
                     let result = settle_receipt(&state.client, receipt).await;
                     state.ended = true;
@@ -717,6 +719,42 @@ async fn metered_stream(
             Some((part, state))
         })) as ModelStream,
     )
+}
+
+/// Provider token usage for `budget.settle`. `inputTokens` is uncached input only; cache
+/// reads and writes are reported beside it so Studio can store them separately. Studio still
+/// charges all three against the budget, so the total must fit before anything is sent.
+fn token_receipt(usage: &adam::model::ModelUsage) -> Option<Value> {
+    usage
+        .input_tokens
+        .checked_add(usage.cache_read_tokens)?
+        .checked_add(usage.cache_write_tokens)?;
+    Some(json!({
+        "inputTokens": usage.input_tokens,
+        "cacheReadTokens": usage.cache_read_tokens,
+        "cacheWriteTokens": usage.cache_write_tokens,
+        "outputTokens": usage.output_tokens,
+    }))
+}
+
+/// Drift probe for the cacheable prompt prefix, like Studio v1's `staticPrefixHash`: the tool
+/// definitions and system prompt, in the order providers place them. When it changes between
+/// two calls of one conversation, the provider cache was rewritten from the start. The parts
+/// stream straight into the digest, so the prompt is not copied.
+pub(crate) fn static_prefix_hash(request: &ModelRequest) -> Option<String> {
+    struct Digest(Sha256);
+    impl std::io::Write for Digest {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.update(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut digest = Digest(Sha256::new());
+    serde_json::to_writer(&mut digest, &(&request.tools, &request.system)).ok()?;
+    Some(format!("{:x}", digest.0.finalize())[..16].to_owned())
 }
 
 fn reserved_output_bytes(receipt: &Value, call_id: &str, original: &Policy) -> ModelResult<u64> {
@@ -768,6 +806,54 @@ mod tests {
     use super::*;
     fn request_bytes(request: &ModelRequest) -> ModelResult<Vec<u8>> {
         super::request_bytes(request, None)
+    }
+    #[test]
+    fn settlement_reports_cache_reads_and_writes_beside_uncached_input() {
+        let usage = adam::model::ModelUsage {
+            input_tokens: 5,
+            cache_read_tokens: 900,
+            cache_write_tokens: 120,
+            output_tokens: 7,
+            reasoning_tokens: 0,
+        };
+        assert_eq!(
+            token_receipt(&usage).unwrap(),
+            json!({"inputTokens":5,"cacheReadTokens":900,"cacheWriteTokens":120,"outputTokens":7})
+        );
+        let overflow = adam::model::ModelUsage {
+            cache_read_tokens: u64::MAX,
+            ..usage
+        };
+        assert!(token_receipt(&overflow).is_none());
+    }
+    #[test]
+    fn static_prefix_hash_is_stable_and_tracks_tools_and_system() {
+        let tool = |name: &str| adam::model::ToolSpec::Function {
+            name: name.into(),
+            description: Some("fixture".into()),
+            input_schema: serde_json::from_value(json!({"type":"object"})).unwrap(),
+            strict: None,
+            provider_options: None,
+        };
+        let request = |tools: Vec<adam::model::ToolSpec>, system: &str| {
+            let mut request = ModelRequest::new(vec![ModelMessage::user_text("turn")]);
+            request.system = vec![adam::model::SystemMessage::new(system)];
+            request.tools = tools;
+            request
+        };
+        let base = static_prefix_hash(&request(vec![tool("read")], "system")).unwrap();
+        assert_eq!(base.len(), 16);
+        let mut later = request(vec![tool("read")], "system");
+        later.messages.push(ModelMessage::user_text("another turn"));
+        assert_eq!(static_prefix_hash(&later).unwrap(), base);
+        assert_ne!(
+            static_prefix_hash(&request(vec![tool("read"), tool("write")], "system")).unwrap(),
+            base
+        );
+        assert_ne!(
+            static_prefix_hash(&request(vec![tool("read")], "changed")).unwrap(),
+            base
+        );
     }
     #[test]
     fn safety_identifier_is_unavailable_without_verified_auth() {
