@@ -34,6 +34,8 @@ jobs:
           release_paths = {'distribution/tracks.json', 'distribution/install.sh', '.github/workflows/release-tracks.yml',
                            'scripts/release-track-automation.py', 'scripts/update-release-tracks-test.py',
                            'scripts/release_production_tests.py', 'scripts/release_production_tests_test.py',
+                           'scripts/test_release_test_manager.py',
+                           'scripts/release-public-smoke.mjs', 'scripts/release-public-smoke.test.mjs',
                            'scripts/mirror-public-releases.py', 'scripts/public_release_mirror_test.py',
                            'scripts/release_tenant_setup.py', 'scripts/release_fixture_kubernetes.py',
                            'scripts/test_release_fixture_kubernetes.py',
