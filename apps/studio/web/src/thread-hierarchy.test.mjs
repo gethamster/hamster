@@ -45,7 +45,7 @@ test('invalid persisted hierarchy is rejected rather than silently detached or r
 });
 
 test('organizational regrouping preserves reviewed artifact conversations and contextual children', async () => {
-  const { reconcileConversations, conversationForRecord, createConversation } = await import('./conversations.mjs');
+  const { reconcileConversations, conversationForRecord } = await import('./conversations.mjs');
   const { approveArtifact } = await import('./jobs.mjs');
   let work = transition(transition(createThread('Calculator','owned-work'),'build','owner'),'complete','owner');
   work = addMember(work,'Sam','reviewer');
@@ -56,7 +56,7 @@ test('organizational regrouping preserves reviewed artifact conversations and co
   const threads = [...fixture().slice(0,2),work];
   let graph = reconcileConversations([],threads);
   const artifact = conversationForRecord(graph,work.id,'artifact',artifactId);
-  graph = createConversation(graph,{id:'edge-cases',ownerId:work.id,parentId:artifact.id,title:'Keyboard edge cases'});
+  graph = [...graph,{id:'edge-cases',ownerId:work.id,parentId:artifact.id,title:'Keyboard edge cases',object:null,messages:[],recordIds:[],handoff:''}];
   const other = createThread('Second initiative','other',{threadKind:'initiative'});
   const grouped = [...threads,other].map(thread => thread.id === work.id ? {...thread,parentThreadIds:['initiative','other']} : thread);
   const restored = decode(encode(grouped));
