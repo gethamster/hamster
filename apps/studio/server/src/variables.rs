@@ -17,8 +17,10 @@ use serde_json::{Value, json};
 use sqlx::{Row, postgres::PgRow};
 use std::collections::BTreeSet;
 use uuid::Uuid;
+mod resolution;
 #[cfg(test)]
 mod tests;
+pub(crate) use resolution::delivery_snapshot;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -79,6 +81,8 @@ impl Input {
             || self.value.len() > 65_536
             || self.value.contains('\0')
             || self.expected_revision.is_some_and(|r| r < 1)
+            || (self.consumers.contains(&Consumer::Delivery)
+                && !resolution::delivery_name_allowed(&self.name))
         {
             return Err(AppError::Invalid(
                 "Provide a valid variable name, environment, value, and revision.".into(),

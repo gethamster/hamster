@@ -168,5 +168,39 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
         .await?,
         StatusCode::NO_CONTENT
     );
+    for (environment, name, value, consumers) in [
+        ("", "VISIBLE", "project", vec!["delivery"]),
+        ("production", "VISIBLE", "environment", vec!["delivery"]),
+        ("", "OVERRIDDEN", "must-not-fall-back", vec!["delivery"]),
+        ("production", "OVERRIDDEN", "build-only", vec!["build"]),
+        ("", "BUILD_ONLY", "not-for-delivery", vec!["build"]),
+    ] {
+        sqlx::query("INSERT INTO project_variables(project_id,environment,name,kind,value,consumers) VALUES($1,$2,$3,'variable',$4,$5)")
+            .bind(project).bind(environment).bind(name).bind(value).bind(consumers).execute(&state.pool).await?;
+    }
+    sqlx::query("INSERT INTO project_variables(project_id,name,kind,value,consumers) VALUES($1,'VISIBLE','variable','other-project',ARRAY['delivery'])")
+        .bind(other_project).execute(&state.pool).await?;
+    let mut conn = state.pool.acquire().await?;
+    let defaults = delivery_snapshot(&mut conn, project, "").await?;
+    assert_eq!(
+        defaults["values"],
+        json!({"VISIBLE":"project","OVERRIDDEN":"must-not-fall-back"})
+    );
+    let production = delivery_snapshot(&mut conn, project, "production").await?;
+    assert_eq!(production["values"], json!({"VISIBLE":"environment"}));
+    assert_eq!(
+        delivery_snapshot(&mut conn, other_project, "production").await?["values"],
+        json!({"VISIBLE":"other-project"})
+    );
+    assert!(
+        !production
+            .to_string()
+            .contains("opaque-credential-reference")
+    );
+    sqlx::query("UPDATE project_variables SET consumers=ARRAY['delivery'] WHERE project_id=$1 AND kind='secret'").bind(project).execute(&mut *conn).await?;
+    assert!(matches!(
+        delivery_snapshot(&mut conn, project, "").await,
+        Err(AppError::Unavailable(_))
+    ));
     Ok(())
 }
