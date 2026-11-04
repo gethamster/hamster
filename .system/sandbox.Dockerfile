@@ -12,8 +12,9 @@ FROM ${BASE}
 
 # C toolchain, cmake and OpenSSL headers: aws-lc-sys, ring, openssl-sys and the
 # bundled SQLite build from source. protoc comes from protoc-bin-vendored.
+# python3: agent tests and the repository's check scripts run it.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends build-essential ca-certificates cmake curl pkg-config libssl-dev \
+ && apt-get install -y --no-install-recommends build-essential ca-certificates cmake curl pkg-config libssl-dev python3 \
  && rm -rf /var/lib/apt/lists/*
 
 # Rust toolchain, readable by the sandbox user, on the default PATH. No ENV: sandboxes
