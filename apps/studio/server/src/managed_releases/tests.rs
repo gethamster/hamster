@@ -54,6 +54,13 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
         .route("/v1/managed/tenant/repo/configuration", get(|headers: HeaderMap| async move {
             assert_eq!(headers.get("authorization").unwrap(), "Bearer managed-fixture");
             Json(json!({"mode":"build_only","revision":1,"recipe":"release.json","platform":"linux/amd64","required_checks":["test"],"source":{"provider":"github","repository_id":"repo","branch":"main","credential_env":"PRIVATE_REFERENCE"}}))
+        }).put(|headers: HeaderMap, Json(configuration): Json<Value>| async move {
+            assert_eq!(headers.get("authorization").unwrap(), "Bearer managed-fixture");
+            assert_eq!(configuration["source"]["credential_env"], "PRIVATE_REFERENCE");
+            assert_eq!(configuration["source"]["branch"], "main");
+            assert_eq!(configuration["revision"], 2);
+            assert_eq!(configuration["recipe"], "ci/release.json");
+            StatusCode::NO_CONTENT
         }))
         .route("/v1/managed/tenant/repo/builds", get(|| async { Json(json!([])) }))
         .route("/v1/managed/tenant/foreign/configuration", get(|| async { StatusCode::FORBIDDEN }));
@@ -81,6 +88,41 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
     assert_eq!(result["configuration"]["source"]["branch"], "main");
     assert!(!result.to_string().contains("PRIVATE_REFERENCE"));
     assert!(!result.to_string().contains("managed-fixture"));
+    let input = |revision| {
+        serde_json::from_value::<mutations::Input>(json!({"mode":"build_only","recipe":"ci/release.json","platform":"linux/amd64","requiredChecks":["test"],"expectedRevision":revision})).unwrap()
+    };
+    let saved = mutations::save(
+        State(state.clone()),
+        user,
+        Path((org, project)),
+        Json(input(1)),
+    )
+    .await?
+    .0;
+    assert_eq!(saved["revision"], 2);
+    assert!(!saved.to_string().contains("PRIVATE_REFERENCE"));
+    assert!(matches!(
+        mutations::save(
+            State(state.clone()),
+            user,
+            Path((org, project)),
+            Json(input(2))
+        )
+        .await,
+        Err(AppError::Conflict(_))
+    ));
+    assert!(matches!(
+        mutations::save(
+            State(state.clone()),
+            outsider,
+            Path((org, project)),
+            Json(input(1))
+        )
+        .await,
+        Err(AppError::Forbidden)
+    ));
+    let audit: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE resource_id=$1 AND action='project.release.configure_requested'").bind(project).fetch_one(&state.pool).await?;
+    assert_eq!(audit, 1);
     assert!(matches!(
         overview(State(state.clone()), outsider, Path((org, project))).await,
         Err(AppError::Forbidden)

@@ -13,13 +13,14 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
 mod client;
+mod mutations;
 #[cfg(test)]
 mod tests;
 
 pub fn router() -> Router<AppState> {
     Router::new().route(
         "/api/v1/admin/organizations/{org}/projects/{project}/releases",
-        get(overview),
+        get(overview).put(mutations::save),
     )
 }
 
@@ -28,6 +29,24 @@ async fn overview(
     user: CurrentUser,
     Path((org, project)): Path<(Uuid, Uuid)>,
 ) -> AppResult<Json<Value>> {
+    let Some(client) = client_for(&state, &user, org, project).await? else {
+        return Ok(Json(
+            json!({"available":false,"configuration":null,"builds":[]}),
+        ));
+    };
+    let (configuration, builds) =
+        tokio::try_join!(client.get("configuration"), client.get("builds"))?;
+    Ok(Json(
+        json!({"available":true,"configuration":projection(&configuration),"builds":builds}),
+    ))
+}
+
+async fn client_for(
+    state: &AppState,
+    user: &CurrentUser,
+    org: Uuid,
+    project: Uuid,
+) -> AppResult<Option<client::Client>> {
     state
         .authz
         .check(user.user_id, org, org, "manage_org")
@@ -42,17 +61,14 @@ async fn overview(
     .ok_or(AppError::NotFound)?;
     let binding: (Option<String>, Option<String>) =
         (row.get("backend_tenant_id"), row.get("backend_project_id"));
-    let Some(client) = (match binding {
-        (Some(tenant), Some(backend)) => client::Client::configured(org, &tenant, &backend)?,
-        _ => None,
-    }) else {
-        return Ok(Json(
-            json!({"available":false,"configuration":null,"builds":[]}),
-        ));
-    };
-    let (configuration, builds) =
-        tokio::try_join!(client.get("configuration"), client.get("builds"))?;
-    let configuration = if configuration.is_null() {
+    match binding {
+        (Some(tenant), Some(backend)) => client::Client::configured(org, &tenant, &backend),
+        _ => Ok(None),
+    }
+}
+
+fn projection(configuration: &Value) -> Value {
+    if configuration.is_null() {
         Value::Null
     } else {
         json!({
@@ -60,8 +76,5 @@ async fn overview(
             "platform":configuration["platform"], "requiredChecks":configuration["required_checks"],
             "source":{"provider":configuration["source"]["provider"],"repositoryId":configuration["source"]["repository_id"],"branch":configuration["source"]["branch"]}
         })
-    };
-    Ok(Json(
-        json!({"available":true,"configuration":configuration,"builds":builds}),
-    ))
+    }
 }
