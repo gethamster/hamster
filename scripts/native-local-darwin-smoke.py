@@ -198,14 +198,15 @@ def resources(archives, directory):
 
 
 def helper(archive, destination):
-    expected = {"bin/system"}
+    required = {"bin/system"}
+    allowed = required | {"LICENSE"}
     seen = set()
     with tarfile.open(archive, "r:gz") as source:
         for member in source:
             if member.isdir():
                 require(member.name in {"bin", "bin/"}, "unexpected helper directory")
                 continue
-            require(member.isfile() and member.name in expected and member.name not in seen
+            require(member.isfile() and member.name in allowed and member.name not in seen
                     and not member.mode & 0o7000 and member.size <= 256 * 1024 ** 2,
                     "invalid helper archive member")
             seen.add(member.name)
@@ -213,10 +214,13 @@ def helper(archive, destination):
             target.parent.mkdir(parents=True, exist_ok=True)
             with source.extractfile(member) as original, target.open("xb") as output:
                 shutil.copyfileobj(original, output)
-            header = target.read_bytes()[:8]
-            require(header == b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01", "helper is not ARM64 Mach-O")
-            target.chmod(0o700)
-    require(seen == expected, "helper archive must contain all three binaries")
+            if member.name in required:
+                header = target.read_bytes()[:8]
+                require(header == b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01", "helper is not ARM64 Mach-O")
+                target.chmod(0o700)
+            else:
+                target.chmod(0o600)
+    require(required <= seen, "helper archive must contain bin/system")
     return destination / "bin/system"
 
 
