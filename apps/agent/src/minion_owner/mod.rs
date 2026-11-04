@@ -383,6 +383,15 @@ impl Owner {
             (Want::Run, true, "suspended") => self.wake_workspace(env).await,
             (Want::Run, _, _) => {
                 let generation = env["generation"].as_i64().context("generation")?;
+                if !self
+                    .next_check
+                    .get(&key)
+                    .is_some_and(|at| Instant::now() < *at)
+                    && self.store.records.contains_key(&key)
+                    && self.poll_docker(&key, env).await?
+                {
+                    return Ok(());
+                }
                 let revision = env["providerRevision"]
                     .as_i64()
                     .map(|revision| (generation, revision));
@@ -391,9 +400,6 @@ impl Owner {
                         self.checked_provider_bindings.get(&key) != Some(&revision)
                     });
                 if self.check(&key, generation).await {
-                    if self.poll_docker(&key, env).await? {
-                        return Ok(());
-                    }
                     if providers_changed {
                         self.refresh_provider_bindings(env).await?;
                         if let Some(revision) = revision {
@@ -793,7 +799,9 @@ impl Owner {
                 .await?;
         }
         // A replacement sandbox continues the thread's code from its last checkpoint.
-        if let Some(thread) = binding.thread_id() {
+        if let Some(thread) = binding.thread_id()
+            && record.retained.get("workspaceTransferred") != Some(&Value::Bool(true))
+        {
             self.place_code_checkpoint(thread, &authority, name, id, &files, activation)
                 .await?;
         }

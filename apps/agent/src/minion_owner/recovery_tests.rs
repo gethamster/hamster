@@ -34,6 +34,8 @@ struct Scripted {
     delete_fails: Mutex<bool>,
     /// Files written into sandboxes: (guest path, bytes).
     uploads: Mutex<Vec<(String, Vec<u8>)>>,
+    docker_requests: Mutex<Vec<String>>,
+    transfer_fails: Mutex<bool>,
 }
 
 impl Scripted {
@@ -54,6 +56,27 @@ impl Scripted {
 
 #[async_trait::async_trait]
 impl Placement for Scripted {
+    async fn docker_requests(&self, _: &Authority, _: &str, _: &str) -> Result<Vec<String>> {
+        Ok(self.docker_requests.lock().unwrap().clone())
+    }
+    async fn transfer_workspace(
+        &self,
+        source: &Authority,
+        source_name: &str,
+        _: &str,
+        target: &Authority,
+        target_name: &str,
+        _: &str,
+    ) -> Result<()> {
+        ensure!(source.runtime == crate::openshell::runtime::Runtime::Standard);
+        ensure!(target.runtime == crate::openshell::runtime::Runtime::Docker);
+        self.log(format!("transfer {source_name} {target_name}"));
+        ensure!(!*self.transfer_fails.lock().unwrap(), "transfer failed");
+        Ok(())
+    }
+    async fn capture(&self, _: &Authority, _: &str, _: &str, _: Vec<String>) -> Result<Vec<u8>> {
+        Ok(b"openshell-kata-workspace/1\n".to_vec())
+    }
     async fn sync_providers(
         &self,
         _: &Authority,
@@ -928,4 +951,76 @@ async fn a_boot_without_a_checkpoint_fetches_and_uploads_nothing() {
     }
     assert!(h.sent("thread_code_checkpoint").await.is_empty());
     assert!(h.placement.uploads.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn docker_request_is_seen_even_after_the_minion_process_exits() {
+    use crate::openshell::runtime::Runtime;
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("lost", 200)]).await;
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.authority.as_mut().unwrap().runtime = Runtime::Standard;
+            record
+        })
+        .unwrap();
+    let request = uuid::Uuid::new_v4().to_string();
+    h.placement
+        .docker_requests
+        .lock()
+        .unwrap()
+        .push(request.clone());
+    h.owner.converge(&desired("run", "ready")).await.unwrap();
+    assert_eq!(h.sent("lost").await.len(), 1);
+    let source = h.owner.store.get(THREAD).unwrap();
+    assert_eq!(source.sandbox_id.as_deref(), Some(SANDBOX));
+    assert_eq!(
+        source.authority.as_ref().unwrap().runtime,
+        Runtime::Standard
+    );
+    assert_eq!(source.promotion.as_ref().unwrap().requests, [request]);
+    assert!(
+        h.placement.calls().is_empty(),
+        "detection must not replay a command"
+    );
+}
+
+#[tokio::test]
+async fn failed_docker_transfer_keeps_the_source_and_retries_the_same_target() {
+    use crate::openshell::runtime::Runtime;
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.authority.as_mut().unwrap().runtime = Runtime::Standard;
+            record.promotion = Some(state::Promotion {
+                target_name: "tm-thread1-4".into(),
+                target_id: None,
+                generation: 4,
+                requests: vec![uuid::Uuid::new_v4().to_string()],
+            });
+            record
+        })
+        .unwrap();
+    *h.placement.transfer_fails.lock().unwrap() = true;
+    assert!(h.owner.converge(&desired("run", "lost")).await.is_err());
+    let first = h.owner.store.get(THREAD).unwrap().clone();
+    assert_eq!(first.name, NAME);
+    assert_eq!(first.sandbox_id.as_deref(), Some(SANDBOX));
+    assert_eq!(first.authority.as_ref().unwrap().runtime, Runtime::Standard);
+    assert_eq!(
+        first.promotion.as_ref().unwrap().target_id.as_deref(),
+        Some("tm-thread1-4-id")
+    );
+    assert!(h.sent("activate").await.is_empty());
+    assert!(h.owner.converge(&desired("run", "lost")).await.is_err());
+    assert_eq!(
+        h.placement
+            .calls()
+            .iter()
+            .filter(|call| call.as_str() == "create tm-thread1-4")
+            .count(),
+        1
+    );
+    assert_eq!(h.owner.store.get(THREAD).unwrap(), &first);
 }
