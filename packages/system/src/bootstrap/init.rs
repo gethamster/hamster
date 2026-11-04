@@ -37,6 +37,7 @@ pub fn initialize(scope: &str, state: &Path) -> Result<Value> {
     initialize_selected(scope, state, None, offset::Profile::Docker)
 }
 
+#[cfg(test)]
 pub(crate) fn initialize_for_install(scope: &str, state: &Path, offset: u16) -> Result<Value> {
     initialize_selected(scope, state, Some(offset), offset::Profile::Docker)
 }

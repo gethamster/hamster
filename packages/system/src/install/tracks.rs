@@ -15,6 +15,7 @@ pub struct Selection {
     pub release: TrackRelease,
     pub target: String,
     pub manifest: Value,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub source: ReleaseSource,
 }
 
@@ -229,15 +230,8 @@ fn validate_forward(state: &Path, next: &Value) -> Result<()> {
     Ok(())
 }
 
-pub fn docker_target() -> Result<&'static str> {
-    match std::env::consts::ARCH {
-        "aarch64" => Ok("docker-linux-arm64"),
-        "x86_64" => Ok("docker-linux-x86_64"),
-        _ => anyhow::bail!("no supported Docker release target for this architecture"),
-    }
-}
-
 /// Distribution image identities must all be bound by the selected track.
+#[cfg(test)]
 pub fn validate_distribution(selection: &Selection, scope: &str) -> Result<()> {
     if selection
         .manifest
@@ -965,7 +959,7 @@ mod tests {
     }
 
     #[test]
-    fn studio_track_request_persists_while_manual_installation_is_held() -> Result<()> {
+    fn studio_track_request_does_not_update_a_frozen_docker_installation() -> Result<()> {
         use crate::update_settings::{Action, Request, Status};
         let state = tempfile::tempdir()?;
         let root = state.path().canonicalize()?;
@@ -991,13 +985,16 @@ mod tests {
             "--state-dir".into(),
             root.to_string_lossy().into_owned(),
         ])?;
-        assert_eq!(result["status"], "held");
-        assert_eq!(policy(&root)?["track"], "early-release");
-        assert_eq!(policy(&root)?["automatic"], false);
+        assert_eq!(result["status"], "frozen");
+        assert_eq!(result["message"], crate::install::DOCKER_RETIRED);
+        assert!(policy(&root)?.get("track").is_none());
         let status: Status =
             crate::update_settings::read(&dir, "status.json")?.context("status missing")?;
-        assert_eq!(status.track, Track::EarlyRelease);
-        assert!(status.installed_track.is_none());
+        assert_eq!(status.phase, "frozen");
+        assert_eq!(
+            status.error.as_deref(),
+            Some(crate::install::DOCKER_RETIRED)
+        );
         assert!(!dir.exists("request.json"));
         Ok(())
     }

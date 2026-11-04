@@ -90,7 +90,9 @@ revocation on the deployed immutable artifacts.
 ## Distribution profiles
 
 The `system` CLI owns artifact verification, installation state, and lifecycle
-operations. Its native, Docker, and cloud selectors choose recorded packaging;
+operations. Its native and cloud selectors choose recorded packaging. The Docker
+selector no longer installs or updates; an existing Docker installation stays on
+its current release and is told to reinstall natively.
 they do not transfer service authority or make all installed versions equivalent.
 Use [installation](install.md) for the supported command and upgrade contract.
 

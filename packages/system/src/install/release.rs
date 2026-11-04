@@ -1,20 +1,16 @@
-use super::{InstallOptions, PreparedInstall, ReleaseSource, archive};
-use crate::bootstrap::{init, runtime};
+#[cfg(test)]
+use super::ReleaseSource;
+use super::{InstallOptions, PreparedInstall, archive};
+#[cfg(test)]
+use crate::bootstrap::init;
+use crate::bootstrap::runtime;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::{Path, PathBuf},
-    process::Command,
-    time::Duration,
-};
+use std::{collections::BTreeMap, fs, path::Path, time::Duration};
+#[cfg(test)]
+use std::{path::PathBuf, process::Command};
 
-pub fn prepare(options: InstallOptions) -> Result<PreparedInstall> {
-    let selected = super::tracks::resolve(&options, super::tracks::docker_target()?)?;
-    prepare_selected(options, selected)
-}
-
+#[cfg(test)]
 pub(super) fn prepare_selected(
     mut options: InstallOptions,
     selected: Option<super::tracks::Selection>,
@@ -97,6 +93,7 @@ pub(super) fn prepare_selected(
     };
     Ok(prepared)
 }
+#[cfg(test)]
 pub(super) fn cache_asset(
     source: &ReleaseSource,
     asset: &str,
@@ -107,6 +104,7 @@ pub(super) fn cache_asset(
     cache_asset_with(source, asset, manifest, cache, downloads, download_asset)
 }
 
+#[cfg(test)]
 fn cache_asset_with(
     source: &ReleaseSource,
     asset: &str,
@@ -155,6 +153,7 @@ fn cache_asset_with(
     Ok(cached)
 }
 
+#[cfg(test)]
 fn download_asset(uri: &str, directory: &Path, asset: &str, limit: u64) -> Result<PathBuf> {
     download_asset_with(
         uri,
@@ -166,6 +165,7 @@ fn download_asset(uri: &str, directory: &Path, asset: &str, limit: u64) -> Resul
     )
 }
 
+#[cfg(test)]
 fn download_asset_with(
     uri: &str,
     directory: &Path,
@@ -195,6 +195,7 @@ fn download_asset_with(
 #[cfg(test)]
 #[path = "release_transport_tests.rs"]
 mod transport_tests;
+#[cfg(test)]
 fn fetch(source: &ReleaseSource, asset: &str, directory: &Path, limit: u64) -> Result<PathBuf> {
     safe_name(asset)?;
     match source {
@@ -239,6 +240,7 @@ fn fetch(source: &ReleaseSource, asset: &str, directory: &Path, limit: u64) -> R
     }
 }
 
+#[cfg(test)]
 fn download_public(uri: &str, directory: &Path, asset: &str, limit: u64) -> Result<PathBuf> {
     use std::io::{Read, Write};
     ensure!(
@@ -293,6 +295,7 @@ fn download_public(uri: &str, directory: &Path, asset: &str, limit: u64) -> Resu
     temporary.persist(&destination)?;
     Ok(destination)
 }
+#[cfg(test)]
 fn safe_name(name: &str) -> Result<()> {
     ensure!(
         !name.is_empty()
@@ -305,6 +308,7 @@ fn safe_name(name: &str) -> Result<()> {
     );
     Ok(())
 }
+#[cfg(test)]
 pub(super) fn validate_manifest(manifest: &Value) -> Result<()> {
     ensure!(
         manifest["schemaVersion"] == 1 && manifest["repository"] == "gethamster/system",
@@ -410,6 +414,7 @@ pub(super) fn selected_assets(
 ) -> Result<BTreeMap<String, Option<String>>> {
     selected_assets_for_features(manifest, scope, false)
 }
+#[cfg(test)]
 pub(super) fn selected_assets_for_features(
     manifest: &Value,
     scope: &str,

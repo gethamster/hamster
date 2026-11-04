@@ -29,6 +29,66 @@ fn parser_retains_explicit_install_options() {
     assert!(matches!(options.source, ReleaseSource::Directory(_)));
 }
 #[test]
+fn docker_install_is_refused_and_an_existing_one_stays_on_its_release() {
+    use std::os::unix::fs::PermissionsExt;
+    let refused = run(&["install".into(), "docker".into()]).unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("Docker installation is no longer available"),
+        "{refused:#}"
+    );
+    let state = tempfile::tempdir().unwrap();
+    let receipt =
+        json!({"schemaVersion":1,"scope":"local","ready":true,"portOffset":0,"profile":"docker"});
+    fs::write(
+        state.path().join("installation-profile.json"),
+        json!({"schemaVersion":1,"profile":"docker"}).to_string(),
+    )
+    .unwrap();
+    fs::write(state.path().join("installation.json"), receipt.to_string()).unwrap();
+    fs::set_permissions(
+        state.path().join("installation.json"),
+        fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    fs::set_permissions(
+        state.path().join("installation-profile.json"),
+        fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    let before = fs::read(state.path().join("installation.json")).unwrap();
+    let state_dir = state.path().display().to_string();
+    let again = run(&["install".into(), "--state-dir".into(), state_dir.clone()]).unwrap_err();
+    assert!(again.to_string().contains(DOCKER_RETIRED), "{again:#}");
+    assert_eq!(
+        fs::read(state.path().join("installation.json")).unwrap(),
+        before
+    );
+    fs::create_dir(state.path().join("data")).unwrap();
+    let report = reconcile(&[
+        "--scope".into(),
+        "local".into(),
+        "--state-dir".into(),
+        state_dir,
+    ])
+    .unwrap();
+    assert_eq!(report["status"], "frozen");
+    assert_eq!(report["updated"], false);
+    assert_eq!(report["message"], DOCKER_RETIRED);
+    let status: Value = serde_json::from_slice(
+        &fs::read(state.path().join("data/system-update/status.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(status["phase"], "frozen");
+    assert_eq!(status["error"], DOCKER_RETIRED);
+    assert_eq!(
+        fs::read(state.path().join("installation.json")).unwrap(),
+        before
+    );
+}
+
+#[test]
 fn rejects_unknown_options_and_invalid_scope() {
     assert!(parse(&["install", "--unknown", "x"].map(String::from)).is_err());
     assert!(parse(&["install", "--scope", "../other"].map(String::from)).is_err());

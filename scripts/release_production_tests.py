@@ -26,7 +26,9 @@ import release_tenant_setup
 import release_test_manager
 
 PRODUCER = 'gethamster/oss-system/.github/workflows/release-tracks.yml@refs/heads/main'
-TARGETS = {'kubernetes-linux-x86_64', 'docker-linux-arm64', 'local-darwin-arm64',
+# docker-linux-arm64 is retired. Existing signed catalogs may still list it until the
+# next publication; a new candidate must not.
+TARGETS = {'kubernetes-linux-x86_64', 'local-darwin-arm64',
            'local-linux-x86_64', 'standalone-linux-x86_64'}
 
 
@@ -819,7 +821,7 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
     baseline = stage == 'general-release' and 'baseline_repair' in record and not tenant_baseline
     require(baseline or stage in ('developer-preview', 'early-release'), 'Unsupported release test stage')
     require(set(record['source_entry']['targets']) == TARGETS
-            and set(record['entry']['targets']) == TARGETS, 'Complete five-target candidate required')
+            and set(record['entry']['targets']) == TARGETS, 'Complete four-target candidate required')
     preview_host_prefix = cohort_preview_prefix(record['digest'], config.get('preview_host_prefix', 'pv'))
     cohort_enrollment_descriptor(record, config)
     before = None if baseline else stable_selection(manager, config)

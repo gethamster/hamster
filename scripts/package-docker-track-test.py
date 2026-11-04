@@ -351,5 +351,12 @@ class ProducerTests(unittest.TestCase):
             producer.validate_metadata(invalid, selected, TARGET)
 
 
+class RetiredTargetTests(unittest.TestCase):
+    def test_command_refuses_to_write_a_new_docker_target(self):
+        with self.assertRaises(SystemExit) as raised:
+            producer.main()
+        self.assertIn('no longer a System release target', str(raised.exception))
+
+
 if __name__ == '__main__':
     unittest.main()

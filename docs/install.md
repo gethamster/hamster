@@ -29,11 +29,14 @@ version, or restarting. Preserve the exact selected catalog, platform, service
 identities, data, credentials, and unfinished operations when maintaining an
 existing installation.
 
-The retained interface accepts `native`, `docker`, or `cloud`. Its catalog
-selects the actual service set. Artifact verification and installation checks
-must pass for that selected profile; one platform's packages cannot substitute
-for another's. The portable path uses Git, GitHub CLI, Python, and gzip; a Docker
-catalog additionally requires Docker with Compose.
+The retained interface accepts `native` or `cloud`. `system install docker` is
+no longer available. An existing Docker installation keeps working on the release
+it already has: `start`, `stop`, and `status` still operate it, and `status`
+reports that Docker is no longer updated. Update checks and the background
+reconciler do not download a newer release. Reinstall with the native installer.
+Its catalog selects the actual service set. Artifact verification and installation
+checks must pass for that selected profile; one platform's packages cannot
+substitute for another's. The portable path uses Git, GitHub CLI, Python, and gzip.
 
 The following configuration and lifecycle instructions apply to those retained
 catalogs. Use their reviewed release and private state directory explicitly.
@@ -71,12 +74,10 @@ The configuration is a JSON object with string values and permissions `0600`:
 }
 ```
 
-For the Docker profile, add `"SYSTEM_CLICKSTACK_ENABLED": "1"` to this private
-configuration to enable ClickStack and its dedicated MongoDB container. The
-installer acquires MongoDB's pinned image archive from the same distribution.
-Omit the setting for the default eight containers, or use `"0"` to disable it.
-Only the strings `"0"` and `"1"` are accepted. Start retains the recorded choice;
-this setting does not change the native or legacy Docker composition.
+An existing Docker installation can still set `"SYSTEM_CLICKSTACK_ENABLED": "1"`
+in this private configuration for ClickStack and its MongoDB container. That
+does not update the installation to a newer release. Omit the setting, or use
+`"0"`, to leave ClickStack off. Only the strings `"0"` and `"1"` are accepted.
 
 Native System model configuration belongs to the selected agent package and its
 operator-owned execution route. OpenShell provides the execution environment;
@@ -180,6 +181,8 @@ GitHub releases use the existing `gh` authentication; local users do not need
 GCP credentials. See [native updates](native-updates.md) for offline mirrors,
 pinning, rollback, release production, and qualification requirements.
 
+Docker installations are frozen on their current release, so there is no Docker
+upgrade. The notes below describe an installation that is already running.
 Docker upgrades preserve conversations owned by an older authored agent revision:
 the original verified package, listener, and state remain available, while new
 conversations use the selected revision. Studio changes the connection transport
@@ -224,8 +227,9 @@ and source seeding refuses to overwrite uncommitted work.
 
 Cloud uses an explicit private configuration containing the stack and image lock;
 see [cloud setup](../distribution/cloud/README.md). Installation retains the
-existing production readiness gates. Existing installation receipts retain their
-Docker profile; selecting another profile requires a separate state directory.
+existing production readiness gates. An existing Docker receipt keeps that
+profile and is not updated; selecting another profile requires a separate state
+directory and a native install.
 
 Select the private distribution release for your platform. Publication requires
 its artifact and installation qualification to pass. Published 0.1.1 retains
