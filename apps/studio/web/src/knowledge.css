@@ -29,3 +29,7 @@
 .term-facts dt { color: var(--text-muted); }
 .term-facts dd { margin: 0; }
 .term-facts ul { margin: 0; padding-left: 1rem; }
+.term-anchors { margin: 0 0 var(--space-4); }
+.term-anchors h3 { font-size: var(--text-body); margin: 0 0 var(--space-2); }
+.term-anchors ul { margin: 0; padding-left: 1rem; }
+.term-anchors li[data-resolution="dangling"] code { text-decoration: line-through; }

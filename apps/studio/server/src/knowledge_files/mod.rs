@@ -322,6 +322,61 @@ pub async fn execute(
     execute_with_storage(state, grant, operation, args, &storage).await
 }
 
+/// The current graph of a project as one person may read it; empty before the
+/// first publication.
+pub(crate) async fn current_graph(
+    state: &AppState,
+    actor: Uuid,
+    project: Uuid,
+) -> AppResult<std::sync::Arc<graph::Graph>> {
+    let org: Uuid =
+        sqlx::query_scalar("SELECT org_id FROM resources WHERE id=$1 AND kind='project'")
+            .bind(project)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or(AppError::NotFound)?;
+    let authority = Authority {
+        actor_id: actor,
+        org_id: org,
+        project_id: project,
+        grant: None,
+        native: None,
+    };
+    if head(state, project).await?.is_none() {
+        authorize(state, &authority, "read").await?;
+        return Ok(std::sync::Arc::new(graph::Graph::build(
+            Uuid::nil(),
+            Vec::new(),
+        )));
+    }
+    retrieval::graph_at(state, &authority, None, &Storage::configured()?).await
+}
+
+/// The complete current graph System reads for vocabulary learning: every file at
+/// the head revision, with no person's view applied. Never returned to a caller.
+pub(crate) async fn system_graph(
+    state: &AppState,
+    project: Uuid,
+) -> AppResult<std::sync::Arc<graph::Graph>> {
+    let Some(revision) = head(state, project).await? else {
+        return Ok(std::sync::Arc::new(graph::Graph::build(
+            Uuid::nil(),
+            Vec::new(),
+        )));
+    };
+    let snapshot = load_unchecked(state, project, Some(revision), &Storage::configured()?).await?;
+    Ok(graph::cached(project, revision, || {
+        graph::Graph::build(
+            revision,
+            snapshot
+                .files
+                .iter()
+                .map(|(id, path, content, _)| (*id, path.clone(), content.clone()))
+                .collect(),
+        )
+    }))
+}
+
 /// Trusted identity supplied by either the existing grant boundary or native context.
 struct Authority<'a> {
     actor_id: Uuid,

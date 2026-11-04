@@ -240,6 +240,7 @@ pub fn named_terms(graph: &Graph, text: &str) -> Vec<(Uuid, String, Via)> {
 }
 
 /// Selects required guidance for work starting at `seeds`, without request text.
+#[cfg(test)]
 pub fn select(
     graph: &Graph,
     seeds: &[Seed],

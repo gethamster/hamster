@@ -23,6 +23,7 @@ mod telemetry_http;
 pub mod telemetry_investigation;
 pub mod telemetry_scheduler;
 pub mod variables;
+pub mod vocabulary;
 pub mod webhooks;
 pub mod workspace;
 
@@ -97,6 +98,7 @@ pub fn router(state: AppState) -> Router {
         .merge(managed_releases::router())
         .merge(telemetry::router())
         .merge(knowledge_files::router())
+        .merge(vocabulary::router())
         .merge(team_work::minion::router())
         .merge(team_work::oauth_vault::router())
         .merge(integrations::router())
