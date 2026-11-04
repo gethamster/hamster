@@ -8,7 +8,7 @@ import { PanelAddAction } from './components/PanelAddAction';
 import { PillPicker } from './components/PillPicker';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
-import { deleteVariable, loadVariables, saveVariable, type ProjectVariable, type VariableConsumer, type VariableInput } from './variables';
+import { deleteVariable, loadVariables, saveVariable, saveDeliveryVariableEnvironment, type DeliveryVariableEnvironment, type ProjectVariable, type VariableConsumer, type VariableInput } from './variables';
 
 const consumers: { value: VariableConsumer; label: string }[] = [
   { value: 'delivery', label: 'Delivery' }, { value: 'build', label: 'Build' },
@@ -32,6 +32,8 @@ export function ProjectVariables({ orgId, projectId }: { orgId: string; projectI
 
 function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
   const [records, setRecords] = useState<ProjectVariable[] | null>(null);
+  const [deliveryEnvironment, setDeliveryEnvironment] = useState<DeliveryVariableEnvironment | null>(null);
+  const [environmentName, setEnvironmentName] = useState('');
   const [form, setForm] = useState<VariableInput | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -40,7 +42,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
   useEffect(() => {
     mounted.current = true;
     const controller = new AbortController();
-    loadVariables(orgId, projectId, controller.signal).then(data => { if (mounted.current) setRecords(data.variables); })
+    loadVariables(orgId, projectId, controller.signal).then(data => { if (mounted.current) { setRecords(data.variables); setDeliveryEnvironment(data.deliveryEnvironment); setEnvironmentName(data.deliveryEnvironment.name); } })
       .catch(failure => { if (!controller.signal.aborted) setError((failure as Error).message); });
     return () => { mounted.current = false; controller.abort(); };
   }, [orgId, projectId]);
@@ -67,6 +69,17 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
     if (mounted.current) setRecords(current => current?.filter(item => item.id !== record.id) ?? []);
   }
   return <div className="grid gap-4" aria-busy={busy}>
+    {deliveryEnvironment && <form className="grid gap-2" onSubmit={event => { event.preventDefault(); void act(async () => {
+      const saved = await saveDeliveryVariableEnvironment(orgId, projectId, environmentName, deliveryEnvironment.revision);
+      if (mounted.current) { setDeliveryEnvironment(saved); setEnvironmentName(saved.name); }
+    }, 'Delivery environment saved.'); }}>
+      <label className="grid gap-1 text-sm">Delivery environment<Input value={environmentName} placeholder="Project default"
+        maxLength={128} pattern="[a-zA-Z0-9_.-]*" disabled={busy} list={`delivery-environments-${projectId}`}
+        onChange={event => setEnvironmentName(event.target.value)} /></label>
+      <datalist id={`delivery-environments-${projectId}`}>{[...new Set(records?.map(record => record.environment).filter(Boolean) ?? [])].sort().map(name => <option key={name} value={name} />)}</datalist>
+      <p className="text-sm text-muted-foreground">Used when a new delivery environment starts. Leave empty for project defaults. Values in the selected environment override defaults by name.</p>
+      <div><Button type="submit" size="sm" disabled={busy || environmentName === deliveryEnvironment.name}>Save environment</Button></div>
+    </form>}
     <PanelAddAction label="Add variable" open={form !== null} disabled={busy} onToggle={() => form ? setForm(null) : begin()} />
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
