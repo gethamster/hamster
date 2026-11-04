@@ -17,10 +17,11 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 RUST_IMAGE = 'rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e'
+WEB_IMAGE = 'node:24.13.1-bookworm-slim@sha256:a81a03dd965b4052269a57fac857004022b522a4bf06e7a739e25e18bce45af2'
 DISTROLESS_IMAGE = 'gcr.io/distroless/cc-debian12@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f'
 RUST_SERVICE_ARGS = ['--build-arg=BUILD_IMAGE=' + RUST_IMAGE, '--build-arg=RUNTIME_IMAGE=' + DISTROLESS_IMAGE]
 SETS = {
-    'tenant': ['studio', 'sandbox-access'],
+    'tenant': ['studio', 'sandbox-access', 'sandbox-preview'],
     'native': ['agent', 'thread-minion', 'team-workspace'],
     'model-broker': ['model-broker'],
 }
@@ -51,6 +52,7 @@ def images(commit, models):
     return {
         'studio': ('platform-studio', 'repository', ['--file=apps/studio/Dockerfile']),
         'sandbox-access': ('sandbox-access', 'repository', ['--file=packages/sandbox-access/Dockerfile', *RUST_SERVICE_ARGS]),
+        'sandbox-preview': ('sandbox-preview', 'repository', ['--file=packages/sandbox-preview/Dockerfile', '--build-arg=WEB_BUILD_IMAGE=' + WEB_IMAGE, *RUST_SERVICE_ARGS]),
         'model-broker': ('model-broker', 'repository', ['--file=packages/model-broker/Dockerfile', *RUST_SERVICE_ARGS]),
         'agent': ('native-agent', 'bundles', ['--target=runtime', *native, '--build-arg=EXECUTION_PROFILE=studio',
                                              '--build-arg=SANDBOX_BACKEND=openshell',
