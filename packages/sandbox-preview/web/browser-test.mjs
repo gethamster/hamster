@@ -22,7 +22,7 @@ try{
   const page=await context.newPage();page.on('pageerror',error=>failures.push(error.message));
   page.on('console',message=>{if(message.type()==='error')failures.push(message.text().slice(0,1000));});
   await page.goto('https://tenant-a.tryhamster.dev/sandbox-previews');
-  try{await page.getByLabel('Conversation',{exact:true}).selectOption(fixture.conversation,{timeout:10000});}
+  try{await page.getByRole('combobox',{name:'Conversation',exact:true}).getByText('System work',{exact:true}).waitFor({timeout:10000});}
   catch(error){throw new Error(`Control UI failed: ${JSON.stringify({errors:failures,text:(await page.locator('body').innerText()).slice(0,1000)})}`,{cause:error});}
   await page.getByLabel('Sandbox',{exact:true}).fill('system-work');
   const previewPromise=context.waitForEvent('page');
