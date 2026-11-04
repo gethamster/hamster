@@ -343,7 +343,8 @@ async fn file_at(
 }
 
 /// Undo one feed entry: restore the term as it was before, or retire a term the change
-/// created, and suppress the change's wording and evidence.
+/// created, and suppress the change's wording and evidence. A merge changed two terms in
+/// one revision, so undoing either side restores both.
 pub async fn undo(
     state: &AppState,
     org: Uuid,
@@ -352,7 +353,7 @@ pub async fn undo(
     change: Uuid,
 ) -> AppResult<Value> {
     let mut tx = state.pool.begin().await?;
-    let row = sqlx::query("SELECT term_id,operation,summary,evidence_refs,before_revision,revision,undone_at FROM vocabulary_changes WHERE id=$1 AND project_id=$2 FOR UPDATE")
+    let row = sqlx::query("SELECT operation,revision,undone_at FROM vocabulary_changes WHERE id=$1 AND project_id=$2 FOR UPDATE")
         .bind(change).bind(project).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
     if row
         .get::<Option<chrono::DateTime<chrono::Utc>>, _>("undone_at")
@@ -360,95 +361,44 @@ pub async fn undo(
     {
         return Err(AppError::Conflict("This change was already undone.".into()));
     }
-    let term: Uuid = row.get("term_id");
     let operation: String = row.get("operation");
-    let summary: Value = row.get("summary");
-    let evidence: Vec<String> = row.get("evidence_refs");
-    let before: Option<Uuid> = row.get("before_revision");
-    let head = knowledge_files::head(state, project).await?;
-    let current = file_at(state, project, head.ok_or(AppError::NotFound)?, term)
+    let revision: Option<Uuid> = row.get("revision");
+    let rows = sqlx::query("SELECT id,term_id,summary,evidence_refs,before_revision FROM vocabulary_changes WHERE project_id=$1 AND undone_at IS NULL AND (id=$2 OR ($3 AND operation='merge' AND revision=$4)) ORDER BY id FOR UPDATE")
+        .bind(project).bind(change).bind(operation == "merge").bind(revision)
+        .fetch_all(&mut *tx).await?;
+    let head = knowledge_files::head(state, project)
         .await?
         .ok_or(AppError::NotFound)?;
-    let earlier = match before {
-        Some(before) => file_at(state, project, before, term).await?,
-        None => None,
-    };
     let note = "Undone by a person from the Vocabulary changed feed.";
-    let (content, restored) = match earlier {
-        Some((_, previous)) => (previous, true),
-        None => {
-            // The change created the term: retire it, keeping its bytes as history.
-            let concept = okf::parse(&current.1).map_err(|m| AppError::Invalid(m.into()))?;
-            let spec = concept
-                .term
-                .ok_or_else(|| AppError::Invalid("Not a term.".into()))?;
-            (
-                render(Render {
-                    id: term,
-                    previous: Some(&current.1),
-                    spec: &spec,
-                    status: Status::Retired,
-                    sources: &[],
-                    note,
-                    capture_id: None,
-                })?,
-                false,
-            )
-        }
-    };
-    // Restoring an earlier file re-records it under System acceptance.
-    let content = if restored {
-        let concept = okf::parse(&content).map_err(|m| AppError::Invalid(m.into()))?;
-        match (concept.status, concept.term) {
-            (Some(Status::Accepted | Status::Retired), _) => content,
-            (_, Some(spec)) => render(Render {
-                id: term,
-                previous: Some(&content),
-                spec: &spec,
-                status: Status::Accepted,
-                sources: &[],
-                note,
-                capture_id: None,
-            })?,
-            _ => {
-                return Err(AppError::Invalid(
-                    "The earlier version is not a term.".into(),
-                ));
-            }
-        }
-    } else {
-        content
-    };
-    let names = summary["names"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect::<Vec<_>>()
-        .join(" ");
-    let wording_text = if names.is_empty() {
-        summary["preferred"].as_str().unwrap_or("").to_owned()
-    } else {
-        names
-    };
-    suppress(
-        &mut tx,
-        org,
-        project,
-        Some(term),
-        "undo",
-        &wording(&wording_text),
-        &evidence,
-        actor,
-    )
-    .await?;
-    let applied = Applied {
-        term,
-        operation: "undo",
-        origin: Origin::Human,
-        summary: json!({"undid":change,"operation":operation,"names":summary["names"]}),
-        evidence_refs: Vec::new(),
-    };
+    let mut files = Vec::new();
+    let mut applied = Vec::new();
+    for row in &rows {
+        let id: Uuid = row.get("id");
+        let term: Uuid = row.get("term_id");
+        let summary: Value = row.get("summary");
+        let evidence: Vec<String> = row.get("evidence_refs");
+        let (path, content) =
+            restoration(state, project, head, term, row.get("before_revision"), note).await?;
+        suppress(
+            &mut tx,
+            org,
+            project,
+            Some(term),
+            "undo",
+            &wording(&undone_wording(&summary)),
+            &evidence,
+            actor,
+        )
+        .await?;
+        files.push((term, path, content));
+        applied.push(Applied {
+            term,
+            operation: "undo",
+            origin: Origin::Human,
+            summary: json!({"undid":id,"operation":operation,"names":summary["names"]}),
+            evidence_refs: Vec::new(),
+        });
+    }
     let revision = apply(
         state,
         &mut tx,
@@ -456,20 +406,92 @@ pub async fn undo(
         project,
         None,
         actor,
-        head,
+        Some(head),
         &format!("vocabulary-undo:{change}"),
         note,
-        vec![(term, current.0, content)],
-        std::slice::from_ref(&applied),
+        files,
+        &applied,
     )
     .await?;
-    sqlx::query("UPDATE vocabulary_changes SET undone_at=now(),undone_by=$2 WHERE id=$1")
-        .bind(change)
+    let ids: Vec<Uuid> = rows.iter().map(|r| r.get("id")).collect();
+    sqlx::query("UPDATE vocabulary_changes SET undone_at=now(),undone_by=$2 WHERE id=ANY($1)")
+        .bind(&ids)
         .bind(actor)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(json!({"undone":change,"term":term,"revision":revision}))
+    Ok(json!({"undone":ids,"term":applied.first().map(|a| a.term),"revision":revision}))
+}
+
+/// The names a change introduced, or its preferred name when it introduced none.
+fn undone_wording(summary: &Value) -> String {
+    let names = summary["names"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(" ");
+    if names.is_empty() {
+        summary["preferred"].as_str().unwrap_or("").to_owned()
+    } else {
+        names
+    }
+}
+
+/// A term's file as it was before a change, re-recorded under System acceptance, or the
+/// current file retired when the change created the term.
+async fn restoration(
+    state: &AppState,
+    project: Uuid,
+    head: Uuid,
+    term: Uuid,
+    before: Option<Uuid>,
+    note: &str,
+) -> AppResult<(String, String)> {
+    let current = file_at(state, project, head, term)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let earlier = match before {
+        Some(before) => file_at(state, project, before, term).await?,
+        None => None,
+    };
+    let Some((_, previous)) = earlier else {
+        // The change created the term: retire it, keeping its bytes as history.
+        let concept = okf::parse(&current.1).map_err(|m| AppError::Invalid(m.into()))?;
+        let spec = concept
+            .term
+            .ok_or_else(|| AppError::Invalid("Not a term.".into()))?;
+        let content = render(Render {
+            id: term,
+            previous: Some(&current.1),
+            spec: &spec,
+            status: Status::Retired,
+            sources: &[],
+            note,
+            capture_id: None,
+        })?;
+        return Ok((current.0, content));
+    };
+    let concept = okf::parse(&previous).map_err(|m| AppError::Invalid(m.into()))?;
+    let content = match (concept.status, concept.term) {
+        (Some(Status::Accepted | Status::Retired), _) => previous,
+        (_, Some(spec)) => render(Render {
+            id: term,
+            previous: Some(&previous),
+            spec: &spec,
+            status: Status::Accepted,
+            sources: &[],
+            note,
+            capture_id: None,
+        })?,
+        _ => {
+            return Err(AppError::Invalid(
+                "The earlier version is not a term.".into(),
+            ));
+        }
+    };
+    Ok((current.0, content))
 }
 
 /// "Not a term": retire it and never learn its names again from the same evidence.
