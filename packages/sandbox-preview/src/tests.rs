@@ -643,11 +643,12 @@ async fn changing_owner_generation_revokes_an_existing_preview() {
         .await
         .expect("request");
     assert_eq!(response.status(), StatusCode::OK);
-    let mut changed = f.backend.owner.lock().expect("owner");
-    let binding = changed.as_mut().expect("binding");
-    binding.binding_id = Uuid::new_v4();
-    binding.generation += 1;
-    drop(changed);
+    {
+        let mut changed = f.backend.owner.lock().expect("owner");
+        let binding = changed.as_mut().expect("binding");
+        binding.binding_id = Uuid::new_v4();
+        binding.generation += 1;
+    }
     let response = public_router(f.app.clone())
         .oneshot(guest_request(&host, &cookie, "/"))
         .await
