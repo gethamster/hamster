@@ -59,10 +59,14 @@ async fn overview(
             json!({"available":false,"configuration":null,"builds":[]}),
         ));
     };
-    let (configuration, builds) =
-        tokio::try_join!(client.get("configuration"), client.get("builds"))?;
+    let (configuration, builds, capabilities, source) = tokio::try_join!(
+        client.get("configuration"),
+        client.get("builds"),
+        client.get("capabilities"),
+        selected_source(&state, org, project)
+    )?;
     Ok(Json(
-        json!({"available":true,"configuration":projection(&configuration),"builds":builds}),
+        json!({"available":true,"configuration":projection(&configuration),"builds":builds,"source":source,"publicationAvailable":capabilities["publication"]==true}),
     ))
 }
 
@@ -91,6 +95,17 @@ async fn client_for(
         (None, None) => client::Client::configured(org, &org.to_string(), &project.to_string()),
         _ => Ok(None),
     }
+}
+
+async fn selected_source(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Option<Value>> {
+    let rows: Vec<(i64,String,String)> = sqlx::query_as("SELECT repository_id,full_name,COALESCE(base_branch,default_branch) FROM project_repositories WHERE project_id=$1 AND org_id=$2 AND NOT EXISTS(SELECT 1 FROM our_git_repositories WHERE project_id=$1 AND selected) ORDER BY repository_id LIMIT 2")
+        .bind(project).bind(org).fetch_all(&state.pool).await?;
+    Ok(match rows.as_slice() {
+        [(id, name, branch)] => Some(
+            json!({"provider":"github","repositoryId":id.to_string(),"name":name,"branch":branch,"remote":format!("https://github.com/{name}.git")}),
+        ),
+        _ => None,
+    })
 }
 
 fn projection(configuration: &Value) -> Value {

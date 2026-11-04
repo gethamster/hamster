@@ -16,3 +16,5 @@ The server is a standalone Cargo project in `server/`, with its original lockfil
 Run `./scripts/check.sh --qualify` only with an isolated migrated scratch PostgreSQL database (`TEST_DATABASE_URL`) and an isolated loopback Studio process (`STUDIO_PUBLIC_ORIGIN`, `STUDIO_SMOKE_TOKEN`, and matching `STUDIO_SMOKE_BASE`). This mode runs serialized PostgreSQL regression tests, the real browser smoke, and concurrent document/checkpoint/revocation checks. It does not replace Google-login or native-agent-to-release qualification.
 
 The supported migration qualification excludes the exact manually staged Slack outreach fixture `postgres_teammate_question_preserves_author_executor_and_revocation`: Slack/email integrations are explicitly deferred. Its original source remains available for later provider qualification. All other PostgreSQL regression fixtures remain included.
+
+Managed build setup and private service wiring: [Managed Releases](docs/managed-releases.md).
