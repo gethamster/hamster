@@ -84,6 +84,7 @@ export function GitHubOrganization({ orgId }: { orgId: string }) {
   const selected = (project: string) => data?.projectRepositories.filter(r => r.projectId === project) ?? [];
   const installation = (ids: number[]) => data?.repositories.find(r => ids.includes(r.id))?.installationId;
   function edit(project: string) {
+    setError('');
     setEditing(project); setChosen(selected(project).map(r => r.id));
     setBranches(Object.fromEntries(selected(project).map(r => [r.id,r.baseBranch ?? r.defaultBranch])));
   }
@@ -150,7 +151,7 @@ export function GitHubOrganization({ orgId }: { orgId: string }) {
               </fieldset>
               <p className="text-xs text-muted-foreground">Repositories for one project come from one GitHub account.</p>
               <p className="text-xs text-muted-foreground">New thread repositories start from the selected base branch.</p>
-              <div className="flex gap-2"><Button size="sm" type="submit" disabled={busy}>Save</Button><Button size="sm" variant="ghost" type="button" onClick={() => setEditing(null)}>Cancel</Button></div>
+              <div className="flex gap-2"><Button size="sm" type="submit" disabled={busy}>Save</Button><Button size="sm" variant="ghost" type="button" onClick={() => {setEditing(null);setError('');}}>Cancel</Button></div>
             </form>}
           </DetailRow>;
         })}</DividedList>

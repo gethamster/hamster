@@ -37,6 +37,7 @@ try{
   await page.getByRole('alert').waitFor();
   assert.equal(selections[0].baseBranch,'release/preview');
   await page.getByRole('button',{name:'Cancel',exact:true}).click();
+  assert.equal(await page.getByRole('alert').count(),0);
   await page.getByText('example/repo: release/preview',{exact:true}).waitFor();
   await page.setViewportSize({width:390,height:844});
   await page.getByRole('heading',{name:'Source',exact:true}).waitFor();
