@@ -176,6 +176,8 @@ impl Remote {
                 .ok_or_else(|| anyhow::anyhow!("network admission missing"))?,
         )
         .await?;
+        super::promotion::thaw_pending(&self.config, &self.name, self.id().await?, self.rpc()?)
+            .await?;
         // This checks the guest API version for compatibility, not isolation.
         self.helper_ready
             .get_or_try_init(|| self.verify_helper())

@@ -20,6 +20,8 @@ struct Observed {
     thaws: AtomicUsize,
     fail_create: AtomicBool,
     fail_import: AtomicBool,
+    source_completed: AtomicBool,
+    source_starts: AtomicUsize,
 }
 #[derive(Clone)]
 struct Gateway(Arc<Observed>);
@@ -55,6 +57,11 @@ impl tower::Service<http::Request<tonic::body::Body>> for Gateway {
             if path.ends_with("/DeleteSandbox") {
                 return Ok(tonic::server::Grpc::new(tonic_prost::ProstCodec::default())
                     .unary(Delete(state), request)
+                    .await);
+            }
+            if path.ends_with("/StartSandbox") {
+                return Ok(tonic::server::Grpc::new(tonic_prost::ProstCodec::default())
+                    .unary(Start(state), request)
                     .await);
             }
             if path.ends_with("/StopSandbox") {
@@ -115,7 +122,32 @@ impl tonic::server::UnaryService<wire::Get> for Get {
         if self.0.deleted.lock().unwrap().contains(&name) {
             return std::future::ready(Err(Status::not_found("deleted")));
         }
-        std::future::ready(Ok(Response::new(sandbox(name, runtime))))
+        let mut response = sandbox(name.clone(), runtime);
+        if name == "source" && self.0.source_completed.load(Ordering::SeqCst) {
+            response
+                .sandbox
+                .as_mut()
+                .unwrap()
+                .status
+                .as_mut()
+                .unwrap()
+                .phase = 9;
+        }
+        std::future::ready(Ok(Response::new(response)))
+    }
+}
+struct Start(Arc<Observed>);
+impl tonic::server::UnaryService<wire::Lifecycle> for Start {
+    type Response = wire::SandboxResponse;
+    type Future = std::future::Ready<Result<Response<Self::Response>, Status>>;
+    fn call(&mut self, request: Request<wire::Lifecycle>) -> Self::Future {
+        assert_eq!(request.get_ref().name, "source");
+        self.0.source_completed.store(false, Ordering::SeqCst);
+        self.0.source_starts.fetch_add(1, Ordering::SeqCst);
+        std::future::ready(Ok(Response::new(sandbox(
+            "source".into(),
+            Runtime::Standard,
+        ))))
     }
 }
 struct Delete(Arc<Observed>);
@@ -195,6 +227,10 @@ impl tonic::server::StreamingService<wire::Input> for Exec {
                         &json!({"version":1,"capability":"docker","command_id":start.command[2]}),
                     )
                     .unwrap(),
+                    Some("quiesce-export") => {
+                        state.source_completed.store(true, Ordering::SeqCst);
+                        b"deterministic-workspace-tar".to_vec()
+                    }
                     Some("export") => b"deterministic-workspace-tar".to_vec(),
                     Some("import") => {
                         state.imports.fetch_add(1, Ordering::SeqCst);
@@ -316,6 +352,8 @@ async fn unknown_create_and_failed_transfer_reuse_the_same_destination() {
     assert!(source.request(&command).await.is_err());
     assert!(source.state.active.get().is_none());
     assert_eq!(observed.thaws.load(Ordering::SeqCst), 1);
+    assert_eq!(observed.source_starts.load(Ordering::SeqCst), 1);
+    assert!(!observed.source_completed.load(Ordering::SeqCst));
     assert!(source.request(&command).await.unwrap());
     assert_eq!(observed.creates.load(Ordering::SeqCst), 1);
     assert_eq!(observed.imports.load(Ordering::SeqCst), 2);
