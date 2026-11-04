@@ -8,6 +8,7 @@ pub mod github;
 pub mod integrations;
 pub mod intelligence;
 pub mod knowledge_files;
+pub mod managed_releases;
 pub mod model_access;
 pub mod provider_models;
 pub mod providers;
@@ -91,6 +92,7 @@ pub fn router(state: AppState) -> Router {
         .merge(github::router())
         .merge(source::router())
         .merge(variables::router())
+        .merge(managed_releases::router())
         .merge(telemetry::router())
         .merge(knowledge_files::router())
         .merge(team_work::minion::router())
