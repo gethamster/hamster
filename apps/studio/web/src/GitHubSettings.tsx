@@ -41,7 +41,7 @@ export function GitHubAccount() {
   }, []);
   const refresh = async () => { const next = await loadGitHubAccount(); if (mounted.current) setData(next); };
   return <section aria-label="GitHub account" className="grid gap-5" aria-busy={busy}>
-    <PanelContentHeader title="GitHub" />
+    <PanelContentHeader title="Source" />
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
@@ -94,8 +94,8 @@ export function GitHubOrganization({ orgId }: { orgId: string }) {
     await refresh();
   }
 
-  return <section aria-label="GitHub" className="grid gap-5" aria-busy={busy}>
-    <PanelContentHeader title="GitHub" actions={<Button variant="ghost" size="icon-sm" aria-label="Refresh GitHub" disabled={busy} onClick={() => void act(() => refresh())}><RefreshCw size={16} /></Button>} />
+  return <section aria-label="Source" className="grid gap-5" aria-busy={busy}>
+    <PanelContentHeader title="Source" actions={<Button variant="ghost" size="icon-sm" aria-label="Refresh GitHub" disabled={busy} onClick={() => void act(() => refresh())}><RefreshCw size={16} /></Button>} />
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
