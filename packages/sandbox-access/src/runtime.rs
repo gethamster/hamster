@@ -2,17 +2,12 @@
 use serde::{Deserialize, Serialize};
 
 /// A capability class, never a caller-supplied compute driver or URL.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Runtime {
     Standard,
+    #[default]
     Docker,
-}
-
-impl Default for Runtime {
-    fn default() -> Self {
-        Self::Docker
-    }
 }
 
 impl Runtime {
@@ -62,21 +57,34 @@ mod tests {
 
     #[test]
     fn routing_survives_restart_and_rejects_changed_create_intents() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = crate::store::Store::open(directory.path()).unwrap();
+        let directory = tempfile::tempdir().expect("valid runtime test fixture");
+        let store =
+            crate::store::Store::open(directory.path()).expect("valid runtime test fixture");
         let route = Route {
             runtime: Runtime::Standard,
             creation_operation: uuid::Uuid::new_v4().to_string(),
         };
-        store.pin_route("tenant-a", "sandbox-a", &route).unwrap();
+        store
+            .pin_route("tenant-a", "sandbox-a", &route)
+            .expect("valid runtime test fixture");
         drop(store);
-        let store = crate::store::Store::open(directory.path()).unwrap();
+        let store =
+            crate::store::Store::open(directory.path()).expect("valid runtime test fixture");
         assert_eq!(
-            store.route("tenant-a", "sandbox-a").unwrap(),
+            store
+                .route("tenant-a", "sandbox-a")
+                .expect("valid runtime test fixture"),
             Some(route.clone())
         );
-        assert_eq!(store.route("tenant-b", "sandbox-a").unwrap(), None);
-        store.pin_route("tenant-a", "sandbox-a", &route).unwrap();
+        assert_eq!(
+            store
+                .route("tenant-b", "sandbox-a")
+                .expect("valid runtime test fixture"),
+            None
+        );
+        store
+            .pin_route("tenant-a", "sandbox-a", &route)
+            .expect("valid runtime test fixture");
         let changed = Route {
             runtime: Runtime::Docker,
             ..route.clone()

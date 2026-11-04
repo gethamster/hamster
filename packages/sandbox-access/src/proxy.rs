@@ -760,7 +760,10 @@ mod runtime_tests {
             project_placements: Vec::new(),
         });
         app.config = std::sync::Arc::new(config);
-        let binding = app.store.prepare("tenant-a").unwrap();
+        let binding = app
+            .store
+            .prepare("tenant-a")
+            .expect("valid runtime test fixture");
         let id = uuid::Uuid::new_v4();
         let mut operation = Operation {
             action: "create",
@@ -772,23 +775,27 @@ mod runtime_tests {
             workload_template: None,
         };
         assert_eq!(
-            select_runtime(&app, &binding, &operation, None, id).unwrap(),
+            select_runtime(&app, &binding, &operation, None, id)
+                .expect("valid runtime test fixture"),
             Runtime::Standard
         );
         assert_eq!(
-            select_runtime(&app, &binding, &operation, Some(Runtime::Standard), id).unwrap(),
+            select_runtime(&app, &binding, &operation, Some(Runtime::Standard), id)
+                .expect("valid runtime test fixture"),
             Runtime::Standard
         );
         assert!(select_runtime(&app, &binding, &operation, Some(Runtime::Docker), id).is_err());
         operation.method = "GetSandbox".into();
         operation.action = "read";
         assert_eq!(
-            select_runtime(&app, &binding, &operation, None, id).unwrap(),
+            select_runtime(&app, &binding, &operation, None, id)
+                .expect("valid runtime test fixture"),
             Runtime::Standard
         );
         operation.sandbox_ref = "legacy-session".into();
         assert_eq!(
-            select_runtime(&app, &binding, &operation, None, id).unwrap(),
+            select_runtime(&app, &binding, &operation, None, id)
+                .expect("valid runtime test fixture"),
             Runtime::Docker
         );
     }

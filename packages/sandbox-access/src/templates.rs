@@ -372,7 +372,11 @@ mod tests {
     #[tokio::test]
     async fn normal_hosted_templates_pin_only_standard_workers() {
         let fixture = crate::test_fixture::fixture().await;
-        let binding = fixture.app.store.prepare("tenant-a").unwrap();
+        let binding = fixture
+            .app
+            .store
+            .prepare("tenant-a")
+            .expect("valid runtime test fixture");
         let mut config = (*fixture.app.config).clone();
         let docker = configured_target(
             &config,
@@ -381,7 +385,13 @@ mod tests {
             &config.sandbox_image,
             config.sandbox_resource_profile,
         );
-        assert!(docker.spec.unwrap().driver_config.is_none());
+        assert!(
+            docker
+                .spec
+                .expect("valid runtime test fixture")
+                .driver_config
+                .is_none()
+        );
         config.selected_runtime = crate::runtime::Runtime::Standard;
         let target = configured_target(
             &config,
@@ -390,7 +400,11 @@ mod tests {
             &config.sandbox_image,
             config.sandbox_resource_profile,
         );
-        let envelope = target.spec.unwrap().driver_config.unwrap();
+        let envelope = target
+            .spec
+            .expect("valid runtime test fixture")
+            .driver_config
+            .expect("valid runtime test fixture");
         assert_eq!(envelope.fields.len(), 1);
         assert!(envelope.fields.contains_key("kubernetes"));
         config.deployment_profile = crate::config::DeploymentProfile::Standalone;
@@ -401,7 +415,13 @@ mod tests {
             &config.sandbox_image,
             config.sandbox_resource_profile,
         );
-        assert!(local.spec.unwrap().driver_config.is_none());
+        assert!(
+            local
+                .spec
+                .expect("valid runtime test fixture")
+                .driver_config
+                .is_none()
+        );
     }
 
     #[tokio::test]

@@ -280,10 +280,10 @@ async fn enroll_runtime(
     tenant: &str,
     replaced_owner: Option<&str>,
 ) -> Result<String, ApiError> {
-    let mut client = admin_client(&app).await?;
+    let mut client = admin_client(app).await?;
     let existing = client
         .get_workspace(request(
-            &app,
+            app,
             GetWorkspaceRequest {
                 name: binding.workspace_id.clone(),
             },
@@ -294,7 +294,7 @@ async fn enroll_runtime(
         Err(error) if error.code() == tonic::Code::NotFound => {
             client
                 .create_workspace(request(
-                    &app,
+                    app,
                     CreateWorkspaceRequest {
                         name: binding.workspace_id.clone(),
                         labels: HashMap::from([
@@ -325,7 +325,7 @@ async fn enroll_runtime(
     }
     ensure_members(
         &mut client,
-        &binding,
+        binding,
         app.config.policy_broker(),
         app.config.deployment_profile,
         replaced_owner,
@@ -383,14 +383,14 @@ pub async fn remove(
 }
 
 async fn remove_runtime(app: &App, binding: &Binding, cascade: bool) -> Result<(), ApiError> {
-    let mut client = admin_client(&app).await?;
-    membership::verify_removal(&mut client, &binding, app.config.deployment_profile).await?;
+    let mut client = admin_client(app).await?;
+    membership::verify_removal(&mut client, binding, app.config.deployment_profile).await?;
     if cascade {
-        membership::remove_members(&mut client, &binding, app.config.deployment_profile).await?;
+        membership::remove_members(&mut client, binding, app.config.deployment_profile).await?;
     }
     let list = client
         .list_sandboxes(request(
-            &app,
+            app,
             ListSandboxesRequest {
                 workspace_scope: scope(&binding.workspace_id),
                 page_size: 100,
@@ -406,11 +406,11 @@ async fn remove_runtime(app: &App, binding: &Binding, cascade: bool) -> Result<(
                 if !cascade {
                     return Err(ApiError(StatusCode::CONFLICT, "workspace_not_empty"));
                 }
-                let names = cleanup_names(&binding, &list)?;
+                let names = cleanup_names(binding, &list)?;
                 for name in names {
                     client
                         .delete_sandbox(request(
-                            &app,
+                            app,
                             DeleteSandboxRequest {
                                 workspace_scope: scope(&binding.workspace_id),
                                 name,
@@ -431,12 +431,12 @@ async fn remove_runtime(app: &App, binding: &Binding, cascade: bool) -> Result<(
     }
     crate::templates::remove_named(&mut client, binding, crate::templates::NAME).await?;
     for placement in app.config.placements() {
-        crate::templates::remove_named(&mut client, &binding, placement.template).await?;
+        crate::templates::remove_named(&mut client, binding, placement.template).await?;
     }
-    membership::remove_members(&mut client, &binding, app.config.deployment_profile).await?;
+    membership::remove_members(&mut client, binding, app.config.deployment_profile).await?;
     client
         .delete_workspace(request(
-            &app,
+            app,
             DeleteWorkspaceRequest {
                 name: binding.workspace_id.clone(),
                 allow_missing: true,
