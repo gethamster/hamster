@@ -147,12 +147,11 @@ async fn drain_confirmed(
         let target=args.to(&*channel(),json!({"operationId":admission.event_id,"binding":binding,"context":admission.context,"conversationId":admission.conversation_id,"connectionId":config.connection_id,"recipient":input["externalMemberId"],"subject":subject,"replyTo":envelope["replyTo"],"threadKey":thread}));
         let session = target
             .send(
-                adam_protocol::UserContent::Text(
+                adam_protocol::UserContent::Text(super::member_text(
                     input["text"]
                         .as_str()
-                        .context("Missing confirmed message")?
-                        .to_owned(),
-                ),
+                        .context("Missing confirmed message")?,
+                )),
                 adam::ProactiveSendOptions {
                     auth: admission.auth.clone(),
                     context: Some(vec![admission.context.to_string()]),

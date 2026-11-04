@@ -3261,6 +3261,7 @@ dependencies = [
  "libc",
  "object_store",
  "opentelemetry-proto",
+ "regex",
  "reqwest",
  "ring",
  "rmcp",
