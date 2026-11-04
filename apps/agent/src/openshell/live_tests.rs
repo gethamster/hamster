@@ -82,6 +82,11 @@ async fn live_system_backend_uses_real_gateway_and_kata() -> Result<(), BoxError
         require(help.exit_code == 0, "Docker help/version needs a daemon or normal sandbox has a Docker socket")?;
         same_sandbox(handle.as_ref(), &normal).await?;
         passed("normal_files_shell_and_docker_help_without_promotion");
+        if config.network_profile.is_none() {
+            exercise_denied_network(session.as_ref()).await?;
+            same_sandbox(handle.as_ref(), &normal).await?;
+            passed("normal_denies_unapproved_network_without_promotion");
+        }
 
         let preview_process = normal_preview(session.as_ref()).await?;
         let (name, id) = identity(&normal)?;
@@ -111,6 +116,9 @@ async fn live_system_backend_uses_real_gateway_and_kata() -> Result<(), BoxError
         same_sandbox(handle.as_ref(), &promoted).await?;
         if config.network_profile.is_some() {
             network::exercise_managed_network(session.as_ref()).await?;
+        } else {
+            exercise_denied_network(session.as_ref()).await?;
+            passed("docker_denies_unapproved_network");
         }
         let marker = uuid::Uuid::new_v4().to_string();
         session.write_text_file("dogfood/restart-marker", marker.clone()).await?;
@@ -298,6 +306,57 @@ printf SYSTEM_TRANSFER_OK
         verified.exit_code == 0 && verified.stdout.contains("SYSTEM_TRANSFER_OK"),
         "Git state, uncommitted files or executable modes changed during promotion",
     )
+}
+
+async fn exercise_denied_network(session: &dyn SandboxSession) -> Result<(), BoxError> {
+    // Exercise direct sockets as well as proxy-aware traffic. Neither public
+    // endpoints nor the host metadata service belong to a deny-all session.
+    let result = session
+        .run(SandboxSpawnOptions {
+            cmd: "python3".into(),
+            args: vec![
+                "-c".into(),
+                r#"
+import socket
+for endpoint in [('1.1.1.1', 443), ('169.254.169.254', 80)]:
+    try:
+        connection = socket.create_connection(endpoint, timeout=3)
+    except OSError:
+        continue
+    connection.close()
+    raise SystemExit('direct network connection escaped deny-all')
+print('SYSTEM_DIRECT_NETWORK_DENIED')
+"#
+                .into(),
+            ],
+            timeout_ms: Some(10_000),
+            ..Default::default()
+        })
+        .await?;
+    require(
+        result.exit_code == 0 && result.stdout.contains("SYSTEM_DIRECT_NETWORK_DENIED"),
+        "direct public or metadata network connection escaped deny-all",
+    )?;
+    let result = session
+        .run(SandboxSpawnOptions {
+            cmd: "curl".into(),
+            args: [
+                "--fail",
+                "--silent",
+                "--connect-timeout",
+                "3",
+                "--max-time",
+                "5",
+                "https://example.com",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            timeout_ms: Some(10_000),
+            ..Default::default()
+        })
+        .await?;
+    require(result.exit_code != 0, "proxy traffic escaped deny-all")
 }
 
 async fn exercise_files(session: &dyn SandboxSession) -> Result<(), BoxError> {
