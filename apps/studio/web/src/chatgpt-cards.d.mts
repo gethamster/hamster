@@ -1,0 +1,94 @@
+export const INLINE_ROWS: number;
+export const MORE_ROWS: number;
+
+export type ToolResultLike = { structuredContent?: unknown; content?: unknown; isError?: boolean; _meta?: unknown };
+
+export type ErrorCard = { kind: "error"; code: string; message: string; hint: string };
+export type DecisionRow = { id: string; title: string; typeLabel: string; standing: string; snippet: string; studioUrl: string };
+export type DecisionsCard = { kind: "decisions"; mode: "open" | "find"; query: string; decisions: DecisionRow[]; total: number; studioUrl: string };
+export type DecisionLink = { rel: string; label: string; id: string; title: string; studioUrl: string };
+export type DecisionCard = {
+  kind: "decision";
+  document: { id: string; title: string; typeLabel: string; standing: string; rationale: string; appliesTo: string[]; body: string; studioUrl: string };
+  links: DecisionLink[];
+};
+export type CaptureRequest = { requestId: string; prompt: string; options: { id: string; label: string }[] };
+export type CaptureCard = {
+  kind: "capture";
+  title: string;
+  invocationId: string;
+  createdAt: string;
+  status: "pending" | "completed" | "failed" | "input_required" | "working";
+  resultText: string;
+  errorMessage: string;
+  requests: CaptureRequest[];
+  activity: string;
+  pollAfterMs: number;
+  studioUrl: string;
+};
+export type ThreadQuestion = { id: string; question: string; answer: string };
+export type ThreadDelivery = { id: string; sequence: number | null; state: string; problem: string };
+export type ThreadCard = {
+  kind: "thread";
+  threadId: string;
+  title: string;
+  state: string;
+  stage: string;
+  waiting: string;
+  actionRequired: boolean;
+  progress: string;
+  questions: ThreadQuestion[];
+  openQuestions: ThreadQuestion[];
+  deliveries: ThreadDelivery[];
+  latestDelivery: ThreadDelivery | null;
+  studioUrl: string;
+};
+export type ThreadRow = { id: string; title: string; state: string; stage: string; studioUrl: string };
+export type ThreadsCard = { kind: "threads"; threads: ThreadRow[]; studioUrl: string };
+export type GuidanceEntry = { id: string; title: string; why: string; studioUrl: string };
+export type GuidanceCard = {
+  kind: "guidance";
+  decisions: GuidanceEntry[];
+  method: GuidanceEntry[];
+  openProposals: GuidanceEntry[];
+  openQuestions: { id: string; question: string }[];
+  gaps: string[];
+  complete: boolean;
+  studioUrl: string;
+};
+export type Card = { kind: "loading" } | ErrorCard | DecisionsCard | DecisionCard | CaptureCard | ThreadCard | ThreadsCard | GuidanceCard;
+
+export function cardMeta(result: ToolResultLike | null | undefined): { kind: string; title: string };
+export function refusal(result: ToolResultLike, kind: string): ErrorCard;
+export function documentUrl(studioUrl: string | undefined, id: string | null, revision?: string): string;
+export function decisionsCard(data: unknown): DecisionsCard;
+export function typeLabel(type: unknown): string;
+export function decisionCard(data: unknown): DecisionCard;
+export function captureActivity(progress: unknown): string;
+export function captureCard(data: unknown, input?: unknown): CaptureCard;
+export function distinctStage(state: string, stage: string): string;
+export function threadCard(data: unknown): ThreadCard;
+export function threadsCard(data: unknown): ThreadsCard;
+export function whyText(item: unknown): string;
+export function guidanceCard(data: unknown): GuidanceCard;
+export function cardKind(result: ToolResultLike | null | undefined, tool: string): string;
+export function isFullLayout(hostContext: unknown, entrypoint: boolean): boolean;
+export function hostShowsTitle(hostContext: unknown, entrypoint: boolean, chatgpt: boolean): boolean;
+export function isEntrypoint(tool: string, input: unknown, result: ToolResultLike | null | undefined): boolean;
+export function cardModel(kind: string, result: ToolResultLike | null | undefined, input?: unknown): Card;
+export function pollStep(result: ToolResultLike): "open" | "settled" | "retry" | "refused";
+export function answerPath(card: CaptureCard, requestId: string, optionId: string): string;
+export function answerOutcome(result: ToolResultLike): { sent: boolean; message: string; retry: boolean; refresh: boolean };
+export function followUpResult(previous: ToolResultLike | null | undefined, next: ToolResultLike): ToolResultLike;
+
+export const POLL_FLOOR_MS: number;
+export const POLL_CEILING_MS: number;
+export const POLL_LIMIT_MS: number;
+export function nextPollDelay(previous: number | null | undefined, pollAfterMs?: number): number;
+export function keepPolling(elapsedMs: number): boolean;
+export function fence(value: unknown): string;
+export function captureContext(card: CaptureCard): string;
+export function captureStoppedContext(card: CaptureCard, refusalCode?: string): string;
+export function decisionContext(document: DecisionCard["document"]): string;
+export function elapsed(since: string, now?: number): string;
+export function isStudioUrl(url: string, origin: string): boolean;
