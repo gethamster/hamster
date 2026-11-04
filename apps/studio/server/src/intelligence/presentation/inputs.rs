@@ -118,7 +118,10 @@ async fn native_respondent(state:&AppState,conversation:&conversations::Conversa
     if ids.is_empty() || ids.len()>100 {return Err(AppError::Unavailable("The native request has no exact human delivery binding.".into()));}
     let principal=crate::agent_access::local_principal().map_err(|_|AppError::Unavailable("The native question's exact human responder is unavailable.".into()))?;
     let mut actors=BTreeSet::new();
-    let messages=sqlx::query("SELECT actor_id,operation_id FROM backend_operations WHERE org_id=$1 AND resource_id=$2 AND action='agent_message' AND request->>'sourceKind'='human' AND COALESCE(request->'provenance','null'::jsonb)='null'::jsonb AND state IN('dispatching','complete','unknown') ORDER BY updated_at DESC LIMIT 500").bind(conversation.org).bind(conversation.id).fetch_all(&state.pool).await?;
+    // A person's own message binds them. So does the message their MCP client sent to start
+    // their own ask: an `external_agent` message from the member who created an MCP
+    // invocation conversation. Agent text still never counts as the person elsewhere.
+    let messages=sqlx::query("SELECT o.actor_id,o.operation_id FROM backend_operations o WHERE o.org_id=$1 AND o.resource_id=$2 AND o.action='agent_message' AND (o.request->>'sourceKind'='human' OR (o.request->>'sourceKind'='external_agent' AND EXISTS(SELECT 1 FROM agent_conversations c WHERE c.id=o.resource_id AND c.org_id=o.org_id AND c.creator_id=o.actor_id AND c.creation_operation LIKE 'mcp-invocation-%'))) AND COALESCE(o.request->'provenance','null'::jsonb)='null'::jsonb AND o.state IN('dispatching','complete','unknown') ORDER BY o.updated_at DESC LIMIT 500").bind(conversation.org).bind(conversation.id).fetch_all(&state.pool).await?;
     for message in messages {
         let actor:Uuid=message.get("actor_id");
         let delivery=eve_delivery(&principal,conversation.org,conversation.id,actor,&format!("{actor}:{}",message.get::<String,_>("operation_id")));
