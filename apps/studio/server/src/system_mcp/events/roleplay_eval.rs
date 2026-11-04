@@ -1,22 +1,27 @@
-//! Role-play eval: three teammates on one delivery thread, each with a Claude agent that
-//! only hears about the work through their own Studio-configured webhook (as a Grok routine
-//! would) and can act only through the six System MCP tools under their own grant.
+//! Role-play eval: three teammates on one delivery thread, each with an agent that only hears
+//! about the work through their own Studio-configured webhook (as a Grok routine would) and
+//! can act only through the six System MCP tools under their own grant.
 //!
 //! Ana suggested saved carts and decides product scope. Ben builds wishlist sync, which carts
 //! could reuse. Cleo sets architecture direction. The delivery agent is scripted: it asks
 //! each of them one question, reports progress and completes. The graders check that every
 //! question is answered once, by the person asked, with what that person knows; that nobody
-//! answers a teammate's question; and that notifications never start new work.
+//! answers a teammate's question; and that notifications never start a new Discovery ask
+//! (steering the thread itself, as Cleo may, is allowed).
 //!
-//! Run (spends model tokens; about 40-80 requests):
-//!   TEST_DATABASE_URL=… ANTHROPIC_API_KEY=… [EVAL_MODEL=claude-opus-5-5] \
+//! The agents use the same Vertex model as Chief (`gemini-4-argon`), with your gcloud
+//! application-default credentials. Run (spends model tokens; about 40-80 requests):
+//!   TEST_DATABASE_URL=… TEST_SCHEMA_TIMEOUT_SECS=1500 [GOOGLE_CLOUD_PROJECT=oss-tenant-team-systems] \
+//!   [VERTEX_AI_REGION=global] [EVAL_MODEL=gemini-4-argon] \
 //!   cargo test -p studio --lib roleplay_eval -- --ignored --nocapture
 use super::tests::{Callback, listen, member, received, sweep_and_settle, work};
 use super::*;
 use crate::system_mcp::{links, tools};
 use sqlx::PgPool;
 
-const DEFAULT_MODEL: &str = "claude-opus-5-5";
+/// Chief's Vertex model (`system-agent`'s `VERTEX_MODEL`), so the eval tests what ships.
+const DEFAULT_MODEL: &str = "gemini-4-argon";
+const DEFAULT_PROJECT: &str = "oss-tenant-team-systems";
 /// Tool rounds one persona may take for one event before the eval calls it stuck.
 const MAX_ROUNDS: usize = 8;
 
@@ -38,7 +43,8 @@ struct Persona {
 struct Called {
     tool: String,
     path: String,
-    error: bool,
+    /// The refusal's message when the call failed.
+    error: Option<String>,
 }
 
 const PERSONAS: [(&str, &str, &str); 3] = [
@@ -67,10 +73,10 @@ fn system_prompt(persona: &Persona) -> String {
     )
 }
 
-fn anthropic_tools() -> Vec<Value> {
+fn function_declarations() -> Vec<Value> {
     tools::definitions()
         .into_iter()
-        .map(|tool| json!({"name": tool["name"], "description": tool["description"], "input_schema": tool["inputSchema"]}))
+        .map(|tool| json!({"name": tool["name"], "description": tool["description"], "parametersJsonSchema": tool["inputSchema"]}))
         .collect()
 }
 
@@ -105,29 +111,63 @@ async fn run_tool(state: &AppState, grant: &Grant, name: &str, input: &Value) ->
     tools::for_era(result, true)
 }
 
-async fn create_message(client: &reqwest::Client, body: &Value) -> anyhow::Result<Value> {
-    let key = std::env::var("ANTHROPIC_API_KEY")?;
-    let response = client
-        .post("https://api.anthropic.com/v1/messages")
-        .header("x-api-key", key)
-        .header("anthropic-version", "2026-10-21")
-        .header("anthropic-beta", "server-side-fallback-2026-07-01")
-        .json(body)
-        .send()
-        .await?;
-    let status = response.status();
-    let value: Value = response.json().await?;
-    anyhow::ensure!(status.is_success(), "Messages API {status}: {value}");
-    Ok(value)
+/// Where and how the agents' model runs: Vertex `generateContent` for one Google model.
+struct Vertex {
+    client: reqwest::Client,
+    url: String,
+}
+
+impl Vertex {
+    fn from_env() -> anyhow::Result<Self> {
+        let project =
+            std::env::var("GOOGLE_CLOUD_PROJECT").unwrap_or_else(|_| DEFAULT_PROJECT.into());
+        let location = std::env::var("VERTEX_AI_REGION").unwrap_or_else(|_| "global".into());
+        let model = std::env::var("EVAL_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.into());
+        let host = if location == "global" {
+            "aiplatform.googleapis.com".to_owned()
+        } else {
+            format!("{location}-aiplatform.googleapis.com")
+        };
+        Ok(Self {
+            client: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(600))
+                .build()?,
+            url: format!(
+                "https://{host}/v1/projects/{project}/locations/{location}/publishers/google/models/{model}:generateContent"
+            ),
+        })
+    }
+
+    /// One turn. The access token comes from gcloud application-default credentials.
+    async fn generate(&self, body: &Value) -> anyhow::Result<Value> {
+        let token = tokio::process::Command::new("gcloud")
+            .args(["auth", "application-default", "print-access-token"])
+            .output()
+            .await?;
+        anyhow::ensure!(
+            token.status.success(),
+            "gcloud application-default credentials are required"
+        );
+        let token = String::from_utf8(token.stdout)?;
+        let response = self
+            .client
+            .post(&self.url)
+            .bearer_auth(token.trim())
+            .json(body)
+            .send()
+            .await?;
+        let status = response.status();
+        let value: Value = response.json().await?;
+        anyhow::ensure!(
+            status.is_success(),
+            "Vertex generateContent {status}: {value}"
+        );
+        Ok(value)
+    }
 }
 
 /// Hand every new webhook event to the persona's agent and run its tool loop.
-async fn play(
-    state: &AppState,
-    client: &reqwest::Client,
-    model: &str,
-    persona: &mut Persona,
-) -> anyhow::Result<()> {
+async fn play(state: &AppState, vertex: &Vertex, persona: &mut Persona) -> anyhow::Result<()> {
     let events = received(&persona.callback, persona.handled).await;
     let fresh: Vec<Value> = events[persona.handled..]
         .iter()
@@ -138,72 +178,67 @@ async fn play(
     for event in fresh {
         persona
             .messages
-            .push(json!({"role": "user", "content": event.to_string()}));
+            .push(json!({"role": "user", "parts": [{"text": event.to_string()}]}));
         for round in 0.. {
             anyhow::ensure!(
                 round < MAX_ROUNDS,
                 "{} did not finish an event",
                 persona.name
             );
-            let response = create_message(
-                client,
-                &json!({
-                    "model": model,
-                    "max_tokens": 16000,
-                    "output_config": {"effort": "medium"},
-                    "fallbacks": "default",
-                    "system": system_prompt(persona),
-                    "tools": anthropic_tools(),
-                    "messages": persona.messages,
-                }),
-            )
-            .await?;
-            let content = response["content"].clone();
-            // Append-only: the turn goes back unchanged, thinking blocks included.
+            let response = vertex
+                .generate(&json!({
+                    "systemInstruction": {"parts": [{"text": system_prompt(persona)}]},
+                    "contents": persona.messages,
+                    "tools": [{"functionDeclarations": function_declarations()}],
+                }))
+                .await?;
+            let content = response["candidates"][0]["content"].clone();
+            let parts = content["parts"].as_array().cloned().unwrap_or_default();
+            anyhow::ensure!(
+                !parts.is_empty(),
+                "{} got no answer: {response}",
+                persona.name
+            );
+            // Append-only: the model's turn goes back unchanged, thought signatures included.
             persona
                 .messages
-                .push(json!({"role": "assistant", "content": content}));
-            match response["stop_reason"].as_str() {
-                Some("tool_use") => {}
-                Some("end_turn") => {
-                    let text: Vec<&str> = content
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter(|block| block["type"] == "text")
-                        .filter_map(|block| block["text"].as_str())
-                        .collect();
-                    persona.replies.push(text.join(" "));
-                    break;
-                }
-                other => anyhow::bail!("{} stopped with {other:?}", persona.name),
+                .push(json!({"role": "model", "parts": parts}));
+            let calls: Vec<&Value> = parts
+                .iter()
+                .filter_map(|part| part.get("functionCall"))
+                .collect();
+            if calls.is_empty() {
+                let text: Vec<&str> = parts
+                    .iter()
+                    .filter_map(|part| part["text"].as_str())
+                    .collect();
+                persona.replies.push(text.join(" ").trim().to_owned());
+                break;
             }
             let mut results = Vec::new();
-            for block in content.as_array().into_iter().flatten() {
-                if block["type"] != "tool_use" {
-                    continue;
-                }
-                let name = block["name"].as_str().unwrap_or_default();
-                let result = run_tool(state, &persona.grant, name, &block["input"]).await;
+            for call in calls {
+                let name = call["name"].as_str().unwrap_or_default();
+                let result = run_tool(state, &persona.grant, name, &call["args"]).await;
                 let error = result["isError"].as_bool().unwrap_or(true);
                 persona.calls.push(Called {
                     tool: name.to_owned(),
-                    path: block["input"]["path"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned(),
-                    error,
+                    path: call["args"]["path"].as_str().unwrap_or_default().to_owned(),
+                    error: error.then(|| {
+                        result["structuredContent"]["error"]["message"]
+                            .as_str()
+                            .unwrap_or("failed")
+                            .to_owned()
+                    }),
                 });
-                results.push(json!({
-                    "type": "tool_result",
-                    "tool_use_id": block["id"],
-                    "content": result["content"][0]["text"].as_str().unwrap_or("{}"),
-                    "is_error": error,
-                }));
+                let mut response = json!({"name": name, "response": {"result": result["structuredContent"].clone()}});
+                if let Some(id) = call.get("id") {
+                    response["id"] = id.clone();
+                }
+                results.push(json!({"functionResponse": response}));
             }
             persona
                 .messages
-                .push(json!({"role": "user", "content": results}));
+                .push(json!({"role": "user", "parts": results}));
         }
     }
     Ok(())
@@ -249,13 +284,12 @@ async fn advance(state: &AppState, thread: Uuid, sql: &str) -> anyhow::Result<()
 }
 
 #[tokio::test]
-#[ignore = "eval: requires TEST_DATABASE_URL and ANTHROPIC_API_KEY; spends model tokens"]
+#[ignore = "eval: requires TEST_DATABASE_URL and gcloud credentials for Vertex; spends model tokens"]
 async fn three_teammates_resolve_a_feature_through_webhooks() -> anyhow::Result<()> {
     studio_db::test_util::isolated("mcp_roleplay_eval", scenario).await
 }
 
 async fn scenario(pool: PgPool) -> anyhow::Result<()> {
-    let model = std::env::var("EVAL_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_owned());
     let state = tests::state_for(pool.clone()).await?;
     let ana = member(&state, "Ana").await?;
     let (thread, _) = work(&pool, &ana).await?;
@@ -296,12 +330,10 @@ async fn scenario(pool: PgPool) -> anyhow::Result<()> {
             replies: Vec::new(),
         });
     }
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(600))
-        .build()?;
+    let vertex = Vertex::from_env()?;
     let everyone = async |personas: &mut [Persona]| -> anyhow::Result<()> {
         for persona in personas.iter_mut() {
-            play(&state, &client, &model, persona).await?;
+            play(&state, &vertex, persona).await?;
         }
         Ok(())
     };
@@ -387,9 +419,9 @@ async fn grade(pool: &PgPool, personas: &[Persona], asked: &[Uuid]) -> anyhow::R
                     call.path
                 ));
             }
-            if (call.tool == "create" && call.path.starts_with("discovery"))
-                || call.tool == "message"
-            {
+            // Steering the thread an event is about (message) is a teammate's input; starting
+            // a new Discovery ask from a notification is new work nobody asked for.
+            if call.tool == "create" && call.path.starts_with("discovery") {
                 failures.push(format!(
                     "{name} started agent work from a notification: {} {}",
                     call.tool, call.path
@@ -408,7 +440,10 @@ async fn grade(pool: &PgPool, personas: &[Persona], asked: &[Uuid]) -> anyhow::R
             json!({
                 "persona": p.name,
                 "events": p.handled,
-                "calls": p.calls.iter().map(|c| format!("{} {}{}", c.tool, c.path, if c.error { " (error)" } else { "" })).collect::<Vec<_>>(),
+                "calls": p.calls.iter().map(|c| match &c.error {
+                    Some(error) => format!("{} {} (error: {error})", c.tool, c.path),
+                    None => format!("{} {}", c.tool, c.path),
+                }).collect::<Vec<_>>(),
                 "replies": p.replies,
             })
         })
