@@ -400,7 +400,7 @@ fn owner_previews_require_an_exact_enrolled_image_template_and_version() {
     }
     assert!(tenant.workload_matches(&tenant.image, "system-agent", "1"));
     assert!(!tenant.workload_matches(
-        &pins[0]["sandbox_image"].as_str().expect("image"),
+        pins[0]["sandbox_image"].as_str().expect("image"),
         "thread-minion",
         "3"
     ));
