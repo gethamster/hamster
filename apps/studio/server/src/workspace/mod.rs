@@ -269,6 +269,19 @@ pub async fn create_thread_in_context(
     )
     .await?;
     // The brief is the thread text; documents are agent-authored OKF files (ADR 0007).
+    // Our Git thread branches have a stable repository identity from creation,
+    // including the interval before the first delivery environment starts.
+    if let Some(project) = input.project_id {
+        let selected: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM our_git_repositories WHERE project_id=$1 AND selected)",
+        )
+        .bind(project)
+        .fetch_one(&mut *tx)
+        .await?;
+        if selected {
+            crate::source::thread_repositories(&mut tx, id, actor).await?;
+        }
+    }
     let opening = Uuid::new_v4();
     sqlx::query("INSERT INTO workspace_messages(id,thread_id,author_id,text,operation_id) VALUES($1,$2,$3,$4,$5)").bind(opening).bind(id).bind(actor).bind(input.idea.trim()).bind(&input.operation_id).execute(&mut *tx).await?;
     attachments::link(
