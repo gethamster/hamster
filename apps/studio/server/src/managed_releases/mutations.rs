@@ -98,11 +98,11 @@ pub(super) async fn save(
             .await?
             .ok_or_else(|| {
                 AppError::Invalid(
-                    "Select one GitHub repository in Source before configuring Releases.".into(),
+                    "Select one repository in Source before configuring Releases.".into(),
                 )
             })?;
         configuration = json!({"revision":0,"source":{
-            "provider":"github","tenant_id":client.tenant,"project_id":client.project,
+            "provider":source["provider"],"tenant_id":client.tenant,"project_id":client.project,
             "repository_id":source["repositoryId"],"remote":source["remote"],"branch":source["branch"],
             "credential_env":null,"credential_broker":"studio"
         }});

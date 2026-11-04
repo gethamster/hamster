@@ -23,10 +23,10 @@ mod enrollment_tests;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Enrollment {
-    operation_id: Uuid,
-    full_name: String,
-    base_branch: String,
-    token: String,
+    pub(super) operation_id: Uuid,
+    pub(super) full_name: String,
+    pub(super) base_branch: String,
+    pub(super) token: String,
 }
 
 fn configuration(input: &Enrollment) -> AppResult<system_provider_library::Configuration> {
@@ -142,17 +142,46 @@ fn advertised_tip(mut bytes: &[u8], branch: &str) -> Option<String> {
     tip
 }
 
+pub(super) struct Prepared {
+    pub(super) public: system_provider_library::Configuration,
+    resolved: system_provider_library::Resolved,
+    name: String,
+}
+
 pub(super) async fn enroll(
     State(state): State<AppState>,
     user: CurrentUser,
     Path((org, project)): Path<(Uuid, Uuid)>,
     Json(input): Json<Enrollment>,
 ) -> AppResult<Json<Value>> {
+    let prepared = reserve(
+        &state,
+        user,
+        org,
+        project,
+        &input,
+        &format!("source-{}", input.operation_id),
+        "Our Git",
+    )
+    .await?;
+    activate(&state, user, org, project, input, prepared).await
+}
+
+/// Persist a scoped operation before any external repository or credential write.
+pub(super) async fn reserve(
+    state: &AppState,
+    user: CurrentUser,
+    org: Uuid,
+    project: Uuid,
+    input: &Enrollment,
+    slot: &str,
+    label: &str,
+) -> AppResult<Prepared> {
     state
         .authz
         .check(user.user_id, org, org, "manage_org")
         .await?;
-    let public = configuration(&input)?;
+    let public = configuration(input)?;
     let tenant = studio_core::env::var("STUDIO_SANDBOX_ACCESS_TENANT")
         .map_err(|_| AppError::Unavailable("Our Git needs sandbox access.".into()))?;
     let scope = crate::sandbox_access::provider_execution_scope().map_err(AppError::Internal)?;
@@ -182,7 +211,7 @@ pub(super) async fn enroll(
         return Err(AppError::NotFound);
     }
     sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config) VALUES($1,$2,'our-git','token',$3,'organization',$4,$5,$6,$7,$8,$9) ON CONFLICT(id) DO NOTHING")
-        .bind(id).bind(&tenant).bind(format!("source-{id}" )).bind(org).bind(user.user_id).bind("Our Git").bind(&name).bind(&profile).bind(json!(public)).execute(&mut *tx).await?;
+        .bind(id).bind(&tenant).bind(slot).bind(org).bind(user.user_id).bind(label).bind(&name).bind(&profile).bind(json!(public)).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch) SELECT id,$2,$3,$4 FROM provider_connections WHERE id=$1 AND tenant_id=$5 AND org_id=$6 AND library_id='our-git' ON CONFLICT(id) DO NOTHING")
         .bind(id).bind(project).bind(&input.full_name).bind(&input.base_branch).bind(&tenant).bind(org).execute(&mut *tx).await?;
     let row=sqlx::query("SELECT p.*,r.project_id,r.full_name,r.base_branch,r.selected AS source_selected FROM provider_connections p JOIN our_git_repositories r ON r.id=p.id WHERE p.id=$1 FOR UPDATE OF p")
@@ -191,6 +220,7 @@ pub(super) async fn enroll(
         || row.get::<Option<Uuid>, _>("org_id") != Some(org)
         || row.get::<Uuid, _>("project_id") != project
         || row.get::<String, _>("library_id") != "our-git"
+        || row.get::<String, _>("slot") != slot
         || row.get::<Value, _>("public_config") != json!(public)
         || row.get::<String, _>("full_name") != input.full_name
         || row.get::<String, _>("base_branch") != input.base_branch
@@ -201,11 +231,34 @@ pub(super) async fn enroll(
         ));
     }
     tx.commit().await?;
-    let mut tx = state.pool.begin().await?;
+    Ok(Prepared {
+        public,
+        resolved,
+        name,
+    })
+}
+
+pub(super) async fn activate(
+    state: &AppState,
+    user: CurrentUser,
+    org: Uuid,
+    project: Uuid,
+    input: Enrollment,
+    prepared: Prepared,
+) -> AppResult<Json<Value>> {
+    let Prepared {
+        public,
+        resolved,
+        name,
+    } = prepared;
+    let id = input.operation_id;
+    // Access calls back into Studio for current authorization. Do not hold
+    // the organization's mutation lock while waiting for that read callback.
     state
         .authz
-        .check_in_tx(&mut tx, user.user_id, org, org, "manage_org")
+        .check(user.user_id, org, org, "manage_org")
         .await?;
+    let mut tx = state.pool.begin().await?;
     let row=sqlx::query("SELECT p.state,r.selected FROM provider_connections p JOIN our_git_repositories r ON r.id=p.id WHERE p.id=$1 FOR UPDATE OF p")
         .bind(id).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
     let output = json!({"repositoryId":id,"provider":"our_git","fullName":input.full_name,"defaultBranch":input.base_branch,"selected":row.get::<bool,_>("selected")});
@@ -245,7 +298,9 @@ pub(super) async fn enroll(
             "Our Git credential storage timed out; retry this source operation.".into(),
         )
     })?
-    .map_err(|_| {
+    .map_err(|error| {
+        // This error contains only a local category or gRPC status, never credentials.
+        tracing::warn!(%error, repository_id=%id, "Our Git enrollment remains pending");
         AppError::Unavailable(
             "Could not store the Our Git credential. Retry this source operation.".into(),
         )

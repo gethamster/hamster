@@ -6,6 +6,7 @@ pub mod identity;
 pub mod limits;
 pub mod network_profile;
 pub mod policy;
+mod power;
 pub mod provision;
 pub mod proxy;
 pub mod runtime;
@@ -100,6 +101,11 @@ pub fn router(app: App) -> Router {
                 .get(snapshot::read),
         )
         .route("/v1/tenants/{tenant}/workspace/idle", get(provision::idle))
+        .route(
+            "/v1/tenants/{tenant}/workspace/suspend",
+            post(power::suspend),
+        )
+        .route("/v1/tenants/{tenant}/workspace/resume", post(power::resume))
         .route(
             "/v1/tenants/{tenant}/workspace/deletion",
             get(provision::verify_removed),

@@ -1847,7 +1847,7 @@
       "feature_flags": {
         "studio.release-details": true
       },
-      "generation": 27,
+      "generation": 28,
       "release_id": "system-v0.1.41-normal.2",
       "targets": {
         "docker-linux-arm64": {

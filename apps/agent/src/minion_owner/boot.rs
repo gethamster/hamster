@@ -452,6 +452,13 @@ pub fn prepare(config: &Config, binding: &Binding, activation: &Value) -> Result
     }
     environment.push_str(&repository_environment(activation));
     environment.push_str(&our_git_environment(activation)?);
+    if let Some(thread) = binding.thread_id() {
+        let id = uuid::Uuid::parse_str(thread).context("thread source branch identity")?;
+        environment.push_str(&format!(
+            "SYSTEM_SOURCE_BRANCH={}\n",
+            shell_quote(&format!("threads/{id}"))
+        ));
+    }
     environment.push_str(&codex_account_environment(activation));
     environment.push_str(&project_environment(activation)?);
     private_file(&files.path("binding.json"), &serde_json::to_vec(binding)?)?;

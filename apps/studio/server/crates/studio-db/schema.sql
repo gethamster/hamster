@@ -2505,6 +2505,28 @@ CREATE TABLE public.source_merged_revisions (
 );
 
 --
+-- Name: source_submissions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.source_submissions (
+    id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    thread_id uuid NOT NULL,
+    repository_id uuid NOT NULL,
+    base_sha text NOT NULL,
+    head_sha text NOT NULL,
+    tree_sha text NOT NULL,
+    state text DEFAULT 'pending'::text NOT NULL,
+    requested_by uuid NOT NULL,
+    approved_by uuid,
+    approved_at timestamp with time zone,
+    merge_sha text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT source_submissions_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'approved'::text, 'merged'::text, 'held'::text])))
+);
+
+--
 -- Name: team_code_checkpoint_parts; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4257,6 +4279,13 @@ ALTER TABLE ONLY public.source_merged_revisions
 
 ALTER TABLE ONLY public.source_merged_revisions
     ADD CONSTRAINT source_merged_revisions_project_id_provider_repository_id_b_key UNIQUE (project_id, provider, repository_id, branch_ref, commit_sha);
+
+--
+-- Name: source_submissions source_submissions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_submissions
+    ADD CONSTRAINT source_submissions_pkey PRIMARY KEY (id);
 
 --
 -- Name: team_code_checkpoint_parts team_code_checkpoint_parts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -6850,6 +6879,41 @@ ALTER TABLE ONLY public.sandbox_access_bindings
 
 ALTER TABLE ONLY public.source_merged_revisions
     ADD CONSTRAINT source_merged_revisions_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: source_submissions source_submissions_approved_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_submissions
+    ADD CONSTRAINT source_submissions_approved_by_fkey FOREIGN KEY (approved_by) REFERENCES public.users(id);
+
+--
+-- Name: source_submissions source_submissions_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_submissions
+    ADD CONSTRAINT source_submissions_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: source_submissions source_submissions_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_submissions
+    ADD CONSTRAINT source_submissions_repository_id_fkey FOREIGN KEY (repository_id) REFERENCES public.our_git_repositories(id);
+
+--
+-- Name: source_submissions source_submissions_requested_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_submissions
+    ADD CONSTRAINT source_submissions_requested_by_fkey FOREIGN KEY (requested_by) REFERENCES public.users(id);
+
+--
+-- Name: source_submissions source_submissions_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_submissions
+    ADD CONSTRAINT source_submissions_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
 
 --
 -- Name: team_code_checkpoint_parts team_code_checkpoint_parts_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
