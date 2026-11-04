@@ -104,6 +104,12 @@ needed to put the result in team knowledge. Human acceptance and release remain
 separate operations; the result records Delivery's summary and the recorded
 validation runs, not independent approval. A sandbox filesystem is not the team's knowledge store.
 
+Private memory is scoped to one person in one organization and is served only to a
+session whose verified audience is that person alone; it is never mounted into a
+sandbox. Delivery has no memory capabilities. See the
+[private memory runbook](private-memory.md) and
+[ADR 0011](adr/0011-private-memory-and-dreaming.md).
+
 ## Hosted issuer federation
 
 Hosted tenants retain their separate Zitadel instances. The System OpenShell
