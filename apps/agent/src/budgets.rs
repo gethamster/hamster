@@ -721,16 +721,17 @@ async fn metered_stream(
     )
 }
 
-/// Provider token usage for `budget.settle`. `inputTokens` is uncached input only; cache
-/// reads and writes are reported beside it so Studio can store them separately. Studio still
-/// charges all three against the budget, so the total must fit before anything is sent.
+/// Provider token usage for `budget.settle`. `inputTokens` stays the total input charged
+/// against the budget (uncached + cache reads + cache writes), so a Studio that predates the
+/// split still charges every input token; `cacheReadTokens` and `cacheWriteTokens` say how
+/// much of that total the provider served from, or wrote to, its prompt cache.
 fn token_receipt(usage: &adam::model::ModelUsage) -> Option<Value> {
-    usage
+    let input = usage
         .input_tokens
         .checked_add(usage.cache_read_tokens)?
         .checked_add(usage.cache_write_tokens)?;
     Some(json!({
-        "inputTokens": usage.input_tokens,
+        "inputTokens": input,
         "cacheReadTokens": usage.cache_read_tokens,
         "cacheWriteTokens": usage.cache_write_tokens,
         "outputTokens": usage.output_tokens,
@@ -739,8 +740,10 @@ fn token_receipt(usage: &adam::model::ModelUsage) -> Option<Value> {
 
 /// Drift probe for the cacheable prompt prefix, like Studio v1's `staticPrefixHash`: the tool
 /// definitions and system prompt, in the order providers place them. When it changes between
-/// two calls of one conversation, the provider cache was rewritten from the start. The parts
-/// stream straight into the digest, so the prompt is not copied.
+/// two calls of one conversation, the cached prefix was rewritten from the start. It does not
+/// cover everything that can invalidate a provider cache (model, tool choice, request-level
+/// provider options); provider cache usage on the receipt is the hit evidence. The parts stream
+/// straight into the digest, so the prompt is not copied.
 pub(crate) fn static_prefix_hash(request: &ModelRequest) -> Option<String> {
     struct Digest(Sha256);
     impl std::io::Write for Digest {
@@ -808,7 +811,7 @@ mod tests {
         super::request_bytes(request, None)
     }
     #[test]
-    fn settlement_reports_cache_reads_and_writes_beside_uncached_input() {
+    fn settlement_charges_all_input_and_reports_the_cached_share() {
         let usage = adam::model::ModelUsage {
             input_tokens: 5,
             cache_read_tokens: 900,
@@ -818,7 +821,7 @@ mod tests {
         };
         assert_eq!(
             token_receipt(&usage).unwrap(),
-            json!({"inputTokens":5,"cacheReadTokens":900,"cacheWriteTokens":120,"outputTokens":7})
+            json!({"inputTokens":1025,"cacheReadTokens":900,"cacheWriteTokens":120,"outputTokens":7})
         );
         let overflow = adam::model::ModelUsage {
             cache_read_tokens: u64::MAX,

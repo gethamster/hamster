@@ -3580,7 +3580,7 @@ ALTER TABLE ONLY public.intelligence_invocations
 --
 
 ALTER TABLE public.intelligence_model_calls
-    ADD CONSTRAINT intelligence_model_calls_cache_actual_check CHECK (((cache_read_actual >= 0) AND (cache_write_actual >= 0) AND ((cache_read_actual + cache_write_actual) <= COALESCE(input_actual, (0)::bigint)))) NOT VALID;
+    ADD CONSTRAINT intelligence_model_calls_cache_actual_check CHECK (((cache_read_actual >= 0) AND (cache_write_actual >= 0))) NOT VALID;
 
 --
 -- Name: intelligence_model_calls intelligence_model_calls_pkey; Type: CONSTRAINT; Schema: public; Owner: -

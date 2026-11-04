@@ -250,7 +250,7 @@ async fn native_byte_receipts_bound_streams_and_reconcile_lost_replies() -> anyh
     assert!(parts.iter().all(Result::is_ok));
     let receipts = settlements(&peer);
     assert_eq!(receipts.len(), 1);
-    assert_eq!(receipts[0]["arguments"]["inputTokens"], 2);
+    assert_eq!(receipts[0]["arguments"]["inputTokens"], 36);
     assert_eq!(receipts[0]["arguments"]["cacheReadTokens"], 30);
     assert_eq!(receipts[0]["arguments"]["cacheWriteTokens"], 4);
     assert_eq!(receipts[0]["arguments"]["outputTokens"], 1);

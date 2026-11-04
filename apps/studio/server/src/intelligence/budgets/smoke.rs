@@ -249,7 +249,7 @@ async fn exercise(pool: PgPool, options: PgConnectOptions) -> anyhow::Result<()>
     execute(
         &restarted,
         "budget.settle",
-        json!({"scope":child,"callId":second_call,"inputTokens":12,"cacheReadTokens":25,"cacheWriteTokens":5,"outputTokens":8,"outputBytes":100}),
+        json!({"scope":child,"callId":second_call,"inputTokens":42,"cacheReadTokens":25,"cacheWriteTokens":5,"outputTokens":8,"outputBytes":100}),
     )
     .await?;
     // Cache reads and writes are stored apart from uncached input and still charged with it.
@@ -265,14 +265,13 @@ async fn exercise(pool: PgPool, options: PgConnectOptions) -> anyhow::Result<()>
     assert_eq!(usage["cacheReadTokens"], 25);
     assert_eq!(usage["cacheWriteTokens"], 5);
     // Settlement is idempotent, cannot change reported usage, and cannot cross actors.
-    let settled = json!({"scope":child,"callId":second_call,"inputTokens":12,"cacheReadTokens":25,"cacheWriteTokens":5,"outputTokens":8,"outputBytes":100});
+    let settled = json!({"scope":child,"callId":second_call,"inputTokens":42,"cacheReadTokens":25,"cacheWriteTokens":5,"outputTokens":8,"outputBytes":100});
     execute(&restarted, "budget.settle", settled.clone()).await?;
     let mut changed = settled.clone();
     changed["outputTokens"] = json!(7);
     assert!(execute(&restarted, "budget.settle", changed).await.is_err());
     // Moving tokens between cached and uncached input is a changed receipt too.
     let mut changed = settled.clone();
-    changed["inputTokens"] = json!(37);
     changed["cacheReadTokens"] = json!(0);
     assert!(execute(&restarted, "budget.settle", changed).await.is_err());
     let mut changed = settled.clone();
@@ -331,7 +330,7 @@ async fn exercise(pool: PgPool, options: PgConnectOptions) -> anyhow::Result<()>
     execute(
         &restarted,
         "budget.settle",
-        json!({"scope":strict,"callId":strict_call,"inputTokens":50,"cacheReadTokens":20,"cacheWriteTokens":10,"outputTokens":10,"outputBytes":100}),
+        json!({"scope":strict,"callId":strict_call,"inputTokens":80,"cacheReadTokens":20,"cacheWriteTokens":10,"outputTokens":10,"outputBytes":100}),
     )
     .await?;
     // Cached input counts against a strict budget exactly as uncached input did.
@@ -422,7 +421,28 @@ async fn concurrent_and_unknown_bytes(state: &AppState) -> anyhow::Result<()> {
         .await
         .is_err()
     );
+    // Totals recorded without a cache split (a permit completion) accept the agent's split once.
+    let split =
+        json!({"scope":scope,"callId":legacy,"inputTokens":3,"cacheReadTokens":2,"outputTokens":2});
+    execute(state, "budget.settle", split.clone()).await?;
+    execute(state, "budget.settle", split).await?;
+    assert!(
+        execute(
+            state,
+            "budget.settle",
+            json!({"scope":scope,"callId":legacy,"inputTokens":3,"cacheReadTokens":1,"outputTokens":2})
+        )
+        .await
+        .is_err()
+    );
     let usage = usage_for_invocation(state, &context, invocation).await?;
+    assert_eq!(
+        (
+            usage["inputTokens"].as_i64(),
+            usage["cacheReadTokens"].as_i64()
+        ),
+        (Some(1), Some(2))
+    );
     assert_eq!(usage["reservedOutputBytes"], 1024);
     assert_eq!(usage["pendingByteCalls"], 1);
 

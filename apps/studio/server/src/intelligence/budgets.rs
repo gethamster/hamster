@@ -281,13 +281,13 @@ fn strict_output(total: i64, used: i64, input: Option<i64>, requested: i64) -> A
     }
     Ok(remaining.min(requested))
 }
-/// Provider token usage from a native settlement receipt. `inputTokens` is uncached input;
-/// cache reads and writes arrive beside it (absent from receipts that predate them). Studio
-/// meters a token count, not a price, so every input token is charged against the budget as
-/// before: `input_actual` holds the sum, and the cache columns record how much of it was cached.
+/// Provider token usage from a native settlement receipt. `inputTokens` is the total input
+/// charged against the budget; `cacheReadTokens` and `cacheWriteTokens` (absent from receipts
+/// that predate them) say how much of it the provider read from or wrote to its prompt cache.
+/// Studio meters token counts, not prices, so cached input is charged like any other input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct TokenReceipt {
-    charged_input: i64,
+    input: i64,
     cache_read: i64,
     cache_write: i64,
     output: i64,
@@ -305,21 +305,22 @@ fn token_receipt(args: &Value) -> AppResult<Option<TokenReceipt>> {
         return Ok(None);
     }
     let cached = |key: &str| args.get(key).map_or(Ok(0), |_| nonnegative(args, key));
-    let (input, cache_read, cache_write) = (
-        nonnegative(args, "inputTokens")?,
-        cached("cacheReadTokens")?,
-        cached("cacheWriteTokens")?,
-    );
-    let charged_input = input
-        .checked_add(cache_read)
-        .and_then(|n| n.checked_add(cache_write))
-        .ok_or_else(|| AppError::Invalid("Invalid inputTokens.".into()))?;
-    Ok(Some(TokenReceipt {
-        charged_input,
-        cache_read,
-        cache_write,
+    let receipt = TokenReceipt {
+        input: nonnegative(args, "inputTokens")?,
+        cache_read: cached("cacheReadTokens")?,
+        cache_write: cached("cacheWriteTokens")?,
         output: nonnegative(args, "outputTokens")?,
-    }))
+    };
+    if receipt
+        .cache_read
+        .checked_add(receipt.cache_write)
+        .is_none_or(|cached| cached > receipt.input)
+    {
+        return Err(AppError::Invalid(
+            "Cached input cannot exceed inputTokens.".into(),
+        ));
+    }
+    Ok(Some(receipt))
 }
 async fn settle(state: &AppState, args: &Value) -> AppResult<Value> {
     // Accounting may arrive after revocation; it only settles the already-bound call.
@@ -369,15 +370,20 @@ async fn settle(state: &AppState, args: &Value) -> AppResult<Value> {
     let previously_settled = row.get::<String, _>("state") == "settled";
     if let Some(usage) = tokens {
         if previously_settled {
-            if row.get::<Option<i64>, _>("input_actual") != Some(usage.charged_input)
-                || row.get::<i64, _>("cache_read_actual") != usage.cache_read
-                || row.get::<i64, _>("cache_write_actual") != usage.cache_write
+            let split = (
+                row.get::<i64, _>("cache_read_actual"),
+                row.get::<i64, _>("cache_write_actual"),
+            );
+            if row.get::<Option<i64>, _>("input_actual") != Some(usage.input)
                 || row.get::<Option<i64>, _>("output_actual") != Some(usage.output)
+                || (split != (0, 0) && split != (usage.cache_read, usage.cache_write))
             {
                 return Err(AppError::Conflict("Model usage receipt changed.".into()));
             }
+            // A permit completion may have recorded the same totals without the cache split.
+            sqlx::query("UPDATE intelligence_model_calls SET cache_read_actual=$2,cache_write_actual=$3 WHERE id=$1").bind(call).bind(usage.cache_read).bind(usage.cache_write).execute(&mut *tx).await?;
         } else {
-            sqlx::query("UPDATE intelligence_model_calls SET state='settled',input_actual=$2,cache_read_actual=$3,cache_write_actual=$4,output_actual=$5,settled_at=now() WHERE id=$1").bind(call).bind(usage.charged_input).bind(usage.cache_read).bind(usage.cache_write).bind(usage.output).execute(&mut *tx).await?;
+            sqlx::query("UPDATE intelligence_model_calls SET state='settled',input_actual=$2,cache_read_actual=$3,cache_write_actual=$4,output_actual=$5,settled_at=now() WHERE id=$1").bind(call).bind(usage.input).bind(usage.cache_read).bind(usage.cache_write).bind(usage.output).execute(&mut *tx).await?;
         }
     }
     let byte_reserve = row.get::<Option<i64>, _>("output_bytes_reserved");
@@ -398,7 +404,7 @@ async fn settle(state: &AppState, args: &Value) -> AppResult<Value> {
     }
     let violated = tokens.is_some_and(|usage| {
         strict
-            && (usage.charged_input > row.get::<i64, _>("input_reserved")
+            && (usage.input > row.get::<i64, _>("input_reserved")
                 || usage.output > row.get::<i64, _>("output_reserved"))
     }) || bytes
         .zip(byte_reserve)
@@ -413,13 +419,14 @@ async fn settle(state: &AppState, args: &Value) -> AppResult<Value> {
 }
 
 /// Settled usage for one invocation. `inputTokens` is uncached input; the budget charged
-/// `inputTokens + cacheReadTokens + cacheWriteTokens` input tokens.
+/// `inputTokens + cacheReadTokens + cacheWriteTokens` input tokens. (Settlement receipts
+/// carry the charged total in `inputTokens` instead.)
 pub async fn usage_for_invocation(
     state: &AppState,
     context: &ExecutionContext,
     id: Uuid,
 ) -> AppResult<Value> {
-    let row=sqlx::query("SELECT coalesce(sum(c.input_actual-c.cache_read_actual-c.cache_write_actual),0)::bigint AS input,coalesce(sum(c.cache_read_actual),0)::bigint AS cache_read,coalesce(sum(c.cache_write_actual),0)::bigint AS cache_write,coalesce(sum(c.output_actual),0)::bigint AS output,count(*) FILTER(WHERE c.state='settled') AS settled,count(*) FILTER(WHERE c.state='reserved') AS pending,coalesce(sum(c.input_bytes),0)::bigint AS input_bytes,coalesce(sum(c.output_bytes_actual),0)::bigint AS output_bytes,coalesce(sum(CASE WHEN c.output_bytes_actual IS NULL THEN coalesce(c.output_bytes_reserved,i.max_output_bytes) ELSE 0 END),0)::bigint AS reserved_output_bytes,count(*) FILTER(WHERE c.output_bytes_actual IS NULL) AS pending_byte_calls FROM intelligence_model_calls c JOIN intelligence_invocations i ON i.id=c.invocation_id WHERE i.id=$1 AND i.org_id=$2 AND i.actor_id=$3")
+    let row=sqlx::query("SELECT coalesce(sum(greatest(c.input_actual-c.cache_read_actual-c.cache_write_actual,0)),0)::bigint AS input,coalesce(sum(c.cache_read_actual),0)::bigint AS cache_read,coalesce(sum(c.cache_write_actual),0)::bigint AS cache_write,coalesce(sum(c.output_actual),0)::bigint AS output,count(*) FILTER(WHERE c.state='settled') AS settled,count(*) FILTER(WHERE c.state='reserved') AS pending,coalesce(sum(c.input_bytes),0)::bigint AS input_bytes,coalesce(sum(c.output_bytes_actual),0)::bigint AS output_bytes,coalesce(sum(CASE WHEN c.output_bytes_actual IS NULL THEN coalesce(c.output_bytes_reserved,i.max_output_bytes) ELSE 0 END),0)::bigint AS reserved_output_bytes,count(*) FILTER(WHERE c.output_bytes_actual IS NULL) AS pending_byte_calls FROM intelligence_model_calls c JOIN intelligence_invocations i ON i.id=c.invocation_id WHERE i.id=$1 AND i.org_id=$2 AND i.actor_id=$3")
         .bind(id).bind(context.organization_id).bind(context.actor_id).fetch_one(&state.pool).await?;
     Ok(
         json!({"inputTokens":row.get::<i64,_>("input"),"cacheReadTokens":row.get::<i64,_>("cache_read"),"cacheWriteTokens":row.get::<i64,_>("cache_write"),"outputTokens":row.get::<i64,_>("output"),"settledCalls":row.get::<i64,_>("settled"),"pendingCalls":row.get::<i64,_>("pending"),"inputBytes":row.get::<i64,_>("input_bytes"),"outputBytes":row.get::<i64,_>("output_bytes"),"reservedOutputBytes":row.get::<i64,_>("reserved_output_bytes"),"pendingByteCalls":row.get::<i64,_>("pending_byte_calls")}),
@@ -438,15 +445,15 @@ mod tests {
     fn cache_tokens_are_stored_apart_and_charged_with_input() {
         let receipt = |args: Value| token_receipt(&args);
         assert_eq!(
-            receipt(json!({"inputTokens":5,"cacheReadTokens":900,"cacheWriteTokens":120,"outputTokens":7}))
+            receipt(json!({"inputTokens":1025,"cacheReadTokens":900,"cacheWriteTokens":120,"outputTokens":7}))
                 .unwrap(),
-            Some(TokenReceipt { charged_input: 1025, cache_read: 900, cache_write: 120, output: 7 })
+            Some(TokenReceipt { input: 1025, cache_read: 900, cache_write: 120, output: 7 })
         );
-        // Receipts from agents that fold cache usage into inputTokens keep their meaning.
+        // Receipts from agents that predate the split keep their meaning.
         assert_eq!(
             receipt(json!({"inputTokens":42,"outputTokens":8})).unwrap(),
             Some(TokenReceipt {
-                charged_input: 42,
+                input: 42,
                 cache_read: 0,
                 cache_write: 0,
                 output: 8
@@ -457,7 +464,9 @@ mod tests {
             json!({"cacheReadTokens":1}),
             json!({"inputTokens":1,"cacheReadTokens":-1,"outputTokens":1}),
             json!({"inputTokens":1,"cacheWriteTokens":"1","outputTokens":1}),
-            json!({"inputTokens":i64::MAX,"cacheReadTokens":1,"outputTokens":1}),
+            // The cached share can never shrink what is charged.
+            json!({"inputTokens":10,"cacheReadTokens":8,"cacheWriteTokens":3,"outputTokens":1}),
+            json!({"inputTokens":i64::MAX,"cacheReadTokens":i64::MAX,"cacheWriteTokens":1,"outputTokens":1}),
         ] {
             assert!(receipt(args).is_err());
         }
