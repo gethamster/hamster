@@ -90,8 +90,11 @@ from pathlib import Path
 path, expected, size = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
 if path.stat().st_size != size:
     raise SystemExit("install: downloaded artifact size differs from the signed catalog")
+digest = hashlib.sha256()
 with path.open("rb") as source:
-    actual = hashlib.file_digest(source, "sha256").hexdigest()
+    for chunk in iter(lambda: source.read(1 << 20), b""):
+        digest.update(chunk)
+actual = digest.hexdigest()
 if not hmac.compare_digest(actual, expected):
     raise SystemExit("install: downloaded artifact checksum differs from the signed catalog")
 PYTHON

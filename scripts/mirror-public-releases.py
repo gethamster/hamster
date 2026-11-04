@@ -91,7 +91,8 @@ def release_plan(catalog, payload, signature, public_key, install_script):
         "channels/tracks.json": {"body": payload, "cache_control": SHORT_CACHE},
         "channels/tracks.json.sig": {"body": signature, "cache_control": SHORT_CACHE},
         "keys/release-public-key.pem": {"body": public_key.read_bytes(), "cache_control": None},
-        "install.sh": {"body": install_script.read_bytes(), "cache_control": INSTALL_CACHE},
+        "install.sh": {"body": install_script.read_bytes(), "cache_control": INSTALL_CACHE,
+                       "content_type": "text/x-shellscript"},
     }
     releases = {}
     for track, entry in catalog["tracks"].items():
@@ -271,7 +272,7 @@ def signing_key(secret, date, region, service):
     return key
 
 
-def s3_request(config, method, key, body=b"", cache_control=None, if_none_match=False):
+def s3_request(config, method, key, body=b"", cache_control=None, if_none_match=False, content_type=None):
     endpoint = urllib.parse.urlparse(config["endpoint"])
     path = (endpoint.path.rstrip("/") + "/" + urllib.parse.quote(config["bucket"], safe="")
             + "/" + urllib.parse.quote(key, safe="/"))
@@ -280,6 +281,9 @@ def s3_request(config, method, key, body=b"", cache_control=None, if_none_match=
     stamp, date = now.strftime("%Y%m%dT%H%M%SZ"), now.strftime("%Y%m%d")
     payload_hash = hashlib.sha256(body).hexdigest()
     headers = {"host": host, "x-amz-content-sha256": payload_hash, "x-amz-date": stamp}
+    if method == "PUT":
+        # urllib otherwise labels every body application/x-www-form-urlencoded.
+        headers["content-type"] = content_type or "application/octet-stream"
     if cache_control:
         headers["cache-control"] = cache_control
     if if_none_match:
@@ -316,7 +320,8 @@ def publish(config, plan):
                 download(object_plan["source_uri"], path)
                 verify_file(path, object_plan["sha256"], object_plan["bytes"])
                 body = path.read_bytes()
-        status = s3_request(config, "PUT", key, body, object_plan.get("cache_control"), immutable)
+        status = s3_request(config, "PUT", key, body, object_plan.get("cache_control"), immutable,
+                            object_plan.get("content_type"))
         if immutable and status == 412:
             continue
         require(200 <= status < 300, f"R2 upload failed for {key}")
