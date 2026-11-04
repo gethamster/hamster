@@ -4449,6 +4449,13 @@ ALTER TABLE ONLY public.team_work
     ADD CONSTRAINT team_work_pkey PRIMARY KEY (thread_id);
 
 --
+-- Name: team_work team_work_state_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.team_work
+    ADD CONSTRAINT team_work_state_check CHECK ((state = ANY (ARRAY['queued'::text, 'running'::text, 'waiting'::text, 'ready'::text, 'blocked'::text, 'failed'::text, 'completed'::text]))) NOT VALID;
+
+--
 -- Name: team_workspace_bindings team_workspace_bindings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
