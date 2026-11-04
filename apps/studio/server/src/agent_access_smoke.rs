@@ -264,6 +264,30 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
             .status(),
         StatusCode::NOT_FOUND
     );
+    let path = format!("/api/v1/agent-connections/{id}");
+    let rename = |label: &str, cookie: &str, csrf: &str| {
+        request("PATCH", &path, json!({"label": label}), cookie, csrf)
+    };
+    assert_eq!(
+        app.clone()
+            .oneshot(rename("Grok Bot", &second_cookie, second_csrf))
+            .await?
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        app.clone()
+            .oneshot(rename("  ", &cookie, csrf))
+            .await?
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let renamed = app
+        .clone()
+        .oneshot(rename(" Grok Bot ", &cookie, csrf))
+        .await?;
+    assert_eq!(renamed.status(), StatusCode::OK);
+    assert_eq!(body(renamed).await["connection"]["label"], "Grok Bot");
     let identity = crate::identity_fixture::Fixture::start().await?;
     let secret = identity.token("runtime");
     let raw = created["token"].as_str().unwrap();

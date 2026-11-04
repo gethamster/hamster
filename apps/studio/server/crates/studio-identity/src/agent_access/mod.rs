@@ -108,7 +108,7 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/api/v1/agent-connections/{id}",
-            delete(connections::revoke),
+            delete(connections::revoke).patch(connections::rename),
         )
         .route(
             "/api/v1/agent-connections/{id}/reconnect",
