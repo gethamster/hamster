@@ -100,6 +100,17 @@ pub async fn forward(
         }
         None => None,
     };
+    let requested_runtime = headers
+        .get("x-openshell-runtime")
+        .map(|value| {
+            crate::identity::ensure_single(headers, "x-openshell-runtime")?;
+            value
+                .to_str()
+                .ok()
+                .and_then(crate::runtime::Runtime::parse)
+                .ok_or(ApiError(StatusCode::BAD_REQUEST, "invalid_runtime"))
+        })
+        .transpose()?;
     let provider_write = caller == crate::store::Caller::Studio;
     if provider_write && expected_id.is_some() {
         return Err(ApiError(
@@ -116,12 +127,21 @@ pub async fn forward(
             "sandbox_identity_required",
         ));
     }
+    let initial_runtime = requested_runtime.unwrap_or(if method == "CreateSandbox" {
+        app.config.default_runtime()
+    } else {
+        crate::runtime::Runtime::Docker
+    });
+    let policy_config = app
+        .config
+        .for_runtime(initial_runtime)
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable"))?;
     let mut policy = Policy::for_caller(
         &method,
         &binding.workspace_id,
         caller,
         app.config.network_profile.as_ref(),
-        crate::policy::OwnerRules::from_config(&app.config),
+        crate::policy::OwnerRules::from_config(&policy_config),
     )
     .map_err(|_| ApiError(StatusCode::FORBIDDEN, "method_denied"))?;
     let (_, body) = request.into_parts();
@@ -157,12 +177,25 @@ pub async fn forward(
     authorize(&app, &binding, &context, &operation, &token)
         .await
         .map_err(|_| ApiError(StatusCode::FORBIDDEN, "authorization_denied"))?;
+    let runtime = select_runtime(
+        &app,
+        &binding,
+        &operation,
+        requested_runtime,
+        context.operation_id,
+    )?;
     if let Some(expected) = expected_id {
-        verify_sandbox_id(&app, &binding, &operation, &expected, &token).await?;
+        verify_sandbox_id(&app, &binding, &operation, &expected, &token, runtime).await?;
     }
     // A restart with a new operator image converges the template before its next placement.
     if let Some(template) = &operation.workload_template {
-        crate::templates::converge_owner_placement(&app, &binding, template).await?;
+        let mut runtime_app = app.clone();
+        runtime_app.config = std::sync::Arc::new(
+            app.config
+                .for_runtime(runtime)
+                .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable"))?,
+        );
+        crate::templates::converge_owner_placement(&runtime_app, &binding, template).await?;
     }
     // Member credential writes need Workspace Admin; Studio never holds that authority.
     let downstream_token = if provider_write {
@@ -219,7 +252,10 @@ pub async fn forward(
         .method("POST")
         .uri(format!(
             "{}/openshell.v1.OpenShell/{method}",
-            app.config.gateway_endpoint.trim_end_matches('/')
+            app.config
+                .gateway_for(runtime)
+                .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable"))?
+                .trim_end_matches('/')
         ))
         .header("content-type", "application/grpc")
         .header("te", "trailers")
@@ -261,6 +297,51 @@ pub async fn forward(
     ))
 }
 
+fn select_runtime(
+    app: &App,
+    binding: &Binding,
+    operation: &Operation,
+    requested: Option<crate::runtime::Runtime>,
+    operation_id: uuid::Uuid,
+) -> Result<crate::runtime::Runtime, ApiError> {
+    use crate::runtime::{Route, Runtime};
+    let existing = app
+        .store
+        .route(&binding.tenant_id, &operation.sandbox_ref)
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "route_unavailable"))?;
+    let runtime = if let Some(existing) = existing {
+        if requested.is_some_and(|value| value != existing.runtime) {
+            return Err(ApiError(StatusCode::CONFLICT, "runtime_changed"));
+        }
+        existing.runtime
+    } else if operation.method == "CreateSandbox" {
+        requested.unwrap_or(app.config.default_runtime())
+    } else {
+        // Stored sessions predating routing belong to the original Docker gateway.
+        requested.unwrap_or(Runtime::Docker)
+    };
+    app.config
+        .gateway_for(runtime)
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable"))?;
+    if operation.method == "CreateSandbox" {
+        let creation_operation = operation
+            .request_id
+            .clone()
+            .unwrap_or_else(|| operation_id.to_string());
+        app.store
+            .pin_route(
+                &binding.tenant_id,
+                &operation.sandbox_ref,
+                &Route {
+                    runtime,
+                    creation_operation,
+                },
+            )
+            .map_err(|_| ApiError(StatusCode::CONFLICT, "creation_intent_changed"))?;
+    }
+    Ok(runtime)
+}
+
 async fn receive_upstream_headers<F, T, E>(
     method: &str,
     cancellation: &tokio_util::sync::CancellationToken,
@@ -293,6 +374,7 @@ async fn verify_sandbox_id(
     operation: &Operation,
     expected: &str,
     token: &str,
+    runtime: crate::runtime::Runtime,
 ) -> Result<(), ApiError> {
     use crate::proto::openshell::v1::GetSandboxRequest;
     let mut request = tonic::Request::new(GetSandboxRequest {
@@ -305,7 +387,7 @@ async fn verify_sandbox_id(
             .parse()
             .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable"))?,
     );
-    let mut client = tonic::client::Grpc::new(crate::provision::channel(app).await?)
+    let mut client = tonic::client::Grpc::new(crate::provision::channel_for(app, runtime).await?)
         .max_decoding_message_size(4 * 1024 * 1024);
     client
         .ready()

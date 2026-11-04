@@ -51,6 +51,25 @@ async fn authorized_snapshot(
 
 async fn snapshot(app: &App, tenant: &str) -> Result<Value, ApiError> {
     let _guard = app.store.mutation.lock().await;
+    let mut docker = snapshot_runtime(app, tenant).await?;
+    let mut result = if app.config.standard_runtime.is_some() {
+        let normal_app = app.for_runtime(crate::runtime::Runtime::Standard)?;
+        let mut normal = snapshot_runtime(&normal_app, tenant).await?;
+        normal["docker_workload_template"] = docker["workload_template"].take();
+        normal["docker_workload_template_version"] = docker["workload_template_version"].take();
+        normal["docker_sandbox_image"] = docker["sandbox_image"].take();
+        normal["docker_gateway_endpoint"] = docker["gateway_endpoint"].take();
+        normal["docker_workspace"] = docker["workspace"].take();
+        normal["docker_template_sha256"] = docker["template_sha256"].take();
+        normal
+    } else {
+        docker
+    };
+    result["snapshot_sha256"] = json!(fingerprint(&result)?);
+    Ok(result)
+}
+
+async fn snapshot_runtime(app: &App, tenant: &str) -> Result<Value, ApiError> {
     let binding = verified_binding(app, tenant)?;
     let studio_ca = binding
         .studio_ca_pem
@@ -90,7 +109,7 @@ async fn snapshot(app: &App, tenant: &str) -> Result<Value, ApiError> {
     {
         return Err(ApiError(StatusCode::CONFLICT, "workspace_changed"));
     }
-    let mut result = evidence(
+    let result = evidence(
         app,
         &binding,
         &workspace,
@@ -99,7 +118,6 @@ async fn snapshot(app: &App, tenant: &str) -> Result<Value, ApiError> {
         &version,
         &gateway_ca,
     )?;
-    result["snapshot_sha256"] = json!(fingerprint(&result)?);
     Ok(result)
 }
 fn verified_binding(app: &App, tenant: &str) -> Result<Binding, ApiError> {

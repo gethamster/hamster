@@ -26,6 +26,19 @@ pub struct StandardRuntime {
     pub gateway_endpoint: String,
     pub sandbox_image: String,
     pub sandbox_resource_profile: crate::config::SandboxResourceProfile,
+    pub owner_placements: Vec<crate::config::OwnerPlacement>,
+    #[serde(default)]
+    pub project_placements: Vec<crate::config::ProjectPlacement>,
+    #[serde(skip)]
+    pub owner_policies: Vec<(String, Vec<u8>)>,
+}
+
+/// A create intent pins retries to the same gateway before any remote mutation.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Route {
+    pub runtime: Runtime,
+    pub creation_operation: String,
 }
 
 #[cfg(test)]
@@ -39,5 +52,34 @@ mod tests {
         for invalid in ["", "kata", "https://attacker.invalid", "standard,docker"] {
             assert_eq!(Runtime::parse(invalid), None);
         }
+    }
+
+    #[test]
+    fn routing_survives_restart_and_rejects_changed_create_intents() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(directory.path()).unwrap();
+        let route = Route {
+            runtime: Runtime::Standard,
+            creation_operation: uuid::Uuid::new_v4().to_string(),
+        };
+        store.pin_route("tenant-a", "sandbox-a", &route).unwrap();
+        drop(store);
+        let store = crate::store::Store::open(directory.path()).unwrap();
+        assert_eq!(
+            store.route("tenant-a", "sandbox-a").unwrap(),
+            Some(route.clone())
+        );
+        assert_eq!(store.route("tenant-b", "sandbox-a").unwrap(), None);
+        store.pin_route("tenant-a", "sandbox-a", &route).unwrap();
+        let changed = Route {
+            runtime: Runtime::Docker,
+            ..route.clone()
+        };
+        assert!(store.pin_route("tenant-a", "sandbox-a", &changed).is_err());
+        let changed = Route {
+            creation_operation: uuid::Uuid::new_v4().to_string(),
+            ..route
+        };
+        assert!(store.pin_route("tenant-a", "sandbox-a", &changed).is_err());
     }
 }
