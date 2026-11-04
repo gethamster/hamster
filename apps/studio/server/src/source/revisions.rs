@@ -39,6 +39,7 @@ pub(super) async fn record(
             && value
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            && !value.bytes().all(|byte| byte == b'0')
     };
     if observed.repository_id.is_empty()
         || observed.repository_id.len() > 256

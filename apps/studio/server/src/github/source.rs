@@ -8,10 +8,15 @@ use serde_json::Value;
 #[path = "source_tests.rs"]
 mod tests;
 
+/// GitHub's final merge identity for one selected repository and branch.
 pub struct MergedCommit {
+    /// Final commit on the base branch, rather than the PR's test merge.
     pub commit_sha: String,
+    /// Immutable tree belonging to the final commit.
     pub tree_sha: String,
+    /// Pull request that GitHub reports as merged.
     pub pull_request: u64,
+    /// The source host's merge time.
     pub merged_at: DateTime<Utc>,
 }
 fn oid(value: &Value) -> Option<String> {
@@ -25,12 +30,16 @@ fn oid(value: &Value) -> Option<String> {
         .map(str::to_ascii_lowercase)
 }
 impl GitHubApp {
-    async fn source_get(&self, token: &str, path: &str) -> AppResult<Value> {
+    async fn source_get(
+        &self,
+        http: &reqwest::Client,
+        token: &str,
+        path: &str,
+    ) -> AppResult<Value> {
         let mut authorization = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
             .map_err(|_| unavailable())?;
         authorization.set_sensitive(true);
-        let mut response = self
-            .http
+        let mut response = http
             .get(format!("{}{path}", self.api))
             .header(reqwest::header::AUTHORIZATION, authorization)
             .header("accept", "application/vnd.github+json")
@@ -59,6 +68,7 @@ impl GitHubApp {
         }
         serde_json::from_slice(&bytes).map_err(|_| unavailable())
     }
+    /// Read the final merged PR and tree using a repository-scoped App token.
     pub async fn merged_revision(
         &self,
         installation: u64,
@@ -77,9 +87,20 @@ impl GitHubApp {
         repository: &Repository,
         branch: &str,
     ) -> AppResult<Option<MergedCommit>> {
+        let http = reqwest::Client::builder()
+            .user_agent("hamster-system-source")
+            .timeout(std::time::Duration::from_secs(20))
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .build()
+            .map_err(|_| unavailable())?;
         let prefix = format!("/repos/{}", repository.full_name);
         let head = match self
-            .source_get(token, &format!("{prefix}/branches/{}", urlencode(branch)))
+            .source_get(
+                &http,
+                token,
+                &format!("{prefix}/branches/{}", urlencode(branch)),
+            )
             .await
         {
             Ok(head) => head,
@@ -90,6 +111,7 @@ impl GitHubApp {
         for page in 1..=10 {
             let pulls = self
                 .source_get(
+                    &http,
                     token,
                     &format!("{prefix}/commits/{commit}/pulls?per_page=100&page={page}"),
                 )
@@ -113,7 +135,7 @@ impl GitHubApp {
                     .filter(|number| *number > 0)
                     .ok_or_else(unavailable)?;
                 let object = self
-                    .source_get(token, &format!("{prefix}/git/commits/{commit}"))
+                    .source_get(&http, token, &format!("{prefix}/git/commits/{commit}"))
                     .await?;
                 if oid(&object["sha"]).as_deref() != Some(commit.as_str()) {
                     return Err(unavailable());

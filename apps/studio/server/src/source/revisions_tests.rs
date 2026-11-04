@@ -56,6 +56,11 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         record(&pool, project, &observation).await,
         Err(AppError::Conflict(_))
     ));
+    observation.commit_sha = "0".repeat(40);
+    assert!(matches!(
+        record(&pool, project, &observation).await,
+        Err(AppError::Invalid(_))
+    ));
     assert!(matches!(
         recent(
             State(state),
