@@ -237,7 +237,7 @@ impl Owner {
         retained.replaced.clear();
         let mut replaced = source.replaced.clone();
         replaced.push(serde_json::to_value(retained)?);
-        let target = Record {
+        let mut target = Record {
             name: intent.target_name.clone(),
             sandbox_id: Some(target_id.to_owned()),
             authority: Some(target_authority),
@@ -245,9 +245,20 @@ impl Owner {
             replaced,
             ..source.clone()
         };
+        target
+            .retained
+            .insert("workspaceTransferred".into(), json!(true));
         // Only a fully copied, checked destination can become the durable active record.
         self.store.put(&key, target)?;
         self.store.record(json!({"event":"docker_promotion_committed","subject":key,"sandboxId":target_id,"interruptedCommands":intent.requests,"automaticReplay":false}));
+        // The source is no longer writable; cleanup retries use the retained record.
+        if let Err(error) = self
+            .placement
+            .stop(&source_authority, &source.name, source_id)
+            .await
+        {
+            self.store.record(json!({"event":"docker_source_stop_pending","subject":key,"error":error.to_string()}));
+        }
         if workspace {
             self.boot_workspace(text(work, "projectId")?, target_id, intent.generation)
                 .await?;
@@ -255,10 +266,6 @@ impl Owner {
             self.start_thread(&key, target_id, intent.generation)
                 .await?;
         }
-        // Keep a stopped source in the replacement record until ordinary owned cleanup.
-        self.placement
-            .stop(&source_authority, &source.name, source_id)
-            .await?;
         Ok(())
     }
 }
