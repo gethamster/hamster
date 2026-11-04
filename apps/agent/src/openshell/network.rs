@@ -216,6 +216,7 @@ pub fn native_for_runtime(profile: &Profile, runtime: super::runtime::Runtime) -
     policy
 }
 
+#[cfg(test)]
 pub fn parse_native(policy: &wire::VmPolicy) -> Result<Profile> {
     parse_native_for_runtime(policy, super::runtime::Runtime::Docker)
 }
@@ -294,6 +295,45 @@ mod tests {
     fn ceiling() -> Profile {
         Profile::parse(br#"{"version":1,"tcp_allow":[{"host":"example.com","port":443},{"host":"example.com","port":80},{"host":"github.com","port":443}]}"#).expect("profile")
     }
+    #[test]
+    fn normal_policy_is_fixed_and_accepts_only_gateway_identity_hydration() {
+        use super::super::runtime::Runtime;
+        let profile = ceiling();
+        let policy = native_for_runtime(&profile, Runtime::Standard);
+        assert_eq!(
+            parse_native_for_runtime(&policy, Runtime::Standard).unwrap(),
+            profile
+        );
+        assert!(parse_native_for_runtime(&policy, Runtime::Docker).is_err());
+        assert!(parse_native_for_runtime(&native(&profile), Runtime::Standard).is_err());
+        let mut hydrated = policy.clone();
+        hydrated.0.process = Some(wire::ProcessPolicy(
+            system_sandbox_placement_policy::ProcessPolicy {
+                run_as_user: "sandbox".into(),
+                run_as_group: "sandbox".into(),
+            },
+        ));
+        assert!(parse_native_for_runtime(&hydrated, Runtime::Standard).is_ok());
+        hydrated.0.process.as_mut().unwrap().0.run_as_user = "root".into();
+        assert!(parse_native_for_runtime(&hydrated, Runtime::Standard).is_err());
+        let mut widened = policy.clone();
+        widened
+            .0
+            .filesystem
+            .as_mut()
+            .unwrap()
+            .0
+            .read_write
+            .push("/".into());
+        assert!(parse_native_for_runtime(&widened, Runtime::Standard).is_err());
+        let mut soft = policy.clone();
+        soft.0.landlock.as_mut().unwrap().0.compatibility = "best_effort".into();
+        assert!(parse_native_for_runtime(&soft, Runtime::Standard).is_err());
+        let mut nested = policy.0.filesystem.unwrap().encode_to_vec();
+        nested.extend([0x20, 1]);
+        assert!(wire::FilesystemPolicy::decode(nested.as_slice()).is_err());
+    }
+
     #[test]
     fn caller_deny_all_is_never_widened_by_operator_opt_in() {
         assert_eq!(

@@ -68,7 +68,7 @@ impl tower::Service<http::Request<tonic::body::Body>> for Gateway {
         })
     }
 }
-fn sandbox(name: String) -> wire::SandboxResponse {
+fn sandbox(name: String, runtime: Runtime) -> wire::SandboxResponse {
     wire::SandboxResponse {
         sandbox: Some(wire::Sandbox {
             metadata: Some(wire::Meta {
@@ -81,7 +81,10 @@ fn sandbox(name: String) -> wire::SandboxResponse {
                 template: Some(wire::Template {
                     image: format!("registry.invalid/guest@sha256:{}", "a".repeat(64)),
                 }),
-                policy: Some(super::super::network::native(&Profile::empty())),
+                policy: Some(super::super::network::native_for_runtime(
+                    &Profile::empty(),
+                    runtime,
+                )),
                 ..Default::default()
             }),
             status: Some(wire::Status {
@@ -100,11 +103,19 @@ impl tonic::server::UnaryService<wire::Get> for Get {
     type Response = wire::SandboxResponse;
     type Future = std::future::Ready<Result<Response<Self::Response>, Status>>;
     fn call(&mut self, request: Request<wire::Get>) -> Self::Future {
+        let runtime = match request
+            .metadata()
+            .get("x-openshell-runtime")
+            .and_then(|v| v.to_str().ok())
+        {
+            Some("standard") => Runtime::Standard,
+            _ => Runtime::Docker,
+        };
         let name = request.into_inner().name;
         if self.0.deleted.lock().unwrap().contains(&name) {
             return std::future::ready(Err(Status::not_found("deleted")));
         }
-        std::future::ready(Ok(Response::new(sandbox(name))))
+        std::future::ready(Ok(Response::new(sandbox(name, runtime))))
     }
 }
 struct Delete(Arc<Observed>);
@@ -129,7 +140,10 @@ impl tonic::server::UnaryService<wire::Lifecycle> for Stop {
     type Response = wire::SandboxResponse;
     type Future = std::future::Ready<Result<Response<Self::Response>, Status>>;
     fn call(&mut self, request: Request<wire::Lifecycle>) -> Self::Future {
-        std::future::ready(Ok(Response::new(sandbox(request.into_inner().name))))
+        std::future::ready(Ok(Response::new(sandbox(
+            request.into_inner().name,
+            Runtime::Docker,
+        ))))
     }
 }
 struct Create(Arc<Observed>);
@@ -154,7 +168,7 @@ impl tonic::server::UnaryService<wire::Create> for Create {
         if self.0.fail_create.swap(false, Ordering::SeqCst) {
             return std::future::ready(Err(Status::unavailable("response lost after create")));
         }
-        std::future::ready(Ok(Response::new(sandbox(request.name))))
+        std::future::ready(Ok(Response::new(sandbox(request.name, Runtime::Docker))))
     }
 }
 struct Exec(Arc<Observed>);

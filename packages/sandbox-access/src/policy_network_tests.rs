@@ -287,3 +287,70 @@ fn immutable_initial_deny_all_cannot_be_widened_to_the_operator_ceiling() {
     unknown.extend_from_slice(&[0x98, 0x06, 0x01]);
     assert!(verify_network_subset(&unknown, &Profile::empty(), Some(&ceiling())).is_err());
 }
+
+#[test]
+fn standard_runtime_pins_filesystem_and_rejects_caller_process_authority() {
+    use crate::runtime::Runtime;
+    use system_sandbox_placement_policy::{SandboxPolicy as FixedPolicy, standard_runtime};
+    let descriptor =
+        DescriptorPool::decode(include_bytes!(concat!(env!("OUT_DIR"), "/openshell.bin")).as_ref())
+            .unwrap()
+            .get_message_by_name("openshell.sandbox.v1.SandboxPolicy")
+            .unwrap();
+    let fixed = FixedPolicy {
+        version: 1,
+        filesystem: Some(standard_runtime::filesystem()),
+        landlock: Some(standard_runtime::landlock()),
+        ..Default::default()
+    };
+    let decode = |policy: &FixedPolicy| {
+        DynamicMessage::decode(descriptor.clone(), policy.encode_to_vec().as_slice()).unwrap()
+    };
+    let validate = |policy: &FixedPolicy, observed| {
+        network::validate_runtime_policy(&decode(policy), None, Runtime::Standard, observed)
+    };
+    assert!(validate(&fixed, false).is_ok());
+    assert!(network::validate_network_policy(&decode(&fixed), None).is_err());
+    let mut bad = fixed.clone();
+    bad.filesystem = None;
+    assert!(validate(&bad, false).is_err());
+    bad = fixed.clone();
+    bad.filesystem.as_mut().unwrap().read_write.push("/".into());
+    assert!(validate(&bad, false).is_err());
+    bad = fixed.clone();
+    bad.filesystem.as_mut().unwrap().include_workdir = true;
+    assert!(validate(&bad, false).is_err());
+    bad = fixed.clone();
+    bad.landlock.as_mut().unwrap().compatibility = "best_effort".into();
+    assert!(validate(&bad, false).is_err());
+    bad = fixed.clone();
+    bad.process = Some(system_sandbox_placement_policy::ProcessPolicy {
+        run_as_user: "sandbox".into(),
+        run_as_group: "sandbox".into(),
+    });
+    assert!(validate(&bad, false).is_err());
+    assert!(validate(&bad, true).is_ok());
+    assert!(
+        verify_runtime_network_subset(
+            &bad.encode_to_vec(),
+            &Profile::empty(),
+            None,
+            Runtime::Standard
+        )
+        .is_ok()
+    );
+    bad.process.as_mut().unwrap().run_as_user = "root".into();
+    assert!(validate(&bad, true).is_err());
+    let mut unknown = decode(&fixed);
+    let mut fs = fixed.filesystem.unwrap().encode_to_vec();
+    fs.extend([0x20, 1]);
+    let fs_descriptor = descriptor.get_field_by_name("filesystem").unwrap().kind();
+    let prost_reflect::Kind::Message(fs_descriptor) = fs_descriptor else {
+        panic!("message")
+    };
+    unknown.set_field_by_name(
+        "filesystem",
+        Value::Message(DynamicMessage::decode(fs_descriptor, fs.as_slice()).unwrap()),
+    );
+    assert!(network::validate_runtime_policy(&unknown, None, Runtime::Standard, false).is_err());
+}

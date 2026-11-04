@@ -641,6 +641,7 @@ fn strings(message: &DynamicMessage, name: &str) -> anyhow::Result<Vec<String>> 
 }
 
 /// Validate immutable native launch intent before allowing a network update.
+#[cfg(test)]
 pub(crate) fn verify_network_subset(
     bytes: &[u8],
     requested: &Profile,

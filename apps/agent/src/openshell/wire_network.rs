@@ -88,6 +88,14 @@ impl tonic::server::UnaryService<super::PolicyStatusRequest> for LoadedPolicy {
     type Response = super::PolicyStatus;
     type Future = std::future::Ready<Result<tonic::Response<Self::Response>, tonic::Status>>;
     fn call(&mut self, request: tonic::Request<super::PolicyStatusRequest>) -> Self::Future {
+        let runtime = match request
+            .metadata()
+            .get("x-openshell-runtime")
+            .and_then(|v| v.to_str().ok())
+        {
+            Some("standard") => crate::openshell::runtime::Runtime::Standard,
+            _ => crate::openshell::runtime::Runtime::Docker,
+        };
         let version = request.into_inner().version;
         std::future::ready(Ok(tonic::Response::new(super::PolicyStatus {
             active_version: version,
@@ -95,8 +103,9 @@ impl tonic::server::UnaryService<super::PolicyStatusRequest> for LoadedPolicy {
                 version,
                 policy_hash: "a".repeat(64),
                 status: 2,
-                policy: Some(crate::openshell::network::native(
+                policy: Some(crate::openshell::network::native_for_runtime(
                     &crate::openshell::network_profile::Profile::empty(),
+                    runtime,
                 )),
             }),
         })))
