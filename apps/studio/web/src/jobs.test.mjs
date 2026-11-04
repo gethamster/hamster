@@ -114,28 +114,24 @@ test("approval rejects empty actor and assistant handoff carries linked work", (
   assert.match(context, /Include the onboarding flow/);
 });
 
-test("artifact reviews add, cancel, re-request and approve independently", async () => {
-  const { artifactReviews, requestArtifactReview, cancelArtifactReview, validJobs } = await import('./jobs.mjs');
+test("stored artifact reviews approve independently and reject malformed records", async () => {
+  const { artifactReviews, validJobs } = await import('./jobs.mjs');
   const initial = createArtifact(addMember(addMember(createThread('Idea', 'REVIEWS'), 'Sam'), 'Alex'), 'Brief', 'Content', 'member-2');
   const id = initial.jobs.artifacts[0].id;
-  const requested = requestArtifactReview(initial, id, 'member-3');
+  const requested = {...initial,jobs:{...initial.jobs,artifacts:[{...initial.jobs.artifacts[0],reviews:[...artifactReviews(initial.jobs.artifacts[0]),{reviewerId:'member-3',status:'pending',at:'2026-10-01T16:00:00.000Z'}]}]}};
   assert.equal(artifactReviews(initial.jobs.artifacts[0]).length, 1);
   assert.equal(artifactReviews(requested.jobs.artifacts[0]).length, 2);
-  assert.throws(() => requestArtifactReview(requested, id, 'member-3'));
-  assert.throws(() => requestArtifactReview(requested, id, 'owner'));
-  assert.throws(() => requestArtifactReview(requested, id, 'unknown'));
   assert.throws(() => approveArtifact(requested, id, 'owner'));
   const partial = approveArtifact(requested, id, 'member-2');
   assert.equal(partial.jobs.artifacts[0].status, 'pending');
-  assert.throws(() => cancelArtifactReview(partial, id, 'member-2'));
   const complete = approveArtifact(partial, id, 'member-3');
   assert.equal(complete.jobs.artifacts[0].status, 'approved');
   assert.ok(decode(encode([complete])));
-  const cancelled = cancelArtifactReview(initial, id, 'member-2');
+  const cancelled = {...initial,jobs:{...initial.jobs,artifacts:[{...initial.jobs.artifacts[0],status:'draft',reviews:[{reviewerId:'member-2',status:'cancelled',at:'2026-10-01T16:00:00.000Z',cancelledAt:'2026-10-01T16:01:00.000Z'}]}]}};
   assert.equal(cancelled.jobs.artifacts[0].status, 'draft');
   assert.ok(validJobs(cancelled));
   assert.ok(decode(encode([cancelled])));
-  const again = requestArtifactReview(cancelled, id, 'member-2');
+  const again = {...cancelled,jobs:{...cancelled.jobs,artifacts:[{...cancelled.jobs.artifacts[0],status:'pending',reviews:[...cancelled.jobs.artifacts[0].reviews,{reviewerId:'member-2',status:'pending',at:'2026-10-01T16:02:00.000Z'}]}]}};
   assert.deepEqual(artifactReviews(again.jobs.artifacts[0]).map(r => r.status), ['cancelled', 'pending']);
   assert.ok(validJobs(again));
   const bad = {...again, jobs: {...again.jobs, artifacts: [{...again.jobs.artifacts[0], status: 'approved'}]}};
@@ -144,7 +140,6 @@ test("artifact reviews add, cancel, re-request and approve independently", async
   assert.equal(validJobs(duplicate), false);
   const invalidTime = {...cancelled, jobs: {...cancelled.jobs, artifacts: [{...cancelled.jobs.artifacts[0], reviews: [{...artifactReviews(cancelled.jobs.artifacts[0])[0], cancelledAt: "invalid"}]}]}};
   assert.equal(validJobs(invalidTime), false);
-  assert.throws(() => cancelArtifactReview(cancelled, id, 'member-2'));
   assert.throws(() => approveArtifact(cancelled, id, 'member-2'));
   const legacy = initial.jobs.artifacts[0];
   assert.equal(legacy.reviews, undefined);
@@ -153,7 +148,7 @@ test("artifact reviews add, cancel, re-request and approve independently", async
 });
 
 test("reviewers can revise and withdraw their own decision with comments", async () => {
-  const { setArtifactReview, artifactReviews, requestArtifactReview, cancelArtifactReview } = await import('./jobs.mjs');
+  const { setArtifactReview, artifactReviews } = await import('./jobs.mjs');
   const initial = createArtifact(addMember(addMember(createThread('Idea', 'DECISIONS'), 'Sam'), 'Alex'), 'Brief', 'Content', 'member-2');
   const id = initial.jobs.artifacts[0].id;
   const singleApproved = setArtifactReview(initial, id, 'member-2', 'approved', 'Ready');
@@ -162,7 +157,7 @@ test("reviewers can revise and withdraw their own decision with comments", async
   assert.equal(singleWithdrawn.jobs.artifacts[0].status, 'pending');
   assert.equal(singleWithdrawn.jobs.artifacts[0].approvedAt, undefined);
   assert.ok(decode(encode([singleWithdrawn])));
-  const requested = requestArtifactReview(initial, id, 'member-3');
+  const requested = {...initial,jobs:{...initial.jobs,artifacts:[{...initial.jobs.artifacts[0],reviews:[...artifactReviews(initial.jobs.artifacts[0]),{reviewerId:'member-3',status:'pending',at:'2026-10-01T16:00:00.000Z'}]}]}};
   const approved = setArtifactReview(requested, id, 'member-2', 'approved', 'Looks good');
   assert.equal(artifactReviews(initial.jobs.artifacts[0])[0].status, 'pending');
   const changed = setArtifactReview(approved, id, 'member-2', 'changes_requested', 'Fix the totals');
@@ -179,7 +174,8 @@ test("reviewers can revise and withdraw their own decision with comments", async
   assert.ok(decode(encode([withdrawn])));
   assert.throws(() => setArtifactReview(changed, id, 'owner', 'approved', ''));
   assert.throws(() => setArtifactReview(changed, id, 'unknown', 'approved', ''));
-  assert.throws(() => setArtifactReview(cancelArtifactReview(withdrawn, id, 'member-2'), id, 'member-2', 'approved', ''));
+  const cancelled = {...withdrawn,jobs:{...withdrawn.jobs,artifacts:[{...withdrawn.jobs.artifacts[0],reviews:withdrawn.jobs.artifacts[0].reviews.map(review=>review.reviewerId === 'member-2' ? {...review,status:'cancelled',cancelledAt:'2026-10-01T16:01:00.000Z'} : review)}]}};
+  assert.throws(() => setArtifactReview(cancelled, id, 'member-2', 'approved', ''));
   assert.throws(() => setArtifactReview(changed, id, 'member-2', 'approved', 'x'.repeat(5001)));
   assert.throws(() => setArtifactReview(changed, id, 'member-2', 'cancelled', ''));
   assert.throws(() => setArtifactReview(changed, id, 'member-2', 'approved', {}));
