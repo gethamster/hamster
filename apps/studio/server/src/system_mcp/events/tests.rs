@@ -325,6 +325,29 @@ async fn initialize_advertises_events_and_lists_them() -> anyhow::Result<()> {
         "{body}"
     );
     assert!(body["result"]["capabilities"]["tools"].is_object());
+    // ChatGPT and Dots speak 2026-07-28: no initialize, discovery must still offer events.
+    let meta = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"dots","version":"1"}}"#;
+    let mut discover = request(
+        &format!(r#"{{"jsonrpc":"2.0","id":3,"method":"server/discover","params":{{{meta}}}}}"#),
+        Some("2026-07-28"),
+    );
+    discover
+        .headers_mut()
+        .insert("mcp-method", "server/discover".parse()?);
+    let response = app.clone().oneshot(discover).await?;
+    let body: Value =
+        serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 1 << 20).await?)?;
+    assert!(
+        body["result"]["supportedVersions"]
+            .as_array()
+            .is_some_and(|versions| versions.contains(&json!("2026-07-28"))),
+        "{body}"
+    );
+    assert_eq!(
+        body["result"]["capabilities"]["events"],
+        json!({}),
+        "{body}"
+    );
     let response = app
         .oneshot(request(
             r#"{"jsonrpc":"2.0","id":2,"method":"events/list"}"#,

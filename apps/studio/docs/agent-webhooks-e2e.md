@@ -118,10 +118,12 @@ Dots (no header, a 24-hour expiry that Dots refreshes). In the `cargo dev` outpu
   `cargo dev`. Rebuild from current main.
 - **Webhook test refused.** The receiver must be public HTTPS and answer 2xx. Routines
   that need a token need the `Authorization` value.
-- **Dots shows no subscriptions.** Check that `initialize` on `/mcp` advertises
-  `capabilities.events`. Studio negotiates protocol `2025-11-25` even when a client asks
-  for `2026-07-28`. Record the Dots and ChatGPT versions and report it; this is the
-  open risk for Dots.
+- **Dots shows no subscriptions.** Dots speaks protocol `2026-07-28`: it calls
+  `server/discover` (no `initialize`), which must list `2026-07-28` in
+  `supportedVersions` and advertise `capabilities.events`, then `events/subscribe`. A
+  client that calls `initialize` instead gets the newest connection-era revision,
+  `2025-11-25`, by design. If discovery is correct and Dots still does not subscribe,
+  record the ChatGPT and Dots versions and report it.
 - **The thread says "Not logged in".** The subscription was connected after the
   thread's session started. Answer its question saying the subscription is connected; it
   suspends and wakes its workspace and retries.
