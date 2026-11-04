@@ -461,7 +461,11 @@ async fn context(
             }
         }
     }
+    // Unused for 90 days: no change in that time and no mention in evidence still holding
+    // its text (settled evidence keeps no excerpt, so a recent change is the proof of use).
     let quiet: BTreeSet<Uuid> = {
+        let changed: BTreeSet<Uuid> = sqlx::query_scalar::<_, Uuid>("SELECT DISTINCT term_id FROM vocabulary_changes WHERE project_id=$1 AND created_at>now()-interval '90 days'")
+            .bind(run.project).fetch_all(&mut **tx).await?.into_iter().collect();
         let recent: Vec<String> = sqlx::query_scalar("SELECT excerpt FROM vocabulary_evidence WHERE project_id=$1 AND NOT private AND captured_at>now()-interval '90 days' AND excerpt IS NOT NULL")
             .bind(run.project).fetch_all(&mut **tx).await?;
         let mentioned: BTreeSet<Uuid> = recent
@@ -470,7 +474,7 @@ async fn context(
             .collect();
         terms
             .keys()
-            .filter(|id| !mentioned.contains(id))
+            .filter(|id| !mentioned.contains(id) && !changed.contains(id))
             .copied()
             .collect()
     };
