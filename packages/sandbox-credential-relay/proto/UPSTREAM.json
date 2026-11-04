@@ -1,0 +1,12 @@
+{
+  "repository": "https://github.com/gethamster/oss-openshell",
+  "revision": "90bf133f9bcdea86c04f2b728dc6e4f4ef28079e",
+  "sha256": {
+    "credential_driver.proto": "b71f239a1b7fa6b458c70874717e53b44cf385eef69f0009d3ab8c0f13ab4750",
+    "datamodel.proto": "e50bd875a760f54b80269c65ee47984cae424fb623b7f59551ba62550c23e70b",
+    "extension.proto": "60f28ee9dc846d41152f4db7e82a439c78d024786efaceb464900d1d1ad129ad",
+    "openshell.proto": "ccff0c2ad6a0f13bd6b5b588772430b6b339b6768e04dfe9d911d27a2bb4ff34",
+    "options.proto": "b0e03562c92777978f6f3e0f46260cdb82f1d88d1c1837eab0e53cdd0f195eb7",
+    "sandbox.proto": "5f680442f28ffb420c647105b73c6fdb1b7a4d847f5e6b06fd5f0cb05359be44"
+  }
+}
