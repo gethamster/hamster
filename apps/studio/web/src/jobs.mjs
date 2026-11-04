@@ -25,44 +25,6 @@ export const jobsFor = (t) =>
     signoffs: [],
   };
 const withJobs = (t, patch) => ({ ...t, jobs: { ...jobsFor(t), ...patch } });
-export function addContext(t, label, url) {
-  const jobs = jobsFor(t);
-  if (!text(label, 120) || !text(url, 2000) || !web(url))
-    throw new Error("Add a valid http or https link.");
-  if (jobs.context.length >= 30)
-    throw new Error("This thread supports up to 30 links.");
-  return withJobs(t, {
-    context: [
-      ...jobs.context,
-      {
-        id: `link-${jobs.context.length + 1}`,
-        label: label.trim(),
-        url: url.trim(),
-      },
-    ],
-  });
-}
-export function configureBuild(t, mode, app, repository, kind) {
-  if (t.phase !== "discovery")
-    throw new Error("This prototype has already been started.");
-  if (
-    !["new", "existing"].includes(mode) ||
-    (mode === "existing" && !text(app, 120)) ||
-    typeof app !== "string" ||
-    app.length > 120 ||
-    typeof repository !== "string" ||
-    repository.length > 2000 ||
-    (repository && !web(repository)) ||
-    !["ideas", "notes", "estimate", "calculator"].includes(kind)
-  )
-    throw new Error("Choose an app and a valid repository link, if provided.");
-  return {
-    ...withJobs(t, {
-      build: { mode, app: app.trim(), repository: repository.trim() },
-    }),
-    previewKind: kind,
-  };
-}
 export function createDraftArtifact(t) {
   const jobs = jobsFor(t);
   if (jobs.artifacts.length >= 30) throw new Error("This thread supports up to 30 custom artifacts.");

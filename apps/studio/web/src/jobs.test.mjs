@@ -8,8 +8,6 @@ import {
   decode,
 } from "./workflow.mjs";
 import {
-  addContext,
-  configureBuild,
   createArtifact,
   approveArtifact,
   setSecondApprover,
@@ -22,28 +20,6 @@ const ready = () =>
     "complete",
     "owner",
   );
-test("linked context accepts web links, preserves identity, and roundtrips", () => {
-  const t = createThread("Idea", "TEST");
-  const next = addContext(t, "Design", "https://figma.com/file/example");
-  assert.equal(t.jobs, undefined);
-  assert.equal(
-    decode(encode([next]))[0].jobs.context[0].url,
-    "https://figma.com/file/example",
-  );
-  assert.throws(() => addContext(t, "Bad", "javascript:alert(1)"));
-});
-test("build setup supports existing app with optional repository", () => {
-  const t = configureBuild(
-    createThread("Idea", "TEST"),
-    "existing",
-    "Customer portal",
-    "https://github.com/acme/portal",
-    "notes",
-  );
-  assert.equal(decode(encode([t]))[0].jobs.build.app, "Customer portal");
-  assert.equal(t.previewKind, "notes");
-  assert.throws(() => configureBuild(t, "existing", "", "", "notes"));
-});
 test("artifacts require a known approver and preserve submitted content", () => {
   const t = addMember(createThread("Idea", "TEST"), "Sam");
   const drafted = createArtifact(
@@ -127,11 +103,8 @@ test("release import rejects inconsistent, duplicate, and invalid-time signoffs"
 });
 
 test("approval rejects empty actor and assistant handoff carries linked work", () => {
-  let t = addContext(
-    createThread("Idea", "TEST"),
-    "Design",
-    "https://figma.com/file/example",
-  );
+  let t = createThread("Idea", "TEST");
+  t = { ...t, jobs: { context: [{ id: "design", label: "Design", url: "https://figma.com/file/example" }], artifacts: [], build: { mode: "new", app: "", repository: "" }, secondApprover: "", signoffs: [] } };
   t = createArtifact(t, "Pilot plan", "Include the onboarding flow", "owner");
   assert.throws(() => collectSignoff(t, ""));
   const context = handoffContext(t);
