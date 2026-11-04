@@ -63,6 +63,15 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
             StatusCode::NO_CONTENT
         }))
         .route("/v1/managed/tenant/repo/builds", get(|| async { Json(json!([])) }))
+        .route("/v1/managed/tenant/repo/builds/{build}", get(|Path(build): Path<String>| async move { Json(json!({"build":{"id":build},"result":null,"publications":[]})) }))
+        .route("/v1/managed/tenant/repo/builds/{build}/artifacts/{digest}", get(|headers: HeaderMap, Path((_build, digest)): Path<(String, String)>| async move {
+            use sha2::Digest;
+            assert_eq!(headers.get("authorization").unwrap(), "Bearer managed-fixture");
+            let content = b"verified artifact";
+            let expected = hex::encode(sha2::Sha256::digest(content));
+            assert_eq!(digest, expected);
+            axum::response::Response::builder().header("content-length", content.len()).header("x-content-sha256", expected).body(axum::body::Body::from(content.as_slice())).unwrap()
+        }))
         .route("/v1/managed/tenant/foreign/configuration", get(|| async { StatusCode::FORBIDDEN }));
     let server = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
@@ -123,6 +132,40 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
     ));
     let audit: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE resource_id=$1 AND action='project.release.configure_requested'").bind(project).fetch_one(&state.pool).await?;
     assert_eq!(audit, 1);
+    let build_id = "a".repeat(64);
+    let detail = build(
+        State(state.clone()),
+        user,
+        Path((org, project, build_id.clone())),
+    )
+    .await?
+    .0;
+    assert_eq!(detail["build"]["id"], build_id);
+    use sha2::Digest;
+    let digest = hex::encode(sha2::Sha256::digest(b"verified artifact"));
+    let response = artifacts::download(
+        State(state.clone()),
+        user,
+        Path((org, project, build_id.clone(), digest.clone())),
+    )
+    .await?;
+    assert_eq!(response.headers()["content-disposition"], "attachment");
+    assert_eq!(response.headers()["cache-control"], "private, no-store");
+    assert_eq!(
+        axum::body::to_bytes(response.into_body(), 1024)
+            .await?
+            .as_ref(),
+        b"verified artifact"
+    );
+    assert!(matches!(
+        artifacts::download(
+            State(state.clone()),
+            outsider,
+            Path((org, project, build_id, digest))
+        )
+        .await,
+        Err(AppError::Forbidden)
+    ));
     assert!(matches!(
         overview(State(state.clone()), outsider, Path((org, project))).await,
         Err(AppError::Forbidden)
