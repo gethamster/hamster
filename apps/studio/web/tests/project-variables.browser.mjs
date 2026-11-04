@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+import { createServer } from 'vite';
+
+const server = await createServer({root:fileURLToPath(new URL('..',import.meta.url)),server:{host:'127.0.0.1',port:0}});
+await server.listen();
+const browser = await chromium.launch({executablePath:process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true});
+const page = await browser.newPage({viewport:{width:1280,height:1000}});
+page.setDefaultTimeout(10000);
+const errors=[];
+page.on('pageerror',error=>errors.push(error.message));
+const reply=(route,json,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(json)});
+const records={'project-1':[],'project-2':[{id:'secret-1',name:'DEPLOY_KEY',environment:'',kind:'secret',consumers:['deployment'],revision:1}]};
+await page.route('**/auth/session',route=>reply(route,{
+  user:{id:'user-1',name:'Owner'},csrfToken:'fixture',organizations:[{id:'org-1',name:'Fixture',canManageOrganization:true}],
+  projects:[{id:'project-1',orgId:'org-1',name:'First project'},{id:'project-2',orgId:'org-1',name:'Second project'}],
+}));
+await page.route('**/api/v1/admin/organizations/org-1/projects/*/variables**',route=>{
+  const url=new URL(route.request().url());
+  const parts=url.pathname.split('/');
+  const project=parts[parts.indexOf('projects')+1];
+  const list=records[project];
+  if(route.request().method()==='GET')return reply(route,{projectId:project,variables:list});
+  if(route.request().method()==='DELETE'){
+    const index=list.findIndex(record=>record.id===parts.at(-1));
+    if(index<0 || list[index].revision!==Number(url.searchParams.get('revision')))return reply(route,{error:'Reload the changed variable.'},409);
+    list.splice(index,1);
+    return route.fulfill({status:204});
+  }
+  const input=route.request().postDataJSON();
+  const prior=list.find(record=>record.name===input.name && record.environment===input.environment);
+  if(prior && prior.revision!==input.expectedRevision)return reply(route,{error:'Reload the changed variable.'},409);
+  const saved={id:prior?.id || `variable-${list.length+1}`,kind:'variable',...input,revision:(prior?.revision || 0)+1};
+  if(prior)list.splice(list.indexOf(prior),1,saved);else list.push(saved);
+  return reply(route,saved);
+});
+try{
+  const open=()=>page.goto(`${server.resolvedUrls.local[0]}tests/project-variables.html`);
+  await open();
+  await page.getByText('No variables configured for this project.').waitFor();
+  await page.getByRole('button',{name:'Add variable',exact:true}).click();
+  await page.getByLabel('Name',{exact:true}).fill('API_ORIGIN');
+  await page.getByLabel('Environment',{exact:true}).fill('production');
+  await page.getByLabel('Value',{exact:true}).fill('https://first.example.test');
+  await page.getByLabel('Build',{exact:true}).check();
+  await page.getByRole('button',{name:'Save variable',exact:true}).click();
+  await page.getByText('Variable saved.',{exact:true}).waitFor();
+  assert.equal(records['project-1'][0].environment,'production');
+  assert.deepEqual(records['project-1'][0].consumers,['build']);
+  await page.getByRole('button',{name:'Edit',exact:true}).click();
+  assert.equal(await page.getByLabel('Name',{exact:true}).isDisabled(),true);
+  await page.getByLabel('Value',{exact:true}).fill('https://second.example.test');
+  records['project-1'][0].revision++;
+  await page.getByRole('button',{name:'Save variable',exact:true}).click();
+  await page.getByRole('alert').waitFor();
+  assert.equal(records['project-1'][0].value,'https://first.example.test');
+  await open();
+  await page.getByText('API_ORIGIN',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Delete',exact:true}).click();
+  await page.getByText('Variable deleted.',{exact:true}).waitFor();
+  assert.equal(records['project-1'].length,0);
+  await page.getByRole('combobox',{name:'Project',exact:true}).click();
+  await page.getByRole('option',{name:'Second project',exact:true}).click();
+  await page.getByText('DEPLOY_KEY',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Edit',exact:true}).count(),0);
+  await page.setViewportSize({width:390,height:844});
+  await page.getByRole('heading',{name:'Variables and Secrets',exact:true}).waitFor();
+  if(process.env.VARIABLES_SCREENSHOT)await page.screenshot({path:process.env.VARIABLES_SCREENSHOT});
+  assert.deepEqual(errors,[]);
+  console.log('Project variable creation, stale writes, deletion, project isolation, secret metadata and narrow layout passed.');
+}finally{await browser.close();await server.close();}

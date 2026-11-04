@@ -2301,6 +2301,30 @@ CREATE TABLE public.project_repositories (
 );
 
 --
+-- Name: project_variables; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.project_variables (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    project_id uuid NOT NULL,
+    environment text DEFAULT ''::text NOT NULL,
+    name text NOT NULL,
+    kind text NOT NULL,
+    value text,
+    secret_reference text,
+    consumers text[] DEFAULT '{}'::text[] NOT NULL,
+    revision bigint DEFAULT 1 NOT NULL,
+    updated_by uuid,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT project_variables_check CHECK ((((kind = 'variable'::text) AND (value IS NOT NULL) AND (octet_length(value) <= 65536) AND (secret_reference IS NULL)) OR ((kind = 'secret'::text) AND (value IS NULL) AND (secret_reference IS NOT NULL) AND ((length(secret_reference) >= 1) AND (length(secret_reference) <= 256))))),
+    CONSTRAINT project_variables_consumers_check CHECK ((consumers <@ ARRAY['delivery'::text, 'build'::text, 'publication'::text, 'deployment'::text])),
+    CONSTRAINT project_variables_environment_check CHECK ((length(environment) <= 128)),
+    CONSTRAINT project_variables_kind_check CHECK ((kind = ANY (ARRAY['variable'::text, 'secret'::text]))),
+    CONSTRAINT project_variables_name_check CHECK ((name ~ '^[A-Z_][A-Z0-9_]{0,127}$'::text)),
+    CONSTRAINT project_variables_revision_check CHECK ((revision > 0))
+);
+
+--
 -- Name: projects; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4012,6 +4036,20 @@ ALTER TABLE ONLY public.intelligence_outbound_connections
 
 ALTER TABLE ONLY public.project_repositories
     ADD CONSTRAINT project_repositories_pkey PRIMARY KEY (project_id, repository_id);
+
+--
+-- Name: project_variables project_variables_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_variables
+    ADD CONSTRAINT project_variables_pkey PRIMARY KEY (id);
+
+--
+-- Name: project_variables project_variables_project_id_environment_name_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_variables
+    ADD CONSTRAINT project_variables_project_id_environment_name_key UNIQUE (project_id, environment, name);
 
 --
 -- Name: projects projects_org_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
@@ -6482,6 +6520,20 @@ ALTER TABLE ONLY public.project_repositories
 
 ALTER TABLE ONLY public.project_repositories
     ADD CONSTRAINT project_repositories_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: project_variables project_variables_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_variables
+    ADD CONSTRAINT project_variables_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: project_variables project_variables_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_variables
+    ADD CONSTRAINT project_variables_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES public.users(id) ON DELETE SET NULL;
 
 --
 -- Name: projects projects_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

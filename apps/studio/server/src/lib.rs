@@ -19,6 +19,7 @@ mod telemetry_grpc;
 mod telemetry_http;
 pub mod telemetry_investigation;
 pub mod telemetry_scheduler;
+pub mod variables;
 pub mod webhooks;
 pub mod workspace;
 
@@ -87,6 +88,7 @@ pub fn router(state: AppState) -> Router {
         .merge(providers::router())
         .merge(provider_models::router())
         .merge(github::router())
+        .merge(variables::router())
         .merge(telemetry::router())
         .merge(knowledge_files::router())
         .merge(team_work::minion::router())

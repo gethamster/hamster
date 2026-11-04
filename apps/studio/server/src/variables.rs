@@ -1,0 +1,206 @@
+//! Project variables. Secret material stays in the credential service; this API
+//! returns only metadata for secret rows and never accepts secret bytes.
+use crate::{
+    AppState,
+    auth::CurrentUser,
+    authz::Authorization,
+    error::{AppError, AppResult},
+};
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State},
+    http::StatusCode,
+    routing::{delete, get},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::{Row, postgres::PgRow};
+use std::collections::BTreeSet;
+use uuid::Uuid;
+#[cfg(test)]
+mod tests;
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/v1/admin/organizations/{org}/projects/{project}/variables",
+            get(list).post(save),
+        )
+        .route(
+            "/api/v1/admin/organizations/{org}/projects/{project}/variables/{id}",
+            delete(remove),
+        )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Input {
+    name: String,
+    #[serde(default)]
+    environment: String,
+    value: String,
+    consumers: BTreeSet<Consumer>,
+    expected_revision: Option<i64>,
+}
+
+#[derive(Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+enum Consumer {
+    Delivery,
+    Build,
+    Publication,
+    Deployment,
+}
+
+impl Consumer {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Delivery => "delivery",
+            Self::Build => "build",
+            Self::Publication => "publication",
+            Self::Deployment => "deployment",
+        }
+    }
+}
+
+impl Input {
+    fn validate(&self) -> AppResult<()> {
+        let mut name = self.name.bytes();
+        if self.name.len() > 128
+            || !name
+                .next()
+                .is_some_and(|b| b.is_ascii_uppercase() || b == b'_')
+            || !name.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            || self.environment.len() > 128
+            || !self
+                .environment
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            || self.value.len() > 65_536
+            || self.value.contains('\0')
+            || self.expected_revision.is_some_and(|r| r < 1)
+        {
+            return Err(AppError::Invalid(
+                "Provide a valid variable name, environment, value, and revision.".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn projection(row: &PgRow) -> Value {
+    let mut result = json!({"id":row.get::<Uuid,_>("id"),"name":row.get::<String,_>("name"),
+        "environment":row.get::<String,_>("environment"),"kind":row.get::<String,_>("kind"),
+        "consumers":row.get::<Vec<String>,_>("consumers"),"revision":row.get::<i64,_>("revision")});
+    if row.get::<String, _>("kind") == "variable" {
+        result["value"] = json!(row.get::<Option<String>, _>("value"));
+    }
+    result
+}
+
+async fn authorize(
+    state: &AppState,
+    user: &CurrentUser,
+    org: Uuid,
+    project: Uuid,
+) -> AppResult<()> {
+    state
+        .authz
+        .check(user.user_id, org, org, "manage_org")
+        .await?;
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND org_id=$2)")
+            .bind(project)
+            .bind(org)
+            .fetch_one(&state.pool)
+            .await?;
+    if !exists {
+        return Err(AppError::NotFound);
+    }
+    Ok(())
+}
+
+async fn list(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+) -> AppResult<Json<Value>> {
+    authorize(&state, &user, org, project).await?;
+    let rows = sqlx::query("SELECT id,name,environment,kind,value,consumers,revision FROM project_variables WHERE project_id=$1 ORDER BY environment,name")
+        .bind(project).fetch_all(&state.pool).await?;
+    Ok(Json(
+        json!({"projectId":project,"variables":rows.iter().map(projection).collect::<Vec<_>>()}),
+    ))
+}
+
+async fn save(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+    Json(input): Json<Input>,
+) -> AppResult<Json<Value>> {
+    input.validate()?;
+    authorize(&state, &user, org, project).await?;
+    let mut tx = state.pool.begin().await?;
+    state
+        .authz
+        .check_in_tx(&mut tx, user.user_id, org, org, "manage_org")
+        .await?;
+    let consumers: Vec<&str> = input.consumers.iter().map(Consumer::name).collect();
+    let prior = sqlx::query("SELECT id,kind,revision FROM project_variables WHERE project_id=$1 AND environment=$2 AND name=$3 FOR UPDATE")
+        .bind(project).bind(&input.environment).bind(&input.name).fetch_optional(&mut *tx).await?;
+    let row = match prior {
+        Some(prior) => {
+            if prior.get::<String, _>("kind") != "variable" {
+                return Err(AppError::Forbidden);
+            }
+            if Some(prior.get::<i64, _>("revision")) != input.expected_revision {
+                return Err(AppError::Conflict(
+                    "Reload the variable before changing it.".into(),
+                ));
+            }
+            sqlx::query("UPDATE project_variables SET value=$2,consumers=$3,revision=revision+1,updated_by=$4,updated_at=now() WHERE id=$1 RETURNING id,name,environment,kind,value,consumers,revision")
+                .bind(prior.get::<Uuid,_>("id")).bind(&input.value).bind(&consumers).bind(user.user_id).fetch_one(&mut *tx).await?
+        }
+        None => {
+            if input.expected_revision.is_some() {
+                return Err(AppError::Conflict("The variable no longer exists.".into()));
+            }
+            sqlx::query("INSERT INTO project_variables(project_id,environment,name,kind,value,consumers,updated_by) VALUES($1,$2,$3,'variable',$4,$5,$6) ON CONFLICT(project_id,environment,name) DO NOTHING RETURNING id,name,environment,kind,value,consumers,revision")
+                .bind(project).bind(&input.environment).bind(&input.name).bind(&input.value).bind(&consumers).bind(user.user_id).fetch_optional(&mut *tx).await?
+                .ok_or_else(|| AppError::Conflict("The variable was created concurrently; reload it.".into()))?
+        }
+    };
+    Authorization::bump_in_tx(&mut tx, org, user.user_id, project, "project.variable.save",
+        json!({"name":input.name,"environment":input.environment,"consumers":consumers,"revision":row.get::<i64,_>("revision")})).await?;
+    let result = projection(&row);
+    tx.commit().await?;
+    Ok(Json(result))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Revision {
+    revision: i64,
+}
+
+async fn remove(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project, id)): Path<(Uuid, Uuid, Uuid)>,
+    Query(expected): Query<Revision>,
+) -> AppResult<StatusCode> {
+    authorize(&state, &user, org, project).await?;
+    let mut tx = state.pool.begin().await?;
+    state
+        .authz
+        .check_in_tx(&mut tx, user.user_id, org, org, "manage_org")
+        .await?;
+    let row = sqlx::query("DELETE FROM project_variables WHERE id=$1 AND project_id=$2 AND revision=$3 AND kind='variable' RETURNING name,environment")
+        .bind(id).bind(project).bind(expected.revision).fetch_optional(&mut *tx).await?
+        .ok_or_else(|| AppError::Conflict("The variable changed or no longer exists; reload it.".into()))?;
+    Authorization::bump_in_tx(&mut tx, org, user.user_id, project, "project.variable.delete",
+        json!({"name":row.get::<String,_>("name"),"environment":row.get::<String,_>("environment")})).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
