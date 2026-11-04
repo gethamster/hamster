@@ -9,6 +9,12 @@ pub enum Runtime {
     Docker,
 }
 
+impl Default for Runtime {
+    fn default() -> Self {
+        Self::Docker
+    }
+}
+
 impl Runtime {
     pub fn parse(value: &str) -> Option<Self> {
         match value {

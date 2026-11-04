@@ -130,6 +130,8 @@ pub struct Config {
     /// Separately enrolled normal runtime; the original gateway retains Docker sessions.
     #[serde(default)]
     pub standard_runtime: Option<crate::runtime::StandardRuntime>,
+    #[serde(skip)]
+    pub selected_runtime: crate::runtime::Runtime,
     /// Qualified guest image selected by the operator, never by an enrollment caller.
     pub sandbox_image: String,
     /// Immutable operator capacity profile; existing deployments retain hosted defaults.
@@ -174,6 +176,7 @@ impl Config {
     pub fn for_runtime(&self, runtime: crate::runtime::Runtime) -> anyhow::Result<Self> {
         let mut config = self.clone();
         config.standard_runtime = None;
+        config.selected_runtime = runtime;
         if runtime == crate::runtime::Runtime::Standard {
             let standard = self
                 .standard_runtime
@@ -875,6 +878,7 @@ mod standalone_tests {
             google_audience: "https://127.0.0.1:17321".into(),
             gateway_endpoint: "https://127.0.0.1:29670".into(),
             standard_runtime: None,
+            selected_runtime: Default::default(),
             studio_endpoint_template: "https://127.0.0.1:17311/internal/sandbox/authorize".into(),
             ..fixture.app.config.as_ref().clone()
         };
@@ -943,6 +947,7 @@ mod standalone_tests {
             Config {
                 gateway_endpoint: "https://localhost:29670".into(),
                 standard_runtime: None,
+                selected_runtime: Default::default(),
                 ..config.clone()
             }
             .validate()
@@ -982,6 +987,7 @@ mod standalone_resource_tests {
             google_audience: "https://127.0.0.1:17321".into(),
             gateway_endpoint: "https://127.0.0.1:29670".into(),
             standard_runtime: None,
+            selected_runtime: Default::default(),
             studio_endpoint_template: "https://127.0.0.1:17311/internal/sandbox/authorize".into(),
             ..hosted
         };

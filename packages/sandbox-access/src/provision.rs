@@ -331,23 +331,11 @@ async fn enroll_runtime(
         replaced_owner,
     )
     .await?;
-    let template_version = crate::templates::ensure(
-        &mut client,
-        &binding,
-        &app.config.sandbox_image,
-        app.config.sandbox_resource_profile,
-    )
-    .await?;
+    let template_version =
+        crate::templates::ensure_configured(&mut client, binding, &app.config).await?;
     // The owner places thread, project thread and team environments only from these templates.
     for placement in app.config.placements() {
-        crate::templates::converge_named(
-            &mut client,
-            &binding,
-            placement.template,
-            placement.image,
-            placement.resources,
-        )
-        .await?;
+        crate::templates::converge_configured(&mut client, binding, &app.config, placement).await?;
     }
     Ok(template_version)
 }
@@ -441,13 +429,7 @@ async fn remove_runtime(app: &App, binding: &Binding, cascade: bool) -> Result<(
         Err(error) if error.code() == tonic::Code::NotFound => (),
         Err(error) => return Err(remote(error)),
     }
-    crate::templates::remove(
-        &mut client,
-        &binding,
-        &app.config.sandbox_image,
-        app.config.sandbox_resource_profile,
-    )
-    .await?;
+    crate::templates::remove_named(&mut client, binding, crate::templates::NAME).await?;
     for placement in app.config.placements() {
         crate::templates::remove_named(&mut client, &binding, placement.template).await?;
     }
