@@ -49,6 +49,8 @@ pub const WORKSPACE_TEMPLATE: &str = "team-workspace";
 
 /// What to run in a new environment.
 pub struct Create<'a> {
+    /// Durable operation identity for a reconciled transfer; fresh placements may omit it.
+    pub request_id: Option<&'a str>,
     pub name: &'a str,
     pub template: &'a str,
     pub policy: &'a system_sandbox_placement_policy::SandboxPolicy,
