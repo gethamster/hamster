@@ -30,6 +30,7 @@ fn studio() -> system_identity::Principal {
 #[derive(Default)]
 struct Peer {
     capabilities: Vec<String>,
+    contexts: usize,
     executed: Vec<String>,
 }
 type SharedPeer = Arc<Mutex<Peer>>;
@@ -41,6 +42,7 @@ async fn operation(peer: SharedPeer, Json(body): Json<Value>) -> Json<Value> {
         peer.executed.push(capability);
         return Json(json!({"ok":true}));
     }
+    peer.contexts += 1;
     Json(json!({
         "organizationId":ORG, "actorId":ACTOR, "initiatingActorId":ACTOR,
         "conversationId":CONVERSATION, "audience":[ACTOR], "projectId":null,
@@ -154,6 +156,7 @@ async fn a_grant_change_keeps_definitions_and_refuses_the_denied_call() {
         ]
         .map(str::to_owned)
         .to_vec(),
+        contexts: 0,
         executed: vec![],
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -209,6 +212,11 @@ async fn a_grant_change_keeps_definitions_and_refuses_the_denied_call() {
     assert_eq!(
         first, second,
         "a grant change must not change the cached tools block"
+    );
+    assert_eq!(
+        peer.lock().unwrap().contexts,
+        0,
+        "session-start resolution needs no Studio call, so a transient failure cannot empty it"
     );
 
     let call = Arc::new(Call {

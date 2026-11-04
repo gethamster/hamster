@@ -148,7 +148,7 @@ where
                             crate::delivery_tools::effect(name)
                                 .unwrap_or_else(|| capability_effect(capability))
                         ),
-                        unavailable(name, capability)
+                        outside_role(name)
                     );
                     let parsed: T = serde_json::from_value(input)?;
                     let mut args = serde_json::to_value(parsed)?;
@@ -157,7 +157,7 @@ where
                         let command: WorkspaceCommand = serde_json::from_value(args)?;
                         anyhow::ensure!(
                             groups.allows_effect(command.command.group(), command.command.effect()),
-                            unavailable(name, capability)
+                            outside_role(name)
                         );
                         args = command.body();
                         args["threadId"] = JsonValue::String(command.thread_id);
@@ -176,7 +176,10 @@ where
                     );
                     anyhow::ensure!(
                         crate::delivery_tools::admitted(name, &context.capabilities),
-                        unavailable(name, capability)
+                        unavailable(
+                            name,
+                            crate::delivery_tools::marker(name).unwrap_or(capability)
+                        )
                     );
                     if name == "system_coding_session" {
                         crate::coding::execute(client, serde_json::from_value(args)?).await
@@ -225,12 +228,20 @@ where
 }
 
 /// A refusal written for the model: what is missing, that nothing ran, and what to do.
-fn unavailable(name: &str, capability: &str) -> String {
+/// Only static tool and capability names are interpolated, never caller input.
+fn unavailable(name: &str, permission: &str) -> String {
     format!(
         "{name} is not available in this conversation right now: this session does not \
-         currently hold the `{capability}` permission. Nothing was executed. Do not retry \
+         currently hold the `{permission}` permission. Nothing was executed. Do not retry \
          it; continue with the tools you can use, or tell the member which permission is \
          needed."
+    )
+}
+
+fn outside_role(name: &str) -> String {
+    format!(
+        "{name} cannot perform this action for this agent's role. Nothing was executed. \
+         Do not retry it; use another tool or hand the work to the agent that owns it."
     )
 }
 
@@ -288,14 +299,19 @@ fn object_root(schema: JsonValue) -> JsonValue {
 }
 
 /// Admits a root session and registers its Studio transport for this turn's
-/// callbacks. Runs at every turn boundary, independent of tool definitions.
-pub async fn admit_root_session(auth: &SessionAuthContext, session: &str) -> anyhow::Result<()> {
-    crate::external_native::admit_root(auth, session).await?;
-    let client = StudioClient::from_session(auth, session)?;
-    // Fails closed when Studio no longer recognizes this session.
-    client.context().await?;
-    crate::guidance::register_client(session, client);
-    Ok(())
+/// callbacks, independent of tool definitions. A failure is logged: unadmitted
+/// sessions fail closed in guidance resolution, tool handlers and Studio.
+pub async fn admit_root_turn(auth: &SessionAuthContext, session: &str) {
+    let admitted = async {
+        crate::external_native::admit_root(auth, session).await?;
+        let client = StudioClient::from_session(auth, session)?;
+        client.context().await?;
+        crate::guidance::register_client(session, client);
+        anyhow::Ok(())
+    };
+    if let Err(error) = admitted.await {
+        tracing::warn!(session_id = %session, error = %error, "root admission failed for this turn");
+    }
 }
 
 /// Native shims provide their specialist's fixed group ceiling. Studio supplies
@@ -320,9 +336,8 @@ pub async fn native_tools(
         crate::guidance::register_client(session, client.clone());
         Some(context.capabilities)
     } else {
-        if specialist.is_none() {
-            admit_root_session(auth, session).await?;
-        }
+        // Chief's catalog needs no network call, so session-start resolution
+        // cannot fail transiently and leave the conversation without tools.
         None
     };
     let mut out = BTreeMap::new();
