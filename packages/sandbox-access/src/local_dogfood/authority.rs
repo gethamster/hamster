@@ -1,5 +1,6 @@
 use axum::{Json, extract::Path, http::HeaderMap};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     path::PathBuf,
     sync::{
@@ -16,6 +17,8 @@ struct AuthorityState {
     context: Value,
     revoked: PathBuf,
     sandbox: Mutex<Option<String>>,
+    promoted: Mutex<Option<String>>,
+    app: crate::App,
     allowed: AtomicU64,
     denied: AtomicU64,
 }
@@ -24,6 +27,7 @@ impl Authority {
         tenant: String,
         identity: system_identity::ServiceClient,
         revoked: PathBuf,
+        app: crate::App,
     ) -> Self {
         Self(Arc::new(AuthorityState {
             tenant,
@@ -37,6 +41,8 @@ impl Authority {
             }),
             revoked,
             sandbox: Mutex::new(None),
+            promoted: Mutex::new(None),
+            app,
             allowed: AtomicU64::new(0),
             denied: AtomicU64::new(0),
         }))
@@ -101,6 +107,32 @@ impl Authority {
             }
         }
     }
+    async fn permits_promoted(&self, tenant: &str, body: &Value) -> bool {
+        if self.0.app.config.standard_runtime.is_none() {
+            return false;
+        }
+        let source = self.0.sandbox.lock().expect("fixture lock").clone();
+        let Some(source) = source else {
+            return false;
+        };
+        let mut source_request = body.clone();
+        source_request["sandbox_ref"] = source.clone().into();
+        if !self.permits(tenant, &source_request) {
+            return false;
+        }
+        let cached = self.0.promoted.lock().expect("fixture lock").clone();
+        let target = if let Some(target) = cached {
+            target
+        } else {
+            let Ok(id) = super::seed::sandbox_id(&self.0.app, &source).await else {
+                return false;
+            };
+            let target = promotion_name(&source, &id);
+            *self.0.promoted.lock().expect("fixture lock") = Some(target.clone());
+            target
+        };
+        body["sandbox_ref"].as_str() == Some(target.as_str())
+    }
     pub(super) async fn authorize(
         &self,
         Path(tenant): Path<String>,
@@ -113,7 +145,7 @@ impl Authority {
             None
         };
         let allowed = verified.is_some_and(|token| token.principal == *self.0.identity.principal())
-            && self.permits(&tenant, &body);
+            && (self.permits(&tenant, &body) || self.permits_promoted(&tenant, &body).await);
         if allowed {
             self.0.allowed.fetch_add(1, Ordering::SeqCst);
         } else {
@@ -121,4 +153,28 @@ impl Authority {
         }
         Json(json!({"authorized":allowed}))
     }
+}
+
+fn promotion_name(source: &str, id: &str) -> String {
+    format!(
+        "d{}",
+        &format!("{:x}", Sha256::digest(format!("{source}/{id}")))[..18]
+    )
+}
+
+#[test]
+fn promotion_identity_changes_with_the_source_generation() {
+    let first = promotion_name(
+        "s012345678901234567",
+        "00000000-0000-4000-8000-000000000001",
+    );
+    assert_eq!(first.len(), 19);
+    assert!(first.starts_with('d'));
+    assert_ne!(
+        first,
+        promotion_name(
+            "s012345678901234567",
+            "00000000-0000-4000-8000-000000000002"
+        )
+    );
 }

@@ -1,7 +1,7 @@
 # Local System backend qualification
 
 The ignored Rust test `local_dogfood::serve_real_gateway` serves the production
-sandbox-access router over verified loopback TLS and seeds a real unmodified
+sandbox-access router over verified loopback TLS and seeds a real
 OpenShell gateway through a separate operator mTLS identity. The ordinary System
 backend still supplies its tenant credential and authenticated context to the
 production proxy; that proxy mints scoped JWTs validated by the gateway. OpenShell
@@ -35,6 +35,13 @@ certificate must cover the fixture's numeric loopback address and chain to
 `gateway_ca_file`. Use the operator-selected local 1 CPU/2 GiB runtime and the
 exact qualified guest digest, including the Rust `kata-workspace` helper.
 
+For the normal-to-Docker gate, also set `standard_gateway_endpoint` and
+`standard_sandbox_image` to the distinct loopback TLS gateway and pinned normal
+image. The fixture enrolls both gateways and records both workload versions in
+the consumer environment. New sessions start on the normal gateway. The
+fixture permits one source and only the promotion name derived from that
+source's real gateway UUID; unrelated sandbox names remain denied.
+
 For managed-network qualification, add optional absolute `network_profile_file`
 to the fixture JSON. It uses the same bounded version-one profile as production
 access and the native agent. The fixture writes its digest-bound managed
@@ -51,8 +58,8 @@ The separate ignored test
 requires that operator profile but selects explicit initial deny-all. It checks
 both rejected SDK widening and actual denied dependency traffic. Run each live
 test against a fresh fixture enrollment and restart the local gateway between
-issuer instances. The fixture deliberately binds one sandbox name; it must not
-be widened to permit multiple names merely to reuse one fixture process.
+issuer instances. The fixture binds one source and its exact promotion
+destination; it must not permit unrelated sessions merely to reuse one process.
 
 For EC operator identities, generate named-curve P-256 PKCS8 keys explicitly
 (`ec_param_enc:named_curve`) and sign the certificate with SHA-256. LibreSSL's
