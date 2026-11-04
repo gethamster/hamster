@@ -96,7 +96,7 @@ pub(crate) async fn channel_for(
     .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "gateway_unavailable"))?;
     Ok(channel)
 }
-fn request<T>(_app: &App, value: T) -> Result<Request<T>, ApiError> {
+pub(crate) fn request<T>(_app: &App, value: T) -> Result<Request<T>, ApiError> {
     Ok(Request::new(value))
 }
 pub(crate) async fn admin_client(
@@ -142,7 +142,7 @@ pub(crate) async fn admin_client_for(
     Ok(open_shell_client::OpenShellClient::new(channel))
 }
 
-fn remote(error: tonic::Status) -> ApiError {
+pub(crate) fn remote(error: tonic::Status) -> ApiError {
     match error.code() {
         tonic::Code::FailedPrecondition | tonic::Code::AlreadyExists => {
             ApiError(StatusCode::CONFLICT, "workspace_conflict")
