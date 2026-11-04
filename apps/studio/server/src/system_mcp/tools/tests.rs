@@ -239,12 +239,12 @@ fn read_root_carries_the_webhook_offer_until_one_is_set() {
     let mut result = ontology(None);
     with_suggestion(&mut result, &Value::Null);
     assert!(result["structuredContent"].get("suggestion").is_none());
-    let offer = json!({"ask": "Do you want Studio updates in this chat?"});
+    let offer = json!({"ask": "Do you want Supabuild updates in this chat?"});
     with_suggestion(&mut result, &offer);
     let text = result["content"][0]["text"].as_str().unwrap();
     assert!(text.starts_with(ONTOLOGY), "the contract still comes first");
     assert!(
-        text.ends_with("> Do you want Studio updates in this chat?\n"),
+        text.ends_with("> Do you want Supabuild updates in this chat?\n"),
         "{text}"
     );
     assert_eq!(result["structuredContent"]["suggestion"], offer);

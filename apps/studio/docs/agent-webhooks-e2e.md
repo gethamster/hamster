@@ -52,10 +52,11 @@ routines are Cursor automations whose webhook URLs look like
    **Connect agent**.
 3. Ask Grok Bot anything, or "read help". Grok Bot reads `help` at the start: expect
    `client: cursor`, no webhooks, and a `suggestion`. Grok Bot asks you one yes-or-no
-   question: "Do you want Studio updates in this chat? …", with "Studio updates" as the
+   question: "Do you want Supabuild updates in this chat? …", with "Supabuild updates" as the
    routine's name.
 4. Answer yes (optionally with another name). Grok Bot creates the routine with a webhook
-   trigger and calls `update webhook?url=<its URL>` with its `Authorization` value as body.
+   trigger. Grok Bot's platform shows the routine's URL and key only to you (as links), so
+   open them and paste both into the chat. Grok Bot then calls `update webhook?url=<its URL>` with its `Authorization` value as body.
    Studio sends a signed `webhook.test` event, which the routine must accept; Grok Bot then
    tells you the host (`api2.cursor.sh`).
 5. Check the Studio side: **Settings → Agents → Cursor → Webhook** shows the same webhook,
@@ -115,7 +116,7 @@ Dots (no header, a 24-hour expiry that Dots refreshes). In the `cargo dev` outpu
 
 ## Pass criteria
 
-- [ ] Grok Bot: OAuth consent completes, Grok Bot offers Studio updates, and after one yes the routine exists, receives the `webhook.test` event, and shows in Settings → Agents.
+- [ ] Grok Bot: OAuth consent completes, Grok Bot offers Supabuild updates, and after one yes the routine exists, receives the `webhook.test` event, and shows in Settings → Agents.
 - [ ] Dots: OAuth consent completes, `read help` reports `openai` with two `client` subscriptions.
 - [ ] Both clients receive started, question, progress and completed for the same thread.
 - [ ] An answer from each client, made with the event's `next`, resumes the thread.

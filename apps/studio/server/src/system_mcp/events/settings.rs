@@ -364,16 +364,16 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
 /// The offer an agent makes once, when its connection cannot hear events yet.
 fn suggestion(receiver: &str) -> Value {
     json!({
-        "ask": "Do you want Studio updates in this chat? When Chief or a delivery thread needs your answer, I tell you here, and you can answer here. I also tell you about progress while the work runs, and when the work is complete or fails. You do not need to keep Studio open. I make a webhook routine named \"Studio updates\" for this. You can give it a different name.",
+        "ask": "Do you want Supabuild updates in this chat? When Chief or a delivery thread needs your answer, I tell you here, and you can answer here. I also tell you about progress while the work runs, and when the work is complete or fails. You do not need to keep Studio open. I make a webhook routine named \"Supabuild updates\" for this. You can give it a different name.",
         "howToAsk": "Ask the person this one time, as one yes-or-no choice. Let them give a different name with their yes.",
         "onYes": [
-            format!("Create a {receiver} with a webhook trigger. Use the name the person gave, or \"Studio updates\"."),
+            format!("Create a {receiver} with a webhook trigger. Use the name the person gave, or \"Supabuild updates\"."),
             format!("Give it these instructions: {ROUTINE_INSTRUCTIONS}"),
-            "Call update with path webhook?url=<its webhook URL> and its Authorization header value as body.",
-            "Tell the person that Studio updates now come to this chat, and name the host from the result.",
+            "Call update with path webhook?url=<its webhook URL> and its Authorization header value as body. Some platforms show the URL and key only to the person, not to you: then ask the person to open them and paste both here, and make the call with what they paste.",
+            "Tell the person that Supabuild updates now come to this chat, and name the host from the result.",
         ],
         "ifYouCannotCreateIt": format!("Ask the person to create a {receiver} with a webhook trigger and give you its URL and key, then call update webhook. Or they can add it in Studio: Settings > Agents > Webhook."),
-        "onNo": "Do not ask again in this conversation. The person can ask for Studio updates at any time.",
+        "onNo": "Do not ask again in this conversation. The person can ask for Supabuild updates at any time.",
     })
 }
 
