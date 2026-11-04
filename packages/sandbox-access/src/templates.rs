@@ -47,6 +47,7 @@ fn expected_named(
     }
 }
 
+#[cfg(test)]
 fn verify(
     template: &SandboxWorkloadTemplate,
     binding: &Binding,
@@ -56,6 +57,7 @@ fn verify(
     verify_named(template, binding, NAME, image, profile)
 }
 
+#[cfg(test)]
 fn verify_named(
     template: &SandboxWorkloadTemplate,
     binding: &Binding,
@@ -126,6 +128,94 @@ async fn get_named(
     }
 }
 
+fn configured_target(
+    config: &crate::config::Config,
+    binding: &Binding,
+    name: &str,
+    image: &str,
+    profile: SandboxResourceProfile,
+) -> SandboxWorkloadTemplate {
+    let mut target = expected_named(binding, name, image, profile);
+    if config.selected_runtime == crate::runtime::Runtime::Standard
+        && config.deployment_profile == crate::config::DeploymentProfile::Hosted
+    {
+        use prost_types::{Struct, Value, value::Kind};
+        let object = |fields| Value {
+            kind: Some(Kind::StructValue(Struct { fields })),
+        };
+        let selector = object(
+            [(
+                "pool".into(),
+                Value {
+                    kind: Some(Kind::StringValue("standard-workers".into())),
+                },
+            )]
+            .into(),
+        );
+        let pod = object([("node_selector".into(), selector)].into());
+        let kubernetes = object([("pod".into(), pod)].into());
+        target
+            .spec
+            .as_mut()
+            .expect("operator template")
+            .driver_config = Some(Struct {
+            fields: [("kubernetes".into(), kubernetes)].into(),
+        });
+    }
+    target
+}
+
+fn verify_target(
+    template: &SandboxWorkloadTemplate,
+    binding: &Binding,
+    target: &SandboxWorkloadTemplate,
+) -> Result<String, ApiError> {
+    let name = &target.metadata.as_ref().expect("operator metadata").name;
+    let metadata = owned(template, binding, name)?;
+    if template.spec != target.spec {
+        return Err(ApiError(StatusCode::CONFLICT, "template_mismatch"));
+    }
+    Ok(metadata.resource_version.to_string())
+}
+
+pub(crate) async fn ensure_configured(
+    client: &mut open_shell_client::OpenShellClient<Channel>,
+    binding: &Binding,
+    config: &crate::config::Config,
+) -> Result<String, ApiError> {
+    let target = configured_target(
+        config,
+        binding,
+        NAME,
+        &config.sandbox_image,
+        config.sandbox_resource_profile,
+    );
+    ensure_target(client, binding, target).await
+}
+
+pub(crate) async fn converge_configured(
+    client: &mut open_shell_client::OpenShellClient<Channel>,
+    binding: &Binding,
+    config: &crate::config::Config,
+    placement: crate::config::Placement<'_>,
+) -> Result<String, ApiError> {
+    let target = configured_target(
+        config,
+        binding,
+        placement.template,
+        placement.image,
+        placement.resources,
+    );
+    if let Some(template) = get_named(client, binding, placement.template).await? {
+        if let Ok(version) = verify_target(&template, binding, &target) {
+            return Ok(version);
+        }
+        owned(&template, binding, placement.template)?;
+        delete_named(client, binding, placement.template).await?;
+    }
+    ensure_target(client, binding, target).await
+}
+
 /// Inspect and verify an existing immutable template without preparing or changing it.
 pub(crate) async fn inspect(
     client: &mut open_shell_client::OpenShellClient<Channel>,
@@ -135,15 +225,18 @@ pub(crate) async fn inspect(
     let template = get(client, binding)
         .await?
         .ok_or(ApiError(StatusCode::CONFLICT, "template_missing"))?;
-    let version = verify(
-        &template,
+    let target = configured_target(
+        config,
         binding,
+        NAME,
         &config.sandbox_image,
         config.sandbox_resource_profile,
-    )?;
+    );
+    let version = verify_target(&template, binding, &target)?;
     Ok((template, version))
 }
 
+#[cfg(test)]
 pub(crate) async fn ensure(
     client: &mut open_shell_client::OpenShellClient<Channel>,
     binding: &Binding,
@@ -154,6 +247,7 @@ pub(crate) async fn ensure(
 }
 
 /// Creates or verifies one operator-pinned immutable template by name.
+#[cfg(test)]
 pub(crate) async fn ensure_named(
     client: &mut open_shell_client::OpenShellClient<Channel>,
     binding: &Binding,
@@ -161,13 +255,32 @@ pub(crate) async fn ensure_named(
     image: &str,
     profile: SandboxResourceProfile,
 ) -> Result<String, ApiError> {
-    let template = if let Some(template) = get_named(client, binding, name).await? {
+    ensure_target(
+        client,
+        binding,
+        expected_named(binding, name, image, profile),
+    )
+    .await
+}
+
+async fn ensure_target(
+    client: &mut open_shell_client::OpenShellClient<Channel>,
+    binding: &Binding,
+    target: SandboxWorkloadTemplate,
+) -> Result<String, ApiError> {
+    let name = target
+        .metadata
+        .as_ref()
+        .expect("operator metadata")
+        .name
+        .clone();
+    let template = if let Some(template) = get_named(client, binding, &name).await? {
         template
     } else {
         match client
             .create_sandbox_template(CreateSandboxTemplateRequest {
                 workspace_scope: crate::provision::scope(&binding.workspace_id),
-                template: Some(expected_named(binding, name, image, profile)),
+                template: Some(target.clone()),
                 request_id: String::new(),
             })
             .await
@@ -178,37 +291,14 @@ pub(crate) async fn ensure_named(
             ))?,
             // A competing or previously unacknowledged create is safe only after verifying its actual value.
             Err(error) if error.code() == tonic::Code::AlreadyExists => {
-                get_named(client, binding, name)
+                get_named(client, binding, &name)
                     .await?
                     .ok_or(ApiError(StatusCode::CONFLICT, "template_missing"))?
             }
             Err(_) => return Err(ApiError(StatusCode::BAD_GATEWAY, "template_create_failed")),
         }
     };
-    verify_named(&template, binding, name, image, profile)
-}
-
-/// Converges one owner-placement template to the operator configuration.
-///
-/// The gateway cannot update a template, so an owned template whose image or
-/// resources differ is deleted and recreated. Sandboxes already created from it
-/// keep their own resolved workload; only later placements use the new one.
-/// A foreign template is never adopted or replaced.
-pub(crate) async fn converge_named(
-    client: &mut open_shell_client::OpenShellClient<Channel>,
-    binding: &Binding,
-    name: &str,
-    image: &str,
-    profile: SandboxResourceProfile,
-) -> Result<String, ApiError> {
-    if let Some(template) = get_named(client, binding, name).await? {
-        if let Ok(version) = verify_named(&template, binding, name, image, profile) {
-            return Ok(version);
-        }
-        owned(&template, binding, name)?;
-        delete_named(client, binding, name).await?;
-    }
-    ensure_named(client, binding, name, image, profile).await
+    verify_target(&template, binding, &target)
 }
 
 /// Converges the named owner or project placement before the owner creates a sandbox from it.
@@ -225,15 +315,9 @@ pub(crate) async fn converge_owner_placement(
         .ok_or(ApiError(StatusCode::FORBIDDEN, "template_denied"))?;
     let _guard = app.store.mutation.lock().await;
     let mut client = crate::provision::admin_client(app).await?;
-    converge_named(
-        &mut client,
-        binding,
-        placement.template,
-        placement.image,
-        placement.resources,
-    )
-    .await
-    .map(|_| ())
+    converge_configured(&mut client, binding, &app.config, placement)
+        .await
+        .map(|_| ())
 }
 
 async fn delete_named(
@@ -266,16 +350,22 @@ async fn delete_named(
     Ok(())
 }
 
-pub(crate) async fn remove(
+pub(crate) async fn remove_configured(
     client: &mut open_shell_client::OpenShellClient<Channel>,
     binding: &Binding,
-    image: &str,
-    profile: SandboxResourceProfile,
+    config: &crate::config::Config,
 ) -> Result<(), ApiError> {
     let Some(template) = get(client, binding).await? else {
         return Ok(());
     };
-    verify(&template, binding, image, profile)?;
+    let target = configured_target(
+        config,
+        binding,
+        NAME,
+        &config.sandbox_image,
+        config.sandbox_resource_profile,
+    );
+    verify_target(&template, binding, &target)?;
     delete_named(client, binding, NAME).await
 }
 
@@ -297,6 +387,61 @@ pub(crate) async fn remove_named(
 mod tests {
     use super::*;
     use crate::config::SandboxResourceProfile;
+
+    #[tokio::test]
+    async fn normal_hosted_templates_pin_only_standard_workers() {
+        let fixture = crate::test_fixture::fixture().await;
+        let binding = fixture
+            .app
+            .store
+            .prepare("tenant-a")
+            .expect("valid runtime test fixture");
+        let mut config = (*fixture.app.config).clone();
+        let docker = configured_target(
+            &config,
+            &binding,
+            NAME,
+            &config.sandbox_image,
+            config.sandbox_resource_profile,
+        );
+        assert!(
+            docker
+                .spec
+                .expect("valid runtime test fixture")
+                .driver_config
+                .is_none()
+        );
+        config.selected_runtime = crate::runtime::Runtime::Standard;
+        let target = configured_target(
+            &config,
+            &binding,
+            NAME,
+            &config.sandbox_image,
+            config.sandbox_resource_profile,
+        );
+        let envelope = target
+            .spec
+            .expect("valid runtime test fixture")
+            .driver_config
+            .expect("valid runtime test fixture");
+        assert_eq!(envelope.fields.len(), 1);
+        assert!(envelope.fields.contains_key("kubernetes"));
+        config.deployment_profile = crate::config::DeploymentProfile::Standalone;
+        let local = configured_target(
+            &config,
+            &binding,
+            NAME,
+            &config.sandbox_image,
+            config.sandbox_resource_profile,
+        );
+        assert!(
+            local
+                .spec
+                .expect("valid runtime test fixture")
+                .driver_config
+                .is_none()
+        );
+    }
 
     #[tokio::test]
     async fn read_only_inspection_uses_the_operator_profile_without_changing_templates() {

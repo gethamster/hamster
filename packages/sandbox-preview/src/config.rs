@@ -40,6 +40,12 @@ struct TenantInput {
     sandbox_image: String,
     workload_template: String,
     workload_template_version: String,
+    #[serde(default)]
+    docker_sandbox_image: Option<String>,
+    #[serde(default)]
+    docker_workload_template: Option<String>,
+    #[serde(default)]
+    docker_workload_template_version: Option<String>,
 }
 
 /// Validated platform destinations with independently enrolled tenant credentials.
@@ -67,6 +73,24 @@ pub(crate) struct Tenant {
     pub image: String,
     pub template: String,
     pub version: u64,
+    pub docker: Option<Workload>,
+}
+
+pub(crate) struct Workload {
+    image: String,
+    template: String,
+    version: u64,
+}
+
+impl Tenant {
+    pub(crate) fn workload_matches(&self, image: &str, template: &str, version: &str) -> bool {
+        (self.image == image && self.template == template && self.version.to_string() == version)
+            || self.docker.as_ref().is_some_and(|docker| {
+                docker.image == image
+                    && docker.template == template
+                    && docker.version.to_string() == version
+            })
+    }
 }
 
 pub(crate) fn private_file(path: &Path, max: u64) -> anyhow::Result<Vec<u8>> {
@@ -260,6 +284,39 @@ impl Config {
                     && version.to_string() == value.workload_template_version,
                 "invalid workload template"
             );
+            let docker = match (
+                value.docker_sandbox_image,
+                value.docker_workload_template,
+                value.docker_workload_template_version,
+            ) {
+                (None, None, None) => None,
+                (Some(image), Some(template), Some(version)) => {
+                    let (repository, hash) = image
+                        .rsplit_once("@sha256:")
+                        .context("invalid Docker image")?;
+                    let revision = version
+                        .parse::<u64>()
+                        .context("invalid Docker template version")?;
+                    ensure!(
+                        !repository.is_empty()
+                            && !repository.chars().any(char::is_whitespace)
+                            && hash.len() == 64
+                            && hash
+                                .bytes()
+                                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                            && template == "system-agent"
+                            && revision > 0
+                            && revision.to_string() == version,
+                        "invalid Docker workload"
+                    );
+                    Some(Workload {
+                        image,
+                        template,
+                        version: revision,
+                    })
+                }
+                _ => anyhow::bail!("incomplete Docker workload"),
+            };
             let identity =
                 system_identity::ServiceClient::load(Path::new(&value.service_identity_file))
                     .context("invalid tenant identity")?;
@@ -277,6 +334,7 @@ impl Config {
                 image: value.sandbox_image,
                 template: value.workload_template,
                 version,
+                docker,
             });
             ensure!(
                 tenants.insert(tenant.origin.clone(), tenant).is_none(),

@@ -320,16 +320,17 @@ pub(crate) fn verify_sandbox(tenant: &Tenant, target: &Target, sandbox: &Sandbox
         || meta.workspace != tenant.workspace
         || meta.deletion_time.is_some()
         || meta.labels.get("system.horde.sh/conversation") != Some(&target.conversation.to_string())
-        || sandbox
+        || !sandbox
             .spec
             .as_ref()
-            .and_then(|s| s.template.as_ref())
-            .is_none_or(|s| s.image != tenant.image)
-        || sandbox
-            .created_from_workload_template
-            .as_ref()
-            .is_none_or(|p| {
-                p.name != tenant.template || p.resource_version != tenant.version.to_string()
+            .and_then(|spec| spec.template.as_ref())
+            .zip(sandbox.created_from_workload_template.as_ref())
+            .is_some_and(|(workload, provenance)| {
+                tenant.workload_matches(
+                    &workload.image,
+                    &provenance.name,
+                    &provenance.resource_version,
+                )
             })
         || sandbox
             .status

@@ -14,6 +14,8 @@ pub const SYSTEM_PLACEMENT_ACTOR: &str = "00000000-0000-4000-8000-000000000001";
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Authority {
+    #[serde(default)]
+    pub runtime: crate::openshell::runtime::Runtime,
     /// Thread starter, or [`SYSTEM_PLACEMENT_ACTOR`] for a team workspace.
     pub actor: String,
     pub organization: String,
@@ -47,6 +49,8 @@ pub const WORKSPACE_TEMPLATE: &str = "team-workspace";
 
 /// What to run in a new environment.
 pub struct Create<'a> {
+    /// Durable operation identity for a reconciled transfer; fresh placements may omit it.
+    pub request_id: Option<&'a str>,
     pub name: &'a str,
     pub template: &'a str,
     pub policy: &'a system_sandbox_placement_policy::SandboxPolicy,
@@ -59,6 +63,69 @@ pub type Inbound = adam::BoxStream<'static, Result<bytes::Bytes, adam::BoxError>
 
 #[async_trait]
 pub trait Placement: Send + Sync {
+    /// Reads a bounded helper response without interpreting its output as commands.
+    async fn capture(
+        &self,
+        _authority: &Authority,
+        _name: &str,
+        _id: &str,
+        _command: Vec<String>,
+    ) -> Result<Vec<u8>> {
+        anyhow::bail!("placement does not support helper responses")
+    }
+
+    /// Requests to move this environment to the Docker-capable runtime.
+    async fn docker_requests(
+        &self,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+    ) -> Result<Vec<String>> {
+        let bytes = self
+            .capture(
+                authority,
+                name,
+                id,
+                vec![
+                    "/usr/local/bin/kata-workspace".into(),
+                    "capabilities".into(),
+                ],
+            )
+            .await?;
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Request {
+            version: u32,
+            capability: String,
+            command_id: String,
+        }
+        let requests: Vec<Request> = serde_json::from_slice(&bytes)?;
+        let mut ids = Vec::new();
+        for request in requests {
+            anyhow::ensure!(
+                request.version == 1
+                    && request.capability == "docker"
+                    && uuid::Uuid::parse_str(&request.command_id).is_ok(),
+                "invalid Docker capability request"
+            );
+            ids.push(request.command_id);
+        }
+        Ok(ids)
+    }
+
+    /// Copies a frozen workspace through the helper's confined archive protocol.
+    async fn transfer_workspace(
+        &self,
+        _source: &Authority,
+        _source_name: &str,
+        _source_id: &str,
+        _target: &Authority,
+        _target_name: &str,
+        _target_id: &str,
+    ) -> Result<()> {
+        anyhow::bail!("placement does not support workspace transfer")
+    }
+
     async fn sync_providers(
         &self,
         _authority: &Authority,

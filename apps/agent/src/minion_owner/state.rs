@@ -16,6 +16,8 @@ use std::{
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Record {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promotion: Option<Promotion>,
     pub name: String,
     pub port: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -56,6 +58,16 @@ pub struct Record {
     /// Fields written by earlier owners are kept, not discarded.
     #[serde(flatten)]
     pub retained: Map<String, Value>,
+}
+
+/// A recoverable transfer intent; the source record remains authoritative until commit.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Promotion {
+    pub target_name: String,
+    pub target_id: Option<String>,
+    pub generation: i64,
+    pub requests: Vec<String>,
 }
 
 pub fn workspace_key(project: &str) -> String {

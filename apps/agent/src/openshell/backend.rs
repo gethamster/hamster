@@ -117,11 +117,41 @@ impl SandboxBackend for OpenShellBackend {
         input: SandboxBackendCreateInput,
     ) -> BoxFuture<'_, Result<Box<dyn SandboxBackendHandle>, BoxError>> {
         Box::pin(async move {
-            let config = Arc::new(Config::from_env()?);
-            let name = sandbox_name(&config.workspace, &input.session_key);
+            let mut selected = Config::from_env()?;
+            let origin = sandbox_name(&selected.workspace, &input.session_key);
+            let mut previous = input.existing_metadata.clone();
+            if let Some(previous) = &mut previous {
+                super::promotion::restore(&selected, &origin, previous)?;
+            }
+            if let Some(previous) = &previous {
+                let runtime: super::runtime::Runtime = previous
+                    .get("runtime")
+                    .map(|value| serde_json::from_value(value.clone()))
+                    .transpose()?
+                    .unwrap_or_default();
+                selected = selected.for_runtime(runtime)?;
+            }
+            let config = Arc::new(selected);
+            let name = previous
+                .as_ref()
+                .and_then(|p| p.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or(&origin)
+                .to_owned();
+            if name != origin {
+                if !(previous
+                    .as_ref()
+                    .and_then(|p| p.get("origin_name"))
+                    .and_then(Value::as_str)
+                    == Some(origin.as_str())
+                    && config.runtime == super::runtime::Runtime::Docker)
+                {
+                    return Err(BoxError::from("sandbox origin changed"));
+                }
+            }
             let mut expected_id = None;
             let mut restored_identity = None;
-            if let Some(previous) = &input.existing_metadata {
+            if let Some(previous) = &previous {
                 for (field, expected) in [
                     ("name", json!(name)),
                     ("workspace", json!(config.workspace)),
@@ -201,6 +231,7 @@ impl Handle {
         network: super::network_profile::Profile,
     ) -> Result<(), BoxError> {
         self.remote
+            .active()
             .admit_restored_network(context, intent, network)
             .await?;
         let seeded: Result<(), BoxError> = async {
@@ -259,9 +290,10 @@ impl SandboxBackendHandle for Handle {
     }
     fn capture_state(&self) -> BoxFuture<'_, Result<SandboxBackendSessionState, BoxError>> {
         Box::pin(async move {
-            let network = self.remote.current_network().await?;
-            let intent = self.remote.initial_network_intent()?;
-            Ok(SandboxBackendSessionState {backend_name:"system-openshell".into(),session_key:self.key.clone(),metadata:json!({"name":self.remote.name,"id":self.remote.id().await?,"workspace":self.remote.config.workspace,"image":self.remote.config.image,"template":self.template,"workload_template":self.remote.config.workload_template,"template_version":self.remote.config.template_version,"identity":self.remote.identity()?,"network_profile_sha256":self.remote.config.network_profile.as_ref().map(|profile|profile.digest()).transpose()?,"initial_network_intent":intent,"initial_network_intent_sha256":intent.digest()?,"requested_network_sha256":network.digest()?,"requested_network":network}).as_object().ok_or("OpenShell state invalid")?.clone()})
+            let remote = self.remote.active();
+            let network = remote.current_network().await?;
+            let intent = remote.initial_network_intent()?;
+            Ok(SandboxBackendSessionState {backend_name:"system-openshell".into(),session_key:self.key.clone(),metadata:json!({"origin_name":sandbox_name(&remote.config.workspace,&self.key),"runtime":remote.config.runtime,"name":remote.name,"id":remote.id().await?,"workspace":remote.config.workspace,"image":remote.config.image,"template":self.template,"workload_template":remote.config.workload_template,"template_version":remote.config.template_version,"identity":remote.identity()?,"network_profile_sha256":remote.config.network_profile.as_ref().map(|profile|profile.digest()).transpose()?,"initial_network_intent":intent,"initial_network_intent_sha256":intent.digest()?,"requested_network_sha256":network.digest()?,"requested_network":network}).as_object().ok_or("OpenShell state invalid")?.clone()})
         })
     }
     fn delete(&self, options: SandboxDeleteOptions) -> BoxFuture<'_, Result<(), BoxError>> {
@@ -269,11 +301,23 @@ impl SandboxBackendHandle for Handle {
             if options.abort.is_some_and(|abort| abort.is_cancelled()) {
                 return Err("OpenShell delete cancelled".into());
             }
-            self.remote.delete().await.map_err(Into::into)
+            let current = self.remote.active();
+            let id = current.id().await.ok().map(str::to_owned);
+            current.delete().await?;
+            if let Some(id) = id {
+                super::promotion::cleanup_source(
+                    &current.config,
+                    &sandbox_name(&current.config.workspace, &self.key),
+                    &id,
+                    current.identity()?,
+                )
+                .await?;
+            }
+            Ok(())
         })
     }
     fn stop(&self) -> BoxFuture<'_, Result<(), BoxError>> {
-        Box::pin(async move { self.remote.stop().await.map_err(Into::into) })
+        Box::pin(async move { self.remote.active().stop().await.map_err(Into::into) })
     }
     fn shutdown(&self) -> BoxFuture<'_, Result<(), BoxError>> {
         self.stop()

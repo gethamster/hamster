@@ -157,6 +157,7 @@ pub(crate) fn fixture() -> Fixture {
                     image: format!("registry.test/guest@sha256:{}", "a".repeat(64)),
                     template: "system-agent".into(),
                     version: 1,
+                    docker: None,
                 }),
             )
         })

@@ -132,6 +132,47 @@ pub struct Store {
     pub mutation: Arc<Mutex<()>>,
 }
 impl Store {
+    fn route_path(&self, tenant: &str, sandbox: &str) -> anyhow::Result<PathBuf> {
+        self.validate_tenant(tenant)?;
+        ensure!(
+            !sandbox.is_empty() && sandbox.len() <= 128,
+            "invalid sandbox reference"
+        );
+        let key = serde_json::to_vec(&(tenant, sandbox))?;
+        Ok(self
+            .root
+            .join("routes")
+            .join(hex::encode(Sha256::digest(key))))
+    }
+
+    pub(crate) fn route(
+        &self,
+        tenant: &str,
+        sandbox: &str,
+    ) -> anyhow::Result<Option<crate::runtime::Route>> {
+        match fs::read(self.route_path(tenant, sandbox)?) {
+            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// The caller holds the sandbox write fence through the upstream request.
+    pub(crate) fn pin_route(
+        &self,
+        tenant: &str,
+        sandbox: &str,
+        route: &crate::runtime::Route,
+    ) -> anyhow::Result<()> {
+        if let Some(existing) = self.route(tenant, sandbox)? {
+            ensure!(existing == *route, "sandbox create intent changed");
+            return Ok(());
+        }
+        let path = self.route_path(tenant, sandbox)?;
+        fs::create_dir_all(path.parent().context("route directory")?)?;
+        atomic_write(&path, &serde_json::to_vec(route)?)
+    }
+
     fn validate_tenant(&self, tenant: &str) -> anyhow::Result<()> {
         self.profile.tenant_name(tenant)?;
         ensure!(

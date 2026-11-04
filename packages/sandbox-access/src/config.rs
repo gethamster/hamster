@@ -127,6 +127,11 @@ pub struct Config {
     pub issuer: String,
     pub audience: String,
     pub gateway_endpoint: String,
+    /// Separately enrolled normal runtime; the original gateway retains Docker sessions.
+    #[serde(default)]
+    pub standard_runtime: Option<crate::runtime::StandardRuntime>,
+    #[serde(skip)]
+    pub selected_runtime: crate::runtime::Runtime,
     /// Qualified guest image selected by the operator, never by an enrollment caller.
     pub sandbox_image: String,
     /// Immutable operator capacity profile; existing deployments retain hosted defaults.
@@ -167,6 +172,54 @@ fn default_recheck() -> u64 {
     30
 }
 impl Config {
+    /// Resolve a complete operator profile without accepting per-request overrides.
+    pub fn for_runtime(&self, runtime: crate::runtime::Runtime) -> anyhow::Result<Self> {
+        let mut config = self.clone();
+        config.standard_runtime = None;
+        config.selected_runtime = runtime;
+        if runtime == crate::runtime::Runtime::Standard {
+            let standard = self
+                .standard_runtime
+                .as_ref()
+                .context("normal runtime not configured")?;
+            config.gateway_endpoint = standard.gateway_endpoint.clone();
+            config.sandbox_image = standard.sandbox_image.clone();
+            config.sandbox_resource_profile = standard.sandbox_resource_profile;
+            config.owner_placements = standard.owner_placements.clone();
+            config.owner_policies = standard.owner_policies.clone();
+            config.provider_execution_scope = system_provider_library::ExecutionScope::Process;
+            config = config.with_project_placements(standard.project_placements.clone());
+        }
+        Ok(config)
+    }
+
+    pub fn runtimes(&self) -> impl Iterator<Item = crate::runtime::Runtime> {
+        std::iter::once(crate::runtime::Runtime::Docker).chain(
+            self.standard_runtime
+                .as_ref()
+                .map(|_| crate::runtime::Runtime::Standard),
+        )
+    }
+
+    pub fn default_runtime(&self) -> crate::runtime::Runtime {
+        if self.standard_runtime.is_some() {
+            crate::runtime::Runtime::Standard
+        } else {
+            crate::runtime::Runtime::Docker
+        }
+    }
+
+    pub fn gateway_for(&self, runtime: crate::runtime::Runtime) -> anyhow::Result<&str> {
+        match runtime {
+            crate::runtime::Runtime::Docker => Ok(&self.gateway_endpoint),
+            crate::runtime::Runtime::Standard => self
+                .standard_runtime
+                .as_ref()
+                .map(|profile| profile.gateway_endpoint.as_str())
+                .ok_or_else(|| anyhow::anyhow!("standard runtime is not configured")),
+        }
+    }
+
     /// Validate and derive placement for a tenant within this deployment.
     pub fn tenant_name(&self, tenant: &str) -> anyhow::Result<String> {
         let name = self.deployment_profile.tenant_name(tenant)?;
@@ -179,8 +232,18 @@ impl Config {
     }
     /// Load and validate operator configuration without logging its contents.
     pub fn load(path: &std::path::Path) -> anyhow::Result<Self> {
-        let config: Self =
+        let mut config: Self =
             serde_json::from_slice(&std::fs::read(path).context("read configuration")?)?;
+        if let Some(runtime) = &mut config.standard_runtime {
+            runtime.owner_policies = runtime
+                .owner_placements
+                .iter()
+                .map(|placement| {
+                    system_sandbox_placement_policy::SandboxPolicy::load(&placement.policy_file)
+                        .map(|policy| (placement.template.clone(), policy.canonical()))
+                })
+                .collect::<anyhow::Result<_>>()?;
+        }
         let network_profile = config
             .network_profile_file
             .as_deref()
@@ -368,6 +431,30 @@ impl Config {
             for endpoint in [&self.issuer, &self.gateway_endpoint, &self.google_audience] {
                 secure_url(endpoint)?;
             }
+        }
+        if let Some(runtime) = &self.standard_runtime {
+            validate_image(&runtime.sandbox_image, local)?;
+            ensure!(
+                runtime.gateway_endpoint != self.gateway_endpoint,
+                "normal and Docker runtimes require distinct gateways"
+            );
+            if local {
+                loopback_url(&runtime.gateway_endpoint)?;
+            } else {
+                secure_url(&runtime.gateway_endpoint)?;
+            }
+            ensure!(
+                matches!(
+                    runtime.sandbox_resource_profile,
+                    SandboxResourceProfile::Hosted2Cpu4Gib | SandboxResourceProfile::Local1Cpu2Gib
+                ),
+                "normal runtime requires a normal workload capacity profile"
+            );
+            // Reuse the owner catalog validation with the normal process policy.
+            // Keep the existing endpoint here because Standalone validates its fixed port.
+            let mut normal = self.for_runtime(crate::runtime::Runtime::Standard)?;
+            normal.gateway_endpoint = self.gateway_endpoint.clone();
+            normal.validate()?;
         }
         match self.deployment_profile {
             DeploymentProfile::Local => {}
@@ -790,6 +877,8 @@ mod standalone_tests {
             issuer: "https://127.0.0.1:17321".into(),
             google_audience: "https://127.0.0.1:17321".into(),
             gateway_endpoint: "https://127.0.0.1:29670".into(),
+            standard_runtime: None,
+            selected_runtime: Default::default(),
             studio_endpoint_template: "https://127.0.0.1:17311/internal/sandbox/authorize".into(),
             ..fixture.app.config.as_ref().clone()
         };
@@ -857,6 +946,8 @@ mod standalone_tests {
         assert!(
             Config {
                 gateway_endpoint: "https://localhost:29670".into(),
+                standard_runtime: None,
+                selected_runtime: Default::default(),
                 ..config.clone()
             }
             .validate()
@@ -895,6 +986,8 @@ mod standalone_resource_tests {
             issuer: "https://127.0.0.1:17321".into(),
             google_audience: "https://127.0.0.1:17321".into(),
             gateway_endpoint: "https://127.0.0.1:29670".into(),
+            standard_runtime: None,
+            selected_runtime: Default::default(),
             studio_endpoint_template: "https://127.0.0.1:17311/internal/sandbox/authorize".into(),
             ..hosted
         };

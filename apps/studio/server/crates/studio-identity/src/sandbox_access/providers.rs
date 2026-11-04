@@ -81,6 +81,12 @@ impl SandboxAccess {
             value.set_sensitive(true);
             request.metadata_mut().insert(key, value);
         }
+        if let Some(runtime) = self.runtime {
+            request.metadata_mut().insert(
+                "x-openshell-runtime",
+                runtime.parse().map_err(|_| Error::NotConfigured)?,
+            );
+        }
         let mut client = Grpc::new(self.channel().await?);
         client.ready().await.map_err(|_| Error::Unavailable)?;
         let path = http::uri::PathAndQuery::try_from(format!("/openshell.v1.OpenShell/{method}"))
@@ -94,6 +100,62 @@ impl SandboxAccess {
 
     /// Create an exact library profile, then store credentials and refresh material at the gateway.
     pub async fn connect_provider(
+        &self,
+        name: &str,
+        resolved: &Resolved,
+        credentials: BTreeMap<String, String>,
+        material: BTreeMap<String, String>,
+        expires_at: Option<i64>,
+        revision: i64,
+        member: Uuid,
+        organization: Uuid,
+    ) -> Result<(), Error> {
+        if self.dual && self.runtime.is_none() {
+            self.for_runtime("docker")
+                .connect_provider_one(
+                    name,
+                    resolved,
+                    credentials.clone(),
+                    material,
+                    expires_at,
+                    revision,
+                    member,
+                    organization,
+                )
+                .await?;
+            let standard = standard_profile(resolved)?;
+            let references = credentials
+                .into_keys()
+                .map(|key| (key, "openshell:shared-credential".to_owned()))
+                .collect();
+            return self
+                .for_runtime("standard")
+                .connect_provider_one(
+                    name,
+                    &standard,
+                    references,
+                    BTreeMap::new(),
+                    None,
+                    revision,
+                    member,
+                    organization,
+                )
+                .await;
+        }
+        self.connect_provider_one(
+            name,
+            resolved,
+            credentials,
+            material,
+            expires_at,
+            revision,
+            member,
+            organization,
+        )
+        .await
+    }
+
+    async fn connect_provider_one(
         &self,
         name: &str,
         resolved: &Resolved,
@@ -311,6 +373,27 @@ impl SandboxAccess {
         member: Uuid,
         organization: Uuid,
     ) -> Result<(), Error> {
+        if self.dual && self.runtime.is_none() {
+            self.for_runtime("docker")
+                .revoke_provider_one(name, profile, revision, member, organization)
+                .await?;
+            return self
+                .for_runtime("standard")
+                .revoke_provider_one(name, profile, revision, member, organization)
+                .await;
+        }
+        self.revoke_provider_one(name, profile, revision, member, organization)
+            .await
+    }
+
+    async fn revoke_provider_one(
+        &self,
+        name: &str,
+        profile: &str,
+        revision: i64,
+        member: Uuid,
+        organization: Uuid,
+    ) -> Result<(), Error> {
         let nonce = format!("{name}:{revision}:revoke");
         self.delete(name, member, organization).await?;
         self.provider_rpc(
@@ -324,5 +407,67 @@ impl SandboxAccess {
         )
         .await?;
         Ok(())
+    }
+}
+
+fn standard_profile(resolved: &Resolved) -> Result<Resolved, Error> {
+    let annotations = &resolved.profile["annotations"];
+    let library = annotations["system.library"]
+        .as_str()
+        .ok_or(Error::NotConfigured)?;
+    let method = annotations["system.method"]
+        .as_str()
+        .ok_or(Error::NotConfigured)?;
+    let public = serde_json::from_str(
+        annotations["system.config"]
+            .as_str()
+            .ok_or(Error::NotConfigured)?,
+    )
+    .map_err(|_| Error::NotConfigured)?;
+    let connection = resolved.profile["id"]
+        .as_str()
+        .and_then(system_provider_library::profile_id)
+        .ok_or(Error::NotConfigured)?;
+    system_provider_library::resolve_for_scope(
+        library,
+        method,
+        connection,
+        &public,
+        system_provider_library::ExecutionScope::Process,
+    )
+    .map_err(|_| Error::NotConfigured)
+}
+
+#[cfg(test)]
+mod runtime_tests {
+    use super::*;
+
+    #[test]
+    fn standard_profiles_restore_process_scoped_binary_permissions() {
+        let id = "0123456789abcdef0123456789abcdef";
+        let source = system_provider_library::resolve_for_scope(
+            "openai",
+            "api-key",
+            id,
+            &BTreeMap::new(),
+            system_provider_library::ExecutionScope::Sandbox,
+        )
+        .expect("source recipe");
+        let normal = standard_profile(&source).expect("normal recipe");
+        assert_eq!(
+            normal.execution_scope,
+            system_provider_library::ExecutionScope::Process
+        );
+        assert_eq!(
+            normal.profile["binaries"],
+            json!([{"path":"/usr/local/bin/system-agent"}])
+        );
+        assert_eq!(normal.profile["id"], source.profile["id"]);
+        assert_eq!(normal.credentials, source.credentials);
+        assert!(
+            normal.profile["annotations"]
+                .get("system.provider-execution-scope")
+                .is_none()
+        );
     }
 }

@@ -16,6 +16,8 @@ pub struct Config {
     pub sandbox_access_ca: Option<PathBuf>,
     pub policy: SandboxPolicy,
     pub workspace_policy: SandboxPolicy,
+    pub standard_policy: Option<SandboxPolicy>,
+    pub standard_workspace_policy: Option<SandboxPolicy>,
     /// Installation model credential attached to placements without a model broker.
     pub model_provider: Option<String>,
     pub workspace_image_revision: Option<String>,
@@ -92,6 +94,14 @@ impl Config {
                 .remove("sandbox-access-ca")
                 .map(|p| absolute(p, "--sandbox-access-ca"))
                 .transpose()?,
+            standard_policy: values
+                .remove("standard-policy")
+                .map(|p| SandboxPolicy::load(&absolute(p, "--standard-policy")?))
+                .transpose()?,
+            standard_workspace_policy: values
+                .remove("standard-workspace-policy")
+                .map(|p| SandboxPolicy::load(&absolute(p, "--standard-workspace-policy")?))
+                .transpose()?,
             model_provider: values.remove("model-provider"),
             workspace_image_revision: values.remove("workspace-image-revision"),
             retain_replaced_workspaces: values
@@ -126,6 +136,10 @@ impl Config {
             "unknown options {:?}\n{USAGE}",
             values.keys()
         );
+        ensure!(
+            config.standard_policy.is_some() == config.standard_workspace_policy.is_some(),
+            "standard thread and workspace policies must be configured together"
+        );
         if let Some(revision) = &config.workspace_image_revision {
             ensure!(
                 revision.strip_prefix("sha256:").is_some_and(
@@ -148,6 +162,34 @@ impl Config {
             "--ingress-url must be an origin"
         );
         Ok(config)
+    }
+
+    pub fn runtime(&self) -> crate::openshell::runtime::Runtime {
+        if self.standard_policy.is_some() {
+            crate::openshell::runtime::Runtime::Standard
+        } else {
+            crate::openshell::runtime::Runtime::Docker
+        }
+    }
+
+    pub fn placement_policy(
+        &self,
+        runtime: crate::openshell::runtime::Runtime,
+        workspace: bool,
+    ) -> Result<&SandboxPolicy> {
+        use crate::openshell::runtime::Runtime;
+        match (runtime, workspace) {
+            (Runtime::Docker, false) => Ok(&self.policy),
+            (Runtime::Docker, true) => Ok(&self.workspace_policy),
+            (Runtime::Standard, false) => self
+                .standard_policy
+                .as_ref()
+                .context("standard thread policy is not configured"),
+            (Runtime::Standard, true) => self
+                .standard_workspace_policy
+                .as_ref()
+                .context("standard workspace policy is not configured"),
+        }
     }
 }
 

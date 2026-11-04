@@ -141,6 +141,7 @@ impl SandboxAccess {
             external_grant_id: None,
         };
         rpc.sandbox_id = id.map(str::to_owned);
+        rpc.runtime = Some(authority.runtime);
         rpc
     }
 
@@ -247,6 +248,65 @@ fn phase(value: i32) -> Phase {
 
 #[async_trait]
 impl Placement for SandboxAccess {
+    async fn capture(
+        &self,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        command: Vec<String>,
+    ) -> Result<Vec<u8>> {
+        self.execute(authority, name, id, command, Vec::new(), 1024 * 1024)
+            .await
+    }
+
+    async fn transfer_workspace(
+        &self,
+        source: &Authority,
+        source_name: &str,
+        source_id: &str,
+        target: &Authority,
+        target_name: &str,
+        target_id: &str,
+    ) -> Result<()> {
+        let command = || vec!["/usr/local/bin/kata-workspace".into(), "export".into()];
+        let archive = self
+            .execute(
+                source,
+                source_name,
+                source_id,
+                command(),
+                Vec::new(),
+                1024 * 1024 * 1024,
+            )
+            .await?;
+        use sha2::{Digest, Sha256};
+        let expected = Sha256::digest(&archive);
+        self.execute(
+            target,
+            target_name,
+            target_id,
+            vec!["/usr/local/bin/kata-workspace".into(), "import".into()],
+            archive,
+            1024 * 1024,
+        )
+        .await?;
+        let copied = self
+            .execute(
+                target,
+                target_name,
+                target_id,
+                command(),
+                Vec::new(),
+                1024 * 1024 * 1024,
+            )
+            .await?;
+        ensure!(
+            Sha256::digest(&copied) == expected,
+            "workspace transfer verification failed"
+        );
+        Ok(())
+    }
+
     async fn sync_providers(
         &self,
         authority: &Authority,
@@ -398,7 +458,10 @@ impl Placement for SandboxAccess {
             "invalid placement {}",
             spec.name
         );
-        let operation = uuid::Uuid::new_v4().to_string();
+        let operation = spec
+            .request_id
+            .map(str::to_owned)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let created: PlacedResponse = self
             .rpc(authority, None)
             .unary(
@@ -490,6 +553,35 @@ impl Placement for SandboxAccess {
         command: Vec<String>,
         stdin: Vec<u8>,
     ) -> Result<()> {
+        self.execute(authority, name, id, command, stdin, 1024 * 1024)
+            .await
+            .map(|_| ())
+    }
+
+    async fn forward(
+        &self,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        port: u16,
+        input: adam::BoxStream<'static, bytes::Bytes>,
+    ) -> Result<Inbound> {
+        self.rpc(authority, Some(id))
+            .forward(name, port, input)
+            .await
+    }
+}
+
+impl SandboxAccess {
+    async fn execute(
+        &self,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        command: Vec<String>,
+        stdin: Vec<u8>,
+        limit: usize,
+    ) -> Result<Vec<u8>> {
         let operation = uuid::Uuid::new_v4().to_string();
         let rpc = self.rpc(authority, Some(id));
         let (sender, mut events) = rpc
@@ -510,12 +602,20 @@ impl Placement for SandboxAccess {
             .await?;
         drop(sender);
         let mut stderr = Vec::new();
+        let mut stdout = Vec::new();
         while let Some(event) = events
             .message()
             .await
             .map_err(|status| anyhow::anyhow!("OpenShell exec stream returned {}", status.code()))?
         {
             match event.payload {
+                Some(wire::event::Payload::Stdout(bytes)) => {
+                    ensure!(
+                        stdout.len().saturating_add(bytes.data.len()) <= limit,
+                        "sandbox helper output exceeds limit"
+                    );
+                    stdout.extend(bytes.data);
+                }
                 Some(wire::event::Payload::Stderr(bytes)) if stderr.len() < 4096 => {
                     stderr.extend(bytes.data);
                 }
@@ -529,24 +629,11 @@ impl Placement for SandboxAccess {
                             .take(300)
                             .collect::<String>()
                     );
-                    return Ok(());
+                    return Ok(stdout);
                 }
                 _ => {}
             }
         }
         bail!("sandbox command returned no exit status")
-    }
-
-    async fn forward(
-        &self,
-        authority: &Authority,
-        name: &str,
-        id: &str,
-        port: u16,
-        input: adam::BoxStream<'static, bytes::Bytes>,
-    ) -> Result<Inbound> {
-        self.rpc(authority, Some(id))
-            .forward(name, port, input)
-            .await
     }
 }

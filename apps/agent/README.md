@@ -78,3 +78,46 @@ Generic-guest runtime bundles contain one `bin/system-agent` plus the separate
 launch that executable for either role; the lifecycle owner continues to pass
 `chief` or `minion` to select the matching compiler output. Old bundles carrying
 a separate `bin/system-minion` must be rebuilt before deployment.
+
+## Sandbox runtimes
+
+The lifecycle owner and the OpenShell tool backend select between two operator-owned
+runtimes behind the same authenticated sandbox-access endpoint. `standard` uses the
+normal OpenShell driver; `docker` uses the Kata adapter. The requested runtime is an
+authenticated routing input, never a caller-supplied gateway URL. Stored runtime and
+sandbox identities continue to govern execution, preview forwarding and cleanup.
+Records written before runtime selection remain on `docker`.
+
+New owner placements use `standard` when both `--standard-policy` and
+`--standard-workspace-policy` are configured. The existing `--policy` and
+`--workspace-policy` remain the Docker policies. Tool sessions use the ordinary
+`SYSTEM_AGENT_OPENSHELL_{IMAGE,WORKLOAD_TEMPLATE,WORKLOAD_TEMPLATE_VERSION}` pins for
+the standard runtime and the corresponding `SYSTEM_AGENT_OPENSHELL_DOCKER_*` pins
+for Docker. Installations without the second catalog retain their existing Docker
+behavior until provisioning supplies both catalogs.
+
+The normal image's Docker wrappers request a move only when an actual CLI invocation
+needs the daemon. Help and version queries stay in the normal sandbox. A Docker
+request preserves the session or thread identity and moves `/sandbox`, including
+hidden files, Git state and file modes, to a new Kata sandbox. The owner or tool
+backend journals the source, destination and creation operation before dispatch,
+quiesces controlled work, verifies the transferred archive and destination runtime,
+then commits the active sandbox. An interrupted transfer retains its source and
+reuses the recorded destination on retry. A completed move stays on Docker.
+
+A move restarts processes; it does not transfer memory. Standard thread entries and
+coding harnesses run under the workspace helper's process controller so quiescence
+can cancel their exact process groups. Unmanaged background processes that cannot
+be proved stopped cause the move to fail closed. Raw Docker SDK clients and other
+unwrapped executables are outside CLI detection.
+
+Bash calls in Discovery and Delivery keep private, fsynced receipts under
+`/sandbox/.system-minion/commands`, keyed by the stable session and tool-call IDs.
+A repeated call returns its saved result; an interrupted call returns its retained
+output and an interruption result without executing again. A new tool-call ID may
+intentionally run the same command. Validation calls use the same receipt boundary;
+coding sessions retain their existing operation-ID receipts and native session
+records. This prevents a runtime move from blindly replaying earlier side effects.
+The agent receives the interruption and decides how to continue from the preserved
+workspace. Transferred source sandboxes remain recorded until ordinary lifecycle
+cleanup verifies their removal.

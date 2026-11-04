@@ -72,17 +72,28 @@ pub(crate) async fn client(
 }
 /// Connect ordinary tenant calls with the same verified private gateway TLS.
 pub(crate) async fn channel(app: &App) -> Result<Channel, ApiError> {
+    channel_for(app, crate::runtime::Runtime::Docker).await
+}
+pub(crate) async fn channel_for(
+    app: &App,
+    runtime: crate::runtime::Runtime,
+) -> Result<Channel, ApiError> {
     let ca = std::fs::read(&app.config.private_ca_file)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "trust_unavailable"))?;
-    let channel = Channel::from_shared(app.config.gateway_endpoint.clone())
-        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "configuration_invalid"))?
-        .tls_config(ClientTlsConfig::new().ca_certificate(Certificate::from_pem(ca)))
-        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "trust_unavailable"))?
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(10))
-        .connect()
-        .await
-        .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "gateway_unavailable"))?;
+    let channel = Channel::from_shared(
+        app.config
+            .gateway_for(runtime)
+            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable"))?
+            .to_owned(),
+    )
+    .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "configuration_invalid"))?
+    .tls_config(ClientTlsConfig::new().ca_certificate(Certificate::from_pem(ca)))
+    .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "trust_unavailable"))?
+    .connect_timeout(std::time::Duration::from_secs(5))
+    .timeout(std::time::Duration::from_secs(10))
+    .connect()
+    .await
+    .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "gateway_unavailable"))?;
     Ok(channel)
 }
 fn request<T>(_app: &App, value: T) -> Result<Request<T>, ApiError> {
@@ -90,6 +101,12 @@ fn request<T>(_app: &App, value: T) -> Result<Request<T>, ApiError> {
 }
 pub(crate) async fn admin_client(
     app: &App,
+) -> Result<open_shell_client::OpenShellClient<Channel>, ApiError> {
+    admin_client_for(app, crate::runtime::Runtime::Docker).await
+}
+pub(crate) async fn admin_client_for(
+    app: &App,
+    runtime: crate::runtime::Runtime,
 ) -> Result<open_shell_client::OpenShellClient<Channel>, ApiError> {
     let ca = std::fs::read(&app.config.private_ca_file)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "trust_unavailable"))?;
@@ -108,15 +125,20 @@ pub(crate) async fn admin_client(
     let tls = ClientTlsConfig::new()
         .ca_certificate(Certificate::from_pem(ca))
         .identity(tonic::transport::Identity::from_pem(certificate, key));
-    let channel = Channel::from_shared(app.config.gateway_endpoint.clone())
-        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "configuration_invalid"))?
-        .tls_config(tls)
-        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "trust_unavailable"))?
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(10))
-        .connect()
-        .await
-        .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "gateway_unavailable"))?;
+    let channel = Channel::from_shared(
+        app.config
+            .gateway_for(runtime)
+            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable"))?
+            .to_owned(),
+    )
+    .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "configuration_invalid"))?
+    .tls_config(tls)
+    .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "trust_unavailable"))?
+    .connect_timeout(std::time::Duration::from_secs(5))
+    .timeout(std::time::Duration::from_secs(10))
+    .connect()
+    .await
+    .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "gateway_unavailable"))?;
     Ok(open_shell_client::OpenShellClient::new(channel))
 }
 
@@ -230,10 +252,38 @@ pub async fn enroll(
         .register_identity(&tenant, registration)
         .map_err(|_| ApiError(StatusCode::CONFLICT, "tenant_principal_changed"))?;
 
-    let mut client = admin_client(&app).await?;
+    let replaced_owner =
+        prior_owner.filter(|prior| binding.owner_principal.as_ref() != Some(prior));
+    let docker_version = enroll_runtime(&app, &binding, &tenant, replaced_owner.as_deref()).await?;
+    let default_app = app.for_runtime(app.config.default_runtime())?;
+    let template_version = if app.config.standard_runtime.is_some() {
+        enroll_runtime(&default_app, &binding, &tenant, replaced_owner.as_deref()).await?
+    } else {
+        docker_version.clone()
+    };
+    app.store
+        .publish(binding.clone())
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
+    use axum::response::IntoResponse;
+    let mut response = json!({"tenant_id":binding.tenant_id,"workspace_id":binding.workspace_id,"team_namespace":binding.team_namespace,"sandbox_namespace":binding.sandbox_namespace,"principal":principal,"audience":registration.audience,"owner_subject":registration.owner_subject,"studio_subject":registration.studio_subject,"workload_template":crate::templates::NAME,"workload_template_version":template_version,"sandbox_image":default_app.config.sandbox_image});
+    if app.config.standard_runtime.is_some() {
+        response["docker_workload_template"] = json!(crate::templates::NAME);
+        response["docker_workload_template_version"] = json!(docker_version);
+        response["docker_sandbox_image"] = json!(app.config.sandbox_image);
+    }
+    Ok(([("cache-control", "no-store")], Json(response)).into_response())
+}
+
+async fn enroll_runtime(
+    app: &App,
+    binding: &Binding,
+    tenant: &str,
+    replaced_owner: Option<&str>,
+) -> Result<String, ApiError> {
+    let mut client = admin_client(app).await?;
     let existing = client
         .get_workspace(request(
-            &app,
+            app,
             GetWorkspaceRequest {
                 name: binding.workspace_id.clone(),
             },
@@ -244,11 +294,11 @@ pub async fn enroll(
         Err(error) if error.code() == tonic::Code::NotFound => {
             client
                 .create_workspace(request(
-                    &app,
+                    app,
                     CreateWorkspaceRequest {
                         name: binding.workspace_id.clone(),
                         labels: HashMap::from([
-                            ("platform.tenant-id".into(), tenant.clone()),
+                            ("platform.tenant-id".into(), tenant.to_owned()),
                             ("platform.managed-by".into(), "sandbox-access".into()),
                         ]),
                         request_id: String::new(),
@@ -264,7 +314,7 @@ pub async fn enroll(
     let metadata = workspace
         .and_then(|w| w.metadata)
         .ok_or(ApiError(StatusCode::BAD_GATEWAY, "invalid_workspace"))?;
-    if metadata.labels.get("platform.tenant-id") != Some(&tenant)
+    if metadata.labels.get("platform.tenant-id") != Some(&tenant.to_owned())
         || metadata
             .labels
             .get("platform.managed-by")
@@ -273,41 +323,21 @@ pub async fn enroll(
     {
         return Err(ApiError(StatusCode::CONFLICT, "workspace_not_owned"));
     }
-    let replaced_owner =
-        prior_owner.filter(|prior| binding.owner_principal.as_ref() != Some(prior));
     ensure_members(
         &mut client,
-        &binding,
+        binding,
         app.config.policy_broker(),
         app.config.deployment_profile,
-        replaced_owner.as_deref(),
+        replaced_owner,
     )
     .await?;
-    let template_version = crate::templates::ensure(
-        &mut client,
-        &binding,
-        &app.config.sandbox_image,
-        app.config.sandbox_resource_profile,
-    )
-    .await?;
+    let template_version =
+        crate::templates::ensure_configured(&mut client, binding, &app.config).await?;
     // The owner places thread, project thread and team environments only from these templates.
     for placement in app.config.placements() {
-        crate::templates::converge_named(
-            &mut client,
-            &binding,
-            placement.template,
-            placement.image,
-            placement.resources,
-        )
-        .await?;
+        crate::templates::converge_configured(&mut client, binding, &app.config, placement).await?;
     }
-    app.store
-        .publish(binding.clone())
-        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
-    use axum::response::IntoResponse;
-    Ok(([("cache-control","no-store")], Json(
-        json!({"tenant_id":binding.tenant_id,"workspace_id":binding.workspace_id,"team_namespace":binding.team_namespace,"sandbox_namespace":binding.sandbox_namespace,"principal":principal,"audience":registration.audience,"owner_subject":registration.owner_subject,"studio_subject":registration.studio_subject,"workload_template":crate::templates::NAME,"workload_template_version":template_version,"sandbox_image":app.config.sandbox_image}),
-    )).into_response())
+    Ok(template_version)
 }
 
 #[derive(Default, Deserialize)]
@@ -337,14 +367,30 @@ pub async fn remove(
     else {
         return Ok(StatusCode::NO_CONTENT);
     };
-    let mut client = admin_client(&app).await?;
-    membership::verify_removal(&mut client, &binding, app.config.deployment_profile).await?;
-    if input.cascade {
-        membership::remove_members(&mut client, &binding, app.config.deployment_profile).await?;
+    remove_runtime(&app, &binding, input.cascade).await?;
+    if app.config.standard_runtime.is_some() {
+        remove_runtime(
+            &app.for_runtime(crate::runtime::Runtime::Standard)?,
+            &binding,
+            input.cascade,
+        )
+        .await?;
+    }
+    app.store
+        .remove(&tenant)
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove_runtime(app: &App, binding: &Binding, cascade: bool) -> Result<(), ApiError> {
+    let mut client = admin_client(app).await?;
+    membership::verify_removal(&mut client, binding, app.config.deployment_profile).await?;
+    if cascade {
+        membership::remove_members(&mut client, binding, app.config.deployment_profile).await?;
     }
     let list = client
         .list_sandboxes(request(
-            &app,
+            app,
             ListSandboxesRequest {
                 workspace_scope: scope(&binding.workspace_id),
                 page_size: 100,
@@ -357,14 +403,14 @@ pub async fn remove(
         Ok(response) => {
             let list = response.into_inner();
             if !workspace_is_empty(&list) {
-                if !input.cascade {
+                if !cascade {
                     return Err(ApiError(StatusCode::CONFLICT, "workspace_not_empty"));
                 }
-                let names = cleanup_names(&binding, &list)?;
+                let names = cleanup_names(binding, &list)?;
                 for name in names {
                     client
                         .delete_sandbox(request(
-                            &app,
+                            app,
                             DeleteSandboxRequest {
                                 workspace_scope: scope(&binding.workspace_id),
                                 name,
@@ -383,20 +429,14 @@ pub async fn remove(
         Err(error) if error.code() == tonic::Code::NotFound => (),
         Err(error) => return Err(remote(error)),
     }
-    crate::templates::remove(
-        &mut client,
-        &binding,
-        &app.config.sandbox_image,
-        app.config.sandbox_resource_profile,
-    )
-    .await?;
+    crate::templates::remove_configured(&mut client, binding, &app.config).await?;
     for placement in app.config.placements() {
-        crate::templates::remove_named(&mut client, &binding, placement.template).await?;
+        crate::templates::remove_named(&mut client, binding, placement.template).await?;
     }
-    membership::remove_members(&mut client, &binding, app.config.deployment_profile).await?;
+    membership::remove_members(&mut client, binding, app.config.deployment_profile).await?;
     client
         .delete_workspace(request(
-            &app,
+            app,
             DeleteWorkspaceRequest {
                 name: binding.workspace_id.clone(),
                 allow_missing: true,
@@ -415,10 +455,7 @@ pub async fn remove(
         Err(error) => return Err(remote(error)),
         Ok(_) => return Err(ApiError(StatusCode::CONFLICT, "workspace_cleanup_pending")),
     }
-    app.store
-        .remove(&tenant)
-        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 /// Verify both the durable binding and the gateway workspace have been removed.
@@ -443,16 +480,18 @@ pub async fn verify_removed(
     {
         return Err(ApiError(StatusCode::CONFLICT, "workspace_cleanup_pending"));
     }
-    let mut client = admin_client(&app).await?;
-    match client
-        .get_workspace(GetWorkspaceRequest {
-            name: tenant.clone(),
-        })
-        .await
-    {
-        Err(error) if error.code() == tonic::Code::NotFound => {}
-        Err(error) => return Err(remote(error)),
-        Ok(_) => return Err(ApiError(StatusCode::CONFLICT, "workspace_cleanup_pending")),
+    for runtime in app.config.runtimes() {
+        let mut client = admin_client(&app.for_runtime(runtime)?).await?;
+        match client
+            .get_workspace(GetWorkspaceRequest {
+                name: tenant.clone(),
+            })
+            .await
+        {
+            Err(error) if error.code() == tonic::Code::NotFound => {}
+            Err(error) => return Err(remote(error)),
+            Ok(_) => return Err(ApiError(StatusCode::CONFLICT, "workspace_cleanup_pending")),
+        }
     }
     Ok(Json(json!({"tenant_id":tenant,"deleted":true})))
 }
@@ -510,21 +549,25 @@ async fn idle_workspace(
             StatusCode::NOT_FOUND,
             "workspace_binding_not_found",
         ))?;
-    let list = admin_client(app)
-        .await?
-        .list_sandboxes(request(
-            app,
-            ListSandboxesRequest {
-                workspace_scope: scope(&binding.workspace_id),
-                page_size: 1,
-                page_token: String::new(),
-                label_selector: String::new(),
-            },
-        )?)
-        .await
-        .map_err(remote)?
-        .into_inner();
-    Ok(json!({"tenant_id":tenant,"empty":workspace_is_empty(&list)}))
+    let mut empty = true;
+    for runtime in app.config.runtimes() {
+        let list = admin_client(&app.for_runtime(runtime)?)
+            .await?
+            .list_sandboxes(request(
+                app,
+                ListSandboxesRequest {
+                    workspace_scope: scope(&binding.workspace_id),
+                    page_size: 1,
+                    page_token: String::new(),
+                    label_selector: String::new(),
+                },
+            )?)
+            .await
+            .map_err(remote)?
+            .into_inner();
+        empty &= workspace_is_empty(&list);
+    }
+    Ok(json!({"tenant_id":tenant,"empty":empty}))
 }
 
 fn workspace_is_empty(list: &ListSandboxesResponse) -> bool {
@@ -533,11 +576,13 @@ fn workspace_is_empty(list: &ListSandboxesResponse) -> bool {
 
 /// Readiness includes an actual gateway health RPC, without issuing workload authority.
 pub async fn ready(State(app): State<App>) -> Result<StatusCode, ApiError> {
-    client(&app)
-        .await?
-        .health(HealthRequest {})
-        .await
-        .map_err(remote)?;
+    for runtime in app.config.runtimes() {
+        client(&app.for_runtime(runtime)?)
+            .await?
+            .health(HealthRequest {})
+            .await
+            .map_err(remote)?;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

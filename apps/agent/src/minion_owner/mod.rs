@@ -12,6 +12,7 @@ mod ingress;
 mod model_relay;
 mod placement;
 mod presence;
+mod promotion;
 mod providers;
 #[cfg(test)]
 mod recovery_tests;
@@ -173,8 +174,12 @@ fn compact(id: &str) -> String {
 }
 
 /// The Studio authorization context for a thread's environment.
-fn thread_authority(work: &Value) -> Result<Authority> {
+fn thread_authority(
+    work: &Value,
+    runtime: crate::openshell::runtime::Runtime,
+) -> Result<Authority> {
     Ok(Authority {
+        runtime,
         actor: text(work, "actorId")?.to_owned(),
         organization: text(work, "organizationId")?.to_owned(),
         conversation: text(work, "conversationId")?.to_owned(),
@@ -182,8 +187,12 @@ fn thread_authority(work: &Value) -> Result<Authority> {
 }
 
 /// A team workspace belongs to its project; System itself places it.
-fn workspace_authority(work: &Value) -> Result<Authority> {
+fn workspace_authority(
+    work: &Value,
+    runtime: crate::openshell::runtime::Runtime,
+) -> Result<Authority> {
     Ok(Authority {
+        runtime,
         actor: SYSTEM_PLACEMENT_ACTOR.to_owned(),
         organization: text(work, "organizationId")?.to_owned(),
         conversation: text(work, "projectId")?.to_owned(),
@@ -358,9 +367,9 @@ impl Owner {
             && record.authority.is_none()
         {
             let authority = if workspace {
-                workspace_authority(env)?
+                workspace_authority(env, crate::openshell::runtime::Runtime::Docker)?
             } else {
-                thread_authority(env)?
+                thread_authority(env, crate::openshell::runtime::Runtime::Docker)?
             };
             self.store.update(&key, |r| Record {
                 authority: Some(authority),
@@ -374,6 +383,15 @@ impl Owner {
             (Want::Run, true, "suspended") => self.wake_workspace(env).await,
             (Want::Run, _, _) => {
                 let generation = env["generation"].as_i64().context("generation")?;
+                if !self
+                    .next_check
+                    .get(&key)
+                    .is_some_and(|at| Instant::now() < *at)
+                    && self.store.records.contains_key(&key)
+                    && self.poll_docker(&key, env).await?
+                {
+                    return Ok(());
+                }
                 let revision = env["providerRevision"]
                     .as_i64()
                     .map(|revision| (generation, revision));
@@ -381,10 +399,12 @@ impl Owner {
                     || revision.is_some_and(|revision| {
                         self.checked_provider_bindings.get(&key) != Some(&revision)
                     });
-                if self.check(&key, generation).await && providers_changed {
-                    self.refresh_provider_bindings(env).await?;
-                    if let Some(revision) = revision {
-                        self.checked_provider_bindings.insert(key, revision);
+                if self.check(&key, generation).await {
+                    if providers_changed {
+                        self.refresh_provider_bindings(env).await?;
+                        if let Some(revision) = revision {
+                            self.checked_provider_bindings.insert(key, revision);
+                        }
                     }
                 }
                 Ok(())
@@ -417,6 +437,14 @@ impl Owner {
     /// generation, so a stale or concurrent owner cannot activate.
     async fn recover(&mut self, env: &Value) -> Result<()> {
         let thread = text(env, "threadId")?;
+        if self
+            .store
+            .records
+            .get(thread)
+            .is_some_and(|record| record.promotion.is_some())
+        {
+            return self.promote(env).await;
+        }
         let generation = env["generation"].as_i64().context("generation")? + 1;
         self.reconcile_thread_launch(thread).await?;
         if let Some(prior) = self.store.records.get(thread).cloned()
@@ -504,7 +532,7 @@ impl Owner {
                 Presence::Missing(_) => {}
             }
         }
-        let authority = thread_authority(env)?;
+        let authority = thread_authority(env, self.config.runtime())?;
         let prior = self.store.records.get(thread).cloned();
         self.unforward(thread).await;
         let record = match &prior {
@@ -639,16 +667,19 @@ impl Owner {
             work,
         );
         let template = thread_template(&self.config.snapshots, work).to_owned();
+        let command = promotion::command(&record.name, authority.runtime, &[ENTRY])?;
+        let command = command.iter().map(String::as_str).collect::<Vec<_>>();
         let sandbox = self
             .placement
             .create(
                 &authority,
                 &Create {
+                    request_id: None,
                     name: &record.name,
                     template: &template,
-                    policy: &self.config.policy,
+                    policy: self.config.placement_policy(authority.runtime, false)?,
                     providers: &providers,
-                    command: &[ENTRY],
+                    command: &command,
                 },
             )
             .await?;
@@ -741,6 +772,14 @@ impl Owner {
                     .delete(authority, &record.name, sandbox)
                     .await?;
             }
+            for retained in &record.replaced {
+                let Ok(previous) = serde_json::from_value::<Record>(retained.clone()) else {
+                    continue;
+                };
+                if let (Some(id), Some(authority)) = (&previous.sandbox_id, &previous.authority) {
+                    self.placement.delete(authority, &previous.name, id).await?;
+                }
+            }
             self.store.remove(thread)?;
             self.store
                 .record(json!({"event": "retired", "threadId": thread,
@@ -760,6 +799,18 @@ impl Owner {
             record.sandbox_id.as_deref().unwrap_or(binding.sandbox_id()),
         );
         let files = boot::prepare(&self.config, binding, activation)?;
+        {
+            use std::io::Write;
+            let mut environment = std::fs::OpenOptions::new()
+                .append(true)
+                .open(files.path("minion.env"))?;
+            writeln!(
+                environment,
+                "SYSTEM_AGENT_SANDBOX_RUNTIME='{}'",
+                authority.runtime.as_str()
+            )?;
+            environment.sync_all()?;
+        }
         // The ready marker is uploaded last; the entry consumes this boot once.
         let (ready, rest) = files.names().split_last().context("boot files")?;
         for file in rest {
@@ -769,7 +820,9 @@ impl Owner {
                 .await?;
         }
         // A replacement sandbox continues the thread's code from its last checkpoint.
-        if let Some(thread) = binding.thread_id() {
+        if let Some(thread) = binding.thread_id()
+            && record.retained.get("workspaceTransferred") != Some(&Value::Bool(true))
+        {
             self.place_code_checkpoint(thread, &authority, name, id, &files, activation)
                 .await?;
         }
@@ -856,6 +909,14 @@ impl Owner {
     async fn provision_workspace(&mut self, work: &Value) -> Result<()> {
         let project = text(work, "projectId")?;
         let key = workspace_key(project);
+        if self
+            .store
+            .records
+            .get(&key)
+            .is_some_and(|record| record.promotion.is_some())
+        {
+            return self.promote(work).await;
+        }
         let generation = work["generation"].as_i64().context("generation")? + 1;
         let prior = self.store.records.get(&key).cloned();
         if let Some(sandbox) = prior
@@ -986,8 +1047,11 @@ impl Owner {
     ) -> Result<()> {
         let project = text(work, "projectId")?;
         let key = workspace_key(project);
-        let authority = workspace_authority(work)?;
-        let policy = self.config.workspace_policy.clone();
+        let authority = workspace_authority(work, self.config.runtime())?;
+        let policy = self
+            .config
+            .placement_policy(authority.runtime, true)?
+            .clone();
         // A failed or uncertain launch leaves the intended name and port in the
         // journal. Retry that allocation, reconciling a sandbox the launch created.
         let uncertain = prior
@@ -1077,15 +1141,22 @@ impl Owner {
         let sandbox = match launched {
             Some(sandbox) => sandbox,
             None => {
+                let command = promotion::command(
+                    &record.name,
+                    authority.runtime,
+                    &[ENTRY, "/usr/local/bin/system-agent"],
+                )?;
+                let command = command.iter().map(String::as_str).collect::<Vec<_>>();
                 self.placement
                     .create(
                         &authority,
                         &Create {
+                            request_id: None,
                             name: &record.name,
                             template: placement::WORKSPACE_TEMPLATE,
                             policy: &policy,
                             providers: &providers,
-                            command: &[ENTRY, "/usr/local/bin/system-agent"],
+                            command: &command,
                         },
                     )
                     .await?

@@ -8,6 +8,7 @@ pub mod network_profile;
 pub mod policy;
 pub mod provision;
 pub mod proxy;
+pub mod runtime;
 mod snapshot;
 pub mod store;
 mod templates;
@@ -64,6 +65,19 @@ pub struct App {
     pub upstream: proxy::Upstream,
     pub limits: limits::Limits,
     pub fences: fences::Fences,
+}
+
+impl App {
+    pub(crate) fn for_runtime(&self, runtime: runtime::Runtime) -> Result<Self, ApiError> {
+        let mut app = self.clone();
+        app.config = Arc::new(self.config.for_runtime(runtime).map_err(|_| {
+            ApiError(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "runtime_unavailable",
+            )
+        })?);
+        Ok(app)
+    }
 }
 
 /// Construct private provisioning, identity discovery, and bounded gRPC routes.
