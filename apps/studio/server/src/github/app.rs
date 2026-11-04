@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{sync::OnceLock, time::Duration};
 
+#[path = "source.rs"]
+mod source;
+pub use source::MergedCommit;
+
 /// Operator configuration. Every value comes from the App GitHub created.
 pub struct GitHubApp {
     pub app_id: u64,

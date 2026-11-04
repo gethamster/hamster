@@ -38,3 +38,18 @@ selects an enrolled repository using `{ "repositoryId": "UUID" }`. It affects ne
 threads. Existing threads retain their source identity and credential binding;
 credential revocation still stops future access. Selecting GitHub clears the
 Our Git selection without rewriting retained thread bindings.
+
+## Merged revisions
+
+`POST /api/v1/admin/organizations/{org}/projects/{project}/source/github/refresh`
+reads the project's selected GitHub branches using repository-scoped App tokens.
+Only a completed pull request whose final merge commit is the branch tip can
+produce an observation. The repository ID, branch, commit, tree, PR reference,
+and merge time are retained together. Duplicate observations keep one identity;
+conflicting evidence cannot replace it. The request reports repositories that
+could not be read so they can be retried without losing successful records.
+
+`GET /api/v1/admin/organizations/{org}/projects/{project}/source/merged-revisions`
+returns the 50 most recently observed revisions. Both operations require
+organization administration. They work independently of managed Releases and
+never modify source refs or start a build.
