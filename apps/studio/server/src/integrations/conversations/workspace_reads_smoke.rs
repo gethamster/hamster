@@ -121,6 +121,13 @@ async fn postgres_chief_reads_survive_a_workspace_that_is_not_serving() -> anyho
             )
             .await?;
             assert_eq!(listed[0]["id"], json!(chief), "{phase}: Chief is still listed");
+            let Json(metadata) = tokio::time::timeout(
+                Duration::from_secs(2),
+                super::metadata(State(state.clone()), user, Path(chief)),
+            ).await??;
+            assert_eq!(metadata["id"], json!(chief));
+            assert_eq!(metadata["projectId"], json!(project));
+            assert!(metadata.get("events").is_none(), "metadata never synchronizes transcript history");
             let history =
                 history_with(&state, actor, chief, Freshness::BestEffort, None).await?;
             assert_eq!(

@@ -34,6 +34,15 @@ pub(crate) struct User {
     pub organizations: Vec<Organization>,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OwnerBinding {
+    pub binding_id: Uuid,
+    pub generation: u64,
+    pub sandbox_id: Uuid,
+    pub workload_template: String,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct Target {
     pub actor: Uuid,
@@ -41,6 +50,7 @@ pub(crate) struct Target {
     pub conversation: Uuid,
     pub sandbox: String,
     pub port: u16,
+    pub owner_binding: Option<OwnerBinding>,
 }
 
 #[async_trait]
@@ -49,7 +59,7 @@ pub(crate) trait Backend: Send + Sync {
     async fn conversations(&self, tenant: &Tenant, cookie: &str, org: Uuid) -> Result<Value>;
     async fn conversation(&self, tenant: &Tenant, cookie: &str, conversation: Uuid)
     -> Result<Uuid>;
-    async fn authorize(&self, tenant: &Tenant, target: &Target) -> Result<()>;
+    async fn authorize(&self, tenant: &Tenant, target: &Target) -> Result<Option<OwnerBinding>>;
     async fn inspect(&self, tenant: &Tenant, target: &Target) -> Result<Uuid>;
     async fn forward(
         &self,
@@ -234,7 +244,7 @@ impl Backend for LiveBackend {
         let response = tenant
             .http
             .get(format!(
-                "{}/api/v1/conversations/{id}",
+                "{}/api/v1/conversations/{id}/metadata",
                 tenant.studio_origin
             ))
             .header("cookie", cookie)
@@ -252,7 +262,7 @@ impl Backend for LiveBackend {
         }
         uuid(&value["orgId"])
     }
-    async fn authorize(&self, tenant: &Tenant, target: &Target) -> Result<()> {
+    async fn authorize(&self, tenant: &Tenant, target: &Target) -> Result<Option<OwnerBinding>> {
         let response = tenant.http.post(format!("{}/internal/sandbox/authorize",tenant.studio_origin)).bearer_auth(tenant.identity.bearer().await.map_err(|_| Error::unavailable())?)
             .json(&json!({"tenant_id":tenant.id,"actor_id":target.actor,"organization_id":target.organization,
                 "conversation_id":target.conversation,"operation_id":Uuid::new_v4(),"backend_project":null,
@@ -262,7 +272,25 @@ impl Backend for LiveBackend {
         if value["authorized"] != true || uuid(&value["resource_id"]).is_err() {
             return Err(Error::denied());
         }
-        Ok(())
+        let owner = value
+            .get("owner_binding")
+            .filter(|value| !value.is_null())
+            .map(|value| {
+                serde_json::from_value::<OwnerBinding>(value.clone()).map_err(|_| Error::denied())
+            })
+            .transpose()?;
+        if owner.as_ref().is_some_and(|owner| {
+            owner.binding_id.is_nil()
+                || owner.sandbox_id.is_nil()
+                || owner.generation == 0
+                || !matches!(
+                    owner.workload_template.as_str(),
+                    "thread-minion" | "team-workspace"
+                )
+        }) {
+            return Err(Error::denied());
+        }
+        Ok(owner)
     }
     async fn inspect(&self, tenant: &Tenant, target: &Target) -> Result<Uuid> {
         let mut client = open_shell_client::OpenShellClient::new(self.channel().await?)
@@ -276,7 +304,10 @@ impl Backend for LiveBackend {
                         name: target.sandbox.clone(),
                         workspace_scope: scope(tenant),
                     },
-                    None,
+                    target
+                        .owner_binding
+                        .as_ref()
+                        .map(|binding| binding.sandbox_id),
                 )
                 .await?,
             )
@@ -316,7 +347,19 @@ pub(crate) fn verify_sandbox(tenant: &Tenant, target: &Target, sandbox: &Sandbox
     if meta.name != target.sandbox
         || meta.workspace != tenant.workspace
         || meta.deletion_time.is_some()
-        || meta.labels.get("system.horde.sh/conversation") != Some(&target.conversation.to_string())
+        || match &target.owner_binding {
+            Some(owner) => {
+                id != owner.sandbox_id
+                    || sandbox
+                        .created_from_workload_template
+                        .as_ref()
+                        .is_none_or(|provenance| provenance.name != owner.workload_template)
+            }
+            None => {
+                meta.labels.get("system.horde.sh/conversation")
+                    != Some(&target.conversation.to_string())
+            }
+        }
         || !sandbox
             .spec
             .as_ref()

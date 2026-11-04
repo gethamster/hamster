@@ -34,6 +34,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/conversations", get(list).post(create))
         .route("/api/v1/conversations/{id}", get(history))
+        .route("/api/v1/conversations/{id}/metadata", get(metadata))
         .route("/api/v1/conversations/{id}/messages", post(message))
         .route("/api/v1/conversations/{id}/stream", get(stream))
 }
@@ -1022,6 +1023,19 @@ async fn deliver_within(
         }
     }
 }
+/// Authorized conversation identity without routing to or synchronizing its agent.
+async fn metadata(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<Value>> {
+    Ok(Json(
+        authorized(&state, user.user_id, id, "read")
+            .await?
+            .projection(),
+    ))
+}
+
 async fn history(
     State(state): State<AppState>,
     user: CurrentUser,

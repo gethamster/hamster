@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
 
+#[path = "sandbox_access_owner_reads.rs"]
+mod owner_reads;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AuthorizationRequest {
@@ -334,6 +337,26 @@ async fn authorize_request(
             )
             .await?;
     }
+    if let Some((resource, owner)) = owner_reads::active(&mut tx, &input, project).await? {
+        authz
+            .check_in_tx(
+                &mut tx,
+                input.actor_id,
+                input.organization_id,
+                resource,
+                action,
+            )
+            .await?;
+        let revision: i64 =
+            sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1")
+                .bind(input.organization_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        tx.commit().await?;
+        return Ok(
+            json!({"authorized":true,"resource_id":resource,"auth_revision":revision,"owner_binding":owner}),
+        );
+    }
     if input.action == "create" {
         let resource = Uuid::new_v4();
         // Keep reservation and its resource in one transaction; conflicts are never reassigned.
@@ -462,6 +485,38 @@ mod tests {
             let pool = pool.clone();
             async move { authorize_placement(&pool, "tenant-a", input).await }
         };
+        sqlx::query("UPDATE projects SET backend_tenant_id='tenant-a',backend_project_id='route' WHERE id=$1").bind(project).execute(&pool).await?;
+        sqlx::query("UPDATE agent_conversations SET execution_tenant='tenant-a',execution_project='route' WHERE id=$1").bind(conversation).execute(&pool).await?;
+        let binding = Uuid::new_v4();
+        let sandbox = Uuid::new_v4();
+        sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name) VALUES($1,'openshell','active',1,$2,$3)")
+            .bind(thread).bind(sandbox.to_string()).bind(&thread_ref).execute(&pool).await?;
+        sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,1,$3,$4,'http://owner/thread/')")
+            .bind(binding).bind(thread).bind(sandbox.to_string()).bind(&thread_ref).execute(&pool).await?;
+        let mut read = request(actor, conversation, thread_ref.clone(), None);
+        read.action = "read".into();
+        let admitted = authorize_request(&pool, &authz, "tenant-a", read).await?;
+        assert_eq!(admitted["owner_binding"]["binding_id"], json!(binding));
+        assert_eq!(admitted["owner_binding"]["sandbox_id"], json!(sandbox));
+        assert_eq!(
+            admitted["owner_binding"]["workload_template"],
+            "thread-minion"
+        );
+        sqlx::query(
+            "UPDATE team_delivery_bindings SET state='revoked',revoked_at=now() WHERE id=$1",
+        )
+        .bind(binding)
+        .execute(&pool)
+        .await?;
+        let mut read = request(actor, conversation, thread_ref.clone(), None);
+        read.action = "execute".into();
+        assert!(
+            matches!(
+                authorize_request(&pool, &authz, "tenant-a", read).await,
+                Err(AppError::Forbidden)
+            ),
+            "revoked thread binding cannot authorize preview execution"
+        );
         assert_eq!(workspace(None).await?["project_id"], json!(other));
         assert!(
             matches!(workspace(Some(other)).await, Err(AppError::Forbidden)),
@@ -589,6 +644,86 @@ mod tests {
             reqwest::StatusCode::FORBIDDEN
         );
         request["backend_project"] = json!("backend-route");
+        // Owner placements have their own immutable generation records, not generic bindings.
+        sqlx::query("UPDATE agent_conversations SET application_id='system-agent' WHERE id=$1")
+            .bind(conversation)
+            .execute(&pool)
+            .await?;
+        let owner_id = Uuid::new_v4();
+        let sandbox_id = Uuid::new_v4();
+        let name = format!("tw-{}", compact(project));
+        sqlx::query("INSERT INTO team_workspaces(project_id,org_id,phase,generation,sandbox_id,sandbox_name) VALUES($1,$2,'active',1,$3,$4)")
+            .bind(project).bind(org).bind(sandbox_id.to_string()).bind(&name).execute(&pool).await?;
+        sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,1,$3,$4,'http://owner/sandboxes/test/')")
+            .bind(owner_id).bind(project).bind(sandbox_id.to_string()).bind(&name).execute(&pool).await?;
+        request["sandbox_ref"] = json!(name);
+        let owned: Value = http
+            .post(&url)
+            .bearer_auth(&secret)
+            .json(&request)
+            .send()
+            .await?
+            .json()
+            .await?;
+        assert_eq!(owned["owner_binding"]["binding_id"], json!(owner_id));
+        assert_eq!(owned["owner_binding"]["sandbox_id"], json!(sandbox_id));
+        assert_eq!(owned["owner_binding"]["generation"], 1);
+        assert_eq!(
+            owned["owner_binding"]["workload_template"],
+            "team-workspace"
+        );
+        request["actor_id"] = json!(Uuid::new_v4());
+        assert_eq!(
+            http.post(&url)
+                .bearer_auth(&secret)
+                .json(&request)
+                .send()
+                .await?
+                .status(),
+            reqwest::StatusCode::FORBIDDEN
+        );
+        request["actor_id"] = json!(actor);
+        request["sandbox_ref"] = json!(format!("tw-{}-2", compact(project)));
+        assert_eq!(
+            http.post(&url)
+                .bearer_auth(&secret)
+                .json(&request)
+                .send()
+                .await?
+                .status(),
+            reqwest::StatusCode::FORBIDDEN,
+            "a plausible prefix is not a persisted placement"
+        );
+        request["sandbox_ref"] = json!(name);
+        sqlx::query("UPDATE team_workspaces SET phase='lost' WHERE project_id=$1")
+            .bind(project)
+            .execute(&pool)
+            .await?;
+        assert_eq!(
+            http.post(&url)
+                .bearer_auth(&secret)
+                .json(&request)
+                .send()
+                .await?
+                .status(),
+            reqwest::StatusCode::FORBIDDEN,
+            "lost generations cannot authorize previews"
+        );
+        sqlx::query("UPDATE team_workspaces SET phase='active',generation=2 WHERE project_id=$1")
+            .bind(project)
+            .execute(&pool)
+            .await?;
+        assert_eq!(
+            http.post(&url)
+                .bearer_auth(&secret)
+                .json(&request)
+                .send()
+                .await?
+                .status(),
+            reqwest::StatusCode::FORBIDDEN,
+            "stale binding generation cannot authorize previews"
+        );
+        request["sandbox_ref"] = json!("job");
         sqlx::query("UPDATE memberships SET active=false WHERE org_id=$1 AND user_id=$2")
             .bind(org)
             .bind(actor)
