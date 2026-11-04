@@ -13,7 +13,19 @@ pub mod work_continuation;
 
 use adam::HookContext;
 use adam_protocol::StreamEvent;
+use adam_protocol::UserContent;
 use serde_json::json;
+
+/// Text a person wrote, arriving on a channel the Eve parser does not see (Slack, email, work
+/// continuations). Like Eve input, it cannot carry the reserved tag that marks Studio's context.
+pub(crate) fn member_text(text: &str) -> String {
+    let UserContent::Text(text) =
+        adam::channels::eve::neutralize_host_context_prefix(UserContent::Text(text.to_owned()))
+    else {
+        unreachable!("text content stays text");
+    };
+    text
+}
 
 pub async fn committed_event(event: StreamEvent, ctx: HookContext) -> anyhow::Result<()> {
     if let Err(error) = observe(event, ctx).await {

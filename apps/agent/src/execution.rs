@@ -2,7 +2,7 @@
 //! This module selects models; credential ownership remains with the runtime.
 use std::sync::Arc;
 
-use adam::{AgentDefinition, Export, Limit, Limits};
+use adam::{AgentDefinition, Export, Limit, Limits, ModelOptions, PromptCacheTtl};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExecutionProfile {
@@ -238,7 +238,23 @@ fn read_env(name: &str) -> anyhow::Result<Option<String>> {
 pub fn definition(description: &str, specialist: bool) -> AgentDefinition {
     let config =
         ExecutionConfig::from_env().expect("Invalid System agent deployment configuration");
-    crate::model_selection::definition(config, description, specialist)
+    crate::model_selection::definition(config, description, specialist, None)
+}
+
+/// Chief's turns are a person's messages, usually minutes apart: past the provider's default
+/// five-minute prompt cache, so each turn would otherwise rewrite the whole prefix from cold.
+pub fn chief_model_options() -> ModelOptions {
+    ModelOptions {
+        prompt_cache_ttl: Some(PromptCacheTtl::OneHour),
+        ..Default::default()
+    }
+}
+
+/// The conversation agent: [`definition`] with a one-hour prompt cache.
+pub fn chief_definition(description: &str) -> AgentDefinition {
+    let config =
+        ExecutionConfig::from_env().expect("Invalid System agent deployment configuration");
+    crate::model_selection::definition(config, description, false, Some(chief_model_options()))
 }
 
 pub fn sandbox() -> Export {
@@ -417,6 +433,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn only_chief_asks_for_a_one_hour_prompt_cache() {
+        let config = ExecutionConfig::parse("local", "anthropic", None).unwrap();
+        let ttl = |definition: AgentDefinition| {
+            definition
+                .model_options
+                .and_then(|options| options.prompt_cache_ttl)
+        };
+        assert_eq!(ttl(config.definition("specialist", true)), None);
+        assert_eq!(ttl(config.definition("minion", false)), None);
+        let chief =
+            crate::model_selection::definition(config, "chief", false, Some(chief_model_options()));
+        assert!(chief.validate().is_ok());
+        assert_eq!(
+            chief_model_options().prompt_cache_ttl,
+            Some(PromptCacheTtl::OneHour)
+        );
     }
 
     #[test]
