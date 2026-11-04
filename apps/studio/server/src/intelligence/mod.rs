@@ -378,6 +378,7 @@ fn specialist_permits(name: &str, capability: &str) -> bool {
             | "knowledge.neighbors"
             | "knowledge.context"
             | "memory.recall"
+            | "memory.search"
             | "invocation.get"
             | "decision.get"
             | "routine.list"
@@ -425,6 +426,7 @@ fn automation_permits(action: &str, capability: &str) -> bool {
             | "knowledge.read"
             | "knowledge.search"
             | "memory.recall"
+            | "memory.search"
             | "knowledge.get"
             | "knowledge.neighbors"
             | "knowledge.list"
@@ -624,8 +626,12 @@ fn capability_catalog() -> Vec<String> {
         "outreach.prepare",
         "outreach.cancel",
         "memory.recall",
+        "memory.search",
         "memory.remember",
         "memory.forget",
+        "memory.dreaming",
+        "memory.dream_snapshot",
+        "memory.dream_propose",
         "automation.request",
         "automation.get",
         "invocation.create",
@@ -893,6 +899,7 @@ pub async fn execute(
     if fresh.automation_grant_id.is_some() && fresh.conversation_id.is_some() {
         routines::ceiling::apply(state, &mut fresh).await?;
     }
+    memory::dreaming::confine(state, &mut fresh, capability).await?;
     let context = &fresh;
     if context
         .capabilities

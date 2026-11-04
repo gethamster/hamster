@@ -111,7 +111,7 @@ pub(super) enum Empty {
 /// One verb on one path: the Studio operation it runs and how its arguments are built.
 pub(super) struct Route {
     pub(super) verb: Verb,
-    /// Starts with the entity: `discovery`, `threads` or `knowledge`.
+    /// Starts with the entity: `discovery`, `threads`, `knowledge` or `memory`.
     pub(super) path: &'static [Seg],
     pub(super) operation: &'static str,
     /// The argument `?key=` sets; required when present.
@@ -136,6 +136,11 @@ const DOCUMENT: Seg = Seg::Id {
     name: "documentId",
     arg: "id",
 };
+const FACT: Seg = Seg::Id {
+    name: "factId",
+    arg: "factId",
+};
+const VERSION: Query = Query::Int("version", "expectedVersion");
 const LIMIT: Query = Query::Int("limit", "limit");
 const REVISION: Query = Query::Text("revision", "revision");
 const STANDING: Query = Query::Text("standing", "standing");
@@ -154,7 +159,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 19] = [
+pub(super) static ROUTES: [Route; 24] = [
     base(&[Seg::Lit("threads")], "threads.list"),
     base(&[Seg::Lit("threads"), THREAD], "team.get"),
     Route {
@@ -311,6 +316,43 @@ pub(super) static ROUTES: [Route; 19] = [
             ],
             "knowledge.get",
         )
+    },
+    // The person's own private memory (ADR 0011). Every call acts for the grant's member
+    // only; facts are theirs alone and never another member's.
+    Route {
+        query: &[LIMIT],
+        ..base(&[Seg::Lit("memory")], "memory.recall")
+    },
+    Route {
+        verb: Verb::Search,
+        query: &[
+            Query::Text("q", "query"),
+            LIMIT,
+            Query::Int("offset", "offset"),
+        ],
+        requires: Some("q"),
+        ..base(&[Seg::Lit("memory")], "memory.search")
+    },
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Required("body"),
+        ..base(&[Seg::Lit("memory")], "memory.remember")
+    },
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        body: Body::Required("body"),
+        query: &[VERSION],
+        requires: Some("version"),
+        ..base(&[Seg::Lit("memory"), FACT], "memory.remember")
+    },
+    Route {
+        verb: Verb::Delete,
+        key: Some("operationId"),
+        query: &[VERSION],
+        requires: Some("version"),
+        ..base(&[Seg::Lit("memory"), FACT], "memory.forget")
     },
 ];
 
@@ -537,7 +579,9 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
         return Err(misrouted(
             "not_found",
             404,
-            &format!("No path {path} exists. Paths start with discovery, threads or knowledge."),
+            &format!(
+                "No path {path} exists. Paths start with discovery, threads, knowledge or memory."
+            ),
             r#"Read path "/" for every path. If the person asked for new work no path offers, create discovery?key=<key> with it in body."#,
             &[],
             section("How to call"),
@@ -567,6 +611,7 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
         let names: Vec<&str> = allow.iter().map(|verb| verb.name()).collect();
         let recovery = match (entity, verb) {
             ("threads", Verb::Create) => "Threads start through the Discovery agent: create discovery?key=<key> with the request in body.".to_owned(),
+            ("memory", Verb::Message) => "Memory is facts, not a conversation: create memory?key=<key> with the fact as body.".to_owned(),
             ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => "Knowledge changes go through the Discovery agent: create discovery?key=<key> with the change in body. Accepting a proposal is a person's decision in Studio; give them the studioUrl.".to_owned(),
             _ => format!("Use {} on this path, or another path from ontology.", names.join(" or ")),
         };

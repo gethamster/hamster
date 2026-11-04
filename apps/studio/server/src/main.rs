@@ -4,8 +4,7 @@ use studio::{AppState, authz::Authorization, config::Config};
 use studio_db::MigrateMode;
 use tracing_subscriber::EnvFilter;
 
-const USAGE: &str =
-    "usage: studio [migrate | db reset --confirm <database> | transcripts backfill]";
+const USAGE: &str = "usage: studio [migrate | db reset --confirm <database> | transcripts backfill | memory reindex]";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -38,8 +37,30 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         ["transcripts", "backfill"] => backfill().await,
+        ["memory", "reindex"] => reindex_memory().await,
         _ => anyhow::bail!(USAGE),
     }
+}
+
+/// Rebuilds the derived private-memory recall projection from each owner's head manifest
+/// (ADR 0011), as after a database restore.
+async fn reindex_memory() -> anyhow::Result<()> {
+    let config = Arc::new(Config::from_env()?);
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&config.database_url)
+        .await?;
+    studio_db::prepare(&pool, MigrateMode::Verify).await?;
+    let state = AppState {
+        pool: pool.clone(),
+        config,
+        authz: Arc::new(Authorization::new(pool).await?),
+    };
+    let storage = studio::knowledge_files::Storage::configured()?;
+    let (owners, facts) =
+        studio::intelligence::memory::store::reindex_all(&state, &storage).await?;
+    tracing::info!(owners, facts, "Private memory recall projection rebuilt");
+    Ok(())
 }
 
 /// Copies every live harness session into Studio once (ADR 0008), reporting the conversations
@@ -112,6 +133,8 @@ async fn serve() -> anyhow::Result<()> {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
     });
+    // Private memory dreaming claims one owner at a time on its own loop.
+    let dreaming = tokio::spawn(studio::intelligence::memory::dreaming::run(state.clone()));
     let workspace_state = state.clone();
     let workspace_sweep = tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(
@@ -159,6 +182,7 @@ async fn serve() -> anyhow::Result<()> {
     }
     team_dispatch.abort();
     transcript_sync.abort();
+    dreaming.abort();
     workspace_sweep.abort();
     owner_move.abort();
     event_sweep.abort();

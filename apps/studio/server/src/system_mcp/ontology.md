@@ -7,11 +7,13 @@ is the whole contract: every path that exists, what each verb does on it, and wh
 back. The tools name operations, not kinds of documents: your team's knowledge types are its
 own. `read` with path `/` returns this file again at any time.
 
-- `create` makes something new: a Discovery ask, or a retry of a delivery.
-- `read` reads one thing or lists a collection. It changes nothing.
-- `update` changes something that exists: answers a question.
-- `delete` removes or ends something: its one path is the cancel call for a Discovery ask.
-- `search` finds published knowledge by words or by a feature request. It changes nothing.
+- `create` makes something new: a Discovery ask, a retry of a delivery, or a private fact.
+- `read` reads one thing or lists a collection, including your own private memory. It changes nothing.
+- `update` changes something that exists: answers a question, or corrects a private fact.
+- `delete` removes or ends something: the cancel call for a Discovery ask, or forgetting a
+  private fact.
+- `search` finds published knowledge by words or by a feature request, or your private facts
+  by words. It changes nothing.
 - `message` sends a message to an agent conversation: a delivery thread or a Discovery ask.
 
 ## How to call
@@ -23,7 +25,8 @@ own. `read` with path `/` returns this file again at any time.
   `delete` take none.
 - A path or query that holds `?`, `#`, `&` or `%` as text percent-encodes it (`%3F`, `%23`,
   `%26`, `%25`); `+` is a plus sign, not a space. Give each query name once.
-- Every `create` and `message`, and `update` on a thread question, needs `?key=<id>`: a stable
+- Every `create` and `message`, `update` on a thread question or a fact, and `delete` of a
+  fact, needs `?key=<id>`: a stable
   ID you make up for that one change, 1 to 128 letters, digits, `.`, `:`, `_` or `-`. After an
   uncertain result, call again with the **same** path, key and body: the change applies at
   most once. A new key is a new change; the same key with a different body is a `conflict`.
@@ -115,6 +118,24 @@ accepting a proposal is a person's decision in Studio.
 
 A decided record's `decided_revision` is the proposal revision the person reviewed;
 recording the decision published a newer revision.
+
+## memory
+
+Your own private memory: facts about you and how you like to work, which System uses in
+your private conversations. Only you see or change them; no teammate, project or agent
+working for someone else does. Each fact has a `factId` and a `version`.
+
+| Verb | Path | Body | What it does |
+|---|---|---|---|
+| read | `memory[?limit=1-50]` | none | Your facts within the recall budget. `complete` false means more exist; search pages through them all. |
+| search | `memory?q=<words>[&limit=1-50][&offset=<n>]` | none | Your facts matching the words, with `nextOffset` while more remain. |
+| create | `memory?key=<key>` | required: the fact, in the person's words | Remembers a fact the person told you. Only remember what they asked you to. |
+| update | `memory/<factId>?key=<key>&version=<n>` | required: the corrected fact | Corrects a fact at its current `version`; a stale version is a `conflict`, so read it again. |
+| delete | `memory/<factId>?key=<key>&version=<n>` | none | Forgets the fact. It leaves recall and search, and System will not learn it again on its own; only the person can remember it again. |
+
+Each change returns a receipt: `factId`, `version`, `outcome` (`created`, `updated`,
+`restored`, `forgotten`, …) and a `citation`. System also consolidates what the person says in
+their private conversations in the background; that needs nothing from you.
 
 ## Errors
 

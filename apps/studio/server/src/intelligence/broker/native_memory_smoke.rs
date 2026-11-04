@@ -64,6 +64,18 @@ pub(super) async fn exercise(state: &AppState, context: &ExecutionContext) -> an
             "agent.invoke",
         ),
         (
+            "memory.dream_propose",
+            "native-routine-smoke",
+            StatusCode::FORBIDDEN,
+            "agent.invoke",
+        ),
+        (
+            "memory.dreaming",
+            "native-routine-smoke",
+            StatusCode::FORBIDDEN,
+            "agent.invoke",
+        ),
+        (
             "memory.recall",
             "unbound-root",
             StatusCode::FORBIDDEN,

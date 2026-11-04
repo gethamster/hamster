@@ -129,6 +129,8 @@ enum Effect {
     ResumesAgentWork,
     /// Stops or cancels existing work inside Studio.
     Cancels,
+    /// Records a change to the member's own data inside Studio; starts no agent work.
+    Records,
 }
 
 /// Every operation a route may run, classified. A new operation fails here until it is.
@@ -141,10 +143,13 @@ fn effect(operation: &str) -> Effect {
         | "knowledge.search"
         | "knowledge.get"
         | "knowledge.neighbors"
-        | "knowledge.context" => Effect::Read,
+        | "knowledge.context"
+        | "memory.recall"
+        | "memory.search" => Effect::Read,
         "chief.start" | "team.message" | "team.retry" => Effect::StartsAgentWork,
         "team.answer" | "chief.update" => Effect::ResumesAgentWork,
         "chief.cancel" => Effect::Cancels,
+        "memory.remember" | "memory.forget" => Effect::Records,
         other => panic!("classify {other} before routing to it"),
     }
 }
@@ -173,6 +178,9 @@ fn every_routes_effect_fits_its_tools_hints() {
             Effect::Cancels => {
                 assert!(hint("destructiveHint") && !hint("openWorldHint"), "{label}")
             }
+            // A tool's hints are its worst route's: a record shares a tool with routes that
+            // start agent work or cancel it, and is never labelled less than a change.
+            Effect::Records => assert!(hint("destructiveHint"), "{label}"),
         }
     }
     for verb in Verb::ALL {
@@ -195,7 +203,7 @@ fn search_and_read_split_queries_from_lookups() {
     };
     assert_eq!(
         routes(Verb::Search),
-        ["knowledge.search", "knowledge.context"]
+        ["knowledge.search", "knowledge.context", "memory.search"]
     );
     assert!(
         ROUTES
@@ -205,9 +213,15 @@ fn search_and_read_split_queries_from_lookups() {
         "read takes no body and needs no query"
     );
     assert_eq!(routes(Verb::Message), ["team.message", "chief.start"]);
-    assert_eq!(routes(Verb::Create), ["team.retry", "chief.start"]);
-    assert_eq!(routes(Verb::Update), ["team.answer", "chief.update"]);
-    assert_eq!(routes(Verb::Delete), ["chief.cancel"]);
+    assert_eq!(
+        routes(Verb::Create),
+        ["team.retry", "chief.start", "memory.remember"]
+    );
+    assert_eq!(
+        routes(Verb::Update),
+        ["team.answer", "chief.update", "memory.remember"]
+    );
+    assert_eq!(routes(Verb::Delete), ["chief.cancel", "memory.forget"]);
 }
 
 #[test]
@@ -527,6 +541,41 @@ fn each_path_and_verb_runs_its_studio_operation() {
             "knowledge.context",
             json!({"request":"Add saved carts.","seeds":[D]}),
         ),
+        (
+            Verb::Read,
+            "memory?limit=20".into(),
+            None,
+            "memory.recall",
+            json!({"limit":20}),
+        ),
+        (
+            Verb::Search,
+            "memory?q=release%20notes&offset=20".into(),
+            None,
+            "memory.search",
+            json!({"query":"release notes","offset":20}),
+        ),
+        (
+            Verb::Create,
+            "memory?key=remember-1".into(),
+            Some("Prefers release notes as short bullet lists."),
+            "memory.remember",
+            json!({"operationId":"remember-1","body":"Prefers release notes as short bullet lists."}),
+        ),
+        (
+            Verb::Update,
+            format!("memory/{D}?key=correct-1&version=2"),
+            Some("Prefers release notes as numbered lists."),
+            "memory.remember",
+            json!({"operationId":"correct-1","factId":D,"expectedVersion":2,"body":"Prefers release notes as numbered lists."}),
+        ),
+        (
+            Verb::Delete,
+            format!("memory/{D}?key=forget-1&version=3"),
+            None,
+            "memory.forget",
+            json!({"operationId":"forget-1","factId":D,"expectedVersion":3}),
+        ),
     ];
     let mut operations: Vec<&str> = Vec::new();
     for (verb, path, body, operation, expected) in cases {
@@ -676,7 +725,7 @@ fn wrong_paths_and_verbs_return_the_ontology_section() {
             unknown["message"]
                 .as_str()
                 .unwrap()
-                .ends_with("Paths start with discovery, threads or knowledge.")
+                .ends_with("Paths start with discovery, threads, knowledge or memory.")
         );
     }
 }
@@ -900,6 +949,26 @@ fn studio_refusals_become_tool_errors_in_path_terms() {
         .contains("read threads/<threadId>")
     );
     assert!(recovery(&ask, AppError::AgentSessionEnded).contains("create discovery?key=<new key>"));
+    let correct = call(
+        Verb::Update,
+        &format!("memory/{D}?key=c-1&version=2"),
+        Some("Prefers tables."),
+    );
+    let stale = recovery(&correct, AppError::Conflict("The fact changed.".into()));
+    assert!(
+        stale.contains("search memory?q=") && !stale.contains("threads"),
+        "{stale}"
+    );
+    assert!(recovery(&correct, AppError::NotFound).contains("Memory is private"));
+    let Err(chat) = route(Verb::Message, &args("memory?key=m-1", Some("Hi"))) else {
+        panic!("memory is not a conversation")
+    };
+    assert!(
+        chat["structuredContent"]["error"]["recovery"]
+            .as_str()
+            .unwrap()
+            .contains("create memory?key=<key>")
+    );
     let internal = outcome(
         &list,
         Err(AppError::Internal(anyhow::anyhow!(
