@@ -1,0 +1,789 @@
+//! ChatGPT cards. A ChatGPT connection sees six card tools beside the six path tools, and the
+//! MCP Apps view that renders them. Each card tool translates its arguments to one path call
+//! and runs it through the same route, schema, grant, links and untrusted marking as the path
+//! tools, then shapes the successful result for its card. The cards reach nothing the path
+//! tools don't; which tools a connection sees is presentation, not access.
+//!
+//! The card contract: a successful result's `structuredContent` has the fields its kind's
+//! schema requires, and its widget-only `_meta["supabuild/card"]` names the kind and the tool's
+//! title. A refusal is `isError` with `{error}`, as for the path tools.
+use super::{links, tools, tools::Verb};
+use crate::{AppState, agent_access, agent_access::Grant};
+use axum::{
+    Router,
+    http::{HeaderValue, header},
+    middleware,
+    response::Response,
+};
+use rmcp::model::{JsonObject, MetaObject, Resource, ResourceContents, Tool, ToolAnnotations};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{path::Path, sync::LazyLock, time::Duration};
+use tower_http::services::ServeDir;
+use uuid::Uuid;
+
+/// The view's version, from `web/chatgpt-view-version`, which the view's build reads too. The
+/// resource URI and the asset path both carry it: bump it for any breaking change to the
+/// shell, the CSP or domain, the `_meta` the view reads, or the bridge protocol. Card result
+/// shapes are additive within a version.
+pub const VIEW_VERSION: &str = include_str!("../../../web/chatgpt-view-version").trim_ascii();
+pub static VIEW_URI: LazyLock<String> =
+    LazyLock::new(|| format!("ui://supabuild/view-{VIEW_VERSION}.html"));
+/// Where Studio serves the view's `view.js` and `view.css`, built into `chatgpt/<version>`
+/// under the web app's directory.
+pub static ASSET_PATH: LazyLock<String> = LazyLock::new(|| format!("/chatgpt/{VIEW_VERSION}"));
+const VIEW_MIME: &str = "text/html;profile=mcp-app";
+/// The widget-only result `_meta` key naming a card's kind and title.
+pub const CARD_META: &str = "supabuild/card";
+
+/// How long `capture` holds the call for the Discovery agent: quick clarifications and fast
+/// answers return in the same call, and anything longer returns `working` for the card to poll.
+pub const CAPTURE_WAIT: Duration = Duration::from_secs(10);
+
+/// Shown before the rest of the instructions. ChatGPT shows the model only the start of them,
+/// so the routing triggers come first.
+const ROUTING: &str = r#"Your team's decisions and intent, for one project. To save a decision or intent from this chat, use capture. For "what did we decide about…", use find_decisions. show_decision, show_thread and get_guidance show one item as a card; open_decisions lists proposals, captures and decisions. Each card shows its details: reply in one or two sentences and don't restate them. The six path tools below do everything else."#;
+
+/// The server instructions a ChatGPT connection receives.
+pub fn instructions() -> String {
+    format!("{ROUTING}\n\n{}", super::server::INSTRUCTIONS)
+}
+
+/// Whether this grant's connection is ChatGPT's, so it gets the cards.
+pub async fn classify(state: &AppState, grant: &Grant) -> crate::error::AppResult<bool> {
+    agent_access::chatgpt_client(state, &grant.client_id).await
+}
+
+/// [`classify`] for listings and the handshake: a failed lookup serves the plain surface.
+pub async fn enabled(state: &AppState, grant: &Grant) -> bool {
+    match classify(state, grant).await {
+        Ok(chatgpt) => chatgpt,
+        Err(error) => {
+            tracing::warn!(%error, client_id = %grant.client_id, "System MCP could not classify the OAuth client; serving the plain surface");
+            false
+        }
+    }
+}
+
+/// What a card call or the view's read returns when classifying the connection failed: the
+/// card exists, so a retry can succeed.
+pub const UNCLASSIFIED: &str = "Studio couldn't check this connection just now. Try again shortly.";
+
+pub fn unclassified() -> Value {
+    tools::result(
+        tools::error(
+            "unavailable",
+            503,
+            UNCLASSIFIED,
+            "Nothing changed. Retry this call shortly.",
+        ),
+        true,
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Card {
+    OpenDecisions,
+    FindDecisions,
+    ShowDecision,
+    Capture,
+    ShowThread,
+    GetGuidance,
+}
+
+/// What a successful card result is, for the view: one per card, and two for `show_thread`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Decisions,
+    Decision,
+    Capture,
+    Thread,
+    Threads,
+    Guidance,
+}
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Decisions => "decisions",
+            Kind::Decision => "decision",
+            Kind::Capture => "capture",
+            Kind::Thread => "thread",
+            Kind::Threads => "threads",
+            Kind::Guidance => "guidance",
+        }
+    }
+
+    /// The fields a successful result of this kind always has. Values are nullable only where
+    /// Studio can return null.
+    fn schema(self) -> Value {
+        let string = || json!({"type":"string"});
+        let nullable = |kind: &str| json!({"type":[kind,"null"]});
+        let array = || json!({"type":"array"});
+        let strings = || json!({"type":"array","items":{"type":"string"}});
+        let page =
+            || json!({"type":"string","description":"The project's Knowledge page in Studio"});
+        let standing =
+            || json!({"type":"string","description":"accepted, proposed, historical or reference"});
+        let object = |properties: Value, required: &[&str]| json!({"type":"object","properties":properties,"required":required});
+        let summary = |extra: &[&str]| {
+            let mut properties = json!({
+                "id": string(), "path": string(), "type": nullable("string"),
+                "title": nullable("string"), "standing": standing(), "snippet": string(),
+                "studioUrl": string(),
+            });
+            if extra.contains(&"score") {
+                properties["score"] = json!({"type":"number"});
+            }
+            let mut required = vec![
+                "id",
+                "path",
+                "type",
+                "title",
+                "standing",
+                "snippet",
+                "studioUrl",
+            ];
+            required.extend(extra);
+            object(properties, &required)
+        };
+        match self {
+            Kind::Decisions => object(
+                json!({
+                    "revision": nullable("string"),
+                    "query": {"type":"string","description":"Only from find_decisions: the words searched"},
+                    "total": {"type":"integer","description":"Only from open_decisions: decisions before the card's limit"},
+                    "decisions": {"type":"array","items":summary(&[]),"description":"Sorted for display"},
+                    "studioUrl": page(),
+                    "untrusted": strings(),
+                }),
+                &["revision", "decisions", "studioUrl", "untrusted"],
+            ),
+            Kind::Decision => object(
+                json!({
+                    "revision": string(),
+                    "document": object(
+                        json!({
+                            "id": string(), "path": string(), "type": nullable("string"),
+                            "title": nullable("string"), "standing": standing(),
+                            "content": string(), "rationale": nullable("string"),
+                            "studioUrl": string(),
+                        }),
+                        &["id", "path", "title", "standing", "content", "rationale", "studioUrl"],
+                    ),
+                    "links": object(
+                        json!({"outgoing": array(), "backlinks": array(), "unresolved": array()}),
+                        &["outgoing", "backlinks"],
+                    ),
+                    "untrusted": strings(),
+                }),
+                &["revision", "document", "links", "untrusted"],
+            ),
+            Kind::Capture => object(
+                json!({
+                    "invocationId": string(),
+                    "createdAt": string(),
+                    "status": {"type":"string","description":"completed, failed, input_required or working"},
+                    "result": {},
+                    "error": {},
+                    "inputRequests": {"type":"object","description":"Open questions, keyed by requestId"},
+                    "progress": {},
+                    "pollAfterMs": {"type":"integer"},
+                    "studioUrl": page(),
+                    "untrusted": strings(),
+                }),
+                &["invocationId", "createdAt", "status", "studioUrl"],
+            ),
+            Kind::Thread => object(
+                json!({
+                    "threadId": string(),
+                    "title": nullable("string"),
+                    "attention": nullable("object"),
+                    "state": nullable("string"),
+                    "questions": array(),
+                    "deliveries": array(),
+                    "recovery": {},
+                    "studioUrl": string(),
+                    "untrusted": strings(),
+                }),
+                &[
+                    "threadId",
+                    "title",
+                    "attention",
+                    "questions",
+                    "deliveries",
+                    "studioUrl",
+                ],
+            ),
+            Kind::Threads => object(
+                json!({
+                    "threads": {"type":"array","items":{"type":"object"}},
+                    "studioUrl": page(),
+                    "untrusted": strings(),
+                }),
+                &["threads", "studioUrl", "untrusted"],
+            ),
+            Kind::Guidance => object(
+                json!({
+                    "applicableDecisions": array(),
+                    "method": array(),
+                    "openProposals": array(),
+                    "openQuestions": array(),
+                    "selection": {"type":"object"},
+                    "studioUrl": page(),
+                    "untrusted": strings(),
+                }),
+                &[
+                    "applicableDecisions",
+                    "method",
+                    "openProposals",
+                    "openQuestions",
+                    "selection",
+                    "studioUrl",
+                ],
+            ),
+        }
+    }
+}
+
+/// A card call's one path call, and how its result becomes the card.
+pub struct Translated {
+    pub verb: Verb,
+    pub arguments: Value,
+    shape: Shape,
+}
+
+enum Shape {
+    Open,
+    Find { query: String },
+    Decision,
+    Capture,
+    Thread,
+    Threads,
+    Guidance,
+}
+
+impl Shape {
+    fn kind(&self) -> Kind {
+        match self {
+            Shape::Open | Shape::Find { .. } => Kind::Decisions,
+            Shape::Decision => Kind::Decision,
+            Shape::Capture => Kind::Capture,
+            Shape::Thread => Kind::Thread,
+            Shape::Threads => Kind::Threads,
+            Shape::Guidance => Kind::Guidance,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoInput {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FindInput {
+    query: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DecisionInput {
+    document_id: Uuid,
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Record {
+    Decision,
+    Intent,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaptureInput {
+    kind: Record,
+    title: String,
+    statement: String,
+    rationale: Option<String>,
+    context: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThreadInput {
+    thread_id: Option<Uuid>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GuidanceInput {
+    request: String,
+}
+
+/// The refusal for card arguments that don't fit the card's input schema.
+fn invalid(card: Card, issues: &str) -> Value {
+    tools::result(
+        tools::error(
+            "invalid_input",
+            400,
+            &format!("Invalid arguments for {}: {issues}", card.name()),
+            "Correct what the message names and call again.",
+        ),
+        true,
+    )
+}
+
+impl Card {
+    pub const ALL: [Card; 6] = [
+        Card::OpenDecisions,
+        Card::FindDecisions,
+        Card::ShowDecision,
+        Card::Capture,
+        Card::ShowThread,
+        Card::GetGuidance,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Card::OpenDecisions => "open_decisions",
+            Card::FindDecisions => "find_decisions",
+            Card::ShowDecision => "show_decision",
+            Card::Capture => "capture",
+            Card::ShowThread => "show_thread",
+            Card::GetGuidance => "get_guidance",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|card| card.name() == name)
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Card::OpenDecisions => "Decisions",
+            Card::FindDecisions => "Find decisions",
+            Card::ShowDecision => "Decision",
+            Card::Capture => "Capture to Supabuild",
+            Card::ShowThread => "Delivery thread",
+            Card::GetGuidance => "Guidance",
+        }
+    }
+
+    /// The routing sentence first: it is what the model weighs when choosing a tool.
+    fn description(self) -> &'static str {
+        match self {
+            Card::OpenDecisions => {
+                "Show your team's decisions as a card: proposals and captures waiting for a person, then accepted decisions. Use when the person opens the app or asks to see the team's decisions. Changes nothing."
+            }
+            Card::FindDecisions => {
+                r#"Answer "what did we decide about X": search your team's decision records by words and show the matches as a card, each with its standing (accepted, proposed or historical) and a link. The card already lists the matches, so stop there; call show_decision only when the person asks to open one. Changes nothing."#
+            }
+            Card::ShowDecision => {
+                "Show one decision record as a card: title, standing, rationale and what it supersedes or is constrained by, with a link where a person accepts or rejects it. Use only when the person asks to open one decision; get document_id from find_decisions or open_decisions. Changes nothing."
+            }
+            Card::Capture => {
+                "Capture a decision or intent from this conversation into your team's knowledge as a proposal for a person to accept in Studio. The Discovery agent drafts it and checks it against existing decisions; the card tracks its progress. Use only when the person asks to save, record or capture something."
+            }
+            Card::ShowThread => {
+                "Show a delivery thread's status as a card: what it is waiting for, its open questions and latest deliveries. Omit thread_id to list the project's threads. Changes nothing."
+            }
+            Card::GetGuidance => {
+                "Show the guidance a feature or change must follow as a card: the accepted decisions and method that apply, each with why, plus open proposals and questions. Use before planning or building something. Changes nothing."
+            }
+        }
+    }
+
+    /// `capture`'s one effect is a proposed document that changes nothing until a person
+    /// accepts it; its key comes from its content, and the Discovery turn may use the web.
+    fn annotations(self) -> ToolAnnotations {
+        let (read_only, open_world) = match self {
+            Card::Capture => (false, true),
+            _ => (true, false),
+        };
+        ToolAnnotations::with_title(self.title())
+            .read_only(read_only)
+            .destructive(false)
+            .idempotent(true)
+            .open_world(open_world)
+    }
+
+    fn invocation(self) -> (&'static str, &'static str) {
+        match self {
+            Card::OpenDecisions => ("Opening decisions", "Decisions ready"),
+            Card::FindDecisions => ("Searching decisions", "Decisions found"),
+            Card::ShowDecision => ("Opening the decision", "Decision ready"),
+            Card::Capture => ("Capturing in Supabuild", "Sent to Supabuild"),
+            Card::ShowThread => ("Checking the thread", "Thread status ready"),
+            Card::GetGuidance => ("Gathering guidance", "Guidance ready"),
+        }
+    }
+
+    fn input_schema(self) -> Value {
+        let text = |max: u32, description: &str| json!({"type":"string","minLength":1,"maxLength":max,"description":description});
+        let uuid =
+            |description: &str| json!({"type":"string","format":"uuid","description":description});
+        let object = |properties: Value, required: &[&str]| json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
+        match self {
+            Card::OpenDecisions => object(json!({}), &[]),
+            Card::FindDecisions => object(
+                json!({"query": text(2000, "Words about the topic, for example checkout retries")}),
+                &["query"],
+            ),
+            Card::ShowDecision => object(
+                json!({"document_id": uuid("The decision's id, from find_decisions or open_decisions")}),
+                &["document_id"],
+            ),
+            Card::Capture => object(
+                json!({
+                    "kind": {"type":"string","enum":["decision","intent"],"description":"decision for a choice the team made; intent for a goal or scope"},
+                    "title": text(200, "A short title for the record"),
+                    "statement": text(4000, "The decision or intent in the person's words"),
+                    "rationale": text(4000, "Why, as discussed"),
+                    "context": text(8000, "What led here: options considered, constraints, who agreed"),
+                }),
+                &["kind", "title", "statement"],
+            ),
+            Card::ShowThread => object(
+                json!({"thread_id": uuid("The delivery thread's id; omit it to list threads")}),
+                &[],
+            ),
+            Card::GetGuidance => object(
+                json!({"request": text(8000, "The feature or change, in plain words")}),
+                &["request"],
+            ),
+        }
+    }
+
+    fn kinds(self) -> &'static [Kind] {
+        match self {
+            Card::OpenDecisions | Card::FindDecisions => &[Kind::Decisions],
+            Card::ShowDecision => &[Kind::Decision],
+            Card::Capture => &[Kind::Capture],
+            Card::ShowThread => &[Kind::Thread, Kind::Threads],
+            Card::GetGuidance => &[Kind::Guidance],
+        }
+    }
+
+    /// A successful result of this card's kind, or a refusal (`{error}`).
+    fn output_schema(self) -> Value {
+        let refusal = json!({
+            "type": "object",
+            "properties": {"error": {"type":"object","required":["code","message"]}},
+            "required": ["error"],
+        });
+        let mut shapes: Vec<Value> = self.kinds().iter().map(|kind| kind.schema()).collect();
+        shapes.push(refusal);
+        json!({"type":"object","anyOf":shapes})
+    }
+
+    fn definition(self) -> Tool {
+        let (invoking, invoked) = self.invocation();
+        let mut meta = json!({
+            "ui": {"resourceUri": *VIEW_URI, "visibility": ["model", "app"]},
+            "openai/toolInvocation/invoking": invoking,
+            "openai/toolInvocation/invoked": invoked,
+        });
+        if self == Card::OpenDecisions {
+            meta["openai/ui"] = json!({"entrypoints": [{"type":"global"},{"type":"thread"}]});
+        }
+        Tool::new(self.name(), self.description(), object(self.input_schema()))
+            .with_title(self.title())
+            .with_raw_output_schema(object(self.output_schema()).into())
+            .with_annotations(self.annotations())
+            .with_meta(MetaObject(object(meta)))
+    }
+
+    /// How long the call holds a Discovery ask, when this card makes one.
+    pub fn wait(self) -> Option<Duration> {
+        (self == Card::Capture).then_some(CAPTURE_WAIT)
+    }
+
+    /// The card's compiled input schema, formats included. Keyed by card, so the table's
+    /// order never matters; a schema that failed to compile refuses the call.
+    fn validator(self) -> Option<&'static jsonschema::Validator> {
+        type Compiled = Vec<(Card, Option<jsonschema::Validator>)>;
+        static INPUTS: LazyLock<Compiled> = LazyLock::new(|| {
+            Card::ALL
+                .into_iter()
+                .map(|card| {
+                    let validator = jsonschema::options()
+                        .should_validate_formats(true)
+                        .build(&card.input_schema());
+                    if let Err(error) = &validator {
+                        tracing::error!(%error, card = card.name(), "card input schema did not compile");
+                    }
+                    (card, validator.ok())
+                })
+                .collect()
+        });
+        INPUTS
+            .iter()
+            .find(|(card, _)| *card == self)
+            .and_then(|(_, validator)| validator.as_ref())
+    }
+
+    /// The card's typed arguments, once they fit its input schema.
+    fn input<T: DeserializeOwned>(self, arguments: &Value) -> Result<T, Value> {
+        let Some(validator) = self.validator() else {
+            return Err(tools::result(
+                tools::error(
+                    "internal",
+                    500,
+                    "Studio could not complete this request.",
+                    "Nothing changed. Retry shortly.",
+                ),
+                true,
+            ));
+        };
+        let issues: Vec<String> = validator
+            .iter_errors(arguments)
+            .map(|error| error.to_string())
+            .collect();
+        if !issues.is_empty() {
+            return Err(invalid(self, &issues.join("; ")));
+        }
+        serde_json::from_value(arguments.clone()).map_err(|error| invalid(self, &error.to_string()))
+    }
+
+    /// The one path call these arguments translate to, or the refusal for invalid arguments.
+    pub fn request(self, arguments: &Value) -> Result<Translated, Value> {
+        let (verb, arguments, shape) = match self {
+            Card::OpenDecisions => {
+                let NoInput {} = self.input(arguments)?;
+                (
+                    Verb::Read,
+                    json!({"path": "knowledge?type=decision&proposed=any&limit=500"}),
+                    Shape::Open,
+                )
+            }
+            Card::FindDecisions => {
+                let FindInput { query } = self.input(arguments)?;
+                (
+                    Verb::Search,
+                    json!({"path": format!("knowledge?q={}&type=decision&limit={FIND_LIMIT}", tools::percent_encode(&query))}),
+                    Shape::Find { query },
+                )
+            }
+            Card::ShowDecision => {
+                let DecisionInput { document_id } = self.input(arguments)?;
+                (
+                    Verb::Read,
+                    json!({"path": format!("knowledge/{document_id}")}),
+                    Shape::Decision,
+                )
+            }
+            Card::Capture => {
+                let capture: CaptureInput = self.input(arguments)?;
+                let message = capture.message();
+                (
+                    Verb::Create,
+                    json!({"path": format!("discovery?key={}", capture.key(&message)), "body": message}),
+                    Shape::Capture,
+                )
+            }
+            Card::ShowThread => match self.input(arguments)? {
+                ThreadInput {
+                    thread_id: Some(id),
+                } => (
+                    Verb::Read,
+                    json!({"path": format!("threads/{id}")}),
+                    Shape::Thread,
+                ),
+                ThreadInput { thread_id: None } => {
+                    (Verb::Read, json!({"path": "threads"}), Shape::Threads)
+                }
+            },
+            Card::GetGuidance => {
+                let GuidanceInput { request } = self.input(arguments)?;
+                (
+                    Verb::Search,
+                    json!({"path": "knowledge/context", "body": request}),
+                    Shape::Guidance,
+                )
+            }
+        };
+        Ok(Translated {
+            verb,
+            arguments,
+            shape,
+        })
+    }
+}
+
+impl Translated {
+    /// The path call's successful structured result as the card's result, with the card's
+    /// kind and title in widget-only `_meta`. `origin` is Studio's, without a trailing slash.
+    pub fn card(self, card: Card, mut content: Value, origin: &str, project: Uuid) -> Value {
+        let page = links::knowledge_page(origin, project);
+        let kind = self.shape.kind();
+        let content = match self.shape {
+            Shape::Open => {
+                let mut decisions = list(content["documents"].take());
+                decisions.sort_by_cached_key(|decision| {
+                    let group = match decision["standing"].as_str() {
+                        Some("proposed") => 0,
+                        Some("accepted") => 1,
+                        _ => 2,
+                    };
+                    let title = decision["title"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_lowercase();
+                    (group, title)
+                });
+                let total = decisions.len();
+                decisions.truncate(OPEN_LIMIT);
+                json!({"revision": content["revision"], "total": total, "decisions": decisions, "studioUrl": page, "untrusted": ["decisions"]})
+            }
+            Shape::Find { query } => {
+                json!({"revision": content["revision"], "query": query, "decisions": list(content["results"].take()), "studioUrl": page, "untrusted": ["decisions"]})
+            }
+            Shape::Threads => {
+                json!({"threads": list(content), "studioUrl": page, "untrusted": ["threads"]})
+            }
+            Shape::Capture | Shape::Guidance => {
+                if let Some(object) = content.as_object_mut() {
+                    object.insert("studioUrl".into(), json!(page));
+                }
+                content
+            }
+            Shape::Decision | Shape::Thread => content,
+        };
+        let mut result = tools::result(content, false);
+        result["_meta"] = json!({CARD_META: {"kind": kind.name(), "title": card.title()}});
+        result
+    }
+}
+
+/// `open_decisions` shows at most this many: the card lists the top ones and links to Studio.
+const OPEN_LIMIT: usize = 30;
+/// `find_decisions` shows the best matches; Studio filters by type before ranking.
+const FIND_LIMIT: usize = 8;
+
+fn list(value: Value) -> Vec<Value> {
+    match value {
+        Value::Array(items) => items,
+        _ => Vec::new(),
+    }
+}
+
+/// A schema built with `json!` as the object the SDK's builders take.
+fn object(value: Value) -> JsonObject {
+    match value {
+        Value::Object(map) => map,
+        _ => JsonObject::new(),
+    }
+}
+
+/// Card tool definitions as `tools/list` returns them.
+pub fn definitions() -> Vec<Tool> {
+    Card::ALL.into_iter().map(Card::definition).collect()
+}
+
+impl CaptureInput {
+    /// The same capture sent with the same message always has the same key, so a retried or
+    /// twice-approved capture is one ask. A changed wording, or a changed message template
+    /// after a deploy, is a new ask rather than a conflict with the earlier key.
+    fn key(&self, message: &str) -> String {
+        let kind = match self.kind {
+            Record::Decision => "decision",
+            Record::Intent => "intent",
+        };
+        let fields = [
+            kind,
+            &self.title,
+            &self.statement,
+            self.rationale.as_deref().unwrap_or_default(),
+            self.context.as_deref().unwrap_or_default(),
+            message,
+        ];
+        let digest = Sha256::digest(fields.join("\u{0}").as_bytes());
+        format!("capture-{}", &hex::encode(digest)[..32])
+    }
+
+    fn message(&self) -> String {
+        let (kind, label, team_type) = match self.kind {
+            Record::Decision => ("decision", "Decision", "its type for decisions"),
+            Record::Intent => ("intent", "Intent", "its type for goals, scope or intent"),
+        };
+        let rationale = self.rationale.as_deref().unwrap_or("Not stated.");
+        let context = self.context.as_deref().unwrap_or("None given.");
+        format!(
+            "Record this {kind} from a ChatGPT conversation as proposed knowledge for a person to review in Studio.\n\nTitle: {title}\n{label}: {statement}\nWhy: {rationale}\nContext from the conversation:\n{context}\n\nPublish it as one proposed document using your team's own type for it: {team_type}. Before publishing, check it against accepted decisions: if it replaces one, link it with supersedes and name it; if it conflicts with one, say so in its rationale. Do not start delivery. Reply with the proposed document's title and path.",
+            title = self.title,
+            statement = self.statement,
+        )
+    }
+}
+
+/// The view resource's `_meta`, the same on the resource and on its contents. The view loads
+/// its script and styles from Studio and fetches nothing itself. `domain` names Studio's
+/// origin so the host's "Open in" goes there; only an https origin can be one.
+fn view_meta(origin: &str) -> MetaObject {
+    let mut meta = json!({
+        "ui": {
+            "csp": {"connectDomains": [], "resourceDomains": [origin], "frameDomains": []},
+            "prefersBorder": true,
+        },
+        "openai/widgetPrefersBorder": true,
+        "openai/widgetCSP": {"connect_domains": [], "resource_domains": [origin], "redirect_domains": [origin]},
+        "openai/widgetDescription": "The card shows the result in full: every item, its standing and its link. Reply in one or two sentences, and don't list or restate what the card shows.",
+        "openai/ui": {"availableDisplayModes": ["inline", "fullscreen"], "preferredDisplayMode": "inline"},
+    });
+    if origin.starts_with("https://") {
+        meta["ui"]["domain"] = json!(origin);
+        meta["openai/widgetDomain"] = json!(origin);
+    }
+    MetaObject(object(meta))
+}
+
+/// The view's HTML shell: it loads the versioned bundle from Studio and shows a placeholder
+/// until it mounts.
+fn shell(origin: &str) -> String {
+    let assets = format!("{origin}{}", *ASSET_PATH);
+    format!(
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="{assets}/view.css"><script type="module" crossorigin src="{assets}/view.js"></script><style>html,body{{margin:0;background:transparent}}#root:empty{{height:72px;border-radius:12px;margin:12px;background:color-mix(in srgb,currentColor 6%,transparent)}}@media (prefers-color-scheme:dark){{html{{color:#e5e5e5}}}}</style></head><body><div id="root"></div></body></html>"#
+    )
+}
+
+/// The view as `resources/list` lists it. `origin` is Studio's, without a trailing slash.
+pub fn resource(origin: &str) -> Resource {
+    Resource::new(VIEW_URI.as_str(), "supabuild-view")
+        .with_title("Supabuild cards")
+        .with_description("The view that renders the decision, capture, thread and guidance cards.")
+        .with_mime_type(VIEW_MIME)
+        .with_meta(view_meta(origin))
+}
+
+/// The view as `resources/read` returns it.
+pub fn contents(origin: &str) -> ResourceContents {
+    ResourceContents::text(shell(origin), VIEW_URI.as_str())
+        .with_mime_type(VIEW_MIME)
+        .with_meta(view_meta(origin))
+}
+
+/// The view's two static files. Public: they hold no data. The host's sandbox loads them
+/// cross-origin, and their names never change, so every load revalidates.
+pub fn assets(web_dir: &Path) -> Router<AppState> {
+    Router::new()
+        .nest_service(
+            &ASSET_PATH,
+            ServeDir::new(web_dir.join("chatgpt").join(VIEW_VERSION)),
+        )
+        .layer(middleware::map_response(cross_origin))
+}
+
+async fn cross_origin(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    response
+}
+
+#[cfg(test)]
+mod tests;
