@@ -77,8 +77,7 @@ pub async fn resume_identity_in_tx(
         automation_grant_id: route.context.automation_grant_id,
         invocation_id: route.invocation_id,
         auth_attributes: attributes,
-        // A Grok-started ask keeps its own grant when a Slack teammate's answer resumes it.
-        asker_external_grant: route.context.external_grant_id.map(Some),
+        asker_external_grant: None,
     }))
 }
 fn validate_answer(args: &Value, request: &str) -> AppResult<()> {

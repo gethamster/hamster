@@ -36,6 +36,10 @@ pub(super) async fn prepare(
         )
         .await;
     }
+    // ponytail: Slack outreach from an MCP-started ask stays closed; private asks use the bot route above.
+    if ctx.external_grant_id.is_some() && input.respondent_id != ctx.actor_id {
+        return Err(AppError::Forbidden);
+    }
     let conversation = ctx.conversation_id.ok_or(AppError::Invalid(
         "Use the existing work conversation.".into(),
     ))?;
