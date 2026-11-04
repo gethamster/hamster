@@ -6,6 +6,7 @@ pub mod dreaming;
 pub mod evidence;
 pub mod inventory;
 pub mod settings;
+pub mod terminology;
 pub mod terms;
 #[cfg(test)]
 mod tests;

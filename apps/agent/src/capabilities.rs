@@ -197,6 +197,12 @@ where
                             .await
                         })
                         .await
+                    } else if name == "system_terminology_check" {
+                        crate::command_journal::native(ctx.as_ref(), &args, || async {
+                            crate::vocabulary::check(client, serde_json::from_value(args.clone())?)
+                                .await
+                        })
+                        .await
                     } else if name == "system_knowledge_files" {
                         crate::knowledge_files::execute(
                             client,
@@ -444,6 +450,13 @@ pub async fn native_tools(
             "team.validation",
             Collaboration,
             "Run one validation command (argv, e.g. [\"npm\",\"test\"] or [\"python3\",\"-m\",\"pytest\"]) in this thread's code workspace. The runtime executes it and records the command, exit code, git revision, toolchain and output tail in System; a missing toolchain is recorded without running. Run it after the final commit. Only passing records validate a completion; a coding session's own report of tests does not."
+        );
+        tool!(
+            crate::vocabulary::TerminologyCheck,
+            "system_terminology_check",
+            "terminology.check",
+            Collaboration,
+            "Check the code and text this delivery added against the project vocabulary: System reports avoided names (use the preferred term instead) and records the check with this environment's revisions. Run it after the final commit, and again after a recovery. It reports; it does not block completion."
         );
         tool!(
             crate::coding::Input,

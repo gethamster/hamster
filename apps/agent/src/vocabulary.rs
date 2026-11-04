@@ -142,3 +142,86 @@ pub struct Proposal {
     pub no_change: Option<NoChange>,
 }
 
+/// Check this delivery's added code and text against the project's vocabulary.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TerminologyCheck {
+    /// Stable ID; a retry with the same ID returns the recorded check.
+    pub operation_id: String,
+}
+
+/// Most bytes of added lines sent for one check.
+const MAX_ADDED: usize = 192 * 1024;
+
+/// Lines this delivery added in every repository of the workspace, compared with each
+/// repository's first commit on this branch's history that has an upstream, or its root.
+pub fn added_lines(workspace: &std::path::Path) -> String {
+    let repositories: Vec<std::path::PathBuf> = if workspace.join(".git").exists() {
+        vec![workspace.into()]
+    } else {
+        std::fs::read_dir(workspace)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.join(".git").exists())
+            .collect()
+    };
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    let mut out = String::new();
+    for repo in repositories {
+        let base = git(&repo, &["merge-base", "HEAD", "@{upstream}"])
+            .or_else(|| {
+                git(&repo, &["rev-list", "--max-parents=0", "HEAD"])
+                    .map(|r| r.lines().last().unwrap_or("").to_owned())
+            })
+            .unwrap_or_default();
+        let base = base.trim();
+        if base.is_empty() {
+            continue;
+        }
+        let diff = git(&repo, &["diff", "--unified=0", "--no-color", base]).unwrap_or_default();
+        for line in diff.lines() {
+            if let Some(added) = line.strip_prefix('+').filter(|l| !l.starts_with("++")) {
+                if out.len() + added.len() + 1 > MAX_ADDED {
+                    return out;
+                }
+                out.push_str(added);
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
+/// Tool entry: send the added lines to System, which checks and records them.
+pub async fn check(
+    client: crate::client::StudioClient,
+    input: TerminologyCheck,
+) -> anyhow::Result<serde_json::Value> {
+    use anyhow::Context;
+    let binding = crate::minion::binding()?
+        .filter(|b| b.kind == "thread")
+        .context("The terminology check runs only inside a thread environment")?;
+    let (_, workspace) = crate::coding::sandbox_dirs();
+    let added = added_lines(&workspace);
+    let revisions = crate::validation::revisions(&workspace);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    client
+        .execute(
+            "terminology.check",
+            serde_json::json!({"operationId":input.operation_id,"generation":binding.generation,"added":added,"revisions":revisions,"startedAt":now,"finishedAt":now}),
+        )
+        .await
+}

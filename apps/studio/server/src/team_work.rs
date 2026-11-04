@@ -403,6 +403,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                     | "team.coding"
                     | "team.validation"
                     | "team.code_checkpoint"
+                    | "terminology.check"
                     | "team.progress"
                     | "team.complete"
                     | "team.question"
@@ -440,6 +441,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 | "team.coding"
                 | "team.validation"
                 | "team.code_checkpoint"
+                | "terminology.check"
         )
     });
     Ok(())
@@ -505,6 +507,43 @@ pub(crate) async fn native(
     } else if operation == "team.validation" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         validation::record(&mut tx, binding, &args).await?;
+    } else if operation == "terminology.check" {
+        // Report-only: recorded with this environment's revisions like a validation run,
+        // so a recovered environment reruns it, and carried into the Result.
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        let added = args["added"].as_str().unwrap_or_default();
+        if added.len() > 256 * 1024 {
+            return Err(AppError::Invalid(
+                "The added text is too large to check.".into(),
+            ));
+        }
+        let vocabulary: Option<Value> = sqlx::query_scalar(
+            "SELECT scope_binding->'vocabulary' FROM team_work WHERE thread_id=$1",
+        )
+        .bind(thread)
+        .fetch_one(&mut *tx)
+        .await?;
+        let findings =
+            crate::vocabulary::terminology::findings(&vocabulary.unwrap_or(Value::Null), added);
+        let mut record = json!({
+            "operationId": args["operationId"],
+            "generation": args["generation"],
+            "command": ["system", "terminology-check"],
+            "exitCode": 0,
+            "revisions": args["revisions"],
+            "environment": {"check":"terminology","findings":findings},
+            "outputTail": crate::vocabulary::terminology::summary(&findings),
+            "startedAt": args["startedAt"],
+            "finishedAt": args["finishedAt"],
+        });
+        if record["revisions"].as_object().is_none_or(|m| m.is_empty()) {
+            record["revisions"] = json!({});
+        }
+        validation::record(&mut tx, binding, &record).await?;
+        tx.commit().await?;
+        return Ok(
+            json!({"recorded":args["operationId"],"findings":findings,"note":"Reported in the Result; it does not block completion. Prefer the project's terms in names you add."}),
+        );
     } else if operation == "team.coding" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         minion::record_coding(&mut tx, binding, &args).await?;

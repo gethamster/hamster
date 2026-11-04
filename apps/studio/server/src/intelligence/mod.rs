@@ -187,6 +187,7 @@ fn minion_permits(capability: &str) -> bool {
             | "team.coding"
             | "team.validation"
             | "team.code_checkpoint"
+            | "terminology.check"
     )
 }
 
@@ -605,6 +606,7 @@ fn capability_catalog() -> Vec<String> {
         "team.coding",
         "team.validation",
         "team.code_checkpoint",
+        "terminology.check",
         "knowledge.draft",
         "team.delegate",
         "knowledge.read",
@@ -957,7 +959,7 @@ pub async fn execute(
     if capability == "team.delegate" {
         return crate::team_work::delegate(state, context, &args).await;
     }
-    if capability.starts_with("team.") {
+    if capability.starts_with("team.") || capability == "terminology.check" {
         return crate::team_work::native(state, context, capability, args).await;
     }
     if matches!(

@@ -1066,6 +1066,16 @@ pub struct Complete {
     /// Operation IDs of passing system_validation_run records. Validation is
     /// what the runtime recorded, never a description written here.
     pub validation_runs: Vec<String>,
+    /// Names this delivery had to invent for concepts the project vocabulary lacks, each
+    /// with what it means; System learns from them. Never write vocabulary files yourself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub new_terms: Vec<NewTerm>,
+}
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NewTerm {
+    pub name: String,
+    pub meaning: String,
 }
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
