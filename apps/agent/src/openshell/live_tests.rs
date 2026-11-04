@@ -329,7 +329,8 @@ print('SYSTEM_DIRECT_NETWORK_DENIED')
 "#
                 .into(),
             ],
-            timeout_ms: Some(10_000),
+            // Include VM command startup and helper drain around the bounded socket probe.
+            timeout_ms: Some(30_000),
             ..Default::default()
         })
         .await?;
@@ -357,7 +358,8 @@ print('SYSTEM_DIRECT_NETWORK_DENIED')
             .into_iter()
             .map(str::to_owned)
             .collect(),
-            timeout_ms: Some(10_000),
+            // Include VM command startup and helper drain around the bounded socket probe.
+            timeout_ms: Some(30_000),
             ..Default::default()
         })
         .await?;
