@@ -175,6 +175,12 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
         };
         let environments = crate::install::apps::configure_native(&prepared)?;
         if let Some(discovery) = catalog.profile.services.get_mut("discovery") {
+            discovery.environment.remove("SYSTEM_SETUP_ONLY");
+            if environments["agent"]["SYSTEM_SETUP_ONLY"] == "1" {
+                discovery
+                    .environment
+                    .insert("SYSTEM_SETUP_ONLY".into(), "1".into());
+            }
             let execution =
                 &applications.manifest["applications"]["agent"][&options.scope]["execution"];
             if execution["modelProvider"] == "chatgpt" {
@@ -194,18 +200,17 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
                     discovery
                         .environment
                         .insert("ADAM_CHATGPT_ACCESS_FILE".into(), access.into());
-                    discovery.environment.remove("SYSTEM_SETUP_ONLY");
                 } else {
                     discovery.environment.remove("ADAM_CHATGPT_ACCESS_FILE");
-                    discovery
-                        .environment
-                        .insert("SYSTEM_SETUP_ONLY".into(), "1".into());
                 }
             }
         }
         for name in ["studio", "agent", "postgres", "releases", "signals"] {
             config[name] = environments[name].clone();
             if let Some(service) = catalog.profile.services.get_mut(name) {
+                if name == "agent" {
+                    service.environment.remove("SYSTEM_SETUP_ONLY");
+                }
                 for (key, value) in environments[name]
                     .as_object()
                     .context("application environment missing")?
