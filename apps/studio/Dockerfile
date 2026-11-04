@@ -10,10 +10,12 @@ FROM rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288
 WORKDIR /src/apps/studio/server
 COPY packages/identity /src/packages/identity
 COPY packages/provider-library /src/packages/provider-library
+COPY packages/product-inventory /src/packages/product-inventory
 COPY packages/sandbox-access/proto /src/packages/sandbox-access/proto
 COPY apps/studio/server/Cargo.toml apps/studio/server/Cargo.lock ./
 COPY apps/studio/server/crates ./crates
 COPY apps/studio/server/src ./src
+COPY apps/studio/web/chatgpt-view-version /src/apps/studio/web/chatgpt-view-version
 RUN --mount=type=cache,id=studio-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=studio-cargo-target,target=/src/apps/studio/server/target,sharing=locked \
     cargo build --release --locked && cp target/release/studio /studio

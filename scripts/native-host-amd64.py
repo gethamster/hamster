@@ -28,8 +28,7 @@ NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 SYSTEM_COMPONENTS = {"agent", "studio", "system-helper"}
 SOURCE_REPOSITORIES = {
     "agent": "system", "studio": "system", "system-helper": "system",
-    "bridge": "system", "discovery": "adam", "runs": "adam",
-    "horde": "horde", "signals": "signals", "releases": "releases",
+    "signals": "signals", "releases": "releases",
     "walgit": "walgit", "clickstack": "hyperdx",
     "native-tools": "lsof",
 }
@@ -72,20 +71,18 @@ def agent_execution(value):
     return copy.deepcopy(value)
 
 
-def build_plan(catalog, system_commit, adam_commit=None, overrides=None):
+def build_plan(catalog, system_commit, overrides=None):
     require(catalog.get("completeSystem") is True, "Reference must be a complete native catalog")
     require(COMMIT.fullmatch(system_commit), "System source commit must be exact")
-    require(adam_commit is None or COMMIT.fullmatch(adam_commit), "Adam source commit must be exact")
     components = {}
     overrides = overrides or {}
-    require(set(overrides).issubset(catalog["profile"]["artifacts"]), "Unknown owning source override")
-    for name, artifact in catalog["profile"]["artifacts"].items():
+    artifacts = retire_publishers(catalog)["profile"]["artifacts"]
+    require(set(overrides).issubset(artifacts), "Unknown owning source override")
+    for name, artifact in artifacts.items():
         require(NAME.fullmatch(name), "Invalid native artifact name")
         revision = artifact["sourceCommit"]
-        if name in SYSTEM_COMPONENTS or name == "bridge":
+        if name in SYSTEM_COMPONENTS:
             revision = system_commit
-        if name in ("discovery", "runs") and adam_commit:
-            revision = adam_commit
         revision = overrides.get(name, revision)
         require(COMMIT.fullmatch(revision), "Artifact source commit must be exact: " + name)
         components[name] = {"sourceCommit": revision, "repository": SOURCE_REPOSITORIES.get(name),
@@ -250,10 +247,10 @@ def distribution_manifest(plan,catalog,evidence,output,version):
 
 def assemble_into(reference, plan, components, output, version):
     require(plan["schemaVersion"] == 1 and plan["platform"] == PLATFORM, "Unsupported producer plan")
-    require(set(plan["components"]) == set(reference["profile"]["artifacts"]), "Producer must cover the complete catalog")
+    catalog = architecture_paths(retire_publishers(reference))
+    require(set(plan["components"]) == set(catalog["profile"]["artifacts"]), "Producer must cover the complete catalog")
     require(not output.exists(), "Output already exists; reconcile rather than overwrite")
     output.mkdir(parents=True)
-    catalog = architecture_paths(retire_publishers(reference))
     artifacts, evidence = {}, {}
     for name, expected in plan["components"].items():
         require(NAME.fullmatch(name), "Invalid native artifact name")
@@ -306,7 +303,8 @@ def assemble_into(reference, plan, components, output, version):
 
 def assemble(reference, plan, components, output, version=None):
     require(plan["schemaVersion"] == 1 and plan["platform"] == PLATFORM, "Unsupported producer plan")
-    require(set(plan["components"]) == set(reference["profile"]["artifacts"]), "Producer must cover the complete catalog")
+    require(set(plan["components"]) == set(retire_publishers(reference)["profile"]["artifacts"]),
+            "Producer must cover the complete catalog")
     require(not output.exists(), "Output already exists; reconcile rather than overwrite")
     output.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".native-release-",dir=output.parent) as temporary:
@@ -322,7 +320,6 @@ def main():
     plan = commands.add_parser("plan")
     plan.add_argument("--catalog", required=True)
     plan.add_argument("--system-source-commit", required=True)
-    plan.add_argument("--adam-source-commit")
     plan.add_argument("--component-source", action="append", default=[], help="Explicit owning ARTIFACT=COMMIT override after an upstream release")
     plan.add_argument("--output", required=True)
     record = commands.add_parser("record")
@@ -344,7 +341,7 @@ def main():
             name, revision = item.split("=",1)
             require(name not in overrides,"Duplicate owning source override")
             overrides[name]=revision
-        value = build_plan(load(args.catalog), args.system_source_commit, args.adam_source_commit, overrides)
+        value = build_plan(load(args.catalog), args.system_source_commit, overrides)
         value["referenceCatalogSha256"] = sha(args.catalog)
         put(args.output, value)
     elif args.command == "record":

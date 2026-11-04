@@ -1,6 +1,4 @@
 import { threadKinds, parentThreadIds, normalizeThreadHierarchy, validThreadHierarchy } from "./thread-hierarchy.mjs";
-import { withPrimaryBrief, primaryArtifacts, currentBrief } from "./primary-artifacts.mjs";
-import { saveArtifactDraft } from "./artifact-edits.mjs";
 import { validateLifecycle, updateLifecycle } from "./lifecycle.mjs";
 import { jobsFor, collectSignoff, clearSignoffs, validJobs } from "./jobs.mjs";
 import {
@@ -26,7 +24,7 @@ export function createThread(idea, id, options = {}) {
     throw new Error("Invalid thread grouping.");
   if (!clean(idea) || !clean(id))
     throw new Error("Add an idea to start a thread.");
-  return describe(withPrimaryBrief({
+  return describe({
     id,
     threadKind: kind,
     parentThreadIds: [...parents],
@@ -46,7 +44,7 @@ export function createThread(idea, id, options = {}) {
         text: "Who is this for, and what would make the first version useful?",
       },
     ],
-  }));
+  });
 }
 function describe(t) {
   return {
@@ -64,25 +62,14 @@ function describe(t) {
   };
 }
 export function transition(thread, action, actor, value = "") {
-  let prepared = withPrimaryBrief(thread);
-  if (thread.phase === "discovery" && ["message", "build"].includes(action)) {
-    const brief = currentBrief(prepared);
-    if (!clean(brief.body)) throw new Error("Add a brief of up to 4,000 characters before continuing.");
-    prepared = { ...prepared, brief: brief.body };
-  }
+  let prepared = thread;
+  if (thread.phase === "discovery" && ["message", "build"].includes(action) && !clean(thread.brief))
+    throw new Error("Add a request of up to 4,000 characters before continuing.");
   if (action === "release" && jobsFor(thread).secondApprover) {
     prepared = collectSignoff(thread, actor);
     if (prepared.jobs.signoffs.length < 2) return prepared;
   }
   let next = applyTransition(prepared, action, actor, value);
-  if (action === "message" && thread.phase === "discovery") {
-    const brief = currentBrief(prepared);
-    const content = brief.document?.content || brief.body.split("\n").map(text => ({type: "paragraph", ...(text ? {content: [{type: "text", text}]} : {})}));
-    next = saveArtifactDraft(next, primaryArtifacts(prepared)[0].id, {
-      title: brief.title, body: next.brief,
-      document: {type: "doc", content: [...content, {type: "paragraph", content: [{type: "text", text: value.trim()}]}]},
-    });
-  }
   if (thread.lifecycle && next.revision > thread.revision) next = updateLifecycle(next, {type: "version/create", description: value || next.brief});
   return recordTransition(
     prepared,
@@ -256,7 +243,7 @@ export function decode(raw) {
     );
     if (!restored.every((t) => validRecords(t) && validJobs(t) && (t.lifecycle === undefined || validateLifecycle(t.lifecycle)))) return null;
     if (!validThreadHierarchy(restored)) return null;
-    return restored.map(normalizeThreadHierarchy).map(withPrimaryBrief).map(describe);
+    return restored.map(normalizeThreadHierarchy).map(describe);
   } catch {
     return null;
   }

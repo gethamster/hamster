@@ -174,11 +174,12 @@ async fn real_http_flow_claims_once_strips_credentials_and_settles_verified_usag
 }
 
 #[tokio::test]
-async fn mismatched_connection_revision_denies_before_credential_or_upstream_access() {
+async fn mismatched_connection_revision_denies_before_credential_or_upstream_access_and_settles() {
     let f = Fixture::new().await;
     let mut lease = f.lease();
     lease["connection_revision"] = 2.into();
     f.claim(lease).await;
+    f.completion().await;
     let response = f
         .broker
         .clone()
@@ -188,6 +189,13 @@ async fn mismatched_connection_revision_denies_before_credential_or_upstream_acc
         .unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert!(f.upstream.received_requests().await.unwrap().is_empty());
+    let requests = f.studio.received_requests().await.unwrap();
+    let complete = requests
+        .iter()
+        .find(|r| r.url.path() == "/internal/models/complete")
+        .unwrap();
+    let receipt: serde_json::Value = serde_json::from_slice(&complete.body).unwrap();
+    assert_eq!(receipt["outcome"], "failed");
 }
 
 #[tokio::test]
@@ -766,4 +774,76 @@ async fn google_stream_uses_tenant_permit_and_accounts_thinking_tokens() {
             .is_none()
     );
     assert!(requests[0].url.query().unwrap().contains("alt=sse"));
+}
+
+/// Exercises the actual broker and a disposable Dashboard over authenticated TLS.
+/// Provider/Studio fixtures supply deterministic terminal evidence, never credentials.
+#[tokio::test]
+#[ignore = "requires local BILLING_QUALIFICATION_CONFIG and BILLING_QUALIFICATION_RESOURCE"]
+async fn local_dashboard_records_only_verified_platform_usage() {
+    let config_file = std::env::var("BILLING_QUALIFICATION_CONFIG").unwrap();
+    let resource = std::env::var("BILLING_QUALIFICATION_RESOURCE").unwrap();
+    assert!(resource.starts_with("billing-local-"));
+    for (label, platform_funded, terminal, settles) in [
+        ("verified", true, TERMINAL, true),
+        (
+            "unknown",
+            true,
+            "data: {\"type\":\"response.completed\",\"response\":{}}\n\n",
+            false,
+        ),
+        ("customer-funded", false, TERMINAL, false),
+    ] {
+        let mut f = Fixture::new().await;
+        let config: crate::billing::Config =
+            serde_json::from_slice(&std::fs::read(&config_file).unwrap()).unwrap();
+        let url = url::Url::parse(&config.url).unwrap();
+        assert!(matches!(url.host_str(), Some("localhost" | "127.0.0.1")));
+        let outbox = config.outbox_dir.clone();
+        let tenant = Arc::get_mut(&mut Arc::get_mut(&mut f.broker.tenants).unwrap()[0]).unwrap();
+        tenant.id = resource.clone();
+        tenant.connections[0].platform_funded = platform_funded;
+        tenant.billing = Some(config.build().unwrap());
+        let mut lease = f.lease();
+        lease["tenant_id"] = json!(resource);
+        f.claim(lease).await;
+        f.completion().await;
+        f.upstream(terminal).await;
+        let response = f
+            .broker
+            .clone()
+            .router()
+            .oneshot(f.request())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 8192).await;
+        if label == "unknown" {
+            assert!(
+                body.is_err(),
+                "unverified terminal usage interrupts the stream"
+            );
+        } else {
+            assert_eq!(body.unwrap(), terminal);
+        }
+        let settled = outbox.join(format!("{}.settled", f.call));
+        if settles {
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                while !settled.exists() {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("Dashboard acknowledged the verified receipt");
+            let receipt: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(settled).unwrap()).unwrap();
+            assert_eq!(receipt["units"], 5);
+            assert_eq!(receipt["resourceId"], resource);
+        } else {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            assert!(!settled.exists());
+            assert!(!outbox.join(format!("{}.json", f.call)).exists());
+        }
+        eprintln!("billing qualification {label}: {}", f.call);
+    }
 }

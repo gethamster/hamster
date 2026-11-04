@@ -323,7 +323,7 @@ async function createProject(page, config, org, name) {
   await dialog.getByLabel('Name', {exact: true}).fill(name);
   const [response] = await Promise.all([
     page.waitForResponse(value => new URL(value.url()).origin === publicOrigin(config.public_url) && new URL(value.url()).pathname === `/api/v1/admin/organizations/${org}/projects` && value.request().method() === 'POST'),
-    dialog.getByRole('button', {name: 'Create project', exact: true}).click(),
+    dialog.getByRole('button', {name: 'Create', exact: true}).click(),
   ]);
   const result = await json(response);
   await dialog.getByRole('button', {name: 'Close settings', exact: true}).click();
@@ -454,9 +454,13 @@ async function agentOperation(page, context, config, session, state) {
   }
   throw new Error('Bounded agent/OpenShell operation did not finish with native tool evidence.');
 }
-async function previewOperation(page, context, config) {
+async function previewOperation(page, context, config, state) {
   await page.goto(`${config.public_url}/sandbox-previews`);
-  await page.getByLabel('Conversation', {exact: true}).selectOption(config.preview.conversation_id);
+  const conversations = await json(await context.request.get(`/sandbox-previews/conversations?org_id=${encodeURIComponent(state.organization_id)}`));
+  const selected = conversations.findIndex(item => item.id === config.preview.conversation_id);
+  assert.ok(selected >= 0, 'The enrolled preview conversation is not authorized.');
+  await page.getByRole('combobox', {name: 'Conversation', exact: true}).click();
+  await page.getByRole('option').nth(selected).click();
   await page.getByLabel('Sandbox', {exact: true}).fill(config.preview.sandbox_name);
   await page.getByLabel('Port', {exact: true}).fill(String(config.preview.port));
   const popup = context.waitForEvent('page'); await page.getByRole('button', {name: 'Open preview', exact: true}).click(); const preview = await popup;
@@ -576,7 +580,7 @@ export async function execute(config, mode, output) {
       observed.phase = 'agent';
       const agentState = await ensureAgentConversation(context, config, session, state);
       observed.agent = await agentOperation(page, context, config, session, agentState); checks.push('agent-openshell');
-      observed.phase = 'preview'; observed.preview = await previewOperation(page, context, config); checks.push('preview-access');
+      observed.phase = 'preview'; observed.preview = await previewOperation(page, context, config, state); checks.push('preview-access');
       observed.phase = 'authorization-denials';
       await denials(browser, context, config, state); checks.push('authorization-denials'); if (config.stage === 'early-release') checks.push('tenant-isolation');
       installedProof(await json(await context.request.get('/api/v1/system/updates')), await json(await context.request.get('/api/v1/system/features')), config);

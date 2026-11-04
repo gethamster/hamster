@@ -3,8 +3,6 @@ import { recoveryDividerIndex, recoveryDividerText } from "./recovery-notice.mjs
 import { useAgentConversation } from "./useAgentConversation";
 import type { ThreadCommand, Session } from "./api";
 import type { ThreadHierarchyControl } from "./components/ThreadNavigation";
-import { primaryArtifacts } from "./primary-artifacts.mjs";
-import { PrimaryArtifactNavigation } from "./components/PrimaryArtifactNavigation";
 import { useActionFeedback } from "./components/ActionFeedback";
 import { LifecycleQuestions } from "./LifecyclePanel";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -153,8 +151,6 @@ export function Detail({
   const currentApproval = thread.records.approvals.find(
     (p: { revision: number }) => p.revision === thread.revision,
   );
-  const primary = primaryArtifacts(thread);
-  const homeArtifactId = primary.find(item => item.kind === "brief")?.id;
   const defaultView: View =
     conversation.object?.kind === "artifact"
       ? "artifacts"
@@ -162,7 +158,7 @@ export function Detail({
         ? "prototype"
         : conversation.object?.kind === "release"
           ? "release"
-          : conversation.parentId === null && homeArtifactId ? "artifacts" : "conversation";
+          : "conversation";
   const { view: storedView, setView, draft, setDraft, scrollRef, recordId, setRecordId } =
     useThreadViewState<View>(conversation.id, defaultView);
   // Files for this conversation's next message upload to the thread as they are attached.
@@ -572,11 +568,8 @@ export function Detail({
           hidden={view === "conversation"}
         >
           <div className="docked-page-heading">
-            <PrimaryArtifactNavigation
-              items={primary}
-              value={view === "artifacts" && !artifactBrowsing ? (recordId || conversation.object?.recordId || homeArtifactId || "") : ""}
-              onChange={(id) => { setArtifactBrowsing(false); onOpenRecord("artifact", id); }}
-              panels={[
+            <PanelActions
+              items={[
                 {
                   label: "Links",
                   icon: Link,
@@ -586,7 +579,7 @@ export function Detail({
                 {
                   label: "Artifacts",
                   icon: Files,
-                  active: view === "artifacts" && (artifactBrowsing || !primary.some(item => item.id === (recordId || conversation.object?.recordId || homeArtifactId))),
+                  active: view === "artifacts",
                   onClick: () => navigate("artifacts"),
                 },
                 ...(thread.revision > 0 ? [{
@@ -639,7 +632,7 @@ export function Detail({
               browsing={artifactBrowsing}
               selectedRecordId={
                 !artifactBrowsing
-                  ? recordId || (conversation.object?.kind === "artifact" ? conversation.object.recordId : homeArtifactId)
+                  ? recordId || (conversation.object?.kind === "artifact" ? conversation.object.recordId : undefined)
                   : undefined
               }
               onOpenRecord={(id, updated) => {

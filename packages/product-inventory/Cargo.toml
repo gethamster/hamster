@@ -1,0 +1,12 @@
+[package]
+name = "system-product-inventory"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license-file = "../../LICENSE"
+description = "Deterministic inventory of a product's code: the anchors vocabulary terms point at."
+
+[dependencies]
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

@@ -314,6 +314,19 @@ fn title_of(body: &str) -> String {
 /// finds that message itself, so the model needs no message identifier, and the fact may
 /// restate the person's words rather than copy them exactly. Quoted or fenced text in the
 /// message is pasted material and supports nothing. Returns the message's operation ID.
+/// The person's newest message in this conversation that they typed themselves (human
+/// source, no forwarded provenance): its operation ID and text. Other turns stand behind
+/// nothing a person is said to have stated.
+pub(crate) async fn newest_human_message(
+    tx: &mut Transaction<'_, Postgres>,
+    org: Uuid,
+    actor: Uuid,
+    conversation: Uuid,
+) -> AppResult<Option<(String, String)>> {
+    Ok(sqlx::query_as("SELECT b.operation_id,b.request->>'text' FROM backend_operations b WHERE b.org_id=$1 AND b.resource_id=$2 AND b.actor_id=$3 AND b.action='agent_message' AND b.request->>'sourceKind'='human' AND b.state IN ('pending','dispatching','complete') AND COALESCE(b.request->'provenance','null'::jsonb)='null'::jsonb AND NOT EXISTS(SELECT 1 FROM backend_operations newer WHERE newer.org_id=b.org_id AND newer.resource_id=b.resource_id AND newer.actor_id=b.actor_id AND newer.action='agent_message' AND newer.updated_at>b.updated_at)")
+        .bind(org).bind(conversation).bind(actor).fetch_optional(&mut **tx).await?)
+}
+
 async fn verify_human_message(
     tx: &mut Transaction<'_, Postgres>,
     ctx: &ExecutionContext,
@@ -321,8 +334,7 @@ async fn verify_human_message(
     proof: Option<&str>,
     body: &str,
 ) -> AppResult<String> {
-    let newest: Option<(String, String)> = sqlx::query_as("SELECT b.operation_id,b.request->>'text' FROM backend_operations b WHERE b.org_id=$1 AND b.resource_id=$2 AND b.actor_id=$3 AND b.action='agent_message' AND b.request->>'sourceKind'='human' AND b.state IN ('pending','dispatching','complete') AND COALESCE(b.request->'provenance','null'::jsonb)='null'::jsonb AND NOT EXISTS(SELECT 1 FROM backend_operations newer WHERE newer.org_id=b.org_id AND newer.resource_id=b.resource_id AND newer.actor_id=b.actor_id AND newer.action='agent_message' AND newer.updated_at>b.updated_at)")
-        .bind(ctx.organization_id).bind(conversation).bind(ctx.actor_id).fetch_optional(&mut **tx).await?;
+    let newest = newest_human_message(tx, ctx.organization_id, ctx.actor_id, conversation).await?;
     let Some((operation, text)) =
         newest.filter(|(operation, _)| proof.is_none_or(|p| p == operation))
     else {
@@ -643,7 +655,33 @@ async fn forget(
         "operationId": input.operation_id,
         "retention": "Removed from recall, search, new context and automated re-learning. Earlier object versions and delivered transcripts are retained history, not erased.",
     });
+    // The messages this fact came from stop counting as private vocabulary evidence too
+    // (ADR 0012): a term resting only on them is retired by the next review.
+    let mut messages: Vec<String> = fact
+        .meta
+        .evidence
+        .iter()
+        .filter(|r| r.starts_with("message:"))
+        .cloned()
+        .collect();
+    let ids: Vec<Uuid> = fact
+        .meta
+        .evidence
+        .iter()
+        .filter_map(|r| r.strip_prefix("evidence:")?.parse().ok())
+        .collect();
+    if !ids.is_empty() {
+        let sources: Vec<(Uuid, String)> = sqlx::query_as("SELECT conversation_id,source_operation_id FROM memory_evidence WHERE org_id=$1 AND owner_id=$2 AND id=ANY($3)")
+            .bind(scope.org).bind(scope.owner).bind(&ids).fetch_all(&mut *tx).await?;
+        messages.extend(sources.into_iter().map(|(c, o)| format!("message:{c}/{o}")));
+    }
     records::finish(&mut tx, ctx, "memory.forget", &args, scope.org, &result).await?;
     tx.commit().await?;
+    if !messages.is_empty()
+        && let Err(error) =
+            crate::vocabulary::evidence::withdraw(state, scope.owner, &messages).await
+    {
+        tracing::warn!(%error, "Withdrawing forgotten vocabulary evidence is pending");
+    }
     Ok(result)
 }

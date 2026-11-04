@@ -95,3 +95,48 @@ fn ordinary_track_journal_binds_flags_before_host_mutation() -> Result<()> {
     assert!(journal.proposed.feature_flags["studio.release-details"]);
     Ok(())
 }
+fn dropped_composition_fixture(extra: &[&str]) -> Fixture {
+    let f = Fixture::new();
+    rollback::rewrite_release(&f, "r1", |_, catalog, _| {
+        for name in ["runs", "horde"].iter().chain(extra) {
+            catalog["profile"]["services"][*name] = json!({"artifact":"postgresql","arguments":[]});
+        }
+        catalog["order"] = json!(["database", "horde", "runs", "studio"]);
+        *f.host.catalog.borrow_mut() = catalog.clone();
+    });
+    tracks::publish(&f, "r2", 2, true);
+    f
+}
+#[test]
+fn complete_track_update_retires_only_the_dropped_composition() -> Result<()> {
+    let f = dropped_composition_fixture(&[]);
+    let engine = f.engine();
+    let plan = engine
+        .plan_track_locked(
+            crate::release_tracks::Track::GeneralRelease,
+            &BTreeMap::new(),
+            None,
+        )?
+        .unwrap();
+    assert_eq!(plan["retired_services"], json!(["horde", "runs"]));
+    engine.poll()?;
+    let services = f.host.catalog.borrow()["profile"]["services"].clone();
+    assert!(services.get("runs").is_none() && services.get("horde").is_none());
+    assert!(!engine.state.path("journal.json")?.exists());
+    engine.rollback()?;
+    assert!(
+        f.host.catalog.borrow()["profile"]["services"]
+            .get("runs")
+            .is_some()
+    );
+
+    let f = dropped_composition_fixture(&["unrelated"]);
+    let engine = f.engine();
+    assert_eq!(engine.poll()?["status"], "held");
+    assert!(
+        f.host.catalog.borrow()["profile"]["services"]
+            .get("runs")
+            .is_some()
+    );
+    Ok(())
+}

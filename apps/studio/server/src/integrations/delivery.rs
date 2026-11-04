@@ -260,11 +260,13 @@ async fn dispatch_as(
             "This work submission is awaiting reconciliation. Inspect the recorded work.".into(),
         ));
     }
-    if let Some(receipt) =
-        operations::begin(state, scope.org, id, actor, operation_id, action, &reserved).await?
-    {
-        return Ok(receipt);
-    }
+    let lease =
+        match operations::begin(state, scope.org, id, actor, operation_id, action, &reserved)
+            .await?
+        {
+            operations::Reservation::Complete(receipt) => return Ok(receipt),
+            operations::Reservation::Held(lease) => lease,
+        };
     let mut guard = state.pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("studio-run-command:{id}"))
@@ -302,7 +304,7 @@ async fn dispatch_as(
         let error: AppResult<Value> = Err(AppError::Conflict(
             "Reconcile the previous pending Run operation before changing this Run.".into(),
         ));
-        operations::finish(state, scope.org, actor, operation_id, &error).await?;
+        operations::finish(state, scope.org, actor, operation_id, &lease, &error).await?;
         return error;
     }
     let result = execute(
@@ -318,7 +320,7 @@ async fn dispatch_as(
     )
     .await;
     guard.commit().await?;
-    operations::finish(state, scope.org, actor, operation_id, &result).await?;
+    operations::finish(state, scope.org, actor, operation_id, &lease, &result).await?;
     result
 }
 async fn execute(
@@ -719,6 +721,7 @@ pub fn source_resource_ids(evidence: &Value) -> AppResult<Vec<Uuid>> {
 
 /// A dispatcher has already locked its immutable human decision and source
 /// snapshot. Reuse that connection for artifact/review locks and proof creation.
+/// The lease is present only when this call reserved the operation; the caller finishes it.
 pub async fn dispatch_protected_in_connection(
     state: &AppState,
     actor: Uuid,
@@ -727,7 +730,7 @@ pub async fn dispatch_protected_in_connection(
     payload: &Value,
     operation: &str,
     conn: &mut sqlx::PgConnection,
-) -> AppResult<Value> {
+) -> AppResult<(Option<operations::Lease>, AppResult<Value>)> {
     if !["accept", "release"].contains(&action) {
         return Err(AppError::Forbidden);
     }
@@ -743,15 +746,17 @@ pub async fn dispatch_protected_in_connection(
     )
     .await?;
     let clients = Clients::configured(scope.org)?;
-    if let Some(receipt) =
-        operations::begin(state, scope.org, thread, actor, operation, action, payload).await?
+    let lease = match operations::begin(state, scope.org, thread, actor, operation, action, payload)
+        .await?
     {
-        return Ok(receipt);
-    }
-    protected_outcome(
+        operations::Reservation::Complete(receipt) => return Ok((None, Ok(receipt))),
+        operations::Reservation::Held(lease) => lease,
+    };
+    let outcome = protected_outcome(
         state, actor, &scope, &clients, action, payload, operation, conn,
     )
-    .await
+    .await;
+    Ok((Some(lease), outcome))
 }
 
 /// Use only the exact persisted operation reserved before entering the proof transaction.

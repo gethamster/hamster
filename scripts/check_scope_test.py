@@ -85,12 +85,13 @@ class CheckScopeTest(unittest.TestCase):
         self.assertEqual(selected, set())
         self.assertTrue(flags['release_tools'])
         selected, flags = jobs(['distribution/tracks.json'])
-        self.assertEqual(selected, {'system_runtime', 'native_macos'})
+        self.assertEqual(selected, set())
         self.assertTrue(flags['release_tools'])
 
     def test_release_smoke_script_runs_studio_and_system(self):
-        selected, _ = jobs(['scripts/release-public-smoke.test.mjs'])
-        self.assertEqual(selected, {'studio_runtime', 'system_runtime'})
+        selected, flags = jobs(['scripts/release-public-smoke.test.mjs'])
+        self.assertEqual(selected, set())
+        self.assertTrue(flags['release_tools'])
 
     def test_native_scripts_run_macos_and_system(self):
         selected, _ = jobs(['scripts/native-local-darwin-smoke.py'])
@@ -105,7 +106,7 @@ class CheckScopeTest(unittest.TestCase):
         self.assertEqual(selected, {'studio_runtime'})
         self.assertFalse(flags['release_tools'])
         selected, flags = jobs(['distribution/tracks.json'], event='push')
-        self.assertEqual(selected, {'system_runtime', 'native_macos'})
+        self.assertEqual(selected, set())
         self.assertTrue(flags['release_tools'])
 
     def test_manual_run_executes_every_application_job(self):

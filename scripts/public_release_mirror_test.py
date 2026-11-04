@@ -109,7 +109,14 @@ class MirrorPlanTests(unittest.TestCase):
             install.write_text("script")
             plan = mirror.release_plan(catalog, b"catalog", b"signature", key, install)
         releases = {name: value for name, value in plan.items() if name.startswith("releases/")}
-        self.assertGreater(len(releases), 100)
+        expected = {(entry["release_id"], source["uri"])
+                    for entry in catalog["tracks"].values()
+                    for source in [target["manifest"] for target in entry["targets"].values()]
+                    + [artifact for component in entry["components"].values()
+                       for artifact in component["artifacts"].values()]
+                    if urllib_scheme(source["uri"]) != "oci"}
+        self.assertEqual({(name.split("/")[1], value["source_uri"])
+                          for name, value in releases.items()}, expected)
         self.assertFalse(any(value["source_uri"].startswith("oci://") for value in releases.values()))
         self.assertTrue({urllib_scheme(value["source_uri"]) for value in releases.values()} <= {"gs", "https"})
 
@@ -328,6 +335,22 @@ class MirrorPlanTests(unittest.TestCase):
                                "endpoint": mirror.R2_ENDPOINT}, "PUT", "install.sh", b"#!/bin/sh\n",
                               content_type=plan["install.sh"]["content_type"])
         self.assertEqual(captured["content_type"], "text/x-shellscript")
+
+    def test_channel_pointer_is_uploaded_after_every_release_object(self):
+        plan = {key: {"body": b"x"} for key in (
+            "channels/tracks.json", "channels/tracks.json.sig", "keys/key.pem", "install.sh",
+            "releases/v1/system.tar.gz", "releases/v1/target.json")}
+        puts = []
+
+        def s3_request(config, method, key, *args):
+            if method == "PUT":
+                puts.append(key)
+            return 404 if method == "HEAD" else 200
+
+        with mock.patch.object(mirror, "s3_request", side_effect=s3_request):
+            mirror.publish({}, plan)
+        self.assertEqual(puts[:2], ["releases/v1/system.tar.gz", "releases/v1/target.json"])
+        self.assertEqual(puts[-2:], ["channels/tracks.json", "channels/tracks.json.sig"])
 
     def test_installer_python_runs_on_python_38(self):
         script = (ROOT / "distribution/install.sh").read_text()

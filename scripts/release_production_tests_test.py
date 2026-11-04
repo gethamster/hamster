@@ -27,6 +27,12 @@ class ProductionTests(unittest.TestCase):
         config = dict(preview_host_prefix='pv-r' + release[:12], release_cohort=descriptor)
         record = dict(digest=release, production_test=dict(workflow_run_id='123'))
         self.assertEqual(production.cohort_cleanup_descriptor(record, config), descriptor)
+        with mock.patch.dict(os.environ, {'GITHUB_RUN_ID': '999'}):
+            self.assertEqual(production.cohort_cleanup_descriptor(dict(digest=release), config), descriptor)
+            self.assertEqual(production.cohort_workflow(dict(digest=release), config), 123)
+            with self.assertRaisesRegex(ValueError, 'differs from the enrolled release'):
+                production.cohort_cleanup_descriptor(
+                    dict(digest=release, production_test=dict(workflow_run_id=999)), config)
         descriptor['dns'] = dict(project_id='oss-tenant-network', zone='platform-internal',
                                 owner=dict(release_id=release, workflow_run_id='123'),
                                 records=[dict(name=prefix + '-r' + release[:12] + '.internal.tryhamster.dev.',
@@ -104,6 +110,25 @@ class ProductionTests(unittest.TestCase):
         for field in ('identities', 'manager_url', 'protected_tenant_ids'):
             with self.assertRaisesRegex(ValueError, 'only the four public cohort fields'):
                 production.configuration_payload(json.dumps(private), json.dumps({**cohort, field: {}}))
+
+    def test_tenant_setup_uses_service_scope_without_changing_cleanup_descriptor(self):
+        release = 'a' * 64
+        tenants = ['rt-' + release[:12] + '-' + role for role in ('p', 'e1', 'e2')]
+        descriptor = dict(release_id=release, workflow_run_id='123', expires_at=int(time.time()) + 600)
+        public = dict(preview_host_prefix='pv-r' + release[:12], release_cohort=descriptor,
+                      release_test_services=dict(tenant_ids=tenants), dependency_images={})
+        setup = dict(release_id=release, workflow_run_id='123', knowledge={tenant: dict(
+            endpoint='https://storage.example', region='test-region', bucket=tenant,
+            access_key='fixture-access', secret_key='fixture-secret') for tenant in tenants})
+        private = dict(protected_tenant_ids=['stable'])
+        result = production.configuration_payload(json.dumps(private), json.dumps(public),
+                                                  tenant_setup=json.dumps(setup))
+        self.assertEqual(result['release_cohort'], descriptor)
+        self.assertEqual(result['tenant_setup'], setup)
+        public['release_test_services']['tenant_ids'] = tenants[:-1] + ['foreign']
+        with self.assertRaisesRegex(ValueError, 'exactly the enrolled test tenants'):
+            production.configuration_payload(json.dumps(private), json.dumps(public),
+                                             tenant_setup=json.dumps(setup))
 
     def cloud_run_fixture(self):
         dependency = dict(project_id='test-project', region='us-central1', service='release-aaaaaaaaaaaa-knowledge',
@@ -1118,6 +1143,27 @@ class ManagerLockRetryTests(unittest.TestCase):
         self.assertTrue(all(value is requests[0] for value in requests))
         self.assertEqual(json.loads(requests[0].data),{'initial_track':'general-release'})
         self.assertEqual(self.delays,[3,3])
+
+    def test_rate_limited_reads_retry_with_one_token(self):
+        with mock.patch.object(production.subprocess, 'check_output', return_value='fixture-token') as token, \
+             mock.patch.object(production.urllib.request, 'urlopen', side_effect=[self.error(429), self.success()]) as request, \
+             mock.patch.object(production.time, 'monotonic', side_effect=lambda: self.clock), \
+             mock.patch.object(production.time, 'sleep', side_effect=self.sleep):
+            self.assertEqual(self.manager.call('GET', '/v1/tenants/test/runtime'), {'operation_id': 'same-operation'})
+        self.assertEqual(self.delays, [3])
+        token.assert_called_once()
+        self.assertIs(request.call_args_list[0].args[0], request.call_args_list[1].args[0])
+
+    def test_rate_limited_mutations_do_not_retry(self):
+        for method in ('PUT', 'POST', 'DELETE'):
+            with self.subTest(method=method), \
+                 mock.patch.object(production.subprocess, 'check_output', return_value='fixture-token'), \
+                 mock.patch.object(production.urllib.request, 'urlopen', side_effect=self.error(429)) as request, \
+                 mock.patch.object(production.time, 'sleep') as sleep:
+                with self.assertRaises(production.ManagerError):
+                    self.manager.call(method, '/v1/tenants/test', {})
+                request.assert_called_once()
+                sleep.assert_not_called()
 
     def test_423_retry_expires_without_another_request_at_deadline(self):
         def busy(*args,**kwargs):

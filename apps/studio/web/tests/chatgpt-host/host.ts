@@ -1,0 +1,153 @@
+import {
+  AppBridge,
+  PostMessageTransport,
+  RESOURCE_MIME_TYPE,
+  getToolUiResourceUri,
+  type McpUiResourceCsp,
+  type McpUiTheme,
+} from "@modelcontextprotocol/ext-apps/app-bridge";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+
+/**
+ * A minimal MCP Apps host shaped like ChatGPT's: host page -> sandbox proxy on its own
+ * origin (CSP from the resource's _meta.ui.csp) -> the view document. It talks to a real
+ * Studio MCP through the harness proxy, which holds the OAuth bearer.
+ *
+ * Query: tool, args (JSON), theme (light|dark), mode (inline|fullscreen), mcp (seeded|empty),
+ * result (a fixture name under /fixtures/, delivered as the tool result instead of calling the tool).
+ * Outcomes land in #host-* elements and body[data-status] for the harness to assert on.
+ */
+
+declare const __HARNESS_ORIGINS__: { host: string; sandbox: string; seeded: string; empty: string };
+const ORIGINS = __HARNESS_ORIGINS__;
+
+const $ = (id: string) => {
+  const el = document.getElementById(id);
+  if (!el) throw new Error(`Missing #${id}`);
+  return el;
+};
+
+const params = new URLSearchParams(location.search);
+const toolName = params.get("tool") ?? "open_decisions";
+const toolArgs = JSON.parse(params.get("args") ?? "{}") as Record<string, unknown>;
+let theme: McpUiTheme = params.get("theme") === "dark" ? "dark" : "light";
+const initialMode = params.get("mode") === "fullscreen" ? "fullscreen" : "inline";
+const fixture = params.get("result");
+const mcpOrigin = params.get("mcp") === "empty" ? ORIGINS.empty : ORIGINS.seeded;
+document.body.dataset.displayMode = initialMode;
+document.documentElement.dataset.theme = theme;
+$("display-mode").textContent = initialMode;
+const iframe = $("app-frame") as HTMLIFrameElement;
+
+function setStatus(status: string): void {
+  $("host-status").textContent = status;
+  document.body.dataset.status = status;
+}
+
+async function readUiResource(client: Client, uri: string): Promise<{ html: string; csp: McpUiResourceCsp | undefined }> {
+  const { contents } = await client.readResource({ uri });
+  const content = contents[0];
+  if (!content || contents.length !== 1) throw new Error(`Expected one content item for ${uri}`);
+  if (content.mimeType !== RESOURCE_MIME_TYPE) throw new Error(`Unsupported MIME type ${content.mimeType}`);
+  const html = "text" in content ? content.text : atob(content.blob);
+  const meta = content._meta as { ui?: { csp?: McpUiResourceCsp } } | undefined;
+  return { html, csp: meta?.ui?.csp };
+}
+
+function loadSandbox(csp: McpUiResourceCsp | undefined): Promise<void> {
+  iframe.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
+  const { promise: ready, resolve } = Promise.withResolvers<void>();
+  const onMessage = (event: MessageEvent) => {
+    if (event.source === iframe.contentWindow && event.data?.method === "ui/notifications/sandbox-proxy-ready") {
+      window.removeEventListener("message", onMessage);
+      resolve();
+    }
+  };
+  window.addEventListener("message", onMessage);
+  const url = new URL("/sandbox.html", ORIGINS.sandbox);
+  if (csp) url.searchParams.set("csp", JSON.stringify(csp));
+  iframe.src = url.href;
+  return ready;
+}
+
+async function main(): Promise<void> {
+  const client = new Client({ name: "supabuild-harness-host", version: "0.0.0" });
+  await client.connect(new StreamableHTTPClientTransport(new URL("/mcp", mcpOrigin)));
+
+  const { tools } = await client.listTools();
+  const tool = tools.find((candidate) => candidate.name === toolName);
+  if (!tool) throw new Error(`Server has no ${toolName}`);
+  const uri = getToolUiResourceUri(tool);
+  if (!uri) throw new Error(`${toolName} has no _meta.ui.resourceUri`);
+
+  const resource = await readUiResource(client, uri);
+  $("resource-uri").textContent = uri;
+  $("resource-csp").textContent = JSON.stringify(resource.csp ?? null);
+  await loadSandbox(resource.csp);
+
+  const bridge = new AppBridge(
+    client,
+    { name: "supabuild-harness-host", version: "0.0.0" },
+    { openLinks: {}, serverTools: {}, updateModelContext: { text: {} } },
+    {
+      hostContext: {
+        theme,
+        locale: "en-US",
+        platform: "web",
+        displayMode: initialMode,
+        availableDisplayModes: ["inline", "fullscreen"],
+        safeAreaInsets: { top: 0, right: 0, bottom: 0, left: 0 },
+        containerDimensions: { maxHeight: 6000 },
+        toolInfo: { tool },
+      },
+    },
+  );
+
+  bridge.onopenlink = async ({ url }) => {
+    $("opened-links").textContent += `${url}\n`;
+    return {};
+  };
+  bridge.onupdatemodelcontext = async (update) => {
+    const text = (update.content ?? []).flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
+    $("model-context").textContent = text;
+    return {};
+  };
+  bridge.onsizechange = ({ height }) => {
+    if (height !== undefined && document.body.dataset.displayMode !== "fullscreen") iframe.style.height = `${height}px`;
+  };
+  bridge.onrequestdisplaymode = async ({ mode }) => {
+    const next = mode === "fullscreen" ? "fullscreen" : "inline";
+    document.body.dataset.displayMode = next;
+    $("display-mode").textContent = next;
+    bridge.sendHostContextChange({ displayMode: next });
+    return { mode: next };
+  };
+
+  $("toggle-theme").addEventListener("click", () => {
+    theme = theme === "dark" ? "light" : "dark";
+    document.documentElement.dataset.theme = theme;
+    bridge.sendHostContextChange({ theme });
+  });
+
+  const { promise: initialized, resolve: onInitialized } = Promise.withResolvers<void>();
+  bridge.oninitialized = () => onInitialized();
+  await bridge.connect(new PostMessageTransport(iframe.contentWindow!, iframe.contentWindow!));
+  await bridge.sendSandboxResourceReady({ html: resource.html, ...(resource.csp ? { csp: resource.csp } : {}) });
+  await initialized;
+
+  bridge.sendToolInput({ arguments: toolArgs });
+  const result = fixture
+    ? await (await fetch(`/fixtures/${encodeURIComponent(fixture)}.json`)).json()
+    : await client.callTool({ name: toolName, arguments: toolArgs });
+  $("tool-text").textContent = (result.content as { type: string; text?: string }[])
+    .flatMap((block) => (block.type === "text" && block.text ? [block.text] : []))
+    .join("\n");
+  $("tool-meta").textContent = JSON.stringify((result._meta as Record<string, unknown> | undefined)?.["supabuild/card"] ?? null);
+  await bridge.sendToolResult(result);
+  setStatus("ready");
+}
+
+main().catch((error: unknown) => {
+  $("host-error").textContent = error instanceof Error ? (error.stack ?? error.message) : String(error);
+  setStatus("failed");
+});

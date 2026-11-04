@@ -23,12 +23,17 @@ fn response(value: Value) -> Response {
 async fn list(State(state): State<AppState>, user: CurrentUser) -> AppResult<Response> {
     let rows=sqlx::query("SELECT * FROM provider_connections WHERE tenant_id=$1 AND state<>'revoked' AND (scope='instance' OR (scope='personal' AND owner_user_id=$2)) ORDER BY label,id")
         .bind(tenant()?).bind(user.user_id).fetch_all(&state.pool).await?;
-    let connections:Vec<_>=rows.iter().filter(|row|compatible(&row.get::<String,_>("library_id")).is_some()).map(|row|json!({"id":row.get::<Uuid,_>("id"),"libraryId":row.get::<String,_>("library_id"),"name":row.get::<String,_>("label"),"scope":row.get::<String,_>("scope"),"state":row.get::<String,_>("state"),"selected":row.get::<bool,_>("selected")})).collect();
+    let (usable, other): (Vec<_>, Vec<_>) = rows
+        .iter()
+        .partition(|row| compatible(&row.get::<String, _>("library_id")).is_some());
+    let connections:Vec<_>=usable.iter().map(|row|json!({"id":row.get::<Uuid,_>("id"),"libraryId":row.get::<String,_>("library_id"),"name":row.get::<String,_>("label"),"scope":row.get::<String,_>("scope"),"state":row.get::<String,_>("state"),"selected":row.get::<bool,_>("selected")})).collect();
+    // Connected providers that cannot serve Studio's agent, so Models can say why they are missing.
+    let unusable:Vec<_>=other.iter().filter_map(|row|{let entry=system_provider_library::entry(&row.get::<String,_>("library_id"))?;Some(json!({"name":row.get::<String,_>("label"),"scope":row.get::<String,_>("scope"),"category":entry.category}))}).collect();
     let rows=sqlx::query("SELECT role,scope,connection_id,model_id FROM provider_model_defaults WHERE tenant_id=$1 AND (scope='instance' OR owner_user_id=$2)")
         .bind(tenant()?).bind(user.user_id).fetch_all(&state.pool).await?;
     let defaults:Vec<_>=rows.iter().map(|row|json!({"role":row.get::<String,_>("role"),"scope":row.get::<String,_>("scope"),"connectionId":row.get::<Uuid,_>("connection_id"),"modelId":row.get::<String,_>("model_id")})).collect();
     Ok(response(
-        json!({"defaults":defaults,"connections":connections,"canManageInstance":instance_admin(&state,&user).await?}),
+        json!({"defaults":defaults,"connections":connections,"unusable":unusable,"canManageInstance":instance_admin(&state,&user).await?}),
     ))
 }
 #[derive(Deserialize)]

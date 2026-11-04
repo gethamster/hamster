@@ -5,34 +5,10 @@
       "sourceCommit": "20fcd0f7eb7ec2fdb7419f1c3c0f1d9b6669b8c9",
       "url": "https://github.com/ClickHouse/ClickHouse/releases/download/v26.8.17.4-lts/clickhouse-common-static-26.8.17.4-amd64.tgz"
     },
-    "codex": {
-      "integrity": "sha512-x1EcwBlY3AObM1VTUHNM2AzAJQsyreGdagpF+qFiYi/Oa30VBktvvG0C6tLtCzqW6hjZNWkGZQWmeVk7MuJKWg==",
-      "sourceCommit": "3d2ee51ca2d5db578f328aa75e20aa22c0197c9a",
-      "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.153.4-linux-x64.tgz"
-    },
     "go": {
       "sha256": "031f088e5d955bab8657ede27ad4e3bc5b7c1ba281f05f245bcc304f327c987a",
       "sourceCommit": "e87b10ea2a2c6c65b80c4374af42b9c02ac9fb20",
       "url": "https://go.dev/dl/go1.26.1.linux-amd64.tar.gz"
-    },
-    "horde": {
-      "metadata": {
-        "manifest": {
-          "sha256": "2c98533991e61632e637bbfea2bbd432ba37ed3da4eba6e73eafcc251f67d3d4",
-          "url": "https://github.com/gethamster/horde/releases/download/v0.6.50/manifest.json"
-        },
-        "signature": {
-          "sha256": "4727bfd95a28ad0824a6f772379537c0c66e0a8f57949cbf20550c71385ae86a",
-          "url": "https://github.com/gethamster/horde/releases/download/v0.6.50/manifest.sig"
-        },
-        "skills": {
-          "sha256": "551dcdff392ec536727c882ac42e0416b7392b4bcd69c3fe15c44ae44c5914d9",
-          "url": "https://github.com/gethamster/horde/releases/download/v0.6.50/horde-skills.tar"
-        }
-      },
-      "sha256": "0b9770b9f8862770812ffcc9749447dca0013498a91342dc6ef15b3ca2542db2",
-      "sourceCommit": "0726608f97d7dd002c4e9973d1c16c0e15c0e054",
-      "url": "https://github.com/gethamster/horde/releases/download/v0.6.50/horde-x86_64-unknown-linux-musl.tar"
     },
     "minio-client": {
       "sha256": "01f866e9c5f9b87c2b09116fa5d7c06695b106242d829a8bb32990c00312e891",

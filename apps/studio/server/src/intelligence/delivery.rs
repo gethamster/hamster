@@ -340,15 +340,23 @@ async fn dispatch_reserved(
         .await?;
     let cached_receipt = completed.is_some();
     let mut auto_completion = None;
+    let mut owning_lease = None;
     let mut result = if let Some(receipt) = completed {
         Ok(receipt)
     } else if owning == "signals.inspect" {
         crate::integrations::inspect_signals(state, context, target).await
     } else if ["accept", "release"].contains(&owning) {
-        crate::integrations::dispatch_protected_in_connection(
+        match crate::integrations::dispatch_protected_in_connection(
             state, actor, target, owning, &payload, &operation, &mut guard,
         )
         .await
+        {
+            Ok((held, outcome)) => {
+                owning_lease = held;
+                outcome
+            }
+            Err(error) => Err(error),
+        }
     } else {
         crate::integrations::dispatch(
             state,
@@ -414,23 +422,28 @@ async fn dispatch_reserved(
                 "auto-release-{}",
                 hex::encode(sha2::Sha256::digest(format!("{actor}:{operation}")))
             );
-            let child_result = crate::integrations::dispatch_protected_in_connection(
-                state,
-                actor,
-                target,
-                "release",
-                &json!({"acceptanceOperationId":operation}),
-                &child,
-                &mut guard,
-            )
-            .await;
-            auto_completion = Some((
-                child.clone(),
-                match &child_result {
+            let (child_lease, child_result) =
+                match crate::integrations::dispatch_protected_in_connection(
+                    state,
+                    actor,
+                    target,
+                    "release",
+                    &json!({"acceptanceOperationId":operation}),
+                    &child,
+                    &mut guard,
+                )
+                .await
+                {
+                    Ok(dispatched) => dispatched,
+                    Err(error) => (None, Err(error)),
+                };
+            auto_completion = child_lease.map(|lease| {
+                let outcome = match &child_result {
                     Ok(value) => Ok(value.clone()),
                     Err(error) => Err(AppError::Unavailable(error.to_string())),
-                },
-            ));
+                };
+                (child.clone(), lease, outcome)
+            });
             result = match child_result {
                 Ok(released) => {
                     let patch = result.as_mut().unwrap();
@@ -459,22 +472,24 @@ async fn dispatch_reserved(
     )
     .await?;
     guard.commit().await?;
-    if let Some((child, outcome)) = auto_completion {
+    if let Some((child, child_lease, outcome)) = auto_completion {
         crate::integrations::operations::finish(
             state,
             context.organization_id,
             actor,
             &child,
+            &child_lease,
             &outcome,
         )
         .await?;
     }
-    if ["accept", "release"].contains(&owning) {
+    if let Some(owning_lease) = &owning_lease {
         crate::integrations::operations::finish(
             state,
             context.organization_id,
             actor,
             &operation,
+            owning_lease,
             &result,
         )
         .await?;

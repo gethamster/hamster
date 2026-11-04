@@ -6,12 +6,27 @@ import { PageTabs } from './components/PageTabs';
 import { PillPicker } from './components/PillPicker';
 import { DividedList } from './components/DividedList';
 import { SettingsRow, SettingsSection } from './components/SettingsSection';
-import { loadModelCatalog, loadModelSettings, saveModelDefault, type AvailableModel, type ModelDefault, type ModelRole, type ModelSettings } from './model-settings';
+import { loadModelCatalog, loadModelSettings, saveModelDefault, type AvailableModel, type ModelDefault, type ModelRole, type ModelSettings, type UnusableConnection } from './model-settings';
 import type { ProviderConnection, ProviderScope } from './provider-connections';
 
 type Choice = { connectionId: string; modelId: string };
 const roles: {id:ModelRole;name:string}[] = [{id:'system',name:'Default'},{id:'discovery',name:'Discovery'},{id:'delivery',name:'Delivery'}];
-const modelProviders = new Set(['openrouter','tuara','openai','anthropic','gcp','codex']);
+// The Personal tab also offers instance providers; the Instance tab offers only instance providers.
+const visibleIn = (tab:ProviderScope,itemScope:ProviderConnection['scope']) => tab==='personal'?itemScope==='personal'||itemScope==='instance':itemScope==='instance';
+
+/** Says why connected providers are missing from this tab's pickers, using the provider library's category. */
+function unusableNotice(items:UnusableConnection[],tab:ProviderScope) {
+  const shown=items.filter(item=>visibleIn(tab,item.scope));
+  if(!shown.length)return '';
+  const list=new Intl.ListFormat('en',{type:'conjunction'});
+  const subscriptions=[...new Set(shown.filter(item=>item.category==='Subscription').map(item=>item.name))];
+  const others=[...new Set(shown.filter(item=>item.category!=='Subscription').map(item=>item.name))];
+  return [
+    subscriptions.length?`${list.format(subscriptions)} ${subscriptions.length>1?'run':'runs'} only as a coding tool in threads.`:'',
+    others.length?`${list.format(others)} can't serve models here yet.`:'',
+    'Connect an API key provider to choose models here.',
+  ].filter(Boolean).join(' ');
+}
 const emptyChoice: Choice = {connectionId:'',modelId:''};
 const key = (scope:ProviderScope,role:ModelRole) => `${scope}:${role}`;
 const choice = (defaults:ModelDefault[],scope:ProviderScope,role:ModelRole): Choice => defaults.find(item=>item.scope===scope&&item.role===role)??emptyChoice;
@@ -61,6 +76,7 @@ export function Models({onOpenProviders}: {onOpenProviders:()=>void}) {
       setDrafts(current=>({...current,[key(scope,role)]:previous}));
     } finally {applying.current=false;setBusy(undefined);}
   }
+  const notice=settings?unusableNotice(settings.unusable,scope):'';
 
   return <section aria-label="Models" className="grid gap-5" aria-busy={loading||!!busy}>
     <PanelContentHeader title="Models"/>
@@ -73,10 +89,11 @@ export function Models({onOpenProviders}: {onOpenProviders:()=>void}) {
       ]}>
       {scope==='instance'&&!settings.canManageInstance&&<p className="text-sm text-muted-foreground">An instance administrator can change these defaults.</p>}
       {scope==='instance'&&settings.canManageInstance&&!settings.connections.some(item=>item.scope==='instance'&&item.state==='active'&&item.selected)&&<div className="flex flex-wrap items-center gap-3 text-sm"><span>Connect a provider with Entire instance access.</span><Button variant="secondary" size="sm" onClick={onOpenProviders}>Open Providers</Button></div>}
+      {notice&&<div className="flex flex-wrap items-center gap-3 text-sm"><span>{notice}</span><Button variant="secondary" size="sm" onClick={onOpenProviders}>Open Providers</Button></div>}
       <div className="grid gap-6">
         {roles.map(role=>{
           const selected=drafts[key(scope,role.id)]??emptyChoice;
-          const connections=settings.connections.filter(item=>modelProviders.has(item.libraryId)&&(scope==='personal'?item.scope==='personal'||item.scope==='instance':item.scope==='instance'));
+          const connections=settings.connections.filter(item=>visibleIn(scope,item.scope));
           return <ModelChoice key={`${scope}:${role.id}`} role={role.id} name={role.name} scope={scope} selected={selected}
             connections={connections} inherited={inherited(settings,scope,role.id)} busy={!!busy||(scope==='instance'&&!settings.canManageInstance)} saving={busy===role.id}
             onChange={value=>setDrafts(current=>({...current,[key(scope,role.id)]:value}))}

@@ -118,7 +118,7 @@ impl Engine<'_> {
             request,
         )?;
         Ok(
-            json!({"release_id":planned.release_id,"selected":planned.selected,"artifacts":planned.artifacts,"versions":release.release.artifacts.iter().map(|(id,p)|(id, &p.version)).collect::<BTreeMap<_,_>>(),"services":planned.services,"catalog_sha256":planned.catalog_sha256,"no_change":planned.no_change}),
+            json!({"release_id":planned.release_id,"selected":planned.selected,"artifacts":planned.artifacts,"versions":release.release.artifacts.iter().map(|(id,p)|(id, &p.version)).collect::<BTreeMap<_,_>>(),"services":planned.services,"retired_services":planned.retired,"catalog_sha256":planned.catalog_sha256,"no_change":planned.no_change}),
         )
     }
     pub fn apply(
@@ -195,6 +195,16 @@ impl Engine<'_> {
             &retired,
         )?;
         let mut proposed = plan::applied(&resolved.release, &plan, &before.current, &installed);
+        let migration = match migration {
+            None if !plan.retired.is_empty() => Some(super::super::state::Migration {
+                manifest_digest: match &binding {
+                    Some((_, entry)) => entry.digest()?,
+                    None => proposed.catalog_sha256.clone(),
+                },
+                retired_services: plan.retired.clone(),
+            }),
+            migration => migration,
+        };
         let track_observation = if let Some((track, entry)) = binding {
             let digest = entry.digest()?;
             proposed.track = Some(track);
@@ -336,6 +346,16 @@ impl Engine<'_> {
             "services":journal.services,"retired_services":retired,"cleanup_held":cleanup_held}),
         )
     }
+    pub(super) fn roll_forward(&self, journal: &Journal) -> Result<Value> {
+        let path = stage::catalog(
+            self.source,
+            &self.state,
+            &journal.proposed.catalog,
+            &journal.proposed.artifacts,
+            &self.config.release_dir,
+        )?;
+        self.finish_journal(journal, &path)
+    }
     pub(super) fn committed_selection(journal: &Journal) -> Selection {
         let mut selected = Selection {
             current: Some(journal.proposed.clone()),
@@ -466,6 +486,14 @@ impl Engine<'_> {
             "cannot roll back during image replacement"
         );
         if let Some(journal) = self.state.read::<Journal>("journal.json")? {
+            // A crash after the selection commit leaves an applying journal for a release that already passed health.
+            if journal.phase == "applying"
+                && serde_json::to_value(self.state.selection()?)?
+                    == serde_json::to_value(Self::committed_selection(&journal))?
+            {
+                self.verify_receipt(&journal.proposed)?;
+                return self.roll_forward(&journal);
+            }
             return self.restore(&journal);
         }
         let selected = self.initialise()?;

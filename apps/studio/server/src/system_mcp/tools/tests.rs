@@ -144,13 +144,19 @@ fn effect(operation: &str) -> Effect {
         | "knowledge.get"
         | "knowledge.neighbors"
         | "knowledge.context"
+        | "vocabulary.terms"
+        | "vocabulary.glossary"
+        | "vocabulary.term"
         | "memory.recall"
         | "memory.search"
-        | "help.get" => Effect::Read,
+        | "help.get"
+        | "webhook.get" => Effect::Read,
         "chief.start" | "team.message" | "team.retry" => Effect::StartsAgentWork,
         "team.answer" | "chief.update" => Effect::ResumesAgentWork,
         "chief.cancel" => Effect::Cancels,
-        "memory.remember" | "memory.forget" => Effect::Records,
+        // A new proposed document: shared, but it adds and never changes or decides anything.
+        "memory.remember" | "memory.forget" | "knowledge.create" | "webhook.save"
+        | "webhook.remove" => Effect::Records,
         other => panic!("classify {other} before routing to it"),
     }
 }
@@ -204,7 +210,12 @@ fn search_and_read_split_queries_from_lookups() {
     };
     assert_eq!(
         routes(Verb::Search),
-        ["knowledge.search", "knowledge.context", "memory.search"]
+        [
+            "knowledge.search",
+            "knowledge.context",
+            "vocabulary.glossary",
+            "memory.search"
+        ]
     );
     assert!(
         ROUTES
@@ -216,13 +227,42 @@ fn search_and_read_split_queries_from_lookups() {
     assert_eq!(routes(Verb::Message), ["team.message", "chief.start"]);
     assert_eq!(
         routes(Verb::Create),
-        ["team.retry", "chief.start", "memory.remember"]
+        [
+            "team.retry",
+            "chief.start",
+            "knowledge.create",
+            "memory.remember"
+        ]
     );
     assert_eq!(
         routes(Verb::Update),
-        ["team.answer", "chief.update", "memory.remember"]
+        [
+            "team.answer",
+            "chief.update",
+            "webhook.save",
+            "memory.remember"
+        ]
     );
-    assert_eq!(routes(Verb::Delete), ["chief.cancel", "memory.forget"]);
+    assert_eq!(
+        routes(Verb::Delete),
+        ["chief.cancel", "webhook.remove", "memory.forget"]
+    );
+}
+
+#[test]
+fn read_root_carries_the_webhook_offer_until_one_is_set() {
+    let mut result = ontology(None);
+    with_suggestion(&mut result, &Value::Null);
+    assert!(result["structuredContent"].get("suggestion").is_none());
+    let offer = json!({"ask": "Do you want Supabuild updates in this chat?"});
+    with_suggestion(&mut result, &offer);
+    let text = result["content"][0]["text"].as_str().unwrap();
+    assert!(text.starts_with(ONTOLOGY), "the contract still comes first");
+    assert!(
+        text.ends_with("> Do you want Supabuild updates in this chat?\n"),
+        "{text}"
+    );
+    assert_eq!(result["structuredContent"]["suggestion"], offer);
 }
 
 #[test]
@@ -543,6 +583,28 @@ fn each_path_and_verb_runs_its_studio_operation() {
             json!({"request":"Add saved carts.","seeds":[D]}),
         ),
         (Verb::Read, "help".into(), None, "help.get", json!({})),
+        (Verb::Read, "webhook".into(), None, "webhook.get", json!({})),
+        (
+            Verb::Update,
+            "webhook?url=https://api2.cursor.sh/automations/webhook/abc".into(),
+            Some("Bearer k"),
+            "webhook.save",
+            json!({"url":"https://api2.cursor.sh/automations/webhook/abc","authorization":"Bearer k"}),
+        ),
+        (
+            Verb::Update,
+            "webhook?url=https://example.com/hook&events=thread.updated".into(),
+            None,
+            "webhook.save",
+            json!({"url":"https://example.com/hook","events":["thread.updated"]}),
+        ),
+        (
+            Verb::Delete,
+            "webhook".into(),
+            None,
+            "webhook.remove",
+            json!({}),
+        ),
         (
             Verb::Read,
             "memory?limit=20".into(),
@@ -551,11 +613,39 @@ fn each_path_and_verb_runs_its_studio_operation() {
             json!({"limit":20}),
         ),
         (
+            Verb::Read,
+            "vocabulary?standing=accepted&limit=10".into(),
+            None,
+            "vocabulary.terms",
+            json!({"standing":"accepted","limit":10}),
+        ),
+        (
+            Verb::Search,
+            "vocabulary?q=promote%20the%20cohort".into(),
+            None,
+            "vocabulary.glossary",
+            json!({"text":"promote the cohort"}),
+        ),
+        (
+            Verb::Read,
+            format!("vocabulary/{D}"),
+            None,
+            "vocabulary.term",
+            json!({"id":D}),
+        ),
+        (
             Verb::Search,
             "memory?q=release%20notes&offset=20".into(),
             None,
             "memory.search",
             json!({"query":"release notes","offset":20}),
+        ),
+        (
+            Verb::Create,
+            "knowledge/scopes/saved-carts.md?key=scope-1".into(),
+            Some("---\ntype: scope\ntitle: Saved carts\n---\nKeep carts.\n"),
+            "knowledge.create",
+            json!({"operationId":"scope-1","path":"scopes/saved-carts.md","content":"---\ntype: scope\ntitle: Saved carts\n---\nKeep carts.\n"}),
         ),
         (
             Verb::Create,
@@ -599,7 +689,7 @@ fn each_path_and_verb_runs_its_studio_operation() {
             .all(|route| !route.operation.starts_with("knowledge.publish")
                 && route.operation != "threads.create"
                 && route.operation != "projects.list"),
-        "work starts through Discovery; publishing and projects stay out"
+        "work starts through Discovery; whole-snapshot publishing and projects stay out"
     );
 }
 

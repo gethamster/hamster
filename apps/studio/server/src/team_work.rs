@@ -102,9 +102,29 @@ pub(crate) async fn status(
             respondents.push(member);
         }
     }
-    let attention = attention::attention(state, thread, actor).await?;
+    // The thread's title, phase and last recorded execution status, as the thread list reads
+    // them, so a status names its thread and gives the same stage and state the list does.
+    let thread_row: Option<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT t.title,t.phase,r.data->'backend'->'summary'->>'status' FROM workspace_threads t JOIN resources r ON r.id=t.id WHERE t.id=$1 AND r.org_id=$2",
+    )
+    .bind(thread)
+    .bind(org)
+    .fetch_optional(&state.pool)
+    .await?;
+    let (title, phase, execution) = match &thread_row {
+        Some((title, phase, execution)) => (Some(title), phase.as_str(), execution.as_deref()),
+        None => (None, "discovery", None),
+    };
+    let mut attention = attention::attention(state, thread, actor)
+        .await?
+        .unwrap_or_else(|| json!({"waitingFor": null}));
+    let (source_access, _) = crate::workspace::source_access(state, actor, org, thread).await?;
+    let (stage, shown) = crate::workspace::lifecycle(phase, execution, &attention, source_access);
+    let (stage, shown) = (stage.to_owned(), shown.to_owned());
+    attention["stage"] = json!(stage);
+    attention["state"] = json!(shown);
     Ok(
-        json!({"threadId":thread,"attention":attention,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":work.as_ref().map(|r|r.get::<String,_>("progress")),"questions":questions.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
+        json!({"threadId":thread,"title":title,"attention":attention,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":work.as_ref().map(|r|r.get::<String,_>("progress")),"questions":questions.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
     )
 }
 pub(crate) async fn external(
@@ -218,16 +238,17 @@ pub(crate) async fn external(
             .bind(thread).bind(grant.actor_id).bind(op).fetch_optional(&mut *tx).await? {
             if prior.get::<String,_>("text") != message || prior.get::<Option<Uuid>,_>("origin_grant_id") != Some(grant.id) { return Err(AppError::Conflict("Follow-up identity changed.".into())); }
         } else {
-            let lifecycle: String = sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1")
-                .bind(thread).fetch_one(&mut *tx).await?;
-            if matches!(lifecycle.as_str(), "failed" | "completed" | "blocked") {
+            // Lifecycle guard rides on the write: completion can commit after this
+            // transaction's earlier reads because it locks team_work, not the resource.
+            let queued = sqlx::query("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1 AND state NOT IN ('failed','completed','blocked')")
+                .bind(thread).execute(&mut *tx).await?;
+            if queued.rows_affected() != 1 {
                 return Err(AppError::Conflict("Reconcile the existing session before sending follow-up work.".into()));
             }
             let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND answer IS NULL)").bind(thread).fetch_one(&mut *tx).await?;
             if pending { return Err(AppError::Conflict("Answer the recorded question before steering this work.".into())); }
             sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,origin_actor_id,origin_grant_id,operation_id) VALUES($1,$2,$3,$4,$5,$6)")
                 .bind(Uuid::new_v4()).bind(thread).bind(message).bind(grant.actor_id).bind(grant.id).bind(op).execute(&mut *tx).await?;
-            sqlx::query("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1").bind(thread).execute(&mut *tx).await?;
         }
     } else if operation == "team.retry" {
         state
@@ -260,7 +281,13 @@ pub(crate) async fn external(
             .bind(thread)
             .fetch_one(&mut *tx)
             .await?;
-            let changed = if work.get::<String, _>("state") == "failed" {
+            let lifecycle: String = work.get("state");
+            if lifecycle == "completed" {
+                return Err(AppError::Conflict(
+                    "Completed work cannot be retried.".into(),
+                ));
+            }
+            let changed = if lifecycle == "failed" {
                 // A failed session is terminal. End it so the latest message is sent
                 // again to a new session, which is seeded with the thread's earlier turns.
                 let conversation: Uuid = work.get("conversation_id");
@@ -341,10 +368,15 @@ pub(crate) async fn external(
             .bind(op)
             .execute(&mut *tx)
             .await?;
-            sqlx::query("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1")
+            let queued = sqlx::query("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1 AND state NOT IN ('failed','completed')")
                 .bind(thread)
                 .execute(&mut *tx)
                 .await?;
+            if queued.rows_affected() != 1 {
+                return Err(AppError::Conflict(
+                    "Finished work cannot take an answer.".into(),
+                ));
+            }
         }
     } else {
         return Err(AppError::Invalid("Unknown team operation.".into()));
@@ -371,6 +403,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                     | "team.coding"
                     | "team.validation"
                     | "team.code_checkpoint"
+                    | "terminology.check"
                     | "team.progress"
                     | "team.complete"
                     | "team.question"
@@ -408,6 +441,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 | "team.coding"
                 | "team.validation"
                 | "team.code_checkpoint"
+                | "terminology.check"
         )
     });
     Ok(())
@@ -452,10 +486,11 @@ pub(crate) async fn native(
             "execute",
         )
         .await?;
-    sqlx::query("SELECT thread_id FROM team_work WHERE thread_id=$1 FOR UPDATE")
-        .bind(thread)
-        .fetch_one(&mut *tx)
-        .await?;
+    let lifecycle: String =
+        sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1 FOR UPDATE")
+            .bind(thread)
+            .fetch_one(&mut *tx)
+            .await?;
     if operation == "team.complete" {
         completion::complete(
             state,
@@ -463,6 +498,7 @@ pub(crate) async fn native(
             &current,
             binding.as_ref().ok_or(AppError::Forbidden)?,
             &args,
+            &lifecycle,
         )
         .await?;
     } else if operation == "team.suspend" {
@@ -471,6 +507,43 @@ pub(crate) async fn native(
     } else if operation == "team.validation" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         validation::record(&mut tx, binding, &args).await?;
+    } else if operation == "terminology.check" {
+        // Report-only: recorded with this environment's revisions like a validation run,
+        // so a recovered environment reruns it, and carried into the Result.
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        let added = args["added"].as_str().unwrap_or_default();
+        if added.len() > 256 * 1024 {
+            return Err(AppError::Invalid(
+                "The added text is too large to check.".into(),
+            ));
+        }
+        let vocabulary: Option<Value> = sqlx::query_scalar(
+            "SELECT scope_binding->'vocabulary' FROM team_work WHERE thread_id=$1",
+        )
+        .bind(thread)
+        .fetch_one(&mut *tx)
+        .await?;
+        let findings =
+            crate::vocabulary::terminology::findings(&vocabulary.unwrap_or(Value::Null), added);
+        let mut record = json!({
+            "operationId": args["operationId"],
+            "generation": args["generation"],
+            "command": ["system", "terminology-check"],
+            "exitCode": 0,
+            "revisions": args["revisions"],
+            "environment": {"check":"terminology","findings":findings},
+            "outputTail": crate::vocabulary::terminology::summary(&findings),
+            "startedAt": args["startedAt"],
+            "finishedAt": args["finishedAt"],
+        });
+        if record["revisions"].as_object().is_none_or(|m| m.is_empty()) {
+            record["revisions"] = json!({});
+        }
+        validation::record(&mut tx, binding, &record).await?;
+        tx.commit().await?;
+        return Ok(
+            json!({"recorded":args["operationId"],"findings":findings,"note":"Reported in the Result; it does not block completion. Prefer the project's terms in names you add."}),
+        );
     } else if operation == "team.coding" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         minion::record_coding(&mut tx, binding, &args).await?;
@@ -590,9 +663,14 @@ pub(crate) async fn native(
         if let Some(old) = sqlx::query("SELECT question,respondent_id FROM team_questions WHERE thread_id=$1 AND operation_id=$2").bind(thread).bind(op).fetch_optional(&mut *tx).await? {
             if old.get::<String,_>("question") != question || old.get::<Uuid,_>("respondent_id") != respondent { return Err(AppError::Conflict("Question identity changed.".into())); }
         } else {
+            if matches!(lifecycle.as_str(), "failed" | "completed") {
+                return Err(AppError::Conflict(
+                    "Finished work cannot ask a question.".into(),
+                ));
+            }
             sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,$3,$4,$5)").bind(Uuid::new_v4()).bind(thread).bind(op).bind(question).bind(respondent).execute(&mut *tx).await?;
         }
-        sqlx::query("UPDATE team_work SET state='waiting',updated_at=now() WHERE thread_id=$1 AND EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND operation_id=$2 AND answer IS NULL)").bind(thread).bind(op).execute(&mut *tx).await?;
+        sqlx::query("UPDATE team_work SET state='waiting',updated_at=now() WHERE thread_id=$1 AND state NOT IN ('failed','completed') AND EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND operation_id=$2 AND answer IS NULL)").bind(thread).bind(op).execute(&mut *tx).await?;
     } else if operation == "team.progress" {
         let progress = text(&args, "progress", 4000)?;
         sqlx::query("UPDATE team_work SET progress=$2,updated_at=now() WHERE thread_id=$1")
@@ -780,8 +858,9 @@ pub(crate) async fn delegate(
             .collect::<Vec<_>>()
             .join("\n")
     };
+    let vocabulary = vocabulary_block(&binding["vocabulary"]);
     let work = format!(
-        "{message}\n\nBaseline: knowledge revision {}. Deliver scope {} ({}, file {}).\nRequired accepted decisions (complete at this revision):\n{}\nMethods and lessons (follow each in this work):\n{}\nThe published knowledge tree at exactly this revision is on disk read-only at {}; the files above (and any references below) are paths in it. Read them there. Do not substitute a newer, proposed or unaccepted revision.{}",
+        "{message}\n\nBaseline: knowledge revision {}. Deliver scope {} ({}, file {}).\nRequired accepted decisions (complete at this revision):\n{}\nMethods and lessons (follow each in this work):\n{}\nThe published knowledge tree at exactly this revision is on disk read-only at {}; the files above (and any references below) are paths in it. Read them there. Do not substitute a newer, proposed or unaccepted revision.{}{vocabulary}",
         binding["revision"],
         binding["scope"]["title"],
         binding["scope"]["path"],
@@ -944,7 +1023,7 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
             .bind(delivery)
             .execute(&mut *tx)
             .await?;
-        sqlx::query("UPDATE team_work SET state='blocked',progress='Continuation requires renewed authority or session reconciliation.',updated_at=now() WHERE thread_id=$1").bind(thread).execute(&mut *tx).await?;
+        sqlx::query("UPDATE team_work SET state='blocked',progress='Continuation requires renewed authority or session reconciliation.',updated_at=now() WHERE thread_id=$1 AND state NOT IN ('completed','failed')").bind(thread).execute(&mut *tx).await?;
     } else {
         record_transient_failure(&mut tx, delivery, thread).await?;
     }
@@ -962,7 +1041,7 @@ async fn record_transient_failure(
     let exhausted: bool = sqlx::query_scalar("UPDATE team_deliveries SET attempts=attempts+1,state=CASE WHEN attempts-retry_after_attempt+1 >= $2 THEN 'exhausted' ELSE 'queued' END,failure_code='transport_unavailable',next_attempt_at=now()+interval '30 seconds' WHERE id=$1 RETURNING state='exhausted'")
         .bind(delivery).bind(DELIVERY_ATTEMPTS).fetch_one(&mut **tx).await?;
     if exhausted {
-        sqlx::query("UPDATE team_work SET state='blocked',progress='Message delivery exhausted its retry budget. An authorized teammate can retry the retained delivery.',updated_at=now() WHERE thread_id=$1")
+        sqlx::query("UPDATE team_work SET state='blocked',progress='Message delivery exhausted its retry budget. An authorized teammate can retry the retained delivery.',updated_at=now() WHERE thread_id=$1 AND state NOT IN ('completed','failed')")
             .bind(thread).execute(&mut **tx).await?;
     }
     Ok(())
@@ -1092,3 +1171,68 @@ pub(crate) mod knowledge_bundle;
 pub mod minion;
 pub mod oauth_vault;
 pub mod workspace;
+
+/// The project's own names for what this work touches, for the delegation message:
+/// the preferred name to use, the names never to use, and where each lives in code.
+fn vocabulary_block(terms: &Value) -> String {
+    let lines: Vec<String> = terms
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| {
+            let term = &t["term"];
+            let preferred = term["preferred"].as_str()?;
+            let names = |key: &str, field: Option<&str>| {
+                term[key]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| match field {
+                        Some(f) => v[f].as_str(),
+                        None => v.as_str(),
+                    })
+                    .map(|n| format!("\"{n}\""))
+                    .collect::<Vec<_>>()
+            };
+            let mut line = format!(
+                "- {preferred} ({}, file {})",
+                t["path"].as_str().unwrap_or(""),
+                t["fileId"]
+            );
+            let aliases = names("aliases", None);
+            if !aliases.is_empty() {
+                line.push_str(&format!("; also called {}", aliases.join(", ")));
+            }
+            let avoid = names("avoid", Some("name"));
+            if !avoid.is_empty() {
+                line.push_str(&format!("; never say {}", avoid.join(", ")));
+            }
+            let anchors = names("represents", None);
+            if !anchors.is_empty() {
+                line.push_str(&format!(
+                    "; lives in {}",
+                    anchors.join(", ").replace('"', "")
+                ));
+            }
+            Some(line)
+        })
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nVocabulary (use these names in code identifiers, UI copy, docs and commits; never the avoided names. If you must name a concept that is not here, follow the neighbouring code's naming and list the new name in your result's newTerms):\n{}",
+        lines.join("\n")
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn the_delegation_names_the_vocabulary_to_use_and_avoid() {
+    let block = vocabulary_block(&serde_json::json!([{
+        "path":"vocabulary/pitch.md","fileId":"f1",
+        "term":{"preferred":"Pitch","aliases":["spec"],"avoid":[{"name":"brief","reason":"renamed"}],"represents":["table:pitches"]}
+    }]));
+    assert!(block.contains("- Pitch (vocabulary/pitch.md, file \"f1\"); also called \"spec\"; never say \"brief\"; lives in table:pitches"));
+    assert_eq!(vocabulary_block(&serde_json::Value::Null), "");
+}

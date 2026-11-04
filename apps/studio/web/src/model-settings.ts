@@ -3,7 +3,9 @@ import type { ProviderConnection, ProviderScope } from './provider-connections';
 
 export type ModelRole = 'system' | 'discovery' | 'delivery';
 export type ModelDefault = { role: ModelRole; scope: ProviderScope; connectionId: string; modelId: string };
-export type ModelSettings = { defaults: ModelDefault[]; connections: ProviderConnection[]; canManageInstance: boolean };
+/** A connected provider that cannot serve Studio's agent; `category` comes from the provider library. */
+export type UnusableConnection = { name: string; scope: ProviderScope; category: string };
+export type ModelSettings = { defaults: ModelDefault[]; connections: ProviderConnection[]; unusable: UnusableConnection[]; canManageInstance: boolean };
 export type AvailableModel = { id: string; name: string; contextWindowTokens?: number };
 
 export function loadModelSettings(signal?: AbortSignal) {

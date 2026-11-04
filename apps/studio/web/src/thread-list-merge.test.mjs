@@ -19,3 +19,14 @@ test('a locally newer thread version is not replaced by an older poll', () => {
   const local = { id: 't1', version: 3, teamWork: running.teamWork };
   assert.equal(mergeThreadList([local], [{ ...done, version: 2 }])[0], local);
 });
+
+test('a poll issued before a thread was created keeps that thread', () => {
+  const created = { id: 't2', version: 1, teamWork: null };
+  const next = mergeThreadList([created, running], [running], ['t2']);
+  assert.deepEqual(next.map(item => item.id), ['t2', 't1']);
+});
+
+test('a poll issued after a create treats a missing thread as removed', () => {
+  const created = { id: 't2', version: 1, teamWork: null };
+  assert.deepEqual(mergeThreadList([created, running], [running]).map(item => item.id), ['t1']);
+});

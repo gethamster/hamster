@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Supabuild card harness host</title>
+    <style>
+      /* ChatGPT's conversation background, light and dark. */
+      body { font-family: system-ui, sans-serif; margin: 16px; background: #fff; }
+      [data-theme="dark"] body { background: #212121; color: #ededed; color-scheme: dark; }
+      #app-frame { display: block; width: 100%; max-width: 768px; height: 120px; border: 1px solid #ccc; border-radius: 12px; background: transparent; }
+      [data-theme="dark"] #app-frame { border-color: #444; }
+      body[data-display-mode="fullscreen"] #app-frame { position: fixed; inset: 0; max-width: none; width: 100vw; height: 100vh !important; border: 0; border-radius: 0; }
+      /* The fullscreen view is transparent over the page, as in ChatGPT; keep the diagnostics out of view. */
+      body[data-display-mode="fullscreen"] > :not(#app-frame) { visibility: hidden; }
+      dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; font-size: 13px; }
+      dd { margin: 0; white-space: pre-wrap; word-break: break-all; }
+    </style>
+  </head>
+  <body>
+    <iframe id="app-frame" title="Supabuild card"></iframe>
+    <button id="toggle-theme" type="button">Toggle host theme</button>
+    <dl>
+      <dt>Status</dt><dd id="host-status">starting</dd>
+      <dt>Error</dt><dd id="host-error"></dd>
+      <dt>Display mode</dt><dd id="display-mode">inline</dd>
+      <dt>UI resource</dt><dd id="resource-uri"></dd>
+      <dt>Resource CSP</dt><dd id="resource-csp"></dd>
+      <dt>Tool text</dt><dd id="tool-text"></dd>
+      <dt>Card meta</dt><dd id="tool-meta"></dd>
+      <dt>Model context</dt><dd id="model-context"></dd>
+      <dt>Opened links</dt><dd id="opened-links"></dd>
+    </dl>
+    <script type="module" src="./host.ts"></script>
+  </body>
+</html>

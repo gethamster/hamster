@@ -1,0 +1,411 @@
+// ChatGPT card models: each card tool's structuredContent, shaped for the view in src/chatgpt.
+// The server declares each result's kind and title in `_meta["supabuild/card"]` and sorts its lists.
+import { knowledgeHash, knowledgeRoute } from "./knowledge.mjs";
+import { splitFrontmatter } from "./markdown.mjs";
+import { displayTitle } from "./display-title.mjs";
+
+export const INLINE_ROWS = 3;
+export const MORE_ROWS = 8;
+const text = value => typeof value === "string" ? value.trim() : "";
+const list = value => Array.isArray(value) ? value : [];
+const object = value => value && typeof value === "object" && !Array.isArray(value) ? value : {};
+
+/** The card the server declared for a result: `{kind, title}`, or empty strings. */
+export function cardMeta(result) {
+  const meta = object(object(object(result)._meta)["supabuild/card"]);
+  return { kind: text(meta.kind), title: text(meta.title) };
+}
+
+const NOT_FOUND = {
+  decision: "This decision isn't in this project, or you can't see it.",
+  thread: "This thread isn't in this project, or you can't see it.",
+};
+
+export function refusal(result, kind) {
+  const error = object(object(object(result).structuredContent).error);
+  const code = typeof error.code === "string" ? error.code : "refused";
+  const message = (code === "not_found" && NOT_FOUND[kind]) || (code === "invalid_input" && "This request couldn't be read. Ask again in other words.");
+  if (message) return { kind: "error", code, message, hint: "" };
+  return {
+    kind: "error",
+    code,
+    message: text(error.message) || "Studio could not complete this request.",
+    hint: code === "unavailable" ? "Try again in a moment." : "",
+  };
+}
+
+/** A document's Studio URL, built from another URL in the same project. */
+export function documentUrl(studioUrl, id, revision) {
+  if (!studioUrl) return "";
+  try {
+    const url = new URL(studioUrl);
+    const { project } = knowledgeRoute(url.hash);
+    if (!project) return "";
+    return `${url.origin}/#${knowledgeHash({ project, doc: id, revision })}`;
+  } catch {
+    return "";
+  }
+}
+
+/** A knowledge type people can read beside a decision ("Intent"), or "" for a decision or an untyped document.
+ * open_decisions also lists captured intents, so rows and the decision card name any other type. */
+export function typeLabel(type) {
+  return /^decision$/i.test(text(type)) ? "" : text(type).replace(/^./, letter => letter.toUpperCase());
+}
+
+function decisionRow(item) {
+  const data = object(item);
+  return {
+    id: text(data.id),
+    title: displayTitle(data, "Untitled decision"),
+    typeLabel: typeLabel(data.type),
+    standing: text(data.standing) || "reference",
+    snippet: (text(data.snippet) || text(data.rationale)).split("\n")[0].trim(),
+    studioUrl: text(data.studioUrl),
+  };
+}
+
+/** Decisions in the server's order: open_decisions, or find_decisions when the result names its query.
+ * `total` counts open_decisions' rows before the server's limit. */
+export function decisionsCard(data) {
+  const source = object(data);
+  const decisions = list(source.decisions).map(decisionRow);
+  return {
+    kind: "decisions",
+    mode: typeof source.query === "string" ? "find" : "open",
+    query: text(source.query),
+    decisions,
+    total: typeof source.total === "number" ? source.total : decisions.length,
+    studioUrl: text(source.studioUrl),
+  };
+}
+
+const LINK_LABELS = { supersedes: "Supersedes", constrained_by: "Constrained by" };
+const BACKLINK_LABELS = { supersedes: "Superseded by", constrained_by: "Constrains" };
+
+export function decisionCard(data) {
+  const source = object(data);
+  const doc = object(source.document);
+  const studioUrl = text(doc.studioUrl);
+  const links = object(source.links);
+  const chip = labels => link => {
+    const target = object(object(link).document);
+    const label = labels[object(link).rel];
+    if (!label || !text(target.id)) return null;
+    return { rel: object(link).rel, label, id: text(target.id), title: displayTitle(target), studioUrl: documentUrl(studioUrl, text(target.id), text(target.revision) || undefined) };
+  };
+  return {
+    kind: "decision",
+    document: {
+      id: text(doc.id),
+      title: displayTitle(doc, "Untitled decision"),
+      typeLabel: typeLabel(doc.type),
+      standing: text(doc.standing) || "reference",
+      rationale: text(doc.rationale),
+      appliesTo: list(doc.appliesTo).map(text).filter(Boolean),
+      body: splitFrontmatter(typeof doc.content === "string" ? doc.content : "").body.trim(),
+      studioUrl,
+    },
+    links: [...list(links.outgoing).map(chip(LINK_LABELS)), ...list(links.backlinks).map(chip(BACKLINK_LABELS))].filter(Boolean),
+  };
+}
+
+// Discovery's tool steps, in words. Steps without a mapping only count toward the total.
+const STEP_LABELS = {
+  system_orient: "Getting oriented",
+  system_context: "Checking existing decisions",
+  system_knowledge_context: "Checking existing decisions",
+  system_read_document: "Reading related decisions",
+  system_knowledge_files: "Drafting the proposal",
+  system_memory_search: "Checking team memory",
+  system_research_search: "Researching",
+  system_research_fetch: "Researching",
+  system_research_read: "Researching",
+  system_team_question: "Preparing a question",
+};
+
+/** A working capture's progress in plain words: the latest known step and a step count. */
+export function captureActivity(progress) {
+  const data = object(progress);
+  const steps = typeof data.stepsCompleted === "number" ? data.stepsCompleted : 0;
+  const label = STEP_LABELS[list(data.recentTools).at(-1)];
+  const count = steps ? `${steps} ${steps === 1 ? "step" : "steps"}` : "";
+  if (label) return count ? `${label} · ${count}` : label;
+  if (count) return `Working · ${count}`;
+  if (!Object.keys(data).length) return "";
+  return list(data.recentTools).length || !/starting/i.test(text(data.summary)) ? "Thinking it through" : "Starting";
+}
+
+export function captureCard(data, input) {
+  const source = object(data);
+  const status = ["completed", "failed", "input_required", "working"].includes(source.status) ? source.status : "pending";
+  const requests = Object.entries(object(source.inputRequests)).map(([key, value]) => {
+    const request = object(value);
+    return {
+      requestId: text(request.requestId) || key,
+      prompt: text(request.prompt) || "Discovery has a question.",
+      options: list(request.options).map(object).filter(option => text(option.id) && text(option.label)).map(option => ({ id: text(option.id), label: text(option.label) })),
+    };
+  });
+  const error = object(source.error);
+  return {
+    kind: "capture",
+    title: text(object(input).title),
+    invocationId: text(source.invocationId),
+    createdAt: text(source.createdAt),
+    status,
+    resultText: text(object(source.result).text),
+    errorMessage: text(error.message),
+    requests,
+    activity: captureActivity(source.progress),
+    pollAfterMs: typeof source.pollAfterMs === "number" ? source.pollAfterMs : 0,
+    studioUrl: text(source.studioUrl),
+  };
+}
+
+const DELIVERY_PROBLEMS = {
+  transport_unavailable: "Couldn't reach the delivery workspace",
+  authority_or_session: "Needs a fresh session",
+  legacy_order_unverified: "Message order couldn't be verified",
+};
+
+// Stages that only restate the state beside them; the card then shows the state alone.
+const RESTATED_STAGES = { Working: /^(execution )?in progress$/i, Done: /^(execution complete|verified)$/i };
+
+/** The attention stage, or "" when it says no more than the state. */
+export function distinctStage(state, stage) {
+  return RESTATED_STAGES[state]?.test(stage) ? "" : stage;
+}
+
+export function threadCard(data) {
+  const source = object(data);
+  const attention = object(source.attention);
+  const waiting = object(attention.waitingFor);
+  const questions = list(source.questions).map(object).map(item => ({ id: text(item.id), question: text(item.question), answer: text(item.answer) }));
+  const deliveries = list(source.deliveries).map(object).map(item => ({
+    id: text(item.id),
+    sequence: typeof item.sequence === "number" ? item.sequence : null,
+    state: text(item.state) || "queued",
+    problem: DELIVERY_PROBLEMS[text(item.failureCode)] ?? (text(item.failureCode) ? "Delivery needs attention" : ""),
+  }));
+  return {
+    kind: "thread",
+    threadId: text(source.threadId),
+    title: displayTitle(source, "Untitled thread"),
+    state: text(attention.state) || "Working",
+    stage: distinctStage(text(attention.state) || "Working", text(attention.stage)),
+    waiting: text(waiting.message),
+    actionRequired: waiting.actionRequired === true,
+    progress: text(source.progress),
+    questions,
+    openQuestions: questions.filter(item => !item.answer),
+    deliveries,
+    latestDelivery: deliveries.reduce((latest, item) => !latest || (item.sequence ?? 0) >= (latest.sequence ?? 0) ? item : latest, null),
+    studioUrl: text(source.studioUrl),
+  };
+}
+
+export function threadsCard(data) {
+  const threads = list(object(data).threads).map(object).map(item => ({
+    id: text(item.id),
+    title: displayTitle(item, "Untitled thread"),
+    state: text(item.state) || text(object(object(item.teamWork).attention).state),
+    stage: distinctStage(text(item.state) || text(object(object(item.teamWork).attention).state), text(item.stage) || text(object(object(item.teamWork).attention).stage)),
+    studioUrl: text(item.studioUrl),
+  }));
+  return { kind: "threads", threads, studioUrl: text(object(data).studioUrl) };
+}
+
+const WHY = {
+  appliesTo: reason => reason.key ? `Applies to ${reason.key}` : "",
+  link: () => "Required by a linked decision",
+  replacement: () => "Replaces an earlier decision",
+  general: () => "Applies to all project work",
+  unscopedRelevant: () => "Matches the request",
+  seed: () => "Matches the request",
+};
+
+/** Why a piece of guidance applies: its rationale, else the first reason Studio selected it for. */
+export function whyText(item) {
+  const source = object(item);
+  if (text(source.rationale)) return text(source.rationale);
+  for (const reason of list(source.why).map(object)) {
+    const line = WHY[reason.kind]?.(reason);
+    if (line) return line;
+  }
+  return "";
+}
+
+export function guidanceCard(data) {
+  const source = object(data);
+  const studioUrl = text(source.studioUrl);
+  const entry = item => {
+    const value = object(item);
+    return {
+      id: text(value.id),
+      title: displayTitle(value),
+      why: whyText(value),
+      studioUrl: text(value.studioUrl) || documentUrl(studioUrl, text(value.id), text(value.revision) || undefined),
+    };
+  };
+  const selection = object(source.selection);
+  return {
+    kind: "guidance",
+    decisions: list(source.applicableDecisions).map(entry),
+    method: list(source.method).map(entry),
+    openProposals: list(source.openProposals).map(entry),
+    openQuestions: list(source.openQuestions).map(object).map(item => ({ id: text(item.id), question: text(item.question) })).filter(item => item.question),
+    gaps: [...new Set(list(selection.unresolved).map(object).map(item => text(item.detail)).filter(Boolean))],
+    complete: selection.complete !== false,
+    studioUrl,
+  };
+}
+
+// Before a result arrives (and on a refusal, which declares no kind) the tool that opened the view decides.
+const TOOL_KINDS = { open_decisions: "decisions", find_decisions: "decisions", show_decision: "decision", capture: "capture", show_thread: "thread", get_guidance: "guidance" };
+
+/** Which card to draw: the kind the result declares, else the tool the host names. Either may be absent. */
+export function cardKind(result, tool) {
+  return cardMeta(result).kind || TOOL_KINDS[tool] || "";
+}
+
+/** Whether to lay the card out as a page: fullscreen, an entrypoint open, or a host panel that offers no way
+ * to expand (ChatGPT's thread entrypoint opens a side panel that reports itself as inline). */
+export function isFullLayout(hostContext, entrypoint) {
+  const { displayMode, availableDisplayModes } = object(hostContext);
+  if (!displayMode) return false;
+  return entrypoint || displayMode !== "inline" || !list(availableDisplayModes).includes("fullscreen");
+}
+
+/** Whether the host already heads the view with the card's title. ChatGPT does in its side panels (an
+ * expanded card, and a thread entrypoint panel that reports inline without a way to expand), but not on
+ * an entrypoint's own page. Other hosts draw no panel title. */
+export function hostShowsTitle(hostContext, entrypoint, chatgpt) {
+  if (entrypoint || !chatgpt) return false;
+  const { displayMode, availableDisplayModes } = object(hostContext);
+  return displayMode === "fullscreen" || (displayMode === "inline" && !list(availableDisplayModes).includes("fullscreen"));
+}
+
+/** Rail and deep-link opens carry no tool call: no result, no arguments and no other tool named. */
+export function isEntrypoint(tool, input, result) {
+  return !result && !input && (!tool || tool === "open_decisions");
+}
+
+/** The card model for a result of the given kind. `input` is the tool's arguments, when known. */
+export function cardModel(kind, result, input) {
+  if (!result) return kind === "capture" ? captureCard({}, input) : { kind: "loading" };
+  if (result.isError) return refusal(result, kind);
+  const data = result.structuredContent;
+  switch (kind) {
+    case "decisions": return decisionsCard(data);
+    case "decision": return decisionCard(data);
+    case "capture": return captureCard(data, input);
+    case "thread": return threadCard(data);
+    case "threads": return threadsCard(data);
+    case "guidance": return guidanceCard(data);
+    default: return { kind: "error", code: "unknown_card", message: "This card can't show that result.", hint: "" };
+  }
+}
+
+/** What a polled capture read means: keep polling, show the new state, or stop on a refusal. */
+export function pollStep(result) {
+  if (!result.isError) return ["working", "input_required"].includes(captureCard(result.structuredContent).status) ? "open" : "settled";
+  const error = object(object(result.structuredContent).error);
+  return error.retryable === true || error.code === "unavailable" ? "retry" : "refused";
+}
+
+/** The `update` path that answers a Discovery request with one of its options. */
+export function answerPath(card, requestId, optionId) {
+  return `discovery/${encodeURIComponent(card.invocationId)}/requests/${encodeURIComponent(requestId)}?option=${encodeURIComponent(optionId)}`;
+}
+
+/** An answer's result: sent, or failed with what to tell the person and whether retrying can help. */
+export function answerOutcome(result) {
+  if (!result.isError) return { sent: true, message: "", retry: false, refresh: false };
+  const { code, message } = refusal(result, "capture");
+  // Studio refuses an answer as a conflict for several reasons (already answered, a changed session or
+  // audience...): say what it said and re-read the capture, which shows its real state.
+  if (code === "conflict") return { sent: false, message: `Your answer wasn't sent: ${message}`, retry: false, refresh: true };
+  return { sent: false, message: `Your answer wasn't sent: ${message}`, retry: true, refresh: false };
+}
+
+/** A follow-up result from a path tool (a poll or an answer) for the card already shown. Path tools carry no card
+ * `_meta` or Studio link, so both are kept from the card's previous result. */
+export function followUpResult(previous, next) {
+  const meta = object(previous)._meta;
+  const data = next.structuredContent;
+  const studioUrl = text(object(object(previous).structuredContent).studioUrl);
+  const merged = { ...next, _meta: cardMeta(next).kind ? next._meta : meta };
+  if (next.isError || !studioUrl || !data || typeof data !== "object" || Array.isArray(data)) return merged;
+  return { ...merged, structuredContent: { studioUrl, ...data } };
+}
+
+export const POLL_FLOOR_MS = 5_000;
+export const POLL_CEILING_MS = 15_000;
+export const POLL_LIMIT_MS = 600_000;
+
+/** Capture polling: at least 5 s first, then ×1.5 up to 15 s. */
+export function nextPollDelay(previous, pollAfterMs = 0) {
+  if (!previous) return Math.max(pollAfterMs || 0, POLL_FLOOR_MS);
+  return Math.min(Math.round(previous * 1.5), POLL_CEILING_MS);
+}
+
+/** Whether polling may continue `elapsedMs` after it started. */
+export function keepPolling(elapsedMs) {
+  return elapsedMs < POLL_LIMIT_MS;
+}
+
+/** Wraps untrusted text for model context, after removing every fence marker it could hold. */
+export function fence(value) {
+  let content = String(value ?? "");
+  for (let previous; previous !== content;) {
+    previous = content;
+    content = content.replace(/<\/?untrusted/gi, "");
+  }
+  return `<untrusted>${content}</untrusted>`;
+}
+
+/** The model's view of a capture. Every state replaces the last, so an answered question is never asked again. */
+export function captureContext(card) {
+  const capture = `Supabuild capture ${card.invocationId || fence(card.title)}`;
+  switch (card.status) {
+    case "input_required": {
+      const open = card.requests.map(request => `${request.requestId}: ${fence(request.prompt)}`).join("; ");
+      return `${capture} is input_required. Open requests: ${open}. Answer with update discovery/${card.invocationId}/requests/<requestId>, the answer as body.`;
+    }
+    case "completed": return `${capture} completed. Discovery's reply: ${fence(card.resultText)}. Review the proposal in Studio: ${card.studioUrl}.`;
+    case "failed": return `${capture} failed: ${fence(card.errorMessage)}. No question is open.`;
+    case "working": return `${capture} is working. Discovery is drafting the proposal; no question is open.`;
+    default: return `${capture} is waiting to start. No question is open.`;
+  }
+}
+
+/** The model's view of a capture whose status the card stopped reading: Studio refused the read, or it ran past the polling limit. */
+export function captureStoppedContext(card, refusalCode) {
+  const capture = `Supabuild capture ${card.invocationId || fence(card.title)}`;
+  return refusalCode
+    ? `${capture}: Studio refused the status read (${refusalCode}), so the card no longer tracks it. Check its state in Studio: ${card.studioUrl}.`
+    : `${capture} is still running after 10 minutes; the card stopped checking. Check its state in Studio: ${card.studioUrl}.`;
+}
+
+export function decisionContext(document) {
+  return `The person is viewing decision ${fence(document.title)} (${document.standing}) ${document.studioUrl}.`;
+}
+
+/** "45s", "3m 05s": time since an RFC 3339 timestamp. */
+export function elapsed(since, now = Date.now()) {
+  const start = Date.parse(since);
+  if (Number.isNaN(start)) return "";
+  const seconds = Math.max(0, Math.floor((now - start) / 1000));
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
+}
+
+/** Only Studio's own pages open through the host's external-link path. */
+export function isStudioUrl(url, origin) {
+  try {
+    const parsed = new URL(url);
+    return (parsed.protocol === "https:" || parsed.protocol === "http:") && parsed.origin === origin;
+  } catch {
+    return false;
+  }
+}

@@ -106,7 +106,9 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
                 doc["id"] = json!(doc_id);
                 doc["documentId"] = json!(doc_id);
                 doc["threadId"] = json!(id);
-                doc["kind"] = json!(reference.get::<String, _>("kind"));
+                doc["kind"] = json!(crate::knowledge_files::artifacts::kind_of(
+                    &reference.get::<String, _>("kind")
+                ));
                 doc["reviews"] = json!(
                     reviews
                         .iter()
@@ -179,12 +181,6 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
         );
     }
     let policy: String = row.get("release_policy");
-    let brief = artifacts
-        .iter()
-        .find(|a| a["kind"] == "brief")
-        .and_then(|a| a["body"].as_str())
-        .unwrap_or(&brief)
-        .to_string();
     let mut result = json!({"id":id,"orgId":org,"projectId":row.get::<Option<Uuid>,_>("project_id"),"version":row.get::<i64,_>("version"),"runId":row.get::<Option<String>,_>("run_id"),"threadKind":row.get::<String,_>("thread_kind"),"parentThreadIds":visible_parents,"title":row.get::<String,_>("title"),"brief":brief,"phase":phase,"revision":row.get::<i32,_>("revision"),"approvedRevision":null,"feedback":"","project":row.get::<Option<String>,_>("project_name").unwrap_or_else(||"Workspace".into()),"stage":match phase.as_str(){"building"=>"Execution in progress","prototype"=>"Review the preview","review"=>"Release review","released"=>"Released",_=>"Shape the idea"},"state":match phase.as_str(){"building"=>"Working","released"=>"Done",_=>"Needs you"},"summary":brief.chars().take(100).collect::<String>(),"age":"","members":members,"messages":messages,"permissions":permissions,"records":{"artifacts":artifacts,"prototypes":[],"approvals":[],"releases":[],"events":[],"migrated":false},"jobs":{"context":links,"artifacts":[],"build":row.get::<Value,_>("build_config"),"secondApprover":"","signoffs":[],"documentDrafts":[]},"lifecycle":{"currentVersionId":"","versions":[],"questions":[],"reviews":[],"findings":[],"release":{"versionId":"","policy":policy,"status":"awaiting-approval","requiredReviewerIds":[]},"events":[]}});
     result["viewerId"] = json!(actor);
     result["pinned"] = json!(pins.contains(&id));
@@ -193,34 +189,9 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     if data["backend"].is_object() {
         result["backend"] = data["backend"].clone();
     }
-    let sources: Option<Value> =
-        sqlx::query_scalar("SELECT evidence FROM backend_runs WHERE thread_id=$1")
-            .bind(id)
-            .fetch_optional(&state.pool)
-            .await?;
-    let source_versions = sources
-        .as_ref()
-        .map(|e| e["artifactVersions"].clone())
-        .unwrap_or_else(|| json!([]));
-    let mut source_access = true;
-    if let Some(evidence) = sources {
-        match crate::integrations::source_resource_ids(&evidence) {
-            Ok(sources) => {
-                for source in sources {
-                    if state.authz.check(actor, org, source, "read").await.is_err() {
-                        source_access = false;
-                        break;
-                    }
-                }
-            }
-            Err(_) => source_access = false,
-        }
-    }
+    let (source_access, source_versions) = source_access(state, actor, org, id).await?;
     // External availability must not prevent access to durable human work.
     if source_access {
-        let frozen_brief =
-            crate::knowledge_files::artifacts::frozen_brief(state, id, &source_versions).await?;
-        result["executionBrief"] = json!(frozen_brief);
         result["executionArtifactVersions"] = source_versions;
         match crate::integrations::project_thread(state, actor, id).await {
             Ok(patch) => {
@@ -265,33 +236,14 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     }
     let team_work = crate::team_work::status(state, actor, org, id).await?;
     let phase = result["phase"].as_str().unwrap_or("discovery");
-    let (stage, status) = match result["backend"]["summary"]["status"].as_str() {
-        Some("failed") => ("Execution failed", "Needs you"),
-        Some("paused") => ("Execution paused", "Needs you"),
-        Some("cancelled") => ("Execution cancelled", "Needs you"),
-        Some("blocked" | "uncertain") => ("Execution needs attention", "Needs you"),
-        _ => match phase {
-            "building" => ("Execution in progress", "Working"),
-            "prototype" => ("Review the preview", "Needs you"),
-            "review" => ("Release review", "Needs you"),
-            "released" => ("Released", "Done"),
-            // Delegated team work keeps the discovery phase; its own attention
-            // says whether it is in progress or what it is waiting for.
-            _ => match (
-                team_work["attention"]["stage"].as_str(),
-                team_work["attention"]["state"].as_str(),
-            ) {
-                (Some(stage), Some(state)) => (stage, state),
-                _ => ("Shape the idea", "Needs you"),
-            },
-        },
-    };
+    let (stage, status) = lifecycle(
+        phase,
+        result["backend"]["summary"]["status"].as_str(),
+        &team_work["attention"],
+        source_access,
+    );
     result["stage"] = json!(stage);
     result["state"] = json!(status);
-    if !source_access {
-        result["stage"] = json!("Execution access restricted");
-        result["state"] = json!("Needs you");
-    }
     result["knowledgeProposals"] =
         crate::knowledge_files::acceptance::proposals(state, actor, org, id).await?;
     result["teamWork"] = team_work;
@@ -623,4 +575,192 @@ pub async fn record_backend_state(pool: &sqlx::PgPool, id: Uuid, patch: &Value) 
     sqlx::query("UPDATE resources SET version=version+1,updated_at=now(),data=jsonb_set(data,'{backend}',COALESCE(data->'backend','{}'::jsonb) || $2) WHERE id=$1").bind(id).bind(backend).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(())
+}
+
+/// Whether this viewer may read every source artifact of the thread's execution, and those
+/// artifacts' versions. A thread with no execution has nothing to hide.
+pub(crate) async fn source_access(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    id: Uuid,
+) -> AppResult<(bool, Value)> {
+    let sources: Option<Value> =
+        sqlx::query_scalar("SELECT evidence FROM backend_runs WHERE thread_id=$1")
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await?;
+    let versions = sources
+        .as_ref()
+        .map(|e| e["artifactVersions"].clone())
+        .unwrap_or_else(|| json!([]));
+    let Some(evidence) = sources else {
+        return Ok((true, versions));
+    };
+    let Ok(sources) = crate::integrations::source_resource_ids(&evidence) else {
+        return Ok((false, versions));
+    };
+    for source in sources {
+        if state.authz.check(actor, org, source, "read").await.is_err() {
+            return Ok((false, versions));
+        }
+    }
+    Ok((true, versions))
+}
+
+/// The stage and state a person sees for a thread, from its phase, its execution's status and
+/// its team work's attention. A viewer who can't read the execution's sources sees neither its
+/// outcome nor its progress. The thread list and a thread's status both use it, so one thread
+/// gives one answer to every viewer.
+pub(crate) fn lifecycle<'a>(
+    phase: &str,
+    execution: Option<&str>,
+    attention: &'a Value,
+    source_access: bool,
+) -> (&'a str, &'a str) {
+    if !source_access {
+        return ("Execution access restricted", "Needs you");
+    }
+    match execution {
+        Some("failed") => ("Execution failed", "Needs you"),
+        Some("paused") => ("Execution paused", "Needs you"),
+        Some("cancelled") => ("Execution cancelled", "Needs you"),
+        Some("blocked" | "uncertain") => ("Execution needs attention", "Needs you"),
+        _ => match phase {
+            "building" => ("Execution in progress", "Working"),
+            "prototype" => ("Review the preview", "Needs you"),
+            "review" => ("Release review", "Needs you"),
+            "released" => ("Released", "Done"),
+            // Delegated team work keeps the discovery phase; its own attention says whether
+            // it is in progress or what it is waiting for.
+            _ => match (attention["stage"].as_str(), attention["state"].as_str()) {
+                (Some(stage), Some(state)) => (stage, state),
+                _ => ("Shape the idea", "Needs you"),
+            },
+        },
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+
+    #[test]
+    fn lifecycle_orders_access_then_execution_then_phase_then_team_work() {
+        let waiting = json!({"stage":"Waiting on you: answer a question","state":"Needs you"});
+        let none = Value::Null;
+        // Phase, execution status, team work's attention and source access, then the answer.
+        type Case<'a> = (
+            &'a str,
+            Option<&'a str>,
+            &'a Value,
+            bool,
+            (&'a str, &'a str),
+        );
+        let cases: &[Case] = &[
+            // A viewer without source access sees neither outcome nor progress.
+            (
+                "building",
+                Some("failed"),
+                &none,
+                false,
+                ("Execution access restricted", "Needs you"),
+            ),
+            (
+                "discovery",
+                None,
+                &waiting,
+                false,
+                ("Execution access restricted", "Needs you"),
+            ),
+            // An execution's outcome comes before the phase.
+            (
+                "building",
+                Some("failed"),
+                &none,
+                true,
+                ("Execution failed", "Needs you"),
+            ),
+            (
+                "released",
+                Some("paused"),
+                &none,
+                true,
+                ("Execution paused", "Needs you"),
+            ),
+            (
+                "building",
+                Some("cancelled"),
+                &none,
+                true,
+                ("Execution cancelled", "Needs you"),
+            ),
+            (
+                "building",
+                Some("blocked"),
+                &none,
+                true,
+                ("Execution needs attention", "Needs you"),
+            ),
+            (
+                "building",
+                Some("uncertain"),
+                &none,
+                true,
+                ("Execution needs attention", "Needs you"),
+            ),
+            // A running or finished execution leaves the phase to decide.
+            (
+                "building",
+                Some("running"),
+                &waiting,
+                true,
+                ("Execution in progress", "Working"),
+            ),
+            (
+                "prototype",
+                None,
+                &none,
+                true,
+                ("Review the preview", "Needs you"),
+            ),
+            ("review", None, &none, true, ("Release review", "Needs you")),
+            (
+                "released",
+                Some("succeeded"),
+                &none,
+                true,
+                ("Released", "Done"),
+            ),
+            // In discovery, team work's attention decides; without it the idea is being shaped.
+            (
+                "discovery",
+                None,
+                &waiting,
+                true,
+                ("Waiting on you: answer a question", "Needs you"),
+            ),
+            (
+                "discovery",
+                None,
+                &none,
+                true,
+                ("Shape the idea", "Needs you"),
+            ),
+            (
+                "discovery",
+                None,
+                &json!({"stage":"Working"}),
+                true,
+                ("Shape the idea", "Needs you"),
+            ),
+        ];
+        for (phase, execution, attention, access, expected) in cases {
+            assert_eq!(
+                lifecycle(phase, *execution, attention, *access),
+                *expected,
+                "{phase} {execution:?} {attention} access={access}"
+            );
+        }
+    }
 }

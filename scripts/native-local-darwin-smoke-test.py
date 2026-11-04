@@ -59,7 +59,7 @@ class SmokeTests(unittest.TestCase):
         mirror = self.root / "mirror"
         release = mirror / "r1"
         release.mkdir(parents=True)
-        names = ["studio", "agent", "zitadel", "system-helper", "postgres", "bridge", "clickhouse", "clickstack", "discovery", "horde", "mongodb", "releases", "runs", "rustfs", "signals", "walgit"]
+        names = ["studio", "agent", "zitadel", "system-helper", "postgres", "clickhouse", "clickstack", "mongodb", "releases", "rustfs", "signals", "walgit"]
         artifacts, components, native_pins = {}, {}, {}
         for name in names:
             asset = release / (name + ".tar.gz")
@@ -70,7 +70,7 @@ class SmokeTests(unittest.TestCase):
             native_pins[name] = {**artifact, "kind": "application", "version": "0.1.4", "source_commit": "a" * 40}
             artifacts[name] = {"archive": asset.name, "sha256": sha, "bytes": asset.stat().st_size, "sourceCommit": "a" * 40, "platform": {"os": "darwin", "architecture": "arm64"}}
         services = {name: {"artifact": name, "executable": "bin/app", "arguments": [], "ports": {"http": 17410}} for name in names if name not in {"zitadel", "system-helper"}}
-        for service, artifact in [("identity", "zitadel"), ("admission", "system-helper"), ("clickstack-api", "clickstack"), ("horde-setup", "system-helper")]:
+        for service, artifact in [("identity", "zitadel"), ("admission", "system-helper"), ("clickstack-api", "clickstack")]:
             services[service] = {"artifact": artifact, "executable": "bin/app", "arguments": []}
         order = [name for name in services if name not in {"postgres", "identity", "studio"}] + ["postgres", "identity", "studio"]
         catalog = {"schemaVersion": 1, "completeSystem": True, "profile": {"schemaVersion": 1, "artifacts": artifacts, "services": services}, "order": order, "readiness": {"identity": {"http": "http://localhost:1"}}, "applications": {"manifest": {"applications": {"agent": {"local": {"execution": {"profile": "local", "sandboxBackend": "process", "modelProvider": "chatgpt"}}}}}}}

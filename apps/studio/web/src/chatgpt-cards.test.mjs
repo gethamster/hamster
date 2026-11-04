@@ -1,0 +1,304 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  captureActivity, captureContext, distinctStage, cardModel, decisionContext, documentUrl, elapsed, fence, isStudioUrl, keepPolling,
+  cardMeta, captureStoppedContext, followUpResult, hostShowsTitle, isFullLayout, nextPollDelay, whyText, cardKind, isEntrypoint, pollStep, answerPath, answerOutcome,
+} from "./chatgpt-cards.mjs";
+
+const PROJECT = "11111111-1111-4111-8111-111111111111";
+const DOC = "22222222-2222-4222-8222-222222222222";
+const OTHER = "33333333-3333-4333-8333-333333333333";
+const ORIGIN = "https://studio.example";
+const docUrl = id => `${ORIGIN}/#knowledge&project=${PROJECT}&doc=${id}&revision=r1`;
+const KNOWLEDGE = `${ORIGIN}/#knowledge&project=${PROJECT}`;
+const ok = structuredContent => ({ structuredContent, isError: false });
+const summary = (id, title, standing, extra = {}) => ({ id, path: `decisions/${id}.md`, revision: "r1", type: "decision", title, status: standing, standing, appliesTo: [], studioUrl: docUrl(id), ...extra });
+
+test("decisions keep the server's order; a result without a query is open_decisions", () => {
+  const card = cardModel("decisions", ok({
+    revision: "r1",
+    decisions: [summary(DOC, "Ship CSV export", "accepted"), summary(OTHER, "Export uses UTF-8", "proposed"), summary(PROJECT, "Old rule", "historical")],
+    total: 42,
+    studioUrl: KNOWLEDGE,
+  }));
+  assert.equal(card.kind, "decisions");
+  assert.equal(card.mode, "open");
+  assert.equal(card.total, 42);
+  assert.equal(cardModel("decisions", ok({ decisions: [summary(DOC, "A", "accepted")] })).total, 1);
+  assert.deepEqual(card.decisions.map(item => item.standing), ["accepted", "proposed", "historical"]);
+  assert.equal(card.studioUrl, KNOWLEDGE);
+});
+
+test("without toolInfo, the card comes from the result's declared kind, and an empty open is the entrypoint", () => {
+  const declared = kind => ({ ...ok({ threads: [], studioUrl: KNOWLEDGE }), _meta: { "supabuild/card": { kind, title: "Delivery thread" } } });
+  assert.equal(cardKind(declared("threads"), ""), "threads");
+  assert.deepEqual(cardMeta(declared("threads")), { kind: "threads", title: "Delivery thread" });
+  assert.deepEqual(cardMeta(null), { kind: "", title: "" });
+  assert.equal(cardModel(cardKind(declared("threads"), ""), declared("threads")).kind, "threads");
+  assert.equal(cardKind(declared("threads"), "show_decision"), "threads");
+  assert.equal(cardKind(ok({}), "find_decisions"), "decisions");
+  assert.equal(cardKind(ok({}), ""), "");
+  assert.equal(cardKind(null, ""), "");
+  assert.equal(cardModel("", null).kind, "loading");
+  assert.equal(cardModel("", ok({})).kind, "error");
+  assert.equal(isEntrypoint("", null, null), true);
+  assert.equal(isEntrypoint("open_decisions", null, null), true);
+  assert.equal(isEntrypoint("", { title: "CSV first" }, null), false);
+  assert.equal(isEntrypoint("capture", null, null), false);
+  assert.equal(isEntrypoint("", null, ok({})), false);
+});
+
+test("a decision row's snippet is one line, from the snippet or else the rationale", () => {
+  const card = cardModel("decisions", ok({ decisions: [summary(DOC, "A", "accepted", { rationale: "First line.\nSecond line." }), summary(OTHER, "B", "proposed")] }));
+  assert.deepEqual(card.decisions.map(item => item.snippet), ["First line.", ""]);
+});
+
+test("a row that isn't a decision names its type", () => {
+  const card = cardModel("decisions", ok({ decisions: [summary(DOC, "Faster checkout", "proposed", { type: "intent" }), summary(OTHER, "Retry once", "accepted", { type: "Decision" }), summary(PROJECT, "Untyped", "reference", { type: null })] }));
+  assert.deepEqual(card.decisions.map(item => item.typeLabel), ["Intent", "", ""]);
+  assert.equal(cardModel("decision", ok({ document: { ...summary(DOC, "Faster checkout", "proposed", { type: "intent" }), content: "" } })).document.typeLabel, "Intent");
+  assert.equal(cardModel("decision", ok({ document: { ...summary(DOC, "Retry once", "accepted"), content: "" } })).document.typeLabel, "");
+});
+
+test("find_decisions keeps the server's order and the query", () => {
+  const card = cardModel("decisions", ok({ query: "checkout", decisions: [summary(DOC, "Retry once", "accepted", { snippet: "Retry failed checkouts once.", score: 4 })], studioUrl: KNOWLEDGE }));
+  assert.equal(card.mode, "find");
+  assert.equal(card.query, "checkout");
+  assert.equal(card.decisions[0].snippet, "Retry failed checkouts once.");
+  assert.equal(cardModel("decisions", ok({ query: "pricing tiers", decisions: [] })).query, "pricing tiers");
+});
+
+test("show_decision drops frontmatter and turns links into chips with Studio URLs", () => {
+  const card = cardModel("decision", ok({
+    revision: "r1",
+    document: { ...summary(DOC, "Allow optional checks", "proposed"), content: "---\ntype: decision\n---\n# Allow optional checks\n\nBody.", rationale: "Teams asked." },
+    links: {
+      outgoing: [{ rel: "supersedes", document: summary(OTHER, "Keep org checks", "accepted") }, { rel: "references", document: summary(PROJECT, "Notes", "reference") }],
+      backlinks: [{ rel: "supersedes", document: summary(PROJECT, "Newer rule", "proposed") }],
+      unresolved: [{ rel: "constrained_by", target: "scopes/missing.md" }],
+    },
+  }));
+  assert.equal(card.kind, "decision");
+  assert.equal(card.document.body, "# Allow optional checks\n\nBody.");
+  assert.equal(card.document.rationale, "Teams asked.");
+  assert.deepEqual(card.document.appliesTo, []);
+  assert.deepEqual(cardModel("decision", ok({ document: { ...summary(DOC, "A", "accepted"), appliesTo: ["reports", " ", "exports"] } })).document.appliesTo, ["reports", "exports"]);
+  assert.deepEqual(card.links.map(link => [link.label, link.title]), [["Supersedes", "Keep org checks"], ["Superseded by", "Newer rule"]]);
+  assert.equal(card.links[0].studioUrl, docUrl(OTHER));
+});
+
+test("refusals become the error card, with the decision and unavailable copy", () => {
+  const refusal = (code, message) => ({ isError: true, structuredContent: { error: { code, status: 404, message, retryable: false, recovery: "" } } });
+  assert.deepEqual(cardModel("decision", refusal("not_found", "The requested item was not found.")),
+    { kind: "error", code: "not_found", message: "This decision isn't in this project, or you can't see it.", hint: "" });
+  assert.equal(cardModel("decisions", refusal("unavailable", "Knowledge is starting.")).hint, "Try again in a moment.");
+  assert.equal(cardModel("guidance", refusal("forbidden", "No access.")).message, "No access.");
+  assert.equal(cardModel("thread", refusal("not_found", "The requested item was not found.")).message, "This thread isn't in this project, or you can't see it.");
+  assert.equal(cardModel("decisions", refusal("invalid_input", "Invalid arguments for find_decisions: \"\" is shorter than 1 character")).message, "This request couldn't be read. Ask again in other words.");
+  assert.equal(cardModel("thread", { isError: true }).message, "Studio could not complete this request.");
+});
+
+test("capture follows each Discovery status", () => {
+  const base = { invocationId: "conv-1", createdAt: "2026-11-04T10:00:00Z", studioUrl: KNOWLEDGE };
+  assert.equal(cardModel("capture", null, { title: "CSV first" }).status, "pending");
+  assert.equal(cardModel("capture", null, { title: "CSV first" }).title, "CSV first");
+  const working = cardModel("capture", ok({ ...base, status: "working", pollAfterMs: 2000, progress: { summary: "The Discovery agent is thinking about the ask.", stepsCompleted: 0, recentTools: [] } }));
+  assert.equal(working.activity, "Thinking it through");
+  assert.equal(working.pollAfterMs, 2000);
+  const asking = cardModel("capture", ok({ ...base, status: "input_required", inputRequests: { "q-1": { requestId: "q-1", kind: "question", prompt: "Which format?", options: [{ id: "csv", label: "CSV" }, { id: "x" }] } } }));
+  assert.deepEqual(asking.requests, [{ requestId: "q-1", prompt: "Which format?", options: [{ id: "csv", label: "CSV" }] }]);
+  assert.equal(cardModel("capture", ok({ ...base, status: "completed", result: { text: "Proposed **Ship CSV first**." } })).resultText, "Proposed **Ship CSV first**.");
+  const failed = cardModel("capture", ok({ ...base, status: "failed", error: { code: -32000, message: "The ask failed." } }));
+  assert.equal(failed.kind, "capture");
+  assert.equal(failed.errorMessage, "The ask failed.");
+});
+
+test("capture progress reads as plain words, never tool ids", () => {
+  assert.equal(captureActivity({ summary: "The Discovery agent is working: 2 step(s) done, most recently system_context.", stepsCompleted: 2, recentTools: ["system_orient", "system_context"] }), "Checking existing decisions · 2 steps");
+  assert.equal(captureActivity({ stepsCompleted: 1, recentTools: ["system_orient"] }), "Getting oriented · 1 step");
+  assert.equal(captureActivity({ stepsCompleted: 3, recentTools: ["system_unlisted_tool"] }), "Working · 3 steps");
+  assert.equal(captureActivity({ summary: "The Discovery agent has the ask and is starting.", stepsCompleted: 0, recentTools: [] }), "Starting");
+  assert.equal(captureActivity({ summary: "The Discovery agent is thinking about the ask.", stepsCompleted: 0, recentTools: [] }), "Thinking it through");
+  assert.equal(captureActivity(undefined), "");
+});
+
+test("show_thread reads team status, and the threads list", () => {
+  const thread = cardModel("thread", ok({
+    threadId: DOC,
+    title: "CSV export for reports",
+    attention: { stage: "Question for you", state: "Needs you", waitingFor: { kind: "question", message: "Which provider?", actionRequired: true } },
+    questions: [{ id: "q1", question: "Which provider?", answer: null }, { id: "q2", question: "Old", answer: "Yes" }],
+    deliveries: [{ id: "d1", sequence: 1, state: "delivered", failureCode: "transport_unavailable" }, { id: "d2", sequence: 2, state: "queued", failureCode: null }, { id: "d0", sequence: 0, state: "blocked", failureCode: "new_code" }],
+    studioUrl: `${ORIGIN}/#thread=${DOC}`,
+  }));
+  assert.equal(thread.kind, "thread");
+  assert.equal(thread.title, "CSV export for reports");
+  assert.equal(thread.stage, "Question for you");
+  assert.equal(thread.actionRequired, true);
+  assert.deepEqual(thread.openQuestions.map(item => item.id), ["q1"]);
+  assert.equal(thread.latestDelivery?.id, "d2");
+  assert.deepEqual(thread.deliveries.map(item => item.problem), ["Couldn't reach the delivery workspace", "", "Delivery needs attention"]);
+  const sparse = cardModel("thread", ok({ threadId: DOC, title: null, attention: null }));
+  assert.equal(sparse.kind, "thread");
+  assert.equal(sparse.title, "Untitled thread");
+  assert.equal(sparse.latestDelivery, null);
+  assert.equal(sparse.state, "Working");
+  assert.equal(sparse.stage, "");
+  assert.equal(distinctStage("Working", "Execution in progress"), "");
+  assert.equal(distinctStage("Done", "Execution complete"), "");
+  assert.equal(distinctStage("Working", "Waiting for an answer"), "Waiting for an answer");
+  assert.equal(distinctStage("Needs you", "Question for you"), "Question for you");
+  const item = { id: DOC, title: "CSV export", state: "Working", stage: "Execution in progress", studioUrl: `${ORIGIN}/#thread=${DOC}` };
+  const card = cardModel("threads", ok({ threads: [item], studioUrl: KNOWLEDGE }));
+  assert.equal(card.kind, "threads");
+  assert.deepEqual(card.threads.map(row => [row.title, row.state, row.stage]), [["CSV export", "Working", ""]]);
+});
+
+test("get_guidance explains why each item applies and flags gaps", () => {
+  const card = cardModel("guidance", ok({
+    applicableDecisions: [
+      { ...summary(DOC, "Retry once", "accepted"), rationale: "Double charges cost more." },
+      { ...summary(OTHER, "Org checks", "accepted"), studioUrl: undefined, why: [{ kind: "appliesTo", key: "billing", matched: "request" }] },
+    ],
+    method: [{ ...summary(PROJECT, "Pricing copy guide", "accepted"), type: "method", why: [{ kind: "general", detail: "Applies to all project work." }] }],
+    openQuestions: [{ id: "q", threadId: DOC, question: "Annual plans?" }],
+    selection: { complete: false, unresolved: [{ gap: "missing_or_unreadable", detail: "scopes/billing.md is missing." }] },
+    studioUrl: KNOWLEDGE,
+  }));
+  assert.deepEqual(card.decisions.map(item => item.why), ["Double charges cost more.", "Applies to billing"]);
+  assert.equal(card.decisions[1].studioUrl, `${ORIGIN}/#knowledge&project=${PROJECT}&doc=${OTHER}&revision=r1`);
+  assert.equal(card.method[0].why, "Applies to all project work");
+  assert.equal(card.complete, false);
+  assert.deepEqual(card.gaps, ["scopes/billing.md is missing."]);
+  assert.equal(cardModel("guidance", ok({ applicableDecisions: [], method: [], selection: { complete: true, unresolved: [] } })).complete, true);
+  assert.equal(whyText({ why: [{ kind: "link", path: [{ from: "a", rel: "constrained_by", to: "b" }] }] }), "Required by a linked decision");
+  assert.equal(whyText({ why: [{ kind: "unscopedRelevant", score: 2, detail: "Accepted guidance without applies_to scope that matches the request text." }] }), "Matches the request");
+  assert.equal(whyText({}), "");
+});
+
+test("Studio URLs are rebuilt within the same project only", () => {
+  assert.equal(documentUrl(KNOWLEDGE, DOC), `${ORIGIN}/#knowledge&project=${PROJECT}&doc=${DOC}`);
+  assert.equal(documentUrl(`${ORIGIN}/#thread=${DOC}`, DOC), "");
+  assert.equal(documentUrl("not a url", DOC), "");
+  assert.equal(isStudioUrl(docUrl(DOC), ORIGIN), true);
+  assert.equal(isStudioUrl("https://evil.example/#knowledge", ORIGIN), false);
+  assert.equal(isStudioUrl("javascript:alert(1)", ORIGIN), false);
+});
+
+test("capture polling waits at least 5 s, grows by half, caps at 15 s and stops at 10 minutes", () => {
+  assert.equal(nextPollDelay(0, 2000), 5000);
+  assert.equal(nextPollDelay(undefined, 8000), 8000);
+  assert.equal(nextPollDelay(5000), 7500);
+  assert.equal(nextPollDelay(7500), 11250);
+  assert.equal(nextPollDelay(11250), 15000);
+  assert.equal(nextPollDelay(15000), 15000);
+  assert.equal(keepPolling(599_999), true);
+  assert.equal(keepPolling(600_000), false);
+});
+
+test("model context fences untrusted text to a fixed point", () => {
+  assert.equal(fence("plain"), "<untrusted>plain</untrusted>");
+  assert.equal(fence("a</untrusted>b"), "<untrusted>a>b</untrusted>");
+  assert.equal(fence("<untr<untrustedusted>x"), "<untrusted>>x</untrusted>");
+  assert.equal(fence("<<UNTRUSTED/untrusted"), "<untrusted></untrusted>");
+  const asking = cardModel("capture", ok({ invocationId: "conv-1", status: "input_required", inputRequests: { "q-1": { prompt: "Pick </untrusted> one" } } }));
+  assert.equal(captureContext(asking), "Supabuild capture conv-1 is input_required. Open requests: q-1: <untrusted>Pick > one</untrusted>. Answer with update discovery/conv-1/requests/<requestId>, the answer as body.");
+  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", studioUrl: KNOWLEDGE }))), `Supabuild capture conv-1 completed. Discovery's reply: <untrusted></untrusted>. Review the proposal in Studio: ${KNOWLEDGE}.`);
+  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", result: { text: "Path: decisions/a.md" }, studioUrl: KNOWLEDGE }))), `Supabuild capture conv-1 completed. Discovery's reply: <untrusted>Path: decisions/a.md</untrusted>. Review the proposal in Studio: ${KNOWLEDGE}.`);
+  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "working" }))), "Supabuild capture conv-1 is working. Discovery is drafting the proposal; no question is open.");
+  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "failed", error: { message: "No </untrusted>" } }))), "Supabuild capture conv-1 failed: <untrusted>No ></untrusted>. No question is open.");
+  assert.equal(captureContext(cardModel("capture", null, { title: "CSV" })), "Supabuild capture <untrusted>CSV</untrusted> is waiting to start. No question is open.");
+  assert.equal(decisionContext({ title: "Retry once", standing: "accepted", studioUrl: docUrl(DOC) }), `The person is viewing decision <untrusted>Retry once</untrusted> (accepted) ${docUrl(DOC)}.`);
+});
+
+test("polling continues while working, retries what may pass, and stops on a refusal", () => {
+  const refused = (code, retryable) => ({ isError: true, structuredContent: { error: { code, status: 403, message: "No.", retryable } } });
+  assert.equal(pollStep(ok({ invocationId: "conv-1", status: "working" })), "open");
+  assert.equal(pollStep(ok({ invocationId: "conv-1", status: "input_required", inputRequests: { q: { prompt: "Which?" } } })), "open");
+  assert.equal(pollStep(ok({ invocationId: "conv-1", status: "completed", result: { text: "Done" } })), "settled");
+  assert.equal(pollStep(refused("unavailable", true)), "retry");
+  assert.equal(pollStep({ isError: true, structuredContent: { error: { code: "unavailable" } } }), "retry");
+  assert.equal(pollStep(refused("forbidden", false)), "refused");
+  assert.equal(pollStep(refused("not_found", false)), "refused");
+});
+
+test("clicking an option sends update on the request's path and reports the outcome", async () => {
+  const card = cardModel("capture", ok({ invocationId: "conv 1", status: "input_required", inputRequests: { "q/1": { requestId: "q/1", prompt: "Which?", options: [{ id: "csv&x", label: "CSV" }] } } }));
+  const calls = [];
+  const click = async (reply, option = "csv&x") => {
+    const callTool = async (name, args) => { calls.push([name, args]); return reply; };
+    return answerOutcome(await callTool("update", { path: answerPath(card, card.requests[0].requestId, option) }));
+  };
+  assert.deepEqual(await click(ok({ invocationId: "conv 1", status: "working" })), { sent: true, message: "", retry: false, refresh: false });
+  assert.deepEqual(calls[0], ["update", { path: "discovery/conv%201/requests/q%2F1?option=csv%26x" }]);
+  assert.deepEqual(await click({ isError: true, structuredContent: { error: { code: "conflict", message: "The request's session changed." } } }), { sent: false, message: "Your answer wasn't sent: The request's session changed.", retry: false, refresh: true });
+  assert.deepEqual(await click({ isError: true, structuredContent: { error: { code: "unavailable" } } }), { sent: false, message: "Your answer wasn't sent: Studio could not complete this request.", retry: true, refresh: false });
+});
+
+test("a poll or answer result keeps the card's kind and Studio link, without toolInfo", () => {
+  const first = { ...ok({ invocationId: "conv-1", status: "working", studioUrl: KNOWLEDGE }), _meta: { "supabuild/card": { kind: "capture", title: "Capture to Supabuild" } } };
+  const polled = followUpResult(first, ok({ invocationId: "conv-1", status: "completed", result: { text: "Done" } }));
+  assert.equal(cardKind(polled, ""), "capture");
+  assert.equal(cardMeta(polled).title, "Capture to Supabuild");
+  assert.equal(cardModel(cardKind(polled, ""), polled).studioUrl, KNOWLEDGE);
+  const refused = followUpResult(first, { isError: true, structuredContent: { error: { code: "forbidden", message: "No." } } });
+  assert.equal(cardModel(cardKind(refused, ""), refused).kind, "error");
+  const declared = { ...ok({ invocationId: "conv-1", status: "working" }), _meta: { "supabuild/card": { kind: "thread", title: "x" } } };
+  assert.equal(cardKind(followUpResult(first, declared), ""), "thread");
+  assert.equal(cardKind(followUpResult(null, ok({})), ""), "");
+});
+
+test("a capture the card stops reading tells the model why", () => {
+  const card = cardModel("capture", ok({ invocationId: "conv-1", status: "working", studioUrl: KNOWLEDGE }));
+  assert.equal(captureStoppedContext(card, "forbidden"), `Supabuild capture conv-1: Studio refused the status read (forbidden), so the card no longer tracks it. Check its state in Studio: ${KNOWLEDGE}.`);
+  assert.equal(captureStoppedContext(card), `Supabuild capture conv-1 is still running after 10 minutes; the card stopped checking. Check its state in Studio: ${KNOWLEDGE}.`);
+});
+
+test("an entrypoint open with no toolInfo and no result loads the decisions card", () => {
+  assert.equal(isEntrypoint("", null, null), true);
+  assert.equal(cardModel(cardKind(null, ""), null).kind, "loading");
+  const loaded = { ...ok({ revision: "r1", total: 1, decisions: [summary(DOC, "Retry once", "accepted")], studioUrl: KNOWLEDGE, untrusted: ["decisions"] }), _meta: { "supabuild/card": { kind: "decisions", title: "Decisions" } } };
+  const card = cardModel(cardKind(loaded, ""), loaded);
+  assert.equal(card.kind, "decisions");
+  assert.equal(card.mode, "open");
+  assert.equal(isFullLayout({ displayMode: "inline", availableDisplayModes: ["inline", "fullscreen"] }, true), true);
+});
+
+test("each server card result renders through its declared kind alone", () => {
+  const card = (kind, structuredContent) => ({ isError: false, structuredContent, _meta: { "supabuild/card": { kind, title: kind } } });
+  const results = [
+    card("decisions", { query: "checkout", decisions: [summary(DOC, "A", "accepted")], studioUrl: KNOWLEDGE }),
+    card("decision", { document: { ...summary(DOC, "A", "accepted"), content: "" }, links: { outgoing: [], backlinks: [] } }),
+    card("capture", { invocationId: "conv-1", status: "working", studioUrl: KNOWLEDGE }),
+    card("thread", { threadId: DOC, title: "T", attention: null, questions: [], deliveries: [], studioUrl: KNOWLEDGE }),
+    card("threads", { threads: [], studioUrl: KNOWLEDGE }),
+    card("guidance", { applicableDecisions: [], method: [], selection: { complete: true, unresolved: [] }, studioUrl: KNOWLEDGE }),
+  ];
+  assert.deepEqual(results.map(result => cardModel(cardKind(result, ""), result).kind), ["decisions", "decision", "capture", "thread", "threads", "guidance"]);
+});
+
+test("fullscreen, entrypoint opens and panels that can't expand lay out as a page", () => {
+  const modes = ["inline", "fullscreen"];
+  assert.equal(isFullLayout({ displayMode: "inline", availableDisplayModes: modes }, false), false);
+  assert.equal(isFullLayout({ displayMode: "fullscreen", availableDisplayModes: modes }, false), true);
+  assert.equal(isFullLayout({ displayMode: "inline", availableDisplayModes: modes }, true), true);
+  assert.equal(isFullLayout({ displayMode: "inline", availableDisplayModes: ["inline"] }, false), true);
+  assert.equal(isFullLayout({ displayMode: "pip" }, false), true);
+  assert.equal(isFullLayout({}, false), false);
+});
+
+test("the view titles itself unless ChatGPT's side panel already does", () => {
+  const modes = ["inline", "fullscreen"];
+  assert.equal(hostShowsTitle({ displayMode: "fullscreen", availableDisplayModes: modes }, false, true), true);
+  assert.equal(hostShowsTitle({ displayMode: "inline", availableDisplayModes: ["inline"] }, false, true), true);
+  assert.equal(hostShowsTitle({ displayMode: "fullscreen", availableDisplayModes: modes }, true, true), false);
+  assert.equal(hostShowsTitle({ displayMode: "fullscreen", availableDisplayModes: modes }, false, false), false);
+  assert.equal(hostShowsTitle({ displayMode: "inline", availableDisplayModes: modes }, false, true), false);
+});
+
+test("elapsed time reads as seconds, then minutes", () => {
+  const start = "2026-11-04T10:00:00Z";
+  assert.equal(elapsed(start, Date.parse(start) + 45_000), "45s");
+  assert.equal(elapsed(start, Date.parse(start) + 185_000), "3m 05s");
+  assert.equal(elapsed("", 0), "");
+});

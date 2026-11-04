@@ -74,6 +74,39 @@ class PublicationTests(unittest.TestCase):
         for target in self.event['targets'].values():
             target['manifest']['sha256'] = 'c' * 64
 
+    def test_private_target_metadata_is_mirrored_only_after_verification(self):
+        target = 'kubernetes-linux-x86_64'
+        selected = self.manifest['tracks']['developer-preview']
+        value = {'components': {name: {
+            'image': selected['components'][name]['artifacts'][target]['uri'].removeprefix('oci://'),
+            'version': selected['components'][name]['version'],
+            'source_commit': selected['components'][name]['source_commit'],
+        } for name in selected['targets'][target]['components']}}
+        data = json.dumps(value).encode()
+        pin = selected['targets'][target]['manifest']
+        pin.update(uri='https://github.com/gethamster/oss-system/releases/download/v1/target.json',
+                   bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'download.json'
+            source.write_bytes(data)
+            storage = mock.Mock()
+            def verify(destination, **kwargs):
+                proposal.verify_targets(self.manifest, {'targets': {target: {}}}, tracks,
+                    native_release, None, Path(directory) / destination, **kwargs)
+            for name in ('read-only', 'publish', 'corrupt'):
+                (Path(directory) / name).mkdir()
+            with mock.patch.object(proposal, 'fetch_event', return_value=source):
+                verify('read-only')
+                storage.immutable.assert_not_called()
+                verify('publish', metadata_store=storage)
+                storage.immutable.assert_called_once_with(source,
+                    'gs://test-system-artifacts/releases/metadata/' + pin['sha256'] + '.json')
+                storage.reset_mock()
+                source.write_bytes(data + b'corrupt')
+                with self.assertRaisesRegex(ValueError, 'immutable pin'):
+                    verify('corrupt', metadata_store=storage)
+                storage.immutable.assert_not_called()
+
     def test_changes_one_component_and_only_preview(self):
         updated = proposal.propose(self.manifest, self.event, tracks)
         self.assertEqual(updated['tracks']['general-release'], self.manifest['tracks']['general-release'])
@@ -761,6 +794,37 @@ class SmokeWorkflowTests(unittest.TestCase):
         self.assertEqual(receipt['workflow_run_id'],123)
         self.assertEqual(set(receipt['targets']),self.rollout.track_smoke.required_targets(self.entry))
         self.assertTrue(all('feature-defaults' in value['checks'] for value in receipt['targets'].values()))
+
+    def test_tenant_baseline_is_smoked_before_staging_and_reused_after_enrollment(self):
+        result = dict(stage='developer-preview', digest=self.digest, candidate={})
+        events = []
+        def run(*args):
+            if 'sign-candidate' in args:
+                Path(args[args.index('--envelope') + 1]).write_bytes(b'signed baseline')
+            self.assertIn('--tenant-only', args)
+        def invoke():
+            return automation.stage_tenant_baseline(result, self.payload, self.directory/'key.pem',
+                ROOT/'scripts', self.directory, 'a'*40, 'gethamster/oss-system', self.rollout, self.storage)
+        with mock.patch.object(automation, 'run', side_effect=run) as commands, \
+                mock.patch.object(self.rollout, 'verify', return_value=self.manifest), \
+                mock.patch.object(self.rollout, 'snapshot'), \
+                mock.patch.object(automation, 'smoke_candidate', side_effect=lambda *args: events.append('smoke')) as smoke, \
+                mock.patch.object(automation.release_production_tests, 'retry_mutation',
+                                  side_effect=lambda *args, **kwargs: events.append('stage') or {'baseline_repair': {'tenant_only': True}}) as stage:
+            self.assertTrue(invoke()['candidate']['baseline_repair']['tenant_only'])
+            self.assertEqual(events, ['smoke', 'stage'])
+            self.assertTrue(stage.call_args.kwargs['tenant_only'])
+            smoke.side_effect = ValueError('smoke failed')
+            stage.reset_mock()
+            with self.assertRaisesRegex(ValueError, 'smoke failed'):
+                invoke()
+            stage.assert_not_called()
+            for record in ({'baseline_repair': {'tenant_only': True}},
+                           {'production_test': {'stages': {'developer-preview': {}}}}):
+                result['candidate'] = record
+                commands.reset_mock()
+                self.assertIs(invoke(), result)
+                commands.assert_not_called()
 
     def test_missing_test_wrong_resolution_or_untrusted_workflow_cannot_attest(self):
         for mutation in ('zero-tests','wrong-digest','wrong-head','wrong-ref','missing-root','wrong-source'):

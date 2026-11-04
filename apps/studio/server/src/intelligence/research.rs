@@ -38,6 +38,30 @@ enum Location {
 fn unavailable() -> AppError {
     AppError::Unavailable("Research source is not configured or is unavailable.".into())
 }
+/// Files of the operator-approved repository sources attached to one project, for
+/// vocabulary bootstrap: a team that keeps its glossary as code gets it read as
+/// high-trust evidence. Content never supplies authority; it is evidence only.
+pub(crate) fn project_repository_files(org: Uuid, project: Uuid) -> Vec<(String, String)> {
+    let Ok(sources) = configured() else {
+        return Vec::new();
+    };
+    sources
+        .iter()
+        .filter(|s| s.organization_id == org && s.resource_id == project)
+        .filter_map(|s| match &s.location {
+            Location::Repository { root, files } => {
+                repository::read_all(root, files).ok().map(|read| {
+                    read.into_iter()
+                        .map(|(f, c)| (format!("research:{}/{f}", s.id), c))
+                        .collect::<Vec<_>>()
+                })
+            }
+            Location::Public { .. } => None,
+        })
+        .flatten()
+        .collect()
+}
+
 fn configured() -> AppResult<Vec<Source>> {
     let raw = studio_core::env::var("STUDIO_RESEARCH_SOURCES_JSON").unwrap_or_else(|_| "[]".into());
     if raw.len() > 128 * 1024 {

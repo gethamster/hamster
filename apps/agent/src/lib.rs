@@ -51,6 +51,7 @@ pub mod minion;
 pub mod minion_owner;
 pub mod system_relay;
 pub mod validation;
+pub mod vocabulary;
 
 pub mod telemetry;
 

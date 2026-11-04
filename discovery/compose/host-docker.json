@@ -8,7 +8,6 @@
       "networks": {
         "control": {
           "aliases": [
-            "discover-runs",
             "discover.system.svc.cluster.local"
           ]
         }
@@ -17,16 +16,6 @@
         "sh.horde.installation": "$SCOPE"
       },
       "volumes": [
-        {
-          "type": "volume",
-          "source": "discover-data",
-          "target": "/data"
-        },
-        {
-          "type": "volume",
-          "source": "runs-data",
-          "target": "/runs"
-        },
         {
           "type": "bind",
           "source": "$NATIVE_STATE_ROOT",
@@ -45,24 +34,6 @@
         },
         {
           "type": "bind",
-          "source": "$STATE/config/discover.env",
-          "target": "/private/discover.env",
-          "read_only": true
-        },
-        {
-          "type": "bind",
-          "source": "$STATE/config/discover-provider.env",
-          "target": "/private/discover-provider.env",
-          "read_only": true
-        },
-        {
-          "type": "bind",
-          "source": "$STATE/config/discover-runs.env",
-          "target": "/private/discover-runs.env",
-          "read_only": true
-        },
-        {
-          "type": "bind",
           "source": "$STATE/config/native-agent.env",
           "target": "/private/native-agent.env",
           "read_only": true
@@ -74,8 +45,6 @@
         }
       ],
       "ports": [
-        "127.0.0.1:$PORT:0:3000",
-        "127.0.0.1:$PORT:1:8080",
         "127.0.0.1:$NATIVE_PORT:17510"
       ],
       "entrypoint": [

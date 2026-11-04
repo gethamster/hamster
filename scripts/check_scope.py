@@ -28,8 +28,13 @@ JOBS = (
 RELEASE_PATHS = frozenset({
     'distribution/tracks.json',
     'distribution/install.sh',
+    'docs/release-tracks.md',
     '.github/workflows/release-tracks.yml',
     'scripts/release-track-automation.py',
+    'scripts/update-release-tracks.py',
+    'scripts/test_release_test_manager.py',
+    'scripts/release-public-smoke.mjs',
+    'scripts/release-public-smoke.test.mjs',
     'scripts/update-release-tracks-test.py',
     'scripts/release_production_tests.py',
     'scripts/release_production_tests_test.py',
@@ -147,7 +152,7 @@ def classify(paths, event_name, base_sha):
             continue
         if path in RELEASE_PATHS:
             release_tools = True
-        if full or ignored(path):
+        if full or path in RELEASE_PATHS or ignored(path):
             continue
         jobs = affected(path)
         if not jobs:

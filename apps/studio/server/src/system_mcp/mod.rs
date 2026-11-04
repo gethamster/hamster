@@ -22,8 +22,9 @@ use serde_json::json;
 use std::sync::Arc;
 
 mod capabilities;
+mod chatgpt;
 pub mod events;
-mod links;
+pub(crate) mod links;
 mod server;
 mod tools;
 
@@ -41,6 +42,7 @@ struct Access {
 }
 
 pub fn router(state: AppState) -> Router<AppState> {
+    let assets = chatgpt::assets(&state.config.web_dir);
     Router::new()
         .route_service("/mcp", service(state.clone()))
         // Inside authentication: only verified requests are buffered for the rewrite.
@@ -49,6 +51,8 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route(METADATA_PATH, get(metadata))
         // RFC 9728 places `/mcp`'s metadata at METADATA_PATH; some clients probe the root.
         .route(ROOT_METADATA_PATH, get(metadata))
+        // The ChatGPT view's static files; a missing one is a 404, never the web app.
+        .merge(assets)
 }
 
 /// No server sessions: every tool is one request, answered as JSON unless a handler streams
@@ -162,7 +166,7 @@ fn unauthorized(state: &AppState, invalid_token: bool) -> Response {
 async fn metadata(State(state): State<AppState>) -> Response {
     let mut response = Json(json!({
         "resource": state.config.agent_mcp_url(),
-        "authorization_servers": [state.config.public_origin.trim_end_matches('/')],
+        "authorization_servers": [state.config.origin()],
         "scopes_supported": [SCOPE],
     }))
     .into_response();

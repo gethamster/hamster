@@ -21,8 +21,8 @@ def elf(machine=62):
 class ProducerTests(unittest.TestCase):
     def reference(self):
         return {"completeSystem": True, "profile": {"artifacts": {
-            "agent": {"sourceCommit": "b" * 40}, "runs": {"sourceCommit": "c" * 40},
-            "horde": {"sourceCommit": "d" * 40}}}}
+            "agent": {"sourceCommit": "b" * 40}, "signals": {"sourceCommit": "c" * 40},
+            "walgit": {"sourceCommit": "d" * 40}, "horde": {"sourceCommit": "a" * 40}}}}
 
     def test_explicit_python_launcher_does_not_require_executable_mode(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -50,10 +50,11 @@ class ProducerTests(unittest.TestCase):
     def test_plan_keeps_published_owner_pins_and_only_explicit_overrides(self):
         catalog = self.reference()
         before = json.dumps(catalog, sort_keys=True)
-        plan = producer.build_plan(catalog, PIN, "e" * 40)
+        plan = producer.build_plan(catalog, PIN, {"signals": "e" * 40})
         self.assertEqual(plan["components"]["agent"]["sourceCommit"], PIN)
-        self.assertEqual(plan["components"]["runs"]["sourceCommit"], "e" * 40)
-        self.assertEqual(plan["components"]["horde"]["sourceCommit"], "d" * 40)
+        self.assertEqual(plan["components"]["signals"]["sourceCommit"], "e" * 40)
+        self.assertEqual(plan["components"]["walgit"]["sourceCommit"], "d" * 40)
+        self.assertNotIn("horde", plan["components"])
         self.assertEqual(before, json.dumps(catalog, sort_keys=True))
 
     def test_plan_preserves_exact_local_agent_model_configuration(self):
@@ -80,9 +81,9 @@ class ProducerTests(unittest.TestCase):
             root = Path(temp) / "payload"
             root.mkdir()
             (root / "bin").write_bytes(elf())
-            plan = {"components": {"horde": {"sourceCommit": PIN}}}
+            plan = {"components": {"signals": {"sourceCommit": PIN}}}
             with self.assertRaises(ValueError):
-                producer.record_payload(plan, "horde", root, Path(temp) / "receipt.json",
+                producer.record_payload(plan, "signals", root, Path(temp) / "receipt.json",
                                         [{"sha256": "f" * 64, "bytes": 1}])
 
     def test_every_elf_is_checked_and_symlinks_are_rejected(self):

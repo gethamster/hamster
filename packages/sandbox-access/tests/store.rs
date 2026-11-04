@@ -1,7 +1,7 @@
 use std::fs;
 use system_sandbox_access::{
     config::tenant_name,
-    store::{Registration, Store},
+    store::{Binding, Registration, Store},
 };
 
 #[test]
@@ -179,4 +179,42 @@ fn stored_authority_field_migrates_without_changing_tenant_or_principal() {
         "retained public trust"
     );
     assert!(canonical["tenant-a"].get("legacy_ca_pem").is_none());
+}
+
+#[test]
+fn purge_deleted_drops_a_stranded_binding_and_tombstones_do_not_count_toward_capacity() {
+    let directory = tempfile::tempdir().expect("valid test fixture");
+    let store = Store::open(directory.path()).expect("valid test fixture");
+    store
+        .publish(store.prepare("tenant-a").expect("valid test fixture"))
+        .expect("valid test fixture");
+    let mut records: std::collections::BTreeMap<_, _> = (1..1000)
+        .map(|index| {
+            let tenant = format!("tenant-{index}");
+            let binding = Binding::for_tenant(&tenant).expect("valid test fixture");
+            (tenant, binding)
+        })
+        .collect();
+    records.insert(
+        "tenant-a".to_owned(),
+        store
+            .binding("tenant-a")
+            .expect("valid test fixture")
+            .expect("valid test fixture"),
+    );
+    let path = directory.path().join("bindings.json");
+    let full = serde_json::to_vec(&records).expect("valid test fixture");
+    fs::write(&path, &full).expect("valid test fixture");
+    assert!(store.prepare("tenant-new").is_err());
+    // Tombstone landed but the bindings rewrite was lost.
+    store.remove("tenant-a").expect("valid test fixture");
+    fs::write(&path, &full).expect("valid test fixture");
+    assert!(store.prepare("tenant-new").is_ok());
+    store.purge_deleted("tenant-a").expect("valid test fixture");
+    let stored: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).expect("valid test fixture"))
+            .expect("valid test fixture");
+    assert!(stored.get("tenant-a").is_none());
+    assert_eq!(stored.as_object().expect("valid test fixture").len(), 999);
+    assert!(store.prepare("tenant-a").is_err());
 }

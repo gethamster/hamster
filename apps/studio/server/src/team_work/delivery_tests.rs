@@ -228,6 +228,30 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         external(&state, &grant, "team.retry", &retry2).await,
         Err(AppError::Conflict(_))
     ));
+    // Completed work stays completed: a late retry cannot re-queue it.
+    sqlx::query("UPDATE team_deliveries SET state='exhausted' WHERE id=$1")
+        .bind(first)
+        .execute(pool)
+        .await?;
+    sqlx::query("UPDATE team_work SET state='completed' WHERE thread_id=$1")
+        .bind(threads[0])
+        .execute(pool)
+        .await?;
+    let late = json!({"threadId":threads[0],"deliveryId":first,"operationId":"retry-late"});
+    assert!(matches!(
+        external(&state, &grant, "team.retry", &late).await,
+        Err(AppError::Conflict(_))
+    ));
+    let (work_state, delivery_state): (String, String) = sqlx::query_as(
+        "SELECT w.state,d.state FROM team_work w JOIN team_deliveries d ON d.thread_id=w.thread_id WHERE d.id=$1",
+    )
+    .bind(first)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(
+        (work_state.as_str(), delivery_state.as_str()),
+        ("completed", "exhausted")
+    );
     // Failed work: only its latest delivery is retried, on a new session.
     sqlx::query("UPDATE team_deliveries SET state='delivered' WHERE thread_id=$1")
         .bind(threads[0])
