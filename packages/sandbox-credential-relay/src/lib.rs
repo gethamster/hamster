@@ -243,10 +243,6 @@ impl credential_driver_server::CredentialDriver for Relay {
         }
         let mut values = HashMap::new();
         let mut total_bytes = 0;
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| Status::internal("clock unavailable"))?
-            .as_secs();
         for ((workspace, provider), keys) in groups {
             let returned = self
                 .source
@@ -262,17 +258,7 @@ impl credential_driver_server::CredentialDriver for Relay {
                         "credential response exceeds its bound",
                     ));
                 }
-                if let Some(expiry) = &value.expiration_time {
-                    if expiry.nanos < 0
-                        || expiry.nanos >= 1_000_000_000
-                        || expiry.seconds < 0
-                        || (expiry.seconds as u64) < now.saturating_add(self.lifetime)
-                    {
-                        return Err(Status::failed_precondition(
-                            "primary credential has insufficient lifetime",
-                        ));
-                    }
-                }
+                validate_lifetime(&value, self.lifetime)?;
                 values.insert((workspace.clone(), provider.clone(), key), value);
             }
         }
@@ -283,6 +269,7 @@ impl credential_driver_server::CredentialDriver for Relay {
             let value = values
                 .get(&(record.workspace, record.provider, record.key))
                 .ok_or_else(|| Status::data_loss("missing resolved reference"))?;
+            validate_lifetime(value, self.lifetime)?;
             credentials.push(ResolvedCredential {
                 request_id: request.request_id.clone(),
                 value: value.value.clone(),
@@ -299,6 +286,27 @@ impl credential_driver_server::CredentialDriver for Relay {
             "credential references cannot be enumerated",
         ))
     }
+}
+
+fn validate_lifetime(
+    value: &proto::openshell::v1::ProviderCredentialValue,
+    lifetime: u64,
+) -> Result<(), Status> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| Status::internal("clock unavailable"))?
+        .as_secs();
+    if let Some(expiry) = &value.expiration_time
+        && (expiry.nanos < 0
+            || expiry.nanos >= 1_000_000_000
+            || expiry.seconds < 0
+            || (expiry.seconds as u64) < now.saturating_add(lifetime))
+    {
+        return Err(Status::failed_precondition(
+            "primary credential has insufficient lifetime",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
