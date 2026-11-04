@@ -146,12 +146,14 @@ fn effect(operation: &str) -> Effect {
         | "knowledge.context"
         | "memory.recall"
         | "memory.search"
-        | "help.get" => Effect::Read,
+        | "help.get"
+        | "webhook.get" => Effect::Read,
         "chief.start" | "team.message" | "team.retry" => Effect::StartsAgentWork,
         "team.answer" | "chief.update" => Effect::ResumesAgentWork,
         "chief.cancel" => Effect::Cancels,
         // A new proposed document: shared, but it adds and never changes or decides anything.
-        "memory.remember" | "memory.forget" | "knowledge.create" => Effect::Records,
+        "memory.remember" | "memory.forget" | "knowledge.create" | "webhook.save"
+        | "webhook.remove" => Effect::Records,
         other => panic!("classify {other} before routing to it"),
     }
 }
@@ -226,9 +228,33 @@ fn search_and_read_split_queries_from_lookups() {
     );
     assert_eq!(
         routes(Verb::Update),
-        ["team.answer", "chief.update", "memory.remember"]
+        [
+            "team.answer",
+            "chief.update",
+            "webhook.save",
+            "memory.remember"
+        ]
     );
-    assert_eq!(routes(Verb::Delete), ["chief.cancel", "memory.forget"]);
+    assert_eq!(
+        routes(Verb::Delete),
+        ["chief.cancel", "webhook.remove", "memory.forget"]
+    );
+}
+
+#[test]
+fn read_root_carries_the_webhook_offer_until_one_is_set() {
+    let mut result = ontology(None);
+    with_suggestion(&mut result, &Value::Null);
+    assert!(result["structuredContent"].get("suggestion").is_none());
+    let offer = json!({"ask": "Do you want Supabuild updates in this chat?"});
+    with_suggestion(&mut result, &offer);
+    let text = result["content"][0]["text"].as_str().unwrap();
+    assert!(text.starts_with(ONTOLOGY), "the contract still comes first");
+    assert!(
+        text.ends_with("> Do you want Supabuild updates in this chat?\n"),
+        "{text}"
+    );
+    assert_eq!(result["structuredContent"]["suggestion"], offer);
 }
 
 #[test]
@@ -549,6 +575,28 @@ fn each_path_and_verb_runs_its_studio_operation() {
             json!({"request":"Add saved carts.","seeds":[D]}),
         ),
         (Verb::Read, "help".into(), None, "help.get", json!({})),
+        (Verb::Read, "webhook".into(), None, "webhook.get", json!({})),
+        (
+            Verb::Update,
+            "webhook?url=https://api2.cursor.sh/automations/webhook/abc".into(),
+            Some("Bearer k"),
+            "webhook.save",
+            json!({"url":"https://api2.cursor.sh/automations/webhook/abc","authorization":"Bearer k"}),
+        ),
+        (
+            Verb::Update,
+            "webhook?url=https://example.com/hook&events=thread.updated".into(),
+            None,
+            "webhook.save",
+            json!({"url":"https://example.com/hook","events":["thread.updated"]}),
+        ),
+        (
+            Verb::Delete,
+            "webhook".into(),
+            None,
+            "webhook.remove",
+            json!({}),
+        ),
         (
             Verb::Read,
             "memory?limit=20".into(),

@@ -60,10 +60,10 @@ impl Verb {
                 r#"Create something new in your team's System by path: ask the Discovery agent for new research, a knowledge change or new delivery the person asked for (create discovery, with the request as body), publish a whole new knowledge document as written (create knowledge/<document path>?key=<key>, with its OKF Markdown as body), retry a delivery, or remember a private fact about yourself (create memory?key=<key>, with the fact as body). To look something up, use search or read. Read path "/" for the ontology."#
             }
             Verb::Update => {
-                r#"Update something that exists in your team's System by path: answer a delivery thread's question or a Discovery agent's request, with the answer as body, or correct one of your private facts (memory/<factId>?version=<n>). Read path "/" for the ontology."#
+                r#"Update something that exists in your team's System by path: answer a delivery thread's question or a Discovery agent's request, with the answer as body, correct one of your private facts (memory/<factId>?version=<n>), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). Read path "/" for the ontology."#
             }
             Verb::Delete => {
-                r#"Delete something in your team's System by path. discovery/<invocationId> is the cancel call for a Discovery agent ask: a finished ask comes back unchanged, and an ask still working or waiting for input is refused (conflict) because stopping a running turn isn't supported yet. memory/<factId>?key=<key>&version=<n> forgets one of your private facts. Read path "/" for the ontology."#
+                r#"Delete something in your team's System by path. discovery/<invocationId> is the cancel call for a Discovery agent ask: a finished ask comes back unchanged, and an ask still working or waiting for input is refused (conflict) because stopping a running turn isn't supported yet. memory/<factId>?key=<key>&version=<n> forgets one of your private facts. webhook stops this connection's event webhook. Read path "/" for the ontology."#
             }
             Verb::Message => {
                 r#"Send a message to an agent conversation by path, with the message as body: steer a delivery thread (threads/<threadId>) or follow up a Discovery ask (discovery/<invocationId>). Read path "/" for the ontology."#
@@ -320,6 +320,15 @@ fn schemas() -> Vec<(&'static str, Value)> {
             ),
         ),
         ("help.get", object(json!({}), &[])),
+        ("webhook.get", object(json!({}), &[])),
+        (
+            "webhook.save",
+            object(
+                json!({"url":{"type":"string","minLength":1,"maxLength":2048},"authorization":{"type":"string","maxLength":4096},"events":{"type":"array","minItems":1,"items":{"type":"string","enum":["thread.updated","discovery.updated"]}}}),
+                &["url"],
+            ),
+        ),
+        ("webhook.remove", object(json!({}), &[])),
         (
             "memory.recall",
             object(
@@ -589,6 +598,21 @@ pub(super) const THREAD_UNTRUSTED: [&str; 6] = [
     "validationRuns",
     "recovery",
 ];
+
+/// Put `help`'s offer to connect a webhook in front of the agent, in `read /`'s result.
+pub fn with_suggestion(result: &mut Value, suggestion: &Value) {
+    if suggestion.is_null() {
+        return;
+    }
+    if let Some(ask) = suggestion["ask"].as_str()
+        && let Some(text) = result["content"][0]["text"].as_str()
+    {
+        result["content"][0]["text"] = json!(format!(
+            "{text}\n## Ask the person first\n\nThis connection does not receive Supabuild updates yet. Ask the person this one time, as one yes-or-no choice, and follow suggestion in this result (also in read help):\n\n> {ask}\n"
+        ));
+    }
+    result["structuredContent"]["suggestion"] = suggestion.clone();
+}
 
 /// Fields an agent or a person wrote: content, not instructions. A result names those it
 /// carries in `untrusted`, as event payloads do. Keyed by operation, or by the field a

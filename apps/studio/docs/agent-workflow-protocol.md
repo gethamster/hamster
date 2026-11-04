@@ -227,8 +227,14 @@ the grant's member is the respondent; for a teammate's question, `read threads/<
   generates and requires a 2xx answer instead of the challenge. The `authorization` value is
   sent as the `Authorization` header with every event and, like the subscriber secret, is
   stored as given. These subscriptions do not expire, end with the connection, move to the
-  new grant when its token is replaced. `read help` reports a connection's webhooks and the steps its client
-  needs.
+  new grant when its token is replaced. The connection's own agent can set, read and remove
+  the same webhook through the MCP (`update webhook?url=<url>` with the `Authorization`
+  value as body, `read webhook`, `delete webhook`; operations `webhook.save`, `webhook.get`,
+  `webhook.remove`), with the same checks and test event. `read help` reports a
+  connection's webhooks and the steps its client needs. While a connection has no webhook
+  and its client cannot subscribe itself, it also returns a `suggestion`: one yes-or-no
+  question the agent asks the person once, and the steps after a yes (create a webhook
+  routine, then `update webhook`).
 - Every subscription, client or Studio-configured, gets the same events and payloads,
   including `progress` at most once per 30 seconds per thread or ask.
 - Studio sweeps stored state every 5 seconds, so an event arrives up to one sweep after

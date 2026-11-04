@@ -575,6 +575,8 @@ async fn crud_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
         json!({"revision":null,"types":[],"complete":true}),
         "{root}"
     );
+    // A new connection with no webhook asks the person to connect one, in its first call.
+    assert!(structured(&root)["suggestion"]["ask"].is_string(), "{root}");
     let found = call(&owner, "search", json!({"path":"knowledge?q=checkout"})).await?;
     assert_eq!(found["isError"], false, "{found}");
     assert_eq!(
