@@ -28,4 +28,3 @@ test("multiple knowledge statuses query the selected union and merge ranked resu
   const results=mergeKnowledgeResults([{results:[{id:"a",score:1}]},{results:[{id:"b",score:3},{id:"a",score:1}]}],true);
   assert.deepEqual(results.map(item=>item.id),["b","a"]);
 });
-

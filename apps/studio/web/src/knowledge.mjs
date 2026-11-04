@@ -42,4 +42,3 @@ export function mergeKnowledgeResults(responses, search) {
   const items = [...new Map(responses.flatMap(value => value.results ?? value.documents ?? []).map(item => [item.id, item])).values()];
   return search ? items.sort((a, b) => (b.score ?? 0) - (a.score ?? 0)) : items;
 }
-
