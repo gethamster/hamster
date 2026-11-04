@@ -71,11 +71,15 @@ impl Client {
     }
 
     pub(super) async fn get(&self, resource: &str) -> AppResult<Value> {
+        self.get_segments(&[resource]).await
+    }
+
+    pub(super) async fn get_segments(&self, segments: &[&str]) -> AppResult<Value> {
         let mut endpoint = self.endpoint.clone();
         endpoint
             .path_segments_mut()
             .map_err(|_| unavailable())?
-            .push(resource);
+            .extend(segments);
         let mut response = self
             .http
             .get(endpoint)
