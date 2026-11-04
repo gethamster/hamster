@@ -49,11 +49,13 @@ from personal Settings without changing their identity or history. See
 Older published distributions retain their prior behavior until upgraded to a
 distribution containing this feature.
 
-Model credentials are optional for installation. Without model access, the agent
-starts in setup-required mode and AI execution stays unavailable. Delivery
-account setup is deferred. To enable the packaged provider, supply its authorized
-model access in private configuration and rerun installation with the exact
-reviewed catalog:
+Installation and initial setup require no model credential file. Inference is
+configured separately through the supported provider and authentication method
+for the selected runtime. Without model access, the agent reports setup required
+and AI execution stays unavailable; Delivery account enrollment is deferred.
+
+For retained packages that use an explicit ChatGPT access file, the following is
+an optional configuration example, not an installation prerequisite:
 
 ```sh
 system install --release-dir /private/path/reviewed-release --config /private/path/system.json
@@ -88,8 +90,8 @@ Optional Google sign-in needs `STUDIO_GOOGLE_CLIENT_ID`,
 `STUDIO_GOOGLE_CLIENT_SECRET`, and an explicitly authorized Google subject
 (`STUDIO_BOOTSTRAP_SUBJECT` for the bootstrap owner). Register Studio's
 `/auth/callback` URL with that client. Hosted and tenant profiles retain their
-required identity policy. The selected artifact declares its execution profile; supply its credentials
-privately. Installation does not copy ambient login sessions or invent provider
+required identity policy. The selected artifact declares its execution profile;
+configure model access separately when needed. Installation does not copy ambient login sessions or invent provider
 credentials. Acceptance and release remain explicit user decisions.
 Studio creates the owning workspace on the first successful authorized sign-in.
 In Studio, add a project by selecting one of the installed repositories, then

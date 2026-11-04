@@ -6,6 +6,7 @@ pub mod cloud_install;
 pub mod cluster;
 pub mod component_catalog;
 pub mod dev;
+mod download_progress;
 pub mod faults;
 pub mod git_setup;
 pub mod host_update;

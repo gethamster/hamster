@@ -206,8 +206,11 @@ impl Storage for MetadataStorage {
             response.content_length().is_none_or(|n| n <= limit),
             "storage object exceeds declared limit"
         );
-        let n = std::io::copy(&mut response.take(limit.saturating_add(1)), output)?;
+        let mut progress =
+            crate::download_progress::DownloadProgress::new(output, key, response.content_length());
+        let n = std::io::copy(&mut response.take(limit.saturating_add(1)), &mut progress)?;
         ensure!(n <= limit, "storage object exceeds declared limit");
+        progress.finish()?;
         Ok(true)
     }
     fn report(&self, bucket: &str, key: &str, bytes: &[u8]) -> Result<()> {

@@ -291,11 +291,19 @@ impl GithubStorage {
             "--output",
             "-",
         ]);
-        let count = run(&mut command, limit, download_timeout(record.size), output)?;
+        let mut progress =
+            crate::download_progress::DownloadProgress::new(output, asset, Some(record.size));
+        let count = run(
+            &mut command,
+            limit,
+            download_timeout(record.size),
+            &mut progress,
+        )?;
         ensure!(
             count == record.size,
             "release asset size changed during download"
         );
+        progress.finish()?;
         Ok(true)
     }
 }
