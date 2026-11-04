@@ -237,6 +237,9 @@ fn registered_kind(name: &str) -> &'static str {
         "openai"
     } else if has("claude") || has("anthropic") {
         "claude"
+    } else if has("cursor") {
+        // Cursor agents, Grok Bot among them, register as Cursor.
+        "cursor"
     } else {
         "other"
     }
@@ -260,6 +263,11 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
             "Grok does not subscribe to events itself. In Grok, create a routine with a webhook trigger and copy its URL and token.",
             studio,
             "Tell the routine what to do with each event: tell the person data.summary, then make the System call in data.next once they answer.",
+        ],
+        "cursor" => vec![
+            "This client (Cursor agents, Grok Bot among them) does not subscribe to events itself. Create a Cursor automation with a webhook trigger and copy its URL (https://api2.cursor.sh/automations/webhook/...) and its secret.",
+            "In Studio, open Settings > Agents, choose this connection's Webhook, paste the automation URL and the Authorization value it expects (usually Bearer <secret>), choose events, and save. Studio sends a test event first, so the automation must answer it with 2xx.",
+            "Tell the automation what to do with each event: tell the person data.summary, then make the System call in data.next once they answer.",
         ],
         _ => vec![
             "If this client supports MCP Events, it can subscribe itself (events/list, events/subscribe).",
@@ -289,6 +297,7 @@ mod tests {
             ("ChatGPT", "openai"),
             ("Claude Desktop", "claude"),
             ("Grokky Tools", "other"),
+            ("Cursor", "cursor"),
             ("", "other"),
         ] {
             assert_eq!(super::registered_kind(name), kind, "{name}");

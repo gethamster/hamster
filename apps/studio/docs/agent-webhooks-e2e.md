@@ -40,21 +40,26 @@ with the new origin and reconnect both clients.
 
 ## 2. Connect Grok Bot
 
-1. In Grok, add a custom remote MCP server: `https://<name>.trycloudflare.com/mcp`.
-2. Grok registers itself and opens Studio's consent page: **Connect Grok**, marked
-   *Unverified agent*. Choose the project and select **Connect agent**.
-3. Ask Grok to call `read` with path `help`. Expect `client: grok`, no webhooks yet, and
-   the Grok steps.
-4. In Grok, create a routine with a webhook trigger. Copy its URL and token. Give it this
-   instruction:
+Grok Bot runs on Cursor's agent platform: it registers with Studio as **Cursor**, and its
+routines are Cursor automations whose webhook URLs look like
+`https://api2.cursor.sh/automations/webhook/<id>` and expect an `Authorization` header.
+
+1. In Grok Bot, add a custom remote MCP server: `https://<name>.trycloudflare.com/mcp`.
+2. It registers itself and opens Studio's consent page: **Connect Cursor**, marked
+   *Unverified agent*, returning to `cursor.com`. Choose the project and select
+   **Connect agent**.
+3. Ask Grok Bot to call `read` with path `help`. Expect `client: cursor`, no webhooks yet,
+   and the Cursor automation steps.
+4. Create the routine (a Cursor automation) with a webhook trigger. Copy its URL and
+   secret. Give it this instruction:
    > Each webhook is a System event (JSON). Tell me `data.summary`. If `data.next` is an
    > `update …/questions/…` call, ask me for the answer, then make that call with my
    > answer as `body` (replace `<key>` with a new unique ID). Otherwise keep me informed.
-5. In Studio: **Settings → Agents → Grok → Webhook**. Paste the routine URL and
-   `Bearer <routine token>` (if it has one), keep both event kinds and select **Test and
-   save**. The routine must receive a `webhook.test` event; otherwise Studio refuses the
-   URL and shows why.
-6. `read help` now lists two `studio` webhooks for the routine's host.
+5. In Studio: **Settings → Agents → Cursor → Webhook**. Paste the automation URL and the
+   `Authorization` value it expects (usually `Bearer <secret>`), keep both event kinds and
+   select **Test and save**. The automation must receive a `webhook.test` event;
+   otherwise Studio refuses the URL and shows why.
+6. `read help` now lists two `studio` webhooks for `api2.cursor.sh`.
 
 ## 3. Connect Dots
 
@@ -106,7 +111,7 @@ Dots (no header, a 24-hour expiry that Dots refreshes). In the `cargo dev` outpu
 
 ## Pass criteria
 
-- [ ] Grok: OAuth consent completes, `read help` reports `grok`, and the webhook test event reaches the routine.
+- [ ] Grok Bot: OAuth consent completes, `read help` reports `cursor`, and the webhook test event reaches the automation.
 - [ ] Dots: OAuth consent completes, `read help` reports `openai` with two `client` subscriptions.
 - [ ] Both clients receive started, question, progress and completed for the same thread.
 - [ ] An answer from each client, made with the event's `next`, resumes the thread.
