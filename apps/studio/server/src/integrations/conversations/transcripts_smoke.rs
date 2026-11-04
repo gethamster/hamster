@@ -213,6 +213,17 @@ async fn exercise(pool: sqlx::PgPool, ended: bool) -> anyhow::Result<()> {
     );
     let history = history_as(&state, actor, conversation).await?;
     assert_eq!(history["events"].as_array().unwrap().len(), 2);
+    // A new session is told once, durably and tagged, who is asking; the message's own
+    // operation stays in delivery metadata, out of the model's text.
+    let opened = harness.messages.lock().unwrap()[0].clone();
+    assert!(opened.get("clientContext").is_none(), "{opened}");
+    let stable = model_context(&opened);
+    assert!(
+        stable[0].starts_with("[HOST CONTEXT] Studio member: "),
+        "{stable:?}"
+    );
+    assert!(stable[0].contains(&actor.to_string()));
+    assert_no_operation_in_model_text(&opened);
 
     // The workspace is replaced: the new sandbox's harness knows no session.
     if ended {
@@ -258,11 +269,15 @@ async fn exercise(pool: sqlx::PgPool, ended: bool) -> anyhow::Result<()> {
         format!("studio-prewarm:{conversation}:2")
     );
     let messages = harness.messages.lock().unwrap().clone();
-    let context = messages.last().unwrap()["clientContext"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(Value::as_str)
+    let continued = messages.last().unwrap();
+    assert_eq!(
+        model_context(continued)[0],
+        stable[0],
+        "a new generation is told again"
+    );
+    assert_no_operation_in_model_text(continued);
+    let context = model_context(continued)
+        .into_iter()
         .find(|c| c.starts_with("This conversation continues"))
         .expect("the new generation is seeded with earlier turns")
         .to_owned();
@@ -359,6 +374,21 @@ async fn exercise(pool: sqlx::PgPool, ended: bool) -> anyhow::Result<()> {
         .filter_map(|e| e["data"]["message"].as_str())
         .collect();
     assert_eq!(other_messages, [parallel, &format!("Echo: {parallel}")]);
+    // A follow-up in the same session repeats none of it, so the cached prefix holds.
+    let follow_up = "And one more thing";
+    let (status, view) = command(&app, &pool, other_thread, &token, follow_up).await?;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    let messages = harness.messages.lock().unwrap().clone();
+    let (first_in_session, second_in_session) =
+        (&messages[messages.len() - 2], messages.last().unwrap());
+    assert!(!model_context(first_in_session).is_empty());
+    assert_eq!(second_in_session["message"], follow_up);
+    assert!(
+        second_in_session.get("context").is_none()
+            && second_in_session.get("clientContext").is_none(),
+        "{second_in_session}"
+    );
+    assert_no_operation_in_model_text(second_in_session);
     let first_history = history_as(&state, actor, conversation).await?;
     assert_eq!(
         first_history["events"].as_array().unwrap().len(),
@@ -379,13 +409,38 @@ async fn exercise(pool: sqlx::PgPool, ended: bool) -> anyhow::Result<()> {
             .as_array()
             .unwrap()
             .len(),
-        2,
+        4,
         "what was copied before the loss stays readable"
     );
 
     live_read(&state, &pool, &harness, &app, &token, org, actor).await?;
     server.abort();
     Ok(())
+}
+
+/// The durable context entries a delivery gives the model.
+fn model_context(body: &Value) -> Vec<String> {
+    body["context"]
+        .as_array()
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|e| e.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The delivery's operation identifies it to the harness only, never in the model's text.
+fn assert_no_operation_in_model_text(body: &Value) {
+    let delivery = body["deliveryId"].as_str().expect("a session delivery");
+    let operation = delivery.split_once(':').expect("actor:operation").1;
+    let text = format!("{}{}", body["message"], body["context"]);
+    assert!(!text.contains(operation), "{text}");
+    assert!(
+        !text.contains("operationId") && !text.contains("Verified"),
+        "{text}"
+    );
 }
 
 /// A live read stores events the moment the agent emits them, follows the session across lease

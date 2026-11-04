@@ -2,7 +2,7 @@ import { OrganizationAdmin, type OrganizationPage } from "./admin/OrganizationAd
 import { isOrganizationPage } from "./admin/admin-types";
 import { useEffect, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
-import { Radio, BadgeCheck, Building2, Clock, CloudDownload, Cpu, SlidersHorizontal, Fingerprint, Folder, GitBranch, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, UserRound, Users, X, type LucideIcon } from "lucide-react";
+import { Radio, BadgeCheck, Building2, Clock, CloudDownload, Package, Cpu, SlidersHorizontal, Fingerprint, Folder, GitBranch, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, UserRound, Users, X, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -22,10 +22,11 @@ import { AccountSecurity } from "./AccountSecurity";
 
 import { TelemetrySettings } from "./TelemetrySettings";
 import { SystemUpdates } from "./SystemUpdates";
+import { ManagedReleases } from "./ManagedReleases";
 import { ProjectVariables } from "./ProjectVariables";
 import { useAuth } from "./auth/AuthBoundary";
 
-export type SettingsPage = "variables" | "telemetry" | "github" | "github-organization" | "updates" | "appearance" | "security" | "identity" | "agents" | "routines" | "providers" | "models" | OrganizationPage;
+export type SettingsPage = "releases" | "variables" | "telemetry" | "github" | "github-organization" | "updates" | "appearance" | "security" | "identity" | "agents" | "routines" | "providers" | "models" | OrganizationPage;
 type SettingsNavItem = { id: SettingsPage; label: string; icon: LucideIcon };
 const personalPages: SettingsNavItem[] = [
   { id: "appearance", label: "Appearance", icon: SunMoon },
@@ -44,6 +45,7 @@ const organizationPages: SettingsNavItem[] = [
   { id: "access", label: "Access", icon: LockKeyhole },
   { id: "activity", label: "Activity", icon: History },
   { id: "github-organization", label: "Source", icon: GitBranch },
+  { id: "releases", label: "Releases", icon: Package },
   { id: "variables", label: "Variables and Secrets", icon: LockKeyhole },
   { id: "telemetry", label: "Telemetry", icon: Radio },
 ];
@@ -119,6 +121,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
             {open && page === "agents" && <AgentConnections orgId={orgId} />}
             {open && page === "github" && <GitHubAccount />}
             {open && page === "github-organization" && orgId && <GitHubOrganization orgId={orgId} />}
+            {open && page === "releases" && orgId && <ManagedReleases orgId={orgId} projectId={projectId} />}
             {open && page === "variables" && orgId && <ProjectVariables orgId={orgId} projectId={projectId} />}
             {open && page === "routines" && <IntelligenceRoutines orgId={orgId}/>}
             {page === "appearance" && <>

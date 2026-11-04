@@ -23,6 +23,11 @@ native:
   workloadTemplate: system-agent
   workloadTemplateVersion: ""
   guestImage: ""
+  # New installations use normal pins above and the Docker-capable pins below.
+  # Empty Docker pins preserve an existing single-runtime installation.
+  dockerGuestImage: ""
+  dockerWorkloadTemplate: ""
+  dockerWorkloadTemplateVersion: ""
 studio:
   replicas: 1
 # The System lifecycle owner: the only component that places thread (tm-) and

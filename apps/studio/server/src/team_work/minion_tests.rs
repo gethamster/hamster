@@ -191,9 +191,26 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     ] {
         assert!(lifecycle_action(&state, &invalid).await.is_err());
     }
+    sqlx::query("INSERT INTO project_variables(project_id,name,kind,value,consumers) VALUES($1,'DELIVERY_REGION','variable','first',ARRAY['delivery'])")
+        .bind(project).execute(pool).await?;
     let first = lifecycle_action(&state, &activate(1, "sandbox-a", 18810)).await?;
+    assert_eq!(
+        first["projectVariables"]["values"]["DELIVERY_REGION"],
+        "first"
+    );
+    sqlx::query("UPDATE project_variables SET value='second',revision=revision+1 WHERE project_id=$1 AND name='DELIVERY_REGION'")
+        .bind(project).execute(pool).await?;
+    sqlx::query("INSERT INTO project_variables(project_id,environment,name,kind,value,consumers) VALUES($1,'preview','DELIVERY_REGION','variable','preview-second',ARRAY['delivery'])")
+        .bind(project).execute(pool).await?;
+    sqlx::query("UPDATE projects SET delivery_variable_environment='preview',delivery_variable_revision=2 WHERE id=$1")
+        .bind(project).execute(pool).await?;
+    assert_eq!(first["projectVariables"]["environment"], "");
     let replay = lifecycle_action(&state, &activate(1, "sandbox-a", 18810)).await?;
     assert_eq!(first["bindingId"], replay["bindingId"], "activation replay");
+    assert_eq!(
+        first["projectVariables"], replay["projectVariables"],
+        "activation keeps its original variable snapshot"
+    );
     assert!(matches!(
         lifecycle_action(&state, &activate(1, "sandbox-b", 18811)).await,
         Err(AppError::Conflict(_))
@@ -398,6 +415,11 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         Err(AppError::Conflict(_))
     ));
     let b2: Uuid = serde_json::from_value(winner["bindingId"].clone())?;
+    assert_eq!(
+        winner["projectVariables"]["values"]["DELIVERY_REGION"],
+        "preview-second"
+    );
+    assert_eq!(winner["projectVariables"]["environment"], "preview");
     crate::identity_fixture::bind_token(pool, &delivery_bearer, b2).await?;
     assert_ne!(b1, b2);
     assert!(

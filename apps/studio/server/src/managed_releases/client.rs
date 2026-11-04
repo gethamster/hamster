@@ -71,11 +71,15 @@ impl Client {
     }
 
     pub(super) async fn get(&self, resource: &str) -> AppResult<Value> {
+        self.get_segments(&[resource]).await
+    }
+
+    pub(super) async fn get_segments(&self, segments: &[&str]) -> AppResult<Value> {
         let mut endpoint = self.endpoint.clone();
         endpoint
             .path_segments_mut()
             .map_err(|_| unavailable())?
-            .push(resource);
+            .extend(segments);
         let mut response = self
             .http
             .get(endpoint)
@@ -94,6 +98,70 @@ impl Client {
             body.extend_from_slice(&chunk);
         }
         serde_json::from_slice(&body).map_err(|_| unavailable())
+    }
+}
+
+impl Client {
+    pub(super) async fn configure(&self, configuration: &Value) -> AppResult<()> {
+        let mut endpoint = self.endpoint.clone();
+        endpoint
+            .path_segments_mut()
+            .map_err(|_| unavailable())?
+            .push("configuration");
+        let response = self
+            .http
+            .put(endpoint)
+            .bearer_auth(&self.token)
+            .json(configuration)
+            .send()
+            .await
+            .map_err(|_| unavailable())?;
+        match response.status() {
+            reqwest::StatusCode::NO_CONTENT => Ok(()),
+            reqwest::StatusCode::CONFLICT => Err(AppError::Conflict(
+                "Release settings changed. Reload before saving.".into(),
+            )),
+            _ => Err(unavailable()),
+        }
+    }
+}
+
+impl Client {
+    pub(super) async fn artifact(
+        &self,
+        build: &str,
+        digest: &str,
+    ) -> AppResult<(reqwest::Response, u64)> {
+        let mut endpoint = self.endpoint.clone();
+        endpoint
+            .path_segments_mut()
+            .map_err(|_| unavailable())?
+            .extend(["builds", build, "artifacts", digest]);
+        let response = self
+            .http
+            .get(endpoint)
+            .timeout(Duration::from_secs(300))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .map_err(|_| unavailable())?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err(AppError::NotFound);
+        }
+        if response.status() != reqwest::StatusCode::OK
+            || response
+                .headers()
+                .get("x-content-sha256")
+                .and_then(|value| value.to_str().ok())
+                != Some(digest)
+        {
+            return Err(unavailable());
+        }
+        let size = response
+            .content_length()
+            .filter(|size| *size <= 256 * 1024 * 1024)
+            .ok_or_else(unavailable)?;
+        Ok((response, size))
     }
 }
 

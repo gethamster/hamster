@@ -68,7 +68,7 @@ pub(crate) async fn authorize_credential(
     }
 }
 /// Connections a thread sandbox of `$2` (organization) and `$3` (actor) receives.
-const SANDBOX_CONNECTIONS: &str = "tenant_id=$1 AND state='active' AND selected AND (scope='instance' OR (scope='organization' AND org_id=$2) OR (scope='personal' AND owner_user_id=$3))";
+const SANDBOX_CONNECTIONS: &str = "tenant_id=$1 AND library_id<>'our-git' AND state='active' AND selected AND (scope='instance' OR (scope='organization' AND org_id=$2) OR (scope='personal' AND owner_user_id=$3))";
 
 /// Whether a thread sandbox for `actor` receives an active coding subscription.
 /// Uses the same rule as [`selected`], so attention matches the sandbox.

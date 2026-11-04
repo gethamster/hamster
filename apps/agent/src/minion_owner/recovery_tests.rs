@@ -4,7 +4,11 @@
 use super::*;
 use anyhow::ensure;
 use placement::{Inbound, Phase, Sandbox};
-use std::{path::Path, sync::Mutex};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 use system_identity::test_util::IdentityFixture;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -30,6 +34,10 @@ struct Scripted {
     provider_sync_fails: Mutex<bool>,
     /// A create leaves its sandbox failed, as when the workload never serves.
     create_fails: Mutex<bool>,
+    /// A create response is lost before the gateway reports a sandbox.
+    ambiguous_create: Mutex<bool>,
+    create_requests: Mutex<Vec<Option<String>>>,
+    expected_create_state: Mutex<Option<PathBuf>>,
     /// Deletion is refused, as when a driver operation is still pending.
     delete_fails: Mutex<bool>,
     /// Files written into sandboxes: (guest path, bytes).
@@ -108,6 +116,25 @@ impl Placement for Scripted {
     }
     async fn create(&self, _: &Authority, spec: &Create<'_>) -> Result<Sandbox> {
         self.log(format!("create {}", spec.name));
+        if let Some(path) = self.expected_create_state.lock().unwrap().as_ref() {
+            let records: BTreeMap<String, Record> = serde_json::from_slice(&std::fs::read(path)?)?;
+            let saved = records
+                .values()
+                .find(|record| record.name == spec.name)
+                .context("creation intent was not persisted before placement")?;
+            ensure!(
+                saved.creation_request_id.as_deref() == spec.request_id,
+                "persisted creation request differs from submitted request"
+            );
+        }
+        self.create_requests
+            .lock()
+            .unwrap()
+            .push(spec.request_id.map(str::to_owned));
+        ensure!(
+            !*self.ambiguous_create.lock().unwrap(),
+            "ambiguous create response"
+        );
         let id = format!("{}-id", spec.name);
         let mut sandboxes = self.sandboxes.lock().unwrap();
         ensure!(
@@ -552,6 +579,144 @@ async fn a_lost_thread_without_a_record_is_rebuilt_under_a_new_name() {
         "never the first name a leftover may hold"
     );
     assert_eq!(h.owner.store.records[THREAD].name, "tm-thread1-4");
+}
+
+async fn ambiguous_initial_create_reuses_request_after_restart(workspace: bool) {
+    let h = Harness::holding(Held::Nothing, None, vec![]).await;
+    let mut work = desired("run", "requested");
+    work["generation"] = json!(0);
+    if workspace {
+        work["kind"] = json!("workspace");
+        work["projectId"] = json!("project-1");
+    }
+    let key = if workspace {
+        workspace_key("project-1")
+    } else {
+        THREAD.into()
+    };
+    let Harness {
+        mut owner,
+        placement,
+        system,
+        _identity,
+        _root,
+    } = h;
+    *placement.expected_create_state.lock().unwrap() = Some(_root.path().join("owner-state.json"));
+    *placement.ambiguous_create.lock().unwrap() = true;
+    assert!(
+        owner
+            .converge(&work)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("ambiguous create response")
+    );
+    let request = owner
+        .store
+        .get(&key)
+        .unwrap()
+        .creation_request_id()
+        .unwrap()
+        .to_owned();
+    assert!(owner.store.get(&key).unwrap().sandbox_id.is_none());
+    assert!(placement.sandboxes.lock().unwrap().is_empty());
+    // Reopen the actual persisted store, so an in-memory UUID alone cannot pass.
+    drop(owner);
+    let mut owner = Owner::with_placement(
+        config(_root.path(), &system.uri(), &_identity.path),
+        placement.clone(),
+        route::Routes::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        owner
+            .store
+            .get(&key)
+            .unwrap()
+            .creation_request_id()
+            .unwrap(),
+        request
+    );
+    *placement.ambiguous_create.lock().unwrap() = false;
+    let _ = owner.converge(&work).await;
+    assert_eq!(
+        *placement.create_requests.lock().unwrap(),
+        [Some(request.clone()), Some(request)]
+    );
+    assert!(owner.store.get(&key).unwrap().sandbox_id.is_some());
+}
+
+#[tokio::test]
+async fn ambiguous_thread_create_reuses_request_after_restart() {
+    ambiguous_initial_create_reuses_request_after_restart(false).await;
+}
+
+#[tokio::test]
+async fn ambiguous_workspace_create_reuses_request_after_restart() {
+    ambiguous_initial_create_reuses_request_after_restart(true).await;
+}
+
+async fn legacy_pending_creation_requires_original_request(workspace: bool) {
+    let mut h = Harness::holding(Held::Nothing, None, vec![]).await;
+    let mut work = desired("run", "requested");
+    work["generation"] = json!(0);
+    if workspace {
+        work["kind"] = json!("workspace");
+        work["projectId"] = json!("project-1");
+    }
+    let key = if workspace {
+        workspace_key("project-1")
+    } else {
+        THREAD.into()
+    };
+    *h.placement.ambiguous_create.lock().unwrap() = true;
+    assert!(h.owner.converge(&work).await.is_err());
+    let original = h
+        .owner
+        .store
+        .get(&key)
+        .unwrap()
+        .creation_request_id()
+        .unwrap()
+        .to_owned();
+    h.owner
+        .store
+        .update(&key, |mut record| {
+            record.creation_request_id = None;
+            record
+        })
+        .unwrap();
+    h.placement.create_requests.lock().unwrap().clear();
+    let before = h.owner.store.get(&key).unwrap().clone();
+    let error = h.owner.converge(&work).await.unwrap_err();
+    assert!(error.to_string().contains("creationRequestId missing"));
+    assert!(h.placement.create_requests.lock().unwrap().is_empty());
+    assert_eq!(h.owner.store.get(&key).unwrap(), &before);
+    // An operator can restore the exact original Access operation without resetting the record.
+    h.owner
+        .store
+        .update(&key, |mut record| {
+            record.creation_request_id = Some(original.clone());
+            record
+        })
+        .unwrap();
+    *h.placement.ambiguous_create.lock().unwrap() = false;
+    let _ = h.owner.converge(&work).await;
+    assert_eq!(
+        *h.placement.create_requests.lock().unwrap(),
+        [Some(original)]
+    );
+    assert!(h.owner.store.get(&key).unwrap().sandbox_id.is_some());
+}
+
+#[tokio::test]
+async fn legacy_pending_thread_without_creation_request_requires_recovery() {
+    legacy_pending_creation_requires_original_request(false).await;
+}
+
+#[tokio::test]
+async fn legacy_pending_workspace_without_creation_request_requires_recovery() {
+    legacy_pending_creation_requires_original_request(true).await;
 }
 
 /// A first launch whose sandbox failed readiness, then the paced retry.

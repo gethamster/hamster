@@ -54,8 +54,24 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
         .route("/v1/managed/tenant/repo/configuration", get(|headers: HeaderMap| async move {
             assert_eq!(headers.get("authorization").unwrap(), "Bearer managed-fixture");
             Json(json!({"mode":"build_only","revision":1,"recipe":"release.json","platform":"linux/amd64","required_checks":["test"],"source":{"provider":"github","repository_id":"repo","branch":"main","credential_env":"PRIVATE_REFERENCE"}}))
+        }).put(|headers: HeaderMap, Json(configuration): Json<Value>| async move {
+            assert_eq!(headers.get("authorization").unwrap(), "Bearer managed-fixture");
+            assert_eq!(configuration["source"]["credential_env"], "PRIVATE_REFERENCE");
+            assert_eq!(configuration["source"]["branch"], "main");
+            assert_eq!(configuration["revision"], 2);
+            assert_eq!(configuration["recipe"], "ci/release.json");
+            StatusCode::NO_CONTENT
         }))
         .route("/v1/managed/tenant/repo/builds", get(|| async { Json(json!([])) }))
+        .route("/v1/managed/tenant/repo/builds/{build}", get(|Path(build): Path<String>| async move { Json(json!({"build":{"id":build},"result":null,"publications":[]})) }))
+        .route("/v1/managed/tenant/repo/builds/{build}/artifacts/{digest}", get(|headers: HeaderMap, Path((_build, digest)): Path<(String, String)>| async move {
+            use sha2::Digest;
+            assert_eq!(headers.get("authorization").unwrap(), "Bearer managed-fixture");
+            let content = b"verified artifact";
+            let expected = hex::encode(sha2::Sha256::digest(content));
+            assert_eq!(digest, expected);
+            axum::response::Response::builder().header("content-length", content.len()).header("x-content-sha256", expected).body(axum::body::Body::from(content.as_slice())).unwrap()
+        }))
         .route("/v1/managed/tenant/foreign/configuration", get(|| async { StatusCode::FORBIDDEN }));
     let server = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
@@ -81,6 +97,89 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
     assert_eq!(result["configuration"]["source"]["branch"], "main");
     assert!(!result.to_string().contains("PRIVATE_REFERENCE"));
     assert!(!result.to_string().contains("managed-fixture"));
+    let unchanged = serde_json::from_value::<mutations::Input>(
+        json!({"mode":"build_only","recipe":"release.json","platform":"linux/amd64","requiredChecks":["test"],"expectedRevision":1}),
+    )?;
+    assert_eq!(
+        mutations::save(
+            State(state.clone()),
+            user,
+            Path((org, project)),
+            Json(unchanged)
+        )
+        .await?
+        .0["revision"],
+        1
+    );
+    let input = |revision| {
+        serde_json::from_value::<mutations::Input>(json!({"mode":"build_only","recipe":"ci/release.json","platform":"linux/amd64","requiredChecks":["test"],"expectedRevision":revision})).unwrap()
+    };
+    let saved = mutations::save(
+        State(state.clone()),
+        user,
+        Path((org, project)),
+        Json(input(1)),
+    )
+    .await?
+    .0;
+    assert_eq!(saved["revision"], 2);
+    assert!(!saved.to_string().contains("PRIVATE_REFERENCE"));
+    assert!(matches!(
+        mutations::save(
+            State(state.clone()),
+            user,
+            Path((org, project)),
+            Json(input(2))
+        )
+        .await,
+        Err(AppError::Conflict(_))
+    ));
+    assert!(matches!(
+        mutations::save(
+            State(state.clone()),
+            outsider,
+            Path((org, project)),
+            Json(input(1))
+        )
+        .await,
+        Err(AppError::Forbidden)
+    ));
+    let audit: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE resource_id=$1 AND action='project.release.configure_requested'").bind(project).fetch_one(&state.pool).await?;
+    assert_eq!(audit, 1);
+    let build_id = "a".repeat(64);
+    let detail = build(
+        State(state.clone()),
+        user,
+        Path((org, project, build_id.clone())),
+    )
+    .await?
+    .0;
+    assert_eq!(detail["build"]["id"], build_id);
+    use sha2::Digest;
+    let digest = hex::encode(sha2::Sha256::digest(b"verified artifact"));
+    let response = artifacts::download(
+        State(state.clone()),
+        user,
+        Path((org, project, build_id.clone(), digest.clone())),
+    )
+    .await?;
+    assert_eq!(response.headers()["content-disposition"], "attachment");
+    assert_eq!(response.headers()["cache-control"], "private, no-store");
+    assert_eq!(
+        axum::body::to_bytes(response.into_body(), 1024)
+            .await?
+            .as_ref(),
+        b"verified artifact"
+    );
+    assert!(matches!(
+        artifacts::download(
+            State(state.clone()),
+            outsider,
+            Path((org, project, build_id, digest))
+        )
+        .await,
+        Err(AppError::Forbidden)
+    ));
     assert!(matches!(
         overview(State(state.clone()), outsider, Path((org, project))).await,
         Err(AppError::Forbidden)

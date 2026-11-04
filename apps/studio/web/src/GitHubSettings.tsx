@@ -150,7 +150,7 @@ export function GitHubOrganization({ orgId }: { orgId: string }) {
                 </div>)}
               </fieldset>
               <p className="text-xs text-muted-foreground">Repositories for one project come from one GitHub account.</p>
-              <p className="text-xs text-muted-foreground">New thread repositories start from the selected base branch.</p>
+              <p className="text-xs text-muted-foreground">New threads use this selection. Existing threads keep the repositories and base branches they first started with.</p>
               <div className="flex gap-2"><Button size="sm" type="submit" disabled={busy}>Save</Button><Button size="sm" variant="ghost" type="button" onClick={() => {setEditing(null);setError('');}}>Cancel</Button></div>
             </form>}
           </DetailRow>;

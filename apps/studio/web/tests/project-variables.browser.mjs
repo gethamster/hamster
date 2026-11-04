@@ -11,6 +11,7 @@ page.setDefaultTimeout(10000);
 const errors=[];
 page.on('pageerror',error=>errors.push(error.message));
 const reply=(route,json,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(json)});
+const environments={'project-1':{name:'',revision:1},'project-2':{name:'',revision:1}};
 const records={'project-1':[],'project-2':[{id:'secret-1',name:'DEPLOY_KEY',environment:'',kind:'secret',consumers:['deployment'],revision:1}]};
 await page.route('**/auth/session',route=>reply(route,{
   user:{id:'user-1',name:'Owner'},csrfToken:'fixture',organizations:[{id:'org-1',name:'Fixture',canManageOrganization:true}],
@@ -21,7 +22,14 @@ await page.route('**/api/v1/admin/organizations/org-1/projects/*/variables**',ro
   const parts=url.pathname.split('/');
   const project=parts[parts.indexOf('projects')+1];
   const list=records[project];
-  if(route.request().method()==='GET')return reply(route,{projectId:project,variables:list});
+  if(route.request().method()==='GET')return reply(route,{projectId:project,variables:list,deliveryEnvironment:environments[project]});
+  if(route.request().method()==='PUT'){
+    assert.equal(parts.at(-1),'delivery-environment');
+    const input=route.request().postDataJSON();
+    if(input.expectedRevision!==environments[project].revision)return reply(route,{error:'Reload the delivery environment.'},409);
+    environments[project]={name:input.name,revision:environments[project].revision+1};
+    return reply(route,environments[project]);
+  }
   if(route.request().method()==='DELETE'){
     const index=list.findIndex(record=>record.id===parts.at(-1));
     if(index<0 || list[index].revision!==Number(url.searchParams.get('revision')))return reply(route,{error:'Reload the changed variable.'},409);
@@ -39,11 +47,24 @@ try{
   const open=()=>page.goto(`${server.resolvedUrls.local[0]}tests/project-variables.html`);
   await open();
   await page.getByText('No variables configured for this project.').waitFor();
+  assert.equal(await page.getByRole('button',{name:'Save environment',exact:true}).isDisabled(),true);
+  await page.getByLabel('Delivery environment',{exact:true}).fill('preview');
+  await page.getByRole('button',{name:'Save environment',exact:true}).click();
+  await page.getByText('Delivery environment saved.',{exact:true}).waitFor();
+  assert.deepEqual(environments['project-1'],{name:'preview',revision:2});
+  await page.getByLabel('Delivery environment',{exact:true}).fill('early-access');
+  environments['project-1'].revision++;
+  await page.getByRole('button',{name:'Save environment',exact:true}).click();
+  await page.getByRole('alert').waitFor();
+  assert.equal(environments['project-1'].name,'preview');
   await page.getByRole('button',{name:'Add variable',exact:true}).click();
   await page.getByLabel('Name',{exact:true}).fill('API_ORIGIN');
   await page.getByLabel('Environment',{exact:true}).fill('production');
   await page.getByLabel('Value',{exact:true}).fill('https://first.example.test');
   await page.getByLabel('Build',{exact:true}).check();
+  await page.getByLabel('Delivery',{exact:true}).check();
+  await page.getByText('Delivery values apply when a new delivery environment starts.',{exact:true}).waitFor();
+  await page.getByLabel('Delivery',{exact:true}).uncheck();
   await page.getByRole('button',{name:'Save variable',exact:true}).click();
   await page.getByText('Variable saved.',{exact:true}).waitFor();
   assert.equal(records['project-1'][0].environment,'production');
@@ -64,6 +85,7 @@ try{
   await page.getByRole('option',{name:'Second project',exact:true}).click();
   await page.getByText('DEPLOY_KEY',{exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Edit',exact:true}).count(),0);
+  assert.equal(await page.getByLabel('Delivery environment',{exact:true}).inputValue(),'');
   await page.setViewportSize({width:390,height:844});
   await page.getByRole('heading',{name:'Variables and Secrets',exact:true}).waitFor();
   if(process.env.VARIABLES_SCREENSHOT)await page.screenshot({path:process.env.VARIABLES_SCREENSHOT});

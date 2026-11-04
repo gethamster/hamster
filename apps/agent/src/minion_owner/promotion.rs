@@ -248,6 +248,7 @@ impl Owner {
         replaced.push(serde_json::to_value(retained)?);
         let mut target = Record {
             name: intent.target_name.clone(),
+            creation_request_id: Some(operation),
             sandbox_id: Some(target_id.to_owned()),
             authority: Some(target_authority),
             promotion: None,
