@@ -78,22 +78,7 @@ fn document_file(input: &CreateDocument) -> AppResult<File> {
     }
     // Importing text never imports an approval. Decision provenance can only
     // be written by the existing revision-bound human decision operation.
-    if let Some(serde_yaml::Value::Mapping(extension)) = metadata.get_mut(okf::EXTENSION) {
-        for key in [
-            "status",
-            "decided_by",
-            "decided_at",
-            "decided_revision",
-            "retired_by",
-            "retired_at",
-            "retired_revision",
-            "superseded_by",
-            "superseded_at",
-            "decision_note",
-        ] {
-            extension.remove(serde_yaml::Value::String(key.into()));
-        }
-    }
+    super::acceptance::strip_lifecycle(&mut metadata, false);
     let yaml = serde_yaml::to_string(&metadata).map_err(anyhow::Error::from)?;
     let file = File {
         id: input.id,
@@ -473,6 +458,7 @@ async fn decide(
             action: input.action,
             rationale: input.rationale,
         },
+        acceptance::Channel::Studio,
     )
     .await?;
     tx.commit().await?;
@@ -506,12 +492,13 @@ mod tests {
 
     #[test]
     fn imported_frontmatter_cannot_claim_approval() {
-        let file = document_file(&input("---\ntype: Decision\ncustom: keep\nsupabuild:\n  status: accepted\n  decided_by: forged\n  decided_revision: forged\n---\nA decision.\n")).unwrap();
+        let file = document_file(&input("---\ntype: Decision\ncustom: keep\nsupabuild:\n  status: accepted\n  decided_by: forged\n  decided_revision: forged\n  decided_via: mcp-app\n---\nA decision.\n")).unwrap();
         let concept = okf::parse(&file.content).unwrap();
         assert_eq!(concept.status, None);
         assert_eq!(concept.kind, "Decision");
         assert!(file.content.contains("custom: keep"));
         assert!(!file.content.contains("forged"));
+        assert!(!file.content.contains("decided_via"), "{}", file.content);
         assert!(file.content.ends_with("A decision.\n"));
     }
 

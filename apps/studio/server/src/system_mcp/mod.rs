@@ -21,6 +21,14 @@ use rmcp::transport::streamable_http_server::{
 use serde_json::json;
 use std::sync::Arc;
 
+/// Who decides a proposal, as the handshake instructions and the knowledge refusal say it. The
+/// ontology says it in the same words (`tools::tests` checks).
+macro_rules! people_decide {
+    () => {
+        "Accepting a proposal is a person's decision, in Studio or on the proposal's card where the host offers Accept"
+    };
+}
+
 mod capabilities;
 pub mod events;
 pub(crate) mod links;
@@ -46,7 +54,7 @@ pub fn router(state: AppState) -> Router<AppState> {
     Router::new()
         .route_service("/mcp", service(state.clone()))
         // Inside authentication: only verified requests are buffered for the rewrite.
-        .route_layer(middleware::from_fn(capabilities::advertise_events))
+        .route_layer(middleware::from_fn(capabilities::rewrite_results))
         .route_layer(middleware::from_fn_with_state(state, authorize))
         .route(METADATA_PATH, get(metadata))
         // RFC 9728 places `/mcp`'s metadata at METADATA_PATH; some clients probe the root.

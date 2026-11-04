@@ -1549,7 +1549,8 @@ CREATE TABLE public.knowledge_file_acceptances (
     action text DEFAULT 'accept'::text NOT NULL,
     result_revision uuid,
     rationale text DEFAULT ''::text NOT NULL,
-    superseded jsonb DEFAULT '[]'::jsonb NOT NULL
+    superseded jsonb DEFAULT '[]'::jsonb NOT NULL,
+    channel text
 );
 
 --
@@ -3564,6 +3565,13 @@ ALTER TABLE ONLY public.knowledge_draft_checkpoints
 
 ALTER TABLE public.knowledge_file_acceptances
     ADD CONSTRAINT knowledge_file_acceptances_action_check CHECK ((action = ANY (ARRAY['accept'::text, 'reject'::text, 'retire'::text]))) NOT VALID;
+
+--
+-- Name: knowledge_file_acceptances knowledge_file_acceptances_channel_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.knowledge_file_acceptances
+    ADD CONSTRAINT knowledge_file_acceptances_channel_check CHECK (((channel IS NOT NULL) AND (channel = ANY (ARRAY['studio'::text, 'mcp-app'::text, 'system'::text])))) NOT VALID;
 
 --
 -- Name: knowledge_file_acceptances knowledge_file_acceptances_pkey; Type: CONSTRAINT; Schema: public; Owner: -

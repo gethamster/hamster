@@ -9,7 +9,11 @@
 //! schema requires, and its widget-only `_meta["supabuild/card"]` names the kind and the tool's
 //! title. A refusal is `isError` with `{error}`, as for the path tools.
 use super::{links, tools, tools::Verb};
-use crate::{AppState, agent_access, agent_access::Grant};
+use crate::{
+    AppState, agent_access,
+    agent_access::Grant,
+    knowledge_files::acceptance::{Channel, Decide, RATIONALE_MAX_BYTES},
+};
 use axum::{
     Router,
     http::{HeaderValue, header},
@@ -34,21 +38,34 @@ pub static VIEW_URI: LazyLock<String> =
 /// Where Studio serves the view's `view.js` and `view.css`, built into `chatgpt/<version>`
 /// under the web app's directory.
 pub static ASSET_PATH: LazyLock<String> = LazyLock::new(|| format!("/chatgpt/{VIEW_VERSION}"));
-const VIEW_MIME: &str = "text/html;profile=mcp-app";
+pub const VIEW_MIME: &str = "text/html;profile=mcp-app";
 /// The widget-only result `_meta` key naming a card's kind and title.
 pub const CARD_META: &str = "supabuild/card";
-/// Host kinds that get the card tools and the view. Listing them grants nothing.
+/// Host kinds that get the card tools and the view, by name, provider or redirect pin. Listing
+/// them grants no authority: each card tool is one path call under the connection's own grant.
 pub const CARD_KINDS: [&str; 4] = ["openai", "claude", "cursor", "grok"];
+/// Pinned host kinds whose hosts keep app-only tools from the model (T1), so a card can
+/// carry a person's decision. Remove a kind whose T1 fails on any surface of that kind.
+/// openai T1 passed 2026-11-04 (chatgpt.com, and the dot Arnie). claude T1 passed 2026-11-04
+/// (claude.ai, Desktop); mobile untested.
+/// cursor: T1 failed 2026-11-04 (Cursor 3.27.14, Grok Bot 0.78.4 list app-only tools to the model).
+pub const DECIDE_KINDS: [&str; 2] = ["openai", "claude"];
+pub const DECIDE: &str = "decide_proposal";
+/// Prefixes a card decision's operation id in its receipt key, apart from Studio's own ids.
+pub const DECIDE_KEY_PREFIX: &str = "mcp-app:";
+/// The audit label of a card decision: an `agent.operation` audit row with this operation,
+/// outside the `external_agents` catalogue.
+pub const DECIDE_AUDIT: &str = "mcp_apps.decide";
 
 /// How long `capture` holds the call for the Discovery agent: quick clarifications and fast
 /// answers return in the same call, and anything longer returns `working` for the card to poll.
 pub const CAPTURE_WAIT: Duration = Duration::from_secs(10);
 
 /// Shown before the rest of the instructions. ChatGPT shows the model only the start of them,
-/// so the routing triggers come first.
+/// so the routing triggers come first; the last sentence keeps a model from restating a card.
 const ROUTING: &str = r#"Your team's decisions and intent, for one project. To save a decision or intent from this chat, use capture. For "what did we decide about…", use find_decisions. show_decision, show_thread and get_guidance show one item as a card; open_decisions lists proposals, captures and decisions. Each card shows its details: reply in one or two sentences and don't restate them. The six path tools below do everything else."#;
 
-/// The server instructions a ChatGPT connection receives; other card hosts get the plain ones.
+/// The server instructions a pinned card host receives; other hosts get the plain ones.
 pub fn instructions() -> String {
     format!("{ROUTING}\n\n{}", super::server::INSTRUCTIONS)
 }
@@ -82,6 +99,17 @@ pub fn chatgpt(host: &agent_access::Host) -> bool {
     host.pinned && host.kind == "openai"
 }
 
+/// Whether this card host is pinned, so its cards render and its model gets the routing
+/// instructions. An unpinned card host may be any local process, which keeps the plain ones.
+pub fn routed(host: &agent_access::Host) -> bool {
+    host.pinned && cards(host)
+}
+
+/// Whether this host's cards may carry a person's decision.
+pub fn decides(host: &agent_access::Host) -> bool {
+    host.pinned && DECIDE_KINDS.contains(&host.kind)
+}
+
 /// What a card call or the view's read returns when classifying the connection failed: the
 /// card exists, so a retry can succeed.
 pub const UNCLASSIFIED: &str = "Studio couldn't check this connection just now. Try again shortly.";
@@ -106,6 +134,190 @@ pub enum Card {
     Capture,
     ShowThread,
     GetGuidance,
+}
+
+/// `decide_proposal`: the person's own Accept or Reject on a proposal's card. App-only, so
+/// the host keeps it from the model; it is no `Card`, and no `openai/*` key names it,
+/// because ChatGPT's entrypoints ignore visibility.
+pub fn decide_definition() -> Tool {
+    let string = || json!({"type":"string"});
+    let output = json!({
+        "type": "object",
+        "anyOf": [
+            {
+                "type": "object",
+                "properties": {
+                    "documentId": string(), "action": string(), "reviewedRevision": string(),
+                    "revision": {"type":["string","null"]}, "replayed": {"type":"boolean"},
+                    "channel": {"type":"string","const": Channel::McpApp.as_str()},
+                    "studioUrl": string(),
+                },
+                "required": ["documentId", "action", "reviewedRevision", "revision", "replayed", "channel", "studioUrl"],
+            },
+            refusal_schema(),
+        ],
+    });
+    let meta = json!({"ui": {"resourceUri": *VIEW_URI, "visibility": ["app"]}});
+    Tool::new(
+        DECIDE,
+        "Accept or reject one proposed document at an exact revision, as the person's own decision.",
+        object(decide_input_schema()),
+    )
+    .with_title("Decide")
+    .with_raw_output_schema(object(output).into())
+    .with_annotations(
+        ToolAnnotations::with_title("Decide")
+            .read_only(false)
+            .destructive(false)
+            .idempotent(true)
+            .open_world(false),
+    )
+    .with_meta(MetaObject(object(meta)))
+}
+
+/// `decide_proposal`'s input. The rationale limit counts UTF-8 bytes, as `decide_tx` does for
+/// Studio's own decisions, so the schema states it rather than `maxLength` (characters).
+fn decide_input_schema() -> Value {
+    let uuid =
+        |description: &str| json!({"type":"string","format":"uuid","description":description});
+    json!({
+        "type": "object",
+        "properties": {
+            "document_id": uuid("The proposed document's id"),
+            "revision": uuid("The knowledge revision the person reviewed"),
+            "action": {"type":"string","enum":["accept","reject"]},
+            "rationale": {"type":"string","description":format!("Why, in the person's words; at most {RATIONALE_MAX_BYTES} bytes of UTF-8")},
+            "operation_id": uuid("A new id for each click; the same id records one decision"),
+        },
+        "required": ["document_id", "revision", "action", "operation_id"],
+        "additionalProperties": false,
+    })
+}
+
+/// The refusal every MCP Apps tool may return instead of its result.
+fn refusal_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {"error": {"type":"object","required":["code","message"]}},
+        "required": ["error"],
+    })
+}
+
+/// A tool's compiled input schema, formats included; `None` when it failed to compile.
+fn compile(tool: &str, schema: &Value) -> Option<jsonschema::Validator> {
+    let validator = jsonschema::options()
+        .should_validate_formats(true)
+        .build(schema);
+    if let Err(error) = &validator {
+        tracing::error!(%error, tool, "MCP Apps input schema did not compile");
+    }
+    validator.ok()
+}
+
+/// A tool's typed arguments, once they fit its compiled input schema.
+fn checked<T: DeserializeOwned>(
+    tool: &str,
+    validator: Option<&jsonschema::Validator>,
+    arguments: &Value,
+) -> Result<T, Value> {
+    let Some(validator) = validator else {
+        return Err(tools::result(
+            tools::error(
+                "internal",
+                500,
+                "Studio could not complete this request.",
+                "Nothing changed. Retry shortly.",
+            ),
+            true,
+        ));
+    };
+    let issues: Vec<String> = validator
+        .iter_errors(arguments)
+        .map(|error| error.to_string())
+        .collect();
+    if !issues.is_empty() {
+        return Err(invalid(tool, &issues.join("; ")));
+    }
+    serde_json::from_value(arguments.clone()).map_err(|error| invalid(tool, &error.to_string()))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DecideInput {
+    document_id: Uuid,
+    revision: Uuid,
+    action: String,
+    rationale: Option<String>,
+    operation_id: Uuid,
+}
+
+/// `decide_proposal`'s arguments as the decision and its operation id, or the refusal for
+/// arguments that don't fit.
+pub fn decide_request(arguments: &Value) -> Result<(Uuid, Decide), Value> {
+    static INPUT: LazyLock<Option<jsonschema::Validator>> =
+        LazyLock::new(|| compile(DECIDE, &decide_input_schema()));
+    let input: DecideInput = checked(DECIDE, INPUT.as_ref(), arguments).map_err(refusal)?;
+    Ok((
+        input.operation_id,
+        Decide {
+            file_id: input.document_id,
+            revision: input.revision,
+            action: input.action,
+            rationale: input.rationale.unwrap_or_default(),
+        },
+    ))
+}
+
+/// A `decide_proposal` refusal is an outcome the card shows, not a failed call, so only a
+/// server fault stays `isError`: ChatGPT hands the view an `isError` result as a bare JSON-RPC
+/// error, without Studio's refusal in it. The tool is app-only, so no model reads either.
+fn refusal(mut result: Value) -> Value {
+    let status = result["structuredContent"]["error"]["status"].as_u64();
+    result["isError"] = json!(status.is_none_or(|status| status >= 500));
+    result
+}
+
+/// A decision's receipt, or its refusal with the codes, statuses and masking the path tools
+/// use. The card shows a refusal's recovery to the person, so each one links to Studio. The
+/// view re-reads the card with `show_decision`, so the receipt carries no card `_meta`.
+pub fn decided(outcome: crate::error::AppResult<Value>, studio_url: &str) -> Value {
+    let error = match outcome {
+        Ok(receipt) => {
+            return tools::result(
+                json!({
+                    "documentId": receipt["fileId"],
+                    "action": receipt["action"],
+                    "reviewedRevision": receipt["reviewedRevision"],
+                    "revision": receipt["revision"],
+                    "replayed": receipt["replayed"],
+                    "channel": Channel::McpApp.as_str(),
+                    "studioUrl": studio_url,
+                }),
+                false,
+            );
+        }
+        Err(error) => error,
+    };
+    let (status, message) = tools::failure(error);
+    let code = tools::code(status);
+    let recovery = match code {
+        "forbidden" => {
+            format!(
+                "You need approve permission on this project to decide. Open it in Studio: {studio_url}"
+            )
+        }
+        "not_found" | "conflict" => {
+            format!("It was already decided or changed. Open it in Studio: {studio_url}")
+        }
+        "unavailable" | "internal" => {
+            format!("Nothing was decided. Try again, or decide in Studio: {studio_url}")
+        }
+        _ => format!("Decide it in Studio: {studio_url}"),
+    };
+    refusal(tools::result(
+        tools::error(code, status, &message, &recovery),
+        true,
+    ))
 }
 
 /// What a successful card result is, for the view: one per card, and two for `show_thread`.
@@ -193,6 +405,7 @@ impl Kind {
                         &["outgoing", "backlinks"],
                     ),
                     "untrusted": strings(),
+                    "canDecide": {"type":"boolean","description":"Whether the person may accept or reject it on this card"},
                 }),
                 &["revision", "document", "links", "untrusted"],
             ),
@@ -338,13 +551,13 @@ struct GuidanceInput {
     request: String,
 }
 
-/// The refusal for card arguments that don't fit the card's input schema.
-fn invalid(card: Card, issues: &str) -> Value {
+/// The refusal for arguments that don't fit the tool's input schema.
+fn invalid(tool: &str, issues: &str) -> Value {
     tools::result(
         tools::error(
             "invalid_input",
             400,
-            &format!("Invalid arguments for {}: {issues}", card.name()),
+            &format!("Invalid arguments for {tool}: {issues}"),
             "Correct what the message names and call again.",
         ),
         true,
@@ -484,13 +697,8 @@ impl Card {
 
     /// A successful result of this card's kind, or a refusal (`{error}`).
     fn output_schema(self) -> Value {
-        let refusal = json!({
-            "type": "object",
-            "properties": {"error": {"type":"object","required":["code","message"]}},
-            "required": ["error"],
-        });
         let mut shapes: Vec<Value> = self.kinds().iter().map(|kind| kind.schema()).collect();
-        shapes.push(refusal);
+        shapes.push(refusal_schema());
         json!({"type":"object","anyOf":shapes})
     }
 
@@ -523,15 +731,7 @@ impl Card {
         static INPUTS: LazyLock<Compiled> = LazyLock::new(|| {
             Card::ALL
                 .into_iter()
-                .map(|card| {
-                    let validator = jsonschema::options()
-                        .should_validate_formats(true)
-                        .build(&card.input_schema());
-                    if let Err(error) = &validator {
-                        tracing::error!(%error, card = card.name(), "card input schema did not compile");
-                    }
-                    (card, validator.ok())
-                })
+                .map(|card| (card, compile(card.name(), &card.input_schema())))
                 .collect()
         });
         INPUTS
@@ -542,25 +742,7 @@ impl Card {
 
     /// The card's typed arguments, once they fit its input schema.
     fn input<T: DeserializeOwned>(self, arguments: &Value) -> Result<T, Value> {
-        let Some(validator) = self.validator() else {
-            return Err(tools::result(
-                tools::error(
-                    "internal",
-                    500,
-                    "Studio could not complete this request.",
-                    "Nothing changed. Retry shortly.",
-                ),
-                true,
-            ));
-        };
-        let issues: Vec<String> = validator
-            .iter_errors(arguments)
-            .map(|error| error.to_string())
-            .collect();
-        if !issues.is_empty() {
-            return Err(invalid(self, &issues.join("; ")));
-        }
-        serde_json::from_value(arguments.clone()).map_err(|error| invalid(self, &error.to_string()))
+        checked(self.name(), self.validator(), arguments)
     }
 
     /// The one path call these arguments translate to, or the refusal for invalid arguments.
@@ -631,7 +813,15 @@ impl Card {
 impl Translated {
     /// The path call's successful structured result as the card's result, with the card's
     /// kind and title in widget-only `_meta`. `origin` is Studio's, without a trailing slash.
-    pub fn card(self, card: Card, mut content: Value, origin: &str, project: Uuid) -> Value {
+    /// A decision card also says whether the person may decide it on the card.
+    pub fn card(
+        self,
+        card: Card,
+        mut content: Value,
+        origin: &str,
+        project: Uuid,
+        can_decide: bool,
+    ) -> Value {
         let page = links::knowledge_page(origin, project);
         let kind = self.shape.kind();
         let content = match self.shape {
@@ -665,7 +855,13 @@ impl Translated {
                 }
                 content
             }
-            Shape::Decision | Shape::Thread => content,
+            Shape::Decision => {
+                if let Some(object) = content.as_object_mut() {
+                    object.insert("canDecide".into(), json!(can_decide));
+                }
+                content
+            }
+            Shape::Thread => content,
         };
         let mut result = tools::result(content, false);
         result["_meta"] = json!({CARD_META: {"kind": kind.name(), "title": card.title()}});
@@ -727,7 +923,16 @@ impl CaptureInput {
         let rationale = self.rationale.as_deref().unwrap_or("Not stated.");
         let context = self.context.as_deref().unwrap_or("None given.");
         format!(
-            "Record this {kind} from a ChatGPT conversation as proposed knowledge for a person to review in Studio.\n\nTitle: {title}\n{label}: {statement}\nWhy: {rationale}\nContext from the conversation:\n{context}\n\nPublish it as one proposed document using your team's own type for it: {team_type}. Before publishing, check it against accepted decisions: if it replaces one, link it with supersedes and name it; if it conflicts with one, say so in its rationale. Do not start delivery. Reply with the proposed document's title and path.",
+            concat!(
+                "Record this {kind} from this conversation as proposed knowledge. ",
+                people_decide!(),
+                ".\n\nTitle: {title}\n{label}: {statement}\nWhy: {rationale}\nContext from the conversation:\n{context}\n\nPublish it as one proposed document using your team's own type for it: {team_type}. Before publishing, check it against accepted decisions: if it replaces one, link it with supersedes and name it; if it conflicts with one, say so in its rationale. Do not start delivery. Reply with the proposed document's title and path."
+            ),
+            kind = kind,
+            label = label,
+            team_type = team_type,
+            rationale = rationale,
+            context = context,
             title = self.title,
             statement = self.statement,
         )

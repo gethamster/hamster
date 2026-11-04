@@ -297,7 +297,7 @@ async fn initialize_advertises_events_and_lists_them() -> anyhow::Result<()> {
     let app = Router::new()
         .route_service("/mcp", super::super::service(state))
         .route_layer(axum::middleware::from_fn(
-            super::super::capabilities::advertise_events,
+            super::super::capabilities::rewrite_results,
         ));
     let request = |body: &str, version: Option<&str>| {
         let mut request = axum::http::Request::builder()
@@ -346,6 +346,11 @@ async fn initialize_advertises_events_and_lists_them() -> anyhow::Result<()> {
     assert_eq!(
         body["result"]["capabilities"]["events"],
         json!({}),
+        "{body}"
+    );
+    assert_eq!(
+        body["result"]["capabilities"]["extensions"]["io.modelcontextprotocol/ui"],
+        json!({"mimeTypes": ["text/html;profile=mcp-app"]}),
         "{body}"
     );
     let response = app
