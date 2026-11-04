@@ -238,16 +238,17 @@ pub(crate) async fn external(
             .bind(thread).bind(grant.actor_id).bind(op).fetch_optional(&mut *tx).await? {
             if prior.get::<String,_>("text") != message || prior.get::<Option<Uuid>,_>("origin_grant_id") != Some(grant.id) { return Err(AppError::Conflict("Follow-up identity changed.".into())); }
         } else {
-            let lifecycle: String = sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1")
-                .bind(thread).fetch_one(&mut *tx).await?;
-            if matches!(lifecycle.as_str(), "failed" | "completed" | "blocked") {
+            // Lifecycle guard rides on the write: completion can commit after this
+            // transaction's earlier reads because it locks team_work, not the resource.
+            let queued = sqlx::query("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1 AND state NOT IN ('failed','completed','blocked')")
+                .bind(thread).execute(&mut *tx).await?;
+            if queued.rows_affected() != 1 {
                 return Err(AppError::Conflict("Reconcile the existing session before sending follow-up work.".into()));
             }
             let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND answer IS NULL)").bind(thread).fetch_one(&mut *tx).await?;
             if pending { return Err(AppError::Conflict("Answer the recorded question before steering this work.".into())); }
             sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,origin_actor_id,origin_grant_id,operation_id) VALUES($1,$2,$3,$4,$5,$6)")
                 .bind(Uuid::new_v4()).bind(thread).bind(message).bind(grant.actor_id).bind(grant.id).bind(op).execute(&mut *tx).await?;
-            sqlx::query("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1").bind(thread).execute(&mut *tx).await?;
         }
     } else if operation == "team.retry" {
         state
@@ -280,7 +281,13 @@ pub(crate) async fn external(
             .bind(thread)
             .fetch_one(&mut *tx)
             .await?;
-            let changed = if work.get::<String, _>("state") == "failed" {
+            let lifecycle: String = work.get("state");
+            if lifecycle == "completed" {
+                return Err(AppError::Conflict(
+                    "Completed work cannot be retried.".into(),
+                ));
+            }
+            let changed = if lifecycle == "failed" {
                 // A failed session is terminal. End it so the latest message is sent
                 // again to a new session, which is seeded with the thread's earlier turns.
                 let conversation: Uuid = work.get("conversation_id");
@@ -361,10 +368,15 @@ pub(crate) async fn external(
             .bind(op)
             .execute(&mut *tx)
             .await?;
-            sqlx::query("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1")
+            let queued = sqlx::query("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1 AND state NOT IN ('failed','completed')")
                 .bind(thread)
                 .execute(&mut *tx)
                 .await?;
+            if queued.rows_affected() != 1 {
+                return Err(AppError::Conflict(
+                    "Finished work cannot take an answer.".into(),
+                ));
+            }
         }
     } else {
         return Err(AppError::Invalid("Unknown team operation.".into()));
@@ -472,10 +484,11 @@ pub(crate) async fn native(
             "execute",
         )
         .await?;
-    sqlx::query("SELECT thread_id FROM team_work WHERE thread_id=$1 FOR UPDATE")
-        .bind(thread)
-        .fetch_one(&mut *tx)
-        .await?;
+    let lifecycle: String =
+        sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1 FOR UPDATE")
+            .bind(thread)
+            .fetch_one(&mut *tx)
+            .await?;
     if operation == "team.complete" {
         completion::complete(
             state,
@@ -610,9 +623,14 @@ pub(crate) async fn native(
         if let Some(old) = sqlx::query("SELECT question,respondent_id FROM team_questions WHERE thread_id=$1 AND operation_id=$2").bind(thread).bind(op).fetch_optional(&mut *tx).await? {
             if old.get::<String,_>("question") != question || old.get::<Uuid,_>("respondent_id") != respondent { return Err(AppError::Conflict("Question identity changed.".into())); }
         } else {
+            if matches!(lifecycle.as_str(), "failed" | "completed") {
+                return Err(AppError::Conflict(
+                    "Finished work cannot ask a question.".into(),
+                ));
+            }
             sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,$3,$4,$5)").bind(Uuid::new_v4()).bind(thread).bind(op).bind(question).bind(respondent).execute(&mut *tx).await?;
         }
-        sqlx::query("UPDATE team_work SET state='waiting',updated_at=now() WHERE thread_id=$1 AND EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND operation_id=$2 AND answer IS NULL)").bind(thread).bind(op).execute(&mut *tx).await?;
+        sqlx::query("UPDATE team_work SET state='waiting',updated_at=now() WHERE thread_id=$1 AND state NOT IN ('failed','completed') AND EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND operation_id=$2 AND answer IS NULL)").bind(thread).bind(op).execute(&mut *tx).await?;
     } else if operation == "team.progress" {
         let progress = text(&args, "progress", 4000)?;
         sqlx::query("UPDATE team_work SET progress=$2,updated_at=now() WHERE thread_id=$1")
@@ -964,7 +982,7 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
             .bind(delivery)
             .execute(&mut *tx)
             .await?;
-        sqlx::query("UPDATE team_work SET state='blocked',progress='Continuation requires renewed authority or session reconciliation.',updated_at=now() WHERE thread_id=$1").bind(thread).execute(&mut *tx).await?;
+        sqlx::query("UPDATE team_work SET state='blocked',progress='Continuation requires renewed authority or session reconciliation.',updated_at=now() WHERE thread_id=$1 AND state NOT IN ('completed','failed')").bind(thread).execute(&mut *tx).await?;
     } else {
         record_transient_failure(&mut tx, delivery, thread).await?;
     }
@@ -982,7 +1000,7 @@ async fn record_transient_failure(
     let exhausted: bool = sqlx::query_scalar("UPDATE team_deliveries SET attempts=attempts+1,state=CASE WHEN attempts-retry_after_attempt+1 >= $2 THEN 'exhausted' ELSE 'queued' END,failure_code='transport_unavailable',next_attempt_at=now()+interval '30 seconds' WHERE id=$1 RETURNING state='exhausted'")
         .bind(delivery).bind(DELIVERY_ATTEMPTS).fetch_one(&mut **tx).await?;
     if exhausted {
-        sqlx::query("UPDATE team_work SET state='blocked',progress='Message delivery exhausted its retry budget. An authorized teammate can retry the retained delivery.',updated_at=now() WHERE thread_id=$1")
+        sqlx::query("UPDATE team_work SET state='blocked',progress='Message delivery exhausted its retry budget. An authorized teammate can retry the retained delivery.',updated_at=now() WHERE thread_id=$1 AND state NOT IN ('completed','failed')")
             .bind(thread).execute(&mut **tx).await?;
     }
     Ok(())
