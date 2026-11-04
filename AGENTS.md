@@ -79,5 +79,10 @@ opening or updating a pull request. A pull request adds at most one Studio migra
 [provider-profiles](.agents/skills/provider-profiles/SKILL.md) is repository-local:
 apply it when a sandbox workload needs a credential.
 
-Contributor-only changes use the lightweight CI path. The required check names
-remain available; application or mixed changes run the existing build/test jobs.
+Contributor-only and documentation changes use the lightweight CI path. Pull
+requests and pushes to `main` run each application job only when that
+component or a shared dependency changes (root `Cargo.toml` and `Cargo.lock`,
+the identity and provider crates, toolchain and `.cargo` config, or
+`.github/workflows/check.yml`). A manual run, or a push with no base commit,
+runs every application job. The required check names `system`, `studio`, and
+`agent` still succeed when their build is not required.

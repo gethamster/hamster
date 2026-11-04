@@ -10,11 +10,21 @@ concurrency:
   group: check-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  # scripts/check_scope.py selects jobs for pull requests and main. A manual
+  # run executes every application job. system, studio, and agent still
+  # report success when the build they gate is not required.
   changes:
     runs-on: ubuntu-24.04
     outputs:
       application: ${{ steps.scope.outputs.application }}
       release-tools: ${{ steps.scope.outputs.release_tools }}
+      native-macos: ${{ steps.scope.outputs.native_macos }}
+      system-runtime: ${{ steps.scope.outputs.system_runtime }}
+      studio-runtime: ${{ steps.scope.outputs.studio_runtime }}
+      studio-database: ${{ steps.scope.outputs.studio_database }}
+      agent-runtime: ${{ steps.scope.outputs.agent_runtime }}
+      sandbox-access: ${{ steps.scope.outputs.sandbox_access }}
+      model-broker: ${{ steps.scope.outputs.model_broker }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -22,48 +32,12 @@ jobs:
       - name: Classify changes and check contributor files
         id: scope
         env:
+          EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          python3 - <<'PYTHON'
-          import os
-          from pathlib import Path
-          import subprocess
-
-          base, head = os.environ['BASE_SHA'], os.environ['HEAD_SHA']
-          release_paths = {'distribution/tracks.json', 'distribution/install.sh', '.github/workflows/release-tracks.yml',
-                           'scripts/release-track-automation.py', 'scripts/update-release-tracks-test.py',
-                           'scripts/release_production_tests.py', 'scripts/release_production_tests_test.py',
-                           'scripts/mirror-public-releases.py', 'scripts/public_release_mirror_test.py',
-                           'scripts/release_tenant_setup.py', 'scripts/release_fixture_kubernetes.py',
-                           'scripts/test_release_fixture_kubernetes.py',
-                           'scripts/test_release_tenant_setup.py'}
-          release_tools = False
-          if not base or set(base) == {'0'}:
-              application = True
-          else:
-              paths = subprocess.check_output([
-                  'git', 'diff', '--no-renames', '--name-only', '-z', base, head
-              ]).decode().split('\0')
-              def contributor_file(path):
-                  return (path in {
-                      'AGENTS.md', 'CLAUDE.md',
-                      'apps/agent/AGENTS.md', 'apps/studio/AGENTS.md',
-                      '.github/workflows/check.yml',
-                  } or path in release_paths or path.startswith(('.agents/', '.claude/skills/')))
-              application = any(path and not contributor_file(path) for path in paths)
-              release_tools = any(path in release_paths for path in paths)
-              subprocess.run(['git', 'diff', '--check', base, head], check=True)
-              for path in paths:
-                  file = Path(path)
-                  if file.name == 'SKILL.md' and file.is_file() and path.startswith('.agents/'):
-                      text = file.read_text()
-                      assert text.startswith('---\n') and '\nname:' in text, path
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-              output.write(f'application={str(application).lower()}\n')
-              output.write(f'release_tools={str(release_tools).lower()}\n')
-          print('Application checks required' if application else 'Contributor guidance and CI routing only; no application build')
-          PYTHON
+          python3 -B scripts/check_scope_test.py
+          python3 -B scripts/check_scope.py
   release-tools:
     needs: changes
     if: needs.changes.outputs.release-tools == 'true'
@@ -110,7 +84,7 @@ jobs:
       - name: Report relevant verification
         env:
           CLASSIFICATION: ${{ needs.changes.result }}
-          APPLICATION: ${{ needs.changes.outputs.application }}
+          COMPONENT: ${{ needs.changes.outputs.system-runtime }}
           TOOLS_REQUIRED: ${{ needs.changes.outputs.release-tools }}
           TOOLS_RESULT: ${{ needs['release-tools'].result }}
           BUILD: ${{ needs['system-runtime'].result }}
@@ -118,11 +92,14 @@ jobs:
           set -eu
           test "$CLASSIFICATION" = success
           if [ "$TOOLS_REQUIRED" = true ]; then test "$TOOLS_RESULT" = success; fi
-          if [ "$APPLICATION" = true ]; then
+          if [ "$COMPONENT" = true ]; then
             test "$BUILD" = success
           else
-            test "$APPLICATION" = false
-            echo 'Contributor or release-tool change: applicable focused checks passed; application build not needed.'
+            test "$COMPONENT" = false
+            case "$BUILD" in
+              success|skipped) echo 'system-runtime not required for this change' ;;
+              *) echo "system-runtime is $BUILD"; exit 1 ;;
+            esac
           fi
   studio:
     needs: [changes, release-tools, studio-runtime]
@@ -132,7 +109,7 @@ jobs:
       - name: Report relevant verification
         env:
           CLASSIFICATION: ${{ needs.changes.result }}
-          APPLICATION: ${{ needs.changes.outputs.application }}
+          COMPONENT: ${{ needs.changes.outputs.studio-runtime }}
           TOOLS_REQUIRED: ${{ needs.changes.outputs.release-tools }}
           TOOLS_RESULT: ${{ needs['release-tools'].result }}
           BUILD: ${{ needs['studio-runtime'].result }}
@@ -140,11 +117,14 @@ jobs:
           set -eu
           test "$CLASSIFICATION" = success
           if [ "$TOOLS_REQUIRED" = true ]; then test "$TOOLS_RESULT" = success; fi
-          if [ "$APPLICATION" = true ]; then
+          if [ "$COMPONENT" = true ]; then
             test "$BUILD" = success
           else
-            test "$APPLICATION" = false
-            echo 'Contributor or release-tool change: applicable focused checks passed; application build not needed.'
+            test "$COMPONENT" = false
+            case "$BUILD" in
+              success|skipped) echo 'studio-runtime not required for this change' ;;
+              *) echo "studio-runtime is $BUILD"; exit 1 ;;
+            esac
           fi
   agent:
     needs: [changes, release-tools, agent-runtime]
@@ -154,7 +134,7 @@ jobs:
       - name: Report relevant verification
         env:
           CLASSIFICATION: ${{ needs.changes.result }}
-          APPLICATION: ${{ needs.changes.outputs.application }}
+          COMPONENT: ${{ needs.changes.outputs.agent-runtime }}
           TOOLS_REQUIRED: ${{ needs.changes.outputs.release-tools }}
           TOOLS_RESULT: ${{ needs['release-tools'].result }}
           BUILD: ${{ needs['agent-runtime'].result }}
@@ -162,15 +142,18 @@ jobs:
           set -eu
           test "$CLASSIFICATION" = success
           if [ "$TOOLS_REQUIRED" = true ]; then test "$TOOLS_RESULT" = success; fi
-          if [ "$APPLICATION" = true ]; then
+          if [ "$COMPONENT" = true ]; then
             test "$BUILD" = success
           else
-            test "$APPLICATION" = false
-            echo 'Contributor or release-tool change: applicable focused checks passed; application build not needed.'
+            test "$COMPONENT" = false
+            case "$BUILD" in
+              success|skipped) echo 'agent-runtime not required for this change' ;;
+              *) echo "agent-runtime is $BUILD"; exit 1 ;;
+            esac
           fi
   native-macos:
     needs: changes
-    if: needs.changes.outputs.application == 'true'
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.native-macos == 'true'
     runs-on: macos-15
     timeout-minutes: 15
     steps:
@@ -187,7 +170,7 @@ jobs:
       - run: python3 scripts/native-reader-bridge-test.py
   system-runtime:
     needs: changes
-    if: needs.changes.outputs.application == 'true'
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.system-runtime == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -250,7 +233,7 @@ jobs:
         working-directory: delivery/bridge
   studio-runtime:
     needs: changes
-    if: needs.changes.outputs.application == 'true'
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.studio-runtime == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -277,7 +260,7 @@ jobs:
       - run: ./apps/studio/scripts/check.sh
   studio-database:
     needs: changes
-    if: needs.changes.outputs.application == 'true'
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.studio-database == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     services:
@@ -341,7 +324,7 @@ jobs:
       - run: ./apps/studio/scripts/check.sh --database
   agent-runtime:
     needs: changes
-    if: needs.changes.outputs.application == 'true'
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.agent-runtime == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -380,7 +363,7 @@ jobs:
         working-directory: apps/agent
   sandbox-access:
     needs: changes
-    if: needs.changes.outputs.application == 'true'
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.sandbox-access == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -399,7 +382,7 @@ jobs:
       - run: ./packages/sandbox-access/scripts/check.sh
   model-broker:
     needs: changes
-    if: needs.changes.outputs.application == 'true'
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.model-broker == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
