@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { captureContext, cardKind, cardModel, isFullLayout, type Card } from "../chatgpt-cards.mjs";
+import { captureContext, cardKind, cardModel, isFullLayout, type Card } from "../apps-cards.mjs";
 import { bridge } from "./bridge";
 import { Capture } from "./cards/Capture";
 import { Decision } from "./cards/Decision";
@@ -31,7 +31,7 @@ export function View() {
   const state = useSyncExternalStore(bridge.subscribe, bridge.getState);
   const tool = bridge.toolName();
   const card: Card = state.disconnected && !state.toolResult
-    ? { kind: "error", code: "disconnected", message: "This card couldn't connect to ChatGPT. Reload the conversation to try again.", hint: "" }
+    ? { kind: "error", code: "disconnected", message: "This card couldn't connect. Reload the conversation to try again.", hint: "" }
     : cardModel(cardKind(state.toolResult, tool), state.toolResult, state.toolInput ?? undefined);
   const status = state.toolResult ? "ready" : card.kind === "error" ? "failed" : "loading";
   const studioUrl = mainStudioUrl(card);

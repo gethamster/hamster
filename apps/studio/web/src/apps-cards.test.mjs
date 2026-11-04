@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   captureActivity, captureContext, distinctStage, cardModel, decisionContext, documentUrl, elapsed, fence, isStudioUrl, keepPolling,
   cardMeta, captureStoppedContext, followUpResult, hostShowsTitle, isFullLayout, nextPollDelay, whyText, cardKind, isEntrypoint, pollStep, answerPath, answerOutcome,
-} from "./chatgpt-cards.mjs";
+} from "./apps-cards.mjs";
 
 const PROJECT = "11111111-1111-4111-8111-111111111111";
 const DOC = "22222222-2222-4222-8222-222222222222";

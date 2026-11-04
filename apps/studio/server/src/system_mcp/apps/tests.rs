@@ -470,7 +470,7 @@ async fn chatgpt_state() -> anyhow::Result<AppState> {
 }
 
 #[tokio::test]
-async fn chatgpt_surface_is_gated() -> anyhow::Result<()> {
+async fn apps_surface_is_gated() -> anyhow::Result<()> {
     let state = chatgpt_state().await?;
     let era = [("mcp-protocol-version", "2025-06-18")];
     let rpc = |grant: Grant, method: &str, params: Value| {

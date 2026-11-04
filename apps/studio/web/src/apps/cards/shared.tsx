@@ -5,7 +5,7 @@ import { EmptyList } from "@/components/EmptyList";
 import { ListRow } from "@/components/ListRow";
 import { StatusPill } from "@/components/StatusPill";
 import { standingLabel } from "../../knowledge.mjs";
-import { INLINE_ROWS, MORE_ROWS, type DecisionRow, type ErrorCard } from "../../chatgpt-cards.mjs";
+import { INLINE_ROWS, MORE_ROWS, type DecisionRow, type ErrorCard } from "../../apps-cards.mjs";
 import { bridge } from "../bridge";
 
 export type Action = { label: string; onClick: () => void; primary?: boolean; disabled?: boolean };
@@ -14,7 +14,7 @@ export type Action = { label: string; onClick: () => void; primary?: boolean; di
 export function Actions({ actions }: { actions: (Action | false | "" | null | undefined)[] }) {
   const shown = actions.filter((action): action is Action => !!action).slice(0, 2);
   if (!shown.length) return null;
-  return <div className="chatgpt-actions" data-actions>
+  return <div className="apps-actions" data-actions>
     {shown.map(action => <Button key={action.label} variant={action.primary ? "default" : "outline"} disabled={action.disabled} onClick={action.onClick}>{action.label}</Button>)}
   </div>;
 }
@@ -36,22 +36,22 @@ export function expandAction(label = "Expand", then?: () => void): Action | fals
 
 /** A card's title with its status beside it. */
 export function Heading({ title, pill, as: Tag = "h2" }: { title: string; pill?: ReactNode; as?: "h1" | "h2" }) {
-  return <div className="chatgpt-heading">
-    <Tag className="chatgpt-title" dir="auto">{title}</Tag>
+  return <div className="apps-heading">
+    <Tag className="apps-title" dir="auto">{title}</Tag>
     {pill && <StatusPill>{pill}</StatusPill>}
   </div>;
 }
 
 export function Section({ label, children }: { label: string; children: ReactNode }) {
   const id = useId();
-  return <section className="chatgpt-section" aria-labelledby={id}>
-    <h3 id={id} className="chatgpt-label">{label}</h3>
+  return <section className="apps-section" aria-labelledby={id}>
+    <h3 id={id} className="apps-label">{label}</h3>
     {children}
   </section>;
 }
 
 export function Rows({ children }: { children: ReactNode }) {
-  return <div className="chatgpt-rows">{children}</div>;
+  return <div className="apps-rows">{children}</div>;
 }
 
 const STANDING_ICONS: Record<string, ReactNode> = {
@@ -84,10 +84,10 @@ export function CardFrame({ full, studioUrl, studioLabel = "Open in Studio", chi
   const { failure } = useSyncExternalStore(bridge.subscribe, bridge.getState);
   const title = bridge.title();
   const notice = failure && <ErrorState card={{ kind: "error", code: "host", message: failure, hint: "" }} />;
-  if (!full) return <div className="chatgpt-card">{notice}{children}</div>;
-  return <div className="chatgpt-full">
-    <header className="chatgpt-topbar">
-      {title && <h1 className="chatgpt-topbar-title" dir="auto">{title}</h1>}
+  if (!full) return <div className="apps-card">{notice}{children}</div>;
+  return <div className="apps-full">
+    <header className="apps-topbar">
+      {title && <h1 className="apps-topbar-title" dir="auto">{title}</h1>}
       {studioUrl && <Button variant="outline" onClick={() => void bridge.open(studioUrl)}>{studioLabel}</Button>}
     </header>
     {notice}
@@ -104,7 +104,7 @@ export function useRowLimit(count: number, showAll = false) {
 }
 
 export function Skeleton({ lines = 2 }: { lines?: number }) {
-  return <div className="chatgpt-skeleton" aria-hidden>
+  return <div className="apps-skeleton" aria-hidden>
     {Array.from({ length: lines }, (_, index) => <span key={index} />)}
   </div>;
 }

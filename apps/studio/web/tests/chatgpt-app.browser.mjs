@@ -1,4 +1,4 @@
-// The ChatGPT card surface against a real Studio: the ChatGPT-shaped OAuth flow (DCR, PKCE,
+// The MCP Apps card surface against a real Studio: the ChatGPT-shaped OAuth flow (DCR, PKCE,
 // consent, RFC 9207 `iss`), real seed data, the gated tool list, and every card rendered in a
 // ChatGPT-shaped MCP Apps host across states, themes and widths. Never mock auth or the server.
 // The only non-live tool results are the files in chatgpt-host/fixtures (`*.shaped.json`, written

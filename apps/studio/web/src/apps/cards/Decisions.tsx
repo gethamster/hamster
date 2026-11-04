@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { cardModel, decisionContext, type Card, type DecisionRow, type DecisionsCard } from "../../chatgpt-cards.mjs";
+import { cardModel, decisionContext, type Card, type DecisionRow, type DecisionsCard } from "../../apps-cards.mjs";
 import { bridge } from "../bridge";
 import { DecisionDetail } from "./Decision";
 import { Actions, CardFrame, DecisionListRow, Empty, ErrorState, Rows, Section, Skeleton, studioAction, studioLabel, useRowLimit } from "./shared";
@@ -46,12 +46,12 @@ function DecisionsHome({ card }: { card: DecisionsCard }) {
     void bridge.updateModelContext("The person is viewing the list of decisions; no decision is open.");
   };
   if (detail) return <CardFrame full studioUrl={detail.kind === "decision" ? detail.document.studioUrl : card.studioUrl} studioLabel={detail.kind === "decision" ? studioLabel(detail.document.standing) : undefined}>
-    <Button variant="ghost" className="chatgpt-back" onClick={back}><ArrowLeft />All decisions</Button>
+    <Button variant="ghost" className="apps-back" onClick={back}><ArrowLeft />All decisions</Button>
     {detail.kind === "decision" ? <DecisionDetail card={detail} /> : detail.kind === "error" ? <ErrorState card={detail} /> : <Skeleton lines={4} />}
   </CardFrame>;
   return <CardFrame full studioUrl={card.studioUrl}>
     <List card={card} rows={card.decisions} onOpen={open} />
-    {card.total > card.decisions.length && <p className="chatgpt-muted">Showing {card.decisions.length} of {card.total}. Open Studio for the rest.</p>}
+    {card.total > card.decisions.length && <p className="apps-muted">Showing {card.decisions.length} of {card.total}. Open Studio for the rest.</p>}
     <Section label="Delivery threads">
       {!threads || threads.kind === "loading" ? <Skeleton lines={2} />
         : threads.kind === "error" ? <ErrorState card={threads} />
@@ -66,7 +66,7 @@ export function Decisions({ card, full }: { card: DecisionsCard; full: boolean }
   const { limit, action } = useRowLimit(card.decisions.length, !find);
   if (full && !find) return <DecisionsHome card={card} />;
   return <CardFrame full={full} studioUrl={card.studioUrl}>
-    {find && <h2 className="chatgpt-title" dir="auto">Decisions about "{card.query}"</h2>}
+    {find && <h2 className="apps-title" dir="auto">Decisions about "{card.query}"</h2>}
     <List card={card} rows={full ? card.decisions : card.decisions.slice(0, limit)} />
     {!full && <Actions actions={[studioAction(card.studioUrl), action]} />}
   </CardFrame>;

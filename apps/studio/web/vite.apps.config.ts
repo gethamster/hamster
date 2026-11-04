@@ -5,7 +5,7 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
-// The ChatGPT card view: exactly view.js and view.css under the versioned path Studio serves.
+// The MCP Apps card view: exactly view.js and view.css under the versioned path Studio serves.
 // The server reads the same version file for the resource URI and the asset route.
 const version = readFileSync(new URL('./chatgpt-view-version', import.meta.url), 'utf8').trim()
 
@@ -23,7 +23,7 @@ export default defineConfig({
     // The acceptance budget for view.js.
     chunkSizeWarningLimit: 700,
     rolldownOptions: {
-      input: 'src/chatgpt/main.tsx',
+      input: 'src/apps/main.tsx',
       output: {
         entryFileNames: 'view.js',
         assetFileNames: 'view[extname]',
