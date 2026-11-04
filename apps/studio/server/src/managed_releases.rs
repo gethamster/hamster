@@ -12,6 +12,7 @@ use axum::{
 use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
+mod artifacts;
 mod client;
 mod mutations;
 #[cfg(test)]
@@ -27,6 +28,7 @@ pub fn router() -> Router<AppState> {
             "/api/v1/admin/organizations/{org}/projects/{project}/releases/builds/{build}",
             get(build),
         )
+        .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/builds/{build}/artifacts/{digest}", get(artifacts::download))
 }
 
 async fn build(
