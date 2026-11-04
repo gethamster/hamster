@@ -34,6 +34,7 @@ function OurGit({org,project}:{org:string;project:string}) {
   {!data?<p>Loading source…</p>:!data.ourGitAvailable?<p className="text-sm text-muted-foreground">Our Git is not configured for this installation.</p>:<>
    <p className="text-sm text-muted-foreground">Our Git works without a GitHub connection or managed Releases.</p>
    <DividedList>{data.ourGitRepositories.map(repo=><DetailRow key={repo.repositoryId} icon={<GitBranch size={16}/>} title={repo.fullName} meta={repo.baseBranch} actions={<Button variant="ghost" size="sm" disabled={busy||data.repositories.some(r=>r.repositoryId===repo.repositoryId)} onClick={()=>void act(()=>choose(repo.repositoryId))}>{data.repositories.some(r=>r.repositoryId===repo.repositoryId)?'Selected':'Use repository'}</Button>}/>)}</DividedList>
+   <OurGitReview org={org} project={project}/>
    <div><Button variant="outline" size="sm" disabled={busy} onClick={()=>setForm(!form)}>Connect repository</Button></div>
    {form&&<form className="grid gap-3" onSubmit={e=>{e.preventDefault();void act(connect)}}>
     <label className="grid gap-1 text-sm">Repository<Input required placeholder="owner/repository" value={name} onChange={e=>setName(e.target.value)} disabled={busy}/></label>
@@ -43,4 +44,23 @@ function OurGit({org,project}:{org:string;project:string}) {
    </form>}
   </>}
  </div>;
+}
+
+type Submission = {id:string;thread_id:string;head_sha:string;state:string;merge_sha:string|null};
+function OurGitReview({org,project}:{org:string;project:string}) {
+ const [data,setData]=useState<{submissions:Submission[];threads:{id:string;title:string}[]}>({submissions:[],threads:[]});
+ const [thread,setThread]=useState('');const [head,setHead]=useState('');const [error,setError]=useState('');const [busy,setBusy]=useState(false);const [operation,setOperation]=useState(()=>crypto.randomUUID());
+ const url=path(org,project)+'/our-git/submissions';
+ useEffect(()=>{let active=true;const refresh=()=>request<typeof data>(url).then(value=>{if(active)setData(value)}).catch(e=>{if(active)setError((e as Error).message)});void refresh();const timer=setInterval(()=>void refresh(),4000);return()=>{active=false;clearInterval(timer)}},[url]);
+ async function act(run:()=>Promise<unknown>){setBusy(true);setError('');try{await run();setData(await request<typeof data>(url))}catch(e){setError((e as Error).message)}finally{setBusy(false)}}
+ return <section className="grid gap-3" aria-label="Our Git review"><h3 className="text-sm font-medium">Review and merge</h3>
+  <p className="text-sm text-muted-foreground">Delivery pushes to threads/&lt;thread ID&gt;. Submit its exact commit for approval. Approved merges run independently of Releases.</p>
+  {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
+  {data.threads.length>0&&<form className="grid gap-3" onSubmit={e=>{e.preventDefault();void act(async()=>{await request(url,{method:'POST',body:JSON.stringify({operationId:operation,threadId:thread,headSha:head})});setHead('');setOperation(crypto.randomUUID())})}}>
+   <PillPicker ariaLabel="Delivery thread" variant="field" value={thread} onChange={setThread} options={data.threads.map(t=>({value:t.id,label:t.title}))}/>
+   <label className="grid gap-1 text-sm">Commit to review<Input required value={head} onChange={e=>setHead(e.target.value)} placeholder="Full commit SHA" disabled={busy}/></label>
+   <div><Button size="sm" disabled={busy||!thread}>Submit for review</Button></div>
+  </form>}
+  <DividedList>{data.submissions.map(s=><DetailRow key={s.id} icon={<GitBranch size={16}/>} title={s.head_sha.slice(0,12)} meta={s.state==='merged'?`Merged as ${s.merge_sha?.slice(0,12)}`:s.state==='held'?'Source changed. Reconcile the thread and submit again.':s.state} actions={s.state==='pending'?<Button size="sm" variant="outline" disabled={busy} onClick={()=>void act(()=>request(url+'/'+s.id+'/approve',{method:'POST',body:JSON.stringify({headSha:s.head_sha})}))}>Approve and merge</Button>:undefined}/>)}</DividedList>
+ </section>;
 }
