@@ -111,7 +111,15 @@ impl Billing {
     }
     async fn flush(&self) -> anyhow::Result<()> {
         let _delivery = self.delivery.lock().await;
-        for entry in std::fs::read_dir(&self.outbox)?.take(1000) {
+        for entry in std::fs::read_dir(&self.outbox)?
+            .filter(|entry| {
+                entry.is_err()
+                    || entry.as_ref().is_ok_and(|entry| {
+                        entry.path().extension().is_some_and(|ext| ext == "json")
+                    })
+            })
+            .take(1000)
+        {
             let path = entry?.path();
             if path.extension().is_none_or(|ext| ext != "json") {
                 continue;
@@ -149,6 +157,10 @@ mod tests {
             outbox: directory.path().to_path_buf(),
             delivery: tokio::sync::Mutex::new(()),
         };
+        // Archived receipts must not consume the pending-delivery batch.
+        for n in 0..1001 {
+            std::fs::write(directory.path().join(format!("archive-{n}.settled")), b"{}").unwrap();
+        }
         let id = uuid::Uuid::new_v4();
         let pending = directory.path().join(format!("{id}.json"));
         std::fs::write(
