@@ -15,8 +15,6 @@ pub struct Selection {
     pub release: TrackRelease,
     pub target: String,
     pub manifest: Value,
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub source: ReleaseSource,
 }
 
 impl Selection {
@@ -129,22 +127,6 @@ fn resolve_with(
             && format!("{:x}", Sha256::digest(&target_bytes)) == target_manifest.sha256,
         "target manifest differs from the signed track"
     );
-    let source = match &options.source {
-        ReleaseSource::Directory(root) => ReleaseSource::Directory(root.clone()),
-        ReleaseSource::Github(_) => {
-            let path = target_manifest
-                .uri
-                .split("/releases/download/")
-                .nth(1)
-                .context("target must be an immutable System release asset")?;
-            ReleaseSource::Github(
-                path.split('/')
-                    .next()
-                    .context("target release is missing")?
-                    .into(),
-            )
-        }
-    };
     let raw: Value = serde_json::from_slice(&target_bytes)?;
     let target_distribution = super::docker_target::distribution(&target_bytes, &release, target)?;
     let selected = Selection {
@@ -152,7 +134,6 @@ fn resolve_with(
         release,
         target: target.into(),
         manifest: target_distribution.unwrap_or(raw),
-        source,
     };
     validate_forward(&options.state, &selected.snapshot()?)?;
     Ok(Some(selected))

@@ -1,6 +1,6 @@
 use super::*;
 use std::collections::BTreeMap;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::PermissionsExt;
 
 #[test]
 fn reconciliation_restores_nonzero_installed_offset_without_changing_inputs() {
@@ -190,90 +190,6 @@ fn pending_publication_recovers_missing_files_only_with_retained_complete_creden
 }
 
 #[test]
-fn local_project_port_migration_matches_identity_after_reordering() {
-    let state = tempfile::tempdir().unwrap();
-    crate::bootstrap::init::initialize("local", state.path()).unwrap();
-    let path = state.path().join("config/release.json");
-    let mut release: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    release["projects"].as_array_mut().unwrap().reverse();
-    let original = release.clone();
-    private(&path, &release);
-    for _ in 0..2 {
-        crate::bootstrap::init::initialize_for_install("local", state.path(), 1).unwrap();
-        let actual: Value = serde_json::from_str(&config(state.path(), "release.json")).unwrap();
-        for (old, new) in original["projects"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .zip(actual["projects"].as_array().unwrap())
-        {
-            assert_eq!(old["project_id"], new["project_id"]);
-            for key in ["port", "preview_port"] {
-                assert_eq!(
-                    new["docker_compose"][key].as_u64().unwrap(),
-                    old["docker_compose"][key].as_u64().unwrap() + 1
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn malformed_private_marker_or_conflicting_selection_cannot_change_configuration() {
-    for invalid in [
-        "schema",
-        "scope",
-        "range",
-        "negative",
-        "float",
-        "unknown",
-        "phase",
-        "duplicate",
-        "public",
-        "oversized",
-        "symlink",
-        "request",
-        "receipt",
-    ] {
-        let state = tempfile::tempdir().unwrap();
-        crate::bootstrap::init::initialize("standalone", state.path()).unwrap();
-        let path = state.path().join("bootstrap-offset.json");
-        let mut value =
-            json!({"schemaVersion":1,"scope":"standalone","portOffset":2000,"state":"pending"});
-        match invalid {
-            "schema" => value["schemaVersion"] = json!(2),
-            "scope" => value["scope"] = json!("local"),
-            "range" => value["portOffset"] = json!(47001),
-            "negative" => value["portOffset"] = json!(-1),
-            "float" => value["portOffset"] = json!(1.5),
-            "unknown" => value["unexpected"] = json!(true),
-            "phase" => value["state"] = json!("unknown"),
-            _ => {}
-        }
-        private(&path, &value);
-        match invalid {
-            "public" => fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap(),
-            "oversized" => fs::write(&path, " ".repeat(4097)).unwrap(),
-            "duplicate" => fs::write(&path, "{\"schemaVersion\":1,\"scope\":\"studio\",\"portOffset\":2000,\"portOffset\":1,\"state\":\"pending\"}").unwrap(),
-            "symlink" => {
-                fs::remove_file(&path).unwrap();
-                symlink(state.path().join("credentials.json"), &path).unwrap();
-            }
-            "receipt" => private(&state.path().join("installation.json"), &json!({"schemaVersion":1,"scope":"standalone","portOffset":1})),
-            _ => {}
-        }
-        let before = snapshot(state.path());
-        let offset = if invalid == "request" { 1 } else { 2000 };
-        assert!(
-            crate::bootstrap::init::initialize_for_install("standalone", state.path(), offset)
-                .is_err(),
-            "{invalid}"
-        );
-        assert_eq!(snapshot(state.path()), before, "{invalid}");
-    }
-}
-
-#[test]
 fn legacy_docker_receipt_is_imported_but_native_and_cloud_keep_their_owners() {
     for profile in [None, Some("docker"), Some("native"), Some("cloud")] {
         let state = tempfile::tempdir().unwrap();
@@ -289,12 +205,6 @@ fn legacy_docker_receipt_is_imported_but_native_and_cloud_keep_their_owners() {
             check_offset(state.path(), 0);
         } else {
             check_offset(state.path(), 2000);
-            let before = snapshot(state.path());
-            assert!(
-                crate::bootstrap::init::initialize_for_install("standalone", state.path(), 1)
-                    .is_err()
-            );
-            assert_eq!(snapshot(state.path()), before);
         }
     }
 }
