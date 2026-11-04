@@ -23,6 +23,7 @@ import urllib.request
 import release_fixture_transport
 import release_fixture_kubernetes
 import release_tenant_setup
+import release_test_manager
 
 PRODUCER = 'gethamster/oss-system/.github/workflows/release-tracks.yml@refs/heads/main'
 TARGETS = {'kubernetes-linux-x86_64', 'docker-linux-arm64', 'local-darwin-arm64',
@@ -34,7 +35,7 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def configuration_payload(private_config, cohort_config=''):
+def configuration_payload(private_config, cohort_config='', test_manager=''):
     """Replace only public cohort settings, preserving the private test identities."""
     value = json.loads(private_config)
     require(isinstance(value, dict), 'Release test configuration must be an object')
@@ -44,6 +45,8 @@ def configuration_payload(private_config, cohort_config=''):
         require(isinstance(cohort, dict) and set(cohort) == fields,
                 'Cohort settings must contain only the four public cohort fields')
         value.update(cohort)
+    if test_manager:
+        value['test_manager'] = json.loads(test_manager)
     return value
 
 
@@ -89,16 +92,19 @@ class Manager:
     def __init__(self, config):
         self.url = config['manager_url'].rstrip('/')
         self.invoker = config.get('manager_invoker_service_account')
+        self.route = release_test_manager.Route(config)
 
     def call(self, method, path, body=None, missing=False, deadline=None):
+        # Select the destination before minting its audience-bound token.
+        url, invoker = self.route.select(method, path, body)
         # Tokens remain in memory, never command arguments or release evidence.
         command = ['gcloud', 'auth', 'print-identity-token']
-        if self.invoker:
-            command += ['--impersonate-service-account=' + self.invoker, '--audiences=' + self.url]
+        if invoker:
+            command += ['--impersonate-service-account=' + invoker, '--audiences=' + url]
         elif os.environ.get('GITHUB_ACTIONS') == 'true':
-            command += ['--audiences=' + self.url]
+            command += ['--audiences=' + url]
         token = subprocess.check_output(command, text=True, stderr=subprocess.DEVNULL).strip()
-        request = urllib.request.Request(self.url + path, method=method,
+        request = urllib.request.Request(url + path, method=method,
             headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'},
             data=None if body is None else json.dumps(body).encode())
         def send():
@@ -143,6 +149,7 @@ class Manager:
             value = json.loads(raw)
             require(status in (200, 202) and value.get('success') is True,
                     'Tenant manager did not confirm operation')
+            self.route.observe(path, value['data'])
             return value['data']
         return retry_busy(ManagerMutationLocked, send)
 
