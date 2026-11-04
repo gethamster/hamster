@@ -1,5 +1,5 @@
 //! Project variables. Secret material stays in the credential service; this API
-//! returns only metadata for secret rows and never accepts secret bytes.
+//! returns only metadata for secret rows. Writes send bytes to the credential owner.
 use crate::{
     AppState,
     auth::CurrentUser,
@@ -19,12 +19,22 @@ use std::collections::BTreeSet;
 use uuid::Uuid;
 mod environment;
 mod resolution;
+pub(crate) mod secret_store;
+mod secrets;
 #[cfg(test)]
 mod tests;
-pub(crate) use resolution::{build_snapshot, delivery_snapshot};
+pub(crate) use resolution::{build_secrets_snapshot, build_snapshot, delivery_snapshot};
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route(
+            "/api/v1/admin/organizations/{org}/projects/{project}/secrets",
+            axum::routing::post(secrets::save),
+        )
+        .route(
+            "/api/v1/admin/organizations/{org}/projects/{project}/secrets/{id}",
+            delete(secrets::remove),
+        )
         .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/variables",
             get(list).post(save),
@@ -145,7 +155,7 @@ async fn list(
     let selection = sqlx::query("SELECT delivery_variable_environment,delivery_variable_revision FROM projects WHERE id=$1 AND org_id=$2")
         .bind(project).bind(org).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
     Ok(Json(
-        json!({"projectId":project,"variables":rows.iter().map(projection).collect::<Vec<_>>(),
+        json!({"projectId":project,"buildSecretsAvailable":secret_store::available(),"variables":rows.iter().map(projection).collect::<Vec<_>>(),
         "deliveryEnvironment":{"name":selection.get::<String,_>("delivery_variable_environment"),"revision":selection.get::<i64,_>("delivery_variable_revision")}}),
     ))
 }

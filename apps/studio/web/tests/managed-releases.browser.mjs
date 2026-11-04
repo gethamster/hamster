@@ -65,7 +65,7 @@ try{
  assert.equal(configuration.environment,'qa');
  variablesChanged=true;
  await page.getByRole('button',{name:'Refresh',exact:true}).click();
- await page.getByText('Build variables have changed. Save settings to apply them.',{exact:true}).waitFor();
+ await page.getByText('Build variables or secret versions have changed. Save settings to apply them.',{exact:true}).waitFor();
  assert.equal(await page.getByRole('button',{name:'Save settings',exact:true}).isEnabled(),true);
  await page.getByRole('button',{name:'Save settings',exact:true}).click();
  await page.getByText('Release settings saved.',{exact:true}).waitFor();

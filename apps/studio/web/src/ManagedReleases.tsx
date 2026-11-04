@@ -89,8 +89,9 @@ function ProjectReleases({ orgId, projectId }: { orgId: string; projectId: strin
     {form && <form className="grid gap-3" onSubmit={event => { event.preventDefault(); void save(); }}>
       <label className="grid gap-1 text-sm">Managed Releases<PillPicker ariaLabel="Managed Releases" variant="field" disabled={busy} value={form.mode} onChange={mode => setForm({ ...form, mode: mode as BuildSettings['mode'] })} options={[{ value: 'disabled', label: 'Off' }, { value: 'build_only', label: 'Build only' }, ...(data?.publicationAvailable ? [{ value: 'publish', label: 'Build and publish' }] : [])]} /></label>
       <label className="grid gap-1 text-sm">Build environment<Input value={form.environment ?? ''} placeholder="Project default" maxLength={128} pattern="[a-zA-Z0-9_.-]*" disabled={busy} onChange={event => setForm({ ...form, environment: event.target.value })} /></label>
-      <p className="text-sm text-muted-foreground">Build-bound variables are captured when these settings are saved. Environment values override project defaults by name.</p>
-      {data?.variablesChanged && form.mode !== 'disabled' && <p role="status" className="text-sm">Build variables have changed. Save settings to apply them.</p>}
+      <p className="text-sm text-muted-foreground">Build variables and secret versions are captured when these settings are saved. Environment values override project defaults by name.</p>
+      {data?.variablesChanged && form.mode !== 'disabled' && <p role="status" className="text-sm">Build variables or secret versions have changed. Save settings to apply them.</p>}
+      {!!configuration?.secretNames?.length && <p className="text-sm text-muted-foreground">Build secrets: {configuration.secretNames.join(', ')}</p>}
       {!!configuration?.variableNames?.length && <p className="text-sm text-muted-foreground">Build variables: {configuration.variableNames.join(', ')}</p>}
       <label className="grid gap-1 text-sm">Recipe<Input value={form.recipe} required maxLength={1024} disabled={busy} onChange={event => setForm({ ...form, recipe: event.target.value })} /></label>
       <label className="grid gap-1 text-sm">Platform<Input value={form.platform} required maxLength={128} disabled={busy} onChange={event => setForm({ ...form, platform: event.target.value })} /></label>

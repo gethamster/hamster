@@ -101,14 +101,28 @@ pub(super) async fn save(
             "Configure an artifact destination before enabling publication.".into(),
         ));
     }
-    let variables = if matches!(input.mode, Mode::Disabled) {
-        configuration
-            .get("variables")
-            .cloned()
-            .unwrap_or_else(|| json!({}))
+    let (variables, secrets) = if matches!(input.mode, Mode::Disabled) {
+        (
+            configuration
+                .get("variables")
+                .cloned()
+                .unwrap_or_else(|| json!({})),
+            configuration
+                .get("secrets")
+                .cloned()
+                .unwrap_or_else(|| json!({})),
+        )
     } else {
-        let mut connection = state.pool.acquire().await?;
-        json!(crate::variables::build_snapshot(&mut connection, project, &input.environment).await?)
+        let mut tx = state.pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            .execute(&mut *tx)
+            .await?;
+        let variables =
+            json!(crate::variables::build_snapshot(&mut tx, project, &input.environment).await?);
+        let secrets =
+            crate::variables::build_secrets_snapshot(&mut tx, project, &input.environment).await?;
+        tx.commit().await?;
+        (variables, secrets)
     };
     let mode = serde_json::to_value(&input.mode).map_err(|e| AppError::Internal(e.into()))?;
     if !creating
@@ -122,6 +136,11 @@ pub(super) async fn save(
             .cloned()
             .unwrap_or_else(|| json!({}))
             == variables
+        && configuration
+            .get("secrets")
+            .cloned()
+            .unwrap_or_else(|| json!({}))
+            == secrets
     {
         return Ok(Json(projection(&configuration)));
     }
@@ -140,6 +159,14 @@ pub(super) async fn save(
             .as_object_mut()
             .expect("configuration object")
             .remove("variables");
+    }
+    if secrets != json!({}) {
+        configuration["secrets"] = secrets;
+    } else {
+        configuration
+            .as_object_mut()
+            .expect("configuration object")
+            .remove("secrets");
     }
     configuration["mode"] = mode;
     configuration["recipe"] = json!(input.recipe);
