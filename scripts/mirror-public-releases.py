@@ -9,10 +9,14 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import publication_config
 
 
 PUBLIC_ORIGIN = "https://dl.tryhamster.dev"
@@ -30,6 +34,31 @@ SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def require_gcs_read(command):
+    """Accept only an object read. A destination under gs:// is a write."""
+    require(command[:2] == ["gcloud", "storage"] and command[2] in {"cat", "cp"}, "GCS command is not a read")
+    positional = [argument for argument in command[3:] if not argument.startswith("--")]
+    if command[2] == "cat":
+        require(len(positional) == 1 and positional[0].startswith("gs://"), "GCS cat must name one object")
+        return
+    require(len(positional) == 2 and positional[0].startswith("gs://") and not positional[1].startswith("gs://"),
+            "GCS copy must read into a local file")
+
+
+def accepted_channel_command():
+    return ["gcloud", "storage", "cat", publication_config.artifact_prefix() + "/channels/tracks.json",
+            "--project=" + publication_config.project_id()]
+
+
+def read_accepted_channel():
+    command = accepted_channel_command()
+    require_gcs_read(command)
+    require(command[3].endswith("/channels/tracks.json"), "accepted catalog object is not the signed channel")
+    raw = subprocess.check_output(command)
+    require(0 < len(raw) <= 2 * 1024 * 1024, "accepted catalog is missing or too large")
+    return raw
 
 
 def artifact_name(uri):
@@ -133,7 +162,10 @@ def credentials():
 
 def download(uri, destination):
     if uri.startswith("gs://"):
-        subprocess.run(["gcloud", "storage", "cp", uri, str(destination)], check=True)
+        command = ["gcloud", "storage", "cp", uri, str(destination),
+                   "--project=" + publication_config.project_id()]
+        require_gcs_read(command)
+        subprocess.run(command, check=True)
         return
     headers = {"User-Agent": "supabuild-release-mirror/1"}
     if urllib.parse.urlparse(uri).netloc == "github.com" and os.environ.get("PUBLIC_MIRROR_GH_TOKEN"):
@@ -210,13 +242,21 @@ def publish(config, plan):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--envelope", type=Path, required=True)
+    parser.add_argument("--envelope", type=Path)
+    parser.add_argument("--from-accepted-channel", action="store_true",
+                        help="read and verify the signed GCS channel without writing to GCS")
     parser.add_argument("--public-key", type=Path, required=True)
     parser.add_argument("--install-script", type=Path, required=True)
     parser.add_argument("--plan", action="store_true", help="validate and print the object plan without remote writes")
     args = parser.parse_args()
+    require(bool(args.envelope) != args.from_accepted_channel, "choose one signed catalog source")
     require(args.public_key.is_file() and args.install_script.is_file(), "mirror inputs are missing")
-    catalog, payload, signature = verified_envelope(args.envelope, args.public_key)
+    with tempfile.TemporaryDirectory(prefix="supabuild-r2-channel-") as temporary:
+        envelope = args.envelope
+        if args.from_accepted_channel:
+            envelope = Path(temporary) / "tracks.json"
+            envelope.write_bytes(read_accepted_channel())
+        catalog, payload, signature = verified_envelope(envelope, args.public_key)
     plan = release_plan(catalog, payload, signature, args.public_key, args.install_script)
     if args.plan:
         print(json.dumps({key: {name: value for name, value in object.items() if name != "body"}

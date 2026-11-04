@@ -626,6 +626,18 @@ lifetimes. The mirror never signs, selects, or promotes a track: an R2 failure
 fails the post-publication mirror step but cannot cause a GitHub-triggered
 promotion.
 
+The same workflow also has a mirror-only path. It reads the already signed
+`channels/tracks.json` from the private artifact bucket, verifies that exact
+object, and publishes the objects it references. Its only GCS operations are
+`gcloud storage cat` for the channel and `gcloud storage cp` from an object to
+a local file. It does not run reconcile, create a proposal, or write to GCS.
+Dispatch **Release tracks** manually with **Mirror only** set to true, or let
+its `*/15 * * * *` schedule run. That schedule does not consult
+`SYSTEM_RELEASE_AUTOMATION_ENABLED`. It uses this same
+`.github/workflows/release-tracks.yml` file, so the existing workload-identity
+provider and service account continue to match a trust condition pinned to this
+workflow filename. No IAM change is required for the mirror schedule.
+
 The protected workflow reads the JSON GCP Secret Manager secret
 `oss-r2-dl-writer` in project `oss-foundry`. It must contain exactly
 `account_id`, `access_key_id`, `secret_access_key`, `bucket`, and `endpoint`.
@@ -678,12 +690,14 @@ channel, create a proposal, enroll a canary, or request the dedicated write toke
 Use it to verify private access and signing before the reader-first rollout
 permits new-format publication.
 
-Scheduled publication remains disabled unless
-`SYSTEM_RELEASE_AUTOMATION_ENABLED=true`. After the supported readers and hosted
+Scheduled promotion remains disabled unless
+`SYSTEM_RELEASE_AUTOMATION_ENABLED=true`. The five-minute schedule is the only
+schedule subject to that flag. After the supported readers and hosted
 telemetry collector are installed, an explicitly non-validation dispatch or the
 enabled schedule can perform the normal cycle. Missing configuration or public
 smoke evidence, an unenrolled population, or incomplete cleanup holds the release.
 The existing workflow owns this sequence; no separate scheduler is needed.
+Setting **Mirror only** skips that cycle even when validation is disabled.
 
 The checked-in manifest is the current source of component and target versions.
 Introducing a target requires its exact immutable metadata and artifacts before
