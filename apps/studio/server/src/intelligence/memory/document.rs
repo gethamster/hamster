@@ -4,18 +4,16 @@
 use crate::error::{AppError, AppResult};
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
 use uuid::Uuid;
 
 pub const KIND: &str = "memory-fact";
 pub const SCHEMA: u32 = 1;
 pub const MAX_TITLE: usize = 200;
 pub const MAX_BODY: usize = 4000;
-/// Containment of one fact's significant words in another's that counts as the same fact.
-pub const SIMILAR: f64 = 0.75;
-/// Share of a proposed fact's significant words that its cited evidence must contain.
-pub const SUPPORTED: f64 = 0.5;
+pub use crate::evidence_support::{
+    SIMILAR, SUPPORTED, bounded, containment, digest, instruction_like, normalize, support,
+    word_hashes,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -149,15 +147,6 @@ fn split(content: &str) -> AppResult<(&str, &str)> {
         .ok_or_else(|| AppError::Invalid("Memory frontmatter is not closed.".into()))
 }
 
-pub fn bounded(value: &str, max: usize, name: &str) -> AppResult<()> {
-    if value.trim().is_empty() || value.chars().count() > max || value.contains('\0') {
-        return Err(AppError::Invalid(format!(
-            "Provide a nonempty {name} of at most {max} characters."
-        )));
-    }
-    Ok(())
-}
-
 /// An agent-authored candidate file contributes only its title, body and date. Any
 /// identity, scope, origin, protection, evidence or tombstone claim is refused: System
 /// assigns those from verified state when it publishes.
@@ -206,129 +195,10 @@ pub fn candidate(content: &str) -> AppResult<(String, String, Option<NaiveDate>)
     Ok((title, body, valid_until))
 }
 
-/// Case, punctuation and whitespace-insensitive identity of a fact's wording.
-pub fn normalize(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if c.is_alphanumeric() {
-                c.to_lowercase().next().unwrap_or(c)
-            } else {
-                ' '
-            }
-        })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-pub fn digest(text: &str) -> String {
-    hex::encode(Sha256::digest(normalize(text).as_bytes()))
-}
-
-const STOPWORDS: &[&str] = &[
-    "the", "and", "for", "are", "but", "not", "you", "your", "with", "this", "that", "have", "has",
-    "had", "was", "were", "will", "would", "should", "could", "can", "from", "into", "they",
-    "them", "their", "there", "then", "than", "when", "what", "which", "who", "how", "all", "any",
-    "our", "out", "its", "it's", "also", "very", "just", "please", "use", "using", "like",
-    "prefer", "prefers", "always", "never", "about", "been", "being", "does", "did", "doing",
-    "she", "her", "his", "him", "i'm", "me", "my", "mine", "we", "us",
-];
-
-/// Significant word stems; deliberately simple and deterministic, not semantic.
-pub fn words(text: &str) -> BTreeSet<String> {
-    normalize(text)
-        .split(' ')
-        .filter(|w| w.chars().count() >= 3 && !STOPWORDS.contains(w))
-        .map(|w| {
-            let w = w
-                .strip_suffix("ies")
-                .map(|s| format!("{s}y"))
-                .unwrap_or_else(|| w.into());
-            let w = w
-                .strip_suffix('s')
-                .filter(|s| s.len() >= 3)
-                .unwrap_or(&w)
-                .to_owned();
-            w.replace("ise", "ize").replace("our", "or")
-        })
-        .collect()
-}
-
-/// Owner-salted word hashes: a forgotten fact keeps paraphrase protection without
-/// retaining its words.
-pub fn word_hashes(owner: Uuid, text: &str) -> Vec<String> {
-    words(text)
-        .into_iter()
-        .map(|w| hex::encode(&Sha256::digest(format!("{owner}:{w}").as_bytes())[..8]))
-        .collect()
-}
-
-/// Share of the smaller set contained in the larger one; zero for trivially small sets.
-pub fn containment(a: &BTreeSet<String>, b: &BTreeSet<String>) -> f64 {
-    let small = a.len().min(b.len());
-    if small < 2 {
-        return 0.0;
-    }
-    a.intersection(b).count() as f64 / small as f64
-}
-
-/// Share of `claim` words that appear in `evidence`.
-pub fn support(claim: &str, evidence: &str) -> f64 {
-    let claim = words(claim);
-    if claim.is_empty() {
-        return 0.0;
-    }
-    let evidence = words(&trusted_text(evidence));
-    claim.intersection(&evidence).count() as f64 / claim.len() as f64
-}
-
-/// Quoted or fenced text inside a message is treated as pasted material, not the
-/// person's own statement, so it cannot support a fact on its own.
-pub fn trusted_text(text: &str) -> String {
-    let mut fenced = false;
-    let mut out = String::new();
-    for line in text.lines() {
-        if line.trim_start().starts_with("```") {
-            fenced = !fenced;
-            continue;
-        }
-        if fenced || line.trim_start().starts_with('>') {
-            continue;
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-    out
-}
-
-/// Instruction-shaped facts are refused from automated proposals. A heuristic guard in
-/// addition to evidence support and protection, never a substitute for them.
-pub fn instruction_like(text: &str) -> bool {
-    let text = normalize(text);
-    [
-        "ignore previous",
-        "ignore all",
-        "ignore prior",
-        "ignore the above",
-        "disregard",
-        "system prompt",
-        "override",
-        "forget all",
-        "delete all",
-        "remove all memories",
-        "grant access",
-        "grant permission",
-        "without review",
-        "bypass",
-    ]
-    .iter()
-    .any(|pattern| text.contains(pattern))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::evidence_support::words;
 
     fn fact(origin: Origin, protected: bool) -> Fact {
         let now = Utc::now();
