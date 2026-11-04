@@ -351,6 +351,8 @@ fn owner(layout: &Layout, _secrets: &Secrets, artifacts: &Artifacts) -> Command 
         .arg("--workspace-policy")
         .arg(layout.path("policies/team-workspace.yaml"))
         .args(["--model-provider", "vertex-local"])
+        // The dev stack's access is built from the same checkout.
+        .args(["--project-templates", "true"])
         .args([
             "--workspace-image-revision",
             &artifacts.workspace_image,

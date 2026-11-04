@@ -19,6 +19,10 @@ pub struct Config {
     pub model_provider: Option<String>,
     pub workspace_image_revision: Option<String>,
     pub retain_replaced_workspaces: bool,
+    /// Place a project's threads from its project template (`snap-…`). Sandbox access
+    /// must serve unconfigured project templates (System since this flag), so each
+    /// deployment turns it on once its access runs that release.
+    pub project_templates: bool,
     pub system_url: String,
     /// Private ingress Studio uses to reach each environment.
     pub ingress_listen: std::net::SocketAddr,
@@ -35,7 +39,7 @@ pub struct Config {
 const USAGE: &str = "system-agent minion-owner --runtime DIR --sandbox-access URL --workspace NAME \
 --policy PATH --workspace-policy PATH \
 --system-url URL --ingress-listen ADDR --ingress-url URL [--sandbox-access-ca PATH] [--model-provider NAME] \
-[--first-port N] [--relay-first-port N] [--interval-ms N]  \
+[--project-templates true] [--first-port N] [--relay-first-port N] [--interval-ms N]  \
 (SYSTEM_SERVICE_IDENTITY_FILE names the sandbox-owner principal's private OIDC configuration)";
 
 fn absolute(value: String, what: &str) -> Result<PathBuf> {
@@ -101,6 +105,11 @@ impl Config {
             workspace_image_revision: values.remove("workspace-image-revision"),
             retain_replaced_workspaces: values
                 .remove("retain-replaced-workspaces")
+                .map(|value| value.parse())
+                .transpose()?
+                .unwrap_or(false),
+            project_templates: values
+                .remove("project-templates")
                 .map(|value| value.parse())
                 .transpose()?
                 .unwrap_or(false),

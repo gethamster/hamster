@@ -132,7 +132,7 @@ impl Owner {
         let template = if workspace {
             WORKSPACE_TEMPLATE.to_owned()
         } else {
-            thread_template(work)
+            thread_template(self.config.project_templates, work)
         };
         let digest = Sha256::digest(format!("{source_id}/{}", intent.target_name).as_bytes());
         let mut operation = [0u8; 16];
