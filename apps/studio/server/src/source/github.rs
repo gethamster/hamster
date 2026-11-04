@@ -1,4 +1,5 @@
 //! GitHub repository selection owned by Source, independently of Releases.
+use super::{Provider, RepositoryBinding, config::valid_branch as valid_base_branch};
 use crate::{
     AppState,
     auth::CurrentUser,
@@ -30,21 +31,6 @@ struct Selected {
     installation_id: i64,
     repository_id: i64,
     base_branch: Option<String>,
-}
-
-fn valid_base_branch(branch: &str) -> bool {
-    !branch.is_empty()
-        && branch.len() <= 255
-        && !branch.starts_with(['-', '/'])
-        && !branch.ends_with(['.', '/'])
-        && !branch.contains("..")
-        && !branch.contains("//")
-        && branch
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-._/".contains(&b))
-        && branch
-            .split('/')
-            .all(|part| !part.starts_with('.') && !part.ends_with(".lock"))
 }
 
 /// Replace a project's repositories. Every one must come from a single
@@ -200,7 +186,7 @@ pub(crate) async fn thread_repositories(
     thread: Uuid,
     actor: Uuid,
 ) -> AppResult<(Value, Value)> {
-    let repositories: Vec<(String, String)> = sqlx::query_as("SELECT p.full_name,COALESCE(p.base_branch,p.default_branch) FROM project_repositories p JOIN resources r ON r.project_id=p.project_id WHERE r.id=$1 ORDER BY p.full_name")
+    let repositories: Vec<(i64, String, String)> = sqlx::query_as("SELECT p.repository_id,p.full_name,COALESCE(p.base_branch,p.default_branch) FROM project_repositories p JOIN resources r ON r.project_id=p.project_id WHERE r.id=$1 ORDER BY p.full_name")
         .bind(thread)
         .fetch_all(&mut **tx)
         .await?;
@@ -210,7 +196,7 @@ pub(crate) async fn thread_repositories(
             .fetch_optional(&mut **tx)
             .await?;
     Ok((
-        json!(repositories.iter().map(|(name, branch)| json!({"fullName": name, "defaultBranch": branch})).collect::<Vec<_>>()),
+        json!(repositories.into_iter().map(|(id, full_name, base_branch)| RepositoryBinding { provider: Provider::Github, repository_id: id.to_string(), full_name, base_branch }).collect::<Vec<_>>()),
         author.map_or(Value::Null, |(id, login)| {
             json!({"name": login, "email": format!("{id}+{login}@users.noreply.github.com")})
         }),
@@ -261,7 +247,10 @@ mod branch_tests {
             }
             sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,1,'fixture','Organization')").bind(org).execute(&mut *tx).await?;
             sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch) VALUES($1,$2,1,2,'fixture/repo','main')").bind(project).bind(org).execute(&mut *tx).await?;
-            assert_eq!(thread_repositories(&mut tx,thread,actor).await?.0[0]["defaultBranch"],"main");
+            let bindings = thread_repositories(&mut tx,thread,actor).await?.0;
+            assert_eq!(bindings[0]["defaultBranch"],"main");
+            assert_eq!(bindings[0]["provider"],"github");
+            assert_eq!(bindings[0]["repositoryId"],"2");
             sqlx::query("UPDATE project_repositories SET base_branch='release/2026' WHERE project_id=$1").bind(project).execute(&mut *tx).await?;
             assert_eq!(thread_repositories(&mut tx,thread,actor).await?.0[0]["defaultBranch"],"release/2026");
             assert_eq!(thread_repositories(&mut tx,other_thread,actor).await?.0,json!([]));
