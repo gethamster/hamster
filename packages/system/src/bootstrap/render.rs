@@ -23,7 +23,6 @@ const REQUIRED_IMAGES: &[&str] = &[
 const HOST_IMAGES: &[&str] = &[
     "studio",
     "discover",
-    "deliver",
     "release",
     "signals",
     "walgit",
@@ -597,12 +596,13 @@ mod host_tests {
             "docker":{"socket":socket,"workspace_root":state.path().join("workspaces")},"images":images});
         let rendered = render("local", state.path(), &lock, false).unwrap();
         let services = rendered["services"].as_object().unwrap();
-        assert_eq!(services.len(), 8);
+        assert_eq!(services.len(), 7);
+        assert!(!services.contains_key("deliver"));
         assert!(!services.contains_key("sandbox-docker"));
         assert!(!services.contains_key("deploy-docker"));
         assert_eq!(rendered["name"], "hamster-local");
         assert_eq!(
-            services["deliver"]["environment"]["DOCKER_HOST"],
+            services["release"]["environment"]["DOCKER_HOST"],
             "unix:///var/run/docker.sock"
         );
         assert_eq!(
@@ -635,11 +635,11 @@ mod host_tests {
             "native_state_root":selected_state,"native_observation_root":selected_observations});
         let migrated = render("local", state.path(), &retained, false).unwrap();
         assert_eq!(
-            migrated["services"]["discover"]["ports"][2],
+            migrated["services"]["discover"]["ports"][0],
             "127.0.0.1:17417:17510"
         );
         assert_eq!(
-            migrated["services"]["discover"]["volumes"][2]["source"],
+            migrated["services"]["discover"]["volumes"][0]["source"],
             json!(selected_state)
         );
         assert_eq!(

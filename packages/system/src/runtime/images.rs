@@ -16,20 +16,8 @@ impl Recipes {
             Recipe {
                 name: "discover",
                 path: "discovery/containers/host-docker/Dockerfile",
-                dependencies: &[
-                    ("DISCOVERY_IMAGE", "discover"),
-                    ("RUNS_IMAGE", "discover-runs"),
-                ],
+                dependencies: &[],
                 native_package: true,
-            },
-            Recipe {
-                name: "deliver",
-                path: "delivery/containers/host-docker/Dockerfile",
-                dependencies: &[
-                    ("DELIVERY_IMAGE", "deliver"),
-                    ("BRIDGE_IMAGE", "deliver-bridge"),
-                ],
-                native_package: false,
             },
             Recipe {
                 name: "release",

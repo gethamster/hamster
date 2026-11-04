@@ -222,7 +222,7 @@ fn studio_candidate_profile_retains_original_workspace_resources() {
 }
 
 #[test]
-fn host_docker_profile_has_eight_persistent_modules_and_only_optional_mongo() {
+fn host_docker_profile_has_seven_persistent_modules_and_only_optional_mongo() {
     let root = std::path::Path::new(env!("SYSTEM_REPOSITORY_ROOT"));
     let bundle = assembly::assemble(root, "distribution/assembly.host-docker.v1.json").unwrap();
     let services = bundle.compose["services"].as_object().unwrap();
@@ -236,7 +236,6 @@ fn host_docker_profile_has_eight_persistent_modules_and_only_optional_mongo() {
         [
             "studio",
             "discover",
-            "deliver",
             "release",
             "signals",
             "walgit",
@@ -246,7 +245,7 @@ fn host_docker_profile_has_eight_persistent_modules_and_only_optional_mongo() {
         .into_iter()
         .collect()
     );
-    assert_eq!(services.len(), 9);
+    assert_eq!(services.len(), 8);
     assert_eq!(services["mongo"]["profiles"], json!(["clickstack"]));
     for service in services.values() {
         assert_ne!(service.get("privileged"), Some(&json!(true)));
@@ -256,23 +255,6 @@ fn host_docker_profile_has_eight_persistent_modules_and_only_optional_mongo() {
             assert_ne!(volume["source"], "deploy-docker-data");
         }
     }
-    let delivery = &services["deliver"];
-    assert_eq!(
-        delivery["environment"]["DOCKER_HOST"],
-        "unix:///var/run/docker.sock"
-    );
-    assert_eq!(
-        delivery["environment"]["SYSTEM_REGISTRY_PUBLISH_ENDPOINT"],
-        "127.0.0.1:$PORT:50"
-    );
-    assert!(
-        delivery["volumes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|mount| mount["source"] == "$HOST_WORKSPACE_ROOT"
-                && mount["target"] == "$HOST_WORKSPACE_ROOT")
-    );
     assert!(
         services["release"]["networks"]["execution"]["aliases"]
             .as_array()
