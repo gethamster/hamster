@@ -202,8 +202,11 @@ mod delivery_tests {
             panic!("delivery agent export");
         };
         assert_eq!(config.default_tools, Some(false));
-        assert!(
-            node.extensions.is_empty(),
+        // Only the shared policy extension, which adds instructions and no tools.
+        let namespaces: Vec<_> = node.extensions.iter().map(|ext| ext.namespace).collect();
+        assert_eq!(
+            namespaces,
+            ["shared"],
             "delivery has no Discovery extensions"
         );
         for prohibited in [

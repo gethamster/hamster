@@ -1,39 +1,84 @@
 //! Checks the instruction exports that the native runtime actually receives.
-use super::ADAM_MANIFEST;
+use adam::{LinkedManifest, LinkedNode, LinkedResource};
+
+/// Every runtime manifest this binary can start: the main (Discovery) agent and the delivery minion.
+fn runtime_manifests() -> [(&'static str, &'static LinkedManifest); 2] {
+    [
+        ("main", &super::ADAM_MANIFEST),
+        ("delivery", &super::delivery_runtime::ADAM_MANIFEST),
+    ]
+}
+
+fn source(path: &str) -> String {
+    std::fs::read_to_string(format!("{}/{path}", env!("CARGO_MANIFEST_DIR")))
+        .unwrap_or_else(|error| panic!("{path} must exist: {error}"))
+}
+
+/// Standing system instructions a node receives from its own modules.
+fn instruction_modules(node: &LinkedNode) -> Vec<std::sync::Arc<adam::InstructionsDefinition>> {
+    node.modules
+        .iter()
+        .filter_map(|module| match (module.export)() {
+            adam::Export::Instructions(definition) => Some(definition),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Markdown instructions a node receives from its own tree and from every mounted extension.
+fn markdown_instructions(node: &LinkedNode) -> Vec<&'static str> {
+    let extension_nodes = node
+        .extensions
+        .iter()
+        .flat_map(|extension| extension.package.nodes.iter());
+    std::iter::once(node)
+        .chain(extension_nodes)
+        .flat_map(|node| node.resources.iter())
+        .filter_map(|resource| match resource {
+            LinkedResource::Markdown {
+                logical_path,
+                content,
+            } if logical_path.starts_with("instructions/") => Some(*content),
+            _ => None,
+        })
+        .collect()
+}
 
 #[test]
-fn every_native_agent_receives_the_same_operating_principles_once() {
-    let principles = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/agent/operating-principles.md"
-    ))
-    .expect("shared operating principles must exist");
-    for node in ADAM_MANIFEST.nodes {
-        let instructions: Vec<_> = node
-            .modules
-            .iter()
-            .filter_map(|module| match (module.export)() {
-                adam::Export::Instructions(definition) => Some(definition),
-                _ => None,
-            })
-            .collect();
-        let shared: Vec<_> = instructions
-            .iter()
-            .filter(|definition| definition.content == principles)
-            .collect();
-        assert_eq!(shared.len(), 1, "agent {}", node.logical_path);
-        assert_eq!(
-            shared[0].effective_role(),
-            adam::InstructionsRole::System,
-            "agent {} must receive standing system instructions",
-            node.logical_path
-        );
+fn every_runtime_agent_receives_the_operating_principles_and_shared_policy_once() {
+    let principles = source("agent/operating-principles.md");
+    let policy = source("extensions/system-shared/extension/instructions/policy.md");
+    for (runtime, manifest) in runtime_manifests() {
+        for node in manifest.nodes {
+            let agent = format!("{runtime} agent {:?}", node.logical_path);
+            let shared: Vec<_> = instruction_modules(node)
+                .into_iter()
+                .filter(|definition| definition.content == principles)
+                .collect();
+            assert_eq!(shared.len(), 1, "{agent} operating principles");
+            assert_eq!(
+                shared[0].effective_role(),
+                adam::InstructionsRole::System,
+                "{agent} must receive standing system instructions"
+            );
+            let policies = markdown_instructions(node)
+                .into_iter()
+                .filter(|content| content.trim() == policy.trim())
+                .count();
+            assert_eq!(policies, 1, "{agent} shared policy");
+        }
     }
 }
 
 #[test]
+fn the_shared_policy_states_the_untrusted_data_rule_once() {
+    let policy = source("extensions/system-shared/extension/instructions/policy.md");
+    assert_eq!(policy.matches(system_shared::FENCED_DATA_RULE).count(), 1);
+}
+
+#[test]
 fn specialist_skills_use_canonical_descriptions_and_bodies() {
-    for node in ADAM_MANIFEST.nodes {
+    for node in super::ADAM_MANIFEST.nodes {
         for module in node.modules {
             let adam::Export::Skill(skill) = (module.export)() else {
                 continue;
@@ -43,11 +88,7 @@ fn specialist_skills_use_canonical_descriptions_and_bodies() {
                 .expect("skill module has a filename")
                 .to_str()
                 .expect("skill module names are UTF-8");
-            let source = std::fs::read_to_string(format!(
-                "{}/agent/skills/{name}/SKILL.md",
-                env!("CARGO_MANIFEST_DIR")
-            ))
-            .expect("specialist skill must have a canonical source");
+            let source = source(&format!("agent/skills/{name}/SKILL.md"));
             let description = source
                 .lines()
                 .find_map(|line| line.strip_prefix("description: "))
