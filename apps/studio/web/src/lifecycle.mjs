@@ -164,35 +164,3 @@ export function validateLifecycle(lifecycle) {
   if (![lifecycle.questions,lifecycle.reviews,lifecycle.findings,lifecycle.events].every(items => items.length <= 1000 && new Set(items.map(item=>item?.id)).size === items.length && items.every(item => item && string(item.id) && item.id && ids.has(item.versionId) && date(item.at)))) return false;
   return lifecycle.questions.every(item => string(item.text) && string(item.assigneeId) && ['open','answered'].includes(item.status) && (item.status !== 'answered' || string(item.answer))) && lifecycle.reviews.every(item => string(item.actorId) && ['approved','changes-requested'].includes(item.decision) && string(item.comment)) && lifecycle.findings.every(item => string(item.title) && ['delivery','preview','release'].includes(item.stage) && ['agreed','changed'].includes(item.scope) && ['open','fixing','resolved'].includes(item.status) && (!item.remediationVersionId || ids.has(item.remediationVersionId))) && lifecycle.events.every(item => string(item.type) && string(item.text));
 }
-
-// Local fixture receipts only; live service adapters must supply their own verified events.
-export function advanceLocalLifecycle(thread) {
-  if (thread.id !== 'DEMO-CALCULATOR') return thread;
-  const lifecycle = lifecycleFor(thread);
-  const versionId = lifecycle.currentVersionId;
-  const current = lifecycle.versions.find(item => item.id === versionId);
-  const attempt = lifecycle.release.attempt || 0;
-  if (['preparing','updating'].includes(current.preview.status) && current.fixtureCase === 'calculator-decimal-fix') {
-    let next = updateLifecycle(thread,{type:'preview/update',versionId,status:'ready',checks:[{id:'acceptance',label:'Acceptance checks',status:'passed',evidence:'Bundled Calculator decimal-fix scenario checks passed.'}],eventId:`local:${versionId}:preview-ready`});
-    for (const finding of lifecycle.findings.filter(item => item.remediationVersionId === versionId && item.status === 'fixing')) next = updateLifecycle(next,{type:'finding/resolve',id:finding.id,versionId,resolution:`Bundled decimal-fix scenario verified in ${versionId}.`,eventId:`local:${versionId}:resolved:${finding.id}`});
-    return next;
-  }
-  if (lifecycle.release.status === 'deploying') return updateLifecycle(thread,{type:'release/deployed',eventId:`local:${versionId}:attempt:${attempt}:deployed`,versionId});
-  if (lifecycle.release.status === 'verifying') return updateLifecycle(thread,{type:'release/verify',passed:eligible(lifecycle),evidence:eligible(lifecycle) ? 'Calculator smoke checks passed: arithmetic, decimal display, keyboard input, and clear.' : 'Verification blocked by unresolved findings, questions, checks, or approvals.',eventId:`local:${versionId}:attempt:${attempt}:verified`,versionId});
-  return thread;
-}
-
-export function calculatorLifecycleScenario(thread, scenario) {
-  if (thread.id !== 'DEMO-CALCULATOR') throw new Error('Calculator scenarios require the Calculator thread.');
-  if (scenario === 'preview-failure') {
-    const lifecycle = lifecycleFor(thread);
-    return {...thread,lifecycle:{...lifecycle,findings:[...lifecycle.findings,{id:'calculator-fixture-decimal',versionId:lifecycle.currentVersionId,title:'Decimal display regression',stage:'preview',scope:'agreed',status:'open',evidence:'Bundled scenario: 0.1 + 0.2 exposes a remainder.',fixtureCase:'calculator-decimal-fix',at:stamp}]}};
-  }
-  if (scenario === 'question') return updateLifecycle(thread,{type:'question/add',id:'calculator-layout-question',text:'Should keyboard shortcuts match the existing calculator?',assigneeId:thread.members?.find(member=>member.name === 'Sam')?.id,eventId:'scenario:question'});
-  if (scenario === 'held') return updateLifecycle(thread,{type:'release/policy',policy:'hold',eventId:'scenario:held'});
-  if (scenario === 'recovery') {
-    const lifecycle = lifecycleFor(thread);
-    return {...thread,lifecycle:{...lifecycle,release:{...lifecycle.release,status:'recovery-required',evidence:'Calculator fixture: deployed page failed its smoke check.'},events:[...lifecycle.events,{id:'scenario:recovery',type:'release/verify',versionId:lifecycle.currentVersionId,text:'Smoke verification failed; recovery required',at:stamp}]}};
-  }
-  throw new Error('Unknown Calculator scenario.');
-}
