@@ -65,7 +65,7 @@ pub struct Record {
 
 impl Record {
     /// Old pending records require recovery of their original Access operation.
-    pub fn creation_request_id(&self) -> Result<&str> {
+    pub(super) fn creation_request_id(&self) -> Result<&str> {
         let request = self.creation_request_id.as_deref().with_context(|| {
             format!("creationRequestId missing for {}; recover the original sandbox access creation operation before retrying", self.name)
         })?;
@@ -153,6 +153,12 @@ impl Store {
         file.write_all(&serde_json::to_vec_pretty(&self.records)?)?;
         file.sync_all()?;
         fs::rename(&temporary, &self.path)?;
+        File::open(
+            self.path
+                .parent()
+                .context("owner state directory missing")?,
+        )?
+        .sync_all()?;
         Ok(())
     }
 
