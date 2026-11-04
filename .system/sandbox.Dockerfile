@@ -43,6 +43,7 @@ COPY Cargo.toml Cargo.lock /tmp/deps/
 COPY packages/system/Cargo.toml /tmp/deps/packages/system/
 COPY packages/identity/Cargo.toml /tmp/deps/packages/identity/
 COPY packages/provider-library/Cargo.toml /tmp/deps/packages/provider-library/
+COPY packages/product-inventory/Cargo.toml /tmp/deps/packages/product-inventory/
 COPY packages/model-broker/Cargo.toml packages/model-broker/Cargo.lock /tmp/deps/packages/model-broker/
 COPY packages/sandbox-access/Cargo.toml packages/sandbox-access/Cargo.lock /tmp/deps/packages/sandbox-access/
 COPY packages/sandbox-credential-relay/Cargo.toml packages/sandbox-credential-relay/Cargo.lock /tmp/deps/packages/sandbox-credential-relay/

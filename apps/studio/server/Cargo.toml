@@ -50,7 +50,12 @@ edition = "2024"
 publish = false
 
 [dependencies]
+tempfile.workspace = true
 system-provider-library = { path = "../../../packages/provider-library" }
+system-product-inventory = { path = "../../../packages/product-inventory" }
+flate2 = "1"
+tar = "0.4"
+walkdir = "2"
 opentelemetry-proto = { version = "0.31", features = ["gen-tonic", "logs", "metrics", "trace"] }
 system-identity.workspace = true
 libc.workspace = true
@@ -94,7 +99,6 @@ studio-identity.workspace = true
 [dev-dependencies]
 ring = "0.17"
 studio-db = { workspace = true, features = ["test-util"] }
-tempfile.workspace = true
 
 [lints]
 workspace = true

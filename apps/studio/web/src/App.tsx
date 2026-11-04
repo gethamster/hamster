@@ -83,6 +83,8 @@ function WorkspaceApp() {
   const organizationGeneration = useRef(0);
   const [items,setItems] = useState<Thread[]>([]);
   const itemsRef = useRef(items); itemsRef.current = items;
+  // Threads this page created, in order; a list poll keeps the ones created after it was issued.
+  const createdRef = useRef<string[]>([]);
   const [loading,setLoading] = useState(true);
   const [loaded,setLoaded] = useState(false);
   const [pending,setPending] = useState(false);
@@ -111,12 +113,13 @@ function WorkspaceApp() {
   }
   useEffect(()=>{
     let disposed=false;
-    setItems([]);setLoading(true);setLoaded(false);
+    setItems([]);setLoading(true);setLoaded(false);createdRef.current=[];
     const refresh=async()=>{
       if(!orgId){setLoading(false);return;}
       try {
+        const issued=createdRef.current.length;
         const response=await request(`/api/v1/threads?orgId=${encodeURIComponent(orgId)}`);
-        if(!disposed){setItems(previous=>mergeThreadList(previous,Array.isArray(response)?response:response.threads||[]));setLoading(false);setLoaded(true);}
+        if(!disposed){setItems(previous=>mergeThreadList(previous,Array.isArray(response)?response:response.threads||[],createdRef.current.slice(issued)));setLoading(false);setLoaded(true);}
       } catch(error){if(!disposed){setNotice((error as Error).message);setLoading(false);}}
     };
     void refresh();
@@ -211,7 +214,7 @@ function WorkspaceApp() {
       const parsed=parseThreadCommand(idea);
       if(!withinTextLimit(parsed.idea))throw new Error("Keep the idea to 4,000 bytes or fewer.");
       setPending(true);setCreateError("");
-      const next=await post("/api/v1/threads",{orgId,projectId:projectId||undefined,idea:parsed.idea,threadKind:parsed.threadKind,parentThreadIds:newParent?[newParent]:[],operationId:operationId(),...(attachmentIds.length?{attachmentIds}:{})});if(generation !== organizationGeneration.current)return;setItems(previous=>[next,...previous]);openThread(next.id);setQuery("");setFilter([]);setIdea("");
+      const next=await post("/api/v1/threads",{orgId,projectId:projectId||undefined,idea:parsed.idea,threadKind:parsed.threadKind,parentThreadIds:newParent?[newParent]:[],operationId:operationId(),...(attachmentIds.length?{attachmentIds}:{})});if(generation !== organizationGeneration.current)return;createdRef.current.push(next.id);setItems(previous=>[next,...previous]);openThread(next.id);setQuery("");setFilter([]);setIdea("");
     }
     catch(error){if(generation === organizationGeneration.current)setCreateError((error as Error).message);}finally{if(generation === organizationGeneration.current)setPending(false);}
   }

@@ -23,6 +23,7 @@ mod tests;
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/internal/managed-releases/{tenant}/{project}/source-approval", axum::routing::post(source_credentials::approval))
         .route("/internal/managed-releases/{tenant}/{project}/action-secrets", axum::routing::post(action_secrets::lease))
         .route("/internal/managed-releases/{tenant}/{project}/build-secrets", axum::routing::post(build_secrets::lease))
         .route("/internal/managed-releases/{tenant}/{project}/source-credential", axum::routing::post(source_credentials::lease))
@@ -143,6 +144,13 @@ async fn client_for(
 }
 
 async fn selected_source(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Option<Value>> {
+    let own: Option<(Uuid, String, String, Value)> = sqlx::query_as("SELECT r.id,r.full_name,r.base_branch,p.public_config FROM our_git_repositories r JOIN provider_connections p ON p.id=r.id WHERE r.project_id=$1 AND r.selected AND p.org_id=$2 AND p.state='active'")
+        .bind(project).bind(org).fetch_optional(&state.pool).await?;
+    if let Some((id, name, branch, public)) = own {
+        return Ok(Some(
+            json!({"provider":"our_git","repositoryId":id.to_string(),"name":name,"branch":branch,"remote":public["remote"]}),
+        ));
+    }
     let rows: Vec<(i64,String,String)> = sqlx::query_as("SELECT repository_id,full_name,COALESCE(base_branch,default_branch) FROM project_repositories WHERE project_id=$1 AND org_id=$2 AND NOT EXISTS(SELECT 1 FROM our_git_repositories WHERE project_id=$1 AND selected) ORDER BY repository_id LIMIT 2")
         .bind(project).bind(org).fetch_all(&state.pool).await?;
     Ok(match rows.as_slice() {

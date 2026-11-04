@@ -450,22 +450,22 @@ fn shared_engine_updates_and_recovers_real_portable_processes() -> Result<()> {
     let dependency_updated = processes(&fixture.state)?;
     only_restarted(&restored, &dependency_updated, "studio");
     let selected = engine.state.selection()?;
-    engine.state.write(
-        "journal.json",
-        &Journal {
-            migration: None,
-            track_observation: None,
-            schema_version: 1,
-            operation_id: "portable-interruption".into(),
-            phase: "applying".into(),
-            services: vec!["studio".into()],
-            before: Selection {
-                current: selected.previous.clone(),
-                ..selected.clone()
-            },
-            proposed: selected.current.clone().context("proposed selection")?,
+    let journal = Journal {
+        migration: None,
+        track_observation: None,
+        schema_version: 1,
+        operation_id: "portable-interruption".into(),
+        phase: "applying".into(),
+        services: vec!["studio".into()],
+        before: Selection {
+            current: selected.previous.clone(),
+            ..selected.clone()
         },
-    )?;
+        proposed: selected.current.clone().context("proposed selection")?,
+    };
+    // Crash before the selection commit: the prior release is still selected.
+    engine.state.write("selection.json", &journal.before)?;
+    engine.state.write("journal.json", &journal)?;
     assert!(engine.apply(third, &dependency, &BTreeMap::new()).is_err());
     engine.rollback()?;
     let recovered = processes(&fixture.state)?;

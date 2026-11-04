@@ -104,6 +104,47 @@ DaemonSet, and the guarded RuntimeClass remain operator-owned dependencies.
 Its verified result is bound into durable cleanup
 evidence; a cleanup failure leaves the release incomplete.
 
+## Replace an attempt that never enrolled tenants
+
+If an attempt stops before tenant enrollment, retire its unused dependency cohort
+through the owning cleanup commands and retain the cleanup receipt. The pending
+release is still unqualified; dependency cleanup does not make it a successful
+release or a `failed_cleaned` enrolled release.
+
+Prepare a new catalog entry with a higher source generation and unchanged
+destination entry. Check the proposed preview, early, and private-baseline digests
+against existing immutable snapshots before accepting the catalog. A previously
+signed baseline can occupy a generation above the published channels. Reuse
+verified component artifacts when their inputs are unchanged.
+
+After the replacement catalog is reviewed, merged, and signed, use the pinned
+SRE tooling to close the old unenrolled candidate:
+
+```sh
+python3 release-tools/scripts/publish-tracks.py supersede-unenrolled \
+  --digest "$OLD_CANDIDATE_DIGEST" \
+  --envelope "$NEW_SIGNED_CATALOG" --public-key "$PUBLIC_KEY" \
+  --repository "$SYSTEM_CHECKOUT" --commit "$ACCEPTED_COMMIT"
+```
+
+This command verifies the signed catalog against accepted canonical main,
+requires a newer source and the same destination, and rejects any candidate
+with tenant enrollment. Retrying the same replacement is idempotent. It marks
+only the old record `superseded`; it does not publish a channel, delete resources,
+or count qualification evidence. Enrolled attempts must finish their existing
+cleanup path instead.
+
+Reserve a new cohort with a new workflow owner, resource identities, and lease.
+Replace the retired cohort descriptor and tenant-setup bindings before starting
+qualification. Do not extend or relabel the old cohort. Run the complete preview
+and early-release observations and verify cleanup for the new attempt.
+
+An unrelated retired cohort's protected ingress can remain pending deletion
+when live readback confirms distinct resources and no routing reference from
+the new path. Keep its cleanup ownership separate; do not remove its protection
+or route traffic through it to unblock the new attempt. Coordinate shared
+manager, ingress, and guard changes through the current environment owner.
+
 ## Isolated manager qualification
 
 The operator may set `SYSTEM_RELEASE_TEST_MANAGER` to a public JSON descriptor
@@ -658,14 +699,15 @@ or changing repository visibility. Repositories and artifacts remain private;
 this workflow makes no licensing decision.
 
 After qualified GCS publication, automation mirrors the exact verified catalog
-to the public `oss-downloads` R2 bucket at `https://dl.tryhamster.dev`. It writes
-`channels/tracks.json`, `channels/tracks.json.sig`, and the public verification
-key under `keys/`, then copies each track's downloadable target manifests and
-component artifacts to `releases/<release_id>/<original-file-name>`. Release
-objects are create-only; channel metadata and `install.sh` have short cache
-lifetimes. The mirror never signs, selects, or promotes a track: an R2 failure
-fails the post-publication mirror step but cannot cause a GitHub-triggered
-promotion.
+to the public `oss-downloads` R2 bucket at `https://dl.tryhamster.dev`. It first
+copies each track's downloadable target manifests and component artifacts to
+`releases/<release_id>/<original-file-name>`, then writes the public
+verification key under `keys/` and `install.sh`, and finally
+`channels/tracks.json` followed by `channels/tracks.json.sig`, so the public
+channel never references a missing artifact. Release objects are create-only;
+channel metadata and `install.sh` have short cache lifetimes. The mirror never
+signs, selects, or promotes a track: an R2 failure fails the post-publication
+mirror step but cannot cause a GitHub-triggered promotion.
 
 The same workflow also has a mirror-only path. It reads the already signed
 `channels/tracks.json` from the private artifact bucket, verifies that exact

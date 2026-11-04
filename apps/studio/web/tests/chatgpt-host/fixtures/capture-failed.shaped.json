@@ -1,0 +1,12 @@
+{
+  "content": [{ "type": "text", "text": "{\"invocationId\":\"7a2e3d4c-5b6f-4071-9b8c-0d1e2f3a4b5c\",\"status\":\"failed\"}" }],
+  "structuredContent": {
+    "invocationId": "7a2e3d4c-5b6f-4071-9b8c-0d1e2f3a4b5c",
+    "createdAt": "2026-11-04T07:30:00.000Z",
+    "status": "failed",
+    "error": { "code": -32000, "message": "The Discovery agent's turn failed." },
+    "studioUrl": "{origin}/#knowledge&project={project}",
+    "untrusted": ["error"]
+  },
+  "isError": false
+}

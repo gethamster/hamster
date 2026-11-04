@@ -173,7 +173,12 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
                 &applications.agent_path,
             )?,
         };
-        let environments = crate::install::apps::configure_native(&prepared)?;
+        let mut environments = crate::install::apps::configure_native(&prepared)?;
+        if !catalog.profile.services.contains_key("bridge")
+            && let Some(studio) = environments["studio"].as_object_mut()
+        {
+            studio.remove("STUDIO_HORDE_URL");
+        }
         if let Some(discovery) = catalog.profile.services.get_mut("discovery") {
             let execution =
                 &applications.manifest["applications"]["agent"][&options.scope]["execution"];

@@ -111,7 +111,7 @@ pub(super) enum Empty {
 /// One verb on one path: the Studio operation it runs and how its arguments are built.
 pub(super) struct Route {
     pub(super) verb: Verb,
-    /// Starts with the entity: `discovery`, `threads`, `knowledge`, `memory` or `help`.
+    /// Starts with the entity: `discovery`, `threads`, `knowledge`, `memory`, `help` or `webhook`.
     pub(super) path: &'static [Seg],
     pub(super) operation: &'static str,
     /// The argument `?key=` sets; required when present.
@@ -134,6 +134,10 @@ const INVOCATION: Seg = Seg::Id {
 };
 const DOCUMENT: Seg = Seg::Id {
     name: "documentId",
+    arg: "id",
+};
+const TERM: Seg = Seg::Id {
+    name: "termId",
     arg: "id",
 };
 const FACT: Seg = Seg::Id {
@@ -159,7 +163,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 25] = [
+pub(super) static ROUTES: [Route; 32] = [
     base(&[Seg::Lit("threads")], "threads.list"),
     base(&[Seg::Lit("threads"), THREAD], "team.get"),
     Route {
@@ -270,18 +274,34 @@ pub(super) static ROUTES: [Route; 25] = [
     },
     Route {
         verb: Verb::Search,
-        query: &[Query::Text("q", "query"), STANDING, LIMIT, REVISION],
+        query: &[
+            Query::Text("q", "query"),
+            Query::List("type", "types"),
+            STANDING,
+            LIMIT,
+            REVISION,
+        ],
         requires: Some("q"),
         ..base(&[Seg::Lit("knowledge")], "knowledge.search")
     },
     Route {
-        query: &[Query::List("type", "types"), STANDING, LIMIT, REVISION],
+        query: &[
+            Query::List("type", "types"),
+            STANDING,
+            Query::Text("proposed", "proposed"),
+            LIMIT,
+            REVISION,
+        ],
         ..base(&[Seg::Lit("knowledge")], "knowledge.list")
     },
     Route {
         verb: Verb::Search,
         body: Body::Required("request"),
-        query: &[Query::List("seed", "seeds"), REVISION],
+        query: &[
+            Query::List("seed", "seeds"),
+            Query::List("term", "terms"),
+            REVISION,
+        ],
         ..base(
             &[Seg::Lit("knowledge"), Seg::Lit("context")],
             "knowledge.context",
@@ -317,8 +337,53 @@ pub(super) static ROUTES: [Route; 25] = [
             "knowledge.get",
         )
     },
+    // A new proposed document, published from the caller's exact bytes with no agent turn.
+    // Changing an existing document still goes through the Discovery agent.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Required("content"),
+        ..base(
+            &[
+                Seg::Lit("knowledge"),
+                Seg::Rest {
+                    name: "document path",
+                    arg: "path",
+                },
+            ],
+            "knowledge.create",
+        )
+    },
     // What this connection's client needs to receive System events.
     base(&[Seg::Lit("help")], "help.get"),
+    // This connection's own event webhook: the one Settings > Agents also sets.
+    base(&[Seg::Lit("webhook")], "webhook.get"),
+    Route {
+        verb: Verb::Update,
+        body: Body::Optional("authorization"),
+        query: &[Query::Text("url", "url"), Query::List("events", "events")],
+        requires: Some("url"),
+        ..base(&[Seg::Lit("webhook")], "webhook.save")
+    },
+    Route {
+        verb: Verb::Delete,
+        ..base(&[Seg::Lit("webhook")], "webhook.remove")
+    },
+    // The project's vocabulary: its own names for its concepts (ADR 0012). Read-only here.
+    Route {
+        query: &[STANDING, LIMIT, REVISION],
+        ..base(&[Seg::Lit("vocabulary")], "vocabulary.terms")
+    },
+    Route {
+        verb: Verb::Search,
+        query: &[Query::Text("q", "text"), LIMIT, REVISION],
+        requires: Some("q"),
+        ..base(&[Seg::Lit("vocabulary")], "vocabulary.glossary")
+    },
+    Route {
+        query: &[REVISION],
+        ..base(&[Seg::Lit("vocabulary"), TERM], "vocabulary.term")
+    },
     // The person's own private memory (ADR 0011). Every call acts for the grant's member
     // only; facts are theirs alone and never another member's.
     Route {
@@ -614,7 +679,7 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
         let recovery = match (entity, verb) {
             ("threads", Verb::Create) => "Threads start through the Discovery agent: create discovery?key=<key> with the request in body.".to_owned(),
             ("memory", Verb::Message) => "Memory is facts, not a conversation: create memory?key=<key> with the fact as body.".to_owned(),
-            ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => "Knowledge changes go through the Discovery agent: create discovery?key=<key> with the change in body. Accepting a proposal is a person's decision in Studio; give them the studioUrl.".to_owned(),
+            ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => "Add a new document with create knowledge/<document path>?key=<key> and its full OKF Markdown as body. Change an existing one through the Discovery agent: create discovery?key=<key> with the change in body. Accepting a proposal is a person's decision in Studio; give them the studioUrl.".to_owned(),
             _ => format!("Use {} on this path, or another path from ontology.", names.join(" or ")),
         };
         return Err(misrouted(
@@ -780,7 +845,7 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
 
 /// Text escaped for a path or query, the inverse of `percent_decode`: every byte but ASCII
 /// letters, digits and `-._~` becomes `%XX`.
-pub(super) fn percent_encode(text: &str) -> String {
+pub(in crate::system_mcp) fn percent_encode(text: &str) -> String {
     text.bytes()
         .map(|byte| match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {

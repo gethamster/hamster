@@ -124,6 +124,23 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
     let listed = body(get(&app, "/api/v1/models/settings", &cookie).await).await;
     assert_eq!(listed["defaults"][0]["connectionId"], personal.to_string());
+    let claude = Uuid::new_v4();
+    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,created_by,label,provider_name,profile_name,state,selected) VALUES($1,'model-settings-test','claude-code','subscription','claude-code','personal',$2,$2,'Claude',$3,'claude-subscription','active',true)")
+        .bind(claude).bind(actor).bind(format!("claude-sub-{}", &claude.simple().to_string()[..12])).execute(&pool).await?;
+    let listed = body(get(&app, "/api/v1/models/settings", &cookie).await).await;
+    assert!(
+        listed["connections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["id"] != claude.to_string()),
+        "a subscription that cannot serve Studio's agent is not a model choice"
+    );
+    assert_eq!(
+        listed["unusable"],
+        json!([{"name":"Claude","scope":"personal","category":"Subscription"}]),
+        "Models explains the connected provider it hides"
+    );
     let context = ExecutionContext {
         organization_id: org,
         actor_id: actor,

@@ -143,6 +143,14 @@ Set the same slot for every command of that stack, for example
 `SUPABUILD_DEV_SLOT=1 cargo dev reset`. A command touches only its own slot's
 processes, containers, volumes and sandboxes.
 
+Each `cargo dev` start writes the checkout's path to `checkout` in its slot's
+state directory. It then cleans up after deleted worktrees: another slot whose
+recorded checkout no longer exists, and whose Studio and gateway are not
+running, is reset like `cargo dev reset --yes` and its state directory is
+removed. It prints `Removed slot N: …` for each one. Slots with no recorded
+checkout are never touched, and nothing is cleaned up when
+`SUPABUILD_DEV_HOME` is set.
+
 ### Reaching the stack from hosted MCP clients
 
 ChatGPT, Grok and other hosted clients connect to the System MCP from their own

@@ -3,6 +3,7 @@
 pub(crate) mod acceptance;
 pub mod artifacts;
 pub(crate) mod context;
+mod create;
 mod drafts;
 pub(crate) mod graph;
 #[cfg(test)]
@@ -15,6 +16,7 @@ pub(crate) mod storage;
 mod studio;
 #[cfg(test)]
 mod tests;
+pub(crate) mod vocabulary;
 use crate::{
     AppState,
     agent_access::{self, Grant},
@@ -41,7 +43,63 @@ struct File {
 struct Publish {
     operation_id: String,
     expected_revision: Option<Uuid>,
-    files: Vec<File>,
+    /// A complete snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    files: Option<Vec<File>>,
+    /// A delta over `expected_revision`: files added or replaced by stable ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    changed: Option<Vec<File>>,
+    /// A delta over `expected_revision`: stable IDs removed from the base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    removed: Option<Vec<Uuid>>,
+}
+
+/// Most files one published revision may hold.
+pub(crate) const MAX_FILES: usize = 2048;
+/// Most content bytes one published revision may hold.
+pub(crate) const MAX_BYTES: usize = 16 * 1024 * 1024;
+
+/// The complete file set a publication proposes: its snapshot, or its delta applied to the base.
+fn proposed_files(
+    base: &[(Uuid, String, String, ObjectRef)],
+    files: Option<Vec<File>>,
+    changed: Option<Vec<File>>,
+    removed: Option<Vec<Uuid>>,
+    has_base: bool,
+) -> AppResult<Vec<File>> {
+    match (files, changed, removed) {
+        (Some(files), None, None) => Ok(files),
+        (None, changed, removed) if changed.is_some() || removed.is_some() => {
+            if !has_base {
+                return Err(invalid(
+                    "A delta needs a published base; publish the first revision as a complete snapshot.",
+                ));
+            }
+            let changed = changed.unwrap_or_default();
+            let removed: BTreeSet<Uuid> = removed.unwrap_or_default().into_iter().collect();
+            if removed.iter().any(|id| !base.iter().any(|f| f.0 == *id))
+                || changed.iter().any(|f| removed.contains(&f.id))
+            {
+                return Err(invalid(
+                    "A delta may remove only files in its base, and may not change a file it removes.",
+                ));
+            }
+            let mut all: Vec<File> = base
+                .iter()
+                .filter(|f| !removed.contains(&f.0) && !changed.iter().any(|c| c.id == f.0))
+                .map(|f| File {
+                    id: f.0,
+                    path: f.1.clone(),
+                    content: f.2.clone(),
+                })
+                .collect();
+            all.extend(changed);
+            Ok(all)
+        }
+        _ => Err(invalid(
+            "Publish either files (a complete snapshot) or changed and removed (a delta).",
+        )),
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -72,10 +130,10 @@ fn invalid(message: &str) -> AppError {
 }
 
 fn validate(files: &[File]) -> AppResult<()> {
-    if files.is_empty() || files.len() > 128 {
-        return Err(invalid(
-            "Publish between 1 and 128 files as a complete snapshot.",
-        ));
+    if files.is_empty() || files.len() > MAX_FILES {
+        return Err(invalid(&format!(
+            "A published revision holds between 1 and {MAX_FILES} files."
+        )));
     }
     let mut paths = BTreeSet::new();
     let mut ids = BTreeSet::new();
@@ -102,8 +160,8 @@ fn validate(files: &[File]) -> AppResult<()> {
             ));
         }
         total += file.content.len();
-        if total > 1024 * 1024 {
-            return Err(invalid("Knowledge snapshot exceeds 1 MiB."));
+        if total > MAX_BYTES {
+            return Err(invalid("Knowledge snapshot exceeds 16 MiB."));
         }
         // Preserve the original UTF-8 bytes, including unknown provenance/extension fields.
         let normalized = file.content.replace("\r\n", "\n");
@@ -124,7 +182,76 @@ fn validate(files: &[File]) -> AppResult<()> {
         }
         // These are content claims only. They never assign acceptance or access rights.
     }
-    lessons(files)
+    lessons(files)?;
+    terms(files)
+}
+
+/// A term (`type: term`) names one concept in the project's own words. It must be well
+/// formed, cite its evidence, keep one term per capture, and never silently share a
+/// name with another current term: a shared name needs an `ambiguous_with` link, or
+/// one of the two must supersede the other.
+fn terms(files: &[File]) -> AppResult<()> {
+    let mut captures = BTreeSet::new();
+    let mut current: Vec<(&File, okf::Concept, okf::TermSpec)> = Vec::new();
+    for file in files {
+        let Ok(concept) = okf::parse(&file.content) else {
+            continue;
+        };
+        if !okf::is_term(&concept.kind) {
+            continue;
+        }
+        let spec = okf::term(&file.content).map_err(invalid)?;
+        if concept.sources.is_empty() {
+            return Err(invalid(
+                "A term needs supabuild.source: the evidence its names come from.",
+            ));
+        }
+        if let Some(capture) = concept.capture_id.as_deref()
+            && !captures.insert(capture.to_owned())
+        {
+            return Err(AppError::Conflict(format!(
+                "Capture {capture} already has a term; revise that term instead of adding another."
+            )));
+        }
+        if matches!(
+            concept.status,
+            None | Some(okf::Status::Accepted | okf::Status::Proposed)
+        ) {
+            current.push((file, concept, spec));
+        }
+    }
+    let refers = |from: &(&File, okf::Concept, okf::TermSpec), to: &File, rels: &[&str]| {
+        from.1.links.iter().any(|l| {
+            rels.contains(&l.rel.as_str())
+                && (okf::target_id(&l.target) == Some(to.id)
+                    || okf::resolve_path(&from.0.path, &l.target).as_deref() == Some(&to.path))
+        })
+    };
+    let mut named: std::collections::BTreeMap<vocabulary::Phrase, usize> = Default::default();
+    for (i, term) in current.iter().enumerate() {
+        for name in term.2.names() {
+            let Some(phrase) = vocabulary::Phrase::of(name) else {
+                continue;
+            };
+            match named.get(&phrase) {
+                Some(&j) if j != i => {
+                    let other = &current[j];
+                    let declared = refers(term, other.0, &["ambiguous_with", "supersedes"])
+                        || refers(other, term.0, &["ambiguous_with", "supersedes"]);
+                    if !declared {
+                        return Err(AppError::Conflict(format!(
+                            "Terms \"{}\" and \"{}\" both answer to \"{name}\". Link them with ambiguous_with, supersede one, or rename.",
+                            other.2.preferred, term.2.preferred
+                        )));
+                    }
+                }
+                _ => {
+                    named.insert(phrase, i);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A lesson (ADR 0010) is scoped guidance derived from a captured correction or
@@ -195,6 +322,61 @@ pub async fn execute(
     execute_with_storage(state, grant, operation, args, &storage).await
 }
 
+/// The current graph of a project as one person may read it; empty before the
+/// first publication.
+pub(crate) async fn current_graph(
+    state: &AppState,
+    actor: Uuid,
+    project: Uuid,
+) -> AppResult<std::sync::Arc<graph::Graph>> {
+    let org: Uuid =
+        sqlx::query_scalar("SELECT org_id FROM resources WHERE id=$1 AND kind='project'")
+            .bind(project)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or(AppError::NotFound)?;
+    let authority = Authority {
+        actor_id: actor,
+        org_id: org,
+        project_id: project,
+        grant: None,
+        native: None,
+    };
+    if head(state, project).await?.is_none() {
+        authorize(state, &authority, "read").await?;
+        return Ok(std::sync::Arc::new(graph::Graph::build(
+            Uuid::nil(),
+            Vec::new(),
+        )));
+    }
+    retrieval::graph_at(state, &authority, None, &Storage::configured()?).await
+}
+
+/// The complete current graph System reads for vocabulary learning: every file at
+/// the head revision, with no person's view applied. Never returned to a caller.
+pub(crate) async fn system_graph(
+    state: &AppState,
+    project: Uuid,
+) -> AppResult<std::sync::Arc<graph::Graph>> {
+    let Some(revision) = head(state, project).await? else {
+        return Ok(std::sync::Arc::new(graph::Graph::build(
+            Uuid::nil(),
+            Vec::new(),
+        )));
+    };
+    let snapshot = load_unchecked(state, project, Some(revision), &Storage::configured()?).await?;
+    Ok(graph::cached(project, revision, || {
+        graph::Graph::build(
+            revision,
+            snapshot
+                .files
+                .iter()
+                .map(|(id, path, content, _)| (*id, path.clone(), content.clone()))
+                .collect(),
+        )
+    }))
+}
+
 /// Trusted identity supplied by either the existing grant boundary or native context.
 struct Authority<'a> {
     actor_id: Uuid,
@@ -259,6 +441,10 @@ fn empty_read(operation: &str) -> AppResult<Value> {
         "knowledge.list" => json!({"revision":null,"documents":[]}),
         "knowledge.read" => json!({"revision":null,"files":[]}),
         "knowledge.accepted" => json!({"decisions":[]}),
+        "vocabulary.glossary" | "vocabulary.terms" => json!({"revision":null,"terms":[]}),
+        "vocabulary.coverage" => {
+            json!({"revision":null,"coverage":vocabulary::Coverage::default(),"ratio":1.0})
+        }
         "knowledge.context" => json!({"revision":null,"applicableDecisions":[],"method":[],
             "selection":{"complete":true,"unresolved":[]},"openProposals":[],"documents":[],"historical":[],"openQuestions":[],"relatedWork":[]}),
         _ => return Err(invalid("Select a project for filesystem knowledge.")),
@@ -429,6 +615,12 @@ async fn execute_authorized(
                 .map_err(|_| invalid("Invalid knowledge publication."))?;
             publish(state, grant, input, storage).await
         }
+        "knowledge.create" => {
+            let input: create::Create = serde_json::from_value(args.clone()).map_err(|_| {
+                invalid("Provide operationId, a relative Markdown path and the document content.")
+            })?;
+            create::create(state, grant, input, storage).await
+        }
         "knowledge.accepted" => {
             authorize(state, grant, "read").await?;
             let accepted = acceptance::current(
@@ -466,6 +658,9 @@ async fn execute_authorized(
             retrieval::execute(state, grant, operation, args, storage).await
         }
         "knowledge.context" => context::prepare(state, grant, args, storage).await,
+        "vocabulary.glossary" | "vocabulary.terms" | "vocabulary.term" | "vocabulary.coverage" => {
+            vocabulary::read::execute(state, grant, operation, args, storage).await
+        }
         "knowledge.read" => {
             let input: Read = serde_json::from_value(args.clone())
                 .map_err(|_| invalid("Invalid knowledge read."))?;
@@ -483,7 +678,6 @@ async fn publish(
 ) -> AppResult<Value> {
     authorize(state, grant, "edit").await?;
     crate::integrations::operations::validate_operation(&input.operation_id)?;
-    validate(&input.files)?;
     let fingerprint = digest(&serde_json::to_vec(&input).map_err(anyhow::Error::from)?);
     let mut tx = state.pool.begin().await?;
     sqlx::query("INSERT INTO knowledge_file_heads(project_id) VALUES($1) ON CONFLICT DO NOTHING")
@@ -504,9 +698,32 @@ async fn publish(
                 "Operation ID was used with different content.".into(),
             ));
         }
-        let receipt = json!({"revision":prior.get::<Uuid,_>("revision"),"manifest":prior.get::<Value,_>("manifest_ref")});
+        let revision: Uuid = prior.get("revision");
+        let manifest: Value = prior.get("manifest_ref");
         tx.commit().await?;
-        return Ok(receipt);
+        // A replay returns what the first call returned, links included.
+        let published = load_unchecked(state, grant.project_id, Some(revision), storage).await?;
+        let parent = match published.parent_revision {
+            Some(parent) => {
+                load_unchecked(state, grant.project_id, Some(parent), storage)
+                    .await?
+                    .files
+            }
+            None => Vec::new(),
+        };
+        let files: Vec<File> = published
+            .files
+            .into_iter()
+            .map(|(id, path, content, _)| File { id, path, content })
+            .collect();
+        return Ok(publication_receipt(
+            state,
+            grant.project_id,
+            revision,
+            manifest,
+            &parent,
+            &files,
+        ));
     }
     if head != input.expected_revision {
         return Err(AppError::Conflict(
@@ -521,12 +738,19 @@ async fn publish(
         }
         None => Vec::new(),
     };
-    authorize_changes(state, grant, &base, &input.files).await?;
-    lifecycle_guard(&base, &input.files)?;
+    let proposed_set = proposed_files(
+        &base,
+        input.files,
+        input.changed,
+        input.removed,
+        head.is_some(),
+    )?;
+    validate(&proposed_set)?;
+    authorize_changes(state, grant, &base, &proposed_set).await?;
+    lifecycle_guard(&base, &proposed_set)?;
     // Retain the exact proposed bytes for the live-policy recheck after storage I/O.
-    let proposed = input.files.clone();
-    let titles: std::collections::HashMap<Uuid, String> = input
-        .files
+    let proposed = proposed_set.clone();
+    let titles: std::collections::HashMap<Uuid, String> = proposed_set
         .iter()
         .map(|f| {
             (
@@ -535,10 +759,20 @@ async fn publish(
             )
         })
         .collect();
-    let mut files = Vec::with_capacity(input.files.len());
-    for file in input.files {
-        let key = format!("projects/{}/files/{}", grant.project_id, file.id);
-        let object = storage.put(&key, file.content.into_bytes()).await?;
+    let mut files = Vec::with_capacity(proposed_set.len());
+    for file in proposed_set {
+        // An unchanged file keeps its exact stored object version; only changed bytes upload.
+        let unchanged = base
+            .iter()
+            .find(|b| b.0 == file.id && b.1 == file.path && b.2 == file.content)
+            .map(|b| b.3.clone());
+        let object = match unchanged {
+            Some(object) => object,
+            None => {
+                let key = format!("projects/{}/files/{}", grant.project_id, file.id);
+                storage.put(&key, file.content.into_bytes()).await?
+            }
+        };
         files.push(ManifestFile {
             id: file.id,
             path: file.path,
@@ -558,7 +792,59 @@ async fn publish(
     authorize_changes(state, grant, &base, &proposed).await?;
     commit_head(&mut tx, &commit, revision, &reference, &files, &titles).await?;
     tx.commit().await?;
-    Ok(json!({"revision":revision,"manifest":reference}))
+    Ok(publication_receipt(
+        state,
+        grant.project_id,
+        revision,
+        serde_json::to_value(&reference).map_err(anyhow::Error::from)?,
+        &base,
+        &proposed,
+    ))
+}
+
+/// The publication's revision and manifest, with where a person reviews it: the project's
+/// Knowledge page and each added or changed document, so the agent that published can hand
+/// over the exact link instead of looking for one.
+fn publication_receipt(
+    state: &AppState,
+    project: Uuid,
+    revision: Uuid,
+    manifest: Value,
+    base: &[(Uuid, String, String, ObjectRef)],
+    files: &[File],
+) -> Value {
+    let origin = state.config.origin().trim_end_matches('/');
+    json!({
+        "revision":revision,
+        "manifest":manifest,
+        "studioUrl":crate::system_mcp::links::knowledge_page(origin, project),
+        "changed":changed_links(origin, project, revision, base, files),
+    })
+}
+
+/// Where a person reviews each document this publication added or changed, so the agent
+/// that published can hand over the exact link instead of looking for one.
+fn changed_links(
+    origin: &str,
+    project: Uuid,
+    revision: Uuid,
+    base: &[(Uuid, String, String, ObjectRef)],
+    files: &[File],
+) -> Vec<Value> {
+    let revision = revision.to_string();
+    files
+        .iter()
+        .filter(|file| !base.iter().any(|b| b.0 == file.id && b.2 == file.content))
+        .map(|file| {
+            let url = crate::system_mcp::links::document(
+                origin,
+                project,
+                &file.id.to_string(),
+                Some(&revision),
+            );
+            json!({"id":file.id,"path":file.path,"studioUrl":url})
+        })
+        .collect()
 }
 
 /// Identity of one publication attempt against an exact base head.

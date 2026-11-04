@@ -1,6 +1,6 @@
 # Retained Horde Run bridge
 
-This bridge serves the retained Run integration documented in [its module](../README.md). It is not the lifecycle owner of the native System/OpenShell application. Keep its real API and persisted request identities intact until callers and unfinished Runs are migrated.
+This bridge serves the retained Run integration documented in [its module](../README.md). It is not the lifecycle owner of the native System/OpenShell application. System releases after v0.1.37 no longer build, package or install it, Horde or the Runs server on any target; the source remains for the retained `system local` and cluster interfaces. Keep its real API and persisted request identities intact there.
 
 Native tenants can start before enrollment with `SYSTEM_SETUP_ONLY=1` and a
 numeric loopback `HORDE_BRIDGE_LISTEN` address on an unprivileged port. The real

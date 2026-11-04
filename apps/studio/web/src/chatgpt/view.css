@@ -1,0 +1,201 @@
+@import "../index.css";
+
+/* The host draws the card chrome and the page behind fullscreen; the view stays transparent. */
+html,
+body {
+  background: transparent;
+}
+:root {
+  --sb-safe-top: 0px;
+  --sb-safe-right: 0px;
+  --sb-safe-bottom: 0px;
+  --sb-safe-left: 0px;
+  /* ChatGPT's composer floats over the bottom of fullscreen views; its reported inset is not enough. */
+  --sb-composer-clearance: 184px;
+}
+
+/* Inline, the host draws the card's border and corners (prefersBorder) and sizes the frame to the
+   reported height. The view adds no border, radius or background, and never scrolls or shows a scrollbar. */
+html:has(.chatgpt-card) {
+  overflow: hidden;
+}
+.chatgpt-card {
+  grid-template-columns: minmax(0, 1fr);
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  min-width: 0;
+}
+.chatgpt-full {
+  grid-template-columns: minmax(0, 1fr);
+  display: grid;
+  gap: var(--space-6);
+  max-width: 65rem;
+  margin: 0 auto;
+  padding: calc(var(--space-4) + var(--sb-safe-top)) calc(var(--page-gutter) + var(--sb-safe-right)) max(var(--sb-safe-bottom), var(--sb-composer-clearance)) calc(var(--page-gutter) + var(--sb-safe-left));
+  min-width: 0;
+}
+.chatgpt-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.chatgpt-topbar > button {
+  margin-inline-start: auto;
+}
+.chatgpt-topbar-title {
+  margin: 0;
+  font: var(--font-section-heading);
+  overflow-wrap: anywhere;
+}
+
+.chatgpt-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+}
+.chatgpt-title {
+  margin: 0;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
+  font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
+}
+.chatgpt-full .chatgpt-title {
+  font: var(--font-section-heading);
+}
+.chatgpt-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  margin: 0;
+  color: var(--text-secondary);
+}
+.chatgpt-section {
+  grid-template-columns: minmax(0, 1fr);
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.chatgpt-label {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  font-weight: var(--weight-medium);
+}
+.chatgpt-rows {
+  grid-template-columns: minmax(0, 1fr);
+  display: grid;
+  min-width: 0;
+}
+.chatgpt-prose,
+.chatgpt-muted {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.chatgpt-muted {
+  color: var(--text-muted);
+}
+.chatgpt-stack {
+  grid-template-columns: minmax(0, 1fr);
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+}
+.chatgpt-stack-tight {
+  grid-template-columns: minmax(0, 1fr);
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.chatgpt-clamp-3 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
+.chatgpt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding-top: var(--space-1);
+}
+.chatgpt-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.chatgpt-chips button {
+  max-width: 100%;
+}
+.chatgpt-chip-label {
+  color: var(--text-muted);
+}
+.chatgpt-chip-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chatgpt-back {
+  justify-self: start;
+  margin-inline-start: calc(var(--space-2) * -1);
+}
+.chatgpt-notice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-control);
+  background: var(--hover-solid);
+  color: var(--text-secondary);
+}
+.chatgpt-notice svg {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+.chatgpt-entry-why {
+  margin: 0 0 var(--space-2) calc(var(--space-5) + var(--space-3));
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.chatgpt-list {
+  margin: 0;
+  padding-left: var(--space-6);
+  list-style: disc;
+  color: var(--text-secondary);
+}
+
+/* Cards are compact: an empty or failed list is one line, not a page-sized placeholder. */
+.chatgpt-card .empty-list {
+  padding: 0;
+  text-align: start;
+}
+.chatgpt-card .empty-list p {
+  margin-bottom: 0;
+}
+
+.chatgpt-skeleton {
+  display: grid;
+  gap: var(--space-2);
+}
+.chatgpt-skeleton span {
+  height: var(--space-3);
+  border-radius: var(--radius-pill);
+  background: color-mix(in oklab, currentColor 10%, transparent);
+  animation: chatgpt-pulse 1.5s var(--ease-standard) infinite;
+}
+.chatgpt-skeleton span:last-child:not(:first-child) {
+  width: 60%;
+}
+@keyframes chatgpt-pulse {
+  50% { opacity: 0.5; }
+}

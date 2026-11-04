@@ -42,7 +42,8 @@ own. `read` with path `/` returns this file again at any time.
   question.
 - **Ask Discovery only for new work the person asks for.** `create discovery` starts an
   agent turn that can use the web and write knowledge, so use it only when the person asks
-  for new research, a knowledge change or new delivery. There is no way to create a thread;
+  for new research, a knowledge change or new delivery. When the person already has the
+  whole new document, `create knowledge/<document path>` publishes it directly and at once. There is no way to create a thread;
   to start delivery, `create discovery` with the request in `body`.
 - **People decide.** Accepting or rejecting proposed knowledge, and other approvals, are a
   person's decision in Studio; no tool makes it. Give the person the `studioUrl` from the
@@ -88,7 +89,7 @@ doing the work.
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | read | `threads` | none | Lists the project's delivery threads, each with a `studioUrl`. |
-| read | `threads/<threadId>` | none | State, progress, bound baseline, coding attempts, validation runs, deliveries, open questions and respondents. `attention.waitingFor` says what the thread needs and whether a person must act; `recovery` describes the latest time the thread's environment was lost and replaced (`lostReason`, the lost and new sandbox, the checkpoint it resumed from); `studioUrl` opens it for them. |
+| read | `threads/<threadId>` | none | The thread's `title` (as `read threads` lists it), state, progress, bound baseline, coding attempts, validation runs, deliveries, open questions and respondents. `attention.waitingFor` says what the thread needs and whether a person must act; `recovery` describes the latest time the thread's environment was lost and replaced (`lostReason`, the lost and new sandbox, the checkpoint it resumed from); `studioUrl` opens it for them. |
 | read | `threads/<threadId>/questions` | none | Only the thread's `questions`. |
 | read | `threads/<threadId>/deliveries` | none | Only the thread's `deliveries`. |
 | message | `threads/<threadId>?key=<key>` | required: guidance for the thread's agent | Steers the thread: its agent continues the same work with your message. |
@@ -104,20 +105,37 @@ document's `type` is whatever your team uses; the tools don't define types, and 
 lists the ones in use. Each document has a `standing`: `accepted` is current
 guidance, `proposed` awaits a person's decision, `historical` is rejected or superseded, and
 `reference` is background. Every read is at one published `revision`; omit `?revision=` for
-the current one. Knowledge can't be changed here: change it with `create discovery`;
-accepting a proposal is a person's decision in Studio.
+the current one. Add a new document with `create knowledge/<document path>`: its exact
+content is published as written, as a proposal when it is a decision. Change or remove an
+existing document with `create discovery`. Accepting a proposal is a person's decision in
+Studio.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| search | `knowledge?q=<words>[&standing=…][&limit=1-50][&revision=<revision>]` | none | Searches documents by words; each result has its id, path, type, standing, score and snippet. |
-| search | `knowledge/context[?seed=<documentId>,<documentId>][&revision=<revision>]` | required: the feature request | The guidance a feature must follow: `applicableDecisions` and `method` are the complete required guidance, each with why it applies; `selection` reports completeness, gaps and omitted items. Also pending replacements, open proposals, relevant documents, open questions and related work. |
-| read | `knowledge[?type=<type>,<type>][&standing=<standing>][&limit=1-500][&revision=<revision>]` | none | Lists documents, each with its `type`. To list one kind, filter by its type instead of listing everything: a team that writes `decision` documents lists its accepted decisions with `knowledge?type=decision&standing=accepted`. `read /` lists the types your team uses. An empty list with `revision` null means nothing is published yet. |
+| search | `knowledge?q=<words>[&type=<type>,<type>][&standing=…][&limit=1-50][&revision=<revision>]` | none | Searches documents by words, only of the given types when `type` is set; each result has its id, path, type, standing, score and snippet. |
+| search | `knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]` | required: the feature request | The guidance a feature must follow: `applicableDecisions` and `method` are the complete required guidance, each with why it applies; `selection` reports completeness, gaps and omitted items. `vocabulary` lists the project's own names for what the request is about. With `term`, `coverage` says which of those phrases the vocabulary resolves, which are names to avoid, which are ambiguous and which are new. Also pending replacements, open proposals, relevant documents, open questions and related work. |
+| read | `knowledge[?type=<type>,<type>][&standing=<standing>][&proposed=any][&limit=1-500][&revision=<revision>]` | none | Lists documents, each with its `type` and a one-line `snippet`. To list one kind, filter by its type instead of listing everything: a team that writes `decision` documents lists its accepted decisions with `knowledge?type=decision&standing=accepted`. `proposed=any` also lists every proposed document, whatever its type, so `knowledge?type=decision&proposed=any` is the team's decisions and everything awaiting a person. `read /` lists the types your team uses. An empty list with `revision` null means nothing is published yet. |
 | read | `knowledge/<documentId>[?revision=<revision>]` | none | One document: Markdown content, standing, rationale, links, backlinks and `studioUrl`. |
 | read | `knowledge/<document path>[?revision=<revision>]` | none | The same, by path, for example `knowledge/notes/checkout.md`. |
+| create | `knowledge/<document path>?key=<key>` | required: the document's full OKF Markdown, frontmatter first (`type` is required; give decisions `status: proposed`) | Publishes one new document at that path without an agent turn and returns its `documentId`, `revision` and `studioUrl`. Refused when the path already exists; a retry with the same key returns the same document. |
 | read | `knowledge/<documentId>/links[?depth=1-4][&rel=constrained_by,supersedes][&direction=in\|out\|both][&limit=1-100][&revision=<revision>]` | none | Follows typed links from the document. |
 
 A decided record's `decided_revision` is the proposal revision the person reviewed;
 recording the decision published a newer revision.
+
+## vocabulary
+
+Your team's own names for its product's concepts: each term's preferred name, other
+names it answers to, names to avoid, a short definition and where it lives in code. Use
+a term's preferred name and never an avoided one when you write for this team. System
+learns and reviews the vocabulary from the team's conversations and code; people undo or
+correct changes in Studio. It can't be changed here.
+
+| Verb | Path | Body | What it does |
+|---|---|---|---|
+| read | `vocabulary[?standing=…][&limit=1-500][&revision=<revision>]` | none | Lists the terms, each with its preferred name, aliases, avoided names, definition and code anchors. |
+| search | `vocabulary?q=<text>[&limit=1-64][&revision=<revision>]` | none | The accepted terms the text names, by any of their names: paste a message or request as `q` to learn the words to use. |
+| read | `vocabulary/<termId>[?revision=<revision>]` | none | One term with its links and whether each code anchor still exists. |
 
 ## memory
 
@@ -144,12 +162,26 @@ Discovery ask needs the person's answer, makes progress, finishes or fails.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `help` | none | Your client, the event webhooks this connection holds, and the steps that let it receive events. |
+| read | `help` | none | Your client, the event webhooks this connection holds, and the steps that let it receive events. While the connection cannot hear events yet, also a `suggestion`: one yes-or-no question for the person and the steps after a yes. |
 
-A client that supports MCP Events subscribes itself (`events/subscribe`). Any other client,
-such as a Grok routine, gets events once the person adds its webhook in Studio settings.
-Each event's `data.summary` is a line to tell the person and `data.next` is the call that
-acts on it.
+For a new connection that cannot hear events yet, `read /` (your first call) and `read help`
+both return a `suggestion`: ask the person its `ask` one time, then follow it. A client that supports MCP Events subscribes itself (`events/subscribe`) and gets no
+suggestion. Any other client, such as a Grok routine or a Cursor automation, gets events
+through a webhook: set it with `update webhook`, or the person adds it in Studio settings.
+
+## webhook
+
+This connection's own event webhook: the same one Settings > Agents shows. You can change
+only your own connection's webhook.
+
+| Verb | Path | Body | What it does |
+|---|---|---|---|
+| read | `webhook` | none | Where events go (host only), which events, and the latest delivery and its error. |
+| update | `webhook?url=<url>[&events=<event>,<event>]` | optional: the receiver's Authorization header value | Sends a signed test event that the receiver must answer with 2xx, then sends this connection's events there. Replaces the earlier webhook. `events` is `thread.updated`, `discovery.updated` or both (the default). |
+| delete | `webhook` | none | Stops the webhook. |
+
+The body here is the Authorization value, sent with every event as given (for example
+`Bearer <key>`); it is not Markdown. Percent-encode `&`, `#` and `%` in the URL.
 
 ## Errors
 

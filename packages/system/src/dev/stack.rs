@@ -4,7 +4,7 @@ use super::{
     access,
     build::{self, Artifacts},
     gateway, identity,
-    layout::{Layout, ports, slot},
+    layout::{Layout, Slot, ports, slot},
     leftovers, login, secrets,
     secrets::Secrets,
     services::{self, listening},
@@ -240,6 +240,7 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         "STUDIO_BACKEND_CREDENTIALS_JSON",
         "STUDIO_SIGNALS_URL",
         "STUDIO_SIGNALS_DIAGNOSIS_BINDINGS_JSON",
+        "STUDIO_VOCABULARY_SOURCES_JSON",
         "STUDIO_ZITADEL_API_URL",
         "STUDIO_OIDC_ISSUER",
         "STUDIO_ZITADEL_SERVICE_KEY_FILE",
@@ -438,11 +439,13 @@ fn banner(layout: &Layout, secrets: &Secrets, model: bool) -> Result<String> {
 
 pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     services::require_docker()?;
+    super::orphans::sweep(slot());
     leftovers::stop(layout);
     check_ports()?;
     layout.load_dotenv()?;
     let integrations = super::integrations::environment(layout)?;
     let secrets = secrets::ensure(layout)?;
+    super::orphans::record(layout)?;
     secrets::write_runtime_files(layout, &secrets)?;
     // gcloud takes a few seconds to mint the token; do it while the builds run.
     let token = std::thread::spawn(access::provisioner_token);
@@ -555,10 +558,23 @@ pub fn status(layout: &Layout) -> Result<()> {
 
 /// Removes all local data: containers, volumes, sandboxes and private state.
 pub fn reset(layout: &Layout) -> Result<()> {
-    if [ports().studio, ports().gateway].into_iter().any(listening) {
+    reset_slot(slot(), &layout.state)?;
+    eprintln!("Local Supabuild data removed. `cargo dev` starts fresh.");
+    Ok(())
+}
+
+/// Whether a slot's stack is up: its Studio or OpenShell gateway is listening.
+/// Its Postgres and RustFS containers keep running after the stack stops.
+pub(super) fn running(slot: Slot) -> bool {
+    let ports = slot.ports();
+    [ports.studio, ports.gateway].into_iter().any(listening)
+}
+
+/// Removes one slot's containers, volumes, sandboxes and private state (but `bin/`).
+pub(super) fn reset_slot(slot: Slot, state: &Path) -> Result<()> {
+    if running(slot) {
         bail!("stop `cargo dev` before resetting");
     }
-    let slot = slot();
     // Every filter names only this slot's resources, never another slot's.
     let containers = format!("label={}", slot.label());
     let label = format!("label={}", slot.gateway());
@@ -571,14 +587,13 @@ pub fn reset(layout: &Layout) -> Result<()> {
         }
     }
     // Its database lives in the PostgreSQL volume and its state under `state`.
-    let _ = services::docker(&["rm", "-f", &identity::container()]);
-    for volume in [services::postgres(), services::rustfs()] {
+    let identity = slot.container("identity");
+    let _ = services::docker(&["rm", "-f", &identity]);
+    for volume in [slot.container("postgres"), slot.container("rustfs")] {
         let _ = services::docker(&["volume", "rm", &volume]);
     }
-    let _ = services::docker(&["network", "rm", &identity::container()]);
-    remove_state(&layout.state)?;
-    eprintln!("Local Supabuild data removed. `cargo dev` starts fresh.");
-    Ok(())
+    let _ = services::docker(&["network", "rm", &identity]);
+    remove_state(state)
 }
 
 fn remove_state(state: &Path) -> Result<()> {

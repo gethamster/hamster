@@ -96,7 +96,7 @@ pub(crate) async fn channel_for(
     .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "gateway_unavailable"))?;
     Ok(channel)
 }
-fn request<T>(_app: &App, value: T) -> Result<Request<T>, ApiError> {
+pub(crate) fn request<T>(_app: &App, value: T) -> Result<Request<T>, ApiError> {
     Ok(Request::new(value))
 }
 pub(crate) async fn admin_client(
@@ -142,7 +142,7 @@ pub(crate) async fn admin_client_for(
     Ok(open_shell_client::OpenShellClient::new(channel))
 }
 
-fn remote(error: tonic::Status) -> ApiError {
+pub(crate) fn remote(error: tonic::Status) -> ApiError {
     match error.code() {
         tonic::Code::FailedPrecondition | tonic::Code::AlreadyExists => {
             ApiError(StatusCode::CONFLICT, "workspace_conflict")
@@ -385,6 +385,9 @@ pub async fn remove(
         .binding(&tenant)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?
     else {
+        app.store
+            .purge_deleted(&tenant)
+            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
         return Ok(StatusCode::NO_CONTENT);
     };
     remove_runtime(&app, &binding, input.cascade).await?;
@@ -1133,6 +1136,8 @@ mod tests {
                 .is_some()
         );
         assert!(fixture.state.members.lock().await["tenant-c"].is_empty());
+        let bindings = fixture.app.config.state_dir.join("bindings.json");
+        let stranded = std::fs::read(&bindings).expect("bindings before removal");
         assert_eq!(
             app.clone()
                 .oneshot(cascade())
@@ -1180,6 +1185,8 @@ mod tests {
                 .contains_key(&project_key),
             "project templates are removed with the workspace"
         );
+        // Tombstone landed but the bindings rewrite was lost; the retry must purge it.
+        std::fs::write(&bindings, &stranded).expect("stranded binding");
         assert_eq!(
             app.oneshot(call("DELETE", &token, &json!({})))
                 .await
@@ -1187,5 +1194,9 @@ mod tests {
                 .status(),
             StatusCode::NO_CONTENT
         );
+        let stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&bindings).expect("bindings after retry"))
+                .expect("stored bindings");
+        assert!(stored.get("tenant-c").is_none());
     }
 }

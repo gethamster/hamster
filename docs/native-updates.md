@@ -360,8 +360,20 @@ an updater it does not yet have.
 
 ### Explicit native service retirement
 
-Automatic updates continue to hold a catalog that removes installed services. An
-installation owner can review and apply a signed retirement with a current System
+A complete signed release may omit the dropped Discovery/Run services (`runs`,
+`horde`, `horde-setup`, `bridge` and `discovery`). Automatic and operator
+updates to such a release, on Mac and Linux, retire exactly those services: the
+journal records them, their processes or systemd units stop using the old owned
+definitions, their data directories stay in place, and a rollback restores
+them. `system update --plan` lists them as `retired_services`. Releases after
+v0.1.37 also drop their `runs`, `horde`, `bridge`, `discovery` and `codex`
+archives. An installed reader that predates this behavior holds such a release.
+Deliver a current helper first through a helper-only release from
+`scripts/native-reader-bridge.py` (it keeps every existing service and pin), or
+use the explicit retirement below with the same service set.
+
+Automatic updates still hold a catalog that removes any other installed service.
+An installation owner can review and apply a signed retirement with a current System
 CLI that supports the migration (use the newly verified CLI directly when the
 installed reader predates this command):
 

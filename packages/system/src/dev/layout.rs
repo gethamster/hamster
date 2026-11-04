@@ -49,6 +49,11 @@ impl Slot {
         }
     }
 
+    /// Every slot, 0 to MAX_SLOT.
+    pub fn all() -> impl Iterator<Item = Self> {
+        (0..=MAX_SLOT).map(Self)
+    }
+
     pub fn number(self) -> u16 {
         self.0
     }
@@ -246,7 +251,7 @@ impl Layout {
     }
 }
 
-fn home() -> Result<PathBuf> {
+pub(super) fn home() -> Result<PathBuf> {
     env::var_os("HOME")
         .map(PathBuf::from)
         .context("HOME is not set")

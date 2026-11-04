@@ -1,10 +1,8 @@
 import { displayTitle } from "./display-title.mjs";
 import { memberName } from "./member-name.mjs";
-const discoveryKinds = new Set(['brief', 'criteria', 'plan']);
 const deliveryKinds = new Set(['implementation', 'evidence']);
 function createdBy(event, file) {
   if (event.at !== file.at || event.revision !== file.revision) return false;
-  if (discoveryKinds.has(file.kind)) return event.title === 'Brief agreed · handed to Delivery';
   return deliveryKinds.has(file.kind) && (
     event.title === `Prototype v${file.revision} ready` ||
     event.title === `Feedback recorded · prototype v${file.revision}`

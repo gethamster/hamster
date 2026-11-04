@@ -3,10 +3,17 @@ use axum::body::Body;
 use serde_json::Value;
 use tower::ServiceExt;
 
-const ORIGIN: &str = "http://localhost:18420";
-const MODERN_META: &str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"claude-code","version":"2"}}"#;
+pub(in crate::system_mcp) const ORIGIN: &str = "http://localhost:18420";
+pub(in crate::system_mcp) const MODERN_META: &str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"claude-code","version":"2"}}"#;
 
 async fn state() -> anyhow::Result<AppState> {
+    state_with("/nonexistent".as_ref(), vec![]).await
+}
+
+pub(in crate::system_mcp) async fn state_with(
+    web_dir: &std::path::Path,
+    agent_oauth_clients: Vec<agent_access::OAuthClient>,
+) -> anyhow::Result<AppState> {
     let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
     Ok(AppState {
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
@@ -17,14 +24,14 @@ async fn state() -> anyhow::Result<AppState> {
             bind: "127.0.0.1:18420".parse()?,
             database_url: "unused".into(),
             public_origin: ORIGIN.into(),
-            web_dir: "/nonexistent".into(),
+            web_dir: web_dir.into(),
             google_client_id: None,
             google_client_secret: None,
             bootstrap_subject: None,
             installation: "system-mcp".into(),
             smoke_token: None,
             local_container: false,
-            agent_oauth_clients: vec![],
+            agent_oauth_clients,
             harness_service_secret: None,
         }),
     })
@@ -48,7 +55,7 @@ fn post(body: &str, headers: &[(&str, &str)]) -> Request {
     request.body(Body::from(body.to_owned())).unwrap()
 }
 
-const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"claude-code","version":"2"}}}"#;
+pub(in crate::system_mcp) const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"claude-code","version":"2"}}}"#;
 
 /// The SDK service without authentication, to check protocol handling without a database.
 async fn exchange(body: &str, headers: &[(&str, &str)]) -> anyhow::Result<(StatusCode, Value)> {
@@ -282,17 +289,15 @@ async fn modern_discovery_is_accepted() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A `tools/call` through the SDK service as an authenticated request arrives. Without a
-/// revocation guard only what is answered before Studio runs can succeed.
-async fn call_as(
+/// A JSON-RPC request through the SDK service as an authenticated request arrives.
+pub(in crate::system_mcp) async fn request_as(
     state: AppState,
     grant: Grant,
     guard: Option<OperationGuard>,
-    name: &str,
-    arguments: Value,
+    body: Value,
+    headers: &[(&str, &str)],
 ) -> anyhow::Result<Value> {
-    let body = json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":name,"arguments":arguments}});
-    let mut request = post(&body.to_string(), &[("mcp-protocol-version", "2025-06-18")]);
+    let mut request = post(&body.to_string(), headers);
     request.extensions_mut().insert(Access {
         grant,
         guard: Arc::new(tokio::sync::Mutex::new(guard)),
@@ -305,15 +310,45 @@ async fn call_as(
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-async fn call_tool(name: &str, arguments: Value) -> anyhow::Result<Value> {
-    let grant = Grant {
+/// A `tools/call` through the SDK service as an authenticated request arrives. Without a
+/// revocation guard only what is answered before Studio runs can succeed.
+pub(in crate::system_mcp) async fn call_as(
+    state: AppState,
+    grant: Grant,
+    guard: Option<OperationGuard>,
+    name: &str,
+    arguments: Value,
+) -> anyhow::Result<Value> {
+    let body = json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":name,"arguments":arguments}});
+    request_as(
+        state,
+        grant,
+        guard,
+        body,
+        &[("mcp-protocol-version", "2025-06-18")],
+    )
+    .await
+}
+
+pub(in crate::system_mcp) fn grant_for(client_id: &str) -> Grant {
+    Grant {
         id: uuid::Uuid::new_v4(),
         actor_id: uuid::Uuid::new_v4(),
         org_id: uuid::Uuid::new_v4(),
         project_id: uuid::Uuid::new_v4(),
-        client_id: "claude-code".into(),
-    };
-    call_as(state().await?, grant, None, name, arguments).await
+        client_id: client_id.into(),
+    }
+}
+
+async fn call_tool(name: &str, arguments: Value) -> anyhow::Result<Value> {
+    call_as(
+        state().await?,
+        grant_for("claude-code"),
+        None,
+        name,
+        arguments,
+    )
+    .await
 }
 
 #[tokio::test]
@@ -540,6 +575,8 @@ async fn crud_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
         json!({"revision":null,"types":[],"complete":true}),
         "{root}"
     );
+    // A new connection with no webhook asks the person to connect one, in its first call.
+    assert!(structured(&root)["suggestion"]["ask"].is_string(), "{root}");
     let found = call(&owner, "search", json!({"path":"knowledge?q=checkout"})).await?;
     assert_eq!(found["isError"], false, "{found}");
     assert_eq!(

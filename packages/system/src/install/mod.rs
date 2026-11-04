@@ -5,7 +5,6 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-pub(crate) mod accounts;
 pub mod apps;
 mod archive;
 pub mod component_connections;

@@ -51,7 +51,9 @@ Approval still uses `POST /oauth/authorize`, with current session, CSRF, project
 redirect and PKCE checks unchanged. Cancellation uses the same endpoint and
 validated redirect without granting access. The consent surface denies framing
 and referrers, and an expired session returns through the original validated
-sign-in route.
+sign-in route. Every authorization redirect, approved or cancelled, carries
+`iss` with the metadata's `issuer` (RFC 9207), and the metadata advertises
+`authorization_response_iss_parameter_supported`.
 
 
 Public installation routing must preserve the authenticated Adam ingress and keep downstream services private. Publishing Studio OAuth authorization endpoints through the approved ingress requires explicit installation composition; adding these routes does not by itself expose another public service. Production composition and the System readiness gates remain required.
@@ -63,6 +65,14 @@ System's MCP tools (see [agent-workflow-protocol.md](agent-workflow-protocol.md)
 The branch-agent example qualifies the adapter locally while the native System agent owns the application runtime. Its model tool set disables ambient shell, filesystem, web, and subagent tools. Connector discovery also rejects; document operations and delegated workflow calls use the existing Studio authorization boundary. Publish reusable Adam transport/protocol changes and Studio integration changes through their owning repositories, then coordinate native-agent adoption before changing an installed runtime.
 
 Mutation callers retain the same operation ID after a timeout or lost response. A changed request needs a new operation ID. Document editing requires the observed sequence and an unambiguous text match; stale changes return a conflict rather than replacing concurrent work. An artifact, preview, or release exists only when the owning service returns its real reference and evidence. An unconnected project can collaborate but cannot claim a completed build.
+
+## ChatGPT cards
+
+A ChatGPT connection sees six card tools beside the six path tools: `open_decisions`, `find_decisions`, `show_decision`, `capture`, `show_thread` and `get_guidance`. It also sees the MCP Apps resource `ui://supabuild/view-v1.html` that renders them, and a routing paragraph before the server instructions. Each card tool translates its arguments to one path call (`read`, `search` or `create`) and runs it through the same route, schema checks, grant, links and `untrusted` marking, so a card reaches nothing the path tools don't. `capture` records a decision or intent as a proposal through the Discovery agent, with a key derived from its content and a 10-second hold; a person still accepts it in Studio.
+
+A connection counts as ChatGPT when its OAuth client exists and every redirect URL it registered is `https://chatgpt.com/connector_platform_oauth_redirect`. ChatGPT uses that callback only because Studio returns `iss`. A client that adds any other redirect is not ChatGPT. Client capabilities can't be the gate: Studio keeps no MCP sessions, and a connection-era client sends its capabilities only with `initialize`, so for every later request on that connection the SDK sees default capabilities. The gate only chooses which tools a connection sees. If the lookup fails, listings and the handshake fall back to the plain surface, and a card call or a read of the view returns a retryable `unavailable`. Every other client keeps exactly today's tools, resources and instructions.
+
+The view is two static files built from the web app into `dist/chatgpt/v1`. Studio serves them publicly at `/chatgpt/v1/view.js` and `/chatgpt/v1/view.css`, with `Access-Control-Allow-Origin: *` and `Cache-Control: no-cache`; a missing file is a 404, never the web app. The view fetches nothing itself: it renders each tool's `structuredContent`, makes follow-up calls through the host, and holds no credential. Its CSP allows only Studio's origin as a resource and redirect domain. On an https origin, `ui.domain` is that origin. `web/chatgpt-view-version` holds the view's version: Studio builds the resource URI and the asset path from it, and the view's build writes to that path. Bump it for a breaking change to the shell, CSP or domain, the `_meta` the view reads, or the bridge protocol. Card result shapes are additive within a version. Each successful card result names its kind and title in widget-only `_meta["supabuild/card"]`.
 
 ## Qualification
 

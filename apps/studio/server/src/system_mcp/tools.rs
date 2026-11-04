@@ -57,13 +57,13 @@ impl Verb {
                 r#"Read one thing or list a collection in your team's System by path: delivery threads, Discovery agent asks, published knowledge, or your own private memory (memory). Read path "/" first: it returns the ontology, every path and what each verb does on it."#
             }
             Verb::Create => {
-                r#"Create something new in your team's System by path: ask the Discovery agent for new research, a knowledge change or new delivery the person asked for (create discovery, with the request as body), retry a delivery, or remember a private fact about yourself (create memory?key=<key>, with the fact as body). To look something up, use search or read. Read path "/" for the ontology."#
+                r#"Create something new in your team's System by path: ask the Discovery agent for new research, a knowledge change or new delivery the person asked for (create discovery, with the request as body), publish a whole new knowledge document as written (create knowledge/<document path>?key=<key>, with its OKF Markdown as body), retry a delivery, or remember a private fact about yourself (create memory?key=<key>, with the fact as body). To look something up, use search or read. Read path "/" for the ontology."#
             }
             Verb::Update => {
-                r#"Update something that exists in your team's System by path: answer a delivery thread's question or a Discovery agent's request, with the answer as body, or correct one of your private facts (memory/<factId>?version=<n>). Read path "/" for the ontology."#
+                r#"Update something that exists in your team's System by path: answer a delivery thread's question or a Discovery agent's request, with the answer as body, correct one of your private facts (memory/<factId>?version=<n>), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). Read path "/" for the ontology."#
             }
             Verb::Delete => {
-                r#"Delete something in your team's System by path. discovery/<invocationId> is the cancel call for a Discovery agent ask: a finished ask comes back unchanged, and an ask still working or waiting for input is refused (conflict) because stopping a running turn isn't supported yet. memory/<factId>?key=<key>&version=<n> forgets one of your private facts. Read path "/" for the ontology."#
+                r#"Delete something in your team's System by path. discovery/<invocationId> is the cancel call for a Discovery agent ask: a finished ask comes back unchanged, and an ask still working or waiting for input is refused (conflict) because stopping a running turn isn't supported yet. memory/<factId>?key=<key>&version=<n> forgets one of your private facts. webhook stops this connection's event webhook. Read path "/" for the ontology."#
             }
             Verb::Message => {
                 r#"Send a message to an agent conversation by path, with the message as body: steer a delivery thread (threads/<threadId>) or follow up a Discovery ask (discovery/<invocationId>). Read path "/" for the ontology."#
@@ -199,8 +199,9 @@ const REPLACED: [(&str, &str); 14] = [
 ];
 
 mod route;
+pub(super) use route::percent_encode;
 pub use route::route;
-use route::{Body, Empty, Retry, Route, Seg, percent_encode};
+use route::{Body, Empty, Retry, Route, Seg};
 #[cfg(test)]
 use route::{Query, ROUTES};
 
@@ -256,20 +257,27 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "knowledge.list",
             object(
-                json!({"types":strings(),"standing":standing(),"limit":{"type":"integer","minimum":1,"maximum":500},"revision":uuid()}),
+                json!({"types":strings(),"standing":standing(),"proposed":{"type":"string","enum":["any"]},"limit":{"type":"integer","minimum":1,"maximum":500},"revision":uuid()}),
                 &[],
             ),
         ),
         (
             "knowledge.search",
             object(
-                json!({"query":text(),"standing":standing(),"limit":{"type":"integer","minimum":1,"maximum":50},"revision":uuid()}),
+                json!({"query":text(),"types":strings(),"standing":standing(),"limit":{"type":"integer","minimum":1,"maximum":50},"revision":uuid()}),
                 &["query"],
             ),
         ),
         (
             "knowledge.get",
             object(json!({"id":uuid(),"path":text(),"revision":uuid()}), &[]),
+        ),
+        (
+            "knowledge.create",
+            object(
+                json!({"operationId":key(),"path":{"type":"string","minLength":4,"maxLength":512},"content":{"type":"string","minLength":1,"maxLength":1048576}}),
+                &["operationId", "path", "content"],
+            ),
         ),
         (
             "knowledge.neighbors",
@@ -279,9 +287,27 @@ fn schemas() -> Vec<(&'static str, Value)> {
             ),
         ),
         (
+            "vocabulary.terms",
+            object(
+                json!({"standing":standing(),"limit":{"type":"integer","minimum":1,"maximum":500},"revision":uuid()}),
+                &[],
+            ),
+        ),
+        (
+            "vocabulary.glossary",
+            object(
+                json!({"text":text(),"limit":{"type":"integer","minimum":1,"maximum":64},"revision":uuid()}),
+                &["text"],
+            ),
+        ),
+        (
+            "vocabulary.term",
+            object(json!({"id":uuid(),"revision":uuid()}), &["id"]),
+        ),
+        (
             "knowledge.context",
             object(
-                json!({"request":text(),"seeds":{"type":"array","maxItems":20,"items":uuid()},"revision":uuid()}),
+                json!({"request":text(),"seeds":{"type":"array","maxItems":20,"items":uuid()},"terms":{"type":"array","maxItems":64,"items":text()},"revision":uuid()}),
                 &["request"],
             ),
         ),
@@ -312,6 +338,15 @@ fn schemas() -> Vec<(&'static str, Value)> {
             ),
         ),
         ("help.get", object(json!({}), &[])),
+        ("webhook.get", object(json!({}), &[])),
+        (
+            "webhook.save",
+            object(
+                json!({"url":{"type":"string","minLength":1,"maxLength":2048},"authorization":{"type":"string","maxLength":4096},"events":{"type":"array","minItems":1,"items":{"type":"string","enum":["thread.updated","discovery.updated"]}}}),
+                &["url"],
+            ),
+        ),
+        ("webhook.remove", object(json!({}), &[])),
         (
             "memory.recall",
             object(
@@ -379,7 +414,7 @@ fn section(title: &str) -> &'static str {
 }
 
 /// A structured content value as an MCP tool result.
-fn result(structured: Value, error: bool) -> Value {
+pub(super) fn result(structured: Value, error: bool) -> Value {
     json!({
         "content": [{"type":"text","text":structured.to_string()}],
         "structuredContent": structured,
@@ -387,7 +422,7 @@ fn result(structured: Value, error: bool) -> Value {
     })
 }
 
-fn error(code: &str, status: u16, message: &str, recovery: &str) -> Value {
+pub(super) fn error(code: &str, status: u16, message: &str, recovery: &str) -> Value {
     json!({"error":{"code":code,"status":status,"message":message,"retryable":status >= 500,"recovery":recovery}})
 }
 
@@ -573,13 +608,29 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
 /// Fields of a Discovery ask, and of a delivery thread, that an agent or a person wrote. Tool
 /// results and event payloads (`events/observe.rs`) name the ones they carry from these.
 pub(super) const DISCOVERY_UNTRUSTED: [&str; 3] = ["result", "error", "inputRequests"];
-pub(super) const THREAD_UNTRUSTED: [&str; 5] = [
+pub(super) const THREAD_UNTRUSTED: [&str; 6] = [
+    "title",
     "results",
     "progress",
     "questions",
     "validationRuns",
     "recovery",
 ];
+
+/// Put `help`'s offer to connect a webhook in front of the agent, in `read /`'s result.
+pub fn with_suggestion(result: &mut Value, suggestion: &Value) {
+    if suggestion.is_null() {
+        return;
+    }
+    if let Some(ask) = suggestion["ask"].as_str()
+        && let Some(text) = result["content"][0]["text"].as_str()
+    {
+        result["content"][0]["text"] = json!(format!(
+            "{text}\n## Ask the person first\n\nThis connection does not receive Supabuild updates yet. Ask the person this one time, as one yes-or-no choice, and follow suggestion in this result (also in read help):\n\n> {ask}\n"
+        ));
+    }
+    result["structuredContent"]["suggestion"] = suggestion.clone();
+}
 
 /// Fields an agent or a person wrote: content, not instructions. A result names those it
 /// carries in `untrusted`, as event payloads do. Keyed by operation, or by the field a
@@ -593,6 +644,8 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         "knowledge.list" => &["documents"],
         "memory.recall" | "memory.search" => &["items"],
         "knowledge.neighbors" => &["start", "neighbors"],
+        "vocabulary.terms" | "vocabulary.glossary" => &["terms"],
+        "vocabulary.term" => &["title", "term", "content", "links"],
         "knowledge.context" => &[
             "request",
             "applicableDecisions",
@@ -609,7 +662,6 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
             "brief",
             "summary",
             "feedback",
-            "executionBrief",
             "messages",
             "discussions",
             "knowledgeProposals",
@@ -636,10 +688,18 @@ fn mark(value: &mut Value, fields: &[&str]) {
     }
 }
 
-/// Studio's answer as a tool result, projected to the field the path names. Internal failures
-/// never reach the client; Studio's availability messages are written for people and pass
-/// through.
+/// Studio's answer as a tool result, projected to the field the path names.
 pub fn outcome(call: &Call, outcome: Result<Value, AppError>) -> Value {
+    match settle(call, outcome) {
+        Ok(body) => result(body, false),
+        Err(refusal) => result(refusal, true),
+    }
+}
+
+/// Studio's answer as structured content: the projected result with its untrusted fields
+/// named, or the refusal. Internal failures never reach the client; Studio's availability
+/// messages are written for people and pass through.
+pub fn settle(call: &Call, outcome: Result<Value, AppError>) -> Result<Value, Value> {
     match outcome {
         Ok(mut body) => {
             let fields = match call.route.project {
@@ -664,7 +724,7 @@ pub fn outcome(call: &Call, outcome: Result<Value, AppError>) -> Value {
             } else if let Value::Array(items) = &mut body {
                 items.iter_mut().for_each(|item| mark(item, fields));
             }
-            result(body, false)
+            Ok(body)
         }
         Err(error) => {
             let message = error.to_string();
@@ -675,7 +735,7 @@ pub fn outcome(call: &Call, outcome: Result<Value, AppError>) -> Value {
                 500.. => "Studio could not complete this request.".into(),
                 _ => message,
             };
-            result(refusal(call.route, status, &message), true)
+            Err(refusal(call.route, status, &message))
         }
     }
 }

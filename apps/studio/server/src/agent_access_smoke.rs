@@ -602,7 +602,7 @@ async fn exercise_oauth(
     assert_eq!(preflight.headers()["access-control-allow-origin"], "*");
     let verifier = random()?;
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-    let query = json!({"response_type":"code","client_id":"smoke-client","redirect_uri":"http://localhost:18769/callback","code_challenge":challenge,"code_challenge_method":"S256","state":"smoke-state","scope":"system:access","resource":"http://localhost:18760/mcp"});
+    let query = json!({"response_type":"code","client_id":"smoke-client","redirect_uri":"http://localhost:18769/callback","code_challenge":challenge,"code_challenge_method":"S256","state":"smoke-state","scope":"openid email offline_access system:access","resource":"http://localhost:18760/mcp"});
     let encoded = url::form_urlencoded::Serializer::new(String::new())
         .extend_pairs(
             query

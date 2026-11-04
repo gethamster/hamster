@@ -243,7 +243,7 @@ def smoke_candidate(payload, result, key, tools, directory, commit, repository):
     target_dir = directory / ('smoke-targets-' + digest)
     target_dir.mkdir()
     verifier.verify_targets({'tracks': {'developer-preview': entry}}, {'targets': entry['targets']},
-                            rollout.tracks, rollout.release, key, target_dir)
+                            rollout.tracks, rollout.release, key, target_dir, metadata_store=storage)
     studio_commit = entry['components']['studio']['source_commit']
     # The ignored test is only a harness. Its production evaluator and wire
     # types must be exactly those in the selected Studio component.
@@ -280,6 +280,31 @@ def smoke_candidate(payload, result, key, tools, directory, commit, repository):
     receipt_file.write_bytes(rollout.tracks.encoded(receipt))
     rollout.release.sign(receipt_file, key, signed, validator=rollout.track_smoke.validate)
     storage.immutable(signed, rollout.track_smoke.uri(digest))
+
+
+def stage_tenant_baseline(result, accepted, key, tools, directory, commit, repository, rollout, storage):
+    """Initialize fresh preview tenants with reviewed binaries and General defaults."""
+    record = result.get('candidate') or {}
+    if (result.get('stage') != 'developer-preview' or record.get('baseline_repair')
+            or (record.get('production_test') or {}).get('stages')):
+        return result
+    payload = directory / 'tenant-baseline.json'
+    envelope = directory / 'tenant-baseline.signed.json'
+    publisher = tools / 'publish-tracks.py'
+    selection = ('--source', 'developer-preview', '--destination', 'general-release', '--tenant-only')
+    run('python3', str(publisher), 'prepare', '--payload', str(accepted),
+        '--output', str(payload), *selection)
+    run('python3', str(publisher), 'sign-candidate', '--payload', str(payload),
+        '--envelope', str(envelope), '--public-key', str(key), '--repository', '.',
+        '--commit', commit, *selection)
+    manifest = rollout.verify(envelope.read_bytes(), key)
+    digest = rollout.tracks.digest(manifest['tracks']['general-release'])
+    rollout.snapshot(storage, digest, envelope.read_bytes(), key, 'general-release')
+    smoke_candidate(payload, {'digest': digest, 'destination': 'general-release'},
+                    key, tools, directory, commit, repository)
+    staged = release_production_tests.retry_mutation(
+        rollout, rollout.stage_baseline_repair, result['digest'], envelope, key, storage, tenant_only=True)
+    return dict(result, candidate=staged)
 
 
 def mirror_manifest_digest(payload):
@@ -476,6 +501,9 @@ def main():
                     storage = rollout.release.Storage(lambda arguments, **options: rollout.release.run(
                         [arguments[0], '--project=' + operator_config.project(), *arguments[1:]]
                         if arguments[0] == 'gcloud' else arguments, **options))
+                    if result['status'] == 'release-test-required':
+                        result = stage_tenant_baseline(result, accepted, key, tools, root, commit,
+                                                       repository, rollout, storage)
                     candidate = release_production_tests.next_step(result, rollout, storage, key, root)
                     print(json.dumps({'status': candidate['status'], 'digest': candidate['digest']}), flush=True)
                     if candidate['status'] in ('release_complete', 'failed_cleaned'):

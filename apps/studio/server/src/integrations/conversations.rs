@@ -642,7 +642,7 @@ async fn send_scoped(
     if legacy_reservation {
         payload.as_object_mut().unwrap().remove("sourceKind");
     }
-    if let Some(receipt) = operations::begin(
+    let lease = match operations::begin(
         state,
         conversation.org,
         id,
@@ -653,8 +653,9 @@ async fn send_scoped(
     )
     .await?
     {
-        return Ok(receipt);
-    }
+        operations::Reservation::Complete(receipt) => return Ok(receipt),
+        operations::Reservation::Held(lease) => lease,
+    };
     let message = message_body(text, files);
     let result = send_upstream(
         state,
@@ -667,9 +668,18 @@ async fn send_scoped(
         legacy_reservation,
     )
     .await;
-    operations::finish(state, conversation.org, actor, operation, &result).await?;
+    operations::finish(state, conversation.org, actor, operation, &lease, &result).await?;
     if result.is_ok() && source_kind == "human" && provenance.is_none() {
         crate::intelligence::memory::evidence::capture_message(
+            state,
+            conversation.org,
+            actor,
+            id,
+            operation,
+            text,
+        )
+        .await;
+        crate::vocabulary::evidence::capture_message(
             state,
             conversation.org,
             actor,

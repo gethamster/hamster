@@ -30,10 +30,9 @@ impl AuthorizationRequest {
             || URL_SAFE_NO_PAD.decode(&self.code_challenge).is_err()
             || !client.redirect_uris.contains(&self.redirect_uri)
             || self.state.as_ref().is_some_and(|s| s.len() > 2048)
-            || self
-                .scope
-                .as_deref()
-                .is_some_and(|s| s.split_whitespace().any(|scope| scope != "system:access"))
+            // `scope` is not checked: clients such as ChatGPT also ask for `openid email
+            // offline_access`. RFC 6749 §3.3 lets the server grant less than requested, and
+            // the token response reports the granted `system:access`.
             || self
                 .resource
                 .as_ref()
@@ -45,23 +44,29 @@ impl AuthorizationRequest {
         }
         Ok(client)
     }
-    fn redirect(&self, key: &str, value: &str) -> AppResult<String> {
+    /// The client's redirect with this response, its `state`, and the RFC 9207 `iss`, so a
+    /// client talking to several authorization servers can tell which one answered.
+    fn redirect(&self, issuer: &str, key: &str, value: &str) -> AppResult<String> {
         let mut url = url::Url::parse(&self.redirect_uri)
             .map_err(|_| AppError::Invalid("Invalid redirect.".into()))?;
         url.query_pairs_mut().append_pair(key, value);
         if let Some(state) = &self.state {
             url.query_pairs_mut().append_pair("state", state);
         }
+        url.query_pairs_mut().append_pair("iss", issuer);
         Ok(url.to_string())
     }
 }
 pub(super) async fn metadata(State(state): State<AppState>) -> AppResult<Response> {
-    let origin = &state.config.public_origin;
+    // The RFC 8414 `issuer`: every authorization response repeats it as `iss`, and protected
+    // resource metadata names it as the authorization server.
+    let origin = state.config.origin();
     let mut metadata = json!({
         "issuer":origin,"authorization_endpoint":format!("{origin}/oauth/authorize"),
         "token_endpoint":format!("{origin}/oauth/token"),"response_types_supported":["code"],
         "grant_types_supported":["authorization_code"],"code_challenge_methods_supported":["S256"],
-        "token_endpoint_auth_methods_supported":["none"],"scopes_supported":["system:access"]
+        "token_endpoint_auth_methods_supported":["none"],"scopes_supported":["system:access"],
+        "authorization_response_iss_parameter_supported":true
     });
     if registration::open() {
         metadata["registration_endpoint"] = json!(format!("{origin}/oauth/register"));
@@ -83,7 +88,7 @@ pub(super) async fn authorize(
     let client = input.request.validate(&state).await?;
     if !input.approve {
         return Ok(Json(
-            json!({"redirectUrl":input.request.redirect("error","access_denied")?}),
+            json!({"redirectUrl":input.request.redirect(state.config.origin(),"error","access_denied")?}),
         ));
     }
     let project_id = input
@@ -118,7 +123,7 @@ pub(super) async fn authorize(
         .bind(state.config.agent_mcp_url()).bind(&input.request.code_challenge).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(
-        json!({"redirectUrl":input.request.redirect("code",&code)?}),
+        json!({"redirectUrl":input.request.redirect(state.config.origin(),"code",&code)?}),
     ))
 }
 /// Unrecognized parameters (such as an empty `client_secret`) are ignored, as RFC 6749 requires.
@@ -202,4 +207,87 @@ pub(super) async fn token(
     tx.commit().await?;
     guard.commit().await?;
     Ok(Json(json!({"access_token":credential,"token_type":"Bearer","expires_in":remaining,"scope":"system:access"})).into_response())
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    pub(in crate::agent_access) async fn state(
+        origin: &str,
+        agent_oauth_clients: Vec<OAuthClient>,
+    ) -> anyhow::Result<AppState> {
+        let pool =
+            sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
+        Ok(AppState {
+            authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+            pool,
+            config: Arc::new(crate::config::Config {
+                local_auth: Default::default(),
+                federation: Default::default(),
+                bind: "127.0.0.1:18420".parse()?,
+                database_url: "unused".into(),
+                public_origin: origin.into(),
+                web_dir: "/nonexistent".into(),
+                google_client_id: None,
+                google_client_secret: None,
+                bootstrap_subject: None,
+                installation: "agent-access".into(),
+                smoke_token: None,
+                local_container: false,
+                agent_oauth_clients,
+                harness_service_secret: None,
+            }),
+        })
+    }
+
+    #[tokio::test]
+    async fn authorization_redirects_carry_the_issuer() -> anyhow::Result<()> {
+        let state = state("https://studio.example/", vec![]).await?;
+        let request = AuthorizationRequest {
+            response_type: "code".into(),
+            client_id: "dcr_x".into(),
+            redirect_uri: "https://chatgpt.com/connector_platform_oauth_redirect".into(),
+            code_challenge: "c".repeat(43),
+            code_challenge_method: "S256".into(),
+            state: Some("s 1".into()),
+            scope: None,
+            resource: None,
+        };
+        let iss = state.config.origin();
+        assert_eq!(iss, "https://studio.example");
+        for (key, value) in [("code", "abc"), ("error", "access_denied")] {
+            let url = request.redirect(iss, key, value)?;
+            assert_eq!(
+                url,
+                format!(
+                    "https://chatgpt.com/connector_platform_oauth_redirect?{key}={value}&state=s+1&iss=https%3A%2F%2Fstudio.example"
+                )
+            );
+        }
+        let stateless = AuthorizationRequest {
+            state: None,
+            ..request
+        };
+        assert!(
+            stateless
+                .redirect(iss, "code", "abc")?
+                .ends_with("?code=abc&iss=https%3A%2F%2Fstudio.example")
+        );
+
+        let response = metadata(State(state.clone())).await?;
+        let body = axum::body::to_bytes(response.into_body(), 4096).await?;
+        let metadata: Value = serde_json::from_slice(&body)?;
+        assert_eq!(
+            metadata["authorization_response_iss_parameter_supported"],
+            true
+        );
+        assert_eq!(metadata["issuer"], iss);
+        assert_eq!(
+            metadata["authorization_endpoint"],
+            "https://studio.example/oauth/authorize"
+        );
+        Ok(())
+    }
 }

@@ -29,7 +29,13 @@ pub(super) async fn complete(
     context: &ExecutionContext,
     binding: &minion::Binding,
     args: &Value,
+    lifecycle: &str,
 ) -> AppResult<()> {
+    if lifecycle == "failed" {
+        return Err(AppError::Conflict(
+            "Failed work cannot be completed.".into(),
+        ));
+    }
     let op = text(args, "operationId", 128)?;
     crate::integrations::operations::validate_operation(op)?;
     let summary = text(args, "summary", 4000)?;
@@ -39,19 +45,27 @@ pub(super) async fn complete(
     let scope: Value = row
         .get::<Option<Value>, _>("scope_binding")
         .ok_or_else(|| AppError::Conflict("Completion requires a bound accepted scope.".into()))?;
-    let busy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND answer IS NULL) OR EXISTS(SELECT 1 FROM team_coding_attempts WHERE thread_id=$1 AND state IN ('running','uncertain_launch','exited_unobserved','cancel_failed'))")
+    let busy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND answer IS NULL) OR EXISTS(SELECT 1 FROM team_coding_attempts WHERE thread_id=$1 AND state IN ('running','uncertain_launch','exited_unobserved','cancel_failed')) OR EXISTS(SELECT 1 FROM team_deliveries WHERE thread_id=$1 AND state='queued')")
         .bind(binding.thread).fetch_one(&mut **tx).await?;
     if busy {
         return Err(AppError::Conflict(
-            "Resolve outstanding questions and coding attempts before completing.".into(),
+            "Resolve outstanding questions, messages and coding attempts before completing.".into(),
         ));
     }
+    let new_terms = new_terms(args)?;
     let runs = validation::cited(tx, binding.thread, args).await?;
     recovery::reconcile(tx, binding.thread, &runs).await?;
     let cited: Vec<&Value> = runs.iter().map(|run| &run["operationId"]).collect();
     let fingerprint = hex::encode(Sha256::digest(
-        serde_json::to_vec(&json!([op, summary, cited, binding.generation, &scope]))
-            .map_err(anyhow::Error::from)?,
+        serde_json::to_vec(&json!([
+            op,
+            summary,
+            cited,
+            binding.generation,
+            &scope,
+            &new_terms
+        ]))
+        .map_err(anyhow::Error::from)?,
     ));
     let prior = sqlx::query("SELECT id,data FROM resources WHERE parent_id=$1 AND org_id=$2 AND kind='document' AND data->>'deliveryOperationId'=$3")
         .bind(binding.thread).bind(context.organization_id).bind(op).fetch_optional(&mut **tx).await?;
@@ -67,6 +81,10 @@ pub(super) async fn complete(
         Uuid::new_v4()
     };
     let path = format!("results/{}/{file}.md", binding.thread);
+    // The newest terminology check of this generation, reported, never blocking.
+    let terminology: Option<Value> = sqlx::query_scalar("SELECT environment->'findings' FROM team_validation_runs WHERE thread_id=$1 AND generation=$2 AND command='[\"system\",\"terminology-check\"]'::jsonb ORDER BY recorded_at DESC LIMIT 1")
+        .bind(binding.thread).bind(binding.generation).fetch_optional(&mut **tx).await?.flatten();
+    let vocabulary = vocabulary_markdown(terminology.as_ref(), &new_terms);
     let principal =
         json!({"issuer":row.get::<String,_>("issuer"),"subject":row.get::<String,_>("subject")});
     let yaml = |value: &Value| {
@@ -75,7 +93,7 @@ pub(super) async fn complete(
             .map_err(AppError::from)
     };
     let content = format!(
-        "---\nid: {file}\ntype: Result\ntitle: Delivery result\nsupabuild:\n  links:\n    - rel: references\n      target: {}\ndelivery:\n  thread_id: {}\n  generation: {}\n  principal: {}\n  scope_revision: {}\n---\n# Delivery result\n\nThis result was reported by the bound Delivery agent. Publication does not accept or approve the work.\n\n## Result\n\n{summary}\n\n## Validation recorded by System\n\nEach command below was executed by the thread environment's runtime, which recorded its exit code, code revision and toolchain.\n\n{}",
+        "---\nid: {file}\ntype: Result\ntitle: Delivery result\nsupabuild:\n  links:\n    - rel: references\n      target: {}\ndelivery:\n  thread_id: {}\n  generation: {}\n  principal: {}\n  scope_revision: {}\n---\n# Delivery result\n\nThis result was reported by the bound Delivery agent. Publication does not accept or approve the work.\n\n## Result\n\n{summary}\n\n## Validation recorded by System\n\nEach command below was executed by the thread environment's runtime, which recorded its exit code, code revision and toolchain.\n\n{}{vocabulary}",
         yaml(&scope["scope"]["fileId"])?,
         binding.thread,
         binding.generation,
@@ -100,7 +118,7 @@ pub(super) async fn complete(
     .await?;
     // The result inherits its thread's visibility, including private work. It is
     // never widened to everyone who can read the containing project.
-    let data = json!({"format":"okf","fileId":file,"projectId":project,"title":"Delivery result","path":path,"revision":revision,"contentSha256":hex::encode(Sha256::digest(content.as_bytes())),"deleted":false,"deliveryOperationId":op,"deliveryRequestSha256":fingerprint,"deliveryPrincipal":principal,"deliveryGeneration":binding.generation,"scopeRevision":scope["revision"],"validationRuns":runs});
+    let data = json!({"terminology":terminology,"newTerms":new_terms,"format":"okf","fileId":file,"projectId":project,"title":"Delivery result","path":path,"revision":revision,"contentSha256":hex::encode(Sha256::digest(content.as_bytes())),"deleted":false,"deliveryOperationId":op,"deliveryRequestSha256":fingerprint,"deliveryPrincipal":principal,"deliveryGeneration":binding.generation,"scopeRevision":scope["revision"],"validationRuns":runs});
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,data) VALUES($1,$2,$3,$4,'document',$5,$6) ON CONFLICT(id) DO NOTHING")
         .bind(file).bind(context.organization_id).bind(project).bind(binding.thread).bind(context.actor_id).bind(data).execute(&mut **tx).await?;
     // Storage I/O must not outlive the current principal, generation or grant.
@@ -118,12 +136,94 @@ pub(super) async fn complete(
             "execute",
         )
         .await?;
+    if !new_terms.is_empty() {
+        // Names delivery had to invent are evidence for the next vocabulary run.
+        let text = new_terms
+            .iter()
+            .map(|t| {
+                format!(
+                    "{}: {}",
+                    t["name"].as_str().unwrap_or(""),
+                    t["meaning"].as_str().unwrap_or("")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        crate::vocabulary::evidence::record_tx(
+            tx,
+            context.organization_id,
+            project,
+            crate::vocabulary::evidence::Source::Delivery,
+            &format!("delivery:{}/{op}", binding.thread),
+            None,
+            &format!("Delivery named concepts the vocabulary lacked:\n{text}"),
+        )
+        .await?;
+    }
     sqlx::query(
-        "UPDATE team_work SET state='completed',progress=$2,updated_at=now() WHERE thread_id=$1",
+        "UPDATE team_work SET state='completed',progress=$2,updated_at=now() WHERE thread_id=$1 AND state<>'failed'",
     )
     .bind(binding.thread)
     .bind(summary)
     .execute(&mut **tx)
     .await?;
     Ok(())
+}
+
+/// `newTerms`: names the delivery invented, each with what it means.
+fn new_terms(args: &Value) -> AppResult<Vec<Value>> {
+    let Some(items) = args.get("newTerms").filter(|v| !v.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let items = items
+        .as_array()
+        .filter(|a| a.len() <= 20)
+        .ok_or_else(|| AppError::Invalid("newTerms lists at most 20 names.".into()))?;
+    items
+        .iter()
+        .map(|item| {
+            let name = item["name"].as_str().map(str::trim).unwrap_or_default();
+            let meaning = item["meaning"].as_str().map(str::trim).unwrap_or_default();
+            if name.is_empty() || name.chars().count() > 64 || meaning.chars().count() > 300 {
+                return Err(AppError::Invalid(
+                    "Each new term has a name of at most 64 characters and a meaning of at most 300.".into(),
+                ));
+            }
+            Ok(json!({"name":name,"meaning":meaning}))
+        })
+        .collect()
+}
+
+/// The Result's vocabulary sections: the terminology check and the names delivery added.
+fn vocabulary_markdown(terminology: Option<&Value>, new_terms: &[Value]) -> String {
+    let mut out = String::new();
+    if terminology.is_none() {
+        out.push_str("\n\n## Terminology\n\nThe terminology check was not run in the environment that completed this work.");
+    }
+    if let Some(findings) = terminology.and_then(Value::as_array) {
+        out.push_str("\n\n## Terminology\n\n");
+        if findings.is_empty() {
+            out.push_str("No avoided names in the added code and text.");
+        } else {
+            for f in findings {
+                out.push_str(&format!(
+                    "- \"{}\" appears {} time(s); the project says \"{}\".\n",
+                    f["avoided"].as_str().unwrap_or(""),
+                    f["occurrences"],
+                    f["preferred"].as_str().unwrap_or("")
+                ));
+            }
+        }
+    }
+    if !new_terms.is_empty() {
+        out.push_str("\n\n## New terms\n\nNames this delivery introduced for concepts the vocabulary lacked:\n\n");
+        for t in new_terms {
+            out.push_str(&format!(
+                "- {}: {}\n",
+                t["name"].as_str().unwrap_or(""),
+                t["meaning"].as_str().unwrap_or("")
+            ));
+        }
+    }
+    out
 }

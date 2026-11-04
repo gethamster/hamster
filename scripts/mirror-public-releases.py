@@ -309,7 +309,13 @@ def s3_request(config, method, key, body=b"", cache_control=None, if_none_match=
 
 
 def publish(config, plan):
-    for key, object_plan in plan.items():
+    # The channel pointer must land after every releases/* object it references.
+    def order(key):
+        if key.startswith("releases/"):
+            return 0
+        return {"channels/tracks.json": 2, "channels/tracks.json.sig": 3}.get(key, 1)
+    for key in sorted(plan, key=order):
+        object_plan = plan[key]
         immutable = key.startswith("releases/")
         if immutable and s3_request(config, "HEAD", key) == 200:
             continue

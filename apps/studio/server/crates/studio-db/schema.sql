@@ -2505,6 +2505,28 @@ CREATE TABLE public.source_merged_revisions (
 );
 
 --
+-- Name: source_submissions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.source_submissions (
+    id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    thread_id uuid NOT NULL,
+    repository_id uuid NOT NULL,
+    base_sha text NOT NULL,
+    head_sha text NOT NULL,
+    tree_sha text NOT NULL,
+    state text DEFAULT 'pending'::text NOT NULL,
+    requested_by uuid NOT NULL,
+    approved_by uuid,
+    approved_at timestamp with time zone,
+    merge_sha text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT source_submissions_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'approved'::text, 'merged'::text, 'held'::text])))
+);
+
+--
 -- Name: team_code_checkpoint_parts; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2845,6 +2867,144 @@ CREATE TABLE public.users (
     name text NOT NULL,
     active boolean DEFAULT true NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: vocabulary_changes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.vocabulary_changes (
+    id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    run_id uuid,
+    term_id uuid NOT NULL,
+    operation text NOT NULL,
+    origin text NOT NULL,
+    summary jsonb NOT NULL,
+    evidence_refs text[] DEFAULT '{}'::text[] NOT NULL,
+    before_revision uuid,
+    revision uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    undone_at timestamp with time zone,
+    undone_by uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT vocabulary_changes_operation_check CHECK ((operation = ANY (ARRAY['create'::text, 'revise'::text, 'merge'::text, 'retire'::text, 'drop_anchor'::text, 'resolve_clash'::text, 'correct'::text, 'seed'::text, 'undo'::text, 'not_a_term'::text]))),
+    CONSTRAINT vocabulary_changes_origin_check CHECK ((origin = ANY (ARRAY['seed'::text, 'learned'::text, 'human'::text])))
+);
+
+--
+-- Name: vocabulary_evidence; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.vocabulary_evidence (
+    id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    source text NOT NULL,
+    reference text NOT NULL,
+    private boolean DEFAULT false NOT NULL,
+    author_id uuid,
+    excerpt text,
+    digest text NOT NULL,
+    state text DEFAULT 'pending'::text NOT NULL,
+    run_id uuid,
+    attempts bigint DEFAULT 0 NOT NULL,
+    captured_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    CONSTRAINT vocabulary_evidence_excerpt_check CHECK (((excerpt IS NULL) OR (length(excerpt) <= 4000))),
+    CONSTRAINT vocabulary_evidence_reference_check CHECK (((length(reference) >= 1) AND (length(reference) <= 512))),
+    CONSTRAINT vocabulary_evidence_source_check CHECK ((source = ANY (ARRAY['thread'::text, 'personal'::text, 'inventory'::text, 'knowledge'::text, 'question'::text, 'delivery'::text, 'correction'::text]))),
+    CONSTRAINT vocabulary_evidence_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'claimed'::text, 'settled'::text, 'expired'::text, 'revoked'::text, 'held'::text])))
+);
+
+--
+-- Name: vocabulary_inventories; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.vocabulary_inventories (
+    project_id uuid NOT NULL,
+    repo text NOT NULL,
+    commit_id text NOT NULL,
+    object_ref jsonb NOT NULL,
+    sha256 text NOT NULL,
+    anchors bigint NOT NULL,
+    incomplete text[] DEFAULT '{}'::text[] NOT NULL,
+    scanned_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT vocabulary_inventories_anchors_check CHECK ((anchors >= 0)),
+    CONSTRAINT vocabulary_inventories_commit_id_check CHECK (((length(commit_id) >= 1) AND (length(commit_id) <= 128))),
+    CONSTRAINT vocabulary_inventories_repo_check CHECK (((length(repo) >= 1) AND (length(repo) <= 256))),
+    CONSTRAINT vocabulary_inventories_sha256_check CHECK ((sha256 ~ '^[0-9a-f]{64}$'::text))
+);
+
+--
+-- Name: vocabulary_runs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.vocabulary_runs (
+    id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    mode text NOT NULL,
+    actor_id uuid NOT NULL,
+    area text,
+    state text NOT NULL,
+    lease_until timestamp with time zone NOT NULL,
+    snapshot_revision uuid,
+    inventory jsonb DEFAULT '[]'::jsonb NOT NULL,
+    suppression_count bigint DEFAULT 0 NOT NULL,
+    evidence_ids uuid[] DEFAULT '{}'::uuid[] NOT NULL,
+    review_ids uuid[] DEFAULT '{}'::uuid[] NOT NULL,
+    conversation_id uuid,
+    dispatch_operation text,
+    proposal_sha256 text,
+    outcome jsonb,
+    error text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT vocabulary_runs_mode_check CHECK ((mode = ANY (ARRAY['learn'::text, 'review'::text, 'bootstrap'::text]))),
+    CONSTRAINT vocabulary_runs_state_check CHECK ((state = ANY (ARRAY['proposing'::text, 'applied'::text, 'no_change'::text, 'rejected'::text, 'stale'::text, 'expired'::text, 'failed'::text])))
+);
+
+--
+-- Name: vocabulary_settings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.vocabulary_settings (
+    project_id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    paused boolean DEFAULT false NOT NULL,
+    capture boolean DEFAULT true NOT NULL,
+    next_due_at timestamp with time zone DEFAULT now() NOT NULL,
+    due_reason text DEFAULT 'schedule'::text NOT NULL,
+    review_due_at timestamp with time zone DEFAULT now() NOT NULL,
+    reviewed jsonb DEFAULT '{}'::jsonb NOT NULL,
+    last_run_at timestamp with time zone,
+    bootstrap jsonb DEFAULT '{}'::jsonb NOT NULL,
+    capture_failures bigint DEFAULT 0 NOT NULL,
+    dropped bigint DEFAULT 0 NOT NULL,
+    expired bigint DEFAULT 0 NOT NULL,
+    updated_by uuid,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT vocabulary_settings_due_reason_check CHECK ((due_reason = ANY (ARRAY['schedule'::text, 'code'::text, 'bootstrap'::text])))
+);
+
+--
+-- Name: vocabulary_suppressions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.vocabulary_suppressions (
+    id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    term_id uuid,
+    reason text NOT NULL,
+    digest text NOT NULL,
+    word_hashes text[] DEFAULT '{}'::text[] NOT NULL,
+    evidence_refs text[] DEFAULT '{}'::text[] NOT NULL,
+    actor_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT vocabulary_suppressions_reason_check CHECK ((reason = ANY (ARRAY['undo'::text, 'not_a_term'::text, 'correct'::text])))
 );
 
 --
@@ -4259,6 +4419,13 @@ ALTER TABLE ONLY public.source_merged_revisions
     ADD CONSTRAINT source_merged_revisions_project_id_provider_repository_id_b_key UNIQUE (project_id, provider, repository_id, branch_ref, commit_sha);
 
 --
+-- Name: source_submissions source_submissions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_submissions
+    ADD CONSTRAINT source_submissions_pkey PRIMARY KEY (id);
+
+--
 -- Name: team_code_checkpoint_parts team_code_checkpoint_parts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4420,6 +4587,13 @@ ALTER TABLE ONLY public.team_work
     ADD CONSTRAINT team_work_pkey PRIMARY KEY (thread_id);
 
 --
+-- Name: team_work team_work_state_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.team_work
+    ADD CONSTRAINT team_work_state_check CHECK ((state = ANY (ARRAY['queued'::text, 'running'::text, 'waiting'::text, 'ready'::text, 'blocked'::text, 'failed'::text, 'completed'::text]))) NOT VALID;
+
+--
 -- Name: team_workspace_bindings team_workspace_bindings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4460,6 +4634,55 @@ ALTER TABLE ONLY public.users
 
 ALTER TABLE ONLY public.users
     ADD CONSTRAINT users_pkey PRIMARY KEY (id);
+
+--
+-- Name: vocabulary_changes vocabulary_changes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.vocabulary_changes
+    ADD CONSTRAINT vocabulary_changes_pkey PRIMARY KEY (id);
+
+--
+-- Name: vocabulary_evidence vocabulary_evidence_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.vocabulary_evidence
+    ADD CONSTRAINT vocabulary_evidence_pkey PRIMARY KEY (id);
+
+--
+-- Name: vocabulary_evidence vocabulary_evidence_project_id_reference_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.vocabulary_evidence
+    ADD CONSTRAINT vocabulary_evidence_project_id_reference_key UNIQUE (project_id, reference);
+
+--
+-- Name: vocabulary_inventories vocabulary_inventories_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.vocabulary_inventories
+    ADD CONSTRAINT vocabulary_inventories_pkey PRIMARY KEY (project_id, repo, commit_id);
+
+--
+-- Name: vocabulary_runs vocabulary_runs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.vocabulary_runs
+    ADD CONSTRAINT vocabulary_runs_pkey PRIMARY KEY (id);
+
+--
+-- Name: vocabulary_settings vocabulary_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.vocabulary_settings
+    ADD CONSTRAINT vocabulary_settings_pkey PRIMARY KEY (project_id);
+
+--
+-- Name: vocabulary_suppressions vocabulary_suppressions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.vocabulary_suppressions
+    ADD CONSTRAINT vocabulary_suppressions_pkey PRIMARY KEY (id);
 
 --
 -- Name: workspace_artifacts workspace_artifacts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4922,6 +5145,54 @@ CREATE UNIQUE INDEX team_workspace_one_active ON public.team_workspace_bindings 
 --
 
 CREATE INDEX thread_source_bindings_project_idx ON public.thread_source_bindings USING btree (project_id);
+
+--
+-- Name: vocabulary_changes_feed; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX vocabulary_changes_feed ON public.vocabulary_changes USING btree (project_id, created_at DESC);
+
+--
+-- Name: vocabulary_evidence_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX vocabulary_evidence_pending ON public.vocabulary_evidence USING btree (project_id, captured_at) WHERE (state = 'pending'::text);
+
+--
+-- Name: vocabulary_evidence_run; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX vocabulary_evidence_run ON public.vocabulary_evidence USING btree (run_id) WHERE (run_id IS NOT NULL);
+
+--
+-- Name: vocabulary_inventories_latest; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX vocabulary_inventories_latest ON public.vocabulary_inventories USING btree (project_id, repo, scanned_at DESC);
+
+--
+-- Name: vocabulary_runs_one_active; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX vocabulary_runs_one_active ON public.vocabulary_runs USING btree (project_id) WHERE (state = 'proposing'::text);
+
+--
+-- Name: vocabulary_runs_project; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX vocabulary_runs_project ON public.vocabulary_runs USING btree (project_id, created_at DESC);
+
+--
+-- Name: vocabulary_settings_due; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX vocabulary_settings_due ON public.vocabulary_settings USING btree (next_due_at) WHERE (NOT paused);
+
+--
+-- Name: vocabulary_suppressions_project; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX vocabulary_suppressions_project ON public.vocabulary_suppressions USING btree (project_id, created_at);
 
 --
 -- Name: workspace_artifacts_thread; Type: INDEX; Schema: public; Owner: -
@@ -6852,6 +7123,41 @@ ALTER TABLE ONLY public.source_merged_revisions
     ADD CONSTRAINT source_merged_revisions_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
 
 --
+-- Name: source_submissions source_submissions_approved_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_submissions
+    ADD CONSTRAINT source_submissions_approved_by_fkey FOREIGN KEY (approved_by) REFERENCES public.users(id);
+
+--
+-- Name: source_submissions source_submissions_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_submissions
+    ADD CONSTRAINT source_submissions_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: source_submissions source_submissions_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_submissions
+    ADD CONSTRAINT source_submissions_repository_id_fkey FOREIGN KEY (repository_id) REFERENCES public.our_git_repositories(id);
+
+--
+-- Name: source_submissions source_submissions_requested_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_submissions
+    ADD CONSTRAINT source_submissions_requested_by_fkey FOREIGN KEY (requested_by) REFERENCES public.users(id);
+
+--
+-- Name: source_submissions source_submissions_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_submissions
+    ADD CONSTRAINT source_submissions_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
 -- Name: team_code_checkpoint_parts team_code_checkpoint_parts_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7116,6 +7422,125 @@ ALTER TABLE ONLY public.thread_source_bindings
 
 ALTER TABLE ONLY public.thread_source_bindings
     ADD CONSTRAINT thread_source_bindings_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
+-- Name: vocabulary_changes vocabulary_changes_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.vocabulary_changes
+    ADD CONSTRAINT vocabulary_changes_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.users(id);
+
+--
+-- Name: vocabulary_changes vocabulary_changes_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.vocabulary_changes
+    ADD CONSTRAINT vocabulary_changes_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: vocabulary_changes vocabulary_changes_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.vocabulary_changes
+    ADD CONSTRAINT vocabulary_changes_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: vocabulary_changes vocabulary_changes_undone_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.vocabulary_changes
+    ADD CONSTRAINT vocabulary_changes_undone_by_fkey FOREIGN KEY (undone_by) REFERENCES public.users(id);
+
+--
+-- Name: vocabulary_evidence vocabulary_evidence_author_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.vocabulary_evidence
+    ADD CONSTRAINT vocabulary_evidence_author_id_fkey FOREIGN KEY (author_id) REFERENCES public.users(id);
+
+--
+-- Name: vocabulary_evidence vocabulary_evidence_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.vocabulary_evidence
+    ADD CONSTRAINT vocabulary_evidence_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: vocabulary_evidence vocabulary_evidence_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.vocabulary_evidence
+    ADD CONSTRAINT vocabulary_evidence_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: vocabulary_inventories vocabulary_inventories_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.vocabulary_inventories
+    ADD CONSTRAINT vocabulary_inventories_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: vocabulary_runs vocabulary_runs_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.vocabulary_runs
+    ADD CONSTRAINT vocabulary_runs_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.users(id);
+
+--
+-- Name: vocabulary_runs vocabulary_runs_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.vocabulary_runs
+    ADD CONSTRAINT vocabulary_runs_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: vocabulary_runs vocabulary_runs_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.vocabulary_runs
+    ADD CONSTRAINT vocabulary_runs_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: vocabulary_settings vocabulary_settings_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.vocabulary_settings
+    ADD CONSTRAINT vocabulary_settings_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: vocabulary_settings vocabulary_settings_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.vocabulary_settings
+    ADD CONSTRAINT vocabulary_settings_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: vocabulary_settings vocabulary_settings_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.vocabulary_settings
+    ADD CONSTRAINT vocabulary_settings_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES public.users(id);
+
+--
+-- Name: vocabulary_suppressions vocabulary_suppressions_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.vocabulary_suppressions
+    ADD CONSTRAINT vocabulary_suppressions_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.users(id);
+
+--
+-- Name: vocabulary_suppressions vocabulary_suppressions_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.vocabulary_suppressions
+    ADD CONSTRAINT vocabulary_suppressions_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: vocabulary_suppressions vocabulary_suppressions_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.vocabulary_suppressions
+    ADD CONSTRAINT vocabulary_suppressions_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
 
 --
 -- Name: workspace_artifacts workspace_artifacts_document_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

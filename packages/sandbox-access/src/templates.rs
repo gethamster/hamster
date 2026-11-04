@@ -354,11 +354,22 @@ pub(crate) async fn converge_owner_placement(
     binding: &Binding,
     template: &str,
 ) -> Result<(), ApiError> {
+    let guard = app.store.mutation.lock().await;
+    converge_owner_placement_locked(app, binding, template, &guard).await
+}
+
+/// Converges a placement for a caller that already holds the store mutation lock,
+/// such as a `CreateSandbox` admission. The lock is not reentrant.
+pub(crate) async fn converge_owner_placement_locked(
+    app: &crate::App,
+    binding: &Binding,
+    template: &str,
+    _mutation: &tokio::sync::MutexGuard<'_, ()>,
+) -> Result<(), ApiError> {
     let placement = app
         .config
         .placement(template)
         .ok_or(ApiError(StatusCode::FORBIDDEN, "template_denied"))?;
-    let _guard = app.store.mutation.lock().await;
     let mut client = crate::provision::admin_client(app).await?;
     converge_configured(&mut client, binding, &app.config, placement)
         .await
@@ -620,6 +631,21 @@ mod tests {
             .await
             .expect("idempotent");
         assert_eq!(fixture.state.templates.lock().await[&key], converged);
+        // CreateSandbox admission converges while it already holds the store lock.
+        let admission = fixture.app.store.mutation.lock().await;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            converge_owner_placement_locked(
+                &fixture.app,
+                &binding,
+                &placement.template,
+                &admission,
+            ),
+        )
+        .await
+        .expect("converging under the admission lock does not deadlock")
+        .expect("converged under the admission lock");
+        drop(admission);
         assert_eq!(
             fixture.state.sandboxes.lock().await["tenant-a"],
             vec![existing]

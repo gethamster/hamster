@@ -121,11 +121,10 @@ class SourceBuildTests(unittest.TestCase):
                             for _, argv in commands))
         self.assertFalse(any("docker" in argv or "kubectl" in argv for _, argv in commands))
 
-    def test_discovery_builds_owned_web_and_freezes_authored_snapshot(self):
-        commands = build.commands("discovery")
-        self.assertEqual(commands[0][0], "crates/adam-web")
-        self.assertEqual(commands[0][1][0], "trunk")
-        self.assertTrue(any("adam-compile" in argv for _, argv in commands))
+    def test_dropped_discovery_run_components_have_no_build(self):
+        for name in ("bridge", "discovery", "horde", "runs"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                build.commands(name)
 
     def test_unrecognized_components_fail_before_running_commands(self):
         with self.assertRaises(ValueError):

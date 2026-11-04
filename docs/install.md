@@ -18,14 +18,21 @@ catalog or initialize over existing data.
 The portable `system install` path remains available for operating and migrating
 recorded installations. On an unconfigured machine it still defaults to the
 `native` profile, Local scope, and latest release. Complete portable catalogs
-still require the older Discovery, Run/Delivery, and bridge services alongside
-Studio and the native agent. The producer preserves those baseline services;
-it does not remove them when packaging a new `system-agent`.
+contain Studio, the native agent, identity, Releases, Signals, the Git service
+and their dependencies.
 
-Bare `system install` therefore does not install only the current runtime and
-is not the getting-started path for that architecture. No automatic topology or
-runtime-ownership conversion is implemented by selecting `native`, changing a
-version, or restarting. Preserve the exact selected catalog, platform, service
+System releases after v0.1.37 no longer ship the older Discovery/Run
+composition: the Runs server, Horde with its setup listener and bridge, the
+Adam `branch-agent` Discovery host, and the Codex CLI. The producers remove
+them from every native and host-Docker catalog. Updating an installation to
+such a release retires those services, stops their processes or containers,
+and keeps their data on disk. Studio conversations that still belong to the old
+`branch-agent` host, and their Run history, are no longer served after that
+update.
+
+Bare `system install` is not the getting-started path for the current
+architecture. No automatic runtime-ownership conversion is implemented by
+selecting `native`, changing a version, or restarting. Preserve the exact selected catalog, platform, service
 identities, data, credentials, and unfinished operations when maintaining an
 existing installation.
 
@@ -56,8 +63,7 @@ Installation and initial setup require no model credential file. Inference is
 configured separately through the supported provider and authentication method
 for the selected runtime, including providers connected through Settings. The
 agent stays available without model credentials; an inference request needs
-access to its selected provider. Delivery account enrollment is deferred until
-model access is configured.
+access to its selected provider.
 
 For retained packages that use an explicit ChatGPT access file, the following is
 an optional configuration example, not an installation prerequisite:
@@ -80,9 +86,8 @@ does not update the installation to a newer release. Omit the setting, or use
 `"0"`, to leave ClickStack off. Only the strings `"0"` and `"1"` are accepted.
 
 Native System model configuration belongs to the selected agent package and its
-operator-owned execution route. OpenShell provides the execution environment;
-installing or upgrading `system-agent` does not require releasing the separate
-Horde repository. See [native package configuration](../apps/agent/docs/native-package.md)
+operator-owned execution route. OpenShell provides the execution environment.
+See [native package configuration](../apps/agent/docs/native-package.md)
 for supported model providers and credential boundaries.
 
 Preserve the existing native authored-owner upgrade gate: changing the agent
@@ -235,60 +240,6 @@ Select the private distribution release for your platform. Publication requires
 its artifact and installation qualification to pass. Published 0.1.1 retains
 its Docker behavior; existing installations keep their recorded profile.
 
-### Retained Run account provisioning
-
-Complete portable catalogs still install the older Run/bridge service and
-configure its account pool. The following options belong only to that
-recorded composition. They do not describe native OpenShell model execution or
-a requirement to update the external Horde project. Preserve configured account
-identities, grants, credentials, model choices, and original operation receipts
-while maintaining an existing installation.
-
-Delivery uses `gpt-5.6-sol` for coding by default. Set
-`"SYSTEM_DELIVERY_CODEX_MODEL": "your-supported-model"` in the private
-configuration to select another model offered by your Codex account. Studio's
-conversation model remains the one declared by its agent package.
-
-A qualified Tuara agent package uses provider `tuara`, default model
-`google/gemini-4-argon`, and an explicit private `TUARA_API_KEY`.
-The installer migrates historical `STUDIO_TUARA_API_KEY` and
-`FOUNDRY_TUARA_API_KEY` configuration names to `TUARA_API_KEY`; conflicting
-values are rejected. Superseded native executables keep their original
-environment. Exact installer-generated Delivery profiles migrate the key name;
-operator-owned profiles still require explicit adoption.
-The installer supplies that key only to the native agent and its matching
-managed Tuara Delivery account at `https://tuara.com/router/v1`; it does not
-replace a Codex account's credentials. Fresh projects route their coding roles
-through that account. Its provider recipe declares `TUARA_API_KEY` and
-`stream = false`, while
-credential bytes are transferred privately to Horde's managed credential store.
-`SYSTEM_DELIVERY_MODEL` selects an exact coding model independently of the
-packaged conversation model; the legacy
-`SYSTEM_DELIVERY_CODEX_MODEL` setting applies only to Codex. Operator-owned
-Delivery profiles require explicit adoption before switching to Tuara.
-To reuse an already provisioned managed Tuara account, set
-`"SYSTEM_DELIVERY_ACCOUNT_ID": "<existing-account-uuid>"` in the private installer
-configuration. The account must belong to the installation's owning project,
-already be granted to every configured project, and have active, unexpired API
-credentials at the exact Tuara endpoint. Selection never creates an account,
-copies or renews credentials, adds grants, or rewrites a project profile. After
-successful validation, System atomically retains only the account, owning project,
-installation scope, provider and exact model identities in a mode 0600 receipt.
-Bare restarts reuse that selection and revalidate each current project's existing
-grant and profile. The receipt contains no credential or private configuration
-path. Model overrides survive restarts; conflicting account, owner, provider or
-packaged model identities hold rather than rewriting the binding. Rebinding an
-existing selection requires a separate supported ownership change.
-Before installation, use Delivery's owning `account grant` and
-`project configure <project> --file <reviewed-profile.toml>` commands if needed.
-Every installed coding role (`planner`, `worker`, `reviewer`, `native`, and
-`codex`) and its configured fallback chain must already select that account,
-the exact model, `TUARA_API_KEY`, and `stream = false`, without program or
-request-body overrides. A named provider such as `studio-tuara-argon` is accepted;
-unrelated settings and roles stay unchanged. An explicit legacy Codex role still
-holds adoption, even when the generic roles use Tuara; change it only through a
-reviewed Delivery profile. Invalid selections fail without account or profile
-provisioning effects.
 ### Naming upgrade
 
 The application contract uses `STUDIO_*`, `ADAM_STUDIO_*`, `studio-service`,

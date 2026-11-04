@@ -126,12 +126,13 @@ class TestManager(unittest.TestCase):
         tenants = ['rt-' + release[:12] + '-' + role for role in ('p', 'e1', 'e2')]
         private = dict(manager_url='https://original.test', identities={'private': 'preserved'},
                        protected_tenant_ids=['stable'])
-        cohort = dict(release_id=release, workflow_run_id='123', tenant_ids=tenants,
+        cohort = dict(release_id=release, workflow_run_id='123',
                       expires_at=int(time.time()) + 600)
         knowledge = dict(endpoint='https://store.test', bucket='private', access_key='private',
                          secret_key='private', region='auto')
         setup = dict(release_id=release, workflow_run_id='123', knowledge={t: knowledge for t in tenants})
-        public = dict(preview_host_prefix='test', release_cohort=cohort, release_test_services={}, dependency_images={})
+        public = dict(preview_host_prefix='test', release_cohort=cohort,
+                      release_test_services=dict(tenant_ids=tenants), dependency_images={})
         value = production.configuration_payload(json.dumps(private), json.dumps(public), tenant_setup=json.dumps(setup))
         self.assertEqual(value['identities'], private['identities'])
         self.assertEqual(value['tenant_setup'], setup)

@@ -158,6 +158,18 @@ fn resolve_with(
     Ok(Some(selected))
 }
 
+/// Components of the dropped Discovery/Run composition. Go and Rust were only placed in
+/// the Docker Delivery container for Horde's builds, so they leave the Docker target too.
+const RETIRED_COMPONENTS: [&str; 7] = [
+    "bridge",
+    "codex",
+    "discovery",
+    "go",
+    "horde",
+    "runs",
+    "rust",
+];
+
 fn validate_forward(state: &Path, next: &Value) -> Result<()> {
     let saved_policy = policy(state)?;
     if let Some(previous) = next["track"]
@@ -202,6 +214,10 @@ fn validate_forward(state: &Path, next: &Value) -> Result<()> {
         let old = version
             .as_str()
             .context("invalid installed component version")?;
+        if next["component_versions"].get(id).is_none() && RETIRED_COMPONENTS.contains(&id.as_str())
+        {
+            continue;
+        }
         let new = next["component_versions"][id]
             .as_str()
             .context("selected track removes an installed component")?;
@@ -802,6 +818,28 @@ mod tests {
         assert!(
             validate_forward(state.path(), &snapshot("general-release", 9, "1.3.0", "b")).is_ok()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn only_dropped_composition_components_may_leave_the_track() -> Result<()> {
+        let state = tempfile::tempdir()?;
+        let mut installed = snapshot("general-release", 2, "1.2.0", "a");
+        for id in ["horde", "runs", "go"] {
+            installed["component_versions"][id] = json!("0.1.0");
+            installed["artifact_digests"][id] = json!("x");
+        }
+        installed["component_versions"]["signals"] = json!("0.1.0");
+        commit_snapshot(state.path(), &installed)?;
+        let mut next = snapshot("general-release", 3, "1.3.0", "b");
+        next["component_versions"]["signals"] = json!("0.1.0");
+        next["artifact_digests"]["signals"] = json!(null);
+        validate_forward(state.path(), &next)?;
+        next["component_versions"]
+            .as_object_mut()
+            .unwrap()
+            .remove("signals");
+        assert!(validate_forward(state.path(), &next).is_err());
         Ok(())
     }
 

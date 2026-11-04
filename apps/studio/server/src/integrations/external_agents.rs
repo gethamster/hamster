@@ -220,16 +220,21 @@ pub(crate) async fn execute(
             crate::team_work::external(state, grant, operation, args).await
         }
         "knowledge.publish"
+        | "knowledge.create"
         | "knowledge.read"
         | "knowledge.accepted"
         | "knowledge.search"
         | "knowledge.list"
         | "knowledge.get"
         | "knowledge.neighbors"
-        | "knowledge.context" => {
-            crate::knowledge_files::execute(state, grant, operation, args).await
-        }
+        | "knowledge.context"
+        | "vocabulary.glossary"
+        | "vocabulary.terms"
+        | "vocabulary.term" => crate::knowledge_files::execute(state, grant, operation, args).await,
         "help.get" => crate::system_mcp::events::settings::help(state, grant).await,
+        "webhook.get" | "webhook.save" | "webhook.remove" => {
+            crate::system_mcp::events::settings::execute(state, grant, operation, args).await
+        }
         "memory.recall" | "memory.search" | "memory.remember" | "memory.forget" => {
             crate::intelligence::memory::execute_client(state, grant, operation, args).await
         }

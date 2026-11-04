@@ -168,10 +168,28 @@ class PackagingTests(unittest.TestCase):
         self.manifest["tracks"]["general-release"]["components"].pop("studio")
         with self.assertRaisesRegex(ValueError, "omits catalog components: studio"):
             recipe.plan(self.manifest, "general-release", self.catalog, self.baseline)
-        self.catalog["profile"]["services"].pop("discovery")
-        self.catalog["order"].remove("discovery")
+        self.catalog["profile"]["services"].pop("signals")
+        self.catalog["order"].remove("signals")
         with self.assertRaisesRegex(ValueError, "remove existing services"):
             recipe.plan(self.manifest, "general-release", self.catalog, self.baseline)
+
+    def test_dropped_discovery_run_composition_leaves_the_catalog(self):
+        for catalog in (self.baseline, self.catalog):
+            for name in ("horde", "codex", "runs"):
+                catalog["profile"]["artifacts"][name] = copy.deepcopy(catalog["profile"]["artifacts"]["walgit"])
+            for name, artifact in (("horde", "horde"), ("horde-setup", "horde"), ("runs", "runs")):
+                catalog["profile"]["services"][name] = {"artifact": artifact, "executable": "bin/service", "arguments": []}
+                catalog["order"].append(name)
+                catalog["readiness"][name] = {"tcpPort": "http"}
+            catalog["profile"]["services"]["agent"]["environment"] = {"PATH": "{artifact:codex}/bin:{artifact:walgit}/bin:/usr/bin"}
+        planned = recipe.plan(self.manifest, "general-release", self.catalog, self.baseline)
+        self.assertFalse({"horde", "codex", "runs"} & set(planned["components"]))
+        result = recipe.retire_publishers(self.catalog)
+        self.assertFalse({"horde", "horde-setup", "runs"} & (set(result["profile"]["services"]) | set(result["order"]) | set(result["readiness"])))
+        self.assertFalse({"horde", "codex", "runs"} & set(result["profile"]["artifacts"]))
+        self.assertEqual(result["profile"]["services"]["agent"]["environment"]["PATH"], "{artifact:walgit}/bin:/usr/bin")
+        self.assertEqual(recipe.retire_publishers(self.catalog, drop_composition=False)["profile"]["services"].keys(),
+                         self.catalog["profile"]["services"].keys())
 
     def python_launcher(self, interpreter="python3", runtime=False):
         path = Path(self.inputs["zitadel"]["archive"])

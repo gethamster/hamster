@@ -149,14 +149,11 @@ pub(super) fn studio_environment(input: &Environment) -> Result<Environment> {
         .set_port(Some(5432))
         .map_err(|_| anyhow::anyhow!("invalid Studio database URL"))?;
     result.insert("DATABASE_URL".into(), database.to_string());
+    result.remove("STUDIO_HORDE_URL");
     for (key, value) in [
         (
             "STUDIO_HARNESS_URL",
             "http://discover.system.svc.cluster.local:3000/",
-        ),
-        (
-            "STUDIO_HORDE_URL",
-            "http://deliver.system.svc.cluster.local:8090/",
         ),
         (
             "STUDIO_RELEASES_URL",

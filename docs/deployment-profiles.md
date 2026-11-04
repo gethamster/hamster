@@ -99,9 +99,10 @@ Use [installation](install.md) for the supported command and upgrade contract.
 The current execution design is Studio plus the single native System application
 in OpenShell, with separate sandbox access, preview, and model-broker boundaries.
 Discovery and Delivery retain separate prepared bindings and compiler outputs.
-The portable complete-system installer still requires the older Discovery,
-Run/Delivery, and bridge services. Its producer preserves the baseline catalog,
-so selecting `native` does not remove that composition. Current deployments use
+The portable complete-system installer no longer ships the older Discovery,
+Run/Delivery, and bridge services or the Codex CLI: releases after v0.1.37 drop
+them from native and host-Docker catalogs, and updates retire them from existing
+installations. Current deployments use
 explicit host or tenant catalogs; preserve their exact resources and request
 identities. Do not infer service topology from the runtime profile name.
 

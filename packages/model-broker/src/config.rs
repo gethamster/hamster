@@ -28,6 +28,8 @@ pub(crate) struct TenantConfig {
     pub studio_ca_pem: String,
     pub studio_authority_file: PathBuf,
     pub connections: Vec<ConnectionConfig>,
+    #[serde(default)]
+    pub billing: Option<crate::billing::Config>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -40,6 +42,7 @@ pub(crate) struct ConnectionConfig {
     pub models: Vec<String>,
 }
 pub(crate) struct Tenant {
+    pub billing: Option<Arc<crate::billing::Billing>>,
     pub id: String,
     pub ingress_hash: String,
     pub authority: crate::authority::Authority,
@@ -48,6 +51,7 @@ pub(crate) struct Tenant {
     pub rate: tokio::sync::Mutex<Vec<tokio::time::Instant>>,
 }
 pub(crate) struct Connection {
+    pub platform_funded: bool,
     pub id: Uuid,
     pub revision: u64,
     pub route: &'static str,
@@ -117,6 +121,11 @@ impl Config {
                             .all(|m| !m.is_empty() && m.len() <= 256),
                     "invalid model allowlist"
                 );
+                let platform_funded = connection.google.is_some()
+                    || connection
+                        .federation
+                        .as_ref()
+                        .is_some_and(|f| matches!(f.owner, Owner::Platform));
                 let (route, endpoint, source) = match (connection.federation, connection.google) {
                     (Some(federation), None) => {
                         federation.validate_for(&tenant.tenant_id)?;
@@ -184,6 +193,7 @@ impl Config {
                     _ => anyhow::bail!("exactly one model credential source is required"),
                 };
                 connections.push(Connection {
+                    platform_funded,
                     id: connection.id,
                     revision: connection.revision,
                     route,
@@ -210,6 +220,10 @@ impl Config {
                     &tenant.studio_ca_pem,
                     authority_token,
                 )?,
+                billing: tenant
+                    .billing
+                    .map(crate::billing::Config::build)
+                    .transpose()?,
                 connections,
                 capacity: Arc::new(tokio::sync::Semaphore::new(4)),
                 rate: tokio::sync::Mutex::new(Vec::new()),

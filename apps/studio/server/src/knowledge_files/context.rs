@@ -15,6 +15,9 @@ struct Prepare {
     /// Feature or scope documents the work starts from; their binding links apply.
     #[serde(default)]
     seeds: Vec<Uuid>,
+    /// Phrases the request uses for business concepts; checked against the vocabulary.
+    #[serde(default)]
+    terms: Vec<String>,
 }
 
 const DOCUMENTS: usize = 6;
@@ -124,7 +127,7 @@ pub(super) async fn prepare(
     if input.seeds.iter().any(|id| !graph.nodes.contains_key(id)) {
         return Err(AppError::NotFound);
     }
-    let hits = graph.search(&input.request, None, 50);
+    let hits = graph.search(&input.request, None, &[], 50);
     let top = hits.first().map_or(0.0, |h| h.1);
     let relevant: Vec<(Uuid, f64)> = hits
         .iter()
@@ -145,8 +148,11 @@ pub(super) async fn prepare(
     for (id, score) in &relevant {
         let standing = graph.standing(*id);
         let kind = kind(&graph, *id);
+        // Terms seed only when the request names them as a whole phrase (below), never
+        // because their definition shares a word with the request.
         if kind != "decision"
             && !okf::is_method_like(&kind)
+            && !okf::is_term(&kind)
             && matches!(standing, "accepted" | "reference")
             && !seeds.iter().any(|s| s.id == *id)
         {
@@ -156,7 +162,17 @@ pub(super) async fn prepare(
             });
         }
     }
-    let selected = selection::select(&graph, &seeds, &request_terms, &relevant);
+    // Accepted terms the request names start the closure too, so the rules a person
+    // linked to a term apply whichever of its names the request uses.
+    for (term, phrase, via) in selection::named_terms(&graph, &input.request) {
+        if !seeds.iter().any(|s| s.id == term) {
+            seeds.push(selection::Seed {
+                id: term,
+                why: json!({"kind":"term","phrase":phrase,"matched":via}),
+            });
+        }
+    }
+    let selected = selection::select_for(&graph, &seeds, &request_terms, &relevant, &input.request);
     let required_count = (selected.required.len() + selected.methods.len()).max(1);
     let per_item = (REQUIRED_EXCERPTS / required_count).clamp(160, EXCERPT);
     let render = |(id, reasons): &(Uuid, Vec<Value>)| {
@@ -217,7 +233,7 @@ pub(super) async fn prepare(
             value
         },
     );
-    let selection_report = json!({
+    let mut selection_report = json!({
         "complete": selected.complete(),
         "unresolved": selected.unresolved,
         "seeds": seeds.iter().map(|s| { let mut v = graph.summary(s.id); v["why"] = s.why.clone(); v }).collect::<Vec<_>>(),
@@ -234,6 +250,13 @@ pub(super) async fn prepare(
             "supporting": "references and every other relation are context, never policy",
         },
     });
+    let has_vocabulary = !graph.vocabulary().is_empty();
+    if has_vocabulary {
+        selection_report["relations"]["vocabulary"] = json!(
+            "A term names a concept in the project's words. has, part_of, ambiguous_with and same_as describe terms and are context; a term's constrained_by and depends_on links bind like any seed's."
+        );
+        selection_report["vocabularyTruncated"] = json!(selected.vocabulary_truncated);
+    }
     let questions = sqlx::query("SELECT q.id,q.question,q.thread_id,t.title FROM team_questions q JOIN team_work w ON w.thread_id=q.thread_id JOIN workspace_threads t ON t.id=q.thread_id WHERE w.project_id=$1 AND q.answer IS NULL ORDER BY q.id LIMIT 50")
         .bind(authority.project_id)
         .fetch_all(&state.pool)
@@ -283,7 +306,7 @@ pub(super) async fn prepare(
     }
     related.sort_by_key(|r| std::cmp::Reverse(r.0));
     let related: Vec<Value> = related.into_iter().take(WORK).map(|r| r.1).collect();
-    let package = json!({
+    let mut package = json!({
         "revision": graph.revision,
         "request": input.request,
         "applicableDecisions": decisions,
@@ -296,8 +319,33 @@ pub(super) async fn prepare(
         "relatedWork": related,
         "guidance": "applicableDecisions and method are the complete required guidance at this revision; each says why it applies. When selection.complete is false, resolve selection.unresolved before delegating. Accepted decisions are effective guidance at this revision. If the request conflicts with one, explain it with its path and revision before delegating; a pending replacement changes nothing until a human accepts it. Proposals and historical records are context, not guidance.",
     });
+    if !input.terms.is_empty() {
+        if input.terms.len() > 64 {
+            return Err(invalid("Provide at most 64 terms."));
+        }
+        // Deterministic coverage: which of the request's own words the vocabulary
+        // resolves, which are avoided names, which are ambiguous and which are new.
+        package["coverage"] = super::vocabulary::read::coverage(&graph, &input.terms);
+    }
+    if has_vocabulary {
+        package["vocabulary"] = json!(
+            selected
+                .vocabulary
+                .iter()
+                .map(|(id, why)| {
+                    let mut value = graph.summary(*id);
+                    value["why"] = json!(why);
+                    value["contentSha256"] = json!(digest(graph.nodes[id].content.as_bytes()));
+                    value
+                })
+                .collect::<Vec<_>>()
+        );
+        package["guidance"] = json!(format!(
+            "{} vocabulary lists the project's own names for what this request is about: use each term's preferred name and never an avoided one.",
+            package["guidance"].as_str().unwrap_or_default()
+        ));
+    }
     let bytes = package.to_string().len();
-    let mut package = package;
     package["bytes"] = json!(bytes);
     Ok(package)
 }
@@ -394,7 +442,7 @@ pub(crate) async fn bind(
             .collect()
     };
     let selection = &package["selection"];
-    Ok(json!({
+    let mut binding = json!({
         "revision": graph.revision,
         "scope": pin(&graph, scope),
         "decisions": pins("applicableDecisions"),
@@ -406,5 +454,11 @@ pub(crate) async fn bind(
             "pendingConstraints": selection["pendingConstraints"],
             "excludedMethods": selection["excludedMethods"],
         },
-    }))
+    });
+    // Accepted terms pin by content hash like decisions, so delivery speaks the
+    // vocabulary of the exact revision it was bound at.
+    if package.get("vocabulary").is_some() {
+        binding["vocabulary"] = json!(pins("vocabulary"));
+    }
+    Ok(binding)
 }

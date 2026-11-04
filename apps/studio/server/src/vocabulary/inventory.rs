@@ -1,0 +1,467 @@
+//! Inventories of a project's code at a commit (`system_product_inventory`), computed
+//! by Studio from source it fetched itself: the project's GitHub repositories, or an
+//! operator-approved local checkout. Never accepted from an agent, because the
+//! inventory is the vocabulary verifier's veto. Stored as digest-verified objects with
+//! a receipt row; a commit is scanned once.
+use crate::{
+    AppState,
+    error::{AppError, AppResult},
+    knowledge_files::{Storage, storage::ObjectRef},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::Row;
+use std::io::Read;
+use system_product_inventory::{self as inventory, Anchor, Inventory, MemoryTree, Resolution};
+use uuid::Uuid;
+
+/// The largest compressed repository archive Studio downloads for an inventory.
+const MAX_ARCHIVE: usize = 64 * 1024 * 1024;
+/// The most bytes read out of one archive or local checkout.
+const MAX_TREE: usize = 256 * 1024 * 1024;
+
+/// An operator-approved local checkout scanned for one project: the local
+/// equivalent of a GitHub repository, configured outside the source tree.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LocalSource {
+    organization_id: Uuid,
+    project_id: Uuid,
+    repo: String,
+    root: String,
+}
+
+fn local_sources() -> Vec<LocalSource> {
+    let Ok(raw) = studio_core::env::var("STUDIO_VOCABULARY_SOURCES_JSON") else {
+        return Vec::new();
+    };
+    match serde_json::from_str::<Vec<LocalSource>>(&raw) {
+        Ok(sources) => sources
+            .into_iter()
+            .filter(|s| {
+                std::path::Path::new(&s.root).is_absolute()
+                    && !s.repo.is_empty()
+                    && s.repo.len() <= 256
+                    && !s.repo.contains(['\n', '\0'])
+            })
+            .take(64)
+            .collect(),
+        Err(error) => {
+            tracing::warn!(%error, "STUDIO_VOCABULARY_SOURCES_JSON is not a valid source list");
+            Vec::new()
+        }
+    }
+}
+
+/// Where one repository's code comes from.
+enum Location {
+    GitHub {
+        installation: u64,
+        repository: u64,
+        full_name: String,
+        branch: String,
+    },
+    Local {
+        root: String,
+    },
+}
+
+struct Source {
+    repo: String,
+    location: Location,
+}
+
+async fn sources(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Vec<Source>> {
+    let mut found: Vec<Source> = sqlx::query(
+        "SELECT installation_id,repository_id,full_name,default_branch FROM project_repositories WHERE org_id=$1 AND project_id=$2 ORDER BY full_name",
+    )
+    .bind(org)
+    .bind(project)
+    .fetch_all(&state.pool)
+    .await?
+    .into_iter()
+    .map(|row| {
+        let full_name: String = row.get("full_name");
+        Source {
+            repo: full_name.clone(),
+            location: Location::GitHub {
+                installation: row.get::<i64, _>("installation_id") as u64,
+                repository: row.get::<i64, _>("repository_id") as u64,
+                full_name,
+                branch: row.get("default_branch"),
+            },
+        }
+    })
+    .collect();
+    found.extend(
+        local_sources()
+            .into_iter()
+            .filter(|s| s.organization_id == org && s.project_id == project)
+            .map(|s| Source {
+                repo: s.repo,
+                location: Location::Local { root: s.root },
+            }),
+    );
+    Ok(found)
+}
+
+/// Whether the project has any source an inventory can be computed from.
+pub async fn has_sources(state: &AppState, org: Uuid, project: Uuid) -> AppResult<bool> {
+    Ok(!sources(state, org, project).await?.is_empty())
+}
+
+/// Reads a gzipped GitHub tarball into a tree, dropping its top-level directory.
+fn untar(bytes: &[u8]) -> AppResult<MemoryTree> {
+    let invalid = || AppError::Unavailable("The repository archive could not be read.".into());
+    let mut tree = MemoryTree::default();
+    let mut total = 0usize;
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
+    for entry in archive.entries().map_err(|_| invalid())? {
+        let mut entry = entry.map_err(|_| invalid())?;
+        if !entry.header().entry_type().is_file() {
+            continue;
+        }
+        let path = entry
+            .path()
+            .map_err(|_| invalid())?
+            .to_string_lossy()
+            .into_owned();
+        let Some((_, relative)) = path.split_once('/') else {
+            continue;
+        };
+        if relative.is_empty() || tree.files.len() >= inventory::MAX_FILES {
+            continue;
+        }
+        let size = entry.header().size().unwrap_or(u64::MAX) as usize;
+        let mut content = Vec::new();
+        if size <= inventory::MAX_FILE_BYTES && total + size <= MAX_TREE {
+            entry.read_to_end(&mut content).map_err(|_| invalid())?;
+            total += content.len();
+        }
+        tree.files.insert(relative.to_owned(), content);
+    }
+    Ok(tree)
+}
+
+/// Reads an approved local checkout; its commit is the digest of what was read.
+fn walk(root: &str) -> AppResult<(String, MemoryTree)> {
+    let mut tree = MemoryTree::default();
+    let mut total = 0usize;
+    let base = std::path::Path::new(root);
+    for entry in walkdir::WalkDir::new(base)
+        .follow_links(false)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_entry(|e| {
+            !matches!(
+                e.file_name().to_str(),
+                Some("node_modules" | "target" | ".git" | "dist" | "build" | ".next")
+            )
+        })
+        .filter_map(Result::ok)
+    {
+        if !entry.file_type().is_file() || tree.files.len() >= inventory::MAX_FILES {
+            continue;
+        }
+        let Ok(relative) = entry.path().strip_prefix(base) else {
+            continue;
+        };
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        let size = entry
+            .metadata()
+            .map(|m| m.len() as usize)
+            .unwrap_or(usize::MAX);
+        let content = if size <= inventory::MAX_FILE_BYTES && total + size <= MAX_TREE {
+            std::fs::read(entry.path()).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        total += content.len();
+        tree.files.insert(relative, content);
+    }
+    if tree.files.is_empty() {
+        return Err(AppError::Unavailable(format!(
+            "The vocabulary source {root} is empty or unreadable."
+        )));
+    }
+    let mut digest = Sha256::new();
+    for (path, content) in &tree.files {
+        digest.update(path.as_bytes());
+        digest.update([0]);
+        digest.update(Sha256::digest(content));
+    }
+    Ok((format!("tree-{}", hex::encode(digest.finalize())), tree))
+}
+
+/// The outcome of checking one repository.
+pub struct Scanned {
+    pub repo: String,
+    pub commit: String,
+    /// A new commit was scanned (false: this commit already has an inventory).
+    pub changed: bool,
+    pub anchors: usize,
+    pub incomplete: Vec<String>,
+}
+
+fn key(project: Uuid, repo: &str, commit: &str) -> String {
+    let safe: String = repo
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "-_.".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("projects/{project}/inventory/{safe}/{commit}.json")
+}
+
+/// The receipt of a commit already scanned, as a result that reports no change.
+async fn known(
+    state: &AppState,
+    project: Uuid,
+    repo: &str,
+    commit: &str,
+) -> AppResult<Option<Scanned>> {
+    let row: Option<(i64, Vec<String>)> = sqlx::query_as(
+        "SELECT anchors,incomplete FROM vocabulary_inventories WHERE project_id=$1 AND repo=$2 AND commit_id=$3",
+    )
+    .bind(project)
+    .bind(repo)
+    .bind(commit)
+    .fetch_optional(&state.pool)
+    .await?;
+    Ok(row.map(|(anchors, incomplete)| Scanned {
+        repo: repo.to_owned(),
+        commit: commit.to_owned(),
+        changed: false,
+        anchors: usize::try_from(anchors).unwrap_or_default(),
+        incomplete,
+    }))
+}
+
+/// Checks every source of the project and scans commits not seen before.
+pub async fn scan_project(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Vec<Scanned>> {
+    let storage = Storage::configured()?;
+    let mut results = Vec::new();
+    for source in sources(state, org, project).await? {
+        let (commit, tree) = match &source.location {
+            Location::GitHub {
+                installation,
+                repository,
+                full_name,
+                branch,
+            } => {
+                let app = crate::github::GitHubApp::configured()?;
+                let commit = app
+                    .branch_head(*installation, *repository, full_name, branch)
+                    .await?;
+                if let Some(scanned) = known(state, project, &source.repo, &commit).await? {
+                    results.push(scanned);
+                    continue;
+                }
+                let bytes = app
+                    .tarball(*installation, *repository, full_name, &commit, MAX_ARCHIVE)
+                    .await?;
+                let tree = tokio::task::spawn_blocking(move || untar(&bytes))
+                    .await
+                    .map_err(anyhow::Error::from)??;
+                (commit, tree)
+            }
+            Location::Local { root } => {
+                let root = root.clone();
+                tokio::task::spawn_blocking(move || walk(&root))
+                    .await
+                    .map_err(anyhow::Error::from)??
+            }
+        };
+        if let Some(scanned) = known(state, project, &source.repo, &commit).await? {
+            results.push(scanned);
+            continue;
+        }
+        let (repo, at) = (source.repo.clone(), commit.clone());
+        let scanned = tokio::task::spawn_blocking(move || {
+            inventory::scan(&repo, &at, &tree, &inventory::default_scanners())
+        })
+        .await
+        .map_err(anyhow::Error::from)?;
+        let bytes = serde_json::to_vec(&scanned).map_err(anyhow::Error::from)?;
+        let object = storage
+            .put(&key(project, &source.repo, &commit), bytes)
+            .await?;
+        sqlx::query("INSERT INTO vocabulary_inventories(project_id,repo,commit_id,object_ref,sha256,anchors,incomplete) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING")
+            .bind(project)
+            .bind(&source.repo)
+            .bind(&commit)
+            .bind(serde_json::to_value(&object).map_err(anyhow::Error::from)?)
+            .bind(object.sha256())
+            .bind(scanned.anchors.len() as i64)
+            .bind(&scanned.incomplete)
+            .execute(&state.pool)
+            .await?;
+        tracing::info!(%project, repo = %source.repo, %commit, anchors = scanned.anchors.len(), "vocabulary inventory scanned");
+        results.push(Scanned {
+            repo: source.repo,
+            commit,
+            changed: true,
+            anchors: scanned.anchors.len(),
+            incomplete: scanned.incomplete,
+        });
+    }
+    Ok(results)
+}
+
+/// Projects with a code source: GitHub repositories or an approved local checkout.
+pub async fn watched_projects(state: &AppState) -> AppResult<Vec<(Uuid, Uuid)>> {
+    let mut projects: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT DISTINCT org_id,project_id FROM project_repositories ORDER BY project_id",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    for source in local_sources() {
+        if !projects.contains(&(source.organization_id, source.project_id)) {
+            projects.push((source.organization_id, source.project_id));
+        }
+    }
+    Ok(projects)
+}
+
+/// The newest inventory of each repository, read back digest-verified.
+pub async fn latest(state: &AppState, project: Uuid) -> AppResult<Vec<Inventory>> {
+    let rows = sqlx::query(
+        "SELECT DISTINCT ON (repo) object_ref FROM vocabulary_inventories WHERE project_id=$1 ORDER BY repo, scanned_at DESC",
+    )
+    .bind(project)
+    .fetch_all(&state.pool)
+    .await?;
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let storage = Storage::configured()?;
+    let mut found = Vec::new();
+    for row in rows {
+        let object: ObjectRef =
+            serde_json::from_value(row.get("object_ref")).map_err(anyhow::Error::from)?;
+        let bytes = storage.read(&object).await?;
+        found.push(serde_json::from_slice(&bytes).map_err(anyhow::Error::from)?);
+    }
+    Ok(found)
+}
+
+/// The previous inventory of a repository before `commit`, if any.
+pub async fn previous(
+    state: &AppState,
+    project: Uuid,
+    repo: &str,
+    commit: &str,
+) -> AppResult<Option<Inventory>> {
+    let row = sqlx::query(
+        "SELECT object_ref FROM vocabulary_inventories WHERE project_id=$1 AND repo=$2 AND commit_id<>$3 ORDER BY scanned_at DESC LIMIT 1",
+    )
+    .bind(project)
+    .bind(repo)
+    .bind(commit)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(row) = row else { return Ok(None) };
+    let object: ObjectRef =
+        serde_json::from_value(row.get("object_ref")).map_err(anyhow::Error::from)?;
+    let bytes = Storage::configured()?.read(&object).await?;
+    Ok(Some(
+        serde_json::from_slice(&bytes).map_err(anyhow::Error::from)?,
+    ))
+}
+
+/// How each written anchor fares against the newest inventories.
+pub fn resolve(inventories: &[Inventory], anchors: &[String]) -> Vec<Value> {
+    anchors
+        .iter()
+        .map(|written| match written.parse::<Anchor>() {
+            Err(_) => json!({"anchor":written,"resolution":"invalid"}),
+            Ok(anchor) if inventories.is_empty() => {
+                json!({"anchor":anchor.to_string(),"resolution":"unknown","detail":"No inventory has been scanned for this project."})
+            }
+            Ok(anchor) => match inventories
+                .iter()
+                .find(|i| i.resolve(&anchor) == Resolution::Resolved)
+            {
+                Some(found) => json!({"anchor":anchor.to_string(),"resolution":"resolved","repo":found.repo,"commit":found.commit}),
+                None => json!({"anchor":anchor.to_string(),"resolution":"dangling","commits":inventories.iter().map(|i| json!({"repo":i.repo,"commit":i.commit})).collect::<Vec<_>>()}),
+            },
+        })
+        .collect()
+}
+
+/// Receipts of the newest scans, for status.
+pub async fn receipts(state: &AppState, project: Uuid) -> AppResult<Vec<Value>> {
+    Ok(sqlx::query(
+        "SELECT DISTINCT ON (repo) repo,commit_id,anchors,incomplete,scanned_at FROM vocabulary_inventories WHERE project_id=$1 ORDER BY repo, scanned_at DESC",
+    )
+    .bind(project)
+    .fetch_all(&state.pool)
+    .await?
+    .into_iter()
+    .map(|r| json!({"repo":r.get::<String,_>("repo"),"commit":r.get::<String,_>("commit_id"),"anchors":r.get::<i64,_>("anchors"),"incomplete":r.get::<Vec<String>,_>("incomplete"),"scannedAt":r.get::<chrono::DateTime<chrono::Utc>,_>("scanned_at")}))
+    .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_github_tarball_reads_without_its_top_directory() {
+        let mut archive = tar::Builder::new(Vec::new());
+        for (path, body) in [
+            ("acme-app-abc123/src/brief.ts", "export class Brief {}"),
+            ("acme-app-abc123/README.md", "# App"),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(body.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            archive
+                .append_data(&mut header, path, body.as_bytes())
+                .unwrap();
+        }
+        let raw = archive.into_inner().unwrap();
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut gz, &raw).unwrap();
+        let tree = untar(&gz.finish().unwrap()).unwrap();
+        assert_eq!(
+            tree.files.keys().cloned().collect::<Vec<_>>(),
+            vec!["README.md".to_owned(), "src/brief.ts".to_owned()]
+        );
+        let scanned = inventory::scan("acme/app", "abc123", &tree, &inventory::default_scanners());
+        let resolved = resolve(
+            &[scanned],
+            &[
+                "code:src/brief.ts#Brief".into(),
+                "table:pitches".into(),
+                "nope".into(),
+            ],
+        );
+        assert_eq!(resolved[0]["resolution"], "resolved");
+        assert_eq!(resolved[1]["resolution"], "dangling");
+        assert_eq!(resolved[2]["resolution"], "invalid");
+    }
+
+    #[test]
+    fn a_local_checkout_has_a_content_commit() {
+        let dir = std::env::temp_dir().join(format!("vocab-walk-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/task.ts"), "export interface Task {}").unwrap();
+        let (first, tree) = walk(dir.to_str().unwrap()).unwrap();
+        assert!(first.starts_with("tree-") && tree.files.contains_key("src/task.ts"));
+        std::fs::write(
+            dir.join("src/task.ts"),
+            "export interface Task { done: boolean }",
+        )
+        .unwrap();
+        let (second, _) = walk(dir.to_str().unwrap()).unwrap();
+        assert_ne!(first, second);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

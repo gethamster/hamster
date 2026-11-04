@@ -126,11 +126,15 @@ pub async fn execute(
         &request,
     )
     .await?;
-    if input.action == "complete"
-        && let Some(receipt) = confirmed
-    {
-        return Ok(receipt);
-    }
+    let lease = match confirmed {
+        crate::integrations::operations::Reservation::Complete(receipt)
+            if input.action == "complete" =>
+        {
+            return Ok(receipt);
+        }
+        crate::integrations::operations::Reservation::Complete(_) => None,
+        crate::integrations::operations::Reservation::Held(lease) => Some(lease),
+    };
     let result = client
         .signals_diagnosis(
             &backend,
@@ -142,22 +146,18 @@ pub async fn execute(
         .await;
     // Keep lifecycle acknowledgements durable. Query receipts retain only their
     // evidence identity; raw telemetry remains in its retention-owned store.
-    if let Ok(value) = &result {
+    if let Some(lease) = &lease {
+        let recorded = result
+            .as_ref()
+            .ok()
+            .map(|value| Ok(recorded_receipt(&input.action, value)));
         crate::integrations::operations::finish(
             state,
             context.organization_id,
             context.actor_id,
             &input.operation_id,
-            &Ok(recorded_receipt(&input.action, value)),
-        )
-        .await?;
-    } else if confirmed.is_none() {
-        crate::integrations::operations::finish(
-            state,
-            context.organization_id,
-            context.actor_id,
-            &input.operation_id,
-            &result,
+            lease,
+            recorded.as_ref().unwrap_or(&result),
         )
         .await?;
     }
