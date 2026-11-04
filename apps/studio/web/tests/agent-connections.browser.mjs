@@ -104,18 +104,29 @@ try {
   await panel.getByRole('combobox', { name: 'Project', exact: true }).click();
   await page.getByRole('option', { name: session.projects[0].name, exact: true }).click();
   if ((process.env.STUDIO_AGENT_SCREENSHOT)) await page.screenshot({ path: (process.env.STUDIO_AGENT_SCREENSHOT).replace(/\.png$/, '-setup.png'), fullPage: true });
+  assert.equal(await panel.getByRole('button', { name: 'Create token', exact: true }).isDisabled(), true, 'A token needs a connection name.');
+  await panel.getByLabel('Name', { exact: true }).fill('Grok Bot');
   const createdPromise = page.waitForResponse(response => response.url().endsWith('/api/v1/agent-connections') && response.request().method() === 'POST');
   await panel.getByRole('button', { name: 'Create token', exact: true }).click();
   const created = await (await createdPromise).json();
   assert.equal(created.connection.status, 'pending');
   assert.equal(created.connection.projectId, selectedProject);
-  const firstToken = await panel.getByLabel('Access token', { exact: true }).inputValue();
+  assert.equal(created.connection.label, 'Grok Bot');
+  await panel.getByText('Authorization: Bearer <token>', { exact: true }).waitFor();
+  await panel.getByRole('button', { name: 'Copy token', exact: true }).waitFor();
+  const firstToken = created.token;
   assert.ok(firstToken.length > 20);
   assert.equal(await page.evaluate(secret => JSON.stringify({ local: { ...localStorage }, session: { ...sessionStorage } }).includes(secret), firstToken), false);
   await page.getByRole('button', { name: 'Close settings', exact: true }).click();
   await page.getByRole('button', { name: 'Connect your agent', exact: true }).click();
-  assert.equal(await panel.getByLabel('Access token', { exact: true }).count(), 0, 'Closing settings must discard the one-time token.');
+  assert.equal(await panel.getByRole('button', { name: 'Copy token', exact: true }).count(), 0, 'Closing settings must discard the one-time token.');
   await panel.getByText('Waiting for agent handshake', { exact: false }).first().waitFor();
+  const renamed = page.waitForResponse(response => response.url().endsWith(`/api/v1/agent-connections/${created.connection.id}`) && response.request().method() === 'PATCH');
+  await panel.getByRole('button', { name: 'Rename Grok Bot', exact: true }).click();
+  await panel.getByLabel('Connection name', { exact: true }).fill('Grok Bot (work)');
+  await panel.getByLabel('Connection name', { exact: true }).press('Enter');
+  assert.equal((await (await renamed).json()).connection.label, 'Grok Bot (work)');
+  await panel.getByText('Grok Bot (work)', { exact: true }).waitFor();
 
   const handshake = accessToken => context.request.post(initial.mcpUrl, {
     headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json, text/event-stream' },
@@ -130,7 +141,8 @@ try {
   const replacedPromise = page.waitForResponse(response => response.url().endsWith(`/${created.connection.id}/reconnect`) && response.request().method() === 'POST');
   await panel.getByRole('button', { name: 'Replace token', exact: true }).click();
   const replaced = await (await replacedPromise).json();
-  const secondToken = await panel.getByLabel('Access token', { exact: true }).inputValue();
+  await panel.getByRole('button', { name: 'Copy token', exact: true }).waitFor();
+  const secondToken = replaced.token;
   assert.ok(firstToken !== secondToken, 'Rotation must return a new credential.');
   assert.notEqual(created.connection.id, replaced.connection.id);
   assert.equal(replaced.connection.status, 'pending');
@@ -149,7 +161,7 @@ try {
   await page.getByRole('button', { name: 'Connect your agent', exact: true }).click();
   current = await (await context.request.get('/api/v1/agent-connections')).json();
   assert.equal(current.connections.find(connection => connection.id === replaced.connection.id).status, 'revoked');
-  assert.equal(await panel.getByLabel('Access token', { exact: true }).count(), 0);
+  assert.equal(await panel.getByRole('button', { name: 'Copy token', exact: true }).count(), 0);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('combobox', { name: 'Settings page', exact: true }).click();
   await page.getByRole('option', { name: 'Agents', exact: true }).click();
@@ -157,6 +169,6 @@ try {
   assert.equal(await panel.evaluate(element => element.scrollWidth > element.clientWidth), false, 'Mobile panel should not overflow horizontally.');
   if ((process.env.STUDIO_AGENT_SCREENSHOT)) await page.screenshot({ path: (process.env.STUDIO_AGENT_SCREENSHOT).replace(/\.png$/, '-mobile.png'), fullPage: true });
   assert.deepEqual(failures, []);
-  console.log(JSON.stringify({ ok: true, origin: base, checks: ['current settings preserved', 'real pending grant', 'MCP handshake', 'rotation', 'revocation', 'memory-only token', 'mobile layout'], identityEvidence: 'isolated smoke identity, not Google or native provider qualification' }));
+  console.log(JSON.stringify({ ok: true, origin: base, checks: ['current settings preserved', 'real pending grant', 'named and renamed', 'MCP handshake', 'rotation', 'revocation', 'memory-only token', 'mobile layout'], identityEvidence: 'isolated smoke identity, not Google or native provider qualification' }));
   }
 } finally { await context.close(); await browser.close(); }
