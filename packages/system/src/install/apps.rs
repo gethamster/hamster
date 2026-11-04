@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    fs, io,
+    fs,
+    io::{self, Write},
     net::{SocketAddr, TcpListener},
     os::unix::{
         fs::{OpenOptionsExt, PermissionsExt},
