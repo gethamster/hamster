@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
@@ -12,6 +14,8 @@ const errors=[];
 page.on('pageerror', error=>errors.push(error.message));
 const reply=(route,json,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(json)});
 const id='a'.repeat(64), commit='b'.repeat(40);
+const artifact=Buffer.from('fixture artifact');
+const digest=createHash('sha256').update(artifact).digest('hex');
 let configuration={mode:'disabled',revision:1,recipe:'release.json',platform:'linux/amd64',requiredChecks:['test'],source:{provider:'github',repositoryId:'example/app',branch:'main'}};
 const builds=[{id,state:'succeeded',source:{commit_sha:commit,tree_sha:'c'.repeat(40),branch_ref:'refs/heads/main'}}];
 await page.route('**/auth/session', route=>reply(route,{
@@ -21,7 +25,8 @@ await page.route('**/auth/session', route=>reply(route,{
 await page.route('**/api/v1/admin/organizations/org-1/projects/*/releases**', route=>{
  const path=new URL(route.request().url()).pathname;
  if(path.includes('/project-2/'))return reply(route,{available:false,configuration:null,builds:[]});
- if(path.includes('/builds/'))return reply(route,{build:builds[0],result:{outcome:{status:'succeeded',checks:[{name:'test',passed:true}],artifacts:[{name:'app.tar',size:32,sha256:'d'.repeat(64)}]}},publications:[{id:'publication',state:'failed',failure_code:'artifact_upload_failed'}]});
+ if(path.includes('/artifacts/'))return route.fulfill({status:200,headers:{'Content-Type':'application/octet-stream','Content-Disposition':'attachment','x-content-sha256':digest},body:artifact});
+ if(path.includes('/builds/'))return reply(route,{build:builds[0],result:{outcome:{status:'succeeded',checks:[{name:'test',passed:true}],artifacts:[{name:'app.tar',size:artifact.length,sha256:digest}]}},publications:[{id:'publication',state:'failed',failure_code:'artifact_upload_failed'}]});
  if(route.request().method()==='GET')return reply(route,{available:true,configuration,builds});
  assert.equal(route.request().headers()['x-studio-csrf'],'fixture');
  const input=route.request().postDataJSON();
@@ -45,6 +50,11 @@ try{
  await page.getByText('test: Passed',{exact:true}).waitFor();
  await page.getByText('Publication failed · artifact upload failed',{exact:true}).waitFor();
  assert.equal(await page.getByText('Build passed',{exact:true}).count(),1);
+ const received=page.waitForEvent('download');
+ await page.getByRole('link',{name:'app.tar',exact:true}).click();
+ const download=await received;
+ assert.equal(download.suggestedFilename(),'app.tar');
+ assert.deepEqual(await readFile(await download.path()),artifact);
  if(process.env.RELEASES_SCREENSHOT)await page.screenshot({path:process.env.RELEASES_SCREENSHOT});
  configuration.revision++;
  await page.getByLabel('Recipe',{exact:true}).fill('stale.json');
