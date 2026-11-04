@@ -25,15 +25,6 @@ export const jobsFor = (t) =>
     signoffs: [],
   };
 const withJobs = (t, patch) => ({ ...t, jobs: { ...jobsFor(t), ...patch } });
-export function createDraftArtifact(t) {
-  const jobs = jobsFor(t);
-  if (jobs.artifacts.length >= 30) throw new Error("This thread supports up to 30 custom artifacts.");
-  return withJobs(t, { artifacts: [...jobs.artifacts, {
-    id: `${t.id}:custom:${jobs.artifacts.length + 1}`, title: "Untitled", body: "",
-    document: { type: "doc", content: [{ type: "paragraph" }] },
-    approverId: "owner", status: "draft", reviews: [], at: new Date().toISOString(),
-  }] });
-}
 export function createArtifact(t, title, body, approverId, document) {
   const jobs = jobsFor(t);
   if (
