@@ -41,11 +41,28 @@ Secret names. Supply at installation:
   workspace. The template must have the independently qualified deny-all
   policy and resources. The backend never authors a weaker policy to launch.
 
+For new Foundry installations, configure the access service with separate normal
+and Docker-capable gateways. The existing `native.guestImage`, `workloadTemplate`
+and `workloadTemplateVersion` values are the normal enrollment pins; also supply
+`native.dockerGuestImage`, `native.dockerWorkloadTemplate` and
+`native.dockerWorkloadTemplateVersion` together from the same operator enrollment.
+New sessions then start on normal compute and request Docker promotion through
+that authenticated access service. The chart accepts no caller-selected gateway
+or driver settings. Omitting the complete Docker tuple preserves an existing
+single-runtime installation; it does not enable automatic promotion.
+
+With the tuple configured, the owner policy ConfigMap must also contain
+`standard-thread-minion.yaml` and `standard-team-workspace.yaml` from the same
+release, alongside the existing Docker policies. They retain filesystem and
+Landlock restrictions. If identity JSON files reference a private issuer CA,
+place its public PEM in the optional `runtime-identity` key `issuer-ca.pem`; each
+process copies it into its private identity directory with mode 0600.
+
 Use `helm template NAME distribution/tenant --namespace team-ID -f PRIVATE.json`
 before applying. Private values, live Secret resources, plan files, tokens,
 certificates, application databases and runtime transcripts never enter Git.
 
-Chart version 0.2.0 uses the same private identity-file contract as hosted
+Chart version 0.3.0 uses the same private identity-file contract as hosted
 provisioning. Configure these existing Secrets before installation:
 
 | Secret | Required content |

@@ -20,12 +20,13 @@ spec:
       initContainers:
         - name: runtime-identity-files
           image: {{ .Values.images.nginx | quote }}
-          command: [/bin/sh, -ec, "umask 077; cp -L /source/* /target/; cp -L /root-identity/service-key.json /target/service-key.json; chmod 600 /target/*"]
+          command: [/bin/sh, -ec, "umask 077; cp -L /source/* /target/; cp -L /root-identity/service-key.json /target/service-key.json; if [ -f /issuer-ca-source/issuer-ca.pem ]; then cp -L /issuer-ca-source/issuer-ca.pem /target/issuer-ca.pem; fi; chmod 600 /target/*"]
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {cpu: 100m, memory: 32Mi}}
           volumeMounts:
             - {name: runtime-identity-source, mountPath: /source, readOnly: true}
             - {name: runtime-identity, mountPath: /target}
+            - {name: issuer-ca-source, mountPath: /issuer-ca-source, readOnly: true}
             - {name: tenant-identity, mountPath: /root-identity, readOnly: true}
       containers:
         - name: studio
@@ -44,6 +45,9 @@ spec:
             - {name: STUDIO_SANDBOX_ACCESS_TENANT, value: {{ .Values.tenantId | quote }}}
             - {name: STUDIO_SANDBOX_ACCESS_URL, value: {{ .Values.native.sandboxEndpoint | quote }}}
             - {name: STUDIO_SANDBOX_ACCESS_CA_FILE, value: /etc/platform/ca.crt}
+            {{- if .Values.native.dockerGuestImage }}
+            - {name: SYSTEM_SANDBOX_RUNTIME_MODE, value: dual}
+            {{- end }}
             - {name: SYSTEM_SERVICE_IDENTITY_FILE, value: /run/system-identity/studio.json}
             - {name: STUDIO_ZITADEL_SERVICE_KEY_FILE, value: /run/system-identity/service-key.json}
           readinessProbe: {httpGet: {path: /healthz, port: app}}
@@ -65,6 +69,12 @@ spec:
             - {name: edge-config, mountPath: /etc/nginx/platform.conf, subPath: nginx.conf, readOnly: true}
             - {name: studio-tls, mountPath: /etc/studio-tls, readOnly: true}
       volumes:
+        - name: issuer-ca-source
+          secret:
+            secretName: {{ .Values.secrets.runtimeIdentity | quote }}
+            optional: true
+            defaultMode: 0444
+            items: [{key: issuer-ca.pem, path: issuer-ca.pem}]
         - name: runtime-identity-source
           secret:
             secretName: {{ .Values.secrets.runtimeIdentity | quote }}
@@ -113,12 +123,13 @@ spec:
       initContainers:
         - name: runtime-identity-files
           image: {{ .Values.images.nginx | quote }}
-          command: [/bin/sh, -ec, "umask 077; cp -L /source/* /target/; chmod 600 /target/*"]
+          command: [/bin/sh, -ec, "umask 077; cp -L /source/* /target/; if [ -f /issuer-ca-source/issuer-ca.pem ]; then cp -L /issuer-ca-source/issuer-ca.pem /target/issuer-ca.pem; fi; chmod 600 /target/*"]
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {cpu: 100m, memory: 32Mi}}
           volumeMounts:
             - {name: runtime-identity-source, mountPath: /source, readOnly: true}
             - {name: runtime-identity, mountPath: /target}
+            - {name: issuer-ca-source, mountPath: /issuer-ca-source, readOnly: true}
       containers:
         - name: native-agent
           image: {{ .Values.images.agent | quote }}
@@ -139,6 +150,11 @@ spec:
             - {name: SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE, value: {{ .Values.native.workloadTemplate | quote }}}
             - {name: SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE_VERSION, value: {{ .Values.native.workloadTemplateVersion | quote }}}
             - {name: SYSTEM_AGENT_OPENSHELL_IMAGE, value: {{ .Values.native.guestImage | quote }}}
+            {{- if .Values.native.dockerGuestImage }}
+            - {name: SYSTEM_AGENT_OPENSHELL_DOCKER_IMAGE, value: {{ .Values.native.dockerGuestImage | quote }}}
+            - {name: SYSTEM_AGENT_OPENSHELL_DOCKER_WORKLOAD_TEMPLATE, value: {{ .Values.native.dockerWorkloadTemplate | quote }}}
+            - {name: SYSTEM_AGENT_OPENSHELL_DOCKER_WORKLOAD_TEMPLATE_VERSION, value: {{ .Values.native.dockerWorkloadTemplateVersion | quote }}}
+            {{- end }}
             - {name: SYSTEM_AGENT_OPENSHELL_CA_FILE, value: /etc/platform/ca.crt}
           readinessProbe: {httpGet: {path: /eve/v1/health, port: http}}
           livenessProbe: {httpGet: {path: /eve/v1/health, port: http}, initialDelaySeconds: 60}
@@ -149,6 +165,12 @@ spec:
             - {name: temporary, mountPath: /tmp}
             - {name: platform-ca, mountPath: /etc/platform, readOnly: true}
       volumes:
+        - name: issuer-ca-source
+          secret:
+            secretName: {{ .Values.secrets.runtimeIdentity | quote }}
+            optional: true
+            defaultMode: 0444
+            items: [{key: issuer-ca.pem, path: issuer-ca.pem}]
         - name: runtime-identity-source
           secret:
             secretName: {{ .Values.secrets.runtimeIdentity | quote }}
@@ -193,12 +215,13 @@ spec:
       initContainers:
         - name: owner-files
           image: {{ .Values.images.nginx | quote }}
-          command: [/bin/sh, -ec, "umask 077; cp -L /source/* /target/; chmod 600 /target/*; mkdir -p /data/owner; cp -L /execution/execution.json /data/owner/execution.json; chmod 600 /data/owner/execution.json"]
+          command: [/bin/sh, -ec, "umask 077; cp -L /source/* /target/; if [ -f /issuer-ca-source/issuer-ca.pem ]; then cp -L /issuer-ca-source/issuer-ca.pem /target/issuer-ca.pem; fi; chmod 600 /target/*; mkdir -p /data/owner; cp -L /execution/execution.json /data/owner/execution.json; chmod 600 /data/owner/execution.json"]
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {cpu: 100m, memory: 32Mi}}
           volumeMounts:
             - {name: owner-identity-source, mountPath: /source, readOnly: true}
             - {name: owner-identity, mountPath: /target}
+            - {name: issuer-ca-source, mountPath: /issuer-ca-source, readOnly: true}
             - {name: owner-execution, mountPath: /execution, readOnly: true}
             - {name: data, mountPath: /data}
       containers:
@@ -220,6 +243,12 @@ spec:
             - /etc/owner-policies/thread-minion.yaml
             - --workspace-policy
             - /etc/owner-policies/team-workspace.yaml
+            {{- if .Values.native.dockerGuestImage }}
+            - --standard-policy
+            - /etc/owner-policies/standard-thread-minion.yaml
+            - --standard-workspace-policy
+            - /etc/owner-policies/standard-team-workspace.yaml
+            {{- end }}
             {{- with .Values.owner.modelProvider }}
             - --model-provider
             - {{ . | quote }}
@@ -240,6 +269,12 @@ spec:
             - {name: platform-ca, mountPath: /etc/platform, readOnly: true}
             - {name: owner-policies, mountPath: /etc/owner-policies, readOnly: true}
       volumes:
+        - name: issuer-ca-source
+          secret:
+            secretName: {{ .Values.secrets.runtimeIdentity | quote }}
+            optional: true
+            defaultMode: 0444
+            items: [{key: issuer-ca.pem, path: issuer-ca.pem}]
         - name: owner-identity-source
           secret:
             secretName: {{ .Values.secrets.runtimeIdentity | quote }}
