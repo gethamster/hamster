@@ -2,3 +2,8 @@
 members = ["packages/system", "packages/identity", "packages/provider-library"]
 exclude = ["apps/studio/server", "apps/agent", "examples/local-projects/hello", "examples/local-projects/calculator", "examples/local-projects/notes"]
 resolver = "3"
+
+# `cargo dev` fingerprints the sandbox image sources (Adam + apps/agent) with SHA-256
+# on every start; unoptimized it took ~3 s per image.
+[profile.dev.package.sha2]
+opt-level = 3

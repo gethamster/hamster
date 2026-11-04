@@ -264,14 +264,13 @@ fn hash_tree(hasher: &mut Sha256, root: &Path, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// A digest of everything the image build can read: the Dockerfile, its allowlist of
+/// A hash of everything the image build can read: the Dockerfile, its allowlist of
 /// System paths (`!path` lines in Dockerfile.dockerignore), the Adam override and the
-/// Adam source.
-fn fingerprint(layout: &Layout, adam: &Path, target: &str) -> Result<String> {
+/// Adam source. Both targets share it, so it is computed once; see `fingerprint`.
+fn sources(layout: &Layout, adam: &Path) -> Result<Sha256> {
     let recipe = layout.system.join(RECIPE);
     let ignore = fs::read_to_string(recipe.join("Dockerfile.dockerignore"))?;
     let mut hasher = Sha256::new();
-    hasher.update(target.as_bytes());
     hasher.update(super::stack::MODEL.as_bytes());
     hasher.update(fs::read(recipe.join("Dockerfile"))?);
     hasher.update(ignore.as_bytes());
@@ -290,17 +289,32 @@ fn fingerprint(layout: &Layout, adam: &Path, target: &str) -> Result<String> {
     }
     hasher.update(b"adam\0");
     hash_tree(&mut hasher, adam, adam)?;
-    Ok(hasher
+    Ok(hasher)
+}
+
+/// The digest one image target is recorded under: the shared sources plus the target.
+fn fingerprint(sources: &Sha256, target: &str) -> String {
+    let mut hasher = sources.clone();
+    hasher.update(b"target\0");
+    hasher.update(target.as_bytes());
+    hasher
         .finalize()
         .iter()
         .map(|b| format!("{b:02x}"))
-        .collect())
+        .collect()
 }
 
 /// Builds a sandbox image from the System checkout, with Adam's source as the named
 /// `adam` context (filtered by Adam's own .dockerignore).
-fn image(layout: &Layout, adam: &Path, what: &str, folder: &str, tag: &str) -> Result<String> {
-    let digest = fingerprint(layout, adam, folder)?;
+fn image(
+    layout: &Layout,
+    adam: &Path,
+    sources: &Sha256,
+    what: &str,
+    folder: &str,
+    tag: &str,
+) -> Result<String> {
+    let digest = fingerprint(sources, folder);
     let recipe = layout.system.join(RECIPE);
     let record = layout.path(&format!("build/{folder}.image"));
     if let Some((recorded, id)) = fs::read_to_string(&record)
@@ -326,6 +340,7 @@ fn image(layout: &Layout, adam: &Path, what: &str, folder: &str, tag: &str) -> R
         .args(["--build-arg", "SOURCE=checkout"])
         .args(["--build-arg", "MODEL_PROVIDER=vertex"])
         .args(["--build-arg", &format!("MODEL_ID={}", super::stack::MODEL)])
+        .args(["--build-arg", "CARGO_INCREMENTAL=1"])
         .arg("--build-context")
         .arg(format!("override={}", layout.path("build/image").display()))
         .arg("--build-context")
@@ -441,46 +456,46 @@ pub fn minion_image(layout: &Layout) -> Result<String> {
 
 pub fn all(layout: &Layout) -> Result<Artifacts> {
     let system = &layout.system;
-    cargo(
-        layout,
-        "Build Studio API",
-        &system.join("apps/studio/server/Cargo.toml"),
-        &["--example", "local_team"],
-    )?;
-    cargo(
-        layout,
-        "Build sandbox access",
-        &system.join("packages/sandbox-access/Cargo.toml"),
-        &[],
-    )?;
     let adam = Adam::resolve(layout)?;
     match &adam {
         Adam::Pinned(root) => eprintln!("==> Adam: pinned revision ({})", root.display()),
         Adam::Local(root) => eprintln!("==> Adam: local checkout {}", root.display()),
     }
-    chief(layout, &adam)?;
     private_dir(&layout.path("build/image"))?;
     private_file(
         &layout.path("build/image/adam-override.toml"),
         render_override(&adam_crates(adam.root())?, "/src/adam").as_bytes(),
     )?;
-    let tag = |folder: &str| format!("{}/{folder}:latest", slot().gateway());
-    let minion_image = image(
-        layout,
-        adam.root(),
-        "Build thread minion image",
-        "thread-minion",
-        &tag("thread-minion"),
-    )?;
-    let workspace_image = image(
-        layout,
-        adam.root(),
-        "Build team workspace image",
-        "team-workspace",
-        &tag("team-workspace"),
-    )?;
-    base_image(layout)?;
-    render_policies(layout)?;
+    // The three host builds use separate target directories and the images build in
+    // Docker, so they run side by side: their single-threaded tails (the last crate,
+    // linking) overlap instead of adding up. Their progress output interleaves.
+    let (images, host) = std::thread::scope(|scope| {
+        let studio = scope.spawn(|| {
+            cargo(
+                layout,
+                "Build Studio API",
+                &system.join("apps/studio/server/Cargo.toml"),
+                &["--example", "local_team"],
+            )
+        });
+        let access = scope.spawn(|| {
+            cargo(
+                layout,
+                "Build sandbox access",
+                &system.join("packages/sandbox-access/Cargo.toml"),
+                &[],
+            )
+        });
+        let chief = scope.spawn(|| chief(layout, &adam));
+        let images = scope.spawn(|| images(layout, &adam));
+        let host = [studio, access, chief]
+            .into_iter()
+            .map(joined)
+            .collect::<Result<Vec<()>>>();
+        (joined(images), host)
+    });
+    host?;
+    let (minion_image, workspace_image) = images?;
     Ok(Artifacts {
         studio: system.join("apps/studio/server/target/debug/examples/local_team"),
         agent: system.join("apps/agent/target/debug/system-agent"),
@@ -488,6 +503,38 @@ pub fn all(layout: &Layout) -> Result<Artifacts> {
         minion_image,
         workspace_image,
     })
+}
+
+fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> {
+    handle
+        .join()
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("a build step panicked")))
+}
+
+/// The thread and team environment images, the sandbox base image and the policies.
+fn images(layout: &Layout, adam: &Adam) -> Result<(String, String)> {
+    let tag = |folder: &str| format!("{}/{folder}:latest", slot().gateway());
+    let sources = sources(layout, adam.root())?;
+    // The workspace image reuses the minion image's builder layers, so these run in order.
+    let minion_image = image(
+        layout,
+        adam.root(),
+        &sources,
+        "Build thread minion image",
+        "thread-minion",
+        &tag("thread-minion"),
+    )?;
+    let workspace_image = image(
+        layout,
+        adam.root(),
+        &sources,
+        "Build team workspace image",
+        "team-workspace",
+        &tag("team-workspace"),
+    )?;
+    base_image(layout)?;
+    render_policies(layout)?;
+    Ok((minion_image, workspace_image))
 }
 
 #[cfg(test)]

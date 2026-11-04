@@ -40,6 +40,9 @@ FROM source-${SOURCE} AS source
 FROM source AS builder
 ARG MODEL_PROVIDER
 ARG MODEL_ID
+# `cargo dev` passes 1: an edit then recompiles System's crates in ~15 s instead of ~50 s.
+# Releases keep Cargo's release default (0).
+ARG CARGO_INCREMENTAL=0
 RUN test -n "$MODEL_PROVIDER" && test -n "$MODEL_ID"
 # Not --locked: a checkout build patches only Adam's lockfile entries to the copied source.
 RUN --mount=type=cache,id=system-environment-registry,target=/usr/local/cargo/registry \
@@ -108,24 +111,32 @@ RUN set -eu; \
     rm /tmp/cursor.tgz; \
     cd /tools && sha256sum cursor-agent/cursor-agent cursor-agent/node cursor-agent/index.js >> tools.sha256
 
-FROM nvcr.io/nvidia/base/ubuntu@sha256:d9461f428eea54e553add3a5158a0f245c6e1ea73efc59fff8e98e3d4a38e378 AS environment
+FROM nvcr.io/nvidia/base/ubuntu@sha256:d9461f428eea54e553add3a5158a0f245c6e1ea73efc59fff8e98e3d4a38e378 AS os
+
+# The files both environments share, gathered so each target installs its OS packages
+# before copying them: a source edit then leaves the package layer cached.
+FROM scratch AS shared
 COPY --from=builder /out/system-agent /usr/local/bin/system-agent
 COPY --from=builder /out/source.sha256 /out/binary.sha256 /out/model.env /usr/local/share/system-minion/
 COPY --from=builder /out/entry.sh /usr/local/bin/system-minion-entry
 COPY --from=tools /tools/rg /usr/local/bin/rg
 COPY --from=tools /tools/tools.sha256 /usr/local/share/system-minion/tools.sha256
+
+FROM os AS team-workspace
+COPY --from=shared / /
 WORKDIR /sandbox
 CMD ["/bin/sleep", "infinity"]
-
-FROM environment AS team-workspace
 COPY --from=builder --chown=1000:1000 /out/discovery/.adam/ /sandbox/.adam/
 
-FROM environment AS thread-minion
+FROM os AS thread-minion
 # git clones and pushes the project's GitHub repositories; gh opens pull requests.
 # Both reach GitHub only with credential placeholders the gateway substitutes.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates git gh \
  && rm -rf /var/lib/apt/lists/*
+COPY --from=shared / /
+WORKDIR /sandbox
+CMD ["/bin/sleep", "infinity"]
 COPY --from=builder /out/adam-openshell-file /usr/local/bin/adam-openshell-file
 COPY --from=builder --chown=1000:1000 /out/delivery/.adam/ /sandbox/.adam/
 COPY --from=tools /tools/claude /tools/codex /tools/codex-code-mode-host /tools/node /usr/local/bin/

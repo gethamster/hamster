@@ -91,7 +91,7 @@ fn add_project_placements(layout: &Layout, config: &mut serde_json::Value) -> Re
 }
 
 /// A Google ID token for the dev provisioner, minted by the developer's gcloud sign-in.
-fn provisioner_token() -> Result<String> {
+pub fn provisioner_token() -> Result<String> {
     let output = Command::new("gcloud")
         .args(["auth", "print-identity-token", "--include-email"])
         .arg(format!("--impersonate-service-account={}", provisioner()))
@@ -115,7 +115,7 @@ fn provisioner_token() -> Result<String> {
 
 /// Enrolls the local tenant: its workspace, the runtime, sandbox-owner and Studio
 /// principals, and their gateway memberships. Retrying is idempotent.
-pub fn enroll() -> Result<()> {
+pub fn enroll(token: &str) -> Result<()> {
     let runtime = identity("SYSTEM_RUNTIME_IDENTITY_FILE")?;
     let owner = identity("SYSTEM_OWNER_IDENTITY_FILE")?;
     let studio = identity("SYSTEM_STUDIO_IDENTITY_FILE")?;
@@ -137,7 +137,7 @@ pub fn enroll() -> Result<()> {
             origin(),
             slot().tenant()
         ))
-        .bearer_auth(provisioner_token()?)
+        .bearer_auth(token)
         .json(&body)
         .send()?;
     let status = response.status();
