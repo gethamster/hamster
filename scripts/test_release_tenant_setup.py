@@ -85,7 +85,7 @@ class SetupTests(unittest.TestCase):
             value['metadata'].update(uid=str(uuid.uuid4()), resourceVersion='1')
             self.objects['networkpolicy', value['metadata']['name']] = value
             return json.dumps(value).encode()
-        verb = 'patch' if 'patch' in command else 'get' 
+        verb = 'patch' if 'patch' in command else 'get'
         offset = command.index(verb)
         key = tuple(command[offset+1:offset+3])
         if verb == 'patch':
