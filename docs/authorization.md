@@ -110,6 +110,16 @@ sandbox. Delivery has no memory capabilities. See the
 [private memory runbook](private-memory.md) and
 [ADR 0011](adr/0011-private-memory-and-dreaming.md).
 
+Project vocabulary (ADR 0012) learns from a person's own human-typed messages in
+project threads and in their own Chief sessions, from code Studio fetched itself, and
+from names delivery reports. Private messages are read only by a vocabulary run in
+their author's own isolated, confined conversation, and leave it only as names and a
+short definition cited by opaque reference; a new name only private messages use waits
+until shared material uses it. Learned changes are accepted by the `System vocabulary`
+principal and only for `type: term` files; terms never carry rules, which keep human
+acceptance. Undo, Not a term and Correct need knowledge edit permission on the project;
+pausing learning needs approve. See the [vocabulary runbook](product-vocabulary.md).
+
 ## Hosted issuer federation
 
 Hosted tenants retain their separate Zitadel instances. The System OpenShell

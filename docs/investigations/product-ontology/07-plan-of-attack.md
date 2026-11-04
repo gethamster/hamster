@@ -68,6 +68,32 @@ into two PRs, though, so it is listed only as a fallback.
   this PR. They are thread structure, not artifact types. Taking their display labels from seed
   terms is a later, separate change.
 
+### Implementation notes: where the build differs from the plan
+
+Recorded while building, each for a concrete reason:
+
+- **Migration number.** `0081` and `0082` were taken on `main` before this PR, so the single
+  migration is `0083_product_vocabulary.sql`.
+- **Vocabulary runs have their own table.** Squawk bans dropping `NOT NULL` on
+  `memory_dream_runs.owner_id`, so project runs live in `vocabulary_runs`. The engine is still
+  shared: the same loop, claim, lease, dispatch, confinement and whole-batch verification.
+- **No System user in the migration.** Identity treats "no users and no organizations" as a
+  fresh install. The `System vocabulary` principal is created on the first automatic
+  acceptance instead, which is always after an organization exists.
+- **Terms keep their stable ID.** A learned or corrected change publishes a new revision of the
+  same file, with a System vocabulary receipt and a feed entry. It does not supersede it with a
+  new file. Undo restores the exact earlier revision, and links to a term never break.
+- **Recall keeps #520's knowledge citations.** #520 fixed knowledge recall on `main` while
+  this was planned, so the vocabulary glossary is added before the citations rather than
+  replacing them.
+- **A local code source.** Besides GitHub repositories, an operator can approve a local
+  checkout per project (`STUDIO_VOCABULARY_SOURCES_JSON`). A `cargo dev` stack has no GitHub
+  repository, and this mirrors `STUDIO_RESEARCH_SOURCES_JSON`.
+- **Private-only names are held, not refused.** A name only private messages support waits
+  for shared corroboration without rejecting the rest of its run's batch.
+- **One project run at a time.** Vocabulary runs have their own cap of one,
+  installation-wide, so private dreaming always keeps its two slots.
+
 ## 2. How the existing systems change, in summary
 
 | System | Before | After |
