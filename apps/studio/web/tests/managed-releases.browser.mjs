@@ -43,7 +43,7 @@ try{
  assert.deepEqual(configuration.requiredChecks,['test','lint']);
  await page.getByText('Build details',{exact:true}).click();
  await page.getByText('test: Passed',{exact:true}).waitFor();
- await page.getByText('Publication: failed (artifact_upload_failed)',{exact:true}).waitFor();
+ await page.getByText('Publication failed · artifact upload failed',{exact:true}).waitFor();
  assert.equal(await page.getByText('Build passed',{exact:true}).count(),1);
  if(process.env.RELEASES_SCREENSHOT)await page.screenshot({path:process.env.RELEASES_SCREENSHOT});
  configuration.revision++;
@@ -53,6 +53,7 @@ try{
  assert.equal(configuration.recipe,'ci/release.json');
  await page.getByRole('button',{name:'Refresh',exact:true}).click();
  await page.waitForFunction(()=>[...document.querySelectorAll('input')].some(input=>input.value==='ci/release.json'));
+ await page.getByText('test: Passed',{exact:true}).waitFor();
  await page.setViewportSize({width:390,height:844});
  await page.getByRole('heading',{name:'Releases',exact:true}).waitFor();
  if(process.env.RELEASES_NARROW_SCREENSHOT)await page.screenshot({path:process.env.RELEASES_NARROW_SCREENSHOT});

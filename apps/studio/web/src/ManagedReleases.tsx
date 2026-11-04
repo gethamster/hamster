@@ -52,7 +52,10 @@ function ProjectReleases({ orgId, projectId }: { orgId: string; projectId: strin
   async function refresh() {
     if (busy) return;
     setBusy(true); setError(''); setNotice('');
-    try { const value = await loadReleases(orgId, projectId); if (alive.current) { accept(value); setDetails({}); } }
+    try {
+      const [value, refreshed] = await Promise.all([loadReleases(orgId, projectId), Promise.all(Object.keys(details).map(async id => [id, await loadBuildDetails(orgId, projectId, id)] as const))]);
+      if (alive.current) { accept(value); setDetails(Object.fromEntries(refreshed)); }
+    }
     catch (failure) { if (alive.current) setError((failure as Error).message); }
     finally { if (alive.current) setBusy(false); }
   }
@@ -96,8 +99,8 @@ function ProjectReleases({ orgId, projectId }: { orgId: string; projectId: strin
             {details[build.id].result?.outcome.checks?.map(check => <p key={check.name}>{check.name}: {check.passed ? 'Passed' : 'Failed'}</p>)}
             {details[build.id].result?.outcome.code && <p>Failure: {details[build.id].result?.outcome.code}</p>}
             {details[build.id].result?.outcome.artifacts?.map(artifact => <p key={artifact.name}>{artifact.name} · {artifact.size.toLocaleString()} bytes</p>)}
-            {details[build.id].publications.map(publication => <p key={publication.id}>Publication: {publication.state}{publication.failure_code ? ` (${publication.failure_code})` : ''}</p>)}
-          </div> : <p className="mt-2 text-sm text-muted-foreground">Loading details…</p>}
+            {details[build.id].publications.map(publication => <p key={publication.id}>Publication {publication.state}{publication.failure_code ? ` · ${publication.failure_code.replaceAll('_', ' ')}` : ''}</p>)}
+          </div> : <p role="status" className="mt-2 text-sm text-muted-foreground">Loading details…</p>}
         </details>
       </DetailRow>)}</DividedList>
     </>}
