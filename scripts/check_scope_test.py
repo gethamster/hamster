@@ -15,6 +15,7 @@ class CheckScopeTest(unittest.TestCase):
         self.assertEqual(selected, {'studio_runtime'})
         self.assertFalse(flags['release_tools'])
         self.assertTrue(flags['application'])
+        self.assertFalse(flags['bridge'])
 
     def test_studio_server_runs_runtime_and_database(self):
         selected, _ = jobs([
@@ -48,6 +49,9 @@ class CheckScopeTest(unittest.TestCase):
         self.assertEqual(broker, {'model_broker'})
         preview, _ = jobs(['packages/sandbox-preview/src/routes.rs'])
         self.assertEqual(preview, {'system_runtime'})
+        bridge, flags = jobs(['delivery/bridge/main.go'])
+        self.assertEqual(bridge, {'system_runtime'})
+        self.assertTrue(flags['bridge'])
 
     def test_shared_crates_reach_their_dependents(self):
         identity, _ = jobs(['packages/identity/src/lib.rs'])
@@ -67,6 +71,7 @@ class CheckScopeTest(unittest.TestCase):
             selected, flags = jobs([path])
             self.assertEqual(selected, set(check_scope.JOBS), path)
             self.assertFalse(flags['release_tools'])
+            self.assertEqual(flags['bridge'], path in check_scope.BRIDGE_SHARED)
 
     def test_docs_and_other_workflows_skip_application_jobs(self):
         selected, flags = jobs([
@@ -79,6 +84,7 @@ class CheckScopeTest(unittest.TestCase):
         self.assertEqual(selected, set())
         self.assertFalse(flags['application'])
         self.assertFalse(flags['release_tools'])
+        self.assertFalse(flags['bridge'])
 
     def test_release_tooling_paths_do_not_imply_every_job(self):
         selected, flags = jobs(['.github/workflows/release-tracks.yml'])
@@ -113,10 +119,12 @@ class CheckScopeTest(unittest.TestCase):
         selected, flags = jobs(['docs/releases.md'], event='workflow_dispatch')
         self.assertEqual(selected, set(check_scope.JOBS))
         self.assertFalse(flags['release_tools'])
+        self.assertTrue(flags['bridge'])
 
     def test_missing_base_is_conservative(self):
-        selected, _ = jobs(['apps/agent/src/lib.rs'], base='0' * 40)
+        selected, flags = jobs(['apps/agent/src/lib.rs'], base='0' * 40)
         self.assertEqual(selected, set(check_scope.JOBS))
+        self.assertTrue(flags['bridge'])
 
 
 if __name__ == '__main__':

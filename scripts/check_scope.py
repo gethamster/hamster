@@ -57,6 +57,12 @@ SHARED = frozenset({
     'rust-toolchain.toml',
 })
 
+BRIDGE_SHARED = frozenset({
+    '.github/workflows/check.yml',
+    'scripts/check_scope.py',
+    'scripts/check_scope_test.py',
+})
+
 SYSTEM_TREES = (
     'packages/system',
     'apps/cli',
@@ -146,6 +152,7 @@ def classify(paths, event_name, base_sha):
     """Return job flags. Manual runs and an unknown base run every application job."""
     full = event_name == 'workflow_dispatch' or zero_sha(base_sha)
     flags = {job: full for job in JOBS}
+    flags['bridge'] = full
     release_tools = False
     for path in paths:
         if not path:
@@ -154,6 +161,8 @@ def classify(paths, event_name, base_sha):
             release_tools = True
         if full or path in RELEASE_PATHS or ignored(path):
             continue
+        if under(path, 'delivery/bridge') or path in BRIDGE_SHARED:
+            flags['bridge'] = True
         jobs = affected(path)
         if not jobs:
             jobs = set(JOBS)
