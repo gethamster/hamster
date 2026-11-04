@@ -4,8 +4,10 @@ mod config;
 pub use config::{Provider, RepositoryBinding};
 mod bindings;
 mod github;
+mod github_observer;
 mod our_git;
 mod providers;
+mod revisions;
 mod selection;
 mod status;
 pub(crate) use bindings::thread_repositories;
@@ -19,6 +21,14 @@ use axum::{
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route(
+            "/api/v1/admin/organizations/{org}/projects/{project}/source/github/refresh",
+            post(github_observer::refresh),
+        )
+        .route(
+            "/api/v1/admin/organizations/{org}/projects/{project}/source/merged-revisions",
+            get(revisions::recent),
+        )
         .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/source",
             get(status::get),

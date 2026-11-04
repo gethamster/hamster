@@ -65,15 +65,15 @@ pub enum Outcome {
 }
 
 /// What a delivery with retries came to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Delivery {
     Delivered,
     /// 410: drop whatever routes events to this receiver.
     Gone,
     /// 413: drop this event only.
     TooLarge,
-    /// Every attempt failed or the request could not be sent safely.
-    Failed,
+    /// Every attempt failed or the request could not be sent safely; the last attempt's error.
+    Failed(String),
 }
 
 /// Which callback addresses may be contacted. Production is always [`AddressPolicy::Public`].
@@ -206,16 +206,20 @@ impl Sender {
             return Delivery::TooLarge;
         }
         let waits = std::iter::once(Duration::ZERO).chain(self.retry_waits);
+        let mut last = String::from("no attempt was made");
         for (attempt, wait) in waits.enumerate() {
             tokio::time::sleep(wait).await;
             match self.post(url, id, secret, headers, body).await {
                 Ok(Outcome::Delivered(_)) => return Delivery::Delivered,
                 Ok(Outcome::Rejected(410)) => return Delivery::Gone,
                 Ok(Outcome::Rejected(_)) => return Delivery::TooLarge,
-                Err(error) => tracing::warn!(id, attempt, %error, "webhook delivery failed"),
+                Err(error) => {
+                    tracing::warn!(id, attempt, %error, "webhook delivery failed");
+                    last = error.to_string();
+                }
             }
         }
-        Delivery::Failed
+        Delivery::Failed(last)
     }
 
     async fn vetted_address(&self, host: &str, port: u16) -> Result<SocketAddr> {

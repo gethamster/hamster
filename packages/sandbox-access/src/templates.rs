@@ -11,6 +11,52 @@ use tonic::transport::Channel;
 
 pub(crate) const NAME: &str = "system-agent";
 
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+pub(crate) struct OwnerWorkload {
+    pub sandbox_image: String,
+    pub workload_template: String,
+    pub workload_template_version: String,
+}
+impl OwnerWorkload {
+    pub(crate) fn new(placement: crate::config::Placement<'_>, version: String) -> Self {
+        Self {
+            sandbox_image: placement.image.into(),
+            workload_template: placement.template.into(),
+            workload_template_version: version,
+        }
+    }
+}
+
+pub(crate) async fn inspect_owners(
+    client: &mut open_shell_client::OpenShellClient<Channel>,
+    binding: &Binding,
+    config: &crate::config::Config,
+) -> Result<Vec<OwnerWorkload>, ApiError> {
+    let mut owners = Vec::new();
+    for placement in config.placements().filter(|p| {
+        config
+            .owner_placements
+            .iter()
+            .any(|owner| owner.template == p.template)
+    }) {
+        let template = get_named(client, binding, placement.template)
+            .await?
+            .ok_or(ApiError(StatusCode::CONFLICT, "template_missing"))?;
+        let target = configured_target(
+            config,
+            binding,
+            placement.template,
+            placement.image,
+            placement.resources,
+        );
+        owners.push(OwnerWorkload::new(
+            placement,
+            verify_target(&template, binding, &target)?,
+        ));
+    }
+    Ok(owners)
+}
+
 #[cfg(test)]
 fn expected(
     binding: &Binding,

@@ -266,6 +266,30 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
             .to_string()
             .contains("opaque-credential-reference")
     );
+    assert_eq!(
+        json!(build_snapshot(&mut conn, project, "production").await?),
+        json!({"BUILD_ONLY":"not-for-delivery","OVERRIDDEN":"build-only"})
+    );
+    assert!(
+        build_snapshot(&mut conn, other_project, "production")
+            .await?
+            .is_empty()
+    );
+    sqlx::query("INSERT INTO project_variables(project_id,environment,name,kind,value,consumers) VALUES($1,'production','BUILD_ONLY','variable','hidden',ARRAY['delivery'])")
+        .bind(project).execute(&mut *conn).await?;
+    assert_eq!(
+        json!(build_snapshot(&mut conn, project, "production").await?),
+        json!({"OVERRIDDEN":"build-only"})
+    );
+    assert_eq!(
+        json!(build_snapshot(&mut conn, project, "another").await?),
+        json!({"BUILD_ONLY":"not-for-delivery"})
+    );
+    sqlx::query("UPDATE project_variables SET consumers=ARRAY['build'] WHERE project_id=$1 AND kind='secret'").bind(project).execute(&mut *conn).await?;
+    assert!(matches!(
+        build_snapshot(&mut conn, project, "").await,
+        Err(AppError::Unavailable(_))
+    ));
     sqlx::query("UPDATE project_variables SET consumers=ARRAY['delivery'] WHERE project_id=$1 AND kind='secret'").bind(project).execute(&mut *conn).await?;
     assert!(matches!(
         delivery_snapshot(&mut conn, project, "").await,

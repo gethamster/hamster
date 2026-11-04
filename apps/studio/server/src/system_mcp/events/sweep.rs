@@ -4,7 +4,7 @@
 //! request path never waits on it; deliveries run on their own tasks.
 use super::{
     DISCOVERY_UPDATED, OFFERS, SUBSCRIPTION_HEADER, THREAD_UPDATED, event_id,
-    observe::{InvocationKey, ThreadKey, invocation_payload, thread_payload},
+    observe::{InvocationKey, ThreadKey, guide, invocation_payload, thread_payload},
     scoped,
     store::{self, Subscription},
 };
@@ -25,6 +25,9 @@ pub const INTERVAL: Duration = Duration::from_secs(5);
 /// Rows committed late can carry an earlier timestamp; look back this far each sweep.
 /// Recorded observations keep the overlap from repeating an event.
 const OVERLAP: chrono::Duration = chrono::Duration::seconds(30);
+/// At most one progress event per resource this often; a newer report replaces a held one.
+// ponytail: a report held back when the sweep passes it is superseded by the next change.
+const PROGRESS_GAP: chrono::Duration = chrono::Duration::seconds(30);
 
 /// How one event's observed state is compared and delivered.
 trait Observed: Serialize + DeserializeOwned {
@@ -164,6 +167,9 @@ async fn observe<K: Observed>(
             }
         };
         let observed = K::of(&status);
+        if progress_held(state, subscription, *resource, &observed, now).await? {
+            continue;
+        }
         let key = serde_json::to_string(&observed).map_err(anyhow::Error::from)?;
         let Some((previous, revision)) =
             store::swap(&state.pool, &subscription.id, *resource, &key).await?
@@ -173,11 +179,21 @@ async fn observe<K: Observed>(
         let previous: Option<K> = previous.and_then(|p| serde_json::from_str(&p).ok());
         for change in K::changes(previous.as_ref(), &observed) {
             let id = event_id(&subscription.id, *resource, revision, change);
+            let mut data = K::payload(change, &status);
+            let (summary, next) = guide(&subscription.event, change, &data, grant.actor_id);
+            data["summary"] = json!(summary);
+            data["next"] = json!(next);
+            if offer.name == THREAD_UPDATED {
+                data["studioUrl"] = json!(format!(
+                    "{}/#thread={resource}",
+                    state.config.public_origin.trim_end_matches('/')
+                ));
+            }
             let body = json!({
                 "eventId": id,
                 "name": subscription.event,
                 "timestamp": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-                "data": K::payload(change, &status),
+                "data": data,
                 "cursor": null,
             })
             .to_string();
@@ -199,6 +215,24 @@ async fn observe<K: Observed>(
     Ok(())
 }
 
+/// Whether this observation is only new progress, reported less than `PROGRESS_GAP` after
+/// the last recorded one: then it is not recorded, and a later sweep reports the newest.
+async fn progress_held<K: Observed>(
+    state: &AppState,
+    subscription: &Subscription,
+    resource: Uuid,
+    observed: &K,
+    now: DateTime<Utc>,
+) -> AppResult<bool> {
+    let Some((key, at)) = store::previous(&state.pool, &subscription.id, resource).await? else {
+        return Ok(false);
+    };
+    let Ok(previous) = serde_json::from_str::<K>(&key) else {
+        return Ok(false);
+    };
+    Ok(K::changes(Some(&previous), observed) == ["progress"] && now - at < PROGRESS_GAP)
+}
+
 /// Send one event; 410 ends the subscription, 413 drops only this event.
 async fn deliver(pool: sqlx::PgPool, sender: Sender, event: Outgoing) {
     let subscription = &event.subscription;
@@ -206,8 +240,11 @@ async fn deliver(pool: sqlx::PgPool, sender: Sender, event: Outgoing) {
         tracing::warn!(subscription = %subscription.id, "stored webhook secret is invalid");
         return;
     };
-    let headers = [(SUBSCRIPTION_HEADER, subscription.id.as_str())];
-    match sender
+    let mut headers = vec![(SUBSCRIPTION_HEADER, subscription.id.as_str())];
+    if let Some(value) = &subscription.auth_header {
+        headers.push(("authorization", value.as_str()));
+    }
+    let outcome = sender
         .deliver(
             &subscription.url,
             &event.id,
@@ -215,8 +252,18 @@ async fn deliver(pool: sqlx::PgPool, sender: Sender, event: Outgoing) {
             &headers,
             event.body.as_bytes(),
         )
-        .await
+        .await;
+    let error = match &outcome {
+        Delivery::Delivered | Delivery::Gone => None,
+        Delivery::TooLarge => Some("The receiver refused an event's size (413).".to_owned()),
+        Delivery::Failed(error) => Some(format!("Not delivered after retries: {error}.")),
+    };
+    if outcome != Delivery::Gone
+        && let Err(failure) = store::delivered(&pool, &subscription.id, error.as_deref()).await
     {
+        tracing::warn!(subscription = %subscription.id, error = %failure, "delivery outcome not recorded");
+    }
+    match outcome {
         Delivery::Delivered => {}
         Delivery::Gone => {
             if let Err(error) = store::remove_by_id(&pool, &subscription.id).await {
@@ -226,7 +273,7 @@ async fn deliver(pool: sqlx::PgPool, sender: Sender, event: Outgoing) {
         Delivery::TooLarge => {
             tracing::warn!(subscription = %subscription.id, event = %event.id, "subscriber refused the event size; dropped");
         }
-        Delivery::Failed => {
+        Delivery::Failed(_) => {
             tracing::warn!(subscription = %subscription.id, event = %event.id, "event undeliverable after retries");
         }
     }

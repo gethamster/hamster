@@ -393,9 +393,12 @@ impl Config {
             // A standalone host sizes every Kata guest from its one operator VM profile.
             ensure!(
                 placement.resources == SandboxResourceProfile::Owner4Cpu8Gib
+                    || (placement.resources == SandboxResourceProfile::Hosted2Cpu4Gib
+                        && self.deployment_profile == DeploymentProfile::Hosted
+                        && self.selected_runtime == crate::runtime::Runtime::Docker)
                     || (placement.resources == SandboxResourceProfile::Standalone32Cpu128Gib
                         && self.deployment_profile == DeploymentProfile::Standalone),
-                "owner placements use owner-4cpu-8gib, or standalone-32cpu-128gib on a standalone host"
+                "owner placements require owner-4cpu-8gib, hosted-2cpu-4gib for hosted Docker, or standalone-32cpu-128gib on a standalone host"
             );
             ensure!(
                 placement.policy_file.is_absolute(),
@@ -812,6 +815,24 @@ mod tests {
         assert_eq!(
             local.sandbox_resource_profile,
             SandboxResourceProfile::Local1Cpu2Gib
+        );
+    }
+
+    #[tokio::test]
+    async fn hosted_docker_owners_may_use_the_existing_two_cpu_vm_profile() {
+        let fixture = crate::test_fixture::fixture().await;
+        let mut config = fixture.app.config.as_ref().clone();
+        for owner in &mut config.owner_placements {
+            owner.resources = super::SandboxResourceProfile::Hosted2Cpu4Gib;
+        }
+        config.validate().expect("fixed hosted Docker profile");
+        config.selected_runtime = crate::runtime::Runtime::Standard;
+        assert!(
+            config
+                .validate()
+                .expect_err("normal owners retain four CPUs")
+                .to_string()
+                .contains("owner placements require")
         );
     }
 

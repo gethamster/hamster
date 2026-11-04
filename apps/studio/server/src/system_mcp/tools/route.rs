@@ -111,7 +111,7 @@ pub(super) enum Empty {
 /// One verb on one path: the Studio operation it runs and how its arguments are built.
 pub(super) struct Route {
     pub(super) verb: Verb,
-    /// Starts with the entity: `discovery`, `threads`, `knowledge` or `memory`.
+    /// Starts with the entity: `discovery`, `threads`, `knowledge`, `memory` or `help`.
     pub(super) path: &'static [Seg],
     pub(super) operation: &'static str,
     /// The argument `?key=` sets; required when present.
@@ -159,7 +159,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 24] = [
+pub(super) static ROUTES: [Route; 25] = [
     base(&[Seg::Lit("threads")], "threads.list"),
     base(&[Seg::Lit("threads"), THREAD], "team.get"),
     Route {
@@ -317,6 +317,8 @@ pub(super) static ROUTES: [Route; 24] = [
             "knowledge.get",
         )
     },
+    // What this connection's client needs to receive System events.
+    base(&[Seg::Lit("help")], "help.get"),
     // The person's own private memory (ADR 0011). Every call acts for the grant's member
     // only; facts are theirs alone and never another member's.
     Route {

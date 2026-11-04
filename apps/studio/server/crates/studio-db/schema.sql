@@ -1951,6 +1951,10 @@ CREATE TABLE public.mcp_event_subscriptions (
     observed_through timestamp with time zone DEFAULT now() NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    origin text DEFAULT 'client'::text NOT NULL,
+    auth_header text,
+    last_delivery_at timestamp with time zone,
+    last_delivery_error text,
     CONSTRAINT mcp_event_subscriptions_arguments_check CHECK ((jsonb_typeof(arguments) = 'object'::text)),
     CONSTRAINT mcp_event_subscriptions_event_check CHECK ((event = ANY (ARRAY['discovery.updated'::text, 'thread.updated'::text]))),
     CONSTRAINT mcp_event_subscriptions_id_check CHECK ((id ~ '^sub_[0-9a-f]{32}$'::text)),
@@ -3885,6 +3889,27 @@ ALTER TABLE ONLY public.local_credentials
 
 ALTER TABLE ONLY public.mcp_event_observations
     ADD CONSTRAINT mcp_event_observations_pkey PRIMARY KEY (subscription_id, resource_id);
+
+--
+-- Name: mcp_event_subscriptions mcp_event_subscriptions_auth_header_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.mcp_event_subscriptions
+    ADD CONSTRAINT mcp_event_subscriptions_auth_header_check CHECK ((char_length(auth_header) <= 4096)) NOT VALID;
+
+--
+-- Name: mcp_event_subscriptions mcp_event_subscriptions_last_delivery_error_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.mcp_event_subscriptions
+    ADD CONSTRAINT mcp_event_subscriptions_last_delivery_error_check CHECK ((char_length(last_delivery_error) <= 500)) NOT VALID;
+
+--
+-- Name: mcp_event_subscriptions mcp_event_subscriptions_origin_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.mcp_event_subscriptions
+    ADD CONSTRAINT mcp_event_subscriptions_origin_check CHECK ((origin = ANY (ARRAY['client'::text, 'studio'::text]))) NOT VALID;
 
 --
 -- Name: mcp_event_subscriptions mcp_event_subscriptions_pkey; Type: CONSTRAINT; Schema: public; Owner: -

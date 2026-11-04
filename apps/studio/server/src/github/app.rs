@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{sync::OnceLock, time::Duration};
 
+#[path = "source.rs"]
+mod source;
+pub use source::MergedCommit;
+
 /// Operator configuration. Every value comes from the App GitHub created.
 pub struct GitHubApp {
     pub app_id: u64,
@@ -202,6 +206,17 @@ impl GitHubApp {
                     .json(&body),
             )
             .await?;
+        serde_json::from_value(value).map_err(|_| unavailable())
+    }
+
+    /// Mint read-only repository access for the release source reader.
+    pub async fn source_token(
+        &self,
+        installation: u64,
+        repository: u64,
+    ) -> AppResult<InstallationToken> {
+        let value=self.send(self.http.post(format!("{}/app/installations/{installation}/access_tokens",self.api))
+            .bearer_auth(self.jwt()?).json(&json!({"repository_ids":[repository],"permissions":{"contents":"read","pull_requests":"read"}}))).await?;
         serde_json::from_value(value).map_err(|_| unavailable())
     }
 

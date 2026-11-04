@@ -151,6 +151,7 @@ fn cache_asset_with(
         staging.persist(&cached)?;
     }
     archive::verify(&cached, &manifest["assets"][asset])?;
+    eprintln!("Using verified {asset}");
     Ok(cached)
 }
 
@@ -222,12 +223,17 @@ fn fetch(source: &ReleaseSource, asset: &str, directory: &Path, limit: u64) -> R
             command
                 .args(["--repo", "gethamster/system", "--pattern", asset, "--dir"])
                 .arg(directory);
+            eprintln!("Downloading {asset}...");
             runtime::run_command(&mut command, Duration::from_secs(1800), 1024 * 1024)
                 .with_context(|| {
                     format!(
                         "cannot download {asset}; authenticate gh for the private System repository"
                     )
                 })?;
+            eprintln!(
+                "Downloaded {asset} ({} bytes)",
+                fs::metadata(directory.join(asset))?.len()
+            );
             Ok(directory.join(asset))
         }
     }
@@ -274,8 +280,14 @@ fn download_public(uri: &str, directory: &Path, asset: &str, limit: u64) -> Resu
         "release asset exceeds declared size"
     );
     let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-    let copied = std::io::copy(&mut response.take(limit + 1), temporary.as_file_mut())?;
+    let mut progress = crate::download_progress::DownloadProgress::new(
+        temporary.as_file_mut(),
+        asset,
+        response.content_length(),
+    );
+    let copied = std::io::copy(&mut response.take(limit + 1), &mut progress)?;
     ensure!(copied <= limit, "release asset exceeds declared size");
+    progress.finish()?;
     temporary.flush()?;
     let destination = directory.join(asset);
     temporary.persist(&destination)?;

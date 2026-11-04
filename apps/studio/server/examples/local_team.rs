@@ -201,6 +201,8 @@ async fn main() -> anyhow::Result<()> {
     });
     // As `studio serve`: private memory dreaming runs on its own loop.
     let dreaming = tokio::spawn(studio::intelligence::memory::dreaming::run(state.clone()));
+    // As `studio serve`: MCP Events reach subscribers and Studio-configured webhooks.
+    tokio::spawn(studio::system_mcp::events::run(state.clone()));
     studio::github::require()?;
     tokio::spawn(studio::github::tokens::run(state.clone()));
     let diagnosis = studio::telemetry_scheduler::start(state.clone());

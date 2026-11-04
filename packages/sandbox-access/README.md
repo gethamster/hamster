@@ -146,6 +146,13 @@ and `docker_sandbox_image`. Snapshots verify both gateways; deletion and idle
 checks also include both. A deployment without `standard_runtime` retains its
 original single-gateway behavior.
 
+Enrollment and snapshots also return optional `owner_workloads`: the configured
+`thread-minion` and `team-workspace` image, template name, and actual converged
+version from each runtime. Each tuple has `sandbox_image`, `workload_template`,
+and `workload_template_version` (a decimal string). Snapshots verify these
+templates twice and include the tuples in the snapshot fingerprint. Callers
+cannot supply these operator-owned choices.
+
 Provider credentials and refresh material remain in the original gateway.
 Studio's `SYSTEM_SANDBOX_RUNTIME_MODE=dual` publishes the corresponding normal
 process profiles with reference markers. The normal gateway uses the private

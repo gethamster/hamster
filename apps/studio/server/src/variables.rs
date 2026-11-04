@@ -21,7 +21,7 @@ mod environment;
 mod resolution;
 #[cfg(test)]
 mod tests;
-pub(crate) use resolution::delivery_snapshot;
+pub(crate) use resolution::{build_snapshot, delivery_snapshot};
 
 pub fn router() -> Router<AppState> {
     Router::new()

@@ -229,6 +229,7 @@ pub(crate) async fn execute(
         | "knowledge.context" => {
             crate::knowledge_files::execute(state, grant, operation, args).await
         }
+        "help.get" => crate::system_mcp::events::settings::help(state, grant).await,
         "memory.recall" | "memory.search" | "memory.remember" | "memory.forget" => {
             crate::intelligence::memory::execute_client(state, grant, operation, args).await
         }

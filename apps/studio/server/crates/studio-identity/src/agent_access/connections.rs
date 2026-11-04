@@ -167,6 +167,14 @@ pub(super) async fn reconnect(
     sqlx::query("UPDATE agent_connections SET revoked_at=COALESCE(revoked_at,now()),token_hash=NULL WHERE id=$1 AND actor_id=$2")
         .bind(id).bind(user.user_id).execute(&mut *tx).await?;
     insert(&mut tx, &grant, &old.label, Some(&token)).await?;
+    // The member set this connection's webhook in Studio; a new token keeps it.
+    sqlx::query(
+        "UPDATE mcp_event_subscriptions SET grant_id=$1 WHERE grant_id=$2 AND origin='studio'",
+    )
+    .bind(grant.id)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
     audit(
         &mut tx,
         &Grant {

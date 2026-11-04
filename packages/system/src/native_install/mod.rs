@@ -375,6 +375,7 @@ fn acquire(options: &InstallOptions, state: &Path) -> Result<Acquired> {
     }
 }
 fn download(version: &str, asset: &str, root: &Path) -> Result<()> {
+    eprintln!("Downloading {asset}...");
     let mut cmd = std::process::Command::new("gh");
     cmd.args(["release", "download"]);
     if version != "latest" {
@@ -387,6 +388,10 @@ fn download(version: &str, asset: &str, root: &Path) -> Result<()> {
     ensure!(
         output.status.success(),
         "native distribution asset download failed; check release platform and gh authentication"
+    );
+    eprintln!(
+        "Downloaded {asset} ({} bytes)",
+        fs::metadata(root.join(asset))?.len()
     );
     Ok(())
 }

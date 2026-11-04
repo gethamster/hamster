@@ -35,7 +35,7 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def configuration_payload(private_config, cohort_config='', test_manager=''):
+def configuration_payload(private_config, cohort_config='', test_manager='', tenant_setup=''):
     """Replace only public cohort settings, preserving the private test identities."""
     value = json.loads(private_config)
     require(isinstance(value, dict), 'Release test configuration must be an object')
@@ -47,6 +47,27 @@ def configuration_payload(private_config, cohort_config='', test_manager=''):
         value.update(cohort)
     if test_manager:
         value['test_manager'] = json.loads(test_manager)
+    if tenant_setup:
+        setup = json.loads(tenant_setup)
+        cohort = value.get('release_cohort')
+        require(isinstance(setup, dict) and isinstance(cohort, dict),
+                'Private tenant setup requires the owned release cohort')
+        release, run = cohort.get('release_id'), cohort.get('workflow_run_id')
+        require(isinstance(release, str) and re.fullmatch(r'[a-f0-9]{64}', release)
+                and setup.get('release_id') == release
+                and str(setup.get('workflow_run_id')) == str(run), 'Tenant setup owner changed')
+        tenants = {'rt-' + release[:12] + '-' + role for role in ('p', 'e1', 'e2')}
+        require(set(cohort.get('tenant_ids', [])) == tenants
+                and isinstance(setup.get('knowledge'), dict)
+                and set(setup['knowledge']) == tenants, 'Tenant setup must cover exactly the enrolled test tenants')
+        for tenant in sorted(tenants):
+            role = tenant.rsplit('-', 1)[1]
+            operation = str(uuid.UUID(bytes=hashlib.sha256(f"{release}:{run}:{tenant}:provision".encode()).digest()[:16]))
+            context = dict(release_id=release, workflow_run_id=run,
+                           stage='developer-preview' if role == 'p' else 'early-release',
+                           identity=dict(tenant_id=tenant, operation_id=operation, target=release_tenant_setup.kube.TARGET))
+            release_tenant_setup.validate(setup, context, value['protected_tenant_ids'], cohort['expires_at'])
+        value['tenant_setup'] = setup
     return value
 
 
@@ -324,7 +345,7 @@ def cohort_cleanup_descriptor(record, config):
         return None
     workflow = (record.get('production_test') or {}).get('workflow_run_id') or os.environ.get('GITHUB_RUN_ID')
     fields = {'schema_version', 'release_id', 'workflow_run_id', 'expires_at', 'systems', 'sandboxes', 'resources'}
-    require(isinstance(descriptor, dict) and set(descriptor) in (fields, fields | {'dns'}) and descriptor['schema_version'] == 1
+    require(isinstance(descriptor, dict) and fields <= set(descriptor) <= fields | {'dns', 'network_resources'} and descriptor['schema_version'] == 1
             and descriptor['release_id'] == record['digest']
             and workflow is not None and str(descriptor['workflow_run_id']) == str(workflow)
             and type(descriptor['expires_at']) is int
@@ -339,6 +360,8 @@ def cohort_cleanup_descriptor(record, config):
                      and row['cluster'] == 'sandboxes' and row['namespace'] is None
                      and row['name'] == 'tenant-standard-runtime-' + record['digest'][:12])
                 for row in descriptor['resources']), 'Invalid cohort cleanup resource descriptor')
+    if 'network_resources' in descriptor:
+        validate_network_cleanup_resources(descriptor['network_resources'], record['digest'])
     if 'dns' in descriptor:
         dns = descriptor['dns']
         require(isinstance(dns, dict) and set(dns) == {'project_id', 'zone', 'owner', 'records'}
@@ -361,6 +384,39 @@ def cohort_cleanup_descriptor(record, config):
             addresses.add(address)
         require(len(addresses) == 3, 'Cohort DNS addresses must be distinct')
     return descriptor
+
+
+
+def validate_network_cleanup_resources(rows, release_id):
+    """Bound shared-namespace cleanup to this cohort's exact network objects."""
+    short = release_id[:12]
+    suffix = hashlib.sha256(('release-' + short + '-gateway').encode()).hexdigest()[:12]
+    publisher = 'inventory-' + suffix
+    allowed = {('ConfigMap', 'openshell-network', 'inventory-' + short + '-current')}
+    allowed.update((kind, 'openshell-network', publisher) for kind in
+                   ('ServiceAccount', 'ConfigMap', 'PersistentVolumeClaim', 'Deployment',
+                    'NetworkPolicy', 'Role', 'RoleBinding'))
+    allowed.update((kind, 'openshell-network', 'kata-controller-' + suffix)
+                   for kind in ('Role', 'RoleBinding'))
+    allowed.update((kind, 'kata-system', 'kata-guard-reader-' + suffix)
+                   for kind in ('Role', 'RoleBinding'))
+    allowed.update((kind, None, publisher) for kind in ('ClusterRole', 'ClusterRoleBinding'))
+    allowed.update((kind, None, 'kata-inventory-' + suffix)
+                   for kind in ('ValidatingAdmissionPolicy', 'ValidatingAdmissionPolicyBinding'))
+    require(isinstance(rows, list) and 0 < len(rows) <= 16,
+            'Invalid cohort network cleanup resources')
+    seen, uids = set(), set()
+    for row in rows:
+        require(isinstance(row, dict) and set(row) == {'cluster', 'kind', 'name', 'namespace', 'uid'}
+                and all(isinstance(row[key], str) for key in ('cluster', 'kind', 'name', 'uid'))
+                and (row['namespace'] is None or isinstance(row['namespace'], str)),
+                'Invalid cohort network cleanup resource')
+        key = (row['kind'], row['namespace'], row['name'])
+        require(row['cluster'] == 'sandboxes' and key in allowed and key not in seen
+                and re.fullmatch(r'[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}', row['uid'])
+                and row['uid'] not in uids, 'Network cleanup resource escapes this cohort')
+        seen.add(key)
+        uids.add(row['uid'])
 
 
 def cohort_command(action, payload, record, rollout, storage, directory, timeout=300):

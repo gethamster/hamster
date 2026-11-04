@@ -15,11 +15,13 @@ use uuid::Uuid;
 mod artifacts;
 mod client;
 mod mutations;
+mod source_credentials;
 #[cfg(test)]
 mod tests;
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/internal/managed-releases/{tenant}/{project}/source-credential", axum::routing::post(source_credentials::lease))
         .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/releases",
             get(overview).put(mutations::save),
@@ -57,10 +59,28 @@ async fn overview(
             json!({"available":false,"configuration":null,"builds":[]}),
         ));
     };
-    let (configuration, builds) =
-        tokio::try_join!(client.get("configuration"), client.get("builds"))?;
+    let (configuration, builds, capabilities, source) = tokio::try_join!(
+        client.get("configuration"),
+        client.get("builds"),
+        client.get("capabilities"),
+        selected_source(&state, org, project)
+    )?;
+    let mut connection = state.pool.acquire().await?;
+    let current = crate::variables::build_snapshot(
+        &mut connection,
+        project,
+        configuration["environment"].as_str().unwrap_or(""),
+    )
+    .await;
+    let variables_changed = current.map_or(true, |values| {
+        json!(values)
+            != configuration
+                .get("variables")
+                .cloned()
+                .unwrap_or_else(|| json!({}))
+    });
     Ok(Json(
-        json!({"available":true,"configuration":projection(&configuration),"builds":builds}),
+        json!({"available":true,"configuration":projection(&configuration),"builds":builds,"source":source,"publicationAvailable":capabilities["publication"]==true,"variablesChanged":variables_changed}),
     ))
 }
 
@@ -86,8 +106,20 @@ async fn client_for(
         (row.get("backend_tenant_id"), row.get("backend_project_id"));
     match binding {
         (Some(tenant), Some(backend)) => client::Client::configured(org, &tenant, &backend),
+        (None, None) => client::Client::configured(org, &org.to_string(), &project.to_string()),
         _ => Ok(None),
     }
+}
+
+async fn selected_source(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Option<Value>> {
+    let rows: Vec<(i64,String,String)> = sqlx::query_as("SELECT repository_id,full_name,COALESCE(base_branch,default_branch) FROM project_repositories WHERE project_id=$1 AND org_id=$2 AND NOT EXISTS(SELECT 1 FROM our_git_repositories WHERE project_id=$1 AND selected) ORDER BY repository_id LIMIT 2")
+        .bind(project).bind(org).fetch_all(&state.pool).await?;
+    Ok(match rows.as_slice() {
+        [(id, name, branch)] => Some(
+            json!({"provider":"github","repositoryId":id.to_string(),"name":name,"branch":branch,"remote":format!("https://github.com/{name}.git")}),
+        ),
+        _ => None,
+    })
 }
 
 fn projection(configuration: &Value) -> Value {
@@ -97,6 +129,8 @@ fn projection(configuration: &Value) -> Value {
         json!({
             "mode":configuration["mode"], "revision":configuration["revision"], "recipe":configuration["recipe"],
             "platform":configuration["platform"], "requiredChecks":configuration["required_checks"],
+            "environment":configuration["environment"].as_str().unwrap_or(""),
+            "variableNames":configuration["variables"].as_object().map(|values| values.keys().collect::<Vec<_>>()).unwrap_or_default(),
             "source":{"provider":configuration["source"]["provider"],"repositoryId":configuration["source"]["repository_id"],"branch":configuration["source"]["branch"]}
         })
     }

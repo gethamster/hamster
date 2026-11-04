@@ -194,8 +194,12 @@ are served at `/mcp` with the same grant as the tools.
 
 | Event | Argument | `change` |
 | --- | --- | --- |
-| `discovery.updated` | `invocationId?` | `completed`, `input_required`, `failed`. The payload is the `read discovery/<invocationId>` result plus `change`. |
-| `thread.updated` | `threadId?` | `started`, `ready`, `question`, `blocked`, `completed`, `failed`, with `state`, `progress`, open `questions`, `results` and undelivered `deliveries`. |
+| `discovery.updated` | `invocationId?` | `completed`, `input_required`, `failed`, `progress`. The payload is the `read discovery/<invocationId>` result plus `change`. |
+| `thread.updated` | `threadId?` | `started`, `progress`, `ready`, `question`, `blocked`, `completed`, `failed`, with `state`, `progress`, open `questions` (with `respondentId`), `results`, undelivered `deliveries` and `studioUrl`. |
+
+Every payload also carries `summary`, one line Studio writes from the change and IDs only,
+and `next`, the System call that acts on it (for a question, the answering call only when
+the grant's member is the respondent; for a teammate's question, `read threads/<threadId>`).
 
 - A subscription belongs to the subscribing grant and only reports what that grant can
   read through `read discovery/<invocationId>` or `read threads/<threadId>`; the read runs again, under the
@@ -216,5 +220,16 @@ are served at `/mcp` with the same grant as the tools.
 - Agent-written text (`result`, `inputRequests`, `error`, `progress`, `questions`) is
   untrusted content, named in the payload's `untrusted` list and truncated to 4000
   characters.
+- **Studio-configured webhooks** serve clients that receive webhooks but never call
+  `events/subscribe`, such as a Grok routine. In Settings > Agents, a member sets one
+  webhook per connection (`PUT /api/v1/agent-connections/{id}/webhook` with `url`, optional
+  `authorization` and `events`). Studio signs a `webhook.test` event with a secret it
+  generates and requires a 2xx answer instead of the challenge. The `authorization` value is
+  sent as the `Authorization` header with every event and, like the subscriber secret, is
+  stored as given. These subscriptions do not expire, end with the connection, move to the
+  new grant when its token is replaced. `read help` reports a connection's webhooks and the steps its client
+  needs.
+- Every subscription, client or Studio-configured, gets the same events and payloads,
+  including `progress` at most once per 30 seconds per thread or ask.
 - Studio sweeps stored state every 5 seconds, so an event arrives up to one sweep after
   the change is stored.

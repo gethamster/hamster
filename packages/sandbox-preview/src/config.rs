@@ -46,6 +46,16 @@ struct TenantInput {
     docker_workload_template: Option<String>,
     #[serde(default)]
     docker_workload_template_version: Option<String>,
+    #[serde(default)]
+    owner_workloads: Vec<OwnerWorkloadInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerWorkloadInput {
+    sandbox_image: String,
+    workload_template: String,
+    workload_template_version: String,
 }
 
 /// Validated platform destinations with independently enrolled tenant credentials.
@@ -74,8 +84,10 @@ pub(crate) struct Tenant {
     pub template: String,
     pub version: u64,
     pub docker: Option<Workload>,
+    pub owner_workloads: Vec<Workload>,
 }
 
+#[derive(PartialEq, Eq)]
 pub(crate) struct Workload {
     image: String,
     template: String,
@@ -90,7 +102,43 @@ impl Tenant {
                     && docker.template == template
                     && docker.version.to_string() == version
             })
+            || self.owner_workloads.iter().any(|owner| {
+                owner.image == image
+                    && owner.template == template
+                    && owner.version.to_string() == version
+            })
     }
+}
+
+fn owner_workload(value: OwnerWorkloadInput) -> anyhow::Result<Workload> {
+    let (repository, hash) = value
+        .sandbox_image
+        .rsplit_once("@sha256:")
+        .context("invalid owner image")?;
+    let version = value
+        .workload_template_version
+        .parse::<u64>()
+        .context("invalid owner template version")?;
+    ensure!(
+        !repository.is_empty()
+            && !repository.chars().any(char::is_whitespace)
+            && hash.len() == 64
+            && hash
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            && matches!(
+                value.workload_template.as_str(),
+                "thread-minion" | "team-workspace"
+            )
+            && version > 0
+            && version.to_string() == value.workload_template_version,
+        "invalid owner workload"
+    );
+    Ok(Workload {
+        image: value.sandbox_image,
+        template: value.workload_template,
+        version,
+    })
 }
 
 pub(crate) fn private_file(path: &Path, max: u64) -> anyhow::Result<Vec<u8>> {
@@ -317,6 +365,16 @@ impl Config {
                 }
                 _ => anyhow::bail!("incomplete Docker workload"),
             };
+            ensure!(value.owner_workloads.len() <= 4, "too many owner workloads");
+            let mut owner_workloads = Vec::new();
+            for workload in value.owner_workloads {
+                let workload = owner_workload(workload)?;
+                ensure!(
+                    !owner_workloads.contains(&workload),
+                    "duplicate owner workload"
+                );
+                owner_workloads.push(workload);
+            }
             let identity =
                 system_identity::ServiceClient::load(Path::new(&value.service_identity_file))
                     .context("invalid tenant identity")?;
@@ -335,6 +393,7 @@ impl Config {
                 template: value.workload_template,
                 version,
                 docker,
+                owner_workloads,
             });
             ensure!(
                 tenants.insert(tenant.origin.clone(), tenant).is_none(),

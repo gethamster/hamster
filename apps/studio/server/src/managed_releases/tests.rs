@@ -38,6 +38,7 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
     let actor = Uuid::new_v4();
     let stranger = Uuid::new_v4();
     let project = Uuid::new_v4();
+    let initial_project = Uuid::new_v4();
     let mut tx = state.pool.begin().await?;
     for user in [actor, stranger] {
         sqlx::query("INSERT INTO users(id,name) VALUES($1,'Managed release test')")
@@ -47,10 +48,35 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
     }
     let org = state.authz.bootstrap_org_in_tx(&mut tx, actor).await?;
     sqlx::query("INSERT INTO projects(id,org_id,name,slug,backend_tenant_id,backend_project_id) VALUES($1,$2,'Releases','releases','tenant','repo')").bind(project).bind(org).execute(&mut *tx).await?;
+    sqlx::query(
+        "INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'New releases','new-releases')",
+    )
+    .bind(initial_project)
+    .bind(org)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,42,'example','Organization')").bind(org).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch,base_branch) VALUES($1,$2,42,43,'example/component','main','release')").bind(initial_project).bind(org).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO project_variables(project_id,environment,name,kind,value,consumers) VALUES($1,'qa','GREETING','variable','build-bound',ARRAY['build']),($1,'qa','DELIVERY_ONLY','variable','excluded',ARRAY['delivery'])")
+        .bind(initial_project).execute(&mut *tx).await?;
     tx.commit().await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let endpoint = format!("http://{}", listener.local_addr()?);
+    let initial_path = format!("/v1/managed/{org}/{initial_project}");
     let app = Router::new()
+        .route(&format!("{initial_path}/configuration"), get(|| async { Json(Value::Null) }).put(move |Json(configuration):Json<Value>| async move {
+            assert_eq!(configuration["revision"],1);
+            assert_eq!(configuration["environment"],"qa");
+            assert_eq!(configuration["variables"],json!({"GREETING":"build-bound"}));
+            assert_eq!(configuration["source"]["tenant_id"],org.to_string());
+            assert_eq!(configuration["source"]["project_id"],initial_project.to_string());
+            assert_eq!(configuration["source"]["remote"],"https://github.com/example/component.git");
+            assert_eq!(configuration["source"]["branch"],"release");
+            assert_eq!(configuration["source"]["repository_id"],"43");
+            assert_eq!(configuration["source"]["credential_broker"],"studio");
+            StatusCode::NO_CONTENT
+        }))
+        .route("/v1/managed/tenant/repo/capabilities", get(|| async { Json(json!({"publication":false})) }))
         .route("/v1/managed/tenant/repo/configuration", get(|headers: HeaderMap| async move {
             assert_eq!(headers.get("authorization").unwrap(), "Bearer managed-fixture");
             Json(json!({"mode":"build_only","revision":1,"recipe":"release.json","platform":"linux/amd64","required_checks":["test"],"source":{"provider":"github","repository_id":"repo","branch":"main","credential_env":"PRIVATE_REFERENCE"}}))
@@ -82,6 +108,44 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
         std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", json!({"repo":{"organizationId":org,"tenantId":"tenant","releasesToken":"managed-fixture"}}).to_string());
         std::env::remove_var("STUDIO_HARNESS_SERVICE_SECRET");
     }
+    let request = || {
+        serde_json::from_value::<source_credentials::Request>(json!({
+            "repository_id":"1","remote":"https://github.com/example/repository.git","branch":"main"
+        }))
+        .unwrap()
+    };
+    assert!(matches!(
+        source_credentials::lease(
+            State(state.clone()),
+            Path(("tenant".into(), "repo".into())),
+            HeaderMap::new(),
+            Json(request())
+        )
+        .await,
+        Err(AppError::Unauthorized)
+    ));
+    let mut headers = HeaderMap::new();
+    headers.insert("authorization", "Bearer managed-fixture".parse()?);
+    assert!(matches!(
+        source_credentials::lease(
+            State(state.clone()),
+            Path(("tenant".into(), "repo".into())),
+            headers.clone(),
+            Json(request())
+        )
+        .await,
+        Err(AppError::Forbidden)
+    ));
+    assert!(matches!(
+        source_credentials::lease(
+            State(state.clone()),
+            Path(("tenant".into(), "foreign".into())),
+            headers,
+            Json(request())
+        )
+        .await,
+        Err(AppError::Unauthorized)
+    ));
     let user = CurrentUser {
         user_id: actor,
         session_id: Uuid::new_v4(),
@@ -196,6 +260,32 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
         overview(State(state.clone()), user, Path((org, project))).await,
         Err(AppError::Forbidden)
     ));
+    // SAFETY: this ignored probe runs alone, and enrollment is installation configuration.
+    unsafe {
+        std::env::set_var(
+            "STUDIO_MANAGED_RELEASES_ORGANIZATIONS",
+            json!([org]).to_string(),
+        );
+        std::env::set_var("STUDIO_MANAGED_RELEASES_TOKEN", "e".repeat(40));
+    }
+    assert!(client::token_for(org, &org.to_string(), &project.to_string())?.is_some());
+    let initial = serde_json::from_value::<mutations::Input>(
+        json!({"mode":"build_only","recipe":"release.json","platform":"linux/amd64","requiredChecks":["test"],"expectedRevision":0,"environment":"qa"}),
+    )?;
+    let created = mutations::save(
+        State(state.clone()),
+        user,
+        Path((org, initial_project)),
+        Json(initial),
+    )
+    .await?
+    .0;
+    assert_eq!(created["revision"], 1);
+    assert_eq!(created["source"]["branch"], "release");
+    assert!(!created.to_string().contains("credential_broker"));
+
+    assert!(client::token_for(stranger, &stranger.to_string(), &project.to_string())?.is_none());
+    assert!(client::token_for(org, "another-tenant", &project.to_string())?.is_none());
     server.abort();
     Ok(())
 }

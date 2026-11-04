@@ -100,3 +100,46 @@ pub(crate) async fn delivery_snapshot(
     }
     Ok(json!({"schemaVersion":1,"environment":environment,"values":values,"revisions":revisions}))
 }
+
+/// Resolve only plain values bound to a build, after environment overrides.
+pub(crate) async fn build_snapshot(
+    conn: &mut sqlx::PgConnection,
+    project: Uuid,
+    environment: &str,
+) -> AppResult<BTreeMap<String, String>> {
+    if environment.len() > 128
+        || !environment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    {
+        return Err(AppError::Invalid("Invalid build environment.".into()));
+    }
+    let rows = sqlx::query("WITH effective AS (SELECT DISTINCT ON (name) name,kind,value,consumers FROM project_variables WHERE project_id=$1 AND environment IN ('',$2) ORDER BY name,(environment=$2) DESC) SELECT name,kind,value FROM effective WHERE 'build'=ANY(consumers) ORDER BY name LIMIT 257")
+        .bind(project).bind(environment).fetch_all(conn).await?;
+    if rows.len() > 256 {
+        return Err(AppError::Invalid(
+            "A build may use at most 256 project variables.".into(),
+        ));
+    }
+    let mut values = BTreeMap::new();
+    for row in rows {
+        if row.get::<String, _>("kind") != "variable" {
+            return Err(AppError::Unavailable(
+                "Build secrets require an authorized credential broker.".into(),
+            ));
+        }
+        values.insert(
+            row.get::<String, _>("name"),
+            row.get::<Option<String>, _>("value")
+                .ok_or_else(|| AppError::Invalid("Build variable has no value.".into()))?,
+        );
+    }
+    if serde_json::to_vec(&values)
+        .map_err(|e| AppError::Internal(e.into()))?
+        .len()
+        > 32 * 1024
+    {
+        return Err(AppError::Invalid("Build variables exceed 32 KiB.".into()));
+    }
+    Ok(values)
+}

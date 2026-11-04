@@ -22,6 +22,7 @@ pub(super) struct Data {
     pub workspace: Option<Workspace>,
     pub members: ListWorkspaceMembersResponse,
     pub template: Option<SandboxWorkloadTemplate>,
+    pub owners: std::collections::HashMap<String, SandboxWorkloadTemplate>,
     pub fail: Option<(&'static str, i32)>,
     pub drift: bool,
     pub member_drift: bool,
@@ -80,6 +81,30 @@ impl Gateway {
                 ..Default::default()
             }),
         };
+        let owners = fixture
+            .app
+            .config
+            .owner_placements
+            .iter()
+            .enumerate()
+            .map(|(index, owner)| {
+                let mut value = template.clone();
+                let metadata = value.metadata.as_mut().expect("fixture metadata");
+                metadata.name = owner.template.clone();
+                metadata.id = format!("owner-template-{index}");
+                metadata.resource_version = 17 + index as u64;
+                let workload = value
+                    .spec
+                    .as_mut()
+                    .expect("fixture spec")
+                    .workload
+                    .as_mut()
+                    .expect("fixture workload");
+                workload.image = owner.image.clone();
+                workload.resources = Some(owner.resources.resources());
+                (owner.template.clone(), value)
+            })
+            .collect();
         let data = Arc::new(Mutex::new(Data {
             workspace: Some(Workspace {
                 metadata: Some(metadata),
@@ -98,6 +123,7 @@ impl Gateway {
                 next_page_token: String::new(),
             },
             template: Some(template),
+            owners,
             fail: None,
             drift: false,
             member_drift: false,
@@ -223,6 +249,18 @@ async fn rpc(
         request.headers().get("authorization").is_none(),
         "only mTLS operator authority is used"
     );
+    let template_name = if method == "GetSandboxTemplate" {
+        let bytes = axum::body::to_bytes(request.into_body(), 65536)
+            .await
+            .expect("request body");
+        Some(
+            GetSandboxTemplateRequest::decode(&bytes[5..])
+                .expect("template request")
+                .name,
+        )
+    } else {
+        None
+    };
     let mut data = data.lock().expect("isolated test fixture");
     data.calls.push(method.clone());
     if let Some((name, code)) = data.fail
@@ -275,7 +313,13 @@ async fn rpc(
             framed(members)
         }
         "GetSandboxTemplate" => {
-            let mut template = data.template.clone();
+            let mut template = if template_name.as_deref() == Some(templates::NAME) {
+                data.template.clone()
+            } else {
+                template_name
+                    .as_ref()
+                    .and_then(|name| data.owners.get(name).cloned())
+            };
             if data.template_drift
                 && data
                     .calls

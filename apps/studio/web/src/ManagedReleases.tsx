@@ -10,9 +10,10 @@ import { DetailRow } from './components/DetailRow';
 import { loadReleases, saveReleaseSettings, loadBuildDetails, artifactDownload, type ReleaseOverview, type ReleaseConfiguration, type BuildSettings, type BuildDetails } from './managed-releases';
 
 const stateLabel = { queued: 'Queued', running: 'Building', succeeded: 'Build passed', failed: 'Build failed' };
-function editable(config: ReleaseConfiguration | null): BuildSettings | null {
-  return config && (config.mode === 'disabled' || config.mode === 'build_only') ? {
-    mode: config.mode, recipe: config.recipe, platform: config.platform, requiredChecks: config.requiredChecks, expectedRevision: config.revision,
+function editable(config: ReleaseConfiguration | null, canCreate = false): BuildSettings | null {
+  if (!config && canCreate) return { mode: 'disabled', recipe: 'release.json', platform: 'linux/amd64', requiredChecks: ['test'], expectedRevision: 0, environment: '' };
+  return config && (config.mode === 'disabled' || config.mode === 'build_only' || config.mode === 'publish') ? {
+    mode: config.mode, recipe: config.recipe, platform: config.platform, requiredChecks: config.requiredChecks, expectedRevision: config.revision, environment: config.environment ?? '',
   } : null;
 }
 
@@ -40,7 +41,8 @@ function ProjectReleases({ orgId, projectId }: { orgId: string; projectId: strin
   const [busy, setBusy] = useState(false);
   const alive = useRef(true);
   function accept(value: ReleaseOverview) {
-    setData(value); setForm(editable(value.configuration)); setChecks(value.configuration?.requiredChecks.join(', ') ?? '');
+    const next = editable(value.configuration, value.available && !!value.source);
+    setData(value); setForm(next); setChecks(next?.requiredChecks.join(', ') ?? '');
   }
   useEffect(() => {
     alive.current = true;
@@ -60,13 +62,13 @@ function ProjectReleases({ orgId, projectId }: { orgId: string; projectId: strin
     finally { if (alive.current) setBusy(false); }
   }
   const configuration = data?.configuration;
-  const dirty = !!(form && configuration && (form.mode !== configuration.mode || form.recipe !== configuration.recipe || form.platform !== configuration.platform || JSON.stringify(checks.split(',').map(value => value.trim()).filter(Boolean)) !== JSON.stringify(configuration.requiredChecks)));
+  const dirty = !!(form && (!configuration ? form.mode !== 'disabled' : (form.mode !== configuration.mode || form.recipe !== configuration.recipe || form.platform !== configuration.platform || (form.environment ?? '') !== (configuration.environment ?? '') || (form.mode !== 'disabled' && data?.variablesChanged) || JSON.stringify(checks.split(',').map(value => value.trim()).filter(Boolean)) !== JSON.stringify(configuration.requiredChecks))));
   async function save() {
     if (!form || busy || !dirty) return;
     setBusy(true); setError(''); setNotice('');
     try {
       const configuration = await saveReleaseSettings(orgId, projectId, { ...form, requiredChecks: checks.split(',').map(value => value.trim()).filter(Boolean) });
-      if (alive.current) { setData(current => current && { ...current, configuration }); setForm(editable(configuration)); setChecks(configuration.requiredChecks.join(', ')); setNotice('Release settings saved.'); }
+      if (alive.current) { setData(current => current && { ...current, configuration, variablesChanged: false }); setForm(editable(configuration)); setChecks(configuration.requiredChecks.join(', ')); setNotice('Release settings saved.'); }
     } catch (failure) { if (alive.current) setError((failure as Error).message); }
     finally { if (alive.current) setBusy(false); }
   }
@@ -81,10 +83,15 @@ function ProjectReleases({ orgId, projectId }: { orgId: string; projectId: strin
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
     {data && !data.available && <p className="text-sm text-muted-foreground">Managed Releases is not configured for this project.</p>}
-    {data?.available && !data.configuration && <p className="text-sm text-muted-foreground">Configure this project's source before enabling managed Releases.</p>}
+    {data?.available && !data.configuration && !data.source && <p className="text-sm text-muted-foreground">Select one GitHub repository in Source before enabling managed Releases.</p>}
+    {data?.source && !data.configuration && <p className="text-sm text-muted-foreground">{data.source.name} · {data.source.branch}</p>}
     {data?.configuration && <p className="text-sm text-muted-foreground">{data.configuration.source.repositoryId} · {data.configuration.source.branch}</p>}
     {form && <form className="grid gap-3" onSubmit={event => { event.preventDefault(); void save(); }}>
-      <label className="grid gap-1 text-sm">Managed Releases<PillPicker ariaLabel="Managed Releases" variant="field" disabled={busy} value={form.mode} onChange={mode => setForm({ ...form, mode: mode as BuildSettings['mode'] })} options={[{ value: 'disabled', label: 'Off' }, { value: 'build_only', label: 'Build only' }]} /></label>
+      <label className="grid gap-1 text-sm">Managed Releases<PillPicker ariaLabel="Managed Releases" variant="field" disabled={busy} value={form.mode} onChange={mode => setForm({ ...form, mode: mode as BuildSettings['mode'] })} options={[{ value: 'disabled', label: 'Off' }, { value: 'build_only', label: 'Build only' }, ...(data?.publicationAvailable ? [{ value: 'publish', label: 'Build and publish' }] : [])]} /></label>
+      <label className="grid gap-1 text-sm">Build environment<Input value={form.environment ?? ''} placeholder="Project default" maxLength={128} pattern="[a-zA-Z0-9_.-]*" disabled={busy} onChange={event => setForm({ ...form, environment: event.target.value })} /></label>
+      <p className="text-sm text-muted-foreground">Build-bound variables are captured when these settings are saved. Environment values override project defaults by name.</p>
+      {data?.variablesChanged && form.mode !== 'disabled' && <p role="status" className="text-sm">Build variables have changed. Save settings to apply them.</p>}
+      {!!configuration?.variableNames?.length && <p className="text-sm text-muted-foreground">Build variables: {configuration.variableNames.join(', ')}</p>}
       <label className="grid gap-1 text-sm">Recipe<Input value={form.recipe} required maxLength={1024} disabled={busy} onChange={event => setForm({ ...form, recipe: event.target.value })} /></label>
       <label className="grid gap-1 text-sm">Platform<Input value={form.platform} required maxLength={128} disabled={busy} onChange={event => setForm({ ...form, platform: event.target.value })} /></label>
       <label className="grid gap-1 text-sm">Required checks<Input value={checks} placeholder="test, lint" disabled={busy} onChange={event => setChecks(event.target.value)} /></label>

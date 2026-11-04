@@ -58,6 +58,12 @@ pub(crate) fn configure_with(
         .ok_or_else(|| anyhow::anyhow!("missing owner project"))?
         .1;
     let selected = selection::resolve(p, &input, &mut recipe, owner)?;
+    let runtime: Value =
+        serde_json::from_slice(&fs::read(p.options.state.join("apps/runtime.json"))?)?;
+    if selected.is_none() && runtime["native_env"][recipe.credential_env].is_null() {
+        eprintln!("Model access is not configured; skipping Delivery account setup.");
+        return Ok(());
+    }
     let accounts = backend.call("account_list", &json!({"project":owner}))?;
     let accounts = accounts["accounts"]
         .as_array()
