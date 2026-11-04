@@ -49,8 +49,11 @@ from personal Settings without changing their identity or history. See
 Older published distributions retain their prior behavior until upgraded to a
 distribution containing this feature.
 
-For a retained installation, supply its authorized model access and private
-configuration with the exact reviewed catalog:
+Model credentials are optional for installation. Without model access, the agent
+starts in setup-required mode and AI execution stays unavailable. Delivery
+account setup is deferred. To enable the packaged provider, supply its authorized
+model access in private configuration and rerun installation with the exact
+reviewed catalog:
 
 ```sh
 system install --release-dir /private/path/reviewed-release --config /private/path/system.json

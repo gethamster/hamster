@@ -178,9 +178,6 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
             let execution =
                 &applications.manifest["applications"]["agent"][&options.scope]["execution"];
             if execution["modelProvider"] == "chatgpt" {
-                let access = environments["agent"]["SYSTEM_AGENT_CHATGPT_ACCESS_FILE"]
-                    .as_str()
-                    .context("Discovery requires the selected explicit ChatGPT owner file")?;
                 discovery
                     .environment
                     .insert("ADAM_MODEL_PROVIDER".into(), "chatgpt".into());
@@ -191,9 +188,19 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
                         .context("selected model identity missing")?
                         .into(),
                 );
-                discovery
-                    .environment
-                    .insert("ADAM_CHATGPT_ACCESS_FILE".into(), access.into());
+                if let Some(access) =
+                    environments["agent"]["SYSTEM_AGENT_CHATGPT_ACCESS_FILE"].as_str()
+                {
+                    discovery
+                        .environment
+                        .insert("ADAM_CHATGPT_ACCESS_FILE".into(), access.into());
+                    discovery.environment.remove("SYSTEM_SETUP_ONLY");
+                } else {
+                    discovery.environment.remove("ADAM_CHATGPT_ACCESS_FILE");
+                    discovery
+                        .environment
+                        .insert("SYSTEM_SETUP_ONLY".into(), "1".into());
+                }
             }
         }
         for name in ["studio", "agent", "postgres", "releases", "signals"] {

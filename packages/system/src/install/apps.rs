@@ -5,8 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    fs,
-    io::{self, IsTerminal, Write},
+    fs, io,
     net::{SocketAddr, TcpListener},
     os::unix::{
         fs::{OpenOptionsExt, PermissionsExt},
@@ -176,37 +175,6 @@ pub(crate) fn input(p: &PreparedInstall) -> Result<Environment> {
     }
     environment_migration::canonical(&values)
 }
-fn required(values: &mut Environment, key: &str, label: &str, secret: bool) -> Result<String> {
-    if values.get(key).is_none_or(|v| v.trim().is_empty()) {
-        ensure!(
-            io::stdin().is_terminal(),
-            "configure {key} in a private --config JSON file or environment before installing"
-        );
-        eprint!("{label}: ");
-        io::stderr().flush()?;
-        if secret {
-            ensure!(
-                Command::new("stty").arg("-echo").status()?.success(),
-                "cannot hide credential input"
-            );
-        }
-        let mut value = String::new();
-        let result = io::stdin().read_line(&mut value);
-        if secret {
-            let _ = Command::new("stty").arg("echo").status();
-            eprintln!();
-        }
-        result?;
-        values.insert(key.into(), value.trim().into());
-    }
-    let value = values.get(key).cloned().unwrap_or_default();
-    ensure!(
-        !value.trim().is_empty() && !value.chars().any(char::is_control),
-        "{key} must be nonempty and contain no control characters"
-    );
-    Ok(value)
-}
-
 fn provider_execution_scope(
     values: &Environment,
     previous: Option<&Environment>,
@@ -403,26 +371,8 @@ fn configure_environment(p: &PreparedInstall, native: bool) -> Result<()> {
     let local_enabled = local_auth::enabled(&p.options.scope, &values, &studio_url, &studio_bind)?;
     let google = local_auth::google_environment(&mut values, local_enabled)?;
     let execution = &p.manifest["applications"]["agent"][&p.options.scope]["execution"];
-    let (model_key, model_label) = model_credential_kind(execution)?;
-    let model = required(
-        &mut values,
-        model_key,
-        model_label,
-        !model_key.ends_with("FILE"),
-    )?;
-    validate_model_credential(model_key, &model)?;
-    if model_key.ends_with("FILE") {
-        let file = Path::new(&model);
-        let metadata = fs::symlink_metadata(file)?;
-        ensure!(
-            file.is_absolute() && metadata.is_file() && metadata.permissions().mode() & 0o077 == 0,
-            "ChatGPT owner access must be an explicit private regular file outside the installation"
-        );
-        ensure!(
-            !file.canonicalize()?.starts_with(&p.options.state),
-            "ChatGPT credential owner must remain outside installation state"
-        );
-    }
+    let (model_key, _) = model_credential_kind(execution)?;
+    let model = optional_model_credential(&values, model_key, &p.options.state)?;
     let native_url = origin(base, 16)?;
     let org = Uuid::new_v4().to_string();
     let revision = p.manifest["applications"]["agent"][&p.options.scope]["sourceRevision"]
@@ -526,8 +476,12 @@ fn configure_environment(p: &PreparedInstall, native: bool) -> Result<()> {
         ("ADAM_STUDIO_SERVICE_SECRET".into(), service_secret),
         ("ADAM_STUDIO_SERVICE_AUDIENCE".into(), "adam-studio".into()),
         ("ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON".into(), route),
-        (model_key.into(), model),
     ]);
+    if let Some(model) = model {
+        native_env.insert(model_key.into(), model);
+    } else {
+        native_env.insert("SYSTEM_SETUP_ONLY".into(), "1".into());
+    }
     if let Some(value) = values.get("SYSTEM_AGENT_NATIVE_BUDGETS") {
         ensure!(
             matches!(value.as_str(), "0" | "1"),
@@ -695,14 +649,11 @@ fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
     }
     let execution = &p.manifest["applications"]["agent"][&p.options.scope]["execution"];
     let (model_key, _) = model_credential_kind(execution)?;
-    let model_credential = values
-        .get(model_key)
-        .or_else(|| r.native_env.get(model_key))
-        .ok_or_else(|| {
-            anyhow::anyhow!("configure {model_key} explicitly before selecting this provider")
-        })?
-        .clone();
-    validate_model_credential(model_key, &model_credential)?;
+    let model_credential = optional_model_credential(
+        &Environment::from_iter(r.native_env.clone().into_iter().chain(values)),
+        model_key,
+        &p.options.state,
+    )?;
     for key in [
         "OPENAI_API_KEY",
         "SYSTEM_AGENT_CHATGPT_ACCESS_FILE",
@@ -712,7 +663,12 @@ fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
     ] {
         r.native_env.remove(key);
     }
-    r.native_env.insert(model_key.into(), model_credential);
+    if let Some(credential) = model_credential {
+        r.native_env.insert(model_key.into(), credential);
+        r.native_env.remove("SYSTEM_SETUP_ONLY");
+    } else {
+        r.native_env.insert("SYSTEM_SETUP_ONLY".into(), "1".into());
+    }
     let mut credentials: Value =
         serde_json::from_str(&r.studio_env["STUDIO_BACKEND_CREDENTIALS_JSON"])?;
     repository_paths(p, &mut credentials, native);
@@ -743,6 +699,33 @@ fn model_credential_kind(execution: &Value) -> Result<(&'static str, &'static st
         Some("openrouter") => Ok(("OPENROUTER_API_KEY", "OpenRouter API key")),
         _ => anyhow::bail!("unsupported packaged model provider"),
     }
+}
+fn optional_model_credential(
+    values: &Environment,
+    key: &str,
+    state: &Path,
+) -> Result<Option<String>> {
+    let Some(credential) = values.get(key) else {
+        return Ok(None);
+    };
+    validate_model_credential(key, credential)?;
+    ensure!(
+        !credential.chars().any(char::is_control),
+        "{key} must contain no control characters"
+    );
+    if key.ends_with("FILE") {
+        let file = Path::new(credential);
+        let metadata = fs::symlink_metadata(file)?;
+        ensure!(
+            file.is_absolute() && metadata.is_file() && metadata.permissions().mode() & 0o077 == 0,
+            "ChatGPT owner access must be an explicit private regular file outside the installation"
+        );
+        ensure!(
+            !file.canonicalize()?.starts_with(state),
+            "ChatGPT credential owner must remain outside installation state"
+        );
+    }
+    Ok(Some(credential.clone()))
 }
 fn validate_model_credential(key: &str, credential: &str) -> Result<()> {
     ensure!(

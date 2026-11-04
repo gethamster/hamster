@@ -79,6 +79,21 @@ fn projects() -> Vec<(String, String)> {
 mod selection;
 
 #[test]
+fn missing_model_access_does_not_create_or_modify_delivery_accounts() {
+    let directory = tempfile::tempdir().unwrap();
+    let p = candidate(directory.path());
+    fs::write(
+        p.options.state.join("apps/runtime.json"),
+        br#"{"native_env":{"SYSTEM_SETUP_ONLY":"1"}}"#,
+    )
+    .unwrap();
+    let backend = Fake::default();
+    configure_with(&p, &projects(), &backend).unwrap();
+    assert!(backend.calls.borrow().is_empty());
+    assert!(backend.writes.borrow().is_empty());
+}
+
+#[test]
 fn provider_recipe_keeps_codex_defaults_and_separates_tuara_model_overrides() {
     for provider in ["chatgpt", "openai"] {
         let recipe =
