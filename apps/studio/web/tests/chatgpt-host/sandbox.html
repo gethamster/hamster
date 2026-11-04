@@ -1,0 +1,16 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Sandbox proxy</title>
+    <style>
+      html, body { margin: 0; height: 100%; width: 100%; background: transparent; }
+      /* The view's viewport is exactly the host frame, so a short card isn't padded to the iframe default. */
+      iframe { display: block; width: 100%; height: 100%; border: 0; background: transparent; color-scheme: inherit; }
+    </style>
+  </head>
+  <body>
+    <script type="module" src="./sandbox.ts"></script>
+  </body>
+</html>

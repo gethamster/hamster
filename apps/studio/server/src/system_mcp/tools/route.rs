@@ -270,12 +270,24 @@ pub(super) static ROUTES: [Route; 28] = [
     },
     Route {
         verb: Verb::Search,
-        query: &[Query::Text("q", "query"), STANDING, LIMIT, REVISION],
+        query: &[
+            Query::Text("q", "query"),
+            Query::List("type", "types"),
+            STANDING,
+            LIMIT,
+            REVISION,
+        ],
         requires: Some("q"),
         ..base(&[Seg::Lit("knowledge")], "knowledge.search")
     },
     Route {
-        query: &[Query::List("type", "types"), STANDING, LIMIT, REVISION],
+        query: &[
+            Query::List("type", "types"),
+            STANDING,
+            Query::Text("proposed", "proposed"),
+            LIMIT,
+            REVISION,
+        ],
         ..base(&[Seg::Lit("knowledge")], "knowledge.list")
     },
     Route {
@@ -793,7 +805,7 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
 
 /// Text escaped for a path or query, the inverse of `percent_decode`: every byte but ASCII
 /// letters, digits and `-._~` becomes `%XX`.
-pub(super) fn percent_encode(text: &str) -> String {
+pub(in crate::system_mcp) fn percent_encode(text: &str) -> String {
     text.bytes()
         .map(|byte| match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {

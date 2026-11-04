@@ -1847,7 +1847,7 @@
       "feature_flags": {
         "studio.release-details": true
       },
-      "generation": 29,
+      "generation": 32,
       "release_id": "system-v0.1.42-source.2",
       "targets": {
         "docker-linux-arm64": {

@@ -124,7 +124,7 @@ pub(super) async fn prepare(
     if input.seeds.iter().any(|id| !graph.nodes.contains_key(id)) {
         return Err(AppError::NotFound);
     }
-    let hits = graph.search(&input.request, None, 50);
+    let hits = graph.search(&input.request, None, &[], 50);
     let top = hits.first().map_or(0.0, |h| h.1);
     let relevant: Vec<(Uuid, f64)> = hits
         .iter()

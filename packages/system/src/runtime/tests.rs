@@ -80,20 +80,15 @@ fn native_build_gate_rejects_mac_dirty_or_other_source_identity() {
     }
 }
 #[test]
-fn discovery_recipe_requires_upstream_adam_runs_and_current_system_helper() {
+fn agent_host_recipe_needs_only_the_native_package_and_current_system_helper() {
     let recipes = Recipes::all();
-    assert_eq!(recipes.len(), 6);
+    assert_eq!(recipes.len(), 5);
+    assert!(recipes.iter().all(|recipe| recipe.name != "deliver"));
     let discovery = recipes
         .iter()
         .find(|recipe| recipe.name == "discover")
         .unwrap();
-    assert_eq!(
-        discovery.dependencies,
-        &[
-            ("DISCOVERY_IMAGE", "discover"),
-            ("RUNS_IMAGE", "discover-runs")
-        ]
-    );
+    assert!(discovery.dependencies.is_empty());
     assert!(discovery.native_package);
 }
 
@@ -196,7 +191,7 @@ fn candidate_pipeline_verifies_inputs_tags_native_and_actual_built_images() {
         fault: "",
     };
     let result = super::build::candidate_with(&args, &backend).unwrap();
-    assert_eq!(result["images"].as_object().unwrap().len(), 6);
+    assert_eq!(result["images"].as_object().unwrap().len(), 5);
     assert_eq!(
         result["images"]["discover"]["imageId"],
         format!("sha256:{}", "c".repeat(64))
@@ -216,7 +211,7 @@ fn candidate_pipeline_verifies_inputs_tags_native_and_actual_built_images() {
         .iter()
         .filter(|(program, args)| program == "docker" && args[0] == "build")
         .collect();
-    assert_eq!(builds.len(), 6);
+    assert_eq!(builds.len(), 5);
     assert!(
         builds[0]
             .1
@@ -237,7 +232,7 @@ fn candidate_pipeline_verifies_inputs_tags_native_and_actual_built_images() {
             .filter(|(program, args)| program == "docker"
                 && args.get(1).is_some_and(|arg| arg == "tag"))
             .count()
-            >= 8
+            >= 6
     );
 }
 #[test]

@@ -1,9 +1,5 @@
 # Build context: repository root. Inputs are qualified immutable image identities.
-ARG DISCOVERY_IMAGE
-ARG RUNS_IMAGE
 ARG BUILDER_IMAGE=rust:1.98-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e
-FROM ${DISCOVERY_IMAGE} AS discovery
-FROM ${RUNS_IMAGE} AS runs
 FROM ${BUILDER_IMAGE} AS helper_build
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
@@ -21,9 +17,6 @@ RUN cargo build --locked --release --bin system
 FROM debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251 AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libgcc-s1 curl python3 util-linux \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=discovery /usr/local/bin/branch-agent /usr/local/bin/branch-agent
-COPY --from=discovery /app /app
-COPY --from=runs /usr/local/bin/adam-runs-server /usr/local/bin/adam-runs-server
 COPY --from=native_package / /opt/system-agent
 COPY --from=helper_build /build/target/release/system /usr/local/bin/system
 COPY apps/agent/scripts/native_package.py /usr/local/lib/system/native_package.py

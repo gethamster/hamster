@@ -1,11 +1,12 @@
 # Native AMD64 producer
 
 These scripts run on the **Linux AMD64 Studio builder**, never during tenant
-installation. They reproduce the selected catalog, which can still include the
-retained Run composition. That catalog does not make Horde a dependency of the
-native System/OpenShell runtime or require a new Horde release. The scripts
-preserve the existing native service catalog and replace its
-architecture-specific software with measured AMD64 payloads. Producing artifacts
+installation. They reproduce the selected catalog without the dropped
+Discovery/Run composition: Runs, Horde (with its setup listener and bridge),
+the Adam Discovery host and the Codex CLI are removed from the reference
+catalog before planning and assembly. The scripts otherwise preserve the
+existing native service catalog and replace its architecture-specific software
+with measured AMD64 payloads. Producing artifacts
 does not qualify the 1 GiB or 2 GiB tenant profile; that requires the separate
 guest startup, persistence, update, browser, and 30-minute resource checks.
 
@@ -18,16 +19,12 @@ rather than recompiling in a new cache for every component.
 - Ubuntu24.04 AMD64, Python3, Git, GNU make, GCC/G++, binutils/readelf, OpenSSL3,
   pkg-config, clang, CMake, Perl, curl, unzip, and util-linux.
 - Rust1.98.1; Go1.26.1; Node24.13.1; the owning projects' pnpm/Yarn versions.
-- Discovery additionally needs trunk0.21.14 and the Rust wasm32-unknown-unknown
-  target. Build its authored web assets before compiling the native executable.
 - WALGIT requires **both** protobuf-compiler and libprotobuf-dev (including
   google/protobuf/timestamp.proto), libssl-dev, Git LFS, Git, and GNU coreutils.
 - PostgreSQL needs bison, flex, libreadline-dev, zlib1g-dev, libicu-dev, and
   libssl-dev. Lsof needs libtirpc-dev.
-- Provide local Git repositories/bundles named system, adam, horde, signals,
-  releases, walgit, hyperdx, and lsof under the source directory. Horde signature
-  verification specifically needs a local Horde Git repository containing the
-  recorded commit, so it can read that commit's trusted public key.
+- Provide local Git repositories/bundles named system, signals, releases,
+  walgit, hyperdx, and lsof under the source directory.
 
 Private Cargo dependencies must be fetched with the builder's authorized access
 before the Agent packager cleans its runtime environment. An offline Cargo cache
@@ -55,33 +52,30 @@ requires its recorded acquisition manifest as well as its recorded source plan.
 python3 scripts/native-host-amd64.py plan \
   --catalog /inputs/reference-native-local-linux-arm64.json \
   --system-source-commit "$SYSTEM_REVISION" \
-  --adam-source-commit "$ADAM_REVISION" \
   --component-source "releases=$RELEASES_REVISION" \
   --component-source "node=ce7aaf1cee78b8cf0ce17364260535c418d3ed26" \
   --output /inputs/amd64-plan.json
 
 python3 scripts/native-host-amd64-build.py \
   --plan /inputs/amd64-plan.json --sources /inputs/repos \
-  --component system-helper --component studio --component agent --component bridge \
+  --component system-helper --component studio --component agent \
   --work /work/source-stages --cache /cache/native --output /out/components
 
 python3 scripts/native-host-amd64-import.py \
   --assets scripts/native-host-amd64-assets.json --plan /inputs/amd64-plan.json \
   --asset node --asset rust --asset go --asset mongodb --asset clickhouse \
-  --asset rustfs --asset minio-client --asset codex --asset horde --asset postgresql \
-  --cache /cache/downloads --work /work/dependencies --output /out/components \
-  --horde-source /inputs/repos/horde
+  --asset rustfs --asset minio-client --asset postgresql \
+  --cache /cache/downloads --work /work/dependencies --output /out/components
 ```
 
 For a helper-only rebuild, use the new helper commit as the global System source
-and explicitly override agent, studio, and bridge to the exact source commits of
-their retained payloads. Changing the global source otherwise selects that new
-commit for all four System-owned components. The root manifest records the new
+and explicitly override agent and studio to the exact source commits of their
+retained payloads. Changing the global source otherwise selects that new commit
+for all three System-owned components. The root manifest records the new
 helper source tree, while each retained artifact keeps its own measured owner.
 
-Other source stages are discovery, runs, signals, releases, walgit, clickstack,
-and native-tools (lsof). Unchanged Horde bytes come from its signed v0.6.50
-release rather than an unnecessary rebuild. WALGIT also requires --tool-inputs
+Other source stages are signals, releases, walgit, clickstack, and native-tools
+(lsof). WALGIT also requires --tool-inputs
 pointing to a JSON array of acquisition receipts for the builder's verified Git,
 Git LFS, and coreutils packages. Each receipt names an actual absolute input path,
 SHA256, and byte count. Include a package source/version in those receipts.
@@ -131,7 +125,7 @@ python3 scripts/native-host-amd64.py assemble \
   --version "$NATIVE_RELEASE_VERSION" --output /out/native-release
 ```
 
-Assembly requires every artifact in the reference catalog and validates every
+Assembly requires every artifact the reference catalog keeps and validates every
 service's actual executable. It publishes the directory atomically after all
 checks pass. The output contains:
 
@@ -146,8 +140,3 @@ The legacy Docker distribution preparer still targets Mac/ARM; Linux native
 hosts use the native catalog and the Rust host installer. The seed archive is
 the complete release directory. The signed release-envelope JSON is a separate
 artifact, signed by the publisher and used by tenant update verification.
-
-Horde imports verify its raw release manifest's Ed25519 signature using the key
-read from website/public/release-key.pem at the owning source revision, then
-verify the selected AMD64 binary and skills archive against that signed
-manifest. The public key delivered alongside a release is never a trust anchor.

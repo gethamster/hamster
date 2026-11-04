@@ -7,9 +7,6 @@ use std::{
     time::{Duration, Instant},
 };
 pub(super) fn compose(p: &PreparedInstall, action: &[&str]) -> Result<String> {
-    compose_stdin(p, action, Stdio::null())
-}
-pub(super) fn compose_stdin(p: &PreparedInstall, action: &[&str], stdin: Stdio) -> Result<String> {
     let mut args = vec![
         "compose".into(),
         "--file".into(),
@@ -19,19 +16,12 @@ pub(super) fn compose_stdin(p: &PreparedInstall, action: &[&str], stdin: Stdio) 
             .to_string_lossy()
             .into(),
     ];
-    if super::container::enabled(p) && action.starts_with(&["exec", "-T", "deliver"]) {
-        // The aggregate entrypoint is root, but Delivery owns its private files
-        // and workspaces as the daemon user.
-        args.extend(["exec", "-T", "--user", "10001:10001", "deliver"].map(String::from));
-        args.extend(action[3..].iter().map(|item| (*item).into()));
-    } else {
-        args.extend(action.iter().map(|item| (*item).into()));
-    }
+    args.extend(action.iter().map(|item| (*item).into()));
     runtime::process_stdin(
         "docker",
         &super::container::docker_arguments(p, args)?,
         Duration::from_secs(600),
-        stdin,
+        Stdio::null(),
         1024 * 1024,
     )
 }
@@ -85,7 +75,19 @@ pub fn start(p: &PreparedInstall) -> Result<()> {
         &p.options.state.join("compose.install.json"),
         &serde_json::to_vec_pretty(&template)?,
     )?;
-    compose(p, &["up", "--detach", "--no-build", "--pull", "never"])?;
+    // Orphans are containers of services this release no longer composes (the retired
+    // Delivery container); their volumes are kept.
+    compose(
+        p,
+        &[
+            "up",
+            "--detach",
+            "--no-build",
+            "--pull",
+            "never",
+            "--remove-orphans",
+        ],
+    )?;
     let deadline = Instant::now() + Duration::from_secs(180);
     loop {
         let health = endpoints(p)?;
@@ -128,9 +130,6 @@ fn endpoints(p: &PreparedInstall) -> Result<serde_json::Map<String, Value>> {
     let base = base + u32::from(p.options.port_offset);
     let mut result = serde_json::Map::new();
     for (name, offset, path) in [
-        ("discover", 0, "/"),
-        ("discover-runs", 1, "/healthz"),
-        ("deliver-bridge", 2, "/healthz"),
         ("release", 3, "/healthz"),
         ("signals", 4, "/healthz"),
         ("walgit", 5, "/readyz"),

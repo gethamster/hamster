@@ -31,12 +31,12 @@ operator-selected host or tenant catalog with its matching artifacts and private
 configuration. See [deployment profiles](docs/deployment-profiles.md) and
 [local operations](docs/local.md).
 
-The portable `system install` path still uses the older complete catalog. Its
-`native` default describes process packaging;
-complete catalogs still include the older Discovery/Run and Horde bridge
-composition. Use the [retained installer guide](docs/install.md) when operating
-or migrating an existing installation with its exact catalog. It does not
-automatically convert that installation to the current execution design.
+The portable `system install` path uses complete catalogs; its `native` default
+describes process packaging. Releases after v0.1.37 no longer ship the older
+Discovery/Run composition (Runs, Horde and its bridge, the Adam Discovery host
+and the Codex CLI), and updating an installation retires those services. Use
+the [retained installer guide](docs/install.md) when operating or migrating an
+existing installation with its exact catalog.
 
 Installation identities, cloud projects, artifact buckets, domains, credentials,
 and live state belong in operator-owned configuration outside the checkout.

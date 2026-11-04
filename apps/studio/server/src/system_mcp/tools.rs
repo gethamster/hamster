@@ -199,8 +199,9 @@ const REPLACED: [(&str, &str); 14] = [
 ];
 
 mod route;
+pub(super) use route::percent_encode;
 pub use route::route;
-use route::{Body, Empty, Retry, Route, Seg, percent_encode};
+use route::{Body, Empty, Retry, Route, Seg};
 #[cfg(test)]
 use route::{Query, ROUTES};
 
@@ -256,14 +257,14 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "knowledge.list",
             object(
-                json!({"types":strings(),"standing":standing(),"limit":{"type":"integer","minimum":1,"maximum":500},"revision":uuid()}),
+                json!({"types":strings(),"standing":standing(),"proposed":{"type":"string","enum":["any"]},"limit":{"type":"integer","minimum":1,"maximum":500},"revision":uuid()}),
                 &[],
             ),
         ),
         (
             "knowledge.search",
             object(
-                json!({"query":text(),"standing":standing(),"limit":{"type":"integer","minimum":1,"maximum":50},"revision":uuid()}),
+                json!({"query":text(),"types":strings(),"standing":standing(),"limit":{"type":"integer","minimum":1,"maximum":50},"revision":uuid()}),
                 &["query"],
             ),
         ),
@@ -388,7 +389,7 @@ fn section(title: &str) -> &'static str {
 }
 
 /// A structured content value as an MCP tool result.
-fn result(structured: Value, error: bool) -> Value {
+pub(super) fn result(structured: Value, error: bool) -> Value {
     json!({
         "content": [{"type":"text","text":structured.to_string()}],
         "structuredContent": structured,
@@ -396,7 +397,7 @@ fn result(structured: Value, error: bool) -> Value {
     })
 }
 
-fn error(code: &str, status: u16, message: &str, recovery: &str) -> Value {
+pub(super) fn error(code: &str, status: u16, message: &str, recovery: &str) -> Value {
     json!({"error":{"code":code,"status":status,"message":message,"retryable":status >= 500,"recovery":recovery}})
 }
 
@@ -582,7 +583,8 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
 /// Fields of a Discovery ask, and of a delivery thread, that an agent or a person wrote. Tool
 /// results and event payloads (`events/observe.rs`) name the ones they carry from these.
 pub(super) const DISCOVERY_UNTRUSTED: [&str; 3] = ["result", "error", "inputRequests"];
-pub(super) const THREAD_UNTRUSTED: [&str; 5] = [
+pub(super) const THREAD_UNTRUSTED: [&str; 6] = [
+    "title",
     "results",
     "progress",
     "questions",
@@ -660,10 +662,18 @@ fn mark(value: &mut Value, fields: &[&str]) {
     }
 }
 
-/// Studio's answer as a tool result, projected to the field the path names. Internal failures
-/// never reach the client; Studio's availability messages are written for people and pass
-/// through.
+/// Studio's answer as a tool result, projected to the field the path names.
 pub fn outcome(call: &Call, outcome: Result<Value, AppError>) -> Value {
+    match settle(call, outcome) {
+        Ok(body) => result(body, false),
+        Err(refusal) => result(refusal, true),
+    }
+}
+
+/// Studio's answer as structured content: the projected result with its untrusted fields
+/// named, or the refusal. Internal failures never reach the client; Studio's availability
+/// messages are written for people and pass through.
+pub fn settle(call: &Call, outcome: Result<Value, AppError>) -> Result<Value, Value> {
     match outcome {
         Ok(mut body) => {
             let fields = match call.route.project {
@@ -688,7 +698,7 @@ pub fn outcome(call: &Call, outcome: Result<Value, AppError>) -> Value {
             } else if let Value::Array(items) = &mut body {
                 items.iter_mut().for_each(|item| mark(item, fields));
             }
-            result(body, false)
+            Ok(body)
         }
         Err(error) => {
             let message = error.to_string();
@@ -699,7 +709,7 @@ pub fn outcome(call: &Call, outcome: Result<Value, AppError>) -> Value {
                 500.. => "Studio could not complete this request.".into(),
                 _ => message,
             };
-            result(refusal(call.route, status, &message), true)
+            Err(refusal(call.route, status, &message))
         }
     }
 }

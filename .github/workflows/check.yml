@@ -32,8 +32,11 @@ jobs:
 
           base, head = os.environ['BASE_SHA'], os.environ['HEAD_SHA']
           release_paths = {'distribution/tracks.json', 'distribution/install.sh', '.github/workflows/release-tracks.yml',
+                           'docs/release-tracks.md',
                            'scripts/release-track-automation.py', 'scripts/update-release-tracks-test.py',
                            'scripts/release_production_tests.py', 'scripts/release_production_tests_test.py',
+                           'scripts/test_release_test_manager.py',
+                           'scripts/release-public-smoke.mjs', 'scripts/release-public-smoke.test.mjs',
                            'scripts/mirror-public-releases.py', 'scripts/public_release_mirror_test.py',
                            'scripts/release_tenant_setup.py', 'scripts/release_fixture_kubernetes.py',
                            'scripts/test_release_fixture_kubernetes.py',
@@ -89,7 +92,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: gethamster/oss-sre
-          ref: bc63288b4653258174b656966345dcc361d0f861
+          ref: 1d30b0f0834a0638010c97efbba3d909878eac9b
           path: release-tools
           token: ${{ steps.release-tools-token.outputs.token }}
           persist-credentials: false

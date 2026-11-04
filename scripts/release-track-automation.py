@@ -282,6 +282,31 @@ def smoke_candidate(payload, result, key, tools, directory, commit, repository):
     storage.immutable(signed, rollout.track_smoke.uri(digest))
 
 
+def stage_tenant_baseline(result, accepted, key, tools, directory, commit, repository, rollout, storage):
+    """Initialize fresh preview tenants with reviewed binaries and General defaults."""
+    record = result.get('candidate') or {}
+    if (result.get('stage') != 'developer-preview' or record.get('baseline_repair')
+            or (record.get('production_test') or {}).get('stages')):
+        return result
+    payload = directory / 'tenant-baseline.json'
+    envelope = directory / 'tenant-baseline.signed.json'
+    publisher = tools / 'publish-tracks.py'
+    selection = ('--source', 'developer-preview', '--destination', 'general-release', '--tenant-only')
+    run('python3', str(publisher), 'prepare', '--payload', str(accepted),
+        '--output', str(payload), *selection)
+    run('python3', str(publisher), 'sign-candidate', '--payload', str(payload),
+        '--envelope', str(envelope), '--public-key', str(key), '--repository', '.',
+        '--commit', commit, *selection)
+    manifest = rollout.verify(envelope.read_bytes(), key)
+    digest = rollout.tracks.digest(manifest['tracks']['general-release'])
+    rollout.snapshot(storage, digest, envelope.read_bytes(), key, 'general-release')
+    smoke_candidate(payload, {'digest': digest, 'destination': 'general-release'},
+                    key, tools, directory, commit, repository)
+    staged = release_production_tests.retry_mutation(
+        rollout, rollout.stage_baseline_repair, result['digest'], envelope, key, storage, tenant_only=True)
+    return dict(result, candidate=staged)
+
+
 def mirror_manifest_digest(payload):
     """Canonical sha256 of a verified track manifest.
 
@@ -476,6 +501,9 @@ def main():
                     storage = rollout.release.Storage(lambda arguments, **options: rollout.release.run(
                         [arguments[0], '--project=' + operator_config.project(), *arguments[1:]]
                         if arguments[0] == 'gcloud' else arguments, **options))
+                    if result['status'] == 'release-test-required':
+                        result = stage_tenant_baseline(result, accepted, key, tools, root, commit,
+                                                       repository, rollout, storage)
                     candidate = release_production_tests.next_step(result, rollout, storage, key, root)
                     print(json.dumps({'status': candidate['status'], 'digest': candidate['digest']}), flush=True)
                     if candidate['status'] in ('release_complete', 'failed_cleaned'):

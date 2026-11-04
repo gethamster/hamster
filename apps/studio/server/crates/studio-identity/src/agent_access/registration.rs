@@ -80,6 +80,22 @@ pub(super) async fn find(state: &AppState, id: &str) -> AppResult<Option<Client>
     }))
 }
 
+/// The callback ChatGPT registers when the authorization server returns RFC 9207 `iss`.
+pub const CHATGPT_REDIRECT_URI: &str = "https://chatgpt.com/connector_platform_oauth_redirect";
+
+/// Whether this OAuth client is ChatGPT: it exists and every redirect it registered is
+/// ChatGPT's callback, so a client that adds any other redirect is not. This chooses which
+/// tools a connection sees; it grants nothing.
+pub async fn chatgpt_client(state: &AppState, client_id: &str) -> AppResult<bool> {
+    Ok(find(state, client_id)
+        .await?
+        .is_some_and(|client| only_chatgpt(&client.redirect_uris)))
+}
+
+fn only_chatgpt(uris: &[String]) -> bool {
+    !uris.is_empty() && uris.iter().all(|uri| uri == CHATGPT_REDIRECT_URI)
+}
+
 /// Keep a registration that a member connected for as long as its connections can be renewed.
 pub(super) async fn used(conn: &mut sqlx::PgConnection, id: &str) -> AppResult<()> {
     sqlx::query("UPDATE agent_oauth_registrations SET last_used_at=now(),expires_at=greatest(expires_at,now()+interval '90 days') WHERE client_id=$1")
@@ -213,6 +229,34 @@ fn registered(client_id: &str, name: &str, redirect_uris: &[String], issued: i64
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn chatgpt_client_requires_every_redirect() -> anyhow::Result<()> {
+        let client = |client_id: &str, redirect_uris: &[&str]| OAuthClient {
+            client_id: client_id.into(),
+            name: "Client".into(),
+            provider: "openai".into(),
+            redirect_uris: redirect_uris.iter().map(|uri| (*uri).into()).collect(),
+        };
+        let state = super::super::oauth::tests::state(
+            "https://studio.example",
+            vec![
+                client("chatgpt", &[CHATGPT_REDIRECT_URI]),
+                client(
+                    "mixed",
+                    &[CHATGPT_REDIRECT_URI, "http://127.0.0.1:33418/callback"],
+                ),
+                client("other", &["https://chatgpt.com/connector/oauth/abc"]),
+            ],
+        )
+        .await?;
+        assert!(chatgpt_client(&state, "chatgpt").await?);
+        assert!(!chatgpt_client(&state, "mixed").await?);
+        assert!(!chatgpt_client(&state, "other").await?);
+        assert!(!chatgpt_client(&state, "unknown").await?);
+        assert!(!only_chatgpt(&[]));
+        Ok(())
+    }
 
     #[test]
     fn redirects_must_be_exact_https_or_loopback() {

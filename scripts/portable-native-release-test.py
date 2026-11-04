@@ -15,7 +15,7 @@ from unittest.mock import patch
 SPEC = importlib.util.spec_from_file_location("portable_native_release", Path(__file__).with_name("portable-native-release.py"))
 producer = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(producer)
-SERVICES = ["admission", "agent", "bridge", "clickhouse", "clickstack", "clickstack-api", "discovery", "horde", "horde-setup", "mongodb", "postgres", "releases", "runs", "rustfs", "signals", "identity", "studio", "walgit"]
+SERVICES = ["admission", "agent", "clickhouse", "clickstack", "clickstack-api", "mongodb", "postgres", "releases", "rustfs", "signals", "identity", "studio", "walgit"]
 
 
 def catalog():
@@ -35,7 +35,7 @@ def linux_baseline():
 
 
 def build(value=None, **extra):
-    options = dict(scope="local", release_id="v0.1.13", generation=1, system_version="0.1.13", artifact_overrides={name: {"kind": "application"} for name in ["admission", "clickstack-api", "horde-setup"]})
+    options = dict(scope="local", release_id="v0.1.13", generation=1, system_version="0.1.13", artifact_overrides={name: {"kind": "application"} for name in ["admission", "clickstack-api"]})
     options.update(extra)
     if extra.get('platform') == 'linux-x86_64':
         options.setdefault('native_baseline', linux_baseline())
@@ -45,6 +45,15 @@ def build(value=None, **extra):
 
 
 class ProducerTests(unittest.TestCase):
+    def test_dropped_discovery_run_components_cannot_be_published(self):
+        value = catalog()
+        value["profile"]["artifacts"]["horde"] = copy.deepcopy(value["profile"]["artifacts"]["walgit"])
+        value["profile"]["artifacts"]["horde"]["archive"] = "horde.tar.gz"
+        value["profile"]["services"]["horde"] = {"artifact": "horde", "executable": "bin/horde", "arguments": []}
+        value["order"].append("horde")
+        with self.assertRaisesRegex(ValueError, "dropped Discovery/Run"):
+            build(value)
+
     def test_signed_native_metadata_rejects_unresolved_port_configuration(self):
         value = catalog()
         value["files"] = [{"path": "config/retained.json", "content": "{port:missing/http}"}]
@@ -122,7 +131,7 @@ class ProducerTests(unittest.TestCase):
                 artifact['platform'] = {'os':'linux','architecture':'x86_64'}
             source = root/'catalog.json'; source.write_text(json.dumps(value))
             overrides = root/'overrides.json'
-            overrides.write_text(json.dumps({name:{'kind':'application'} for name in ('admission','clickstack-api','horde-setup')}))
+            overrides.write_text(json.dumps({name:{'kind':'application'} for name in ('admission','clickstack-api')}))
             args = ['portable-native-release.py','--catalog',str(source),'--platform','linux-x86_64',
                     '--release-id','v1','--generation','2','--system-version','1',
                     '--artifact-overrides',str(overrides),'--output',str(root/'release')]
@@ -268,7 +277,7 @@ class ProducerTests(unittest.TestCase):
             source = root / 'catalog.json'
             source.write_text(json.dumps(catalog()))
             overrides = root / 'overrides.json'
-            overrides.write_text(json.dumps({name: {'kind': 'application'} for name in ['admission', 'clickstack-api', 'horde-setup']}))
+            overrides.write_text(json.dumps({name: {'kind': 'application'} for name in ['admission', 'clickstack-api']}))
             ranges = root / 'ranges.json'
             ranges.write_text('{"registry":{"min":1,"max":2}}')
             args = ['portable-native-release.py', '--catalog', str(source), '--release-id', 'v0.1.13', '--generation', '1', '--system-version', '0.1.13', '--artifact-overrides', str(overrides), '--schema-ranges', str(ranges), '--asset-release', 'v0.1.11', '--output', str(root / 'release')]

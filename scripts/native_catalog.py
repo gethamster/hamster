@@ -1,4 +1,4 @@
-"""Retire obsolete publisher processes while preserving native runtime ownership."""
+"""Retire obsolete publisher processes and the dropped Discovery/Run composition from native catalogs."""
 import copy
 import json
 from pathlib import PurePosixPath
@@ -7,7 +7,11 @@ import re
 
 REMOVED_BINARIES = {"system-worker", "system-admission"}
 REMOVED_FILES = {"config/native-admission.json", "config/registry-admission.json", "config/registry-admission-token",
-                 "config/preview-pipeline.json"}
+                 "config/preview-pipeline.json", "config/delivery-admin-token"}
+# The dropped Discovery/Run composition: Runs, Horde with its setup listener and bridge,
+# the Adam conversation host that drove them, and the Codex CLI they put on PATH.
+DROPPED_SERVICES = {"bridge", "discovery", "horde", "horde-setup", "runs"}
+DROPPED_ARTIFACTS = {"bridge", "codex", "discovery", "horde", "runs"}
 
 
 def runtime_reference_view(catalog):
@@ -55,15 +59,29 @@ def validate_port_references(catalog):
         check(item, f"initialise[{index}]", item.get("service"))
 
 
-def retire_publishers(catalog):
+def retire_publishers(catalog, drop_composition=True):
+    """Helper-only releases pass drop_composition=False: they must keep every existing pin."""
     result = copy.deepcopy(catalog)
     services = result.get("profile", {}).get("services", {})
+    dropped_services = DROPPED_SERVICES if drop_composition else set()
+    dropped_artifacts = DROPPED_ARTIFACTS if drop_composition else set()
     retired = {name for name, service in services.items()
                if (service.get("artifact") == "system-helper" and name in {"admission", "registry-admission"})
+               or name in dropped_services or service.get("artifact") in dropped_artifacts
                or any(PurePosixPath(service.get(key, "")).name in REMOVED_BINARIES
                       for key in ("executable", "runtimeExecutable"))}
     for name in retired:
         del services[name]
+    artifacts = result.get("profile", {}).get("artifacts", {})
+    for name in dropped_artifacts & set(artifacts):
+        del artifacts[name]
+    for service in services.values():
+        environment = service.get("environment")
+        path = environment.get("PATH") if isinstance(environment, dict) else None
+        if dropped_artifacts and isinstance(path, str):
+            environment["PATH"] = ":".join(
+                part for part in re.split(r":(?![^{}]*\})", path)
+                if not any("{artifact:" + name + "}" in part for name in dropped_artifacts))
     result["order"] = [name for name in result.get("order", []) if name not in retired]
     result["readiness"] = {name: value for name, value in result.get("readiness", {}).items()
                            if name not in retired}
@@ -75,7 +93,14 @@ def retire_publishers(catalog):
     for service in services.values():
         if isinstance(service.get("dependsOn"), list):
             service["dependsOn"] = [name for name in service["dependsOn"] if name not in retired]
+    manifest = result.get("applications", {}).get("manifest")
+    if drop_composition and isinstance(manifest, dict) and isinstance(manifest.get("assets"), dict):
+        manifest["assets"] = {item["archive"]: {"sha256": item["sha256"], "bytes": item["bytes"]}
+                              for item in artifacts.values()}
     validate_port_references(result)
-    if any(name in json.dumps(runtime_reference_view(result)) for name in REMOVED_BINARIES):
+    view = json.dumps(runtime_reference_view(result))
+    if any(name in view for name in REMOVED_BINARIES):
         raise ValueError("retired publisher reference remains in native catalog")
+    if any("{artifact:" + name + "}" in view for name in dropped_artifacts):
+        raise ValueError("dropped component reference remains in native catalog")
     return result

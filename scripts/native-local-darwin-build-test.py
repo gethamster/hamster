@@ -173,7 +173,7 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(item['sourceArchive']['sha256'],hashlib.sha256(self.source_bytes).hexdigest())
 
     def test_missing_mac_components_use_owning_sources_commands_and_receipts(self):
-        for component, executable in [('bridge', 'horde-bridge'), ('releases', 'releases'), ('signals', 'signals')]:
+        for component, executable in [('releases', 'releases'), ('signals', 'signals')]:
             with self.subTest(component=component):
                 self.work = self.root / (component + '-work')
                 self.output = self.root / (component + '-output')
@@ -186,7 +186,7 @@ class BuildTests(unittest.TestCase):
                 self.assertEqual(env['CARGO_BUILD_JOBS'], '2')
                 if component != 'releases':
                     self.assertEqual(command[:4], ['go', 'build', '-p', '2'])
-                    self.assertEqual(cwd.name, 'bridge' if component == 'bridge' else 'source')
+                    self.assertEqual(cwd.name, 'source')
                     self.assertIn('goBuildInfo', receipt['inputs'][0]['owningBuild'])
                 else:
                     self.assertEqual(command[-2:], ['--bin', 'releases'])

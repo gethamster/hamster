@@ -15,6 +15,12 @@ fn document(origin: &str, project: Uuid, id: &str, revision: Option<&str>) -> St
     url
 }
 
+/// `{origin}/#knowledge&project=…`: the project's Knowledge page, where a person reviews
+/// proposals. `origin` is `Config::origin`.
+pub fn knowledge_page(origin: &str, project: Uuid) -> String {
+    format!("{origin}/#knowledge&project={project}")
+}
+
 fn thread(origin: &str, id: &str) -> String {
     format!("{origin}/#thread={id}")
 }
