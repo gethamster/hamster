@@ -41,10 +41,20 @@ pub async fn forward_preview(
     }
     let identity = Context::parse(&session_options(context)?)?;
     let mut rpc = Rpc::connect(Arc::new(Config::from_env()?), identity).await?;
+    // The access service resolves the durable name binding; a preview cannot choose a runtime.
+    rpc.runtime = None;
     let sandbox = rpc
         .find(&preview.name)
         .await?
         .ok_or("OpenShell preview sandbox is absent")?;
+    if sandbox
+        .spec
+        .as_ref()
+        .and_then(|spec| spec.template.as_ref())
+        .is_some_and(|template| template.image != rpc.config.image)
+    {
+        rpc.config = Arc::new(rpc.config.for_runtime(super::runtime::Runtime::Docker)?);
+    }
     rpc.verify(&sandbox, &preview.name, Some(&preview.sandbox_id))?;
     rpc.sandbox_id = Some(preview.sandbox_id);
     rpc.forward(&preview.name, preview.port, input)

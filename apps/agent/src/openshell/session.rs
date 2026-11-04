@@ -36,7 +36,9 @@ pub struct Remote {
     admission: tokio::sync::Mutex<admission::State>,
     initial_network: OnceCell<Profile>,
     admitted_network: OnceCell<Profile>,
-    network: tokio::sync::RwLock<Option<Profile>>,
+    network: Arc<tokio::sync::RwLock<Option<Profile>>>,
+    pub(super) promotion: Arc<super::promotion::State>,
+    pub(super) create_operation: Option<String>,
 }
 impl Remote {
     pub fn new(config: Arc<Config>, name: String, expected_id: Option<String>) -> Self {
@@ -50,10 +52,19 @@ impl Remote {
             admission: tokio::sync::Mutex::new(admission::State::default()),
             initial_network: OnceCell::new(),
             admitted_network: OnceCell::new(),
-            network: tokio::sync::RwLock::new(None),
+            network: Arc::new(tokio::sync::RwLock::new(None)),
+            promotion: Arc::default(),
+            create_operation: None,
         }
     }
-    fn rpc(&self) -> Result<&Rpc> {
+    pub(super) fn active(&self) -> &Self {
+        self.promotion
+            .active
+            .get()
+            .map(AsRef::as_ref)
+            .unwrap_or(self)
+    }
+    pub(super) fn rpc(&self) -> Result<&Rpc> {
         self.rpc
             .get()
             .ok_or_else(|| anyhow::anyhow!("OpenShell session has not been authorized"))
@@ -94,7 +105,7 @@ impl Remote {
             workspace_scope: self.rpc()?.scope(),
         })
     }
-    async fn verify_helper(&self) -> Result<()> {
+    pub(super) async fn verify_helper(&self) -> Result<()> {
         let rpc = self.rpc()?;
         let request = wire::Exec {
             sandbox: self.name.clone(),
@@ -143,6 +154,10 @@ impl Remote {
         .map_err(|_| anyhow::anyhow!("OpenShell guest workspace helper check timed out"))?
     }
     async fn start(&self, options: SandboxSpawnOptions) -> Result<Process> {
+        let _operation = self.promotion.gate.read().await;
+        if let Some(active) = self.promotion.active.get() {
+            return Box::pin(active.start(options)).await;
+        }
         ensure!(
             !options
                 .abort
@@ -178,11 +193,33 @@ impl Remote {
         let (sender, mut stream) = rpc.exec(request).await?;
         let output = Arc::new(Output::default());
         let shared = output.clone();
+        let promotion = super::promotion::Source {
+            config: self.config.clone(),
+            rpc: rpc.clone(),
+            name: self.name.clone(),
+            id: self.id().await?.to_owned(),
+            initial: self.initial_network_intent()?.clone(),
+            requested: self.network.clone(),
+            state: self.promotion.clone(),
+        };
+        let command_id = id.clone();
         let pump = tokio::spawn(async move {
             let result: Result<()> = async {
                 while let Some(event) = stream.message().await.map_err(|status| {
                     anyhow::anyhow!("OpenShell execution stream returned {}", status.code())
                 })? {
+                    if let Some(wire::event::Payload::Exit(exit)) = &event.payload
+                        && exit.exit_code == 125
+                    {
+                        let notice = match promotion.request(&command_id).await {
+                            Ok(true) => Some("\nSandbox moved to the Docker runtime. The interrupted command was not replayed.\n".to_owned()),
+                            Ok(false) => None,
+                            Err(error) => Some(format!("\nDocker sandbox move is pending: {error}. The command was not replayed.\n")),
+                        };
+                        if let Some(notice) = notice {
+                            shared.state.lock().expect("OpenShell output lock poisoned").stderr.extend(notice.as_bytes());
+                        }
+                    }
                     let mut state = shared.state.lock().expect("OpenShell output lock poisoned");
                     match event.payload {
                         Some(wire::event::Payload::Stdout(data)) => {
@@ -431,7 +468,9 @@ impl InternalSandboxSession for Remote {
         &self,
         options: SandboxSpawnOptions,
     ) -> BoxFuture<'_, Result<Box<dyn SandboxProcess>, BoxError>> {
-        Box::pin(async move { Ok(Box::new(self.start(options).await?) as Box<dyn SandboxProcess>) })
+        Box::pin(async move {
+            Ok(Box::new(self.active().start(options).await?) as Box<dyn SandboxProcess>)
+        })
     }
     fn read_file(
         &self,
@@ -440,6 +479,7 @@ impl InternalSandboxSession for Remote {
         let path = confined_path(path);
         Box::pin(async move {
             let process = self
+                .active()
                 .start(SandboxSpawnOptions {
                     cmd: WORKSPACE_HELPER.into(),
                     args: vec!["read".into(), path?],
@@ -475,6 +515,7 @@ impl InternalSandboxSession for Remote {
         let path = confined_path(path);
         Box::pin(async move {
             let process = self
+                .active()
                 .start(SandboxSpawnOptions {
                     cmd: WORKSPACE_HELPER.into(),
                     args: vec!["write".into(), path?],
@@ -532,6 +573,7 @@ impl InternalSandboxSession for Remote {
                 return Err(BoxError::from("cannot remove sandbox workspace root"));
             }
             let process = self
+                .active()
                 .start(SandboxSpawnOptions {
                     cmd: WORKSPACE_HELPER.into(),
                     args: vec![
@@ -556,12 +598,14 @@ impl InternalSandboxSession for Remote {
         policy: SandboxNetworkPolicy,
     ) -> BoxFuture<'_, Result<(), BoxError>> {
         Box::pin(async move {
-            self.replace_network(super::network::from_sdk(
-                &policy,
-                Some(self.initial_network_intent()?),
-            )?)
-            .await
-            .map_err(Into::into)
+            let _operation = self.promotion.gate.read().await;
+            self.active()
+                .replace_network(super::network::from_sdk(
+                    &policy,
+                    Some(self.active().initial_network_intent()?),
+                )?)
+                .await
+                .map_err(Into::into)
         })
     }
 }

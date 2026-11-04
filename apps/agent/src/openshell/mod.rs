@@ -4,6 +4,7 @@ pub(crate) mod config;
 mod network;
 use system_sandbox_network_profile as network_profile;
 mod preview;
+mod promotion;
 pub(crate) mod rpc;
 pub(crate) mod runtime;
 mod session;
