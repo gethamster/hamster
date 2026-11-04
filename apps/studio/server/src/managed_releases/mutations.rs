@@ -30,8 +30,12 @@ impl Input {
                 .components()
                 .all(|part| matches!(part, Component::Normal(_)))
             || self.platform.is_empty()
-            || self.platform.len() > 128
-            || self.platform.chars().any(char::is_control)
+            || self.platform.len() > 64
+            || !self
+                .platform
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"/_-".contains(&byte))
+            || self.required_checks.is_empty()
             || self.required_checks.len() > 64
             || self.required_checks.iter().collect::<BTreeSet<_>>().len()
                 != self.required_checks.len()
@@ -129,6 +133,14 @@ mod tests {
                 .validate()
                 .is_ok()
         );
+        value["requiredChecks"] = json!([]);
+        assert!(
+            serde_json::from_value::<Input>(value.clone())
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+        value["requiredChecks"] = json!(["test"]);
         value["recipe"] = json!("../release.json");
         assert!(
             serde_json::from_value::<Input>(value.clone())
