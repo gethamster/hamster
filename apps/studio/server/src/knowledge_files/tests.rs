@@ -105,15 +105,82 @@ fn standing_distinguishes_accepted_proposed_and_reference() {
 #[test]
 fn lexical_search_ranks_and_filters_by_standing() {
     let (old, _, _, graph) = corpus();
-    let hits = graph.search("disable mandatory reviewer checks", None, 5);
+    let hits = graph.search("disable mandatory reviewer checks", None, &[], 5);
     assert_eq!(hits.first().map(|h| h.0), Some(old));
     assert!(
         graph
-            .search("reviewer checks", Some("proposed"), 5)
+            .search("reviewer checks", Some("proposed"), &[], 5)
             .iter()
             .all(|h| h.0 != old)
     );
-    assert!(graph.search("zebra", None, 5).is_empty());
+    assert!(graph.search("zebra", None, &[], 5).is_empty());
+}
+
+/// `proposed` lists every proposal whatever its type, beside the typed documents: a
+/// proposed Scope is listed, an accepted Scope is not, and decisions are listed at any standing.
+#[test]
+fn listing_adds_proposals_of_any_type() {
+    let doc = |kind: &str, status: &str| {
+        (
+            Uuid::new_v4(),
+            format!("docs/{}.md", Uuid::new_v4()),
+            format!(
+                "---\ntype: {kind}\ntitle: \"{kind} {status}\"\nsupabuild:\n  status: {status}\n---\nBody\n"
+            ),
+        )
+    };
+    let files = vec![
+        doc("Scope", "proposed"),
+        doc("Scope", "accepted"),
+        doc("Decision", "accepted"),
+        doc("Decision", "proposed"),
+    ];
+    let ids: Vec<Uuid> = files.iter().map(|f| f.0).collect();
+    let graph = graph::Graph::build(Uuid::new_v4(), files);
+    let decision = ["decision".to_owned()];
+    let listed = |proposed: bool| -> Vec<bool> {
+        ids.iter()
+            .map(|id| graph.lists(*id, &decision, None, proposed))
+            .collect()
+    };
+    assert_eq!(listed(true), [true, false, true, true]);
+    assert_eq!(listed(false), [false, false, true, true]);
+    assert!(
+        graph.lists(ids[0], &decision, Some("accepted"), true),
+        "proposals beside a standing filter"
+    );
+    assert!(!graph.lists(ids[3], &decision, Some("accepted"), false));
+}
+
+/// A type filter applies before the limit: many better-matching documents of another type
+/// never push a matching decision out of the results.
+#[test]
+fn search_filters_by_type_before_the_limit() {
+    let decision = Uuid::new_v4();
+    let mut files = vec![(
+        decision,
+        "decisions/retries.md".to_owned(),
+        "---\ntype: Decision\ntitle: Retry once\nsupabuild:\n  status: accepted\n---\nA failed checkout is tried again once.\n".to_owned(),
+    )];
+    files.extend((0..60).map(|n| {
+        (
+            Uuid::new_v4(),
+            format!("goals/checkout-{n}.md"),
+            format!("---\ntype: Goal\ntitle: Checkout retries {n}\nsupabuild:\n  status: proposed\n---\nCheckout retries checkout retries checkout retries.\n"),
+        )
+    }));
+    let graph = graph::Graph::build(Uuid::new_v4(), files);
+    let unfiltered = graph.search("checkout retries", None, &[], 50);
+    assert_eq!(unfiltered.len(), 50);
+    assert!(
+        unfiltered.iter().all(|h| h.0 != decision),
+        "the decision ranks below 50 goals"
+    );
+    let decisions = graph.search("checkout retries", None, &["decision".to_owned()], 50);
+    assert_eq!(
+        decisions.iter().map(|h| h.0).collect::<Vec<_>>(),
+        [decision]
+    );
 }
 
 #[test]

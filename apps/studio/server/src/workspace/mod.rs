@@ -17,6 +17,7 @@ use axum::{
     extract::{Path, Query, State},
     routing::{get, post},
 };
+pub(crate) use projection::{lifecycle, source_access};
 pub use projection::{project_thread, record_backend_state};
 use serde::Deserialize;
 use serde_json::{Value, json};

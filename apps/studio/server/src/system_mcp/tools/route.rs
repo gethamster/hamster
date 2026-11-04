@@ -270,12 +270,24 @@ pub(super) static ROUTES: [Route; 25] = [
     },
     Route {
         verb: Verb::Search,
-        query: &[Query::Text("q", "query"), STANDING, LIMIT, REVISION],
+        query: &[
+            Query::Text("q", "query"),
+            Query::List("type", "types"),
+            STANDING,
+            LIMIT,
+            REVISION,
+        ],
         requires: Some("q"),
         ..base(&[Seg::Lit("knowledge")], "knowledge.search")
     },
     Route {
-        query: &[Query::List("type", "types"), STANDING, LIMIT, REVISION],
+        query: &[
+            Query::List("type", "types"),
+            STANDING,
+            Query::Text("proposed", "proposed"),
+            LIMIT,
+            REVISION,
+        ],
         ..base(&[Seg::Lit("knowledge")], "knowledge.list")
     },
     Route {

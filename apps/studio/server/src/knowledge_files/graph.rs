@@ -159,14 +159,28 @@ impl Graph {
         self.nodes.get(&id).and_then(|n| n.concept.as_ref()?.status)
     }
 
-    /// BM25 over title, applicability, type, rationale and body.
-    pub fn search(&self, query: &str, standing: Option<&str>, limit: usize) -> Vec<(Uuid, f64)> {
+    /// BM25 over title, applicability, type, rationale and body, over documents of one of
+    /// `types` (any type when empty, ignoring case) before ranking and the limit.
+    pub fn search(
+        &self,
+        query: &str,
+        standing: Option<&str>,
+        types: &[String],
+        limit: usize,
+    ) -> Vec<(Uuid, f64)> {
         let query: BTreeSet<String> = tokens(query).into_iter().collect();
         let n = self.nodes.len() as f64;
         let mut scored: Vec<(Uuid, f64)> = self
             .nodes
             .values()
             .filter(|node| standing.is_none_or(|s| self.standing(node.id) == s))
+            .filter(|node| {
+                types.is_empty()
+                    || node
+                        .concept
+                        .as_ref()
+                        .is_some_and(|c| types.iter().any(|t| t.eq_ignore_ascii_case(&c.kind)))
+            })
             .filter_map(|node| {
                 let score: f64 = query
                     .iter()
@@ -184,6 +198,26 @@ impl Graph {
         scored.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         scored.truncate(limit);
         scored
+    }
+
+    /// Whether a listing keeps this document: one of `types` (any when empty, ignoring case)
+    /// at `standing` (any when `None`), or, with `proposed`, any proposed document whatever its
+    /// type, since proposals use the team's own types.
+    pub fn lists(
+        &self,
+        id: Uuid,
+        types: &[String],
+        standing: Option<&str>,
+        proposed: bool,
+    ) -> bool {
+        let typed = types.is_empty()
+            || self
+                .nodes
+                .get(&id)
+                .and_then(|n| n.concept.as_ref())
+                .is_some_and(|c| types.iter().any(|t| t.eq_ignore_ascii_case(&c.kind)));
+        let standing_matches = standing.is_none_or(|s| self.standing(id) == s);
+        (typed && standing_matches) || (proposed && self.standing(id) == "proposed")
     }
 
     pub fn standing(&self, id: Uuid) -> &'static str {

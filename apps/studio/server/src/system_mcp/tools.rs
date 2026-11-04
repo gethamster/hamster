@@ -256,14 +256,14 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "knowledge.list",
             object(
-                json!({"types":strings(),"standing":standing(),"limit":{"type":"integer","minimum":1,"maximum":500},"revision":uuid()}),
+                json!({"types":strings(),"standing":standing(),"proposed":{"type":"string","enum":["any"]},"limit":{"type":"integer","minimum":1,"maximum":500},"revision":uuid()}),
                 &[],
             ),
         ),
         (
             "knowledge.search",
             object(
-                json!({"query":text(),"standing":standing(),"limit":{"type":"integer","minimum":1,"maximum":50},"revision":uuid()}),
+                json!({"query":text(),"types":strings(),"standing":standing(),"limit":{"type":"integer","minimum":1,"maximum":50},"revision":uuid()}),
                 &["query"],
             ),
         ),
@@ -573,7 +573,8 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
 /// Fields of a Discovery ask, and of a delivery thread, that an agent or a person wrote. Tool
 /// results and event payloads (`events/observe.rs`) name the ones they carry from these.
 pub(super) const DISCOVERY_UNTRUSTED: [&str; 3] = ["result", "error", "inputRequests"];
-pub(super) const THREAD_UNTRUSTED: [&str; 5] = [
+pub(super) const THREAD_UNTRUSTED: [&str; 6] = [
+    "title",
     "results",
     "progress",
     "questions",
