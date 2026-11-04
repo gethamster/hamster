@@ -1,4 +1,6 @@
-//! Content-free timing at the native model boundary. Stream readiness is not a wire-byte probe.
+//! Timing at the native model boundary; it records no request content. Stream readiness is
+//! not a wire-byte probe. Like the budgeted path, it names earlier-turn files instead of
+//! resending them (`super::earlier_files_as_names`), so both paths send the same history.
 use adam::model::{
     LanguageModel, ModelRequest, ModelResult, ModelStream, ModelStreamPart, SharedModel,
 };
@@ -31,10 +33,15 @@ impl LanguageModel for TimingModel {
     fn supports_strict_token_budget(&self) -> bool {
         self.inner.supports_strict_token_budget()
     }
-    fn count_input_tokens(&self, request: ModelRequest) -> adam::BoxFuture<'_, ModelResult<u64>> {
+    fn count_input_tokens(
+        &self,
+        mut request: ModelRequest,
+    ) -> adam::BoxFuture<'_, ModelResult<u64>> {
+        super::earlier_files_as_names(&mut request);
         self.inner.count_input_tokens(request)
     }
-    fn stream(&self, request: ModelRequest) -> adam::BoxFuture<'_, ModelResult<ModelStream>> {
+    fn stream(&self, mut request: ModelRequest) -> adam::BoxFuture<'_, ModelResult<ModelStream>> {
+        super::earlier_files_as_names(&mut request);
         Box::pin(async move {
             let mut call = Call::start(self.provider(), self.model_id(), request.abort.clone());
             call.dispatch("model_dispatch");
@@ -43,9 +50,10 @@ impl LanguageModel for TimingModel {
     }
     fn stream_with_output_token_ceiling(
         &self,
-        request: ModelRequest,
+        mut request: ModelRequest,
         ceiling: u64,
     ) -> adam::BoxFuture<'_, ModelResult<ModelStream>> {
+        super::earlier_files_as_names(&mut request);
         Box::pin(async move {
             let mut call = Call::start(self.provider(), self.model_id(), request.abort.clone());
             call.dispatch("model_dispatch");

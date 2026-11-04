@@ -10,8 +10,8 @@ use adam::{
     context::{ContextReaderExt, keys::SESSION_KEY},
 };
 use adam_protocol::{
-    AssistantContentPart, AssistantMessageContent, ModelMessage, ToolContentPart,
-    ToolResultContentPart, ToolResultOutput, UserContentPart, UserMessageContent,
+    AssistantContentPart, AssistantMessageContent, FileData, ModelMessage, TaggedFileData,
+    ToolContentPart, ToolResultContentPart, ToolResultOutput, UserContentPart, UserMessageContent,
 };
 use futures::StreamExt;
 use serde::Deserialize;
@@ -26,12 +26,51 @@ pub fn install() {
     adam::model::install_model_wrapper(Some(Arc::new(|inner| Arc::new(BudgetedModel { inner }))));
     crate::channels::prewarm::enable_budgeted_work_admission();
 }
-/// Observe ordinary model calls without enabling budget admission or changing policy.
+/// Observe ordinary model calls without enabling budget admission. Like `install`, it names
+/// earlier-turn files instead of resending them.
 pub fn install_timing() {
     adam::model::install_model_wrapper(Some(Arc::new(timing::wrap)));
 }
 mod completion;
 mod timing;
+
+/// A user's files reach the model with the turn that sent them. In later turns they are
+/// named, not resent: adam keeps every turn's file parts in history and re-inlines them on
+/// each call, so one screenshot would otherwise be counted against the conversation's
+/// input-byte window again and again until the window ran out. As in Studio v1, the model
+/// still knows which files were shared earlier.
+pub(crate) fn earlier_files_as_names(request: &mut ModelRequest) {
+    let person = |message: &ModelMessage| matches!(message, ModelMessage::User { kind, .. } if kind.is_none_or(|kind| !kind.is_framework()));
+    let Some(current) = request.messages.iter().rposition(person) else {
+        return;
+    };
+    for message in &mut request.messages[..current] {
+        let ModelMessage::User {
+            content: UserMessageContent::Parts(parts),
+            ..
+        } = message
+        else {
+            continue;
+        };
+        for part in parts.iter_mut() {
+            let name = match part {
+                UserContentPart::File {
+                    filename,
+                    media_type,
+                    ..
+                } => filename.clone().unwrap_or_else(|| media_type.clone()),
+                UserContentPart::Image { media_type, .. } => {
+                    media_type.clone().unwrap_or_else(|| "image".into())
+                }
+                UserContentPart::Text { .. } => continue,
+            };
+            *part = UserContentPart::Text {
+                text: format!("[file shared in an earlier message: {name}]"),
+                provider_options: None,
+            };
+        }
+    }
+}
 
 struct BudgetedModel {
     inner: SharedModel,
@@ -202,6 +241,19 @@ async fn policy(
 fn output_is_text(output: &ToolResultOutput) -> bool {
     !matches!(output,ToolResultOutput::Content{value} if value.iter().any(|p|!matches!(p,ToolResultContentPart::Text{..})))
 }
+/// A user's file or image counts toward the byte bound only when its bytes are in the
+/// request (inline bytes, base64 or a `data:` URL). A URL or internal reference would let
+/// the provider read state the bound never measured.
+fn inline(data: &FileData) -> bool {
+    match data {
+        FileData::Bytes(_) => true,
+        FileData::Text(text) => {
+            !text.contains("://") && !adam_protocol::attachments::has_internal_ref_scheme(text)
+        }
+        FileData::Tagged(TaggedFileData::Data { data }) => inline(data),
+        FileData::Url(_) | FileData::Tagged(_) => false,
+    }
+}
 /// The byte bound is explicitly bytes, not a fabricated token estimate.
 fn request_bytes(
     request: &ModelRequest,
@@ -212,9 +264,12 @@ fn request_bytes(
             ModelMessage::User {
                 content: UserMessageContent::Parts(parts),
                 ..
-            } => parts
-                .iter()
-                .all(|p| matches!(p, UserContentPart::Text { .. })),
+            } => parts.iter().all(|p| match p {
+                UserContentPart::Text { .. } => true,
+                UserContentPart::Image { image: data, .. } | UserContentPart::File { data, .. } => {
+                    inline(data)
+                }
+            }),
             ModelMessage::Assistant {
                 content: AssistantMessageContent::Parts(parts),
                 ..
@@ -390,7 +445,8 @@ impl LanguageModel for BudgetedModel {
     fn verified_terminal_usage(&self, part: &ModelStreamPart) -> Option<adam::model::ModelUsage> {
         self.inner.verified_terminal_usage(part)
     }
-    fn stream(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
+    fn stream(&self, mut request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
+        earlier_files_as_names(&mut request);
         Box::pin(async move {
             let mut timing = timing::Call::start(
                 self.inner.provider(),
@@ -910,6 +966,68 @@ mod tests {
             .unwrap(),
         ];
         assert!(request_bytes(&request).is_err());
+    }
+
+    #[test]
+    fn inline_user_files_count_as_bytes_and_references_stay_refused() {
+        let message = |part: Value| -> ModelMessage {
+            serde_json::from_value(
+                json!({"role":"user","content":[{"type":"text","text":"look"}, part]}),
+            )
+            .unwrap()
+        };
+        let text =
+            request_bytes(&ModelRequest::new(vec![ModelMessage::user_text("look")])).unwrap();
+        for inline in [
+            json!({"type":"file","mediaType":"image/webp","data":"UklGRg=="}),
+            json!({"type":"file","mediaType":"application/pdf","data":"data:application/pdf;base64,JVBERi0="}),
+            json!({"type":"image","image":"iVBORw0KGgo="}),
+        ] {
+            let bytes = request_bytes(&ModelRequest::new(vec![message(inline.clone())])).unwrap();
+            assert!(bytes.len() > text.len(), "{inline}");
+        }
+        for reference in [
+            json!({"type":"file","mediaType":"application/pdf","data":"https://invalid/a.pdf"}),
+            json!({"type":"file","mediaType":"image/png","data":"eve-sandbox:/workspace/attachments/a.png"}),
+            json!({"type":"file","mediaType":"image/png","data":{"type":"url","url":"https://invalid"}}),
+        ] {
+            assert!(
+                request_bytes(&ModelRequest::new(vec![message(reference.clone())])).is_err(),
+                "{reference}"
+            );
+        }
+    }
+
+    /// Phase-5 regression: one 700 KB screenshot resent on every later call ran a thread's
+    /// 4 MiB interactive window dry within three turns.
+    #[test]
+    fn earlier_turn_files_are_named_not_resent() {
+        let image = "A".repeat(700_000);
+        let user = |content: Value| -> ModelMessage {
+            serde_json::from_value(json!({"role":"user","kind":"user","content":content})).unwrap()
+        };
+        let shot = json!([{"type":"text","text":"what is this?"},{"type":"file","mediaType":"image/webp","filename":"shot.webp","data":image}]);
+        let mut request = ModelRequest::new(vec![
+            user(shot.clone()),
+            ModelMessage::assistant_text("ORCHID-42"),
+            user(json!("and the colour?")),
+        ]);
+        earlier_files_as_names(&mut request);
+        let bytes = request_bytes(&request).unwrap();
+        assert!(bytes.len() < 10_000, "{} bytes", bytes.len());
+        assert!(
+            String::from_utf8(bytes)
+                .unwrap()
+                .contains("[file shared in an earlier message: shot.webp]")
+        );
+        // The turn that sends a file keeps it, framework messages after it notwithstanding.
+        let mut current = ModelRequest::new(vec![
+            user(shot),
+            serde_json::from_value(json!({"role":"user","kind":"context.state","content":"state"}))
+                .unwrap(),
+        ]);
+        earlier_files_as_names(&mut current);
+        assert!(request_bytes(&current).unwrap().len() > 700_000);
     }
 }
 
