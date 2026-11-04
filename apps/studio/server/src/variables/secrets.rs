@@ -8,9 +8,12 @@ pub(super) async fn save(
     Json(input): Json<Input>,
 ) -> AppResult<Json<Value>> {
     input.validate()?;
-    if input.value.is_empty() || input.consumers != BTreeSet::from([Consumer::Build]) {
+    if input.value.is_empty()
+        || input.consumers.is_empty()
+        || input.consumers.contains(&Consumer::Delivery)
+    {
         return Err(AppError::Invalid(
-            "Secrets currently support the build consumer only.".into(),
+            "Choose build, publication, or deployment for this secret.".into(),
         ));
     }
     authorize(&state, &user, org, project).await?;
@@ -43,10 +46,11 @@ pub(super) async fn save(
         }
         (Uuid::new_v4(), 1)
     };
+    let consumers: Vec<&str> = input.consumers.iter().map(Consumer::name).collect();
     let reference = secret_store::store(project, Uuid::new_v4(), &input.value).await?;
-    let row = sqlx::query("INSERT INTO project_variables(id,project_id,environment,name,kind,secret_reference,consumers,revision,updated_by) VALUES($1,$2,$3,$4,'secret',$5,ARRAY['build']::text[],$6,$7) ON CONFLICT(id) DO UPDATE SET secret_reference=excluded.secret_reference,revision=excluded.revision,updated_by=excluded.updated_by,updated_at=now() RETURNING id,name,environment,kind,value,consumers,revision")
-        .bind(id).bind(project).bind(&input.environment).bind(&input.name).bind(reference).bind(revision).bind(user.user_id).fetch_one(&mut *tx).await?;
-    Authorization::bump_in_tx(&mut tx, org, user.user_id, project, "project.secret.save", json!({"id":id,"name":input.name,"environment":input.environment,"revision":revision,"consumers":["build"]})).await?;
+    let row = sqlx::query("INSERT INTO project_variables(id,project_id,environment,name,kind,secret_reference,consumers,revision,updated_by) VALUES($1,$2,$3,$4,'secret',$5,$8,$6,$7) ON CONFLICT(id) DO UPDATE SET secret_reference=excluded.secret_reference,consumers=excluded.consumers,revision=excluded.revision,updated_by=excluded.updated_by,updated_at=now() RETURNING id,name,environment,kind,value,consumers,revision")
+        .bind(id).bind(project).bind(&input.environment).bind(&input.name).bind(reference).bind(revision).bind(user.user_id).bind(&consumers).fetch_one(&mut *tx).await?;
+    Authorization::bump_in_tx(&mut tx, org, user.user_id, project, "project.secret.save", json!({"id":id,"name":input.name,"environment":input.environment,"revision":revision,"consumers":consumers})).await?;
     tx.commit().await?;
     Ok(Json(projection(&row)))
 }

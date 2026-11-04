@@ -101,68 +101,70 @@ pub(crate) async fn delivery_snapshot(
     Ok(json!({"schemaVersion":1,"environment":environment,"values":values,"revisions":revisions}))
 }
 
-/// Resolve plain values bound to a build, after environment overrides.
+/// Freeze one consumer's effective values after applying environment overrides.
+pub(crate) async fn binding_snapshot(
+    conn: &mut sqlx::PgConnection,
+    project: Uuid,
+    environment: &str,
+    consumer: &str,
+) -> AppResult<Value> {
+    if !["build", "publication", "deployment"].contains(&consumer)
+        || environment.len() > 128
+        || !environment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_ .".contains(&b))
+        || environment.contains(' ')
+    {
+        return Err(AppError::Invalid(
+            "Invalid release environment or consumer.".into(),
+        ));
+    }
+    let rows=sqlx::query("WITH effective AS (SELECT DISTINCT ON (name) id,name,kind,value,consumers,revision FROM project_variables WHERE project_id=$1 AND environment IN ('',$2) ORDER BY name,(environment=$2) DESC) SELECT id,name,kind,value,revision FROM effective WHERE $3=ANY(consumers) ORDER BY name LIMIT 321")
+        .bind(project).bind(environment).bind(consumer).fetch_all(conn).await?;
+    let mut variables = BTreeMap::new();
+    let mut secrets = BTreeMap::new();
+    for row in rows {
+        let name: String = row.get("name");
+        if row.get::<String, _>("kind") == "secret" {
+            secrets.insert(
+                name,
+                json!({"id":row.get::<Uuid,_>("id"),"revision":row.get::<i64,_>("revision")}),
+            );
+        } else {
+            variables.insert(
+                name,
+                row.get::<Option<String>, _>("value")
+                    .ok_or_else(|| AppError::Invalid("Release variable has no value.".into()))?,
+            );
+        }
+    }
+    if variables.len() > 256
+        || secrets.len() > 64
+        || serde_json::to_vec(&variables)
+            .map_err(|e| AppError::Internal(e.into()))?
+            .len()
+            > 32 * 1024
+    {
+        return Err(AppError::Invalid(
+            "Release bindings exceed their size limit.".into(),
+        ));
+    }
+    Ok(json!({"variables":variables,"secrets":secrets}))
+}
 pub(crate) async fn build_snapshot(
     conn: &mut sqlx::PgConnection,
     project: Uuid,
     environment: &str,
 ) -> AppResult<BTreeMap<String, String>> {
-    if environment.len() > 128
-        || !environment
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-    {
-        return Err(AppError::Invalid("Invalid build environment.".into()));
-    }
-    let rows = sqlx::query("WITH effective AS (SELECT DISTINCT ON (name) name,kind,value,consumers FROM project_variables WHERE project_id=$1 AND environment IN ('',$2) ORDER BY name,(environment=$2) DESC) SELECT name,kind,value FROM effective WHERE 'build'=ANY(consumers) ORDER BY name LIMIT 257")
-        .bind(project).bind(environment).fetch_all(conn).await?;
-    if rows.len() > 256 {
-        return Err(AppError::Invalid(
-            "A build may use at most 256 project variables.".into(),
-        ));
-    }
-    let mut values = BTreeMap::new();
-    for row in rows {
-        if row.get::<String, _>("kind") != "variable" {
-            continue;
-        }
-        values.insert(
-            row.get::<String, _>("name"),
-            row.get::<Option<String>, _>("value")
-                .ok_or_else(|| AppError::Invalid("Build variable has no value.".into()))?,
-        );
-    }
-    if serde_json::to_vec(&values)
-        .map_err(|e| AppError::Internal(e.into()))?
-        .len()
-        > 32 * 1024
-    {
-        return Err(AppError::Invalid("Build variables exceed 32 KiB.".into()));
-    }
-    Ok(values)
+    serde_json::from_value(
+        binding_snapshot(conn, project, environment, "build").await?["variables"].clone(),
+    )
+    .map_err(|e| AppError::Internal(e.into()))
 }
-
-/// Capture secret identity and version, never its storage reference or bytes.
 pub(crate) async fn build_secrets_snapshot(
     conn: &mut sqlx::PgConnection,
     project: Uuid,
     environment: &str,
 ) -> AppResult<Value> {
-    let rows = sqlx::query("WITH effective AS (SELECT DISTINCT ON (name) id,name,kind,consumers,revision FROM project_variables WHERE project_id=$1 AND environment IN ('',$2) ORDER BY name,(environment=$2) DESC) SELECT id,name,revision FROM effective WHERE kind='secret' AND 'build'=ANY(consumers) ORDER BY name LIMIT 65")
-        .bind(project).bind(environment).fetch_all(conn).await?;
-    if rows.len() > 64 {
-        return Err(AppError::Invalid(
-            "A build may use at most 64 secrets.".into(),
-        ));
-    }
-    let values: BTreeMap<String, Value> = rows
-        .into_iter()
-        .map(|row| {
-            (
-                row.get("name"),
-                json!({"id":row.get::<Uuid,_>("id"),"revision":row.get::<i64,_>("revision")}),
-            )
-        })
-        .collect();
-    Ok(json!(values))
+    Ok(binding_snapshot(conn, project, environment, "build").await?["secrets"].clone())
 }
