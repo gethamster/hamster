@@ -231,6 +231,35 @@ impl GitHubApp {
         Ok(all)
     }
 
+    /// Confirm a selected base branch using a token restricted to its repository.
+    pub async fn branch_exists(
+        &self,
+        installation: u64,
+        repository: &Repository,
+        branch: &str,
+    ) -> AppResult<bool> {
+        let token = self
+            .installation_token(installation, Some(&[repository.id]))
+            .await?;
+        let value = self
+            .send(
+                self.http
+                    .get(format!(
+                        "{}/repos/{}/branches/{}",
+                        self.api,
+                        repository.full_name,
+                        urlencode(branch)
+                    ))
+                    .bearer_auth(&token.token),
+            )
+            .await;
+        match value {
+            Ok(value) => Ok(value.get("name").and_then(Value::as_str) == Some(branch)),
+            Err(AppError::NotFound) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Exchange an authorization code for the member's user token.
     pub async fn exchange(&self, code: &str, redirect: &str) -> AppResult<UserToken> {
         let response = self

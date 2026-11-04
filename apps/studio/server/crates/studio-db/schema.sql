@@ -2296,6 +2296,7 @@ CREATE TABLE public.project_repositories (
     default_branch text NOT NULL,
     added_by uuid,
     added_at timestamp with time zone DEFAULT now() NOT NULL,
+    base_branch text,
     CONSTRAINT project_repositories_default_branch_check CHECK (((length(default_branch) >= 1) AND (length(default_branch) <= 255))),
     CONSTRAINT project_repositories_full_name_check CHECK ((full_name ~ '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'::text))
 );
@@ -4029,6 +4030,13 @@ ALTER TABLE ONLY public.organizations
 
 ALTER TABLE ONLY public.intelligence_outbound_connections
     ADD CONSTRAINT outbound_organization_identity UNIQUE (org_id, id);
+
+--
+-- Name: project_repositories project_repositories_base_branch_length; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.project_repositories
+    ADD CONSTRAINT project_repositories_base_branch_length CHECK (((base_branch IS NULL) OR ((length(base_branch) >= 1) AND (length(base_branch) <= 255)))) NOT VALID;
 
 --
 -- Name: project_repositories project_repositories_pkey; Type: CONSTRAINT; Schema: public; Owner: -
