@@ -496,6 +496,7 @@ pub(crate) async fn native(
             &current,
             binding.as_ref().ok_or(AppError::Forbidden)?,
             &args,
+            &lifecycle,
         )
         .await?;
     } else if operation == "team.suspend" {

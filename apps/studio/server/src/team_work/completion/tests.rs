@@ -162,6 +162,38 @@ async fn exercise(state: &AppState, issuer: &str) -> anyhow::Result<()> {
     )
     .await?;
     let args = json!({"operationId":"complete-result","summary":"137 * 29 = 3973","validationRuns":["arithmetic-check","arithmetic-check-recovered"],"_minionBinding":binding});
+    // A queued steer message or failed work must never be overwritten as completed.
+    let queued = Uuid::new_v4();
+    sqlx::query("INSERT INTO team_deliveries(id,thread_id,text) VALUES($1,$2,'steer')")
+        .bind(queued)
+        .bind(thread)
+        .execute(&state.pool)
+        .await?;
+    assert!(matches!(
+        super::super::native(state, &context, "team.complete", args.clone()).await,
+        Err(AppError::Conflict(message)) if message.contains("messages")
+    ));
+    let lifecycle: String = sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_one(&state.pool)
+        .await?;
+    assert_eq!(lifecycle, "queued");
+    sqlx::query("DELETE FROM team_deliveries WHERE id=$1")
+        .bind(queued)
+        .execute(&state.pool)
+        .await?;
+    sqlx::query("UPDATE team_work SET state='failed' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&state.pool)
+        .await?;
+    assert!(matches!(
+        super::super::native(state, &context, "team.complete", args.clone()).await,
+        Err(AppError::Conflict(message)) if message == "Failed work cannot be completed."
+    ));
+    sqlx::query("UPDATE team_work SET state='queued' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&state.pool)
+        .await?;
     let first = super::super::native(state, &context, "team.complete", args.clone()).await?;
     let reconciled: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
         "SELECT reconciled_at FROM team_delivery_recoveries WHERE thread_id=$1 AND generation=2",
