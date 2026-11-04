@@ -58,11 +58,11 @@ that changes.
 
 Work starts through Discovery: there is no way to create a thread, and knowledge is
 read-only here. Knowledge changes (drafting, publishing, proposing decisions) go
-through the Discovery agent; accepting a proposal is a person's decision in Studio. A
-question about what already exists is answered with `search` and `read`; the contract and
-the handshake instructions tell agents to `create discovery` only when the person asks for
-new research, a knowledge change or new delivery, because each ask is an agent turn that
-can reach the web and write knowledge.
+through the Discovery agent; accepting a proposal is a person's decision, in Studio or on
+the proposal's card where the host offers Accept. A question about what already exists is
+answered with `search` and `read`; the contract and the handshake instructions tell agents
+to `create discovery` only when the person asks for new research, a knowledge change or
+new delivery, because each ask is an agent turn that can reach the web and write knowledge.
 
 ## Keys, retries and refusals
 

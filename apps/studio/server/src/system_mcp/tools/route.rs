@@ -679,7 +679,7 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
         let recovery = match (entity, verb) {
             ("threads", Verb::Create) => "Threads start through the Discovery agent: create discovery?key=<key> with the request in body.".to_owned(),
             ("memory", Verb::Message) => "Memory is facts, not a conversation: create memory?key=<key> with the fact as body.".to_owned(),
-            ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => "Add a new document with create knowledge/<document path>?key=<key> and its full OKF Markdown as body. Change an existing one through the Discovery agent: create discovery?key=<key> with the change in body. Accepting a proposal is a person's decision in Studio; give them the studioUrl.".to_owned(),
+            ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => concat!("Add a new document with create knowledge/<document path>?key=<key> and its full OKF Markdown as body. Change an existing one through the Discovery agent: create discovery?key=<key> with the change in body. ", people_decide!(), "; give them the studioUrl.").to_owned(),
             _ => format!("Use {} on this path, or another path from ontology.", names.join(" or ")),
         };
         return Err(misrouted(

@@ -610,10 +610,14 @@ impl Card {
                 r#"Answer "what did we decide about X": search your team's decision records by words and show the matches as a card, each with its standing (accepted, proposed or historical) and a link. The card already lists the matches, so stop there; call show_decision only when the person asks to open one. Changes nothing."#
             }
             Card::ShowDecision => {
-                "Show one decision record as a card: title, standing, rationale and what it supersedes or is constrained by, with a link where a person accepts or rejects it. Use only when the person asks to open one decision; get document_id from find_decisions or open_decisions. Changes nothing."
+                "Show one decision record as a card: title, standing, rationale and what it supersedes or is constrained by, with a link to Studio; where the host supports it, a proposal's card lets the person accept or reject it themselves. Use when the person asks to open one decision or a proposed scope; get document_id from find_decisions, open_decisions, or a Discovery answer that names a proposed document. Changes nothing."
             }
             Card::Capture => {
-                "Capture a decision or intent from this conversation into your team's knowledge as a proposal for a person to accept in Studio. The Discovery agent drafts it and checks it against existing decisions; the card tracks its progress. Use only when the person asks to save, record or capture something."
+                concat!(
+                    "Capture a decision or intent from this conversation into your team's knowledge as a proposal. ",
+                    people_decide!(),
+                    ". The Discovery agent drafts it and checks it against existing decisions; the card tracks its progress. Use only when the person asks to save, record or capture something."
+                )
             }
             Card::ShowThread => {
                 "Show a delivery thread's status as a card: what it is waiting for, its open questions and latest deliveries. Omit thread_id to list the project's threads. Changes nothing."
