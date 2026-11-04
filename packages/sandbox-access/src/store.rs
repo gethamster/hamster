@@ -416,7 +416,7 @@ impl Store {
             "tenant namespace collision"
         );
         ensure!(
-            records.contains_key(tenant) || records.len() < 1000,
+            records.contains_key(tenant) || records.len() < 1000 || self.live(&records) < 1000,
             "tenant capacity reached"
         );
         if let Some(binding) = records.get(tenant) {
@@ -448,7 +448,10 @@ impl Store {
                 "conflicting binding"
             );
         }
-        ensure!(records.len() < 1000, "tenant capacity reached");
+        ensure!(
+            records.len() < 1000 || self.live(&records) < 1000,
+            "tenant capacity reached"
+        );
         records.insert(binding.tenant_id.clone(), binding);
         atomic_write(
             &self.root.join("bindings.json"),
@@ -487,13 +490,28 @@ impl Store {
                 .join(hex::encode(Sha256::digest(tenant.as_bytes()))),
             b"deleted",
         )?;
+        self.purge_deleted(tenant)
+    }
+    /// Finish a removal whose bindings rewrite failed after the tombstone landed.
+    pub fn purge_deleted(&self, tenant: &str) -> anyhow::Result<()> {
+        self.validate_tenant(tenant)?;
+        if !self.deleted(tenant) {
+            return Ok(());
+        }
         let mut records = self.bindings()?;
-        records.remove(tenant);
-        atomic_write(
-            &self.root.join("bindings.json"),
-            &serde_json::to_vec(&records)?,
-        )?;
+        if records.remove(tenant).is_some() {
+            atomic_write(
+                &self.root.join("bindings.json"),
+                &serde_json::to_vec(&records)?,
+            )?;
+        }
         Ok(())
+    }
+    fn live(&self, records: &BTreeMap<String, Binding>) -> usize {
+        records
+            .keys()
+            .filter(|tenant| !self.deleted(tenant))
+            .count()
     }
     fn deleted(&self, tenant: &str) -> bool {
         self.root

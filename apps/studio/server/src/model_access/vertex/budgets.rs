@@ -146,7 +146,7 @@ pub(super) async fn settle(state: &AppState, cfg: &Config, args: &Value) -> AppR
         "input_tokens":tokens.map(|t|t.0),"output_tokens":tokens.map(|t|t.1)});
     permits::complete(state, &cfg.admission, &complete).await?;
     if violation && let Some(invocation) = row.get::<Option<Uuid>, _>("invocation_id") {
-        sqlx::query("UPDATE intelligence_invocations SET state='failed',result=jsonb_build_object('error','provider_budget_violation'),updated_at=now() WHERE id=$1")
+        sqlx::query("UPDATE intelligence_invocations SET state='failed',result=jsonb_build_object('error','provider_budget_violation'),updated_at=now() WHERE id=$1 AND state IN('queued','waiting','running','unknown')")
             .bind(invocation).execute(&state.pool).await?;
     }
     Ok(

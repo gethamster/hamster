@@ -57,7 +57,7 @@ impl Verb {
                 r#"Read one thing or list a collection in your team's System by path: delivery threads, Discovery agent asks, published knowledge, or your own private memory (memory). Read path "/" first: it returns the ontology, every path and what each verb does on it."#
             }
             Verb::Create => {
-                r#"Create something new in your team's System by path: ask the Discovery agent for new research, a knowledge change or new delivery the person asked for (create discovery, with the request as body), retry a delivery, or remember a private fact about yourself (create memory?key=<key>, with the fact as body). To look something up, use search or read. Read path "/" for the ontology."#
+                r#"Create something new in your team's System by path: ask the Discovery agent for new research, a knowledge change or new delivery the person asked for (create discovery, with the request as body), publish a whole new knowledge document as written (create knowledge/<document path>?key=<key>, with its OKF Markdown as body), retry a delivery, or remember a private fact about yourself (create memory?key=<key>, with the fact as body). To look something up, use search or read. Read path "/" for the ontology."#
             }
             Verb::Update => {
                 r#"Update something that exists in your team's System by path: answer a delivery thread's question or a Discovery agent's request, with the answer as body, correct one of your private facts (memory/<factId>?version=<n>), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). Read path "/" for the ontology."#
@@ -271,6 +271,13 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "knowledge.get",
             object(json!({"id":uuid(),"path":text(),"revision":uuid()}), &[]),
+        ),
+        (
+            "knowledge.create",
+            object(
+                json!({"operationId":key(),"path":{"type":"string","minLength":4,"maxLength":512},"content":{"type":"string","minLength":1,"maxLength":1048576}}),
+                &["operationId", "path", "content"],
+            ),
         ),
         (
             "knowledge.neighbors",

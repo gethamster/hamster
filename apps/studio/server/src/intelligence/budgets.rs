@@ -410,7 +410,7 @@ async fn settle(state: &AppState, args: &Value) -> AppResult<Value> {
         .zip(byte_reserve)
         .is_some_and(|(actual, reserved)| actual > reserved);
     if violated {
-        sqlx::query("UPDATE intelligence_invocations SET state='failed',result=jsonb_build_object('error','provider_budget_violation'),updated_at=now() WHERE id=$1").bind(invocation).execute(&mut *tx).await?;
+        sqlx::query("UPDATE intelligence_invocations SET state='failed',result=jsonb_build_object('error','provider_budget_violation'),updated_at=now() WHERE id=$1 AND state IN('queued','waiting','running','unknown')").bind(invocation).execute(&mut *tx).await?;
     }
     tx.commit().await?;
     Ok(

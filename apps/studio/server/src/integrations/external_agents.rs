@@ -220,6 +220,7 @@ pub(crate) async fn execute(
             crate::team_work::external(state, grant, operation, args).await
         }
         "knowledge.publish"
+        | "knowledge.create"
         | "knowledge.read"
         | "knowledge.accepted"
         | "knowledge.search"

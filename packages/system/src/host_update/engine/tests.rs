@@ -255,6 +255,50 @@ fn failed_health_rolls_back_and_interrupt_is_durable() {
     );
 }
 #[test]
+fn rollback_after_selection_commit_keeps_the_committed_release() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine();
+    engine
+        .apply(
+            &fixture.config.update_manifest_uri,
+            &Request::default(),
+            &BTreeMap::new(),
+        )
+        .expect("apply");
+    let selected = engine.state.selection().expect("selection");
+    engine
+        .state
+        .write(
+            "journal.json",
+            &Journal {
+                schema_version: 1,
+                operation_id: "committed-crash".into(),
+                phase: "applying".into(),
+                services: vec!["studio".into()],
+                before: Selection {
+                    current: selected.previous.clone(),
+                    ..selected.clone()
+                },
+                proposed: selected.current.clone().expect("current"),
+                migration: None,
+                track_observation: None,
+            },
+        )
+        .expect("journal");
+    engine.rollback().expect("roll forward");
+    assert_eq!(
+        engine
+            .state
+            .selection()
+            .expect("state")
+            .current
+            .expect("current")
+            .release_id,
+        "r2"
+    );
+    assert!(!engine.state.path("journal.json").expect("path").exists());
+}
+#[test]
 fn component_pin_preserves_dependency_and_survives_reopen() {
     let fixture = Fixture::new();
     let engine = fixture.engine();

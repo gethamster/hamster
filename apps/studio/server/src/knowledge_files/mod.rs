@@ -3,6 +3,7 @@
 pub(crate) mod acceptance;
 pub mod artifacts;
 pub(crate) mod context;
+mod create;
 mod drafts;
 pub(crate) mod graph;
 #[cfg(test)]
@@ -429,6 +430,12 @@ async fn execute_authorized(
                 .map_err(|_| invalid("Invalid knowledge publication."))?;
             publish(state, grant, input, storage).await
         }
+        "knowledge.create" => {
+            let input: create::Create = serde_json::from_value(args.clone()).map_err(|_| {
+                invalid("Provide operationId, a relative Markdown path and the document content.")
+            })?;
+            create::create(state, grant, input, storage).await
+        }
         "knowledge.accepted" => {
             authorize(state, grant, "read").await?;
             let accepted = acceptance::current(
@@ -504,9 +511,32 @@ async fn publish(
                 "Operation ID was used with different content.".into(),
             ));
         }
-        let receipt = json!({"revision":prior.get::<Uuid,_>("revision"),"manifest":prior.get::<Value,_>("manifest_ref")});
+        let revision: Uuid = prior.get("revision");
+        let manifest: Value = prior.get("manifest_ref");
         tx.commit().await?;
-        return Ok(receipt);
+        // A replay returns what the first call returned, links included.
+        let published = load_unchecked(state, grant.project_id, Some(revision), storage).await?;
+        let parent = match published.parent_revision {
+            Some(parent) => {
+                load_unchecked(state, grant.project_id, Some(parent), storage)
+                    .await?
+                    .files
+            }
+            None => Vec::new(),
+        };
+        let files: Vec<File> = published
+            .files
+            .into_iter()
+            .map(|(id, path, content, _)| File { id, path, content })
+            .collect();
+        return Ok(publication_receipt(
+            state,
+            grant.project_id,
+            revision,
+            manifest,
+            &parent,
+            &files,
+        ));
     }
     if head != input.expected_revision {
         return Err(AppError::Conflict(
@@ -558,7 +588,59 @@ async fn publish(
     authorize_changes(state, grant, &base, &proposed).await?;
     commit_head(&mut tx, &commit, revision, &reference, &files, &titles).await?;
     tx.commit().await?;
-    Ok(json!({"revision":revision,"manifest":reference}))
+    Ok(publication_receipt(
+        state,
+        grant.project_id,
+        revision,
+        serde_json::to_value(&reference).map_err(anyhow::Error::from)?,
+        &base,
+        &proposed,
+    ))
+}
+
+/// The publication's revision and manifest, with where a person reviews it: the project's
+/// Knowledge page and each added or changed document, so the agent that published can hand
+/// over the exact link instead of looking for one.
+fn publication_receipt(
+    state: &AppState,
+    project: Uuid,
+    revision: Uuid,
+    manifest: Value,
+    base: &[(Uuid, String, String, ObjectRef)],
+    files: &[File],
+) -> Value {
+    let origin = state.config.origin().trim_end_matches('/');
+    json!({
+        "revision":revision,
+        "manifest":manifest,
+        "studioUrl":crate::system_mcp::links::knowledge_page(origin, project),
+        "changed":changed_links(origin, project, revision, base, files),
+    })
+}
+
+/// Where a person reviews each document this publication added or changed, so the agent
+/// that published can hand over the exact link instead of looking for one.
+fn changed_links(
+    origin: &str,
+    project: Uuid,
+    revision: Uuid,
+    base: &[(Uuid, String, String, ObjectRef)],
+    files: &[File],
+) -> Vec<Value> {
+    let revision = revision.to_string();
+    files
+        .iter()
+        .filter(|file| !base.iter().any(|b| b.0 == file.id && b.2 == file.content))
+        .map(|file| {
+            let url = crate::system_mcp::links::document(
+                origin,
+                project,
+                &file.id.to_string(),
+                Some(&revision),
+            );
+            json!({"id":file.id,"path":file.path,"studioUrl":url})
+        })
+        .collect()
 }
 
 /// Identity of one publication attempt against an exact base head.

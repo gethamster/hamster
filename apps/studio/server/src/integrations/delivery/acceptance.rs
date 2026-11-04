@@ -227,7 +227,7 @@ pub(super) async fn accepted_result_guarded(
             )
             .await?
             {
-                operations::finish(state, scope.org, actor, &child, &Ok(released.clone())).await?;
+                operations::finish_observed(state, scope.org, actor, &child, &released).await?;
                 return Ok(with_auto_release(result, released, &child));
             }
         }
@@ -263,8 +263,8 @@ pub(super) async fn accepted_result_guarded(
             )
             .await?
             {
-                Some(receipt) => receipt,
-                None => {
+                operations::Reservation::Complete(receipt) => receipt,
+                operations::Reservation::Held(lease) => {
                     let outcome = if let Some(guard) = guard {
                         if let Err(error) = guard.validate(state, &mut policy).await {
                             policy.rollback().await?;
@@ -276,8 +276,15 @@ pub(super) async fn accepted_result_guarded(
                                     | AppError::Conflict(_)
                                     | AppError::NotFound
                             ) {
-                                operations::finish(state, scope.org, actor, &child, &Err(error))
-                                    .await?;
+                                operations::finish(
+                                    state,
+                                    scope.org,
+                                    actor,
+                                    &child,
+                                    &lease,
+                                    &Err(error),
+                                )
+                                .await?;
                                 result["backend"]["autoRelease"] =
                                     json!({"state":"blocked","reason":"authority_changed"});
                                 return Ok(result);
@@ -287,6 +294,7 @@ pub(super) async fn accepted_result_guarded(
                                 scope.org,
                                 actor,
                                 &child,
+                                &lease,
                                 &Err(AppError::Unavailable(error.to_string())),
                             )
                             .await?;
@@ -320,7 +328,7 @@ pub(super) async fn accepted_result_guarded(
                     } else {
                         outcome
                     };
-                    operations::finish(state, scope.org, actor, &child, &outcome).await?;
+                    operations::finish(state, scope.org, actor, &child, &lease, &outcome).await?;
                     outcome?
                 }
             };

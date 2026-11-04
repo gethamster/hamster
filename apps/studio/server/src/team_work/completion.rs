@@ -29,7 +29,13 @@ pub(super) async fn complete(
     context: &ExecutionContext,
     binding: &minion::Binding,
     args: &Value,
+    lifecycle: &str,
 ) -> AppResult<()> {
+    if lifecycle == "failed" {
+        return Err(AppError::Conflict(
+            "Failed work cannot be completed.".into(),
+        ));
+    }
     let op = text(args, "operationId", 128)?;
     crate::integrations::operations::validate_operation(op)?;
     let summary = text(args, "summary", 4000)?;
@@ -39,11 +45,11 @@ pub(super) async fn complete(
     let scope: Value = row
         .get::<Option<Value>, _>("scope_binding")
         .ok_or_else(|| AppError::Conflict("Completion requires a bound accepted scope.".into()))?;
-    let busy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND answer IS NULL) OR EXISTS(SELECT 1 FROM team_coding_attempts WHERE thread_id=$1 AND state IN ('running','uncertain_launch','exited_unobserved','cancel_failed'))")
+    let busy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND answer IS NULL) OR EXISTS(SELECT 1 FROM team_coding_attempts WHERE thread_id=$1 AND state IN ('running','uncertain_launch','exited_unobserved','cancel_failed')) OR EXISTS(SELECT 1 FROM team_deliveries WHERE thread_id=$1 AND state='queued')")
         .bind(binding.thread).fetch_one(&mut **tx).await?;
     if busy {
         return Err(AppError::Conflict(
-            "Resolve outstanding questions and coding attempts before completing.".into(),
+            "Resolve outstanding questions, messages and coding attempts before completing.".into(),
         ));
     }
     let runs = validation::cited(tx, binding.thread, args).await?;
@@ -119,7 +125,7 @@ pub(super) async fn complete(
         )
         .await?;
     sqlx::query(
-        "UPDATE team_work SET state='completed',progress=$2,updated_at=now() WHERE thread_id=$1",
+        "UPDATE team_work SET state='completed',progress=$2,updated_at=now() WHERE thread_id=$1 AND state<>'failed'",
     )
     .bind(binding.thread)
     .bind(summary)

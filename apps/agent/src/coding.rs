@@ -11,6 +11,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 const ROOT: &str = "/sandbox/.coding";
@@ -216,16 +218,38 @@ impl Supervisor {
     }
 
     fn write<T: Serialize>(&self, path: &Path, value: &T) -> anyhow::Result<()> {
-        let parent = path.parent().context("state path")?;
-        std::fs::create_dir_all(parent)?;
-        let temporary = parent.join(format!(
-            ".{}.tmp",
-            path.file_name().and_then(|n| n.to_str()).unwrap_or("state")
-        ));
-        std::fs::write(&temporary, serde_json::to_vec(value)?)?;
-        std::fs::File::open(&temporary)?.sync_all()?;
-        std::fs::rename(temporary, path)?;
-        Ok(())
+        std::fs::create_dir_all(path.parent().context("state path")?)?;
+        let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+        let bytes = serde_json::to_vec(value)?;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&temporary)?;
+        let result = file
+            .write_all(&bytes)
+            .and_then(|()| file.sync_all())
+            .and_then(|()| std::fs::rename(&temporary, path));
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        Ok(result?)
+    }
+
+    /// Serializes every Turn/attempt read-modify-write. Lives at the root because
+    /// running_attempts treats each entry under attempts/ as an attempt.
+    fn lock(&self) -> anyhow::Result<std::fs::File> {
+        std::fs::create_dir_all(&self.root)?;
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(self.root.join("state.lock"))?;
+        lock.lock()?;
+        Ok(lock)
     }
 
     fn operation_path(&self, id: &str) -> PathBuf {
@@ -489,11 +513,18 @@ impl Supervisor {
                     app,
                     generation,
                 };
-                if let Ok(Some(mut turn)) = supervisor.read::<Turn>(&path) {
-                    turn.exit_code = status.code();
-                    turn.exit_signal = status.signal();
-                    turn.observed_at = Some(now());
-                    let _ = supervisor.write(&path, &turn);
+                match supervisor.lock() {
+                    Ok(_guard) => {
+                        if let Ok(Some(mut turn)) = supervisor.read::<Turn>(&path) {
+                            turn.exit_code = status.code();
+                            turn.exit_signal = status.signal();
+                            turn.observed_at = Some(now());
+                            let _ = supervisor.write(&path, &turn);
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(error = %format!("{error:#}"), "coding turn exit could not be recorded");
+                    }
                 }
             }
         });
@@ -524,6 +555,8 @@ impl Supervisor {
         };
         let replay = self.admit(operation_id, operation)?.is_some();
         let dir = self.attempt_dir(&attempt_id);
+        // Held through launch so a parallel start sees this attempt's turn record.
+        let guard = self.lock()?;
         let attempt = match self.read::<Attempt>(&dir.join("attempt.json"))? {
             Some(attempt) => attempt,
             None => {
@@ -543,6 +576,7 @@ impl Supervisor {
             }
         };
         self.launch(&attempt, 1, prompt).await?;
+        drop(guard);
         let mut receipt = self.inspect(&attempt_id)?;
         receipt["replayed"] = json!(replay);
         Ok(receipt)
@@ -558,6 +592,7 @@ impl Supervisor {
             !message.trim().is_empty() && message.len() <= 32_000,
             "Provide a bounded steer"
         );
+        let guard = self.lock()?;
         let mut attempt = self.attempt(attempt_id)?;
         let fp = fingerprint(&json!({"attempt":attempt_id,"message":message}));
         let next = attempt.turns + 1;
@@ -575,6 +610,10 @@ impl Supervisor {
                 ensure!(
                     latest.as_ref().is_none_or(|t| !self.alive(t)),
                     "The session is still working; inspect and steer after it finishes"
+                );
+                ensure!(
+                    !self.any_running()?,
+                    "One primary coding session is already running"
                 );
                 attempt = self.sync_session(attempt)?;
                 ensure!(
@@ -596,6 +635,7 @@ impl Supervisor {
             }
         };
         self.launch(&attempt, turn, message).await?;
+        drop(guard);
         self.inspect(attempt_id)
     }
 
@@ -625,11 +665,14 @@ impl Supervisor {
                 status.success(),
                 "coding process cancellation was not verified"
             );
-            let mut current = self.read::<Turn>(&path)?.unwrap_or(turn);
-            current.cancel_requested_at = Some(now());
-            current.cancelled = true;
-            current.cancel_outcome = Some("terminated".into());
-            self.write(&path, &current)?;
+            {
+                let _guard = self.lock()?;
+                let mut current = self.read::<Turn>(&path)?.unwrap_or(turn);
+                current.cancel_requested_at = Some(now());
+                current.cancelled = true;
+                current.cancel_outcome = Some("terminated".into());
+                self.write(&path, &current)?;
+            }
             return self.inspect(attempt_id);
         }
         if self.alive(&turn) && turn.cancel_outcome.is_none() {
@@ -667,6 +710,7 @@ impl Supervisor {
                     }
                 }
             }
+            let _guard = self.lock()?;
             let mut current = self.read::<Turn>(&path)?.unwrap_or(turn);
             current.cancel_requested_at = Some(now());
             current.cancelled = stopped;
@@ -681,6 +725,7 @@ impl Supervisor {
     }
 
     /// Adopt the native session ID reported by the harness (Codex reports it).
+    /// Callers hold the root lock.
     fn sync_session(&self, mut attempt: Attempt) -> anyhow::Result<Attempt> {
         if attempt.native_session_id.is_none() {
             for turn in 1..=attempt.turns {
@@ -698,7 +743,10 @@ impl Supervisor {
     }
 
     pub fn inspect(&self, attempt_id: &str) -> anyhow::Result<Value> {
-        let attempt = self.sync_session(self.attempt(attempt_id)?)?;
+        let attempt = {
+            let _guard = self.lock()?;
+            self.sync_session(self.attempt(attempt_id)?)?
+        };
         let turn = self
             .read::<Turn>(&self.turn_path(attempt_id, attempt.turns))?
             .unwrap_or_default();
@@ -1061,5 +1109,38 @@ mod tests {
             )
             .unwrap();
         assert_eq!(later.inspect("att-l").unwrap()["state"], "interrupted");
+    }
+
+    #[tokio::test]
+    async fn steer_refuses_while_another_attempt_is_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        let s = Supervisor::at(&dir.path().join("coding"), &app, 3);
+        for id in ["att-a", "att-b"] {
+            let attempt = Attempt {
+                attempt_id: id.into(),
+                harness: Harness::Codex,
+                native_session_id: Some("t-1".into()),
+                turns: 1,
+            };
+            s.write(&s.attempt_dir(id).join("attempt.json"), &attempt)
+                .unwrap();
+        }
+        s.write(
+            &s.turn_path("att-b", 1),
+            &Turn {
+                pid: Some(std::process::id()),
+                generation: 3,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let err = s.steer("op-steer", "att-a", "more").await.unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "One primary coding session is already running"
+        );
+        assert_eq!(s.attempt("att-a").unwrap().turns, 1);
     }
 }

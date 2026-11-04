@@ -55,14 +55,7 @@ impl Engine<'_> {
                     || current == serde_json::to_value(Self::committed_selection(&journal))?,
                 "selection differs from pending migration"
             );
-            let path = stage::catalog(
-                self.source,
-                &self.state,
-                &journal.proposed.catalog,
-                &journal.proposed.artifacts,
-                &self.config.release_dir,
-            )?;
-            return self.finish_journal(&journal, &path);
+            return self.roll_forward(&journal);
         }
         let selection = self.initialise()?;
         let track = self.requested_track("")?;

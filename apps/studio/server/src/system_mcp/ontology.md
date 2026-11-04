@@ -42,7 +42,8 @@ own. `read` with path `/` returns this file again at any time.
   question.
 - **Ask Discovery only for new work the person asks for.** `create discovery` starts an
   agent turn that can use the web and write knowledge, so use it only when the person asks
-  for new research, a knowledge change or new delivery. There is no way to create a thread;
+  for new research, a knowledge change or new delivery. When the person already has the
+  whole new document, `create knowledge/<document path>` publishes it directly and at once. There is no way to create a thread;
   to start delivery, `create discovery` with the request in `body`.
 - **People decide.** Accepting or rejecting proposed knowledge, and other approvals, are a
   person's decision in Studio; no tool makes it. Give the person the `studioUrl` from the
@@ -104,8 +105,10 @@ document's `type` is whatever your team uses; the tools don't define types, and 
 lists the ones in use. Each document has a `standing`: `accepted` is current
 guidance, `proposed` awaits a person's decision, `historical` is rejected or superseded, and
 `reference` is background. Every read is at one published `revision`; omit `?revision=` for
-the current one. Knowledge can't be changed here: change it with `create discovery`;
-accepting a proposal is a person's decision in Studio.
+the current one. Add a new document with `create knowledge/<document path>`: its exact
+content is published as written, as a proposal when it is a decision. Change or remove an
+existing document with `create discovery`. Accepting a proposal is a person's decision in
+Studio.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
@@ -114,6 +117,7 @@ accepting a proposal is a person's decision in Studio.
 | read | `knowledge[?type=<type>,<type>][&standing=<standing>][&proposed=any][&limit=1-500][&revision=<revision>]` | none | Lists documents, each with its `type` and a one-line `snippet`. To list one kind, filter by its type instead of listing everything: a team that writes `decision` documents lists its accepted decisions with `knowledge?type=decision&standing=accepted`. `proposed=any` also lists every proposed document, whatever its type, so `knowledge?type=decision&proposed=any` is the team's decisions and everything awaiting a person. `read /` lists the types your team uses. An empty list with `revision` null means nothing is published yet. |
 | read | `knowledge/<documentId>[?revision=<revision>]` | none | One document: Markdown content, standing, rationale, links, backlinks and `studioUrl`. |
 | read | `knowledge/<document path>[?revision=<revision>]` | none | The same, by path, for example `knowledge/notes/checkout.md`. |
+| create | `knowledge/<document path>?key=<key>` | required: the document's full OKF Markdown, frontmatter first (`type` is required; give decisions `status: proposed`) | Publishes one new document at that path without an agent turn and returns its `documentId`, `revision` and `studioUrl`. Refused when the path already exists; a retry with the same key returns the same document. |
 | read | `knowledge/<documentId>/links[?depth=1-4][&rel=constrained_by,supersedes][&direction=in\|out\|both][&limit=1-100][&revision=<revision>]` | none | Follows typed links from the document. |
 
 A decided record's `decided_revision` is the proposal revision the person reviewed;

@@ -162,26 +162,38 @@ async fn admit(
         .map_err(|_| StatusCode::FORBIDDEN)?;
     timing.bind(&lease);
     timing.stage("model.admission", admission_started);
-    validate_lease(&lease, &tenant, route, &request, bytes.len())
-        .map_err(|_| StatusCode::FORBIDDEN)?;
-    let connection = tenant
-        .connections
-        .iter()
-        .find(|c| {
-            c.id == lease.connection_id
-                && c.revision == lease.connection_revision
-                && c.route == route
-                && c.models.contains(&lease.model_id)
-        })
-        .ok_or(StatusCode::FORBIDDEN)?;
-    if connection.platform_funded
-        && let Some(billing) = &tenant.billing
-    {
-        billing
-            .reserve(&lease)
-            .await
-            .map_err(|_| StatusCode::PAYMENT_REQUIRED)?;
+    let admitted = async {
+        validate_lease(&lease, &tenant, route, &request, bytes.len())
+            .map_err(|_| StatusCode::FORBIDDEN)?;
+        let connection = tenant
+            .connections
+            .iter()
+            .find(|c| {
+                c.id == lease.connection_id
+                    && c.revision == lease.connection_revision
+                    && c.route == route
+                    && c.models.contains(&lease.model_id)
+            })
+            .ok_or(StatusCode::FORBIDDEN)?;
+        if connection.platform_funded
+            && let Some(billing) = &tenant.billing
+        {
+            billing
+                .reserve(&lease)
+                .await
+                .map_err(|_| StatusCode::PAYMENT_REQUIRED)?;
+        }
+        Ok::<_, StatusCode>(connection)
     }
+    .await;
+    // Nothing reached upstream, so every rejection after the claim settles as failed.
+    let connection = match admitted {
+        Ok(connection) => connection,
+        Err(status) => {
+            stream::complete(&tenant, &lease, Outcome::Failed, 0, None).await;
+            return Err(status);
+        }
+    };
     let cancel = CancellationToken::new();
     let cancel_guard = cancel.clone().drop_guard();
     let watchdog = stream::watch(tenant.clone(), lease.clone(), cancel.clone());
