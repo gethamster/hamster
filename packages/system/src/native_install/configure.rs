@@ -177,7 +177,12 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
         if let Some(discovery) = catalog.profile.services.get_mut("discovery") {
             let execution =
                 &applications.manifest["applications"]["agent"][&options.scope]["execution"];
-            if execution["modelProvider"] == "chatgpt" {
+            // Borrow the Agent's ChatGPT access only when it was supplied. Otherwise
+            // Discovery retains its authored provider configuration.
+            if execution["modelProvider"] == "chatgpt"
+                && let Some(access) =
+                    environments["agent"]["SYSTEM_AGENT_CHATGPT_ACCESS_FILE"].as_str()
+            {
                 discovery
                     .environment
                     .insert("ADAM_MODEL_PROVIDER".into(), "chatgpt".into());
@@ -188,15 +193,9 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
                         .context("selected model identity missing")?
                         .into(),
                 );
-                if let Some(access) =
-                    environments["agent"]["SYSTEM_AGENT_CHATGPT_ACCESS_FILE"].as_str()
-                {
-                    discovery
-                        .environment
-                        .insert("ADAM_CHATGPT_ACCESS_FILE".into(), access.into());
-                } else {
-                    discovery.environment.remove("ADAM_CHATGPT_ACCESS_FILE");
-                }
+                discovery
+                    .environment
+                    .insert("ADAM_CHATGPT_ACCESS_FILE".into(), access.into());
             }
         }
         for name in ["studio", "agent", "postgres", "releases", "signals"] {
