@@ -218,15 +218,28 @@ fn key(project: Uuid, repo: &str, commit: &str) -> String {
     format!("projects/{project}/inventory/{safe}/{commit}.json")
 }
 
-async fn known(state: &AppState, project: Uuid, repo: &str, commit: &str) -> AppResult<bool> {
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM vocabulary_inventories WHERE project_id=$1 AND repo=$2 AND commit_id=$3)",
+/// The receipt of a commit already scanned, as a result that reports no change.
+async fn known(
+    state: &AppState,
+    project: Uuid,
+    repo: &str,
+    commit: &str,
+) -> AppResult<Option<Scanned>> {
+    let row: Option<(i64, Vec<String>)> = sqlx::query_as(
+        "SELECT anchors,incomplete FROM vocabulary_inventories WHERE project_id=$1 AND repo=$2 AND commit_id=$3",
     )
     .bind(project)
     .bind(repo)
     .bind(commit)
-    .fetch_one(&state.pool)
-    .await?)
+    .fetch_optional(&state.pool)
+    .await?;
+    Ok(row.map(|(anchors, incomplete)| Scanned {
+        repo: repo.to_owned(),
+        commit: commit.to_owned(),
+        changed: false,
+        anchors: usize::try_from(anchors).unwrap_or_default(),
+        incomplete,
+    }))
 }
 
 /// Checks every source of the project and scans commits not seen before.
@@ -245,14 +258,8 @@ pub async fn scan_project(state: &AppState, org: Uuid, project: Uuid) -> AppResu
                 let commit = app
                     .branch_head(*installation, *repository, full_name, branch)
                     .await?;
-                if known(state, project, &source.repo, &commit).await? {
-                    results.push(Scanned {
-                        repo: source.repo,
-                        commit,
-                        changed: false,
-                        anchors: 0,
-                        incomplete: Vec::new(),
-                    });
+                if let Some(scanned) = known(state, project, &source.repo, &commit).await? {
+                    results.push(scanned);
                     continue;
                 }
                 let bytes = app
@@ -270,14 +277,8 @@ pub async fn scan_project(state: &AppState, org: Uuid, project: Uuid) -> AppResu
                     .map_err(anyhow::Error::from)??
             }
         };
-        if known(state, project, &source.repo, &commit).await? {
-            results.push(Scanned {
-                repo: source.repo,
-                commit,
-                changed: false,
-                anchors: 0,
-                incomplete: Vec::new(),
-            });
+        if let Some(scanned) = known(state, project, &source.repo, &commit).await? {
+            results.push(scanned);
             continue;
         }
         let (repo, at) = (source.repo.clone(), commit.clone());
