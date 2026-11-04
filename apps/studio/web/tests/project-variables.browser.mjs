@@ -44,6 +44,9 @@ try{
   await page.getByLabel('Environment',{exact:true}).fill('production');
   await page.getByLabel('Value',{exact:true}).fill('https://first.example.test');
   await page.getByLabel('Build',{exact:true}).check();
+  await page.getByLabel('Delivery',{exact:true}).check();
+  await page.getByText('Delivery values apply when a new delivery environment starts.',{exact:true}).waitFor();
+  await page.getByLabel('Delivery',{exact:true}).uncheck();
   await page.getByRole('button',{name:'Save variable',exact:true}).click();
   await page.getByText('Variable saved.',{exact:true}).waitFor();
   assert.equal(records['project-1'][0].environment,'production');
