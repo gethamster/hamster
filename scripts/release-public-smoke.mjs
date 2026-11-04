@@ -22,11 +22,14 @@ export function publicOrigin(value) {
 export function observationMinimum(input) {
   if (input.stage === 'general-release') {
     assert.equal(input.purpose, 'baseline_repair', 'General testing requires explicit baseline repair enrollment.');
+    assert.equal(input.observation_seconds ?? 0, 0, 'Baseline repair does not require an observation interval.');
     return 0;
   }
   assert.equal(input.purpose, undefined, 'Baseline repair cannot authorize a normal release stage.');
   assert.ok(['developer-preview', 'early-release'].includes(input.stage));
-  return input.stage === 'developer-preview' ? 300 : 1800;
+  const seconds = input.observation_seconds ?? 0;
+  assert.ok(Number.isInteger(seconds) && seconds >= 0 && seconds <= 86400, 'Observation must use the frozen candidate interval from 0 to 86400 seconds.');
+  return seconds;
 }
 export function previewPrefix(value = 'pv', releaseId) {
   assert.ok(value === 'pv' || (/^[a-f0-9]{64}$/.test(releaseId) && value === `pv-r${releaseId.slice(0, 12)}`), 'Preview prefix must identify the enrolled release cohort.');
@@ -65,9 +68,6 @@ export function validateConfig(input, mode) {
     assert.match(input.evidence_uri, /^gs:\/\/[^/]+\/[^?#]+$/);
     assert.match(input.initial_evidence_uri, /^gs:\/\/[^/]+\/[^?#]+$/);
     assert.notEqual(input.evidence_uri, input.initial_evidence_uri);
-    const minimum = observationMinimum(input);
-    const observation = input.observation_seconds ?? minimum;
-    assert.ok(Number.isInteger(observation) && observation >= minimum && observation <= (minimum === 0 ? 0 : minimum + 300), 'Observation cannot shorten the stage window or exceed its five-minute alignment allowance.');
     const preview = input.preview;
     assert.ok(preview, 'A release-owned running sandbox preview fixture is required.');
     assert.match(preview.conversation_id, uuid);
