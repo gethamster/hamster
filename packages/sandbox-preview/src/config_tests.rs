@@ -293,3 +293,23 @@ fn standalone_studio_requires_explicit_profile_and_exact_private_origins() {
     empty["tenants"] = json!([]);
     assert!(load(directory.path(), &empty).is_err());
 }
+
+#[test]
+fn runtime_workload_pins_are_matched_as_complete_tuples() {
+    let directory = tempfile::tempdir().expect("fixture directory");
+    let mut value = input(directory.path());
+    let docker_image = format!("registry.test/docker@sha256:{}", "b".repeat(64));
+    value["tenants"][0]["docker_sandbox_image"] = json!(docker_image);
+    value["tenants"][0]["docker_workload_template"] = json!("system-agent");
+    value["tenants"][0]["docker_workload_template_version"] = json!("2");
+    let config = load(directory.path(), &value).expect("complete runtime pins");
+    let tenant = config.tenant("tenant-a.tryhamster.dev").expect("tenant");
+    assert!(tenant.workload_matches(&docker_image, "system-agent", "2"));
+    assert!(!tenant.workload_matches(&docker_image, "system-agent", "1"));
+    assert!(!tenant.workload_matches(&tenant.image, "system-agent", "2"));
+    value["tenants"][0]
+        .as_object_mut()
+        .expect("tenant object")
+        .remove("docker_workload_template_version");
+    assert!(load(directory.path(), &value).is_err());
+}

@@ -43,6 +43,12 @@ materializer rejects a Secret revision that differs from that reviewed digest.
 }
 ```
 
+For a dual-runtime enrollment, each tenant may also include the complete
+`docker_sandbox_image`, `docker_workload_template`, and
+`docker_workload_template_version` tuple. Preview validation accepts either exact
+enrolled tuple and rejects mixtures of image and version. Access chooses the
+recorded sandbox runtime; preview callers cannot select a gateway.
+
 `preview_host_prefix` defaults to `pv`. An isolated hosted release may set it to
 `pv-r<12 lowercase hex>` and must enroll the matching
 `https://sandbox-access-r<same 12 hex>.internal.tryhamster.dev` Access origin.

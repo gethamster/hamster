@@ -125,10 +125,39 @@ runtime and optional owner User memberships. During migration, enrollment adds
 the registered memberships before removing the two deterministic subjects from
 the retired local signer; unrelated members remain a conflict.
 
+With `standard_runtime` configured, enrollment prepares the same workspace and
+registered memberships in two separate gateways. Existing `gateway_endpoint`,
+`sandbox_image`, and owner placements describe the Docker-capable gateway;
+`standard_runtime` supplies the normal gateway, image, capacity, owner placements,
+and optional project placements. Each normal owner placement has its own
+process-enforced policy. Hosted normal templates pin `pool=standard-workers`;
+Kata namespace admission is unchanged.
+
+New sandbox creation defaults to `standard`. Authenticated clients may request
+`x-openshell-runtime: standard` or `docker`; this chooses only an operator-owned
+destination. The access service records the choice and creation operation before
+forwarding. Requests cannot change an existing sandbox's runtime. Existing
+unrecorded sessions remain on the original Docker gateway. Promotion creates a
+new sandbox and preserves the original until transfer commits.
+
+Enrollment returns normal workload pins in the existing response fields and
+Docker pins in `docker_workload_template`, `docker_workload_template_version`,
+and `docker_sandbox_image`. Snapshots verify both gateways; deletion and idle
+checks also include both. A deployment without `standard_runtime` retains its
+original single-gateway behavior.
+
+Provider credentials and refresh material remain in the original gateway.
+Studio's `SYSTEM_SANDBOX_RUNTIME_MODE=dual` publishes the corresponding normal
+process profiles with reference markers. The normal gateway uses the private
+`sandbox-credential-relay` credential driver to resolve usable credentials through
+the original gateway's operator-authenticated `GetProviderCredentials` API.
+The relay stores only scoped opaque references and tombstones. It does not hold
+refresh tokens or run another refresh loop; unsupported exports fail closed.
+
 The service also creates the workspace's `system-agent`
 workload template from the operator-configured, digest-pinned `sandbox_image`,
-with exactly 2 CPU, 4 GiB memory, no injected environment, no GPU, and no driver
-configuration overrides. Enrollment callers cannot choose the image or template.
+with its configured resource profile, no injected environment and no GPU.
+Hosted normal templates additionally contain the operator-owned worker selector. Enrollment callers cannot choose the image or template.
 Existing templates must match that shape, workspace and platform ownership;
 conflicts return 409 without overwriting anything. The template's observed
 positive resource version is returned as a decimal string.

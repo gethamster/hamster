@@ -350,6 +350,25 @@ async fn delete_named(
     Ok(())
 }
 
+pub(crate) async fn remove_configured(
+    client: &mut open_shell_client::OpenShellClient<Channel>,
+    binding: &Binding,
+    config: &crate::config::Config,
+) -> Result<(), ApiError> {
+    let Some(template) = get(client, binding).await? else {
+        return Ok(());
+    };
+    let target = configured_target(
+        config,
+        binding,
+        NAME,
+        &config.sandbox_image,
+        config.sandbox_resource_profile,
+    );
+    verify_target(&template, binding, &target)?;
+    delete_named(client, binding, NAME).await
+}
+
 /// Removes an owner-placement template this service owns, even one left with
 /// an earlier image or resources.
 pub(crate) async fn remove_named(

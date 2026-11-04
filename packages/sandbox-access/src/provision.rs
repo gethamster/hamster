@@ -429,7 +429,7 @@ async fn remove_runtime(app: &App, binding: &Binding, cascade: bool) -> Result<(
         Err(error) if error.code() == tonic::Code::NotFound => (),
         Err(error) => return Err(remote(error)),
     }
-    crate::templates::remove_named(&mut client, binding, crate::templates::NAME).await?;
+    crate::templates::remove_configured(&mut client, binding, &app.config).await?;
     for placement in app.config.placements() {
         crate::templates::remove_named(&mut client, binding, placement.template).await?;
     }
