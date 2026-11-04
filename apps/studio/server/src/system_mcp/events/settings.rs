@@ -369,8 +369,8 @@ fn suggestion(receiver: &str) -> Value {
         "onYes": [
             format!("Create a {receiver} with a webhook trigger. Use the name the person gave, or \"Supabuild updates\"."),
             format!("Give it these instructions: {ROUTINE_INSTRUCTIONS}"),
-            "Call update with path webhook?url=<its webhook URL> and its Authorization header value as body. Some platforms show the URL and key only to the person, not to you: then ask the person to open them and paste both here, and make the call with what they paste.",
-            "Tell the person that Supabuild updates now come to this chat, and name the host from the result.",
+            "Call update with path webhook?url=<its webhook URL> and its Authorization header value as body. Some platforms show the URL and key only to the person, not to you: then tell the person that the routine exists but Studio is not connected to it yet, ask them to open the URL and key and paste both here, and make the call with what they paste.",
+            "Only after update webhook succeeds, tell the person that Supabuild updates now come to this chat, and name the host from the result.",
         ],
         "ifYouCannotCreateIt": format!("Ask the person to create a {receiver} with a webhook trigger and give you its URL and key, then call update webhook. Or they can add it in Studio: Settings > Agents > Webhook."),
         "onNo": "Do not ask again in this conversation. The person can ask for Supabuild updates at any time.",
