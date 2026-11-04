@@ -1165,10 +1165,10 @@ impl Owner {
             match presence::classify(None, lookup.clone()) {
                 Presence::Missing(_) => None,
                 Presence::Unknown(error) => bail!("cannot reconcile the earlier launch: {error}"),
-                Presence::Deleting => {
+                Presence::Deleting | Presence::Failed(_) => {
                     let found = lookup
                         .map_err(anyhow::Error::msg)?
-                        .context("deleting sandbox vanished")?;
+                        .context("cleanup sandbox vanished")?;
                     self.store.update(&key, |r| Record {
                         sandbox_id: Some(found.id.clone()),
                         ..r
@@ -1176,20 +1176,6 @@ impl Owner {
                     self.delete_before_reallocation(&key, &authority, &record.name, &found.id)
                         .await?;
                     bail!("earlier allocation deleted; retrying a fresh physical name");
-                }
-                // A launch that reached the terminal Error phase never serves: discard
-                // it; the paced retry then places this allocation afresh.
-                Presence::Failed(_) => {
-                    let found = lookup
-                        .map_err(anyhow::Error::msg)?
-                        .context("failed sandbox vanished")?;
-                    self.placement
-                        .delete(&authority, &record.name, &found.id)
-                        .await?;
-                    self.store
-                        .record(json!({"event": "failed_sandbox_deleted", "subject": key,
-                        "sandboxName": record.name, "sandboxId": found.id}));
-                    bail!("discarded the earlier launch in its terminal Error phase");
                 }
                 _ => {
                     let found = lookup

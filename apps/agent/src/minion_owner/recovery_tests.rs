@@ -1509,3 +1509,33 @@ async fn deleting_initial_thread_and_workspace_wait_without_start_or_create() {
         assert!(record.pending_deletion.is_some());
     }
 }
+
+#[tokio::test]
+async fn uncertain_failed_workspace_records_cleanup_before_advancing_name() {
+    let mut h = Harness::thread(Some(Phase::Failed), vec![]).await;
+    let key = workspace_key("project-1");
+    let mut record = h.owner.store.get(THREAD).unwrap().clone();
+    record.kind = Some("workspace".into());
+    record.sandbox_id = None;
+    record.creation_request_id = Some(uuid::Uuid::new_v4().to_string());
+    h.owner.store.remove(THREAD).unwrap();
+    h.owner.store.put(&key, record).unwrap();
+    *h.placement.expected_delete_state.lock().unwrap() =
+        Some(h._root.path().join("owner-state.json"));
+    let work = json!({"kind":"workspace","projectId":"project-1", "organizationId":"org-1", "generation":3});
+    assert!(h.owner.provision_workspace(&work).await.is_err());
+    assert_eq!(h.placement.calls(), [format!("delete {NAME}")]);
+    let after = h.owner.store.get(&key).unwrap().clone();
+    assert_eq!(after.sandbox_id.as_deref(), Some(SANDBOX));
+    assert!(after.pending_deletion.is_none());
+    // Absence now permits a new physical allocation, not replay of the failed create.
+    assert!(h.owner.provision_workspace(&work).await.is_err());
+    assert_eq!(
+        h.placement.calls(),
+        [format!("delete {NAME}"), "create tm-thread1-4".into()]
+    );
+    assert_ne!(
+        h.owner.store.get(&key).unwrap().creation_request_id,
+        after.creation_request_id
+    );
+}
