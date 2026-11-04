@@ -97,11 +97,27 @@ pub(super) async fn seed(
     )
     .await
     .map_err(|error| anyhow::anyhow!("fixture membership enrollment rejected: {}", error.1))?;
-    let version = crate::templates::ensure(
+    let sandboxes = client
+        .list_sandboxes(ListSandboxesRequest {
+            workspace_scope: crate::provision::scope(&binding.workspace_id),
+            page_size: 1,
+            ..Default::default()
+        })
+        .await?
+        .into_inner();
+    ensure!(
+        sandboxes.sandboxes.is_empty() && sandboxes.next_page_token.is_empty(),
+        "fixture workspace still has sandboxes; reconcile them before replacing its template"
+    );
+    let version = crate::templates::converge_configured(
         &mut client,
         binding,
-        &config.sandbox_image,
-        config.sandbox_resource_profile,
+        &config,
+        crate::config::Placement {
+            template: crate::templates::NAME,
+            image: &config.sandbox_image,
+            resources: config.sandbox_resource_profile,
+        },
     )
     .await
     .map_err(|error| anyhow::anyhow!("fixture template enrollment rejected: {}", error.1))?;
