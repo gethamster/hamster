@@ -158,6 +158,7 @@ pub(crate) fn fixture() -> Fixture {
                     template: "system-agent".into(),
                     version: 1,
                     docker: None,
+                    owner_workloads: vec![],
                 }),
             )
         })

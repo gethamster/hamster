@@ -146,7 +146,7 @@ async fn studio(State(w): State<Wire>, request: Request<Body>) -> Response<Body>
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let value = if path == "/auth/session" {
-        json!({"user":{"id":w.actor,"name":"Owner","email":null},"csrfToken":"c".repeat(43),"organizations":[{"id":w.org,"name":"Tenant"}],"projects":[],"federationMode":"tenant"})
+        json!({"user":{"id":w.actor,"name":"Owner","email":null},"csrfToken":"c".repeat(43),"organizations":[{"id":w.org,"name":"Tenant"}],"projects":[],"federationMode":"off"})
     } else if path == "/api/v1/conversations" {
         json!([{"id":w.conversation,"orgId":w.org,"title":"System work"}])
     } else if path == format!("/api/v1/conversations/{}", w.conversation) {
@@ -254,7 +254,7 @@ async fn access(State(w): State<Wire>, request: Request<Body>) -> Response<Body>
 }
 
 #[tokio::test]
-async fn actual_tls_session_authority_and_fragmented_forward_preserve_final_guest_bytes() {
+async fn current_identity_session_and_fragmented_forward_preserve_final_guest_bytes() {
     let identity = system_identity::test_util::IdentityFixture::start().await;
     let fixture = crate::tests::fixture();
     let w = Wire {
@@ -283,6 +283,7 @@ async fn actual_tls_session_authority_and_fragmented_forward_preserve_final_gues
         template: enrolled.template.clone(),
         version: 1,
         docker: None,
+        owner_workloads: vec![],
     };
     let backend = LiveBackend {
         access: access.origin.clone(),
@@ -309,6 +310,13 @@ async fn actual_tls_session_authority_and_fragmented_forward_preserve_final_gues
             .expect("list")
             .len(),
         1
+    );
+    assert!(
+        backend
+            .conversations(&tenant, &fixture.cookie, Uuid::new_v4())
+            .await
+            .is_err(),
+        "a valid current-identity session must not accept another organization's rows"
     );
     let target = Target {
         actor: user.id,
