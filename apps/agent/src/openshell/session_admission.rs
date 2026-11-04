@@ -237,10 +237,11 @@ impl Remote {
         wire::Create {
             spec: Some(wire::Spec {
                 template: None,
-                policy: Some(crate::openshell::network::native(
+                policy: Some(crate::openshell::network::native_for_runtime(
                     self.admitted_network
                         .get()
                         .expect("admission pins network before creation"),
+                    self.config.runtime,
                 )),
                 command: if self.config.runtime == crate::openshell::runtime::Runtime::Standard {
                     use sha2::{Digest, Sha256};
@@ -293,12 +294,13 @@ impl Remote {
                 .ok_or_else(|| anyhow::anyhow!("OpenShell sandbox disappeared during admission"))?;
             rpc.verify(&sandbox, &self.name, Some(id))?;
             ensure!(
-                crate::openshell::network::parse_native(
+                crate::openshell::network::parse_native_for_runtime(
                     sandbox
                         .spec
                         .as_ref()
                         .and_then(|spec| spec.policy.as_ref())
-                        .ok_or_else(|| anyhow::anyhow!("native policy missing"))?
+                        .ok_or_else(|| anyhow::anyhow!("native policy missing"))?,
+                    self.config.runtime,
                 )? == *self
                     .initial_network
                     .get()
