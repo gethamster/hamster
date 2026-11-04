@@ -694,14 +694,15 @@ or changing repository visibility. Repositories and artifacts remain private;
 this workflow makes no licensing decision.
 
 After qualified GCS publication, automation mirrors the exact verified catalog
-to the public `oss-downloads` R2 bucket at `https://dl.tryhamster.dev`. It writes
-`channels/tracks.json`, `channels/tracks.json.sig`, and the public verification
-key under `keys/`, then copies each track's downloadable target manifests and
-component artifacts to `releases/<release_id>/<original-file-name>`. Release
-objects are create-only; channel metadata and `install.sh` have short cache
-lifetimes. The mirror never signs, selects, or promotes a track: an R2 failure
-fails the post-publication mirror step but cannot cause a GitHub-triggered
-promotion.
+to the public `oss-downloads` R2 bucket at `https://dl.tryhamster.dev`. It first
+copies each track's downloadable target manifests and component artifacts to
+`releases/<release_id>/<original-file-name>`, then writes the public
+verification key under `keys/` and `install.sh`, and finally
+`channels/tracks.json` followed by `channels/tracks.json.sig`, so the public
+channel never references a missing artifact. Release objects are create-only;
+channel metadata and `install.sh` have short cache lifetimes. The mirror never
+signs, selects, or promotes a track: an R2 failure fails the post-publication
+mirror step but cannot cause a GitHub-triggered promotion.
 
 The same workflow also has a mirror-only path. It reads the already signed
 `channels/tracks.json` from the private artifact bucket, verifies that exact
