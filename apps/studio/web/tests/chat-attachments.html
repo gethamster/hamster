@@ -1,0 +1,40 @@
+<!doctype html><html><body><div id="root"></div><script type="module">
+  // Fixture for chat attachments: a thread composer whose uploads the test stubs, and sent
+  // messages with files. ?theme=dark renders the dark theme.
+  import '/src/index.css';
+  import React, { useState } from 'react';
+  import { createRoot } from 'react-dom/client';
+  import { ChatComposer } from '/src/components/ChatComposer.tsx';
+  import { ComposerAttachments, useComposerAttachments } from '/src/components/ComposerAttachments.tsx';
+  import { MessageBubble } from '/src/components/MessageBubble.tsx';
+  import { MessageAttachments } from '/src/components/MessageAttachments.tsx';
+  if (new URLSearchParams(location.search).get('theme') === 'dark') document.documentElement.classList.add('dark');
+  const h = React.createElement;
+  const sent = [
+    { id: 'img-1', name: 'screenshot.webp', mediaType: 'image/webp', size: 1200 },
+    { id: 'img-2', name: 'photo.jpg', mediaType: 'image/jpeg', size: 1200 },
+    { id: 'pdf-1', name: 'Quarterly planning brief with a very long file name.pdf', mediaType: 'application/pdf', size: 1200 },
+    { id: 'md-1', name: 'notes.md', mediaType: 'text/markdown', size: 1200 },
+  ];
+  function Fixture() {
+    const [value, setValue] = useState('');
+    const files = useComposerAttachments({ threadId: 'thread-1' });
+    window.fixture = { sent: [], ids: () => files.ids };
+    return h('main', { style: { maxWidth: '42rem', margin: '0 auto', padding: '32px 16px', minHeight: '100vh', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', justifyContent: 'flex-end' } },
+      h(MessageBubble, { author: 'You', outgoing: true, attachments: h(MessageAttachments, { files: sent }) }, 'What do these show?'),
+      h(MessageBubble, { author: 'You', outgoing: true, showAuthor: false, attachments: h(MessageAttachments, { files: [sent[0]] }) }),
+      h(MessageBubble, { author: 'Ada Lovelace', attachments: h(MessageAttachments, { files: [sent[1], sent[3]] }) }, 'Here is mine.'),
+      h(ChatComposer, {
+        label: 'Message the thread', value,
+        onFiles: files.attach,
+        attachments: h(ComposerAttachments, { items: files.items, onRemove: files.remove }),
+        canSubmitEmpty: files.items.length > 0 && files.canSend(value),
+        submitDisabled: files.busy,
+        actions: [{ label: 'Add link', onSelect: () => {} }],
+        textareaProps: { placeholder: 'What should we build?', onChange: event => setValue(event.target.value) },
+        onSubmit: () => { window.fixture.submitted = { text: value, ids: files.ids }; },
+      }),
+    );
+  }
+  createRoot(document.getElementById('root')).render(h(Fixture));
+</script></body></html>

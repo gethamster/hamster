@@ -17,6 +17,13 @@ try {
   page.on('pageerror', error => failures.push(error.message));
   await page.goto('/');
   await page.getByRole('button', { name: 'New thread', exact: true }).first().click();
+  // "+" attaches files; thread commands are typed with "/" only.
+  await page.getByRole('button', { name: 'Add to thread', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Upload files', exact: true }).waitFor();
+  assert.deepEqual(await page.getByRole('menuitem').allTextContents(), ['Upload files']);
+  await page.keyboard.press('Escape');
+  await page.getByRole('combobox', { name: 'What do you want to work on?' }).fill('/');
+  await page.getByRole('option', { name: '/goal', exact: true }).waitFor();
   const title = `Browser persistence ${Date.now()}`;
   await page.getByRole('combobox', { name: 'What do you want to work on?' }).fill(title);
   await page.getByRole('button', { name: 'Start thread', exact: true }).click();
