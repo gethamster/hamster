@@ -174,21 +174,88 @@ def release_asset_url(uri):
     return uri
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_no_redirect = urllib.request.build_opener(NoRedirect)
+_release_assets = {}
+USER_AGENT = "supabuild-release-mirror/1"
+
+
+def open_request(request, follow=True):
+    """Single network seam. Redirects are never followed with credentials attached."""
+    if follow:
+        return urllib.request.urlopen(request, timeout=120)
+    return _no_redirect.open(request, timeout=120)
+
+
+def github_release_asset(uri):
+    """Return (repository, tag, file name) for a GitHub release download URL."""
+    parsed = urllib.parse.urlparse(uri)
+    parts = parsed.path.strip("/").split("/")
+    if parsed.netloc != "github.com" or len(parts) != 6 or parts[2:4] != ["releases", "download"]:
+        return None
+    return "/".join(parts[:2]), urllib.parse.unquote(parts[4]), urllib.parse.unquote(parts[5])
+
+
+def github_asset_id(repository, tag, name, token):
+    """A private repository's browser download URL rejects tokens, so resolve the API asset."""
+    key = (repository, tag)
+    if key not in _release_assets:
+        request = urllib.request.Request(
+            f"https://api.github.com/repos/{repository}/releases/tags/{urllib.parse.quote(tag, safe='')}",
+            headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json",
+                     "X-GitHub-Api-Version": "2022-11-28", "User-Agent": USER_AGENT})
+        with open_request(request) as response:
+            release = json.loads(response.read())
+        _release_assets[key] = {asset["name"]: asset["id"] for asset in release.get("assets", [])}
+    require(name in _release_assets[key], f"release {repository}@{tag} has no asset named {name}")
+    return _release_assets[key][name]
+
+
+def copy_response(response, destination):
+    with response, destination.open("wb") as output:
+        while block := response.read(1024 * 1024):
+            output.write(block)
+
+
+def download_github_asset(repository, tag, name, destination):
+    token = os.environ.get("PUBLIC_MIRROR_GH_TOKEN")
+    require(bool(token), "PUBLIC_MIRROR_GH_TOKEN is required to read private release assets")
+    asset = github_asset_id(repository, tag, name, token)
+    request = urllib.request.Request(
+        f"https://api.github.com/repos/{repository}/releases/assets/{asset}",
+        headers={"Authorization": "Bearer " + token, "Accept": "application/octet-stream",
+                 "X-GitHub-Api-Version": "2022-11-28", "User-Agent": USER_AGENT})
+    try:
+        copy_response(open_request(request, follow=False), destination)
+    except urllib.error.HTTPError as error:
+        location = error.headers.get("Location")
+        if error.code not in (301, 302, 303, 307, 308) or not location:
+            raise
+        # The signed storage URL carries its own authorization; GitHub's token must not follow it.
+        copy_response(open_request(urllib.request.Request(location, headers={"User-Agent": USER_AGENT})),
+                      destination)
+
+
 def download(uri, destination):
-    if uri.startswith("gs://"):
-        command = ["gcloud", "storage", "cp", uri, str(destination),
-                   "--project=" + publication_config.project_id()]
-        require_gcs_read(command)
-        subprocess.run(command, check=True)
-        return
-    uri = release_asset_url(uri)
-    headers = {"User-Agent": "supabuild-release-mirror/1"}
-    if urllib.parse.urlparse(uri).netloc == "github.com" and os.environ.get("PUBLIC_MIRROR_GH_TOKEN"):
-        headers["Authorization"] = "Bearer " + os.environ["PUBLIC_MIRROR_GH_TOKEN"]
-    with urllib.request.urlopen(urllib.request.Request(uri, headers=headers), timeout=120) as response:
-        with destination.open("wb") as output:
-            while block := response.read(1024 * 1024):
-                output.write(block)
+    try:
+        if uri.startswith("gs://"):
+            command = ["gcloud", "storage", "cp", uri, str(destination),
+                       "--project=" + publication_config.project_id()]
+            require_gcs_read(command)
+            subprocess.run(command, check=True)
+            return
+        uri = release_asset_url(uri)
+        asset = github_release_asset(uri)
+        if asset is not None and asset[0] == RELEASE_ASSET_REPOSITORY:
+            download_github_asset(*asset, destination)
+            return
+        copy_response(open_request(urllib.request.Request(uri, headers={"User-Agent": USER_AGENT})), destination)
+    except Exception as error:
+        raise RuntimeError(f"cannot download {uri}: {type(error).__name__}: {error}") from error
 
 
 def verify_file(path, digest, size):
