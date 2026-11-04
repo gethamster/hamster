@@ -361,19 +361,23 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
     Ok(help)
 }
 
+/// The product's name in what the agent says to the person.
+const PRODUCT: &str = "Supabuild";
+
 /// The offer an agent makes once, when its connection cannot hear events yet.
 fn suggestion(receiver: &str) -> Value {
+    let routine = format!("{PRODUCT} updates");
     json!({
-        "ask": "Do you want Supabuild updates in this chat? When Chief or a delivery thread needs your answer, I tell you here, and you can answer here. I also tell you about progress while the work runs, and when the work is complete or fails. You do not need to keep Studio open. I make a webhook routine named \"Supabuild updates\" for this. You can give it a different name.",
+        "ask": format!("Do you want {routine} in this chat? When Chief or a delivery thread needs your answer, I tell you here, and you can answer here. I also tell you about progress while the work runs, and when the work is complete or fails. You do not need to keep {PRODUCT} open. I make a webhook routine named \"{routine}\" for this. You can give it a different name."),
         "howToAsk": "Ask the person this one time, as one yes-or-no choice. Let them give a different name with their yes.",
         "onYes": [
-            format!("Create a {receiver} with a webhook trigger. Use the name the person gave, or \"Supabuild updates\"."),
+            format!("Create a {receiver} with a webhook trigger. Use the name the person gave, or \"{routine}\"."),
             format!("Give it these instructions: {ROUTINE_INSTRUCTIONS}"),
-            "Call update with path webhook?url=<its webhook URL> and its Authorization header value as body. Some platforms show the URL and key only to the person, not to you: then tell the person that the routine exists but Studio is not connected to it yet, ask them to open the URL and key and paste both here, and make the call with what they paste.",
-            "Only after update webhook succeeds, tell the person that Supabuild updates now come to this chat, and name the host from the result.",
+            format!("Call update with path webhook?url=<its webhook URL> and its Authorization header value as body. Some platforms show the URL and key only to the person, not to you: then tell the person that the routine exists but {PRODUCT} is not connected to it yet, ask them to open the URL and key and paste both here, and make the call with what they paste."),
+            format!("Only after update webhook succeeds, tell the person that {routine} now come to this chat, and name the host from the result."),
         ],
-        "ifYouCannotCreateIt": format!("Ask the person to create a {receiver} with a webhook trigger and give you its URL and key, then call update webhook. Or they can add it in Studio: Settings > Agents > Webhook."),
-        "onNo": "Do not ask again in this conversation. The person can ask for Supabuild updates at any time.",
+        "ifYouCannotCreateIt": format!("Ask the person to create a {receiver} with a webhook trigger and give you its URL and key, then call update webhook. Or they can add it in {PRODUCT}: Settings > Agents > Webhook."),
+        "onNo": format!("Do not ask again in this conversation. The person can ask for {routine} at any time."),
     })
 }
 
