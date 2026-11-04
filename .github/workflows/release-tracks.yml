@@ -88,7 +88,7 @@ jobs:
           app-id: ${{ vars.OSS_CI_APP_ID }}
           private-key: ${{ secrets.OSS_CI_APP_PRIVATE_KEY }}
           owner: gethamster
-          repositories: oss-sre,system
+          repositories: oss-sre,oss-system
           permission-contents: read
       - uses: actions/checkout@v4
         with:
