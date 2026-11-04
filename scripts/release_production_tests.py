@@ -5,6 +5,7 @@ tenant creation and deletion resume the same enrolled identities after a retry.
 """
 import hashlib
 import http.client
+import ipaddress
 import datetime
 import json
 import os
@@ -316,7 +317,7 @@ def cohort_cleanup_descriptor(record, config):
         return None
     workflow = (record.get('production_test') or {}).get('workflow_run_id') or os.environ.get('GITHUB_RUN_ID')
     fields = {'schema_version', 'release_id', 'workflow_run_id', 'expires_at', 'systems', 'sandboxes', 'resources'}
-    require(isinstance(descriptor, dict) and set(descriptor) == fields and descriptor['schema_version'] == 1
+    require(isinstance(descriptor, dict) and set(descriptor) in (fields, fields | {'dns'}) and descriptor['schema_version'] == 1
             and descriptor['release_id'] == record['digest']
             and workflow is not None and str(descriptor['workflow_run_id']) == str(workflow)
             and type(descriptor['expires_at']) is int
@@ -331,6 +332,27 @@ def cohort_cleanup_descriptor(record, config):
                      and row['cluster'] == 'sandboxes' and row['namespace'] is None
                      and row['name'] == 'tenant-standard-runtime-' + record['digest'][:12])
                 for row in descriptor['resources']), 'Invalid cohort cleanup resource descriptor')
+    if 'dns' in descriptor:
+        dns = descriptor['dns']
+        require(isinstance(dns, dict) and set(dns) == {'project_id', 'zone', 'owner', 'records'}
+                and dns['project_id'] == 'oss-tenant-network' and dns['zone'] == 'platform-internal'
+                and dns['owner'] == {'release_id': record['digest'], 'workflow_run_id': str(workflow)}
+                and isinstance(dns['records'], list) and len(dns['records']) == 3,
+                'Invalid cohort DNS ownership')
+        names, addresses = set(), set()
+        expected = {prefix + '-r' + record['digest'][:12] + '.internal.tryhamster.dev.'
+                    for prefix in ('sandbox-access', 'sandbox-preview', 'openshell')}
+        for row in dns['records']:
+            require(isinstance(row, dict) and set(row) == {'name', 'address'}
+                    and row['name'] in expected and row['name'] not in names,
+                    'DNS record escapes this cohort')
+            address = ipaddress.ip_address(row['address'])
+            require(address.version == 4 and address.is_private
+                    and str(address) not in ('10.128.0.2', '10.144.0.2'),
+                    'Cohort DNS requires an isolated private address')
+            names.add(row['name'])
+            addresses.add(address)
+        require(len(addresses) == 3, 'Cohort DNS addresses must be distinct')
     return descriptor
 
 
