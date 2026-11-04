@@ -158,6 +158,8 @@ class Manager:
                         pass
                 error.close()
                 # Do not echo service bodies or credentials into job logs.
+                if error.code == 429 and method == 'GET':
+                    raise ManagerReadThrottled(error.code, method) from None
                 if locked:
                     raise ManagerMutationLocked(error.code, method) from None
                 raise ManagerError(error.code, method, code=code, condition=condition) from None
@@ -172,7 +174,7 @@ class Manager:
                     'Tenant manager did not confirm operation')
             self.route.observe(path, value['data'])
             return value['data']
-        return retry_busy(ManagerMutationLocked, send)
+        return retry_busy((ManagerMutationLocked, ManagerReadThrottled), send)
 
 
 class ManagerError(RuntimeError):
@@ -181,6 +183,10 @@ class ManagerError(RuntimeError):
         self.code = code
         self.condition = condition
         super().__init__(f'Tenant manager {method} failed with HTTP {status}')
+
+
+class ManagerReadThrottled(ManagerError):
+    """A rate-limited read can resume within the existing bounded wait."""
 
 
 class ManagerMutationLocked(ManagerError):
