@@ -46,6 +46,17 @@ pub(crate) fn layout(request: &ModelRequest, scope: &Value) -> Value {
         })
     };
     let tools = serde_json::to_vec(&request.tools).unwrap_or_default();
+    let tool_sizes: Vec<Value> = request
+        .tools
+        .iter()
+        .map(|tool| {
+            let value = serde_json::to_value(tool).unwrap_or(Value::Null);
+            json!([
+                value.get("name").cloned().unwrap_or(Value::Null),
+                serde_json::to_vec(&value).map_or(0, |bytes| bytes.len())
+            ])
+        })
+        .collect();
     let system: Vec<Value> = request
         .system
         .iter()
@@ -59,7 +70,7 @@ pub(crate) fn layout(request: &ModelRequest, scope: &Value) -> Value {
     json!({
         "sessionId": scope.get("sessionId"),
         "conversationId": scope.get("conversationId"),
-        "tools": {"hash": short_hash(&tools), "bytes": tools.len(), "count": request.tools.len()},
+        "tools": {"hash": short_hash(&tools), "bytes": tools.len(), "count": request.tools.len(), "sizes": tool_sizes},
         "system": system,
         "messages": messages,
     })
