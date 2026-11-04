@@ -20,25 +20,10 @@ impl Client {
         let Ok(endpoint) = studio_core::env::var("STUDIO_MANAGED_RELEASES_URL") else {
             return Ok(None);
         };
-        let grants: HashMap<String, Credentials> = serde_json::from_str(
-            &studio_core::env::var("STUDIO_BACKEND_CREDENTIALS_JSON")
-                .unwrap_or_else(|_| "{}".into()),
-        )
-        .map_err(|_| unavailable())?;
-        let Some(grant) = grants.get(project) else {
+        let Some(token) = token_for(org, tenant, project)? else {
             return Ok(None);
         };
-        if grant.organization_id != org || grant.tenant_id != tenant {
-            return Err(AppError::Forbidden);
-        }
-        let Some(token) = grant
-            .releases_token
-            .as_deref()
-            .filter(|value| !value.is_empty())
-        else {
-            return Ok(None);
-        };
-        Self::new(&endpoint, tenant, project, token).map(Some)
+        Self::new(&endpoint, tenant, project, &token).map(Some)
     }
 
     fn new(base: &str, tenant: &str, project: &str, token: &str) -> AppResult<Self> {
@@ -192,4 +177,35 @@ mod tests {
             .is_err()
         );
     }
+}
+
+/// Installation enrollment remains limited to explicitly configured organizations.
+pub(super) fn token_for(org: Uuid, tenant: &str, project: &str) -> AppResult<Option<String>> {
+    let grants: HashMap<String, Credentials> = serde_json::from_str(
+        &studio_core::env::var("STUDIO_BACKEND_CREDENTIALS_JSON").unwrap_or_else(|_| "{}".into()),
+    )
+    .map_err(|_| unavailable())?;
+    if let Some(grant) = grants.get(project) {
+        if grant.organization_id != org || grant.tenant_id != tenant {
+            return Err(AppError::Forbidden);
+        }
+        return Ok(grant
+            .releases_token
+            .clone()
+            .filter(|token| !token.is_empty()));
+    }
+    if tenant != org.to_string() || Uuid::parse_str(project).is_err() {
+        return Ok(None);
+    }
+    let organizations: Vec<Uuid> = serde_json::from_str(
+        &studio_core::env::var("STUDIO_MANAGED_RELEASES_ORGANIZATIONS")
+            .unwrap_or_else(|_| "[]".into()),
+    )
+    .map_err(|_| unavailable())?;
+    if !organizations.contains(&org) {
+        return Ok(None);
+    }
+    Ok(studio_core::env::var("STUDIO_MANAGED_RELEASES_TOKEN")
+        .ok()
+        .filter(|token| token.len() >= 32))
 }

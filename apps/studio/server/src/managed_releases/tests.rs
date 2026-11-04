@@ -82,6 +82,44 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
         std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", json!({"repo":{"organizationId":org,"tenantId":"tenant","releasesToken":"managed-fixture"}}).to_string());
         std::env::remove_var("STUDIO_HARNESS_SERVICE_SECRET");
     }
+    let request = || {
+        serde_json::from_value::<source_credentials::Request>(json!({
+            "repository_id":"1","remote":"https://github.com/example/repository.git","branch":"main"
+        }))
+        .unwrap()
+    };
+    assert!(matches!(
+        source_credentials::lease(
+            State(state.clone()),
+            Path(("tenant".into(), "repo".into())),
+            HeaderMap::new(),
+            Json(request())
+        )
+        .await,
+        Err(AppError::Unauthorized)
+    ));
+    let mut headers = HeaderMap::new();
+    headers.insert("authorization", "Bearer managed-fixture".parse()?);
+    assert!(matches!(
+        source_credentials::lease(
+            State(state.clone()),
+            Path(("tenant".into(), "repo".into())),
+            headers.clone(),
+            Json(request())
+        )
+        .await,
+        Err(AppError::Forbidden)
+    ));
+    assert!(matches!(
+        source_credentials::lease(
+            State(state.clone()),
+            Path(("tenant".into(), "foreign".into())),
+            headers,
+            Json(request())
+        )
+        .await,
+        Err(AppError::Unauthorized)
+    ));
     let user = CurrentUser {
         user_id: actor,
         session_id: Uuid::new_v4(),
@@ -196,6 +234,17 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
         overview(State(state.clone()), user, Path((org, project))).await,
         Err(AppError::Forbidden)
     ));
+    // SAFETY: this ignored probe runs alone, and enrollment is installation configuration.
+    unsafe {
+        std::env::set_var(
+            "STUDIO_MANAGED_RELEASES_ORGANIZATIONS",
+            json!([org]).to_string(),
+        );
+        std::env::set_var("STUDIO_MANAGED_RELEASES_TOKEN", "e".repeat(40));
+    }
+    assert!(client::token_for(org, &org.to_string(), &project.to_string())?.is_some());
+    assert!(client::token_for(stranger, &stranger.to_string(), &project.to_string())?.is_none());
+    assert!(client::token_for(org, "another-tenant", &project.to_string())?.is_none());
     server.abort();
     Ok(())
 }
