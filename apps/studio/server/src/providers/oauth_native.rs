@@ -286,7 +286,7 @@ pub(crate) async fn codex_models() -> AppResult<Vec<Value>> {
             .iter().filter(|model| model["hidden"] != true).filter_map(|model| {
                 let id = model["model"].as_str().filter(|id| !id.is_empty() && id.len()<=128)?;
                 let name = model["displayName"].as_str().filter(|name| name.len()<=256).unwrap_or(id);
-                Some(json!({"id":id,"name":name,"contextWindowTokens":32000}))
+                Some(json!({"id":id,"name":name}))
             }).collect();
         process.finish().await?;
         Ok(models)
