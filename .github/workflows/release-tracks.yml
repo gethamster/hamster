@@ -255,15 +255,6 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Create read-only release asset token
-        id: release-tools-token
-        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
-        with:
-          app-id: ${{ vars.OSS_CI_APP_ID }}
-          private-key: ${{ secrets.OSS_CI_APP_PRIVATE_KEY }}
-          owner: gethamster
-          repositories: system
-          permission-contents: read
       - uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ vars.SYSTEM_RELEASE_WORKLOAD_IDENTITY_PROVIDER }}
@@ -271,5 +262,5 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v2
       - name: Mirror the accepted signed catalog
         env:
-          PUBLIC_MIRROR_GH_TOKEN: ${{ steps.release-tools-token.outputs.token }}
+          PUBLIC_MIRROR_GH_TOKEN: ${{ github.token }}
         run: python3 scripts/mirror-public-releases.py --from-accepted-channel --public-key distribution/native/release-public-key.pem --install-script distribution/install.sh

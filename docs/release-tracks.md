@@ -569,9 +569,10 @@ blocked observation is persisted before the next scheduled attempt. Ordinary
 local/self-hosted installations gain no cloud credentials or mandatory reporter.
 
 The workflow reuses `OSS_CI_APP_ID` and `OSS_CI_APP_PRIVATE_KEY` only for
-read-only contents access to the private `oss-sre` tooling checkout and
-`gethamster/system` release assets for the R2 mirror. The shared CI app does not
-need write permissions.
+read-only contents access to the private `oss-sre` tooling checkout. The shared
+CI app does not need write permissions. The public R2 mirror reads release
+assets from `gethamster/oss-system` with the workflow token's contents read
+permission.
 
 Proposal and publication operations require a separate app configured as
 `SYSTEM_RELEASE_APP_ID` and `SYSTEM_RELEASE_APP_PRIVATE_KEY`. Its installation
@@ -648,10 +649,10 @@ rejects a secret that names another destination.
 The existing Workload Identity service account
 `system-release-automation@oss-foundry.iam.gserviceaccount.com` needs
 `secretmanager.versions.access` on that secret; the secret's R2 credentials need
-object read/write permission for the configured bucket. The existing read-only
-`OSS_CI_APP` installation also needs Contents read access to `gethamster/system`
-so the workflow can copy its private release assets; this reuses the existing
-app credential and adds no GitHub secret.
+object read/write permission for the configured bucket. GitHub release assets,
+including catalog URLs that still name the retired `gethamster/system`
+repository, are read from `gethamster/oss-system` with the workflow token. The
+mirror does not create an app token for that retired repository.
 
 Users can install the exact bootstrap for the selected track with:
 

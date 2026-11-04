@@ -173,8 +173,46 @@ class MirrorPlanTests(unittest.TestCase):
                           "permission-pull-requests", "gcloud storage cp", "gcloud storage rm"):
             self.assertNotIn(forbidden, mirror_job)
         self.assertIn("mirror-public-releases.py --from-accepted-channel", mirror_job)
+        self.assertIn("PUBLIC_MIRROR_GH_TOKEN: ${{ github.token }}", mirror_job)
+        self.assertNotIn("create-github-app-token", mirror_job)
+        self.assertNotIn("repositories: system", mirror_job)
         self.assertIn("github.event.schedule != '*/15 * * * *'", reconcile)
         self.assertIn("inputs.mirror_only != true", reconcile)
+
+    def test_retired_repository_assets_are_read_from_oss_system(self):
+        retired = "https://github.com/gethamster/system/releases/download/v0.1.18-naming.1/bridge.tar.gz"
+        current = "https://github.com/gethamster/oss-system/releases/download/v0.1.18-naming.1/bridge.tar.gz"
+        self.assertEqual(mirror.release_asset_url(retired), current)
+        self.assertEqual(mirror.release_asset_url(current), current)
+        self.assertEqual(mirror.release_asset_url("gs://bucket/releases/v1/bridge.tar.gz"),
+                         "gs://bucket/releases/v1/bridge.tar.gz")
+        captured = {}
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, _size):
+                if getattr(self, "done", False):
+                    return b""
+                self.done = True
+                return b"asset"
+
+        def urlopen(request, timeout):
+            captured["url"] = request.full_url
+            captured["authorization"] = request.get_header("Authorization")
+            captured["timeout"] = timeout
+            return Response()
+
+        with tempfile.TemporaryDirectory() as temporary, \
+             mock.patch.object(mirror.urllib.request, "urlopen", side_effect=urlopen), \
+             mock.patch.dict(os.environ, {"PUBLIC_MIRROR_GH_TOKEN": "workflow-token"}):
+            mirror.download(retired, Path(temporary) / "bridge.tar.gz")
+        self.assertEqual(captured["url"], current)
+        self.assertEqual(captured["authorization"], "Bearer workflow-token")
 
 
 class InstallScriptTests(unittest.TestCase):
