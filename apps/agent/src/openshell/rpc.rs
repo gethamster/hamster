@@ -27,6 +27,7 @@ pub struct Rpc {
     pub config: Arc<Config>,
     pub context: Context,
     pub sandbox_id: Option<String>,
+    pub runtime: super::runtime::Runtime,
     channel: Channel,
     identity: system_identity::ServiceClient,
 }
@@ -47,6 +48,7 @@ impl Rpc {
             .map_err(|_| anyhow::anyhow!("OpenShell access connection failed"))?;
         let identity = system_identity::ServiceClient::load(&config.identity_file)?;
         Ok(Self {
+            runtime: config.runtime,
             identity,
             config,
             context,
@@ -61,6 +63,9 @@ impl Rpc {
     }
     async fn request<T>(&self, value: T, operation: &str) -> Result<Request<T>> {
         let mut request = Request::new(value);
+        request
+            .metadata_mut()
+            .insert("x-openshell-runtime", self.runtime.as_str().parse()?);
         for (name, value) in [
             (
                 "authorization",

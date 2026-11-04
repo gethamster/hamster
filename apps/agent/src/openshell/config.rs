@@ -1,4 +1,5 @@
 use super::network_profile::Profile;
+use super::runtime::Runtime;
 use adam::SandboxSessionContext;
 use adam_protocol::AuthAttributeValue;
 use anyhow::{Result, ensure};
@@ -8,7 +9,16 @@ use std::{env, path::PathBuf};
 use url::Url;
 
 #[derive(Clone)]
+pub struct Workload {
+    pub template: String,
+    pub version: String,
+    pub image: String,
+}
+
+#[derive(Clone)]
 pub struct Config {
+    pub runtime: Runtime,
+    pub docker: Option<Workload>,
     pub endpoint: String,
     pub workspace: String,
     pub workload_template: String,
@@ -21,7 +31,22 @@ pub struct Config {
 }
 impl Config {
     pub fn from_env() -> Result<Self> {
+        let docker = match env::var("SYSTEM_AGENT_OPENSHELL_DOCKER_IMAGE") {
+            Ok(image) => Some(Workload {
+                image,
+                template: env::var("SYSTEM_AGENT_OPENSHELL_DOCKER_WORKLOAD_TEMPLATE")?,
+                version: env::var("SYSTEM_AGENT_OPENSHELL_DOCKER_WORKLOAD_TEMPLATE_VERSION")?,
+            }),
+            Err(env::VarError::NotPresent) => None,
+            Err(error) => return Err(error.into()),
+        };
         let value = Self {
+            runtime: if docker.is_some() {
+                Runtime::Standard
+            } else {
+                Runtime::Docker
+            },
+            docker,
             endpoint: env::var("SYSTEM_AGENT_OPENSHELL_ENDPOINT")?,
             workspace: env::var("SYSTEM_AGENT_OPENSHELL_WORKSPACE")?,
             workload_template: env::var("SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE")?,
@@ -35,6 +60,24 @@ impl Config {
             network_profile: configured_network_profile()?,
         };
         value.validate()?;
+        if value.docker.is_some() {
+            value.for_runtime(Runtime::Docker)?.validate()?;
+        }
+        Ok(value)
+    }
+    pub fn for_runtime(&self, runtime: Runtime) -> Result<Self> {
+        let mut value = self.clone();
+        if runtime != self.runtime {
+            ensure!(runtime == Runtime::Docker, "cannot demote a Docker session");
+            let workload = self
+                .docker
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("Docker runtime is not configured"))?;
+            value.image.clone_from(&workload.image);
+            value.workload_template.clone_from(&workload.template);
+            value.template_version.clone_from(&workload.version);
+        }
+        value.runtime = runtime;
         Ok(value)
     }
     pub fn validate(&self) -> Result<()> {
@@ -111,6 +154,8 @@ impl Config {
         ca_file: Option<PathBuf>,
     ) -> Result<Self> {
         let value = Self {
+            runtime: Runtime::Standard,
+            docker: None,
             endpoint,
             workspace,
             workload_template: String::new(),
@@ -139,6 +184,8 @@ impl Config {
     #[cfg(test)]
     pub fn fixture() -> Self {
         Self {
+            runtime: Runtime::Docker,
+            docker: None,
             endpoint: "http://127.0.0.1:8080".into(),
             workspace: "test".into(),
             workload_template: "system-agent".into(),
