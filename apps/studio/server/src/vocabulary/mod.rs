@@ -450,8 +450,31 @@ async fn correct_from_conversation(
     };
     let trusted = crate::evidence_support::trusted_text(&text);
     let graph = crate::knowledge_files::system_graph(state, project).await?;
-    let previous = input
-        .term_id
+    // Only a current (accepted or proposed) term can be corrected; a retired or
+    // superseded one is history, so naming it again is a new term.
+    let current_term = input.term_id.filter(|id| {
+        graph
+            .nodes
+            .get(id)
+            .and_then(|n| n.concept.as_ref())
+            .is_some_and(|c| {
+                c.term.is_some()
+                    && matches!(
+                        c.status,
+                        Some(
+                            crate::knowledge_files::okf::Status::Accepted
+                                | crate::knowledge_files::okf::Status::Proposed
+                        )
+                    )
+            })
+    });
+    if input.term_id.is_some() && current_term.is_none() {
+        return Err(AppError::Conflict(
+            "That term is retired or superseded; omit termId to name the concept as a new term."
+                .into(),
+        ));
+    }
+    let previous = current_term
         .and_then(|id| graph.nodes.get(&id))
         .and_then(|n| n.concept.as_ref())
         .and_then(|c| c.term.clone());
