@@ -1778,23 +1778,23 @@
         "system-helper": {
           "artifacts": {
             "docker-linux-arm64": {
-              "bytes": 5757934,
-              "sha256": "3e5a3df00cfca504a7aa0410bd2a940a597eea244ddb59104c29802544bdc334",
-              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.39-platforms.1/system-docker-linux-arm64-system-helper-3e5a3df00cfca504.tar.gz"
+              "bytes": 5772269,
+              "sha256": "0cef73a031bf6ba4422a3cbf87d5d0bd94aab49f73e8876bc790e750f780af14",
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.40/system-docker-linux-arm64-system-helper-0cef73a031bf6ba4.tar.gz"
             },
             "local-darwin-arm64": {
-              "bytes": 5252848,
-              "sha256": "5e5b912318d0f4bfb2e8a44726a3d31da78f407a69151589fb496d2eec38c59d",
-              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.39/system-native-local-darwin-arm64-system-helper-5e5b912318d0f4bf.tar.gz"
+              "bytes": 5257529,
+              "sha256": "5075f27b9d4392d0ef9e45d81af581681c1d6092e26dfc89d7b91198caeec754",
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.40/system-native-local-darwin-arm64-system-helper-5075f27b9d4392d0.tar.gz"
             },
             "local-linux-x86_64": {
-              "bytes": 5915898,
-              "sha256": "6373c8358e70ce7bd7db6ee2b44f77720ba2ad2d5450dd252580eb8d93b9a073",
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.39-linux/system-native-local-linux-x86_64-system-helper-6373c8358e70ce7b.tar.gz"
+              "bytes": 5917688,
+              "sha256": "f4248c13fc5606f8f0b50217ffd254415b6101885712de70a09030a8eb4ef05f",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.40-linux/system-native-local-linux-x86_64-system-helper-f4248c13fc5606f8.tar.gz"
             }
           },
-          "source_commit": "45282f58c1fdb12dca168c862d498143fde2cc0f",
-          "version": "0.1.10"
+          "source_commit": "0ed21637e17d79088e04f19d7db5c7dc32c96a49",
+          "version": "0.1.11"
         },
         "walgit": {
           "artifacts": {
@@ -1847,8 +1847,8 @@
       "feature_flags": {
         "studio.release-details": true
       },
-      "generation": 25,
-      "release_id": "system-v0.1.39",
+      "generation": 26,
+      "release_id": "system-v0.1.40",
       "targets": {
         "docker-linux-arm64": {
           "components": [
@@ -1872,9 +1872,9 @@
             "walgit"
           ],
           "manifest": {
-            "bytes": 47934,
-            "sha256": "10c081966f608267dc489c550a555e5169d29b56c9de9c70a5e348c5839c8d6c",
-            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.39-platforms.1/system-docker-linux-arm64.json"
+            "bytes": 47922,
+            "sha256": "5d53e276709dc09472ba74e1dc8497252fde24e4d7a9488c1778c9dcdaad49cb",
+            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.40/system-docker-linux-arm64.json"
           }
         },
         "kubernetes-linux-x86_64": {
@@ -1914,9 +1914,9 @@
             "zitadel"
           ],
           "manifest": {
-            "bytes": 9899,
-            "sha256": "00bd2100c97d4db071a431800178103e9e1b5ad659d400a4d39f483b297b9307",
-            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.39/system-update-local-darwin-arm64.json"
+            "bytes": 9895,
+            "sha256": "3237a496727ae13e12962ca4b9421ca3ad8ed9a52b02d297bfe2c09cb44b4bd4",
+            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.40/system-update-local-darwin-arm64.json"
           }
         },
         "local-linux-x86_64": {
@@ -1946,8 +1946,8 @@
           ],
           "manifest": {
             "bytes": 11303,
-            "sha256": "e12267e92013b3d3addb9548354ab3008674ae6697b1f94b6f4b849447cda22a",
-            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.39-linux/system-update-local-linux-x86_64.json"
+            "sha256": "8e628b56ae64af2b674bdcdc88de1e51dbc119f032309477215de513bcd3bfdc",
+            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.40-linux/system-update-local-linux-x86_64.json"
           }
         },
         "standalone-linux-x86_64": {
