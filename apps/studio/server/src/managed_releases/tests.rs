@@ -1,0 +1,102 @@
+use super::*;
+use axum::http::{HeaderMap, StatusCode};
+use std::sync::Arc;
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; run alone"]
+async fn postgres_managed_releases_authorizes_scope_without_delivery_runtime() -> anyhow::Result<()>
+{
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let scratch = studio_db::test_util::TestSchema::create("managed_releases", 4).await?;
+    let pool = scratch.pool();
+    let state = AppState {
+        pool: pool.clone(),
+        config: Arc::new(crate::config::Config {
+            local_auth: Default::default(),
+            federation: Default::default(),
+            bind: "127.0.0.1:0".parse()?,
+            database_url: std::env::var("TEST_DATABASE_URL")?,
+            public_origin: "http://localhost".into(),
+            web_dir: "web/dist".into(),
+            google_client_id: None,
+            google_client_secret: None,
+            bootstrap_subject: None,
+            installation: "managed-release-test".into(),
+            smoke_token: None,
+            local_container: false,
+            agent_oauth_clients: vec![],
+            harness_service_secret: None,
+        }),
+        authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+    };
+    let result = exercise(&state).await;
+    scratch.drop().await?;
+    result
+}
+
+async fn exercise(state: &AppState) -> anyhow::Result<()> {
+    let actor = Uuid::new_v4();
+    let stranger = Uuid::new_v4();
+    let project = Uuid::new_v4();
+    let mut tx = state.pool.begin().await?;
+    for user in [actor, stranger] {
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Managed release test')")
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+    }
+    let org = state.authz.bootstrap_org_in_tx(&mut tx, actor).await?;
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug,backend_tenant_id,backend_project_id) VALUES($1,$2,'Releases','releases','tenant','repo')").bind(project).bind(org).execute(&mut *tx).await?;
+    tx.commit().await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}", listener.local_addr()?);
+    let app = Router::new()
+        .route("/v1/managed/tenant/repo/configuration", get(|headers: HeaderMap| async move {
+            assert_eq!(headers.get("authorization").unwrap(), "Bearer managed-fixture");
+            Json(json!({"mode":"build_only","revision":1,"recipe":"release.json","platform":"linux/amd64","required_checks":["test"],"source":{"provider":"github","repository_id":"repo","branch":"main","credential_env":"PRIVATE_REFERENCE"}}))
+        }))
+        .route("/v1/managed/tenant/repo/builds", get(|| async { Json(json!([])) }))
+        .route("/v1/managed/tenant/foreign/configuration", get(|| async { StatusCode::FORBIDDEN }));
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    // SAFETY: this ignored database probe runs alone in its own process.
+    unsafe {
+        std::env::set_var("STUDIO_MANAGED_RELEASES_URL", endpoint);
+        std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", json!({"repo":{"organizationId":org,"tenantId":"tenant","releasesToken":"managed-fixture"}}).to_string());
+        std::env::remove_var("STUDIO_HARNESS_SERVICE_SECRET");
+    }
+    let user = CurrentUser {
+        user_id: actor,
+        session_id: Uuid::new_v4(),
+    };
+    let outsider = CurrentUser {
+        user_id: stranger,
+        session_id: Uuid::new_v4(),
+    };
+    let result = overview(State(state.clone()), user, Path((org, project)))
+        .await?
+        .0;
+    assert_eq!(result["available"], true);
+    assert_eq!(result["configuration"]["source"]["branch"], "main");
+    assert!(!result.to_string().contains("PRIVATE_REFERENCE"));
+    assert!(!result.to_string().contains("managed-fixture"));
+    assert!(matches!(
+        overview(State(state.clone()), outsider, Path((org, project))).await,
+        Err(AppError::Forbidden)
+    ));
+    assert!(matches!(
+        overview(State(state.clone()), user, Path((org, Uuid::new_v4()))).await,
+        Err(AppError::NotFound)
+    ));
+    // SAFETY: this ignored database probe runs alone in its own process.
+    unsafe {
+        std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", json!({"repo":{"organizationId":Uuid::new_v4(),"tenantId":"tenant","releasesToken":"managed-fixture"}}).to_string());
+    }
+    assert!(matches!(
+        overview(State(state.clone()), user, Path((org, project))).await,
+        Err(AppError::Forbidden)
+    ));
+    server.abort();
+    Ok(())
+}

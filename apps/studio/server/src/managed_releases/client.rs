@@ -1,0 +1,127 @@
+use crate::error::{AppError, AppResult};
+use reqwest::Url;
+use serde_json::Value;
+use std::{collections::HashMap, time::Duration};
+use studio_core::credentials::Credentials;
+use uuid::Uuid;
+
+pub(super) struct Client {
+    http: reqwest::Client,
+    endpoint: Url,
+    token: String,
+}
+
+fn unavailable() -> AppError {
+    AppError::Unavailable("Managed Releases is unavailable. Try again later.".into())
+}
+
+impl Client {
+    pub(super) fn configured(org: Uuid, tenant: &str, project: &str) -> AppResult<Option<Self>> {
+        let Ok(endpoint) = studio_core::env::var("STUDIO_MANAGED_RELEASES_URL") else {
+            return Ok(None);
+        };
+        let grants: HashMap<String, Credentials> = serde_json::from_str(
+            &studio_core::env::var("STUDIO_BACKEND_CREDENTIALS_JSON")
+                .unwrap_or_else(|_| "{}".into()),
+        )
+        .map_err(|_| unavailable())?;
+        let Some(grant) = grants.get(project) else {
+            return Ok(None);
+        };
+        if grant.organization_id != org || grant.tenant_id != tenant {
+            return Err(AppError::Forbidden);
+        }
+        let Some(token) = grant
+            .releases_token
+            .as_deref()
+            .filter(|value| !value.is_empty())
+        else {
+            return Ok(None);
+        };
+        Self::new(&endpoint, tenant, project, token).map(Some)
+    }
+
+    fn new(base: &str, tenant: &str, project: &str, token: &str) -> AppResult<Self> {
+        let mut endpoint = Url::parse(base).map_err(|_| unavailable())?;
+        if !matches!(endpoint.scheme(), "https" | "http")
+            || endpoint.host_str().is_none()
+            || !endpoint.username().is_empty()
+            || endpoint.password().is_some()
+            || endpoint.query().is_some()
+            || endpoint.fragment().is_some()
+        {
+            return Err(unavailable());
+        }
+        endpoint
+            .path_segments_mut()
+            .map_err(|_| unavailable())?
+            .pop_if_empty()
+            .extend(["v1", "managed", tenant, project]);
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|_| unavailable())?;
+        Ok(Self {
+            http,
+            endpoint,
+            token: token.into(),
+        })
+    }
+
+    pub(super) async fn get(&self, resource: &str) -> AppResult<Value> {
+        let mut endpoint = self.endpoint.clone();
+        endpoint
+            .path_segments_mut()
+            .map_err(|_| unavailable())?
+            .push(resource);
+        let mut response = self
+            .http
+            .get(endpoint)
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .map_err(|_| unavailable())?;
+        if !response.status().is_success() {
+            return Err(unavailable());
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
+            if body.len().saturating_add(chunk.len()) > 8 * 1024 * 1024 {
+                return Err(unavailable());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&body).map_err(|_| unavailable())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn managed_endpoint_keeps_scope_in_encoded_path_segments() {
+        let client = Client::new(
+            "https://example.test/private/",
+            "tenant/one",
+            "project",
+            "fixture",
+        )
+        .unwrap();
+        assert_eq!(
+            client.endpoint.as_str(),
+            "https://example.test/private/v1/managed/tenant%2Fone/project"
+        );
+        assert!(Client::new("https://token@example.test", "tenant", "project", "fixture").is_err());
+        assert!(
+            Client::new(
+                "https://example.test?token=secret",
+                "tenant",
+                "project",
+                "fixture"
+            )
+            .is_err()
+        );
+    }
+}
