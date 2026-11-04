@@ -329,11 +329,10 @@ async fn postgres_guarded_acceptance_recovery() -> anyhow::Result<()> {
     ));
     tx.rollback().await?;
     let fresh_op = "fresh-accepted";
-    assert!(
-        operations::begin(&state, org, thread, actor, fresh_op, "accept", &payload)
-            .await?
-            .is_none()
-    );
+    assert!(matches!(
+        operations::begin(&state, org, thread, actor, fresh_op, "accept", &payload).await?,
+        operations::Reservation::Held(_)
+    ));
     let mut tx = pool.begin().await?;
     assert!(
         super::super::dispatch_reserved_protected_in_connection(
@@ -433,7 +432,7 @@ async fn postgres_guarded_acceptance_recovery() -> anyhow::Result<()> {
         .await?;
     // Independently exercise reserved direct release and exact operation replay.
     *mock.reply.lock().unwrap() = None;
-    operations::begin(
+    let operations::Reservation::Held(release_lease) = operations::begin(
         &state,
         org,
         thread,
@@ -442,7 +441,10 @@ async fn postgres_guarded_acceptance_recovery() -> anyhow::Result<()> {
         "release",
         &release_payload,
     )
-    .await?;
+    .await?
+    else {
+        panic!("fresh release must reserve its operation");
+    };
     let mut tx = pool.begin().await?;
     mock.expected_keys
         .lock()
@@ -459,7 +461,15 @@ async fn postgres_guarded_acceptance_recovery() -> anyhow::Result<()> {
     )
     .await?;
     tx.commit().await?;
-    operations::finish(&state, org, actor, "fresh-release", &Ok(released.clone())).await?;
+    operations::finish(
+        &state,
+        org,
+        actor,
+        "fresh-release",
+        &release_lease,
+        &Ok(released.clone()),
+    )
+    .await?;
     assert_eq!(
         operations::begin(
             &state,
@@ -471,9 +481,67 @@ async fn postgres_guarded_acceptance_recovery() -> anyhow::Result<()> {
             &release_payload
         )
         .await?,
-        Some(released)
+        operations::Reservation::Complete(released)
     );
     assert_eq!(mock.posts.load(Ordering::SeqCst), posts_after_owner + 1);
+    // An expired reservation's late outcome must not overwrite its successor's.
+    let stale_payload = json!({"stale":true});
+    let operations::Reservation::Held(old) = operations::begin(
+        &state,
+        org,
+        thread,
+        actor,
+        "stale-lease",
+        "release",
+        &stale_payload,
+    )
+    .await?
+    else {
+        panic!("stale lease must reserve its operation");
+    };
+    sqlx::query(
+        "UPDATE backend_operations SET lease_until=now()-interval '1 second' WHERE operation_id=$1",
+    )
+    .bind("stale-lease")
+    .execute(&pool)
+    .await?;
+    let operations::Reservation::Held(new) = operations::begin(
+        &state,
+        org,
+        thread,
+        actor,
+        "stale-lease",
+        "release",
+        &stale_payload,
+    )
+    .await?
+    else {
+        panic!("expired lease must be reclaimable");
+    };
+    let late = Err(AppError::Conflict("late".into()));
+    operations::finish(&state, org, actor, "stale-lease", &old, &late).await?;
+    let (row_state, held): (String, bool) = sqlx::query_as(
+        "SELECT state,lease_until>now() FROM backend_operations WHERE operation_id=$1",
+    )
+    .bind("stale-lease")
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!((row_state.as_str(), held), ("dispatching", true));
+    let winner = json!({"released":"successor"});
+    operations::finish(&state, org, actor, "stale-lease", &new, &Ok(winner.clone())).await?;
+    assert_eq!(
+        operations::begin(
+            &state,
+            org,
+            thread,
+            actor,
+            "stale-lease",
+            "release",
+            &stale_payload
+        )
+        .await?,
+        operations::Reservation::Complete(winner)
+    );
     let owner_release_request = serde_json::from_value(
         json!({"operationId":"create-owner-release","threadId":thread,"expectedVersion":1,"respondentId":actor,"action":"release","payload":release_payload}),
     )?;
@@ -605,7 +673,7 @@ async fn postgres_guarded_acceptance_recovery() -> anyhow::Result<()> {
     assert_eq!(mock.posts.load(Ordering::SeqCst), 0);
     let release =
         json!({"phase":"released","backend":{"release":{"state":"succeeded","exact":"ledger"}}});
-    operations::finish(&state, org, actor, &child, &Ok(release.clone())).await?;
+    operations::finish_observed(&state, org, actor, &child, &Ok(release.clone())).await?;
     let gets_before_replay = mock.gets.load(Ordering::SeqCst);
     let replay =
         complete_decision_acceptance(&state, actor, thread, operation, recovered.clone(), &Deny)

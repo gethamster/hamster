@@ -2,12 +2,21 @@ use crate::{
     AppState,
     error::{AppError, AppResult},
 };
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 use uuid::Uuid;
 
 pub use studio_core::operation_ids::validate_operation;
+/// Proof that this caller holds the current `dispatching` reservation.
+#[derive(Debug, PartialEq)]
+pub struct Lease(DateTime<Utc>);
+#[derive(Debug, PartialEq)]
+pub enum Reservation {
+    Complete(Value),
+    Held(Lease),
+}
 pub async fn begin(
     state: &AppState,
     org: Uuid,
@@ -16,7 +25,7 @@ pub async fn begin(
     operation: &str,
     action: &str,
     payload: &Value,
-) -> AppResult<Option<Value>> {
+) -> AppResult<Reservation> {
     validate_operation(operation)?;
     let hash = hex::encode(Sha256::digest(
         serde_json::to_vec(&(resource, action, payload))
@@ -34,30 +43,54 @@ pub async fn begin(
     if row.get::<String, _>("state") == "complete" {
         let result = row.get("result");
         tx.commit().await?;
-        return Ok(Some(result));
+        return Ok(Reservation::Complete(result));
     }
     if row.get::<Option<bool>, _>("leased") == Some(true) {
         return Err(AppError::Unavailable(
             "This operation is still being reconciled. Retry with the same operation ID.".into(),
         ));
     }
-    sqlx::query("UPDATE backend_operations SET state='dispatching',lease_until=now()+interval '80 seconds',updated_at=now() WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3").bind(org).bind(actor).bind(operation).execute(&mut *tx).await?;
+    let lease=sqlx::query_scalar("UPDATE backend_operations SET state='dispatching',lease_until=now()+interval '80 seconds',updated_at=now() WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 RETURNING lease_until").bind(org).bind(actor).bind(operation).fetch_one(&mut *tx).await?;
     tx.commit().await?;
-    Ok(None)
+    Ok(Reservation::Held(Lease(lease)))
 }
+fn outcome(result: &AppResult<Value>) -> (&'static str, Option<&Value>) {
+    match result {
+        Ok(value) => ("complete", Some(value)),
+        Err(AppError::Unavailable(_)) => ("unknown", None),
+        Err(_) => ("rejected", None),
+    }
+}
+/// Records the outcome only while `lease` is still the current reservation.
 pub async fn finish(
+    state: &AppState,
+    org: Uuid,
+    actor: Uuid,
+    operation: &str,
+    lease: &Lease,
+    result: &AppResult<Value>,
+) -> AppResult<()> {
+    let (status, data) = outcome(result);
+    let updated=sqlx::query("UPDATE backend_operations SET state=$4,result=$5,lease_until=NULL,updated_at=now() WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND state='dispatching' AND lease_until=$6").bind(org).bind(actor).bind(operation).bind(status).bind(data).bind(lease.0).execute(&state.pool).await?;
+    if updated.rows_affected() == 0 {
+        tracing::warn!(
+            operation,
+            status,
+            "a newer reservation superseded this operation outcome"
+        );
+    }
+    Ok(())
+}
+/// Records already-committed truth without holding a reservation; never overwrites `complete`.
+pub async fn finish_observed(
     state: &AppState,
     org: Uuid,
     actor: Uuid,
     operation: &str,
     result: &AppResult<Value>,
 ) -> AppResult<()> {
-    let (status, data) = match result {
-        Ok(value) => ("complete", Some(value)),
-        Err(AppError::Unavailable(_)) => ("unknown", None),
-        Err(_) => ("rejected", None),
-    };
-    sqlx::query("UPDATE backend_operations SET state=$4,result=$5,lease_until=NULL,updated_at=now() WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3").bind(org).bind(actor).bind(operation).bind(status).bind(data).execute(&state.pool).await?;
+    let (status, data) = outcome(result);
+    sqlx::query("UPDATE backend_operations SET state=$4,result=$5,lease_until=NULL,updated_at=now() WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND state<>'complete'").bind(org).bind(actor).bind(operation).bind(status).bind(data).execute(&state.pool).await?;
     Ok(())
 }
 pub async fn frozen_request(

@@ -398,7 +398,7 @@ impl WorkspaceDecisionOwner {
         )
         .await
         .map_err(|e| (e, true))?;
-        crate::integrations::operations::finish(
+        crate::integrations::operations::finish_observed(
             state,
             challenge.org_id,
             human.user_id,
@@ -492,7 +492,7 @@ impl WorkspaceDecisionOwner {
             tx.commit()
                 .await
                 .map_err(|error| (AppError::from(error), true))?;
-            crate::integrations::operations::finish(
+            crate::integrations::operations::finish_observed(
                 state,
                 challenge.org_id,
                 human.user_id,
@@ -503,35 +503,10 @@ impl WorkspaceDecisionOwner {
             .map_err(|error| (error, true))?;
             return Ok(receipt);
         }
-        if action != "review" {
-            tx.commit().await.map_err(|e| (AppError::from(e), true))?;
-            if let Some(receipt) = crate::integrations::operations::begin(
-                state,
-                challenge.org_id,
-                challenge.request.thread_id,
-                human.user_id,
-                operation,
-                action,
-                &payload,
-            )
-            .await
-            .map_err(|e| (e, true))?
-            {
-                return Ok(receipt);
-            }
-            tx = state
-                .pool
-                .begin()
-                .await
-                .map_err(|e| (AppError::from(e), true))?;
-            lock_scope(&mut tx, challenge.org_id, challenge.request.thread_id)
+        if action == "review" {
+            self.validate(state, &mut tx, challenge, human)
                 .await
                 .map_err(disposition)?;
-        }
-        self.validate(state, &mut tx, challenge, human)
-            .await
-            .map_err(disposition)?;
-        if action == "review" {
             let receipt = crate::workspace::commands::review_in_transaction(
                 state,
                 &mut tx,
@@ -547,6 +522,33 @@ impl WorkspaceDecisionOwner {
             tx.commit().await.map_err(|e| (AppError::from(e), true))?;
             return Ok(receipt);
         }
+        tx.commit().await.map_err(|e| (AppError::from(e), true))?;
+        let lease = match crate::integrations::operations::begin(
+            state,
+            challenge.org_id,
+            challenge.request.thread_id,
+            human.user_id,
+            operation,
+            action,
+            &payload,
+        )
+        .await
+        .map_err(|e| (e, true))?
+        {
+            crate::integrations::operations::Reservation::Complete(receipt) => return Ok(receipt),
+            crate::integrations::operations::Reservation::Held(lease) => lease,
+        };
+        tx = state
+            .pool
+            .begin()
+            .await
+            .map_err(|e| (AppError::from(e), true))?;
+        lock_scope(&mut tx, challenge.org_id, challenge.request.thread_id)
+            .await
+            .map_err(disposition)?;
+        self.validate(state, &mut tx, challenge, human)
+            .await
+            .map_err(disposition)?;
         let result = crate::integrations::delivery::dispatch_reserved_protected_in_connection(
             state,
             human.user_id,
@@ -572,6 +574,7 @@ impl WorkspaceDecisionOwner {
             challenge.org_id,
             human.user_id,
             operation,
+            &lease,
             &Ok(receipt.clone()),
         )
         .await

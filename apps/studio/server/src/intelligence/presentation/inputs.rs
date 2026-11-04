@@ -546,7 +546,7 @@ async fn reply_as(state: &AppState, actor: Uuid, id: Uuid, input: Reply) -> AppR
         ));
     }
     let payload = json!({"inputRequestId":input.input_request_id,"value":input.value,"sessionId":conversation.session});
-    if let Some(receipt) = operations::begin(
+    let lease = match operations::begin(
         state,
         conversation.org,
         id,
@@ -557,12 +557,21 @@ async fn reply_as(state: &AppState, actor: Uuid, id: Uuid, input: Reply) -> AppR
     )
     .await?
     {
-        return Ok(receipt);
-    }
+        operations::Reservation::Complete(receipt) => return Ok(receipt),
+        operations::Reservation::Held(lease) => lease,
+    };
     let frozen=sqlx::query("UPDATE intelligence_native_inputs SET reply_operation_id=$2,reply_value=$3,replied_by=$4 WHERE id=$1 AND reply_operation_id IS NULL").bind(row.get::<Uuid,_>("id")).bind(&input.operation_id).bind(&input.value).bind(actor).execute(&state.pool).await;
     if let Err(error) = frozen {
         let result = Err(AppError::Database(error));
-        operations::finish(state, conversation.org, actor, &input.operation_id, &result).await?;
+        operations::finish(
+            state,
+            conversation.org,
+            actor,
+            &input.operation_id,
+            &lease,
+            &result,
+        )
+        .await?;
         return result;
     }
     let result = dispatch_reply(
@@ -574,7 +583,15 @@ async fn reply_as(state: &AppState, actor: Uuid, id: Uuid, input: Reply) -> AppR
         &response,
     )
     .await;
-    operations::finish(state, conversation.org, actor, &input.operation_id, &result).await?;
+    operations::finish(
+        state,
+        conversation.org,
+        actor,
+        &input.operation_id,
+        &lease,
+        &result,
+    )
+    .await?;
     if result.is_ok() {
         sqlx::query("UPDATE intelligence_native_inputs SET state=CASE WHEN state='resolved' THEN state ELSE 'submitted' END,replied_at=coalesce(replied_at,now()) WHERE id=$1").bind(row.get::<Uuid,_>("id")).execute(&state.pool).await?;
     }
