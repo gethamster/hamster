@@ -42,7 +42,63 @@ struct File {
 struct Publish {
     operation_id: String,
     expected_revision: Option<Uuid>,
-    files: Vec<File>,
+    /// A complete snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    files: Option<Vec<File>>,
+    /// A delta over `expected_revision`: files added or replaced by stable ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    changed: Option<Vec<File>>,
+    /// A delta over `expected_revision`: stable IDs removed from the base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    removed: Option<Vec<Uuid>>,
+}
+
+/// Most files one published revision may hold.
+pub(crate) const MAX_FILES: usize = 2048;
+/// Most content bytes one published revision may hold.
+pub(crate) const MAX_BYTES: usize = 16 * 1024 * 1024;
+
+/// The complete file set a publication proposes: its snapshot, or its delta applied to the base.
+fn proposed_files(
+    base: &[(Uuid, String, String, ObjectRef)],
+    files: Option<Vec<File>>,
+    changed: Option<Vec<File>>,
+    removed: Option<Vec<Uuid>>,
+    has_base: bool,
+) -> AppResult<Vec<File>> {
+    match (files, changed, removed) {
+        (Some(files), None, None) => Ok(files),
+        (None, changed, removed) if changed.is_some() || removed.is_some() => {
+            if !has_base {
+                return Err(invalid(
+                    "A delta needs a published base; publish the first revision as a complete snapshot.",
+                ));
+            }
+            let changed = changed.unwrap_or_default();
+            let removed: BTreeSet<Uuid> = removed.unwrap_or_default().into_iter().collect();
+            if removed.iter().any(|id| !base.iter().any(|f| f.0 == *id))
+                || changed.iter().any(|f| removed.contains(&f.id))
+            {
+                return Err(invalid(
+                    "A delta may remove only files in its base, and may not change a file it removes.",
+                ));
+            }
+            let mut all: Vec<File> = base
+                .iter()
+                .filter(|f| !removed.contains(&f.0) && !changed.iter().any(|c| c.id == f.0))
+                .map(|f| File {
+                    id: f.0,
+                    path: f.1.clone(),
+                    content: f.2.clone(),
+                })
+                .collect();
+            all.extend(changed);
+            Ok(all)
+        }
+        _ => Err(invalid(
+            "Publish either files (a complete snapshot) or changed and removed (a delta).",
+        )),
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -73,10 +129,10 @@ fn invalid(message: &str) -> AppError {
 }
 
 fn validate(files: &[File]) -> AppResult<()> {
-    if files.is_empty() || files.len() > 128 {
-        return Err(invalid(
-            "Publish between 1 and 128 files as a complete snapshot.",
-        ));
+    if files.is_empty() || files.len() > MAX_FILES {
+        return Err(invalid(&format!(
+            "A published revision holds between 1 and {MAX_FILES} files."
+        )));
     }
     let mut paths = BTreeSet::new();
     let mut ids = BTreeSet::new();
@@ -103,8 +159,8 @@ fn validate(files: &[File]) -> AppResult<()> {
             ));
         }
         total += file.content.len();
-        if total > 1024 * 1024 {
-            return Err(invalid("Knowledge snapshot exceeds 1 MiB."));
+        if total > MAX_BYTES {
+            return Err(invalid("Knowledge snapshot exceeds 16 MiB."));
         }
         // Preserve the original UTF-8 bytes, including unknown provenance/extension fields.
         let normalized = file.content.replace("\r\n", "\n");
@@ -490,7 +546,6 @@ async fn publish(
 ) -> AppResult<Value> {
     authorize(state, grant, "edit").await?;
     crate::integrations::operations::validate_operation(&input.operation_id)?;
-    validate(&input.files)?;
     let fingerprint = digest(&serde_json::to_vec(&input).map_err(anyhow::Error::from)?);
     let mut tx = state.pool.begin().await?;
     sqlx::query("INSERT INTO knowledge_file_heads(project_id) VALUES($1) ON CONFLICT DO NOTHING")
@@ -551,12 +606,19 @@ async fn publish(
         }
         None => Vec::new(),
     };
-    authorize_changes(state, grant, &base, &input.files).await?;
-    lifecycle_guard(&base, &input.files)?;
+    let proposed_set = proposed_files(
+        &base,
+        input.files,
+        input.changed,
+        input.removed,
+        head.is_some(),
+    )?;
+    validate(&proposed_set)?;
+    authorize_changes(state, grant, &base, &proposed_set).await?;
+    lifecycle_guard(&base, &proposed_set)?;
     // Retain the exact proposed bytes for the live-policy recheck after storage I/O.
-    let proposed = input.files.clone();
-    let titles: std::collections::HashMap<Uuid, String> = input
-        .files
+    let proposed = proposed_set.clone();
+    let titles: std::collections::HashMap<Uuid, String> = proposed_set
         .iter()
         .map(|f| {
             (
@@ -565,10 +627,20 @@ async fn publish(
             )
         })
         .collect();
-    let mut files = Vec::with_capacity(input.files.len());
-    for file in input.files {
-        let key = format!("projects/{}/files/{}", grant.project_id, file.id);
-        let object = storage.put(&key, file.content.into_bytes()).await?;
+    let mut files = Vec::with_capacity(proposed_set.len());
+    for file in proposed_set {
+        // An unchanged file keeps its exact stored object version; only changed bytes upload.
+        let unchanged = base
+            .iter()
+            .find(|b| b.0 == file.id && b.1 == file.path && b.2 == file.content)
+            .map(|b| b.3.clone());
+        let object = match unchanged {
+            Some(object) => object,
+            None => {
+                let key = format!("projects/{}/files/{}", grant.project_id, file.id);
+                storage.put(&key, file.content.into_bytes()).await?
+            }
+        };
         files.push(ManifestFile {
             id: file.id,
             path: file.path,

@@ -653,3 +653,101 @@ fn linked_records_without_effective_guidance_are_unresolved() {
     let s = selection::select(&rejected, &seeds, &Default::default(), &[]);
     assert_eq!(s.unresolved[0]["gap"], "no_effective_guidance");
 }
+
+fn stored_object() -> ObjectRef {
+    serde_json::from_value(json!({"store":"s3","key":"k","version":"v","sha256":"0"}))
+        .expect("object reference")
+}
+
+fn okf(title: &str) -> String {
+    format!("---\ntype: note\ntitle: {title}\n---\n# {title}\n")
+}
+
+#[test]
+fn a_delta_applies_changes_and_removals_to_its_base() {
+    let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let base = vec![
+        (a, "notes/a.md".to_owned(), okf("A"), stored_object()),
+        (b, "notes/b.md".to_owned(), okf("B"), stored_object()),
+    ];
+    let changed = vec![
+        File {
+            id: a,
+            path: "notes/a.md".into(),
+            content: okf("A2"),
+        },
+        File {
+            id: c,
+            path: "notes/c.md".into(),
+            content: okf("C"),
+        },
+    ];
+    let files = proposed_files(&base, None, Some(changed), Some(vec![b]), true).expect("delta");
+    let mut ids: Vec<Uuid> = files.iter().map(|f| f.id).collect();
+    ids.sort();
+    let mut expected = vec![a, c];
+    expected.sort();
+    assert_eq!(ids, expected);
+    assert!(files.iter().any(|f| f.id == a && f.content == okf("A2")));
+}
+
+#[test]
+fn a_delta_is_refused_without_a_base_or_when_it_is_inconsistent() {
+    let a = Uuid::new_v4();
+    let file = File {
+        id: a,
+        path: "notes/a.md".into(),
+        content: okf("A"),
+    };
+    assert!(proposed_files(&[], None, Some(vec![file.clone()]), None, false).is_err());
+    let base = vec![(a, "notes/a.md".to_owned(), okf("A"), stored_object())];
+    // Removing a file that is not in the base, or changing one it removes.
+    assert!(proposed_files(&base, None, None, Some(vec![Uuid::new_v4()]), true).is_err());
+    assert!(proposed_files(&base, None, Some(vec![file.clone()]), Some(vec![a]), true).is_err());
+    // A snapshot and a delta together are ambiguous; neither is empty.
+    assert!(proposed_files(&base, Some(vec![file.clone()]), Some(vec![file]), None, true).is_err());
+    assert!(proposed_files(&base, None, None, None, true).is_err());
+}
+
+#[test]
+fn a_revision_holds_up_to_the_raised_limits() {
+    let files: Vec<File> = (0..MAX_FILES)
+        .map(|i| File {
+            id: Uuid::new_v4(),
+            path: format!("notes/n{i}.md"),
+            content: okf(&format!("Note {i}")),
+        })
+        .collect();
+    validate(&files).expect("a full revision at the file limit");
+    let over: Vec<File> = (0..=MAX_FILES)
+        .map(|i| File {
+            id: Uuid::new_v4(),
+            path: format!("notes/o{i}.md"),
+            content: okf("x"),
+        })
+        .collect();
+    assert!(validate(&over).is_err());
+}
+
+#[test]
+fn graph_build_over_fifteen_hundred_files_stays_fast() {
+    let files: Vec<(Uuid, String, String)> = (0..1500)
+        .map(|i| {
+            (
+                Uuid::new_v4(),
+                format!("features/f{i}.md"),
+                format!(
+                    "---\ntype: feature\ntitle: Feature {i}\nsupabuild:\n  applies_to: [area-{}]\n---\n# Feature {i}\n\nCohort enrollment, release tracks and promotion rules for area {}.\n",
+                    i % 40,
+                    i % 40
+                ),
+            )
+        })
+        .collect();
+    let started = std::time::Instant::now();
+    let graph = graph::Graph::build(Uuid::new_v4(), files);
+    let elapsed = started.elapsed();
+    assert!(!graph.search("cohort enrollment", None, &[], 5).is_empty());
+    eprintln!("graph build for 1500 files: {elapsed:?}");
+    assert!(elapsed < std::time::Duration::from_secs(5));
+}

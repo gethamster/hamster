@@ -19,6 +19,9 @@ const STATE: &str = "/workspace/knowledge-copy.json";
 const PUBLISHED: &str = "/workspace/knowledge/published";
 const DRAFTS: &str = "/workspace/knowledge/drafts";
 const MAP: &str = "/workspace/knowledge/MAP.md";
+/// Studio's limits for one published revision; drafts are refused before they exceed them.
+const MAX_FILES: usize = 2048;
+const MAX_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Input {
@@ -189,29 +192,63 @@ async fn materialize(sandbox: &dyn RuntimeSandboxSession, shared: &Value) -> any
         .map_err(|e| anyhow::anyhow!(e.to_string()))
 }
 
-/// Top-level frontmatter values and the Supabuild extension's, flattened.
+/// Top-level frontmatter values and the Supabuild extension's, flattened. Lists join
+/// with commas so list-valued `applies_to` and aliases tabulate; folded and block text
+/// is left out of the map.
 fn frontmatter(content: &str) -> BTreeMap<String, String> {
     let mut found = BTreeMap::new();
-    let Some(rest) = content
-        .replace("\r\n", "\n")
-        .strip_prefix("---\n")
-        .map(str::to_owned)
-    else {
+    let normalized = content.replace("\r\n", "\n");
+    let Some(rest) = normalized.strip_prefix("---\n") else {
         return found;
     };
     let Some((yaml, _)) = rest.split_once("\n---") else {
         return found;
     };
-    for line in yaml.lines() {
-        let trimmed = line.trim_start();
-        if let Some((key, value)) = trimmed.split_once(':') {
-            let value = value.trim().trim_matches(['"', '\'']);
-            if !value.is_empty() && !value.starts_with(['>', '|']) && !found.contains_key(key) {
-                found.insert(key.to_owned(), value.replace('|', "/").to_owned());
-            }
+    let Ok(serde_yaml::Value::Mapping(root)) = serde_yaml::from_str::<serde_yaml::Value>(yaml)
+    else {
+        return found;
+    };
+    let mut add = |key: &serde_yaml::Value, value: &serde_yaml::Value| {
+        let Some(key) = key.as_str() else { return };
+        let text = match value {
+            serde_yaml::Value::String(s) if !s.contains('\n') => s.trim().to_owned(),
+            serde_yaml::Value::Number(n) => n.to_string(),
+            serde_yaml::Value::Bool(b) => b.to_string(),
+            serde_yaml::Value::Sequence(items) => items
+                .iter()
+                .filter_map(|i| i.as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+                .join(", "),
+            _ => return,
+        };
+        if !text.is_empty() && !found.contains_key(key) {
+            found.insert(key.to_owned(), text.replace('|', "/"));
+        }
+    };
+    for (key, value) in &root {
+        add(key, value);
+    }
+    if let Some(serde_yaml::Value::Mapping(extension)) = root.get("supabuild") {
+        for (key, value) in extension {
+            add(key, value);
         }
     }
     found
+}
+
+/// Files a checkpoint changes or adds, and the stable IDs it removes, against its base.
+fn delta(base: &[File], local: &[File]) -> (Vec<File>, Vec<uuid::Uuid>) {
+    let changed = local
+        .iter()
+        .filter(|f| !base.contains(f))
+        .cloned()
+        .collect();
+    let removed = base
+        .iter()
+        .filter(|b| !local.iter().any(|f| f.id == b.id))
+        .map(|b| b.id)
+        .collect();
+    (changed, removed)
 }
 
 /// Rebuild the draft list from disk. A file keeps its stable ID through its
@@ -718,7 +755,7 @@ pub async fn execute(
             );
             copy.checkpoint = None;
             let local = file_path(&path)?;
-            ensure!(content.len() <= 1024 * 1024, "File exceeds snapshot limit");
+            ensure!(content.len() <= MAX_BYTES, "File exceeds snapshot limit");
             ensure!(
                 !copy.files.iter().any(|f| f.path == path && f.id != id),
                 "Path belongs to another file"
@@ -738,8 +775,8 @@ pub async fn execute(
                 });
             }
             ensure!(
-                copy.files.len() <= 128
-                    && copy.files.iter().map(|f| f.content.len()).sum::<usize>() <= 1024 * 1024,
+                copy.files.len() <= MAX_FILES
+                    && copy.files.iter().map(|f| f.content.len()).sum::<usize>() <= MAX_BYTES,
                 "Snapshot limit exceeded"
             );
             sandbox
@@ -768,7 +805,22 @@ pub async fn execute(
                 );
                 pending.request.clone()
             } else {
-                let request = json!({"operationId":operation_id,"expectedRevision":copy.revision,"files":copy.files});
+                // Against a published base, send only what changed; Studio keeps the rest.
+                let request = match &copy.revision {
+                    Some(revision) => {
+                        let base: Vec<File> = serde_json::from_value(
+                            client
+                                .execute("knowledge.read", json!({"revision":revision}))
+                                .await?["files"]
+                                .clone(),
+                        )?;
+                        let (changed, removed) = delta(&base, &copy.files);
+                        json!({"operationId":operation_id,"expectedRevision":revision,"changed":changed,"removed":removed})
+                    }
+                    None => {
+                        json!({"operationId":operation_id,"expectedRevision":null,"files":copy.files})
+                    }
+                };
                 copy.checkpoint = Some(Checkpoint {
                     operation_id,
                     request: request.clone(),
@@ -910,7 +962,8 @@ fn merge_files(base: &[File], local: &[File], shared: &[File]) -> anyhow::Result
         }
     }
     ensure!(
-        merged.len() <= 128 && merged.iter().map(|f| f.content.len()).sum::<usize>() <= 1024 * 1024,
+        merged.len() <= MAX_FILES
+            && merged.iter().map(|f| f.content.len()).sum::<usize>() <= MAX_BYTES,
         "Merged snapshot exceeds limits"
     );
     Ok(merged)
@@ -984,11 +1037,26 @@ mod tests {
         assert_eq!(meta["title"], "Keep checks");
         assert_eq!(meta["status"], "accepted");
         assert_eq!(meta["applies_to"], "reviewer-settings");
-        assert!(
-            !meta.contains_key("rationale"),
-            "folded scalars are not tabulated"
-        );
+        // A one-line folded scalar parses to its text; the map tabulates only known columns.
+        assert_eq!(meta["rationale"], "long");
         assert!(frontmatter("no frontmatter").is_empty());
+        let listed = frontmatter(
+            "---\ntype: decision\ntitle: Lists\nsupabuild:\n  applies_to:\n    - releases\n    - cohorts\n---\n",
+        );
+        assert_eq!(listed["applies_to"], "releases, cohorts");
+    }
+    #[test]
+    fn a_checkpoint_delta_names_only_changed_and_removed_files() {
+        let file = |id: u128, content: &str| File {
+            id: uuid::Uuid::from_u128(id),
+            path: format!("notes/{id}.md"),
+            content: content.into(),
+        };
+        let base = [file(1, "a"), file(2, "b"), file(3, "c")];
+        let local = [file(1, "a"), file(2, "b2"), file(4, "d")];
+        let (changed, removed) = delta(&base, &local);
+        assert_eq!(changed, vec![file(2, "b2"), file(4, "d")]);
+        assert_eq!(removed, vec![uuid::Uuid::from_u128(3)]);
     }
     #[test]
     fn drafts_and_published_trees_are_separate_paths() {
