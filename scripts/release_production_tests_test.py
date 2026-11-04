@@ -111,6 +111,25 @@ class ProductionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'only the four public cohort fields'):
                 production.configuration_payload(json.dumps(private), json.dumps({**cohort, field: {}}))
 
+    def test_tenant_setup_uses_service_scope_without_changing_cleanup_descriptor(self):
+        release = 'a' * 64
+        tenants = ['rt-' + release[:12] + '-' + role for role in ('p', 'e1', 'e2')]
+        descriptor = dict(release_id=release, workflow_run_id='123', expires_at=int(time.time()) + 600)
+        public = dict(preview_host_prefix='pv-r' + release[:12], release_cohort=descriptor,
+                      release_test_services=dict(tenant_ids=tenants), dependency_images={})
+        setup = dict(release_id=release, workflow_run_id='123', knowledge={tenant: dict(
+            endpoint='https://storage.example', region='test-region', bucket=tenant,
+            access_key='fixture-access', secret_key='fixture-secret') for tenant in tenants})
+        private = dict(protected_tenant_ids=['stable'])
+        result = production.configuration_payload(json.dumps(private), json.dumps(public),
+                                                  tenant_setup=json.dumps(setup))
+        self.assertEqual(result['release_cohort'], descriptor)
+        self.assertEqual(result['tenant_setup'], setup)
+        public['release_test_services']['tenant_ids'] = tenants[:-1] + ['foreign']
+        with self.assertRaisesRegex(ValueError, 'exactly the enrolled test tenants'):
+            production.configuration_payload(json.dumps(private), json.dumps(public),
+                                             tenant_setup=json.dumps(setup))
+
     def cloud_run_fixture(self):
         dependency = dict(project_id='test-project', region='us-central1', service='release-aaaaaaaaaaaa-knowledge',
                           image='docker.io/rustfs/rustfs@sha256:' + 'b' * 64,

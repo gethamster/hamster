@@ -57,7 +57,8 @@ def configuration_payload(private_config, cohort_config='', test_manager='', ten
                 and setup.get('release_id') == release
                 and str(setup.get('workflow_run_id')) == str(run), 'Tenant setup owner changed')
         tenants = {'rt-' + release[:12] + '-' + role for role in ('p', 'e1', 'e2')}
-        require(set(cohort.get('tenant_ids', [])) == tenants
+        services = value.get('release_test_services') or {}
+        require(set(services.get('tenant_ids', [])) == tenants
                 and isinstance(setup.get('knowledge'), dict)
                 and set(setup['knowledge']) == tenants, 'Tenant setup must cover exactly the enrolled test tenants')
         for tenant in sorted(tenants):
