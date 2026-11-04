@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Focused contracts for public release mirroring and the POSIX installer."""
+import ast
 import base64
 import hashlib
 import importlib.util
@@ -295,6 +296,57 @@ class MirrorPlanTests(unittest.TestCase):
                     RuntimeError, "cannot download https://github.com/gethamster/oss-system/releases/download/v9/x.gz.*404"):
                 mirror.download("https://github.com/gethamster/oss-system/releases/download/v9/x.gz",
                                 Path(temporary) / "x.gz")
+
+    def test_install_script_is_uploaded_as_a_shell_script(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            key, install = root / "key.pem", root / "install.sh"
+            key.write_text("key")
+            install.write_text("#!/bin/sh\n")
+            plan = mirror.release_plan({"tracks": {"general-release": {
+                "release_id": "v1", "targets": {}, "components": {}}}}, b"catalog", b"sig", key, install)
+        self.assertEqual(plan["install.sh"]["content_type"], "text/x-shellscript")
+        captured = {}
+
+        def urlopen(request, timeout):
+            captured["content_type"] = request.get_header("Content-type")
+
+            class Response:
+                status = 200
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+            return Response()
+
+        with mock.patch.object(mirror.urllib.request, "urlopen", side_effect=urlopen):
+            mirror.s3_request({"account_id": mirror.R2_ACCOUNT_ID, "access_key_id": "access",
+                               "secret_access_key": "secret", "bucket": mirror.R2_BUCKET,
+                               "endpoint": mirror.R2_ENDPOINT}, "PUT", "install.sh", b"#!/bin/sh\n",
+                              content_type=plan["install.sh"]["content_type"])
+        self.assertEqual(captured["content_type"], "text/x-shellscript")
+
+    def test_installer_python_runs_on_python_38(self):
+        script = (ROOT / "distribution/install.sh").read_text()
+        blocks = [part.split("\nPYTHON", 1)[0] for part in script.split("<<'PYTHON'\n")[1:]]
+        self.assertEqual(len(blocks), 2)
+        forbidden = {"file_digest", "removeprefix", "removesuffix", "is_relative_to"}
+        for block in blocks:
+            tree = ast.parse(block)
+            self.assertFalse(any(isinstance(node, getattr(ast, "Match", ())) for node in ast.walk(tree)))
+            attributes = [node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)]
+            self.assertFalse(forbidden.intersection(attributes))
+        payload = b"system binary" * 1000
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "archive"
+            path.write_bytes(payload)
+            with mock.patch.object(sys, "argv", ["checksum", str(path), hashlib.sha256(payload).hexdigest(),
+                                                  str(len(payload))]):
+                exec(blocks[1], {})
+        self.assertNotIn("file_digest", blocks[1])
 
 
 class InstallScriptTests(unittest.TestCase):
