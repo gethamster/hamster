@@ -51,8 +51,10 @@ distribution containing this feature.
 
 Installation and initial setup require no model credential file. Inference is
 configured separately through the supported provider and authentication method
-for the selected runtime. Without model access, the agent reports setup required
-and AI execution stays unavailable; Delivery account enrollment is deferred.
+for the selected runtime, including providers connected through Settings. The
+agent stays available without model credentials; an inference request needs
+access to its selected provider. Delivery account enrollment is deferred until
+model access is configured.
 
 For retained packages that use an explicit ChatGPT access file, the following is
 an optional configuration example, not an installation prerequisite:

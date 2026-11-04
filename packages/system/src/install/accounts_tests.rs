@@ -84,7 +84,7 @@ fn missing_model_access_does_not_create_or_modify_delivery_accounts() {
     let p = candidate(directory.path());
     fs::write(
         p.options.state.join("apps/runtime.json"),
-        br#"{"native_env":{"SYSTEM_SETUP_ONLY":"1"}}"#,
+        br#"{"native_env":{}}"#,
     )
     .unwrap();
     let backend = Fake::default();

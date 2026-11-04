@@ -480,8 +480,6 @@ fn configure_environment(p: &PreparedInstall, native: bool) -> Result<()> {
     ]);
     if let Some(model) = model {
         native_env.insert(model_key.into(), model);
-    } else {
-        native_env.insert("SYSTEM_SETUP_ONLY".into(), "1".into());
     }
     if let Some(value) = values.get("SYSTEM_AGENT_NATIVE_BUDGETS") {
         ensure!(
@@ -666,9 +664,6 @@ fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
     }
     if let Some(credential) = model_credential {
         r.native_env.insert(model_key.into(), credential);
-        r.native_env.remove("SYSTEM_SETUP_ONLY");
-    } else {
-        r.native_env.insert("SYSTEM_SETUP_ONLY".into(), "1".into());
     }
     let mut credentials: Value =
         serde_json::from_str(&r.studio_env["STUDIO_BACKEND_CREDENTIALS_JSON"])?;

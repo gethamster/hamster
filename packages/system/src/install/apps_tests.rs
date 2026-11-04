@@ -14,10 +14,11 @@ fn missing_model_access_allows_setup_and_later_configuration() {
         private_json(path, &values).unwrap();
         configure(&p).unwrap();
         let runtime = read(&p).unwrap();
-        assert_eq!(runtime.native_env["SYSTEM_SETUP_ONLY"], "1");
-        assert_eq!(
-            configure_native(&p).unwrap()["agent"]["SYSTEM_SETUP_ONLY"],
-            "1"
+        assert!(!runtime.native_env.contains_key("SYSTEM_SETUP_ONLY"));
+        assert!(
+            configure_native(&p).unwrap()["agent"]
+                .get("SYSTEM_SETUP_ONLY")
+                .is_none()
         );
         let (key, _) =
             model_credential_kind(&p.manifest["applications"]["agent"]["local"]["execution"])
