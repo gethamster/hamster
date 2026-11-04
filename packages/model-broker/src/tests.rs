@@ -174,11 +174,12 @@ async fn real_http_flow_claims_once_strips_credentials_and_settles_verified_usag
 }
 
 #[tokio::test]
-async fn mismatched_connection_revision_denies_before_credential_or_upstream_access() {
+async fn mismatched_connection_revision_denies_before_credential_or_upstream_access_and_settles() {
     let f = Fixture::new().await;
     let mut lease = f.lease();
     lease["connection_revision"] = 2.into();
     f.claim(lease).await;
+    f.completion().await;
     let response = f
         .broker
         .clone()
@@ -188,6 +189,13 @@ async fn mismatched_connection_revision_denies_before_credential_or_upstream_acc
         .unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert!(f.upstream.received_requests().await.unwrap().is_empty());
+    let requests = f.studio.received_requests().await.unwrap();
+    let complete = requests
+        .iter()
+        .find(|r| r.url.path() == "/internal/models/complete")
+        .unwrap();
+    let receipt: serde_json::Value = serde_json::from_slice(&complete.body).unwrap();
+    assert_eq!(receipt["outcome"], "failed");
 }
 
 #[tokio::test]
