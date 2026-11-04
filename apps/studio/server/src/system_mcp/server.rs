@@ -1,9 +1,9 @@
 //! The MCP server: the official `rmcp` SDK handles the protocol (both the 2026-07-28 stateless
 //! envelope and the connection-era revisions); each tool call routes its path to a Studio
-//! operation, and the ontology is also a resource. ChatGPT connections also get the card
-//! tools and their view (`mcp_apps.rs`).
+//! operation, and the ontology is also a resource. Card hosts also get the card tools and
+//! their view (`mcp_apps.rs`).
 use super::{Access, mcp_apps, tools};
-use crate::{AppState, error::AppError, integrations::external_agents};
+use crate::{AppState, agent_access::Host, error::AppError, integrations::external_agents};
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
     model::{
@@ -84,12 +84,12 @@ fn hold(fixed: Option<Duration>, progress: bool) -> Duration {
 }
 
 impl SystemMcp {
-    /// Whether this request's connection gets the MCP Apps cards.
-    async fn mcp_apps(&self, context: &RequestContext<RoleServer>) -> bool {
-        match access(context) {
-            Some(access) => mcp_apps::enabled(&self.state, &access.grant).await,
-            None => false,
-        }
+    /// This request's connection's host, when it gets the MCP Apps cards.
+    async fn mcp_apps(&self, context: &RequestContext<RoleServer>) -> Option<Host> {
+        let access = access(context)?;
+        mcp_apps::enabled(&self.state, &access.grant)
+            .await
+            .filter(mcp_apps::cards)
     }
 
     /// A routed call's Studio operation under the request's grant, with links added. A held
@@ -240,7 +240,7 @@ impl ServerHandler for SystemMcp {
     ) -> Result<InitializeResult, ErrorData> {
         context.peer.set_peer_info(request.clone());
         let mut result = self.negotiate_initialize(&request)?;
-        if self.mcp_apps(&context).await {
+        if self.mcp_apps(&context).await.is_some_and(|host| mcp_apps::chatgpt(&host)) {
             result.instructions = Some(mcp_apps::instructions());
         }
         Ok(result)
@@ -254,7 +254,7 @@ impl ServerHandler for SystemMcp {
             ServerHandler::supported_protocol_versions(self).into_owned(),
             self.get_info(),
         );
-        if self.mcp_apps(&context).await {
+        if self.mcp_apps(&context).await.is_some_and(|host| mcp_apps::chatgpt(&host)) {
             result.instructions = Some(mcp_apps::instructions());
         }
         Ok(result)
@@ -266,7 +266,7 @@ impl ServerHandler for SystemMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         let mut listed = definitions();
-        if self.mcp_apps(&context).await {
+        if self.mcp_apps(&context).await.is_some() {
             listed.extend(mcp_apps::definitions());
         }
         Ok(ListToolsResult::with_all_items(listed))
@@ -301,8 +301,10 @@ impl ServerHandler for SystemMcp {
                     return Err(unknown());
                 };
                 match mcp_apps::classify(&self.state, &access.grant).await {
-                    Ok(true) => self.card(card, &arguments, access, &context).await?,
-                    Ok(false) => return Err(unknown()),
+                    Ok(Some(host)) if mcp_apps::cards(&host) => {
+                        self.card(card, &arguments, access, &context).await?
+                    }
+                    Ok(_) => return Err(unknown()),
                     Err(error) => {
                         tracing::warn!(%error, card = card.name(), "System MCP could not classify the OAuth client for a card call");
                         mcp_apps::unclassified()
@@ -334,7 +336,7 @@ impl ServerHandler for SystemMcp {
                 )
                 .with_mime_type("text/markdown"),
         ];
-        if self.mcp_apps(&context).await {
+        if self.mcp_apps(&context).await.is_some() {
             listed.push(mcp_apps::resource(self.state.config.origin()));
         }
         Ok(ListResourcesResult::with_all_items(listed))
@@ -349,11 +351,11 @@ impl ServerHandler for SystemMcp {
             && let Some(access) = access(&context)
         {
             match mcp_apps::classify(&self.state, &access.grant).await {
-                Ok(true) => {
+                Ok(Some(host)) if mcp_apps::cards(&host) => {
                     let contents = mcp_apps::contents(self.state.config.origin());
                     return Ok(ReadResourceResult::new(vec![contents]).into());
                 }
-                Ok(false) => {}
+                Ok(_) => {}
                 Err(error) => {
                     tracing::warn!(%error, "System MCP could not classify the OAuth client for the view");
                     return Err(ErrorData::internal_error(

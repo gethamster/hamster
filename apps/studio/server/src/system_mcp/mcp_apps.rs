@@ -1,8 +1,9 @@
-//! MCP Apps cards. A ChatGPT connection sees six card tools beside the six path tools, and the
-//! MCP Apps view that renders them. Each card tool translates its arguments to one path call
-//! and runs it through the same route, schema, grant, links and untrusted marking as the path
-//! tools, then shapes the successful result for its card. The cards reach nothing the path
-//! tools don't; which tools a connection sees is presentation, not access.
+//! MCP Apps cards. A connection of a card host (`CARD_KINDS`) sees six card tools beside the
+//! six path tools, and the MCP Apps view that renders them; ChatGPT also gets the routing
+//! paragraph. Each card tool translates its arguments to one path call and runs it through the
+//! same route, schema, grant, links and untrusted marking as the path tools, then shapes the
+//! successful result for its card. The cards reach nothing the path tools don't; which tools a
+//! connection sees is presentation, not access.
 //!
 //! The card contract: a successful result's `structuredContent` has the fields its kind's
 //! schema requires, and its widget-only `_meta["supabuild/card"]` names the kind and the tool's
@@ -36,6 +37,8 @@ pub static ASSET_PATH: LazyLock<String> = LazyLock::new(|| format!("/chatgpt/{VI
 const VIEW_MIME: &str = "text/html;profile=mcp-app";
 /// The widget-only result `_meta` key naming a card's kind and title.
 pub const CARD_META: &str = "supabuild/card";
+/// Host kinds that get the card tools and the view. Listing them grants nothing.
+pub const CARD_KINDS: [&str; 4] = ["openai", "claude", "cursor", "grok"];
 
 /// How long `capture` holds the call for the Discovery agent: quick clarifications and fast
 /// answers return in the same call, and anything longer returns `working` for the card to poll.
@@ -45,25 +48,38 @@ pub const CAPTURE_WAIT: Duration = Duration::from_secs(10);
 /// so the routing triggers come first.
 const ROUTING: &str = r#"Your team's decisions and intent, for one project. To save a decision or intent from this chat, use capture. For "what did we decide about…", use find_decisions. show_decision, show_thread and get_guidance show one item as a card; open_decisions lists proposals, captures and decisions. Each card shows its details: reply in one or two sentences and don't restate them. The six path tools below do everything else."#;
 
-/// The server instructions a ChatGPT connection receives.
+/// The server instructions a ChatGPT connection receives; other card hosts get the plain ones.
 pub fn instructions() -> String {
     format!("{ROUTING}\n\n{}", super::server::INSTRUCTIONS)
 }
 
-/// Whether this grant's connection is ChatGPT's, so it gets the cards.
-pub async fn classify(state: &AppState, grant: &Grant) -> crate::error::AppResult<bool> {
-    agent_access::chatgpt_client(state, &grant.client_id).await
+/// Which host this grant's connection is.
+pub async fn classify(
+    state: &AppState,
+    grant: &Grant,
+) -> crate::error::AppResult<Option<agent_access::Host>> {
+    agent_access::host(state, &grant.client_id).await
 }
 
 /// [`classify`] for listings and the handshake: a failed lookup serves the plain surface.
-pub async fn enabled(state: &AppState, grant: &Grant) -> bool {
+pub async fn enabled(state: &AppState, grant: &Grant) -> Option<agent_access::Host> {
     match classify(state, grant).await {
-        Ok(chatgpt) => chatgpt,
+        Ok(host) => host,
         Err(error) => {
             tracing::warn!(%error, client_id = %grant.client_id, "System MCP could not classify the OAuth client; serving the plain surface");
-            false
+            None
         }
     }
+}
+
+/// Whether this host gets the card tools and the view.
+pub fn cards(host: &agent_access::Host) -> bool {
+    CARD_KINDS.contains(&host.kind)
+}
+
+/// Whether this host is ChatGPT, for what only ChatGPT reads.
+pub fn chatgpt(host: &agent_access::Host) -> bool {
+    host.pinned && host.kind == "openai"
 }
 
 /// What a card call or the view's read returns when classifying the connection failed: the
