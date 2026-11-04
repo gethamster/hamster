@@ -22,7 +22,8 @@ pub(super) async fn lease(
     let (project, org) =
         source_credentials::authorize_service(&state, &tenant, &backend, &headers).await?;
     let client = client::Client::configured(org, &tenant, &backend)?.ok_or(AppError::Forbidden)?;
-    let build = client.get_segments(&["builds", &input.build_id]).await?;
+    let detail = client.get_segments(&["builds", &input.build_id]).await?;
+    let build = &detail["build"];
     let configuration = client.get("configuration").await?;
     if build["state"] != "running"
         || configuration["mode"] == "disabled"
