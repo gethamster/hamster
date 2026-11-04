@@ -32,6 +32,7 @@ jobs:
 
           base, head = os.environ['BASE_SHA'], os.environ['HEAD_SHA']
           release_paths = {'distribution/tracks.json', 'distribution/install.sh', '.github/workflows/release-tracks.yml',
+                           'docs/release-tracks.md',
                            'scripts/release-track-automation.py', 'scripts/update-release-tracks-test.py',
                            'scripts/release_production_tests.py', 'scripts/release_production_tests_test.py',
                            'scripts/test_release_test_manager.py',
