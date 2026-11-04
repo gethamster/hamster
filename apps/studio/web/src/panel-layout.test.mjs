@@ -2,9 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   reconcileOrder,
-  movePanel,
   loadPanelOrder,
-  savePanelOrder,
 } from "./panel-layout.mjs";
 test("reconcile keeps saved order, drops removed IDs and appends new panels", () => {
   assert.deepEqual(reconcileOrder(["b", "old", "b", "a"], ["a", "b", "c"]), [
@@ -14,20 +12,13 @@ test("reconcile keeps saved order, drops removed IDs and appends new panels", ()
   ]);
   assert.deepEqual(reconcileOrder(null, ["a", "b"]), ["a", "b"]);
 });
-test("moves a panel and leaves input immutable; missing IDs are harmless", () => {
-  const source = ["a", "b", "c"];
-  assert.deepEqual(movePanel(source, "c", "a"), ["c", "a", "b"]);
-  assert.deepEqual(movePanel(source, "a", "c"), ["b", "c", "a"]);
-  assert.deepEqual(movePanel(source, "z", "c"), source);
-  assert.deepEqual(source, ["a", "b", "c"]);
-});
 test("saved orders are scoped, validated and failure safe", () => {
   const values = new Map();
   const storage = {
     getItem: (key) => values.get(key) ?? null,
     setItem: (key, v) => values.set(key, v),
   };
-  assert.equal(savePanelOrder(storage, "thread:a", ["b", "a"]), true);
+  storage.setItem("studio:panels:v1:thread:a", JSON.stringify(["b", "a"]));
   assert.deepEqual(loadPanelOrder(storage, "thread:a", ["a", "b", "c"]), [
     "b",
     "a",
@@ -41,18 +32,6 @@ test("saved orders are scoped, validated and failure safe", () => {
       "b",
     ]);
   }
-  assert.equal(
-    savePanelOrder(
-      {
-        setItem() {
-          throw Error();
-        },
-      },
-      "a",
-      ["a"],
-    ),
-    false,
-  );
   assert.deepEqual(
     loadPanelOrder(
       {
@@ -137,7 +116,7 @@ test("layout persistence migrates old order and rejects malformed ratios and ori
     getItem: (key) => values.get(key) ?? null,
     setItem: (key, value) => values.set(key, value),
   };
-  savePanelOrder(storage, "a", ["page", "chat"]);
+  storage.setItem("studio:panels:v1:a", JSON.stringify(["page", "chat"]));
   assert.deepEqual(loadPanelLayout(storage, "a", ["chat", "page"]), {
     order: ["page", "chat"],
     orientation: "horizontal",

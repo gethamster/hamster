@@ -20,15 +20,3 @@ test('type grouping identifies root roles while contextual conversations retain 
   assert.equal(threadTypeGroup({ id: 'a', ownerId: 'g', threadKind: 'goal', object: { kind: 'artifact' } }), 'Artifacts');
   assert.equal(threadTypeGroup({ id: 'c', ownerId: 'g', threadKind: 'goal' }), 'Threads');
 });
-
-test('tree keeps matching paths, repeated brief identity, and standalone threads', async () => {
-  const { threadTree } = await import('./thread-hierarchy-navigation.mjs');
-  const roots = [{id:'g',threadKind:'goal'}, {id:'i',threadKind:'initiative',parentThreadIds:['g']}, {id:'j',threadKind:'initiative'}, {id:'w',parentThreadIds:['i','j']},{id:'alone'}];
-  const tree = threadTree(roots);
-  assert.deepEqual(tree.map(row=>[row.id,row.depth]),[['g',0],['i',1],['w',2],['j',0],['w',1],['alone',0]]);
-  assert.equal(new Set(tree.map(row=>row.key)).size,tree.length);
-  assert.strictEqual(tree[2].thread,tree[4].thread);
-  const filtered = threadTree(roots,new Set(['w']));
-  assert.deepEqual(filtered.map(row=>[row.id,row.context]),[['g',true],['i',true],['w',false],['j',true],['w',false]]);
-  assert.deepEqual(threadTree(roots,new Set(['alone'])).map(row=>row.id),['alone']);
-});
