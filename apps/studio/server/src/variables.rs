@@ -10,13 +10,14 @@ use axum::{
     Json, Router,
     extract::{Path, Query, State},
     http::StatusCode,
-    routing::{delete, get},
+    routing::{delete, get, put},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{Row, postgres::PgRow};
 use std::collections::BTreeSet;
 use uuid::Uuid;
+mod environment;
 mod resolution;
 #[cfg(test)]
 mod tests;
@@ -27,6 +28,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/variables",
             get(list).post(save),
+        )
+        .route(
+            "/api/v1/admin/organizations/{org}/projects/{project}/variables/delivery-environment",
+            put(environment::select),
         )
         .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/variables/{id}",
@@ -137,8 +142,11 @@ async fn list(
     authorize(&state, &user, org, project).await?;
     let rows = sqlx::query("SELECT id,name,environment,kind,value,consumers,revision FROM project_variables WHERE project_id=$1 ORDER BY environment,name")
         .bind(project).fetch_all(&state.pool).await?;
+    let selection = sqlx::query("SELECT delivery_variable_environment,delivery_variable_revision FROM projects WHERE id=$1 AND org_id=$2")
+        .bind(project).bind(org).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
     Ok(Json(
-        json!({"projectId":project,"variables":rows.iter().map(projection).collect::<Vec<_>>()}),
+        json!({"projectId":project,"variables":rows.iter().map(projection).collect::<Vec<_>>(),
+        "deliveryEnvironment":{"name":selection.get::<String,_>("delivery_variable_environment"),"revision":selection.get::<i64,_>("delivery_variable_revision")}}),
     ))
 }
 
