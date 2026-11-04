@@ -9,6 +9,7 @@ import { SettingsPanel, type SettingsPage } from "./SettingsPanel";
 import { pendingProviderConnectionKey } from "./auth/identity-client";
 import { conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
 import { descriptionLine, recordAttentionState, recordStateLabels, recordStatusGroup, statusGroupOrder, threadListPresentation } from "./thread-list-presentation.mjs";
+import { mergeThreadList } from "./thread-list-merge.mjs";
 import { withinTextLimit } from "./text-limit.mjs";
 import { ListRow } from "./components/ListRow";
 import { EmptyList } from "./components/EmptyList";
@@ -115,7 +116,7 @@ function WorkspaceApp() {
       if(!orgId){setLoading(false);return;}
       try {
         const response=await request(`/api/v1/threads?orgId=${encodeURIComponent(orgId)}`);
-        if(!disposed){setItems(previous=>{const incoming=Array.isArray(response)?response:response.threads||[];const next=incoming.map((item:any)=>{const current=previous.find(value=>value.id===item.id);return current&&current.version>item.version?current:item;});return next.length===previous.length&&next.every((item:any,index:number)=>item.id===previous[index].id&&item.version===previous[index].version)?previous:next;});setLoading(false);setLoaded(true);}
+        if(!disposed){setItems(previous=>mergeThreadList(previous,Array.isArray(response)?response:response.threads||[]));setLoading(false);setLoaded(true);}
       } catch(error){if(!disposed){setNotice((error as Error).message);setLoading(false);}}
     };
     void refresh();
