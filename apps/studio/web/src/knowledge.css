@@ -19,3 +19,13 @@
 .document-review-note { display: grid; gap: var(--space-2); font-size: var(--text-body); }
 .document-review-note textarea { min-height: 100px; padding: var(--space-3); border: 1px solid var(--stroke-default); border-radius: var(--radius-control); background: var(--surface-control); font: inherit; }
 .document-review-actions { display: flex; gap: var(--space-2); margin-top: var(--space-4); }
+
+.term-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--space-2) var(--space-4);
+  margin: 0 0 var(--space-4);
+}
+.term-facts dt { color: var(--text-muted); }
+.term-facts dd { margin: 0; }
+.term-facts ul { margin: 0; padding-left: 1rem; }

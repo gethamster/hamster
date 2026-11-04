@@ -705,7 +705,16 @@ fn a_delta_is_refused_without_a_base_or_when_it_is_inconsistent() {
     assert!(proposed_files(&base, None, None, Some(vec![Uuid::new_v4()]), true).is_err());
     assert!(proposed_files(&base, None, Some(vec![file.clone()]), Some(vec![a]), true).is_err());
     // A snapshot and a delta together are ambiguous; neither is empty.
-    assert!(proposed_files(&base, Some(vec![file.clone()]), Some(vec![file]), None, true).is_err());
+    assert!(
+        proposed_files(
+            &base,
+            Some(vec![file.clone()]),
+            Some(vec![file]),
+            None,
+            true
+        )
+        .is_err()
+    );
     assert!(proposed_files(&base, None, None, None, true).is_err());
 }
 
@@ -750,4 +759,68 @@ fn graph_build_over_fifteen_hundred_files_stays_fast() {
     assert!(!graph.search("cohort enrollment", None, &[], 5).is_empty());
     eprintln!("graph build for 1500 files: {elapsed:?}");
     assert!(elapsed < std::time::Duration::from_secs(5));
+}
+
+fn term_file(path: &str, status: &str, preferred: &str, aliases: &str, extra: &str) -> File {
+    File {
+        id: Uuid::new_v4(),
+        path: path.into(),
+        content: format!(
+            "---\ntype: term\ntitle: {preferred}\nsupabuild:\n  status: {status}\n  source: [inventory:repo@abc]\n{extra}  term:\n    preferred: {preferred}\n    aliases: {aliases}\n    definition: A named set of installations that receive one release track.\n---\n# {preferred}\n"
+        ),
+    }
+}
+
+#[test]
+fn a_term_must_be_well_formed_and_cite_its_evidence() {
+    let good = term_file("vocabulary/cohort.md", "proposed", "Release cohort", "[cohort]", "");
+    validate(std::slice::from_ref(&good)).expect("valid term");
+    let parsed = okf::parse(&good.content).expect("parses");
+    assert_eq!(parsed.term.expect("term").aliases, vec!["cohort"]);
+    let unsourced = File {
+        content: good.content.replace("  source: [inventory:repo@abc]\n", ""),
+        ..good.clone()
+    };
+    assert!(validate(&[unsourced]).is_err());
+    let undefined = File {
+        content: good.content.replace(
+            "    definition: A named set of installations that receive one release track.\n",
+            "",
+        ),
+        ..good.clone()
+    };
+    assert!(validate(&[undefined]).is_err());
+    let too_many = term_file(
+        "vocabulary/x.md",
+        "proposed",
+        "X",
+        "[a, b, c, d, e, f, g, h, i, j, k]",
+        "",
+    );
+    assert!(validate(&[too_many]).is_err());
+}
+
+#[test]
+fn two_current_terms_cannot_silently_share_a_name() {
+    let cohort = term_file("vocabulary/cohort.md", "accepted", "Release cohort", "[track]", "");
+    let track = term_file("vocabulary/track.md", "accepted", "Release track", "[track]", "");
+    assert!(validate(&[cohort.clone(), track.clone()]).is_err());
+    let declared = term_file(
+        "vocabulary/track.md",
+        "accepted",
+        "Release track",
+        "[track]",
+        "  links:\n    - {rel: ambiguous_with, target: cohort.md}\n",
+    );
+    validate(&[cohort.clone(), declared]).expect("a declared ambiguity is allowed");
+    let revision = term_file(
+        "vocabulary/cohort-v2.md",
+        "proposed",
+        "Release cohort",
+        "[cohort]",
+        "  supersedes: cohort.md\n",
+    );
+    validate(&[cohort.clone(), revision]).expect("a superseding revision may reuse names");
+    let retired = term_file("vocabulary/old.md", "superseded", "Release cohort", "[]", "");
+    validate(&[cohort, retired]).expect("historical terms name nothing");
 }

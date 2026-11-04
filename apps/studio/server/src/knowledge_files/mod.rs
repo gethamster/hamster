@@ -16,6 +16,7 @@ pub(crate) mod storage;
 mod studio;
 #[cfg(test)]
 mod tests;
+pub(crate) mod vocabulary;
 use crate::{
     AppState,
     agent_access::{self, Grant},
@@ -181,7 +182,76 @@ fn validate(files: &[File]) -> AppResult<()> {
         }
         // These are content claims only. They never assign acceptance or access rights.
     }
-    lessons(files)
+    lessons(files)?;
+    terms(files)
+}
+
+/// A term (`type: term`) names one concept in the project's own words. It must be well
+/// formed, cite its evidence, keep one term per capture, and never silently share a
+/// name with another current term: a shared name needs an `ambiguous_with` link, or
+/// one of the two must supersede the other.
+fn terms(files: &[File]) -> AppResult<()> {
+    let mut captures = BTreeSet::new();
+    let mut current: Vec<(&File, okf::Concept, okf::TermSpec)> = Vec::new();
+    for file in files {
+        let Ok(concept) = okf::parse(&file.content) else {
+            continue;
+        };
+        if !okf::is_term(&concept.kind) {
+            continue;
+        }
+        let spec = okf::term(&file.content).map_err(invalid)?;
+        if concept.sources.is_empty() {
+            return Err(invalid(
+                "A term needs supabuild.source: the evidence its names come from.",
+            ));
+        }
+        if let Some(capture) = concept.capture_id.as_deref()
+            && !captures.insert(capture.to_owned())
+        {
+            return Err(AppError::Conflict(format!(
+                "Capture {capture} already has a term; revise that term instead of adding another."
+            )));
+        }
+        if matches!(
+            concept.status,
+            None | Some(okf::Status::Accepted | okf::Status::Proposed)
+        ) {
+            current.push((file, concept, spec));
+        }
+    }
+    let refers = |from: &(&File, okf::Concept, okf::TermSpec), to: &File, rels: &[&str]| {
+        from.1.links.iter().any(|l| {
+            rels.contains(&l.rel.as_str())
+                && (okf::target_id(&l.target) == Some(to.id)
+                    || okf::resolve_path(&from.0.path, &l.target).as_deref() == Some(&to.path))
+        })
+    };
+    let mut named: std::collections::BTreeMap<vocabulary::Phrase, usize> = Default::default();
+    for (i, term) in current.iter().enumerate() {
+        for name in term.2.names() {
+            let Some(phrase) = vocabulary::Phrase::of(name) else {
+                continue;
+            };
+            match named.get(&phrase) {
+                Some(&j) if j != i => {
+                    let other = &current[j];
+                    let declared = refers(term, other.0, &["ambiguous_with", "supersedes"])
+                        || refers(other, term.0, &["ambiguous_with", "supersedes"]);
+                    if !declared {
+                        return Err(AppError::Conflict(format!(
+                            "Terms \"{}\" and \"{}\" both answer to \"{name}\". Link them with ambiguous_with, supersede one, or rename.",
+                            other.2.preferred, term.2.preferred
+                        )));
+                    }
+                }
+                _ => {
+                    named.insert(phrase, i);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A lesson (ADR 0010) is scoped guidance derived from a captured correction or

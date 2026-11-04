@@ -164,12 +164,16 @@ async fn materialize(sandbox: &dyn RuntimeSandboxSession, shared: &Value) -> any
          | Path | Type | Status | Applies to | Title |\n| --- | --- | --- | --- | --- |\n"
     );
     let mut rows = Vec::new();
+    let mut vocabulary = Vec::new();
     for file in &files {
         sandbox
             .write_text_file(&format!("{PUBLISHED}/{}", file.path), file.content.clone())
             .await
             .map_err(|e| anyhow::anyhow!(e.to_string()))?;
         let meta = frontmatter(&file.content);
+        if let Some(row) = term_row(&file.path, &file.content) {
+            vocabulary.push(row);
+        }
         rows.push(format!(
             "| published/{} | {} | {} | {} | {} |",
             file.path,
@@ -182,6 +186,15 @@ async fn materialize(sandbox: &dyn RuntimeSandboxSession, shared: &Value) -> any
     rows.sort();
     map.push_str(&rows.join("\n"));
     map.push('\n');
+    if !vocabulary.is_empty() {
+        vocabulary.sort();
+        map.push_str(
+            "\n## Vocabulary\n\nThe project's own names. Use the term, never an avoided name; \
+             an alias means the same thing.\n\n| Term | Also called | Never say | Status | Path |\n| --- | --- | --- | --- | --- |\n",
+        );
+        map.push_str(&vocabulary.join("\n"));
+        map.push('\n');
+    }
     sandbox
         .write_text_file(MAP, map)
         .await
@@ -234,6 +247,35 @@ fn frontmatter(content: &str) -> BTreeMap<String, String> {
         }
     }
     found
+}
+
+/// One vocabulary row for a `type: term` file: preferred name, aliases, avoided names.
+fn term_row(path: &str, content: &str) -> Option<String> {
+    let normalized = content.replace("\r\n", "\n");
+    let (yaml, _) = normalized.strip_prefix("---\n")?.split_once("\n---")?;
+    let root: serde_yaml::Value = serde_yaml::from_str(yaml).ok()?;
+    if !root["type"].as_str()?.eq_ignore_ascii_case("term") {
+        return None;
+    }
+    let extension = &root["supabuild"];
+    let term = &extension["term"];
+    let names = |value: &serde_yaml::Value| {
+        value
+            .as_sequence()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().or_else(|| v["name"].as_str()))
+            .map(|n| n.replace('|', "/"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    Some(format!(
+        "| {} | {} | {} | {} | published/{path} |",
+        term["preferred"].as_str()?.replace('|', "/"),
+        names(&term["aliases"]),
+        names(&term["avoid"]),
+        extension["status"].as_str().unwrap_or("reference"),
+    ))
 }
 
 /// Files a checkpoint changes or adds, and the stable IDs it removes, against its base.
@@ -1044,6 +1086,20 @@ mod tests {
             "---\ntype: decision\ntitle: Lists\nsupabuild:\n  applies_to:\n    - releases\n    - cohorts\n---\n",
         );
         assert_eq!(listed["applies_to"], "releases, cohorts");
+    }
+    #[test]
+    fn the_map_lists_terms_with_their_aliases_and_avoided_names() {
+        let row = term_row(
+            "vocabulary/cohort.md",
+            "---\ntype: term\ntitle: Release cohort\nsupabuild:\n  status: accepted\n  term:\n    preferred: Release cohort\n    aliases: [cohort]\n    avoid:\n      - {name: tenant group, reason: retired}\n    definition: A set.\n---\n",
+        );
+        assert_eq!(
+            row.as_deref(),
+            Some(
+                "| Release cohort | cohort | tenant group | accepted | published/vocabulary/cohort.md |"
+            )
+        );
+        assert_eq!(term_row("notes/a.md", "---\ntype: note\n---\n"), None);
     }
     #[test]
     fn a_checkpoint_delta_names_only_changed_and_removed_files() {

@@ -10,6 +10,7 @@ import { useActionFeedback } from "./components/ActionFeedback";
 import { Button } from "./components/ui/button";
 import { useKnowledgeDraft } from "./useKnowledgeDraft";
 import type { DocumentView } from "./knowledge-types";
+import { TermFacts } from "./TermFacts";
 
 type View = "document" | "activity" | "people" | "links" | "review";
 const DocumentIdIcon = createLucideIcon("DocumentId", [
@@ -46,6 +47,7 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
     {section === "document" && <>
       <PanelContentHeader title={<InlineDocumentField title value={draft.title} onChange={draft.setTitle} onCommit={() => void draft.save()}
         label="Document title" placeholder="Untitled" readOnly={draft.locked} />} />
+      {view.document.term && <TermFacts term={view.document.term} />}
       {!atHead && <div className="document-history-notice"><span>Historical version</span><Button variant="ghost" size="sm" onClick={() => open(view.document.id)}>View current</Button></div>}
       <InlineDocumentField value={draft.content} onChange={draft.setContent} onCommit={() => void draft.save()} label="Document content" placeholder="Start writing"
         readOnly={draft.locked} renderValue={content => <MarkdownView content={splitFrontmatter(content).body} frontmatter={false} />} />

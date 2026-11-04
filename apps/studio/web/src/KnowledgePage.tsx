@@ -18,6 +18,12 @@ import { withinTextLimit } from "./text-limit.mjs";
 import "./knowledge.css";
 
 
+/** Vocabulary is the project's `type: term` documents; everything else is other knowledge. */
+function kindMatches(item: Summary, kinds: string[]) {
+  if (!kinds.length) return true;
+  return kinds.includes(item.type === "term" ? "vocabulary" : "other");
+}
+
 const standings = [["", "All"], ["accepted", "Accepted guidance"], ["proposed", "Proposals"], ["historical", "Historical"], ["reference", "Reference"]];
 
 /** Browse canonical OKF documents and open their content in the shared panels. */
@@ -29,6 +35,7 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
   const lastRouteProject = useRef<string | null>(null);
   const [query, setQuery] = useState("");
   const [standing, setStanding] = useState<string[]>([]);
+  const [kinds, setKinds] = useState<string[]>([]);
   const [results, setResults] = useState<Summary[]>([]);
   const [creating, setCreating] = useState(false);
   const [layout, setLayout] = useListLayout("studio.knowledge-layout", "grid");
@@ -107,12 +114,14 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
         actions={<Button variant="ghost" size="icon" aria-label="Add knowledge" disabled={!route.project} onClick={() => { setCreating(true); window.location.hash = knowledgeHash({ project: route.project }); }}><Plus size={18} /></Button>}
         search={<SearchInput label="Search knowledge" value={query} onChange={setQuery} />}
         filters={[{ ariaLabel: "Filter knowledge status", singularLabel: "Status", pluralLabel: "Statuses", values: standing, onChange: setStanding,
-          options: standings.filter(([value]) => value).map(([value, label]) => ({ value, label })) }]}
+          options: standings.filter(([value]) => value).map(([value, label]) => ({ value, label })) },
+          { ariaLabel: "Filter knowledge kind", singularLabel: "Kind", pluralLabel: "Kinds", values: kinds, onChange: setKinds,
+            options: [{ value: "vocabulary", label: "Vocabulary" }, { value: "other", label: "Other knowledge" }] }]}
         toolbarActions={<ListDisplay view={layout === "table" ? "table" : "grid"} onView={value => setLayout(value === "table" ? "table" : "grid")}
           viewLabel="Knowledge view" views={[{ value: "grid", label: "Grid", icon: Grid2X2 }, { value: "table", label: "Table", icon: Table2 }]} />}>
         {error && <p role="alert">{error}</p>}
         <FileList label="Knowledge items" view={layout === "table" ? "table" : "grid"} selectedId={route.doc || undefined}
-          files={results.map(item => ({ id: item.id, title: displayTitle(item), type: item.type || "", status: standingLabel(item.standing) }))}
+          files={results.filter(item => kindMatches(item, kinds)).map(item => ({ id: item.id, title: displayTitle(item), type: item.type || "", status: standingLabel(item.standing) }))}
           onOpen={id => { setCreating(false); open(id); }} />
       </ListPanel>
     </Panel>
