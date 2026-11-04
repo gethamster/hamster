@@ -1,6 +1,7 @@
 //! Source owns project repositories and source finalization. Repository access
 //! does not depend on enabling managed builds, publication, or deployment.
 mod config;
+mod create;
 pub use config::{Provider, RepositoryBinding};
 mod bindings;
 mod git;
@@ -25,6 +26,7 @@ use axum::{
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/create", post(create::create))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/submissions/{id}", get(submissions::detail))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/submissions", get(submissions::list).post(submissions::submit))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/submissions/{id}/approve", post(submissions::approve))
