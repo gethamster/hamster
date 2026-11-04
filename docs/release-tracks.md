@@ -99,6 +99,36 @@ UID and release ownership before deleting it. Cleanup remains available after
 the two-hour expiry. Its verified result is bound into durable cleanup
 evidence; a cleanup failure leaves the release incomplete.
 
+## Isolated manager qualification
+
+The operator may set `SYSTEM_RELEASE_TEST_MANAGER` to a public JSON descriptor
+for a separately deployed candidate manager. The existing private
+`SYSTEM_RELEASE_TEST_CONFIG` remains unchanged. The descriptor requires
+`schema_version: 1`, `project_id: oss-dashboard-512906`, `region: us-central1`,
+`service` (a `tenant-manager-candidate-*` service), its live `uid`, canonical
+Cloud Run `url`, immutable `image`, `release_id`, `workflow_run_id`, and exactly
+the three cohort `tenant_ids`.
+
+The workflow verifies the deployed service, fully ready image/revision and
+private invocation policy before minting a token for that origin. The service
+must retain `managed-by=dashboard-manager-candidate` and `dashboard-candidate`
+labels, plus `system-release-prefix` and `system-release-suffix` containing the
+two 32-character halves of the release digest and `system-release-workflow`
+containing the enrollment run. Grant the existing release service account
+invocation only on this owned candidate.
+
+The candidate must also have its exact `TENANT_RELEASE_TEST_SERVICES_JSON`, a
+dedicated candidate state bucket, and `TENANT_PUBLICATION_SCOPE_JSON` containing
+`platform-tenant-ingress-<release-prefix>` and the three enrolled tenant IDs.
+The guard checks those public settings before any request.
+
+Only those test tenants, their observed operation IDs, and matching canary
+receipts use the candidate. Protected-installation reads retain the original
+manager URL and caller from the private configuration. Requests outside either
+scope fail before obtaining a token. This override does not change production
+manager configuration, create credentials, relax cohort expiry, or qualify a
+release by itself. Leave it unset for the existing manager route.
+
 ## Tenant initialization baseline
 
 If the published general entry cannot provision the test profile, the existing
