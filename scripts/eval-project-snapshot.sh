@@ -298,14 +298,16 @@ Build it as cargo dev does after PR #437 (sandboxes/native-agent/Dockerfile), th
     build_s=$((SECONDS - t0))
     record_time e3_test_seconds "$test_s"; record_time e3_build_seconds "$build_s"
     # A clone has only the tracked files, like a GitHub repository a thread clones into
-    # /sandbox/repos: no target/ and no dependencies. It must build from the snapshot's
-    # caches with a coding session's HOME. It is cloned beside /sandbox/repos, not into
-    # it, so later coding sessions of this thread still start where they would.
+    # /sandbox/repos: no target/ and no dependencies. It must build offline from the
+    # snapshot's caches with a coding session's HOME and the snapshot's sandbox.env.
+    # It is cloned beside /sandbox/repos, not into it, so later coding sessions of
+    # this thread still start where they would.
     local cout crc=0
     # shellcheck disable=SC2016 # $rc expands inside the sandbox.
     cout="$(sbx "$sb" 'rm -rf /sandbox/.eval-clone && git clone -q /sandbox/app /sandbox/.eval-clone/app \
       && cd /sandbox/.eval-clone/app && mkdir -p /sandbox/.coding/home \
-      && HOME=/sandbox/.coding/home cargo test --locked 2>&1; rc=$?; rm -rf /sandbox/.eval-clone; exit $rc')" || crc=$?
+      && set -a && . /etc/system/sandbox.env && set +a \
+      && HOME=/sandbox/.coding/home cargo test --locked --offline 2>&1; rc=$?; rm -rf /sandbox/.eval-clone; exit $rc')" || crc=$?
     printf '%s\n' "$cout" | grep -E '^(test result|error)' | head -2
     if [ "$rc" -eq 0 ] && [ "$brc" -eq 0 ] && [ "$crc" -eq 0 ] \
       && grep -q 'test result: ok. 4 passed' <<<"$out" && grep -q 'test result: ok. 4 passed' <<<"$cout"; then
@@ -317,7 +319,7 @@ Build it as cargo dev does after PR #437 (sandboxes/native-agent/Dockerfile), th
     fail E3 "no usable E2 sandbox"
   fi
 
-  header "E4: the sandbox cannot reach crates.io (offline proof)"
+  header "E4: a shell cannot reach crates.io (only cargo may, read-only)"
   if [ -n "$sb" ]; then
     local o4 rc4
     o4="$(sbx "$sb" 'curl -sS -m 5 https://crates.io 2>&1; echo "curl-exit=$?"')" || true

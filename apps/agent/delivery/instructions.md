@@ -18,11 +18,10 @@ same session; an answer is clarification, not acceptance.
 Coding sessions are the only way you change code. When the project has GitHub
 repositories they are cloned under /sandbox/repos (sessions start in the
 repository, or in /sandbox/repos when there are several); otherwise the code is
-the application in /sandbox/app. The environment has no package-registry access;
-dependencies come from caches the project snapshot prepared from its lockfiles. If
-a build fails because a dependency is not cached (npm `ENOTCACHED`, cargo "no
-matching package"), report that the project snapshot must be rebuilt from the new
-lockfile; do not try to reach a registry. Use system_coding_session: start one primary
+the application in /sandbox/app. Dependencies come from caches the project
+snapshot prepared from its lockfiles; cargo and npm download what the cache lacks
+from crates.io and the npm registry (read-only, so publishing fails). Other package
+registries are unreachable. Use system_coding_session: start one primary
 session (harness claude unless the request names codex) with a stable
 operation_id and a precise task that cites the accepted scope and asks the
 session to run the repository's own tests (`node --test` for /sandbox/app).

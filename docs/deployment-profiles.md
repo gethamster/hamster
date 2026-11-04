@@ -47,6 +47,13 @@ profile once at startup. A profile contains exact DNS names and TCP ports:
 {"version":1,"tcp_allow":[{"host":"registry.npmjs.org","port":443}]}
 ```
 
+Delivery threads download dependencies their project snapshot does not cache, so a
+ceiling for thread sandboxes also admits the public registries of the thread
+policy: `index.crates.io`, `static.crates.io`, `crates.io` and
+`registry.npmjs.org`, each on port 443. The process-scoped thread policy limits
+them to `cargo` and `node` with read-only access; a VM-wide TCP policy cannot
+inspect methods, so there only the uncredentialed hosts bound it.
+
 The limit is 256 authored endpoints and 128 KiB. Canonical identity is SHA-256
 of compact JSON in `version,tcp_allow` order, with endpoints in `host,port`
 order, lowercase DNS names, and sorted, deduplicated host/port pairs. This

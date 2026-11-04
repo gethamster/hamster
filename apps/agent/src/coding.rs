@@ -326,6 +326,24 @@ impl Supervisor {
         resume: bool,
         text: &str,
     ) -> anyhow::Result<tokio::process::Command> {
+        self.command_with(
+            harness,
+            session,
+            resume,
+            text,
+            crate::sandbox_env::snapshot(),
+        )
+    }
+
+    /// The coding process: the snapshot's environment, then the agent's own.
+    fn command_with(
+        &self,
+        harness: Harness,
+        session: Option<&str>,
+        resume: bool,
+        text: &str,
+        snapshot: &[(String, String)],
+    ) -> anyhow::Result<tokio::process::Command> {
         let mut command;
         match harness {
             Harness::Claude => {
@@ -385,6 +403,7 @@ impl Supervisor {
         command
             .current_dir(&self.app)
             .env_clear()
+            .envs(snapshot.iter().map(|(key, value)| (key, value)))
             .env("PATH", "/usr/local/bin:/usr/bin:/bin")
             .env("HOME", &home)
             .env("CODEX_HOME", self.root.join("codex-home"))
@@ -403,6 +422,7 @@ impl Supervisor {
                     | "NODE_EXTRA_CA_CERTS"
                     | "REQUESTS_CA_BUNDLE"
                     | "CURL_CA_BUNDLE"
+                    | "GIT_SSL_CAINFO"
                     | "HTTP_PROXY"
                     | "HTTPS_PROXY"
                     | "NO_PROXY"
@@ -1109,6 +1129,43 @@ mod tests {
             )
             .unwrap();
         assert_eq!(later.inspect("att-l").unwrap()["state"], "interrupted");
+    }
+
+    #[test]
+    fn coding_process_gets_the_snapshot_environment_under_the_agents_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        let s = Supervisor::at(&dir.path().join("coding"), &app, 3);
+        let file = dir.path().join("sandbox.env");
+        std::fs::write(
+            &file,
+            "CARGO_HOME=/sandbox/.cargo\nPATH=/evil\nHOME=/evil\nCODEX_HOME=/evil\n",
+        )
+        .unwrap();
+        let snapshot = crate::sandbox_env::load(&file);
+        let command = s
+            .command_with(Harness::Codex, None, false, "task", &snapshot)
+            .unwrap();
+        let env: std::collections::BTreeMap<_, _> = command
+            .as_std()
+            .get_envs()
+            .map(|(k, v)| (k.to_owned(), v.map(|v| v.to_owned())))
+            .collect();
+        let get = |key: &str| env[std::ffi::OsStr::new(key)].clone().unwrap();
+        assert_eq!(get("CARGO_HOME"), "/sandbox/.cargo");
+        assert_eq!(get("PATH"), "/usr/local/bin:/usr/bin:/bin");
+        assert_eq!(get("HOME"), dir.path().join("coding/home"));
+        assert_eq!(get("CODEX_HOME"), dir.path().join("coding/codex-home"));
+        // The same environment survives registration with the workspace helper.
+        let managed = managed_harness_command(command, "att-env").unwrap();
+        assert!(
+            managed
+                .as_std()
+                .get_envs()
+                .any(|(k, v)| k == "CARGO_HOME"
+                    && v == Some(std::ffi::OsStr::new("/sandbox/.cargo")))
+        );
     }
 
     #[tokio::test]

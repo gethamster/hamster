@@ -49,6 +49,7 @@ pub mod coding_auth;
 pub mod knowledge_files;
 pub mod minion;
 pub mod minion_owner;
+pub mod sandbox_env;
 pub mod system_relay;
 pub mod validation;
 

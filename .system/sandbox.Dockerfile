@@ -1,9 +1,14 @@
 # Project snapshot recipe for System itself. `system snapshot build` passes BASE
 # (the pinned thread-minion image) and uses the committed tree as the build context.
-# Thread sandboxes have no package-registry or GitHub access, so the Rust toolchain
-# and caches of every Cargo and npm dependency are installed here. Threads clone the
+# The snapshot is a warm cache: the Rust toolchain and every Cargo and npm dependency
+# of the lockfiles are installed here, so a thread builds without downloading. A
+# thread that adds or bumps a dependency downloads it: the thread policy admits
+# crates.io for cargo and the npm registry for node, read-only. Threads clone the
 # repository into /sandbox/repos; this recipe copies only manifests and lockfiles, so
 # a code-only commit does not rebuild the snapshot.
+#
+# Coding sessions and validation commands start with a cleared environment, so `ENV`
+# does not reach them; /etc/system/sandbox.env (written last) is what they receive.
 #
 # Adam is a private git dependency. The builder forwards a GitHub token as the
 # BuildKit secret `github_token`; it is used for one fetch and is not in any layer.
@@ -17,8 +22,8 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential ca-certificates cmake curl pkg-config libssl-dev python3 \
  && rm -rf /var/lib/apt/lists/*
 
-# Rust toolchain, readable by the sandbox user, on the default PATH. No ENV: sandboxes
-# keep the image PATH but not RUSTUP_HOME, so a rustup proxy would try to download.
+# Rust toolchain, readable by the sandbox user, on the default PATH. The links are the
+# toolchain's own binaries, not rustup proxies, so they never try to download one.
 # ponytail: pinned here (the repository has no rust-toolchain.toml); keep it equal to
 # apps/studio/Dockerfile. Changing it rebuilds the snapshot.
 ARG RUST=1.98.1
@@ -58,12 +63,12 @@ COPY apps/studio/server/crates/studio-core/Cargo.toml /tmp/deps/apps/studio/serv
 COPY apps/studio/server/crates/studio-db/Cargo.toml /tmp/deps/apps/studio/server/crates/studio-db/
 COPY apps/studio/server/crates/studio-identity/Cargo.toml /tmp/deps/apps/studio/server/crates/studio-identity/
 
-# Cargo cache: all crates of all lockfiles (crates.io and git) in one directory source
-# under /sandbox, and /sandbox/.cargo/config.toml that replaces those sources with it
-# and keeps cargo offline. Cargo finds that config from every directory under
-# /sandbox whatever HOME is, so any clone builds offline. Empty target and build-script
-# files stand in for the sources (`links` needs a build script); vendoring reads only
-# manifests and lockfiles.
+# Cargo cache: CARGO_HOME=/sandbox/.cargo holds the registry index, crate archives and
+# git databases of every lockfile. Empty target and build-script files stand in for
+# the sources (`links` needs a build script); fetching reads only manifests and
+# lockfiles. git fetches Adam (CARGO_NET_GIT_FETCH_WITH_CLI) with the token as an HTTP
+# header for this step only, never in a URL; the step fails if the token is anywhere
+# in the cache.
 RUN --mount=type=secret,id=github_token,required=true \
     cd /tmp/deps \
  && for manifest in $(find . -name Cargo.toml); do \
@@ -73,32 +78,43 @@ RUN --mount=type=secret,id=github_token,required=true \
       done; \
     done \
  && token=$(cat /run/secrets/github_token) \
- && mkdir -p /sandbox/.cargo \
- && GIT_CONFIG_COUNT=1 \
-    GIT_CONFIG_KEY_0="url.https://x-access-token:${token}@github.com/.insteadOf" \
-    GIT_CONFIG_VALUE_0="https://github.com/" \
-    CARGO_NET_GIT_FETCH_WITH_CLI=true CARGO_HOME=/tmp/cargo \
-    cargo vendor --locked \
-      -s packages/model-broker/Cargo.toml \
-      -s packages/sandbox-access/Cargo.toml \
-      -s packages/sandbox-credential-relay/Cargo.toml \
-      -s packages/sandbox-preview/Cargo.toml \
-      -s apps/agent/Cargo.toml \
-      -s apps/agent/extensions/model-federation/Cargo.toml \
-      -s apps/studio/server/Cargo.toml \
-      /sandbox/.cargo/vendor > /sandbox/.cargo/config.toml \
- && printf '\n[net]\noffline = true\n' >> /sandbox/.cargo/config.toml \
- && chown -R 1000:1000 /sandbox/.cargo && rm -rf /tmp/deps /tmp/cargo
+ && basic=$(printf 'x-access-token:%s' "$token" | base64 -w0) \
+ && for workspace in \
+      Cargo.toml \
+      packages/model-broker/Cargo.toml \
+      packages/sandbox-access/Cargo.toml \
+      packages/sandbox-credential-relay/Cargo.toml \
+      packages/sandbox-preview/Cargo.toml \
+      apps/agent/Cargo.toml \
+      apps/agent/extensions/model-federation/Cargo.toml \
+      apps/studio/server/Cargo.toml; do \
+      GIT_CONFIG_COUNT=1 \
+      GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+      GIT_CONFIG_VALUE_0="Authorization: Basic $basic" \
+      CARGO_NET_GIT_FETCH_WITH_CLI=true CARGO_HOME=/sandbox/.cargo \
+      cargo fetch --locked --manifest-path "$workspace" || exit 1; \
+    done \
+ && if grep -rqsF -e "$token" -e "$basic" /sandbox/.cargo; then \
+      echo "the GitHub token was written to /sandbox/.cargo" >&2; exit 1; \
+    fi \
+ && chown -R 1000:1000 /sandbox/.cargo && rm -rf /tmp/deps
 
 # npm cache for Studio web, filled from its lockfile, and npm's global config that
-# points every user at it and keeps npm offline. Scripts are skipped while filling
-# the cache; `npm ci` in a clone runs them offline. Playwright browsers are not
-# cached, so browser tests do not run in a thread.
+# points every user at it. npm prefers the cache and downloads only what is missing;
+# audit stays off (it posts to the registry, which the thread policy refuses).
+# Scripts are skipped while filling the cache; `npm ci` in a clone runs them.
+# Playwright browsers are not cached, so browser tests do not run in a thread.
 COPY apps/studio/web/package.json apps/studio/web/package-lock.json /tmp/web/
 RUN cd /tmp/web && npm ci --ignore-scripts --no-audit --no-fund --cache /sandbox/.npm \
- && printf 'cache=/sandbox/.npm\noffline=true\naudit=false\nfund=false\nupdate-notifier=false\n' \
+ && printf 'cache=/sandbox/.npm\nprefer-offline=true\naudit=false\nfund=false\nupdate-notifier=false\n' \
     > "$(npm config get globalconfig)" \
  && rm -rf /sandbox/.npm/_logs && chown -R 1000:1000 /sandbox/.npm && rm -rf /tmp/web
+
+# The environment coding sessions and validation commands receive (see the top).
+# RUSTUP_HOME lets an explicit `rustup` find the installed toolchain.
+RUN mkdir -p /etc/system \
+ && printf 'CARGO_HOME=/sandbox/.cargo\nRUSTUP_HOME=/usr/local/rustup\nCARGO_NET_GIT_FETCH_WITH_CLI=true\n' \
+    > /etc/system/sandbox.env
 
 # The sandbox policy makes the image's working directory writable; keep the base's.
 WORKDIR /sandbox
