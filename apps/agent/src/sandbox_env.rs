@@ -53,6 +53,30 @@ const RESERVED_PREFIXES: &[&str] = &[
     "SYSTEM_",
 ];
 
+/// Variables naming the sandbox's egress proxy and the CA its TLS inspection uses.
+/// Commands that start with a cleared environment keep these from the agent's own,
+/// or a registry or GitHub download fails certificate verification.
+const EGRESS_TRUST: &[&str] = &[
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "NODE_EXTRA_CA_CERTS",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "GIT_SSL_CAINFO",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "ALL_PROXY",
+];
+
+/// The egress trust and proxy entries of `vars` (normally `std::env::vars()`), in
+/// either case; everything else is dropped.
+pub fn egress_trust(vars: impl IntoIterator<Item = (String, String)>) -> Vec<(String, String)> {
+    vars.into_iter()
+        .filter(|(key, _)| EGRESS_TRUST.contains(&key.to_ascii_uppercase().as_str()))
+        .collect()
+}
+
 /// The snapshot's variables, read once per process.
 pub fn snapshot() -> &'static [(String, String)] {
     static VARS: OnceLock<Vec<(String, String)>> = OnceLock::new();
@@ -210,6 +234,38 @@ mod tests {
         assert_eq!(keys(&enough).len(), MAX_ENTRIES);
         let large = format!("# {}\n", "x".repeat(MAX_BYTES as usize));
         assert!(parse(large.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn egress_trust_keeps_only_proxy_and_ca_variables() {
+        let pairs = |v: &[(&str, &str)]| {
+            v.iter()
+                .map(|(k, val)| (k.to_string(), val.to_string()))
+                .collect::<Vec<_>>()
+        };
+        let kept = egress_trust(pairs(&[
+            ("SSL_CERT_FILE", "/ca"),
+            ("GIT_SSL_CAINFO", "/ca"),
+            ("https_proxy", "http://p"),
+            ("NODE_EXTRA_CA_CERTS", "/ca"),
+            ("GITHUB_INSTALLATION_TOKEN", "secret"),
+            ("ANTHROPIC_API_KEY", "secret"),
+            ("HOME", "/x"),
+            ("SSL_CERT_FILE_X", "/x"),
+        ]));
+        assert_eq!(
+            kept,
+            pairs(&[
+                ("SSL_CERT_FILE", "/ca"),
+                ("GIT_SSL_CAINFO", "/ca"),
+                ("https_proxy", "http://p"),
+                ("NODE_EXTRA_CA_CERTS", "/ca"),
+            ])
+        );
+        // A snapshot can never set any of them itself.
+        for key in EGRESS_TRUST {
+            assert!(keys(&format!("{key}=/evil")).is_empty(), "{key}");
+        }
     }
 
     #[test]

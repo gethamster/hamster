@@ -157,6 +157,7 @@ async fn version(program: &Path) -> Option<String> {
         .env_clear()
         .envs(crate::sandbox_env::snapshot().iter().map(|(k, v)| (k, v)))
         .env("PATH", SANDBOX_PATH)
+        .envs(crate::sandbox_env::egress_trust(std::env::vars()))
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true)
         .output();
@@ -262,6 +263,7 @@ pub async fn run(root: &Path, workspace: &Path, path: &str, input: &Run) -> anyh
                 .env("PATH", path)
                 .env("HOME", root.join("home"))
                 .env("CI", "1")
+                .envs(crate::sandbox_env::egress_trust(std::env::vars()))
                 .stdin(std::process::Stdio::null())
                 .kill_on_drop(true)
                 .output();

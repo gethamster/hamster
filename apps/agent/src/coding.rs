@@ -413,24 +413,7 @@ impl Supervisor {
             .stdin(std::process::Stdio::null())
             .kill_on_drop(false);
         // Keep the provider's egress trust and proxy settings; nothing else is inherited.
-        for (key, value) in std::env::vars() {
-            let upper = key.to_ascii_uppercase();
-            if matches!(
-                upper.as_str(),
-                "SSL_CERT_FILE"
-                    | "SSL_CERT_DIR"
-                    | "NODE_EXTRA_CA_CERTS"
-                    | "REQUESTS_CA_BUNDLE"
-                    | "CURL_CA_BUNDLE"
-                    | "GIT_SSL_CAINFO"
-                    | "HTTP_PROXY"
-                    | "HTTPS_PROXY"
-                    | "NO_PROXY"
-                    | "ALL_PROXY"
-            ) {
-                command.env(key, value);
-            }
-        }
+        command.envs(crate::sandbox_env::egress_trust(std::env::vars()));
         // Git reaches GitHub with credential placeholders only: the gateway
         // substitutes the project's installation token or the member's own.
         for key in [
