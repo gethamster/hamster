@@ -2,7 +2,6 @@ import { lifecycleFor } from "./lifecycle.mjs";
 import { lifecycleAttention } from "./lifecycle-attention.mjs";
 import { displayTitle } from "./display-title.mjs";
 /** Conversation ancestry is independent of workflow ownership and approvals. */
-export const conversationsStorageKey = "studio-conversations-v1";
 const text = (value, limit = 20000) =>
   typeof value === "string" && value.length <= limit;
 const identifier = (value) => text(value, 4000) && value.trim().length > 0;
@@ -358,31 +357,6 @@ export function sendConversationMessage(
       : node,
   );
 }
-export function loadConversations(storage) {
-  try {
-    return decodeConversations(storage.getItem(conversationsStorageKey)) ?? [];
-  } catch {
-    return [];
-  }
-}
-export function saveConversations(storage, graph) {
-  try {
-    const encoded = encodeConversations(graph);
-    const previous = storage.getItem(conversationsStorageKey);
-    if (previous !== null && previous !== encoded) {
-      const backupKey = `${conversationsStorageKey}:backup`;
-      // Keep the first pre-migration/invalid snapshot recoverable across later writes.
-      if (storage.getItem(backupKey) === null)
-        storage.setItem(backupKey, previous);
-    }
-    if (previous !== null && !decodeConversations(previous)) return false;
-    storage.setItem(conversationsStorageKey, encoded);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function conversationState(node, owner, actorId) {
   const latest = node.messages.at(-1);
   if (latest?.destinationId === node.id && latest.sourceId !== node.id)
