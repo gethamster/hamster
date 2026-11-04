@@ -106,9 +106,10 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .bind(id)
         .execute(&pool)
         .await?;
-    assert!(matches!(
-        providers_in(&pool, after, actor).await,
-        Err(AppError::Unavailable(_))
-    ));
+    assert!(providers_in(&pool, after, actor).await?.is_empty());
+    assert_eq!(
+        providers_in(&pool, before, actor).await?,
+        [crate::github::tokens::repo_provider(project)]
+    );
     Ok(())
 }
