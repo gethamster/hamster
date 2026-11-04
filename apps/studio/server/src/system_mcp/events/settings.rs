@@ -56,12 +56,16 @@ async fn show(
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
     let grant = owned(&state, &user, id).await?;
-    let webhook = store::studio(&state.pool, grant.id)
-        .await?
-        .map(|(url, header, events)| {
-            // The URL can itself be the receiver's credential: show only where it goes.
-            json!({"host": host(&url), "authorization": header, "events": events})
-        });
+    let webhook = store::studio(&state.pool, grant.id).await?.map(|view| {
+        // The URL can itself be the receiver's credential: show only where it goes.
+        json!({
+            "host": host(&view.url),
+            "authorization": view.authorization,
+            "events": view.events,
+            "lastDeliveryAt": view.last_delivery_at,
+            "lastDeliveryError": view.last_delivery_error,
+        })
+    });
     Ok(Json(json!({ "webhook": webhook })))
 }
 

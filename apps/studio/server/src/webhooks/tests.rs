@@ -153,7 +153,7 @@ async fn retries_keep_the_message_id_and_stop_on_410_or_413() {
     let (url, receiver) = serve(vec![500, 500, 500, 500, 200]).await;
     assert_eq!(
         sender.deliver(&url, "evt_2", &secret, &[], b"{}").await,
-        Delivery::Failed
+        Delivery::Failed("callback answered 500".into())
     );
     assert_eq!(receiver.seen.lock().unwrap().len(), 4);
 

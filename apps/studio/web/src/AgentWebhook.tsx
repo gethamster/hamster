@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { Field } from './admin/AdminControls';
+import { deliveryStatus, testAccepted } from './webhook-status.mjs';
 import { loadAgentWebhook, removeAgentWebhook, saveAgentWebhook, type AgentWebhook as Webhook, type WebhookEvent } from './agent-connections';
 
 const kinds: { value: WebhookEvent; label: string }[] = [
@@ -17,6 +18,7 @@ export function AgentWebhook({ connectionId, onClose }: { connectionId: string; 
   const [events, setEvents] = useState<WebhookEvent[]>(kinds.map(kind => kind.value));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [saved, setSaved] = useState('');
 
   useEffect(() => {
     const controller = new AbortController();
@@ -27,18 +29,20 @@ export function AgentWebhook({ connectionId, onClose }: { connectionId: string; 
   }, [connectionId]);
 
   async function act(operation: () => Promise<void>) {
-    setBusy(true); setError('');
+    setBusy(true); setError(''); setSaved('');
     try { await operation(); } catch (failure) { setError((failure as Error).message); } finally { setBusy(false); }
   }
   const toggle = (value: WebhookEvent) => setEvents(chosen => chosen.includes(value) ? chosen.filter(item => item !== value) : [...chosen, value]);
 
   return <form role="group" aria-label="Event webhook" className="grid gap-3 text-sm" onSubmit={event => {
     event.preventDefault();
-    void act(async () => { setCurrent((await saveAgentWebhook(connectionId, url.trim(), authorization.trim(), events)).webhook); setUrl(''); setAuthorization(''); });
+    void act(async () => { const next = (await saveAgentWebhook(connectionId, url.trim(), authorization.trim(), events)).webhook; setCurrent(next); if (next) setSaved(testAccepted(next)); setUrl(''); setAuthorization(''); });
   }}>
     <p className="text-muted-foreground">Studio posts here when work needs this person or makes progress, for agents that can't subscribe themselves, such as a Grok routine. It sends a test event first.</p>
     {current === undefined && !error && <p role="status" className="text-muted-foreground">Loading webhook…</p>}
     {current && <p role="status">Sending {current.events.join(' and ')} to <code>{current.host}</code>{current.authorization ? ' with an Authorization header' : ''}.</p>}
+    {saved && <p role="status">{saved}</p>}
+    {!saved && current && (() => { const status = deliveryStatus(current); return status && <p role={status.ok ? 'status' : 'alert'} className={status.ok ? 'text-muted-foreground' : 'text-destructive'}>{status.text}</p>; })()}
     <div className="w-96 max-w-full"><Field label={current ? 'New webhook URL' : 'Webhook URL'}><Input type="url" required value={url} placeholder="https://" autoComplete="off" disabled={busy} onChange={event => setUrl(event.target.value)} /></Field></div>
     <div className="w-96 max-w-full"><Field label="Authorization header (optional)"><Input type="password" value={authorization} placeholder="Bearer …" autoComplete="off" disabled={busy} onChange={event => setAuthorization(event.target.value)} /></Field></div>
     <fieldset className="grid gap-1.5"><legend className="mb-1.5">Events</legend>

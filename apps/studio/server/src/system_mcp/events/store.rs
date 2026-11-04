@@ -142,7 +142,7 @@ pub async fn replace_studio(
         let origin = serde_json::json!({"origin": "studio"});
         for event in webhook.events {
             let id = super::subscription_id(grant_id, webhook.url, event, &origin);
-            sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,auth_header,expires_at) VALUES($1,$2,$3,'{}',$4,$5,'studio',$6,NULL)")
+            sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,auth_header,expires_at,last_delivery_at) VALUES($1,$2,$3,'{}',$4,$5,'studio',$6,NULL,now())")
                 .bind(id).bind(grant_id).bind(event).bind(webhook.url).bind(webhook.secret).bind(webhook.auth_header)
                 .execute(&mut *tx).await?;
         }
@@ -152,20 +152,32 @@ pub async fn replace_studio(
 }
 
 /// The grant's Studio-configured webhook: its URL, whether it sends a header, and its events.
-pub async fn studio(
-    pool: &PgPool,
-    grant_id: Uuid,
-) -> AppResult<Option<(String, bool, Vec<String>)>> {
-    let rows: Vec<(String, bool, String)> = sqlx::query_as("SELECT url,auth_header IS NOT NULL,event FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio' ORDER BY event")
+/// The grant's Studio-configured webhook.
+pub struct StudioView {
+    pub url: String,
+    pub authorization: bool,
+    pub events: Vec<String>,
+    /// The latest delivery across its events, and its error if it failed.
+    pub last_delivery_at: Option<DateTime<Utc>>,
+    pub last_delivery_error: Option<String>,
+}
+
+pub async fn studio(pool: &PgPool, grant_id: Uuid) -> AppResult<Option<StudioView>> {
+    type Row = (String, bool, String, Option<DateTime<Utc>>, Option<String>);
+    let rows: Vec<Row> = sqlx::query_as("SELECT url,auth_header IS NOT NULL,event,last_delivery_at,last_delivery_error FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio' ORDER BY last_delivery_at DESC NULLS LAST,event")
         .bind(grant_id)
         .fetch_all(pool)
         .await?;
-    Ok(rows.first().map(|(url, header, _)| {
-        (
-            url.clone(),
-            *header,
-            rows.iter().map(|(_, _, event)| event.clone()).collect(),
-        )
+    Ok(rows.first().map(|(url, authorization, _, at, error)| {
+        let mut events: Vec<String> = rows.iter().map(|row| row.2.clone()).collect();
+        events.sort();
+        StudioView {
+            url: url.clone(),
+            authorization: *authorization,
+            events,
+            last_delivery_at: *at,
+            last_delivery_error: error.clone(),
+        }
     }))
 }
 
@@ -175,6 +187,17 @@ pub async fn held(pool: &PgPool, grant_id: Uuid) -> AppResult<Vec<(String, Strin
         .bind(grant_id)
         .fetch_all(pool)
         .await?)
+}
+
+/// Record one delivery's outcome: `None` for accepted, or why it was not.
+pub async fn delivered(pool: &PgPool, id: &str, error: Option<&str>) -> AppResult<()> {
+    let error = error.map(|text| text.chars().take(500).collect::<String>());
+    sqlx::query("UPDATE mcp_event_subscriptions SET last_delivery_at=now(),last_delivery_error=$2 WHERE id=$1")
+        .bind(id)
+        .bind(error)
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 /// The key a subscription last recorded for one resource, and when.

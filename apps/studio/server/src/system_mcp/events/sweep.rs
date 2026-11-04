@@ -244,7 +244,7 @@ async fn deliver(pool: sqlx::PgPool, sender: Sender, event: Outgoing) {
     if let Some(value) = &subscription.auth_header {
         headers.push(("authorization", value.as_str()));
     }
-    match sender
+    let outcome = sender
         .deliver(
             &subscription.url,
             &event.id,
@@ -252,8 +252,18 @@ async fn deliver(pool: sqlx::PgPool, sender: Sender, event: Outgoing) {
             &headers,
             event.body.as_bytes(),
         )
-        .await
+        .await;
+    let error = match &outcome {
+        Delivery::Delivered | Delivery::Gone => None,
+        Delivery::TooLarge => Some("The receiver refused an event's size (413).".to_owned()),
+        Delivery::Failed(error) => Some(format!("Not delivered after retries: {error}.")),
+    };
+    if outcome != Delivery::Gone
+        && let Err(failure) = store::delivered(&pool, &subscription.id, error.as_deref()).await
     {
+        tracing::warn!(subscription = %subscription.id, error = %failure, "delivery outcome not recorded");
+    }
+    match outcome {
         Delivery::Delivered => {}
         Delivery::Gone => {
             if let Err(error) = store::remove_by_id(&pool, &subscription.id).await {
@@ -263,7 +273,7 @@ async fn deliver(pool: sqlx::PgPool, sender: Sender, event: Outgoing) {
         Delivery::TooLarge => {
             tracing::warn!(subscription = %subscription.id, event = %event.id, "subscriber refused the event size; dropped");
         }
-        Delivery::Failed => {
+        Delivery::Failed(_) => {
             tracing::warn!(subscription = %subscription.id, event = %event.id, "event undeliverable after retries");
         }
     }
