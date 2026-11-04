@@ -507,6 +507,23 @@ pub fn verify(ctx: &RunContext, proposal: &Proposal) -> Result<Verified, Vec<Ref
                     });
                     continue;
                 }
+                // A merge a person undid is not made again: the names it would move are
+                // suppressed.
+                let cited_refs: BTreeSet<&str> =
+                    cited.iter().map(|e| e.reference.as_str()).collect();
+                let moved: Vec<&str> = gone
+                    .spec
+                    .names()
+                    .filter(|m| !kept.spec.names().any(|n| same_name(n, m)))
+                    .filter(|m| suppressed(ctx, m, &cited_refs))
+                    .collect();
+                if !moved.is_empty() {
+                    refusals.extend(moved.into_iter().map(|name| Refusal::Suppressed {
+                        at: at.clone(),
+                        name: name.to_owned(),
+                    }));
+                    continue;
+                }
                 let mut spec = working
                     .get(keep)
                     .map(|w| w.0.clone())
@@ -726,6 +743,26 @@ fn current_target<'a>(
     Some(working.get(&target).map(|w| &w.0).unwrap_or(&current.spec))
 }
 
+/// Whether a person undid or rejected this wording: the same words, near-identical words,
+/// or a shared word from the same evidence.
+fn suppressed(ctx: &RunContext, name: &str, cited_refs: &BTreeSet<&str>) -> bool {
+    let wording = support::normalize(name);
+    let hashes: BTreeSet<String> = support::word_hashes(ctx.project, name)
+        .into_iter()
+        .collect();
+    ctx.suppressions.iter().any(|s| {
+        let stored: BTreeSet<String> = s.word_hashes.iter().cloned().collect();
+        s.digest == support::digest(&wording)
+            || (hashes.len() >= 2 && support::containment(&hashes, &stored) >= support::SIMILAR)
+            || (hashes.len() == 1 && stored.len() == 1 && hashes == stored)
+            || (s
+                .evidence_refs
+                .iter()
+                .any(|r| cited_refs.contains(r.as_str()))
+                && hashes.iter().any(|h| stored.contains(h)))
+    })
+}
+
 /// New names must come from the cited evidence or the product's own identifiers, must
 /// not collide with another term silently, and must not repeat suppressed wording. A
 /// name only private evidence supports is held until shared material corroborates it.
@@ -760,20 +797,7 @@ fn check_names(
             continue;
         }
         let wording = support::normalize(name);
-        let hashes: BTreeSet<String> = support::word_hashes(ctx.project, name)
-            .into_iter()
-            .collect();
-        let suppressed = ctx.suppressions.iter().any(|s| {
-            let stored: BTreeSet<String> = s.word_hashes.iter().cloned().collect();
-            s.digest == support::digest(&wording)
-                || (hashes.len() >= 2 && support::containment(&hashes, &stored) >= support::SIMILAR)
-                || (hashes.len() == 1 && stored.len() == 1 && hashes == stored)
-                || (s
-                    .evidence_refs
-                    .iter()
-                    .any(|r| cited_refs.contains(r.as_str()))
-                    && hashes.iter().any(|h| stored.contains(h)))
-        });
+        let suppressed = suppressed(ctx, name, &cited_refs);
         if suppressed {
             refusals.push(Refusal::Suppressed {
                 at: at.to_owned(),
@@ -1091,6 +1115,17 @@ mod tests {
         assert_eq!(
             codes(verify(&ctx, &proposal(vec![merge(&other)]))),
             vec!["not_proven", "stale_target"]
+        );
+        // Once a person undoes the fold, it is not made again.
+        let mut ctx = ctx;
+        ctx.suppressions.push(Suppression {
+            digest: support::digest(&support::normalize("Spec")),
+            word_hashes: support::word_hashes(ctx.project, "Spec"),
+            evidence_refs: vec![said.reference.clone()],
+        });
+        assert_eq!(
+            codes(verify(&ctx, &proposal(vec![merge(&said)]))),
+            vec!["suppressed"]
         );
     }
 
