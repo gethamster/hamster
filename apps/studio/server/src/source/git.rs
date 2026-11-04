@@ -8,7 +8,7 @@ pub(super) struct Checkout {
     token: String,
 }
 impl Checkout {
-    pub async fn fetch(remote: &str, base: &str, branch: &str) -> AppResult<Self> {
+    pub async fn empty(remote: &str) -> AppResult<Self> {
         let token = studio_core::env::var("STUDIO_OUR_GIT_MERGE_TOKEN")
             .map_err(|_| AppError::Unavailable("Our Git merge access is not configured.".into()))?;
         if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
@@ -26,6 +26,10 @@ impl Checkout {
         checkout
             .run(&["remote", "add", "origin", remote], None, None)
             .await?;
+        Ok(checkout)
+    }
+    pub async fn fetch(remote: &str, base: &str, branch: &str) -> AppResult<Self> {
+        let checkout = Self::empty(remote).await?;
         checkout
             .run(
                 &[
