@@ -146,8 +146,8 @@ Discovery ask needs the person's answer, makes progress, finishes or fails.
 |---|---|---|---|
 | read | `help` | none | Your client, the event webhooks this connection holds, and the steps that let it receive events. While the connection cannot hear events yet, also a `suggestion`: one yes-or-no question for the person and the steps after a yes. |
 
-Read `help` once at the start. When it returns a `suggestion`, ask the person its `ask` one
-time. A client that supports MCP Events subscribes itself (`events/subscribe`) and gets no
+For a new connection that cannot hear events yet, `read /` (your first call) and `read help`
+both return a `suggestion`: ask the person its `ask` one time, then follow it. A client that supports MCP Events subscribes itself (`events/subscribe`) and gets no
 suggestion. Any other client, such as a Grok routine or a Cursor automation, gets events
 through a webhook: set it with `update webhook`, or the person adds it in Studio settings.
 

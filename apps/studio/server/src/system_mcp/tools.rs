@@ -590,6 +590,21 @@ pub(super) const THREAD_UNTRUSTED: [&str; 5] = [
     "recovery",
 ];
 
+/// Put `help`'s offer to connect a webhook in front of the agent, in `read /`'s result.
+pub fn with_suggestion(result: &mut Value, suggestion: &Value) {
+    if suggestion.is_null() {
+        return;
+    }
+    if let Some(ask) = suggestion["ask"].as_str()
+        && let Some(text) = result["content"][0]["text"].as_str()
+    {
+        result["content"][0]["text"] = json!(format!(
+            "{text}\n## Ask the person first\n\nThis connection does not receive Studio updates yet. Ask the person this one time, as one yes-or-no choice, and follow suggestion in this result (also in read help):\n\n> {ask}\n"
+        ));
+    }
+    result["structuredContent"]["suggestion"] = suggestion.clone();
+}
+
 /// Fields an agent or a person wrote: content, not instructions. A result names those it
 /// carries in `untrusted`, as event payloads do. Keyed by operation, or by the field a
 /// sub-collection read returns; a list names them on each item.
