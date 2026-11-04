@@ -1,0 +1,621 @@
+// The ChatGPT card surface against a real Studio: the ChatGPT-shaped OAuth flow (DCR, PKCE,
+// consent, RFC 9207 `iss`), real seed data, the gated tool list, and every card rendered in a
+// ChatGPT-shaped MCP Apps host across states, themes and widths. Never mock auth or the server.
+// The only non-live tool results are the files in chatgpt-host/fixtures (`*.shaped.json`, written
+// to the server's exact result shapes for states a live run can't produce on demand) and the
+// capture results recorded from this stack in $TMPDIR/supabuild-chatgpt/recorded.
+//
+// Env: STUDIO_PUBLIC_ORIGIN, and STUDIO_LOGIN_EMAIL + STUDIO_LOGIN_PASSWORD (`cargo dev login`)
+// or STUDIO_SMOKE_TOKEN. Optional SUPABUILD_HARNESS_SHOTS (screenshot folder).
+// `--seed-only` stops after signing in, connecting and seeding.
+import assert from 'node:assert/strict';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { existsSync, statSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { extname, join, normalize } from 'node:path';
+import { Readable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+import { build } from 'vite';
+
+const origin = process.env.STUDIO_PUBLIC_ORIGIN?.replace(/\/+$/, '');
+const email = process.env.STUDIO_LOGIN_EMAIL;
+const password = process.env.STUDIO_LOGIN_PASSWORD;
+const smokeToken = process.env.STUDIO_SMOKE_TOKEN;
+assert.ok(origin && ((email && password) || smokeToken),
+  'Set STUDIO_PUBLIC_ORIGIN and STUDIO_LOGIN_EMAIL/STUDIO_LOGIN_PASSWORD (or STUDIO_SMOKE_TOKEN).');
+const seedOnly = process.argv.includes('--seed-only');
+// `--only=decision,thread` runs just those card variants of the grid.
+const only = process.argv.find(arg => arg.startsWith('--only='))?.slice(7).split(',');
+const work = join(tmpdir(), 'supabuild-chatgpt');
+const shots = process.env.SUPABUILD_HARNESS_SHOTS || join(work, 'harness-shots');
+const recorded = join(work, 'recorded');
+const hostRoot = fileURLToPath(new URL('./chatgpt-host', import.meta.url));
+const fixtures = join(hostRoot, 'fixtures');
+const hostDist = join(work, 'harness-host');
+
+const CHATGPT_CALLBACK = 'https://chatgpt.com/connector_platform_oauth_redirect';
+// One version names both the ui:// resource and the asset path; Studio and the view build read the same file.
+const VIEW_VERSION = (await readFile(new URL('../chatgpt-view-version', import.meta.url), 'utf8')).trim();
+const VIEW_URI = `ui://supabuild/view-${VIEW_VERSION}.html`;
+const ASSETS = `${origin}/chatgpt/${VIEW_VERSION}`;
+const PATH_TOOLS = ['read', 'search', 'create', 'update', 'message', 'delete'];
+const CARD_META = 'supabuild/card';
+const PORTS = { seeded: 4171, host: 4172, sandbox: 4173, empty: 4174 };
+const ORIGINS = Object.fromEntries(Object.entries(PORTS).map(([name, port]) => [name, `http://localhost:${port}`]));
+const DEMO_PROJECT = 'Decisions demo';
+const EMPTY_PROJECT = 'Decisions demo (empty)';
+const FULLSCREEN_CLEARANCE = 184;
+
+// ---------- Studio session, projects and the ChatGPT-shaped OAuth connection ----------
+
+async function signIn(browser) {
+  const context = await browser.newContext({ baseURL: origin });
+  if (smokeToken) {
+    const login = await context.request.post('/auth/smoke', {
+      headers: { 'X-Studio-Smoke-Token': smokeToken, Origin: origin },
+      data: { identity: 'chatgpt-card-harness', name: 'ChatGPT card harness' },
+    });
+    assert.equal(login.status(), 200, 'The smoke identity must authenticate.');
+  } else {
+    const page = await context.newPage();
+    await page.goto('/');
+    await page.getByLabel('Email', { exact: true }).fill(email);
+    await page.getByLabel('Password', { exact: true }).fill(password);
+    const response = page.waitForResponse(r => new URL(r.url()).pathname === '/auth/password');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    assert.equal((await response).status(), 200, 'Password sign-in must succeed.');
+    await page.getByRole('button', { name: /^Account menu for / }).waitFor();
+    await page.close();
+  }
+  return context;
+}
+
+const session = async context => (await context.request.get('/auth/session')).json();
+
+async function ensureProject(context, name) {
+  let current = await session(context);
+  let project = current.projects.find(item => item.name === name);
+  if (!project) {
+    assert.ok(current.organizations.length, 'The signed-in member needs an organization.');
+    const created = await context.request.post(`/api/v1/admin/organizations/${current.organizations[0].id}/projects`, {
+      headers: { 'X-Studio-CSRF': current.csrfToken, Origin: origin }, data: { name },
+    });
+    assert.equal(created.status(), 200, `Create the "${name}" project.`);
+    current = await session(context);
+    project = current.projects.find(item => item.name === name);
+  }
+  assert.ok(project, `Project "${name}" must exist.`);
+  return project;
+}
+
+const base64url = bytes => Buffer.from(bytes).toString('base64url');
+
+/** OAuth clients this run registered; their connections are revoked when it ends. */
+const ownClients = new Set();
+
+/** Revokes this run's connections, so repeated runs stay under Studio's per-member connection limit. */
+async function revokeOwnConnections(context) {
+  const { csrfToken } = await session(context);
+  const { connections } = await (await context.request.get('/api/v1/agent-connections')).json();
+  for (const connection of connections.filter(item => ownClients.has(item.clientId) && item.status !== 'revoked')) {
+    const response = await context.request.delete(`/api/v1/agent-connections/${connection.id}`, { headers: { 'X-Studio-CSRF': csrfToken, Origin: origin } });
+    assert.equal(response.status(), 204, `Revoke connection ${connection.id}`);
+  }
+}
+
+/** Connects the way ChatGPT does and returns the access token. This is the auth integration test. */
+async function connectLikeChatGPT(context, project) {
+  const prm = await (await fetch(`${origin}/.well-known/oauth-protected-resource/mcp`)).json();
+  assert.equal(prm.resource, `${origin}/mcp`);
+  assert.deepEqual(prm.authorization_servers, [origin]);
+  const metadata = await (await fetch(`${origin}/.well-known/oauth-authorization-server`)).json();
+  assert.equal(metadata.issuer, origin, 'PRM authorization_servers[0] must equal the issuer.');
+  assert.equal(metadata.authorization_response_iss_parameter_supported, true, 'The AS must advertise RFC 9207 iss.');
+  assert.deepEqual(metadata.code_challenge_methods_supported, ['S256']);
+
+  const registered = await fetch(metadata.registration_endpoint, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ client_name: 'ChatGPT', redirect_uris: [CHATGPT_CALLBACK], token_endpoint_auth_method: 'none' }),
+  });
+  assert.equal(registered.status, 201, 'Dynamic client registration must accept ChatGPT\'s callback.');
+  const { client_id: clientId } = await registered.json();
+  ownClients.add(clientId);
+
+  const verifier = base64url(randomBytes(32));
+  const request = {
+    response_type: 'code', client_id: clientId, redirect_uri: CHATGPT_CALLBACK,
+    code_challenge: base64url(createHash('sha256').update(verifier).digest()), code_challenge_method: 'S256',
+    state: base64url(randomBytes(12)), scope: 'system:access', resource: prm.resource,
+  };
+  const page = await context.request.get(`/oauth/authorize?${new URLSearchParams(request)}`, { maxRedirects: 0 });
+  assert.equal(page.status(), 303);
+  assert.ok(page.headers().location.startsWith('/agent-consent#request='), 'A signed-in member goes to consent.');
+
+  const { csrfToken } = await session(context);
+  const consent = async approve => {
+    const response = await context.request.post('/oauth/authorize', {
+      headers: { 'X-Studio-CSRF': csrfToken, Origin: origin }, data: { request, projectId: project.id, approve },
+    });
+    assert.equal(response.status(), 200, `consent (approve=${approve}): ${await response.text()}`);
+    return new URL((await response.json()).redirectUrl);
+  };
+  const denied = await consent(false);
+  assert.equal(`${denied.origin}${denied.pathname}`, CHATGPT_CALLBACK);
+  assert.equal(denied.searchParams.get('error'), 'access_denied');
+  assert.equal(denied.searchParams.get('state'), request.state);
+  assert.equal(denied.searchParams.get('iss'), origin, 'A denied authorization must carry iss.');
+  const approved = await consent(true);
+  assert.equal(`${approved.origin}${approved.pathname}`, CHATGPT_CALLBACK);
+  assert.equal(approved.searchParams.get('state'), request.state);
+  assert.equal(approved.searchParams.get('iss'), origin, 'An approved authorization must carry iss.');
+  const code = approved.searchParams.get('code');
+  assert.ok(code);
+
+  const token = await fetch(metadata.token_endpoint, {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'authorization_code', client_id: clientId, redirect_uri: CHATGPT_CALLBACK, code, code_verifier: verifier, resource: prm.resource }),
+  });
+  assert.equal(token.status, 200);
+  const issued = await token.json();
+  assert.equal(issued.token_type, 'Bearer');
+  assert.equal(issued.scope, 'system:access');
+  assert.ok(!('refresh_token' in issued));
+  return issued.access_token;
+}
+
+let rpcId = 0;
+/** One stateless MCP request with the connection's bearer. */
+async function rpc(token, method, params = {}) {
+  const response = await fetch(`${origin}/mcp`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, accept: 'application/json, text/event-stream', 'content-type': 'application/json', 'mcp-protocol-version': '2025-06-18' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method, params }),
+  });
+  assert.equal(response.status, 200, `${method} must succeed`);
+  const text = await response.text();
+  const body = (response.headers.get('content-type') ?? '').includes('text/event-stream')
+    ? JSON.parse(text.split('\n').filter(line => line.startsWith('data:')).at(-1).slice(5))
+    : JSON.parse(text);
+  if (body.error) throw new Error(`${method}: ${JSON.stringify(body.error)}`);
+  return body.result;
+}
+const callTool = (token, name, args) => rpc(token, 'tools/call', { name, arguments: args });
+
+// ---------- Seed: agent publish of proposed records, a person's acceptance, a native thread ----------
+
+const SEED = {
+  retry: '3f0c8a52-7d41-4b6e-9a1f-2c5d8e7b4a01',
+  orgChecks: '3f0c8a52-7d41-4b6e-9a1f-2c5d8e7b4a02',
+  csvFirst: '3f0c8a52-7d41-4b6e-9a1f-2c5d8e7b4a03',
+  bom: '3f0c8a52-7d41-4b6e-9a1f-2c5d8e7b4a04',
+  optionalChecks: '3f0c8a52-7d41-4b6e-9a1f-2c5d8e7b4a05',
+  billingMethod: '3f0c8a52-7d41-4b6e-9a1f-2c5d8e7b4a06',
+};
+const okf = (type, title, extension, body) => `---\ntype: ${type}\ntitle: ${JSON.stringify(title)}\nsupabuild:\n  status: proposed\n${extension}---\n${body}\n`;
+const SEED_FILES = [
+  { id: SEED.retry, path: 'decisions/retry-failed-checkouts.md', content: okf('Decision', 'Retry failed checkouts once',
+    '  applies_to: [checkout, billing]\n  rationale: Double charges cost more than a lost sale.\n',
+    'When a checkout payment fails with a retryable error, retry it once after two seconds, then show the failure to the customer.') },
+  { id: SEED.orgChecks, path: 'decisions/org-checks-mandatory.md', content: okf('Decision', 'Keep org checks mandatory on reviewer settings',
+    '  applies_to: [reviewer-settings]\n  rationale: Org checks protect every repository.\n',
+    'Repository reviewer settings cannot turn off the organization\'s mandatory checks.') },
+  { id: SEED.csvFirst, path: 'decisions/csv-before-parquet.md', content: okf('Decision', 'Ship CSV export before Parquet',
+    '  applies_to: [reports, export]\n  rationale: Most customers open exports in a spreadsheet.\n',
+    'Reports export to CSV first. Parquet follows once CSV export is stable.') },
+  { id: SEED.bom, path: 'decisions/export-utf8-bom.md', content: okf('Decision', 'Export uses UTF-8 with BOM',
+    '  applies_to: [reports, export]\n  rationale: Spreadsheet apps misread UTF-8 without a byte order mark.\n',
+    'CSV exports are UTF-8 with a byte order mark, so spreadsheet apps detect the encoding.') },
+  { id: SEED.optionalChecks, path: 'decisions/optional-checks-per-repository.md', content: okf('Decision', 'Allow optional checks per repository',
+    `  applies_to: [reviewer-settings]\n  supersedes: ${SEED.orgChecks}\n  rationale: Large monorepos need to turn off checks that don't apply to them.\n`,
+    'Repository admins may turn individual org checks off for their own repository.') },
+  { id: SEED.billingMethod, path: 'method/billing-pricing-copy.md', content: okf('Method', 'Billing pages follow the pricing copy guide',
+    '  applies_to: [billing]\n',
+    'Every billing page uses the pricing copy guide for plan names, prices and tax wording.') },
+];
+const ACCEPT = [SEED.retry, SEED.orgChecks, SEED.csvFirst, SEED.billingMethod];
+
+async function seed(context, project, token) {
+  const knowledge = async (operation, args) => {
+    const response = await fetch(`${origin}/api/v1/knowledge/${operation}`, {
+      method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(args),
+    });
+    // An agent grant reads a project that has never published as not found.
+    if (operation === 'read' && response.status === 404) return { revision: null, files: [] };
+    if (response.status !== 200) assert.fail(`knowledge.${operation}: ${response.status} ${await response.text()}`);
+    return response.json();
+  };
+  let head = await knowledge('read', {});
+  const missing = SEED_FILES.filter(file => !head.files.some(existing => existing.id === file.id));
+  if (missing.length) {
+    const files = [...head.files.map(({ id, path, content }) => ({ id, path, content })), ...missing];
+    await knowledge('publish', { operationId: `chatgpt-seed-${head.revision ?? 'empty'}`, expectedRevision: head.revision, files });
+  }
+  const { csrfToken, projects } = await session(context);
+  const scope = projects.find(item => item.id === project.id);
+  for (const fileId of ACCEPT) {
+    head = await knowledge('read', {});
+    const file = head.files.find(item => item.id === fileId);
+    if (!/^\s+status:\s*proposed\s*$/m.test(file.content)) continue;
+    const accepted = await context.request.post(`/api/v1/projects/${project.id}/knowledge/decisions`, {
+      headers: { 'X-Studio-CSRF': csrfToken, Origin: origin },
+      data: { operationId: `chatgpt-seed-accept-${fileId}`, fileId, revision: head.revision, action: 'accept', rationale: 'Agreed in review.' },
+    });
+    assert.equal(accepted.status(), 200, `Accept ${file.path}: ${await accepted.text()}`);
+  }
+  const thread = await context.request.post('/api/v1/threads', {
+    headers: { 'X-Studio-CSRF': csrfToken, Origin: origin },
+    data: { orgId: scope.orgId, projectId: project.id, idea: 'CSV export for reports', operationId: 'chatgpt-seed-thread-1' },
+  });
+  assert.equal(thread.status(), 200, `Create the seed thread: ${await thread.text()}`);
+  return { threadId: (await thread.json()).id };
+}
+
+// ---------- Local host topology: MCP proxies, host page, sandbox origin ----------
+
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json' };
+
+async function sendFile(res, root, urlPath, headers = {}) {
+  const file = normalize(join(root, decodeURIComponent(urlPath)));
+  if (!file.startsWith(root) || !existsSync(file) || !statSync(file).isFile()) return void res.writeHead(404, headers).end();
+  res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-store', ...headers });
+  res.end(await readFile(file));
+}
+
+/** The reference host CSP from the MCP Apps spec, built from the resource's _meta.ui.csp. */
+function cspHeader(csp) {
+  const list = domains => (domains ?? []).filter(domain => !/[;\r\n'" ]/.test(domain)).join(' ');
+  const resources = list(csp?.resourceDomains);
+  return [
+    "default-src 'none'",
+    `script-src 'self' 'unsafe-inline' ${resources}`,
+    `style-src 'self' 'unsafe-inline' ${resources}`,
+    `connect-src 'self' ${list(csp?.connectDomains)}`,
+    `img-src 'self' data: ${resources}`,
+    `font-src 'self' ${resources}`,
+    `media-src 'self' data: ${resources}`,
+    `frame-src ${list(csp?.frameDomains) || "'none'"}`,
+    "object-src 'none'",
+    `base-uri ${list(csp?.baseUriDomains) || "'self'"}`,
+  ].map(directive => directive.trim()).join('; ');
+}
+
+/** Forwards /mcp to Studio with the bearer, as ChatGPT holds the token host-side. */
+function mcpProxy(port, token) {
+  const forwardRequest = ['accept', 'content-type', 'mcp-session-id', 'mcp-protocol-version', 'last-event-id'];
+  const forwardResponse = ['content-type', 'mcp-session-id', 'mcp-protocol-version', 'cache-control'];
+  return createServer(async (req, res) => {
+    res.setHeader('access-control-allow-origin', '*');
+    res.setHeader('access-control-allow-headers', '*');
+    res.setHeader('access-control-expose-headers', 'mcp-session-id, mcp-protocol-version');
+    res.setHeader('access-control-allow-methods', 'GET, POST, DELETE, OPTIONS');
+    if (req.method === 'OPTIONS') return void res.writeHead(204).end();
+    if (new URL(req.url, 'http://localhost').pathname !== '/mcp') return void res.writeHead(404).end();
+    try {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const headers = new Headers({ authorization: `Bearer ${token}` });
+      for (const name of forwardRequest) if (typeof req.headers[name] === 'string') headers.set(name, req.headers[name]);
+      const upstream = await fetch(`${origin}/mcp`, { method: req.method, headers, ...(req.method === 'POST' ? { body: Buffer.concat(chunks) } : {}) });
+      for (const name of forwardResponse) if (upstream.headers.get(name)) res.setHeader(name, upstream.headers.get(name));
+      res.writeHead(upstream.status);
+      if (upstream.body) Readable.fromWeb(upstream.body).pipe(res); else res.end();
+    } catch (error) {
+      console.error('[mcp proxy]', error);
+      if (!res.headersSent) res.writeHead(502).end();
+    }
+  }).listen(port);
+}
+
+async function startHost(tokens, project) {
+  await build({
+    root: hostRoot, configFile: false, logLevel: 'warn',
+    define: { __HARNESS_ORIGINS__: JSON.stringify(ORIGINS) },
+    build: { outDir: hostDist, emptyOutDir: true, rolldownOptions: { input: { index: join(hostRoot, 'index.html'), sandbox: join(hostRoot, 'sandbox.html') } } },
+  });
+  const servers = [mcpProxy(PORTS.seeded, tokens.seeded), mcpProxy(PORTS.empty, tokens.empty)];
+  servers.push(createServer(async (req, res) => {
+    const path = new URL(req.url, ORIGINS.host).pathname;
+    if (path === '/sandbox.html') return void res.writeHead(404).end('The sandbox has its own origin.');
+    const name = path.match(/^\/fixtures\/([\w.-]+\.json)$/)?.[1];
+    if (name) {
+      const file = [join(fixtures, name), join(recorded, name)].find(existsSync);
+      if (!file) return void res.writeHead(404).end();
+      const result = JSON.parse((await readFile(file, 'utf8')).replaceAll('{origin}', origin).replaceAll('{project}', project.id));
+      // A recorded capture started long ago; date it 12 s before this load so its elapsed time reads as live.
+      if (result.structuredContent?.status === 'working') result.structuredContent.createdAt = new Date(Date.now() - 12_000).toISOString();
+      return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
+    }
+    await sendFile(res, hostDist, path === '/' ? '/index.html' : path);
+  }).listen(PORTS.host));
+  servers.push(createServer(async (req, res) => {
+    const url = new URL(req.url, ORIGINS.sandbox);
+    if (url.pathname === '/sandbox.html') {
+      const csp = url.searchParams.get('csp');
+      return sendFile(res, hostDist, '/sandbox.html', { 'content-security-policy': cspHeader(csp ? JSON.parse(csp) : undefined) });
+    }
+    if (url.pathname.startsWith('/assets/')) return sendFile(res, hostDist, url.pathname);
+    res.writeHead(404).end();
+  }).listen(PORTS.sandbox));
+  return () => Promise.all(servers.map(server => new Promise(resolve => server.close(resolve))));
+}
+
+// ---------- Surface checks ----------
+
+/** Checks the ChatGPT surface and returns each card tool's title, by name. */
+async function checkSurface(token) {
+  const { tools } = await rpc(token, 'tools/list');
+  const cards = tools.filter(tool => tool._meta?.ui?.resourceUri === VIEW_URI);
+  assert.deepEqual(tools.filter(tool => !cards.includes(tool)).map(tool => tool.name).sort(), [...PATH_TOOLS].sort(), 'A ChatGPT connection keeps the six path tools.');
+  assert.equal(cards.length, 6, 'A ChatGPT connection adds six card tools.');
+  for (const tool of cards) {
+    assert.deepEqual(tool._meta?.ui?.visibility, ['model', 'app'], `${tool.name} visibility`);
+    assert.ok(tool._meta['openai/toolInvocation/invoking'] && tool._meta['openai/toolInvocation/invoked'], `${tool.name} invocation text`);
+    assert.equal(tool._meta['openai/outputTemplate'], undefined);
+    for (const hint of ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint']) {
+      assert.equal(typeof tool.annotations?.[hint], 'boolean', `${tool.name} ${hint}`);
+    }
+    assert.equal(tool.outputSchema?.type, 'object', `${tool.name} outputSchema`);
+  }
+  assert.deepEqual(tools.find(tool => tool.name === 'open_decisions')._meta['openai/ui']?.entrypoints, [{ type: 'global' }, { type: 'thread' }]);
+  assert.equal(tools.find(tool => tool.name === 'capture').annotations.readOnlyHint, false);
+  const { resources } = await rpc(token, 'resources/list');
+  assert.ok(resources.some(resource => resource.uri === VIEW_URI && resource.mimeType === 'text/html;profile=mcp-app'));
+  const { contents } = await rpc(token, 'resources/read', { uri: VIEW_URI });
+  assert.equal(contents.length, 1);
+  assert.ok(contents[0].text.includes(`${ASSETS}/view.js`) && contents[0].text.includes(`${ASSETS}/view.css`));
+  assert.deepEqual(contents[0]._meta.ui.csp.connectDomains, []);
+  assert.deepEqual(contents[0]._meta.ui.csp.resourceDomains, [origin]);
+  for (const asset of ['view.js', 'view.css']) {
+    const response = await fetch(`${ASSETS}/${asset}`);
+    assert.equal(response.status, 200, asset);
+    assert.equal(response.headers.get('access-control-allow-origin'), '*', `${asset} CORS`);
+    assert.equal(response.headers.get('cache-control'), 'no-cache', `${asset} cache`);
+  }
+  return Object.fromEntries(cards.map(tool => [tool.name, tool.title ?? tool.annotations?.title]));
+}
+
+/**
+ * Records a real capture: the first `working` response, then the settled one. A retryable
+ * refusal (a team workspace still waking after a restart) is retried with the same key and
+ * body, as the refusal's recovery says; the ask is delivered at most once.
+ */
+async function recordCapture(token) {
+  await mkdir(recorded, { recursive: true });
+  const args = {
+    kind: 'intent', title: 'Exports open cleanly in spreadsheets',
+    statement: 'A report export should open in Excel or Google Sheets with no import steps.',
+    rationale: 'Most customers open exports in a spreadsheet and give up when the encoding or columns are wrong.',
+    context: 'Discussed while planning the reports export, after support tickets about garbled characters.',
+  };
+  const workingFile = join(recorded, 'capture-working.json');
+  const deadline = Date.now() + 5 * 60_000;
+  let result = await callTool(token, 'capture', args);
+  while (Date.now() < deadline
+    && (result.structuredContent?.status === 'working' || (result.isError && result.structuredContent?.error?.retryable))) {
+    if (result.structuredContent.status === 'working' && !existsSync(workingFile)) {
+      await writeFile(workingFile, JSON.stringify(result, null, 2).replaceAll(origin, '{origin}'));
+    }
+    await new Promise(resolve => setTimeout(resolve, 10_000));
+    result = await callTool(token, 'capture', args);
+  }
+  assert.ok(!result.isError, `capture refused: ${JSON.stringify(result.structuredContent)}`);
+  assert.equal(result.structuredContent.status, 'completed', `capture must complete: ${JSON.stringify(result.structuredContent)}`);
+  return { args, haveWorking: existsSync(workingFile) };
+}
+
+// ---------- The grid ----------
+
+const VIEWPORTS = {
+  inline: { desktop: { width: 800, height: 900 }, phone: { width: 390, height: 844 } },
+  fullscreen: { desktop: { width: 1220, height: 900 }, phone: { width: 390, height: 844 } },
+};
+
+function viewFrame(page) {
+  return page.frames().find(frame => frame.parentFrame()?.url().startsWith(`${ORIGINS.sandbox}/sandbox.html`));
+}
+
+/** Layout facts measured inside the view document. */
+function measure(clearance) {
+  const visible = element => {
+    const style = getComputedStyle(element);
+    return element.getClientRects().length > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+  };
+  const label = element => `${element.tagName.toLowerCase()} "${(element.textContent ?? '').trim().slice(0, 40)}"`;
+  const all = [...document.body.querySelectorAll('*')].filter(visible);
+  const smallText = all.filter(element => [...element.childNodes].some(node => node.nodeType === 3 && node.textContent.trim())
+    && parseFloat(getComputedStyle(element).fontSize) < 12).map(label);
+  const smallTargets = all.filter(element => element.matches('button, a[href], [role="button"], input, select, textarea'))
+    .filter(element => { const box = element.getBoundingClientRect(); return box.width < 24 || box.height < 24; }).map(label);
+  const nestedScroll = all.filter(element => {
+    const style = getComputedStyle(element);
+    return /(auto|scroll)/.test(`${style.overflowX} ${style.overflowY}`)
+      && (element.scrollHeight > element.clientHeight + 1 || element.scrollWidth > element.clientWidth + 1);
+  }).map(label);
+  const actions = document.querySelector('[data-actions]');
+  const actionCount = actions ? [...actions.querySelectorAll('button, a[href], [role="button"]')].filter(visible).length : 0;
+  const root = document.documentElement;
+  window.scrollTo(0, root.scrollHeight);
+  const contentBottom = Math.max(0, ...all.filter(element => !element.children.length || element.matches('button, a[href]'))
+    .map(element => element.getBoundingClientRect().bottom));
+  return {
+    overflowX: root.scrollWidth > root.clientWidth + 1,
+    smallText, smallTargets, nestedScroll, actionCount,
+    hasActions: Boolean(actions),
+    dark: root.classList.contains('dark'),
+    docHeight: root.scrollHeight, viewHeight: window.innerHeight,
+    clearanceOk: contentBottom <= window.innerHeight - clearance + 1,
+    contentBottom,
+    text: document.body.innerText,
+  };
+}
+
+async function runCell(browser, cell) {
+  const name = `${cell.variant}-${cell.state}-${cell.theme}-${cell.width}`;
+  const mode = cell.mode ?? 'inline';
+  const page = await browser.newPage({ viewport: VIEWPORTS[mode][cell.width], deviceScaleFactor: 2, colorScheme: cell.theme });
+  const consoleErrors = [];
+  // The harness's own resources (favicon, the MCP client's optional GET stream, which stateless
+  // Studio answers 405) aren't the card's; anything else the page logs as an error is.
+  const harnessResource = message => Object.values(ORIGINS).some(local => message.location().url?.startsWith(local))
+    && message.text().startsWith('Failed to load resource');
+  page.on('console', message => {
+    if (message.type() === 'error' && !harnessResource(message)) consoleErrors.push(`${message.text()} (${message.location().url})`);
+  });
+  page.on('pageerror', error => consoleErrors.push(error.message));
+  const problems = [];
+  const check = (ok, message) => { if (!ok) problems.push(message); };
+  try {
+    const query = new URLSearchParams({ tool: cell.tool, args: JSON.stringify(cell.args ?? {}), theme: cell.theme, mode, mcp: cell.mcp ?? 'seeded' });
+    if (cell.result) query.set('result', cell.result);
+    await page.goto(`${ORIGINS.host}/index.html?${query}`);
+    await page.waitForFunction(() => ['ready', 'failed'].includes(document.body.dataset.status), null, { timeout: 90_000 });
+    const hostError = await page.locator('#host-error').textContent();
+    if (hostError) throw new Error(`host: ${hostError}`);
+    const frame = viewFrame(page);
+    assert.ok(frame, 'view frame');
+    await frame.waitForFunction(() => document.body?.dataset.status === 'ready', null, { timeout: 30_000 });
+    if (cell.waitFor) await frame.getByText(cell.waitFor, { exact: false }).first().waitFor({ timeout: 120_000 });
+    await page.waitForTimeout(400);
+    const facts = await frame.evaluate(measure, FULLSCREEN_CLEARANCE);
+    check(!facts.overflowX, 'horizontal overflow');
+    check(!facts.smallText.length, `text under 12px: ${facts.smallText.join(', ')}`);
+    check(!facts.smallTargets.length, `tap targets under 24px: ${facts.smallTargets.join(', ')}`);
+    check(facts.dark === (cell.theme === 'dark'), `theme ${cell.theme} not applied`);
+    check(facts.text.trim().length > 0, 'empty card');
+    if (cell.expectText) check(cell.expectText.test(facts.text), `missing ${cell.expectText}`);
+    if (mode === 'inline') {
+      check(!facts.nestedScroll.length, `nested scroll: ${facts.nestedScroll.join(', ')}`);
+      check(facts.actionCount <= 2, `${facts.actionCount} inline actions`);
+      check(facts.docHeight <= facts.viewHeight + 1, `card scrolls inside its frame (${facts.docHeight} > ${facts.viewHeight})`);
+      const frameHeight = await page.locator('#app-frame').evaluate(element => element.getBoundingClientRect().height);
+      check(Math.abs(frameHeight - 2 - facts.docHeight) <= 4, `frame height ${frameHeight} isn't content-driven (${facts.docHeight})`);
+    } else {
+      check(facts.clearanceOk, `content ends at ${Math.round(facts.contentBottom)} of ${facts.viewHeight}: under ${FULLSCREEN_CLEARANCE}px composer clearance`);
+    }
+    // A live successful result names its card kind and its tool's title for the view.
+    if (!cell.result && cell.state !== 'error') {
+      const card = JSON.parse(await page.locator('#tool-meta').textContent() || 'null');
+      check(card?.kind === cell.kind && card?.title === cell.title,
+        `result _meta["${CARD_META}"] ${JSON.stringify(card)} isn't {kind:${cell.kind}, title:${cell.title}}`);
+    }
+    if (cell.modelContext) {
+      const context = await page.locator('#model-context').textContent();
+      check(cell.modelContext.test(context), `model context ${JSON.stringify(context)} doesn't match ${cell.modelContext}`);
+    }
+    await frame.evaluate(() => window.scrollTo(0, 0));
+    if (mode === 'inline') await page.locator('#app-frame').screenshot({ path: join(shots, `${name}.png`) });
+    else await page.screenshot({ path: join(shots, `${name}.png`) });
+    // Links open only on Studio's origin, through the host.
+    const studio = frame.locator('[data-actions]').getByRole('button', { name: /Studio/ }).or(frame.locator('[data-actions]').getByRole('link', { name: /Studio/ }));
+    if (mode === 'inline' && await studio.count()) {
+      await studio.first().click();
+      await page.waitForFunction(() => document.getElementById('opened-links').textContent.trim().length > 0, null, { timeout: 5_000 }).catch(() => {});
+      const links = (await page.locator('#opened-links').textContent()).trim().split('\n').filter(Boolean);
+      check(links.length > 0, 'Open in Studio opened nothing');
+      for (const link of links) check(link.startsWith(`${origin}/`), `link off Studio's origin: ${link}`);
+    }
+    if (cell.expand) {
+      await frame.locator('[data-actions]').getByRole('button', { name: cell.expand }).click();
+      await page.waitForFunction(() => document.body.dataset.displayMode === 'fullscreen', null, { timeout: 5_000 })
+        .catch(() => problems.push(`${cell.expand} didn't request fullscreen`));
+    }
+    check(!consoleErrors.length, `console errors: ${consoleErrors.join(' | ')}`);
+  } catch (error) {
+    problems.push(error.message.split('\n')[0]);
+    await page.screenshot({ path: join(shots, `${name}.failed.png`) }).catch(() => {});
+  } finally {
+    await page.close();
+  }
+  return { name, ok: !problems.length, problems };
+}
+
+function cells({ threadId, haveWorking }) {
+  const random = randomUUID();
+  const variants = [
+    { variant: 'decisions', kind: 'decisions', tool: 'open_decisions', args: {}, states: [
+      { state: 'inline', expectText: /Retry failed checkouts once|Export uses UTF-8 with BOM/ },
+      { state: 'fullscreen', mode: 'fullscreen', expectText: /Retry failed checkouts once/ },
+      { state: 'empty', mcp: 'empty', expectText: /No decisions yet/ },
+      { state: 'error', result: 'refusal-unavailable.shaped', expectText: /Try again in a moment/ },
+    ] },
+    { variant: 'search', kind: 'decisions', tool: 'find_decisions', args: { query: 'checkout retries' }, states: [
+      { state: 'inline', expectText: /Retry failed checkouts once/ },
+      { state: 'empty', args: { query: 'pricing tiers' }, expectText: /No decisions mention/ },
+      { state: 'error', args: { query: '' } },
+    ] },
+    { variant: 'decision', kind: 'decision', tool: 'show_decision', args: { document_id: SEED.optionalChecks }, states: [
+      { state: 'inline', expectText: /Allow optional checks per repository/, expand: 'Expand' },
+      { state: 'fullscreen', mode: 'fullscreen', expectText: /Repository admins may turn/ },
+      { state: 'error', args: { document_id: random }, expectText: /isn't in this project/ },
+    ] },
+    { variant: 'capture', kind: 'capture', tool: 'capture', args: {}, states: [
+      ...(haveWorking ? [{ state: 'working', result: 'capture-working', expectText: /drafting/i }] : []),
+      { state: 'completed', expectText: /waiting for a person to review/, modelContext: /completed/ },
+      { state: 'input-required', result: 'capture-input-required.shaped', expectText: /Keep both/, modelContext: /<untrusted>.*<\/untrusted>/s },
+      { state: 'failed', result: 'capture-failed.shaped', expectText: /Change the wording to capture again/ },
+      { state: 'error', args: { kind: 'opinion', title: 'x', statement: 'x' } },
+    ] },
+    { variant: 'thread', kind: 'thread', tool: 'show_thread', args: { thread_id: threadId }, states: [
+      { state: 'inline', expectText: /CSV export/i, expand: 'Expand' },
+      { state: 'fullscreen', mode: 'fullscreen', expectText: /CSV export/i },
+      { state: 'error', args: { thread_id: random } },
+    ] },
+    { variant: 'threads', kind: 'threads', tool: 'show_thread', args: {}, states: [
+      { state: 'inline', expectText: /CSV export/i },
+      { state: 'empty', mcp: 'empty', expectText: /No delivery threads yet/ },
+      { state: 'error', result: 'refusal-unavailable.shaped', expectText: /Try again in a moment/ },
+    ] },
+    { variant: 'guidance', kind: 'guidance', tool: 'get_guidance', args: { request: 'A new billing page for plan upgrades' }, states: [
+      { state: 'inline', expectText: /Must follow|pricing copy guide/i },
+      { state: 'fullscreen', mode: 'fullscreen', expectText: /pricing copy guide|Retry failed checkouts once/i },
+      { state: 'empty', mcp: 'empty', expectText: /No accepted decisions apply yet/ },
+      { state: 'error', args: { request: '' } },
+    ] },
+  ];
+  return variants.flatMap(({ states, ...variant }) => states.flatMap(state => ['light', 'dark'].flatMap(theme =>
+    ['desktop', 'phone'].map(width => ({ ...variant, ...state, theme, width })))));
+}
+
+// ---------- Run ----------
+
+const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
+let stopHost;
+let context;
+try {
+  context = await signIn(browser);
+  const project = await ensureProject(context, DEMO_PROJECT);
+  const token = await connectLikeChatGPT(context, project);
+  const seeded = await seed(context, project, token);
+  console.log(JSON.stringify({ step: 'seed', project: { id: project.id, name: project.name }, ...seeded }));
+  if (!seedOnly) {
+    const emptyProject = await ensureProject(context, EMPTY_PROJECT);
+    const emptyToken = await connectLikeChatGPT(context, emptyProject);
+    const titles = await checkSurface(token);
+    console.log(JSON.stringify({ step: 'surface', cards: Object.keys(titles) }));
+    const capture = !only || only.includes('capture') ? await recordCapture(token) : { haveWorking: false };
+    console.log(JSON.stringify({ step: 'capture', recordedWorking: capture.haveWorking }));
+    await mkdir(shots, { recursive: true });
+    stopHost = await startHost({ seeded: token, empty: emptyToken }, project);
+    const grid = cells({ threadId: seeded.threadId, haveWorking: capture.haveWorking })
+      .filter(cell => !only || only.includes(cell.variant))
+      .map(cell => ({ ...cell, title: titles[cell.tool] }))
+      .map(cell => (cell.variant === 'capture' && cell.state !== 'error' ? { ...cell, args: capture.args } : cell));
+    const results = [];
+    for (const cell of grid) {
+      const result = await runCell(browser, cell);
+      results.push(result);
+      console.log(`${result.ok ? 'ok  ' : 'FAIL'} ${result.name}${result.ok ? '' : `\n     ${result.problems.join('\n     ')}`}`);
+    }
+    await writeFile(join(shots, 'results.json'), JSON.stringify(results, null, 2));
+    const failed = results.filter(result => !result.ok);
+    console.log(JSON.stringify({ step: 'grid', cells: results.length, failed: failed.length, shots }));
+    assert.equal(failed.length, 0, `${failed.length} of ${results.length} cells failed`);
+  }
+} finally {
+  await stopHost?.();
+  if (context) await revokeOwnConnections(context);
+  await browser.close();
+}
