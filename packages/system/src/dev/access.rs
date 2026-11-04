@@ -74,6 +74,10 @@ pub fn write_config(layout: &Layout, minion_image: &str, workspace_image: &str) 
         "admin_client_key_file": tls.join("operator/tls.key"),
     });
     add_project_placements(layout, &mut config)?;
+    // The local thread image is an image ID, so no snapshot prefix derives from it.
+    if let Ok(registry) = env::var("SUPABUILD_SNAPSHOT_REGISTRY") {
+        config["snapshot_registry"] = json!(registry);
+    }
     private_file(
         &layout.path("access.json"),
         &serde_json::to_vec_pretty(&config)?,

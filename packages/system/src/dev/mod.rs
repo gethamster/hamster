@@ -28,6 +28,8 @@ set SUPABUILD_ADAM_DIR to build against a local Adam checkout instead.
 Credentials come from a gitignored .env there; see .env.example.
 SUPABUILD_DEV_SLOT=N (1-9) runs another stack beside the default one (slot 0):
 its ports are shifted by N*1000 and its names end in -N.
+SUPABUILD_SNAPSHOT_REGISTRY=<registry/path> lets sandbox access serve
+Studio-recorded project snapshots pushed below it (the local thread image has no registry).
   cargo dev [up] [--no-open]   Build and run everything; Ctrl-C stops it
   cargo dev login [--teammate] Print how to sign in (seeded account or a two-minute link)
   cargo dev snapshot <project-uuid> <repo-path> [--allow-dirty] [--push <registry/repository>]
