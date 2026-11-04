@@ -2478,6 +2478,29 @@ CREATE TABLE public.sandbox_access_bindings (
 );
 
 --
+-- Name: source_merged_revisions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.source_merged_revisions (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    project_id uuid NOT NULL,
+    provider text NOT NULL,
+    repository_id text NOT NULL,
+    branch_ref text NOT NULL,
+    commit_sha text NOT NULL,
+    tree_sha text NOT NULL,
+    approval_reference text NOT NULL,
+    merged_at timestamp with time zone NOT NULL,
+    observed_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT source_merged_revisions_approval_reference_check CHECK (((length(approval_reference) >= 1) AND (length(approval_reference) <= 1024))),
+    CONSTRAINT source_merged_revisions_branch_ref_check CHECK (((branch_ref ~~ 'refs/heads/%'::text) AND ((length(branch_ref) >= 12) AND (length(branch_ref) <= 266)))),
+    CONSTRAINT source_merged_revisions_commit_sha_check CHECK ((commit_sha ~ '^([0-9a-f]{40}|[0-9a-f]{64})$'::text)),
+    CONSTRAINT source_merged_revisions_provider_check CHECK ((provider = ANY (ARRAY['github'::text, 'our_git'::text]))),
+    CONSTRAINT source_merged_revisions_repository_id_check CHECK (((length(repository_id) >= 1) AND (length(repository_id) <= 256))),
+    CONSTRAINT source_merged_revisions_tree_sha_check CHECK ((tree_sha ~ '^([0-9a-f]{40}|[0-9a-f]{64})$'::text))
+);
+
+--
 -- Name: team_code_checkpoint_parts; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4197,6 +4220,20 @@ ALTER TABLE ONLY public.sandbox_access_bindings
     ADD CONSTRAINT sandbox_access_bindings_pkey PRIMARY KEY (tenant_id, sandbox_ref);
 
 --
+-- Name: source_merged_revisions source_merged_revisions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_merged_revisions
+    ADD CONSTRAINT source_merged_revisions_pkey PRIMARY KEY (id);
+
+--
+-- Name: source_merged_revisions source_merged_revisions_project_id_provider_repository_id_b_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_merged_revisions
+    ADD CONSTRAINT source_merged_revisions_project_id_provider_repository_id_b_key UNIQUE (project_id, provider, repository_id, branch_ref, commit_sha);
+
+--
 -- Name: team_code_checkpoint_parts team_code_checkpoint_parts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4818,6 +4855,12 @@ CREATE INDEX resources_project_kind ON public.resources USING btree (org_id, pro
 --
 
 CREATE UNIQUE INDEX routine_source_event_identity ON public.intelligence_routine_occurrences USING btree (routine_id, source_event_id) WHERE (source_event_id IS NOT NULL);
+
+--
+-- Name: source_merged_revision_history; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX source_merged_revision_history ON public.source_merged_revisions USING btree (project_id, observed_at DESC);
 
 --
 -- Name: team_code_checkpoints_latest; Type: INDEX; Schema: public; Owner: -
@@ -6775,6 +6818,13 @@ ALTER TABLE ONLY public.sandbox_access_bindings
 
 ALTER TABLE ONLY public.sandbox_access_bindings
     ADD CONSTRAINT sandbox_access_bindings_org_id_resource_id_fkey FOREIGN KEY (org_id, resource_id) REFERENCES public.resources(org_id, id);
+
+--
+-- Name: source_merged_revisions source_merged_revisions_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_merged_revisions
+    ADD CONSTRAINT source_merged_revisions_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
 
 --
 -- Name: team_code_checkpoint_parts team_code_checkpoint_parts_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
