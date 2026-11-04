@@ -18,9 +18,7 @@ function artifact(t, kind, title, body, revision, at, index) {
     body,
     revision,
     at,
-    producer: ["brief", "criteria", "plan"].includes(kind)
-      ? "Discovery"
-      : "Delivery",
+    producer: "Delivery",
   };
 }
 export function recordTransition(previous, next, action, actor) {
@@ -39,20 +37,6 @@ export function recordTransition(previous, next, action, actor) {
       ],
     };
   };
-  if (action === "build")
-    addArtifacts([
-      ...(!r.artifacts.some(a => a.kind === "brief") ? [["brief", "Agreed brief", next.brief]] : []),
-      [
-        "criteria",
-        "Acceptance criteria",
-        `Outcome: ${next.brief}\n\n• Complete the primary interaction without leaving the prototype.\n• Handle empty input without losing existing work.\n• Review the result with the thread owner.\n\nIllustrative criteria; Discovery is simulated.`,
-      ],
-      [
-        "plan",
-        "Delivery plan",
-        "1. Build the smallest interactive slice.\n2. Exercise the primary and empty-input paths.\n3. Collect feedback on a revision-specific preview.\n4. Request approval before a demo release.",
-      ],
-    ]);
   if (
     action === "complete" ||
     (action === "message" && ["prototype", "review"].includes(previous.phase))
@@ -249,6 +233,7 @@ export function validRecords(t) {
     !r.artifacts.every(
       (a) =>
         text(a.body) &&
+        // brief, criteria and plan are retired types kept readable in saved demo threads.
         ["brief", "criteria", "plan", "implementation", "evidence"].includes(
           a.kind,
         ) &&

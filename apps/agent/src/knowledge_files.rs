@@ -19,6 +19,9 @@ const STATE: &str = "/workspace/knowledge-copy.json";
 const PUBLISHED: &str = "/workspace/knowledge/published";
 const DRAFTS: &str = "/workspace/knowledge/drafts";
 const MAP: &str = "/workspace/knowledge/MAP.md";
+/// Studio's limits for one published revision; drafts are refused before they exceed them.
+const MAX_FILES: usize = 2048;
+const MAX_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Input {
@@ -161,12 +164,16 @@ async fn materialize(sandbox: &dyn RuntimeSandboxSession, shared: &Value) -> any
          | Path | Type | Status | Applies to | Title |\n| --- | --- | --- | --- | --- |\n"
     );
     let mut rows = Vec::new();
+    let mut vocabulary = Vec::new();
     for file in &files {
         sandbox
             .write_text_file(&format!("{PUBLISHED}/{}", file.path), file.content.clone())
             .await
             .map_err(|e| anyhow::anyhow!(e.to_string()))?;
         let meta = frontmatter(&file.content);
+        if let Some(row) = term_row(&file.path, &file.content) {
+            vocabulary.push(row);
+        }
         rows.push(format!(
             "| published/{} | {} | {} | {} | {} |",
             file.path,
@@ -179,6 +186,15 @@ async fn materialize(sandbox: &dyn RuntimeSandboxSession, shared: &Value) -> any
     rows.sort();
     map.push_str(&rows.join("\n"));
     map.push('\n');
+    if !vocabulary.is_empty() {
+        vocabulary.sort();
+        map.push_str(
+            "\n## Vocabulary\n\nThe project's own names. Use the term, never an avoided name; \
+             an alias means the same thing.\n\n| Term | Also called | Never say | Status | Path |\n| --- | --- | --- | --- | --- |\n",
+        );
+        map.push_str(&vocabulary.join("\n"));
+        map.push('\n');
+    }
     sandbox
         .write_text_file(MAP, map)
         .await
@@ -189,29 +205,92 @@ async fn materialize(sandbox: &dyn RuntimeSandboxSession, shared: &Value) -> any
         .map_err(|e| anyhow::anyhow!(e.to_string()))
 }
 
-/// Top-level frontmatter values and the Supabuild extension's, flattened.
+/// Top-level frontmatter values and the Supabuild extension's, flattened. Lists join
+/// with commas so list-valued `applies_to` and aliases tabulate; folded and block text
+/// is left out of the map.
 fn frontmatter(content: &str) -> BTreeMap<String, String> {
     let mut found = BTreeMap::new();
-    let Some(rest) = content
-        .replace("\r\n", "\n")
-        .strip_prefix("---\n")
-        .map(str::to_owned)
-    else {
+    let normalized = content.replace("\r\n", "\n");
+    let Some(rest) = normalized.strip_prefix("---\n") else {
         return found;
     };
     let Some((yaml, _)) = rest.split_once("\n---") else {
         return found;
     };
-    for line in yaml.lines() {
-        let trimmed = line.trim_start();
-        if let Some((key, value)) = trimmed.split_once(':') {
-            let value = value.trim().trim_matches(['"', '\'']);
-            if !value.is_empty() && !value.starts_with(['>', '|']) && !found.contains_key(key) {
-                found.insert(key.to_owned(), value.replace('|', "/").to_owned());
-            }
+    let Ok(serde_yaml::Value::Mapping(root)) = serde_yaml::from_str::<serde_yaml::Value>(yaml)
+    else {
+        return found;
+    };
+    let mut add = |key: &serde_yaml::Value, value: &serde_yaml::Value| {
+        let Some(key) = key.as_str() else { return };
+        let text = match value {
+            serde_yaml::Value::String(s) if !s.contains('\n') => s.trim().to_owned(),
+            serde_yaml::Value::Number(n) => n.to_string(),
+            serde_yaml::Value::Bool(b) => b.to_string(),
+            serde_yaml::Value::Sequence(items) => items
+                .iter()
+                .filter_map(|i| i.as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+                .join(", "),
+            _ => return,
+        };
+        if !text.is_empty() && !found.contains_key(key) {
+            found.insert(key.to_owned(), text.replace('|', "/"));
+        }
+    };
+    for (key, value) in &root {
+        add(key, value);
+    }
+    if let Some(serde_yaml::Value::Mapping(extension)) = root.get("supabuild") {
+        for (key, value) in extension {
+            add(key, value);
         }
     }
     found
+}
+
+/// One vocabulary row for a `type: term` file: preferred name, aliases, avoided names.
+fn term_row(path: &str, content: &str) -> Option<String> {
+    let normalized = content.replace("\r\n", "\n");
+    let (yaml, _) = normalized.strip_prefix("---\n")?.split_once("\n---")?;
+    let root: serde_yaml::Value = serde_yaml::from_str(yaml).ok()?;
+    if !root["type"].as_str()?.eq_ignore_ascii_case("term") {
+        return None;
+    }
+    let extension = &root["supabuild"];
+    let term = &extension["term"];
+    let names = |value: &serde_yaml::Value| {
+        value
+            .as_sequence()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().or_else(|| v["name"].as_str()))
+            .map(|n| n.replace('|', "/"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    Some(format!(
+        "| {} | {} | {} | {} | published/{path} |",
+        term["preferred"].as_str()?.replace('|', "/"),
+        names(&term["aliases"]),
+        names(&term["avoid"]),
+        extension["status"].as_str().unwrap_or("reference"),
+    ))
+}
+
+/// Files a checkpoint changes or adds, and the stable IDs it removes, against its base.
+fn delta(base: &[File], local: &[File]) -> (Vec<File>, Vec<uuid::Uuid>) {
+    let changed = local
+        .iter()
+        .filter(|f| !base.contains(f))
+        .cloned()
+        .collect();
+    let removed = base
+        .iter()
+        .filter(|b| !local.iter().any(|f| f.id == b.id))
+        .map(|b| b.id)
+        .collect();
+    (changed, removed)
 }
 
 /// Rebuild the draft list from disk. A file keeps its stable ID through its
@@ -718,7 +797,7 @@ pub async fn execute(
             );
             copy.checkpoint = None;
             let local = file_path(&path)?;
-            ensure!(content.len() <= 1024 * 1024, "File exceeds snapshot limit");
+            ensure!(content.len() <= MAX_BYTES, "File exceeds snapshot limit");
             ensure!(
                 !copy.files.iter().any(|f| f.path == path && f.id != id),
                 "Path belongs to another file"
@@ -738,8 +817,8 @@ pub async fn execute(
                 });
             }
             ensure!(
-                copy.files.len() <= 128
-                    && copy.files.iter().map(|f| f.content.len()).sum::<usize>() <= 1024 * 1024,
+                copy.files.len() <= MAX_FILES
+                    && copy.files.iter().map(|f| f.content.len()).sum::<usize>() <= MAX_BYTES,
                 "Snapshot limit exceeded"
             );
             sandbox
@@ -768,7 +847,22 @@ pub async fn execute(
                 );
                 pending.request.clone()
             } else {
-                let request = json!({"operationId":operation_id,"expectedRevision":copy.revision,"files":copy.files});
+                // Against a published base, send only what changed; Studio keeps the rest.
+                let request = match &copy.revision {
+                    Some(revision) => {
+                        let base: Vec<File> = serde_json::from_value(
+                            client
+                                .execute("knowledge.read", json!({"revision":revision}))
+                                .await?["files"]
+                                .clone(),
+                        )?;
+                        let (changed, removed) = delta(&base, &copy.files);
+                        json!({"operationId":operation_id,"expectedRevision":revision,"changed":changed,"removed":removed})
+                    }
+                    None => {
+                        json!({"operationId":operation_id,"expectedRevision":null,"files":copy.files})
+                    }
+                };
                 copy.checkpoint = Some(Checkpoint {
                     operation_id,
                     request: request.clone(),
@@ -910,7 +1004,8 @@ fn merge_files(base: &[File], local: &[File], shared: &[File]) -> anyhow::Result
         }
     }
     ensure!(
-        merged.len() <= 128 && merged.iter().map(|f| f.content.len()).sum::<usize>() <= 1024 * 1024,
+        merged.len() <= MAX_FILES
+            && merged.iter().map(|f| f.content.len()).sum::<usize>() <= MAX_BYTES,
         "Merged snapshot exceeds limits"
     );
     Ok(merged)
@@ -951,6 +1046,11 @@ pub struct ContextRequest {
     /// Their constrained_by/depends_on links become required guidance.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub seeds: Vec<String>,
+    /// Phrases the request uses for business concepts, as the person wrote them.
+    /// The result's coverage says which the project vocabulary resolves, which are
+    /// avoided names, which are ambiguous and which are new.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terms: Vec<String>,
 }
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -966,6 +1066,16 @@ pub struct Complete {
     /// Operation IDs of passing system_validation_run records. Validation is
     /// what the runtime recorded, never a description written here.
     pub validation_runs: Vec<String>,
+    /// Names this delivery had to invent for concepts the project vocabulary lacks, each
+    /// with what it means; System learns from them. Never write vocabulary files yourself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub new_terms: Vec<NewTerm>,
+}
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NewTerm {
+    pub name: String,
+    pub meaning: String,
 }
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -984,11 +1094,40 @@ mod tests {
         assert_eq!(meta["title"], "Keep checks");
         assert_eq!(meta["status"], "accepted");
         assert_eq!(meta["applies_to"], "reviewer-settings");
-        assert!(
-            !meta.contains_key("rationale"),
-            "folded scalars are not tabulated"
-        );
+        // A one-line folded scalar parses to its text; the map tabulates only known columns.
+        assert_eq!(meta["rationale"], "long");
         assert!(frontmatter("no frontmatter").is_empty());
+        let listed = frontmatter(
+            "---\ntype: decision\ntitle: Lists\nsupabuild:\n  applies_to:\n    - releases\n    - cohorts\n---\n",
+        );
+        assert_eq!(listed["applies_to"], "releases, cohorts");
+    }
+    #[test]
+    fn the_map_lists_terms_with_their_aliases_and_avoided_names() {
+        let row = term_row(
+            "vocabulary/cohort.md",
+            "---\ntype: term\ntitle: Release cohort\nsupabuild:\n  status: accepted\n  term:\n    preferred: Release cohort\n    aliases: [cohort]\n    avoid:\n      - {name: tenant group, reason: retired}\n    definition: A set.\n---\n",
+        );
+        assert_eq!(
+            row.as_deref(),
+            Some(
+                "| Release cohort | cohort | tenant group | accepted | published/vocabulary/cohort.md |"
+            )
+        );
+        assert_eq!(term_row("notes/a.md", "---\ntype: note\n---\n"), None);
+    }
+    #[test]
+    fn a_checkpoint_delta_names_only_changed_and_removed_files() {
+        let file = |id: u128, content: &str| File {
+            id: uuid::Uuid::from_u128(id),
+            path: format!("notes/{id}.md"),
+            content: content.into(),
+        };
+        let base = [file(1, "a"), file(2, "b"), file(3, "c")];
+        let local = [file(1, "a"), file(2, "b2"), file(4, "d")];
+        let (changed, removed) = delta(&base, &local);
+        assert_eq!(changed, vec![file(2, "b2"), file(4, "d")]);
+        assert_eq!(removed, vec![uuid::Uuid::from_u128(3)]);
     }
     #[test]
     fn drafts_and_published_trees_are_separate_paths() {

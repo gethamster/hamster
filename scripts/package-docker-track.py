@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Verify component archives in existing Docker images and generate target metadata.
+"""Verify Docker target metadata that is already published.
 
-This does not build, pull, publish, or change running installations. Inspection
-uses temporary stopped containers, removed after reading their files.
+docker-linux-arm64 is no longer a System release target. `validate_metadata`
+still checks the docker target listed in the signed catalog. The command-line
+entry point refuses to write new target metadata. Inspection helpers remain for
+that verification and do not build, pull, publish, or change an installation.
 """
-import argparse
 import copy
 import track_catalog
 import hashlib
@@ -455,21 +456,10 @@ class DockerFiles:
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    for argument in ('manifest', 'distribution', 'placements', 'archives', 'output'):
-        parser.add_argument('--' + argument, type=Path, required=True)
-    parser.add_argument('--track', default='developer-preview')
-    parser.add_argument('--target', default='docker-linux-arm64')
-    args = parser.parse_args()
-    require(not args.output.exists(), 'refusing to overwrite existing target metadata')
-    distribution = load(args.distribution)
-    with DockerFiles(distribution['images'].values()) as files:
-        result = generate(track_catalog.resolve(load(args.manifest)), args.track, args.target, distribution,
-                          load(args.placements), args.archives, files, files.tree)
-    with args.output.open('xb') as output:
-        output.write(encode(result))
-    print(json.dumps({'target': args.target, 'sha256': hashlib.sha256(encode(result)).hexdigest(),
-                      'bytes': len(encode(result)), 'built': False, 'published': False}))
+    raise SystemExit(
+        'docker-linux-arm64 is no longer a System release target. '
+        'This module still verifies Docker metadata already published in the signed catalog.'
+    )
 
 
 if __name__ == '__main__':

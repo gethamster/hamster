@@ -309,14 +309,5 @@ fn validated(bytes: &[u8]) -> Result<Target> {
     Ok(value)
 }
 
-/// Packaging changes must not take the configuration-only reconciliation path.
-pub(super) fn unchanged(state: &Path, manifest: &Value) -> Result<bool> {
-    let receipt = super::release::read_private_json(&state.join("installation.json"))?;
-    Ok(match manifest.get(RECEIPT_KEY) {
-        Some(expected) => receipt["manifest"][RECEIPT_KEY] == *expected,
-        None => receipt["manifest"][RECEIPT_KEY].is_null(),
-    })
-}
-
 #[cfg(test)]
 mod tests;

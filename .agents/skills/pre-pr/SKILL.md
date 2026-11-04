@@ -3,8 +3,8 @@ name: pre-pr
 description: >-
   Use before opening or updating a pull request in this repository, and before
   pushing a branch meant for one. Check the branch against the latest main,
-  keep Studio schema changes to exactly one migration per pull request, and run
-  the migration guard, schema snapshot and affected checks.
+  keep Studio schema changes to at most one migration per pull request, and
+  select migration checks only for SQL changes, reusing existing verification.
 metadata:
   audience: "contributors"
 ---
@@ -42,20 +42,27 @@ git diff --name-only --diff-filter=A origin/main...HEAD -- \
   renumber before opening if another branch already claims it.
 - Edit only your own unmerged migration; never change a merged one.
 
-## 3. Migration gates
+## 3. Migration checks for SQL changes
 
-With an isolated scratch PostgreSQL 17 (`TEST_DATABASE_URL`) and squawk-cli 2.61.0:
+When the pull request changes Studio migration SQL, verify it with the existing
+migration guard and schema snapshot checks. Reuse applicable current-head CI
+evidence; opening or updating a pull request does not require repeating it locally.
+When local verification is needed, use isolated PostgreSQL 17
+(`TEST_DATABASE_URL`) and squawk-cli 2.61.0:
 
 ```sh
-python3 -I apps/studio/scripts/migrations.py snapshot --write   # commit schema.sql
+python3 -I apps/studio/scripts/migrations.py snapshot --write   # update schema.sql if changed
 python3 -I apps/studio/scripts/migrations.py guard --base origin/main --squawk "$(command -v squawk)"
 ```
 
-Both must pass, and `schema.sql` must be committed in the same pull request.
+Both must pass for the SQL change. Commit `schema.sql` only if the schema changes.
+Changes without migration SQL do not require these commands or a schema rewrite.
 
 ## 4. Affected checks
 
-Run the changed components' existing checks (see the root `AGENTS.md`), for a
-Studio schema or server change at least `apps/studio/scripts/check.sh --database`
-against isolated PostgreSQL and S3. Record any failure that also occurs on main
-as pre-existing instead of hiding it.
+Select the affected behavior's existing checks from the root `AGENTS.md` and CI,
+following shared verified-delivery guidance. Use
+`apps/studio/scripts/check.sh --database` when database behavior needs verification,
+reusing valid results.
+Do not provision PostgreSQL or S3 for an unrelated change. Record any failure
+that also occurs on main as pre-existing instead of hiding it.

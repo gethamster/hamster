@@ -2576,6 +2576,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "system-product-inventory"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "system-provider-library"
 version = "0.1.0"
 dependencies = [

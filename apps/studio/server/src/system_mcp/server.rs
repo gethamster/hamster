@@ -42,6 +42,8 @@ pub const INSTRUCTIONS: &str = concat!(
     "- search knowledge?q=<words>; search knowledge/context, body = a feature request: the guidance it must follow\n",
     "- read knowledge[?type=<type>,<type>&standing=<standing>]: filter by one of your team's types (read / lists them), e.g. ?type=decision for a team that writes decision documents; read knowledge/<documentId>; read knowledge/<document path>; read knowledge/<documentId>/links\n",
     "- create knowledge/<document path>?key=<key>, body = a whole new OKF document: published as written, at once; change existing documents through discovery\n\n",
+    "vocabulary (your team's own names for its concepts; use the preferred name, never an avoided one):\n",
+    "- read vocabulary; search vocabulary?q=<text>: the terms the text names; read vocabulary/<termId>\n\n",
     "memory (your own private facts; only you see them):\n",
     "- read memory; search memory?q=<words>\n",
     "- create memory?key=<key>, body = a fact the person told you; update memory/<factId>?key=<key>&version=<n>, body = the correction; delete memory/<factId>?key=<key>&version=<n> forgets it\n\n",

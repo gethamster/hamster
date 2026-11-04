@@ -109,7 +109,14 @@ class MirrorPlanTests(unittest.TestCase):
             install.write_text("script")
             plan = mirror.release_plan(catalog, b"catalog", b"signature", key, install)
         releases = {name: value for name, value in plan.items() if name.startswith("releases/")}
-        self.assertGreater(len(releases), 100)
+        expected = {(entry["release_id"], source["uri"])
+                    for entry in catalog["tracks"].values()
+                    for source in [target["manifest"] for target in entry["targets"].values()]
+                    + [artifact for component in entry["components"].values()
+                       for artifact in component["artifacts"].values()]
+                    if urllib_scheme(source["uri"]) != "oci"}
+        self.assertEqual({(name.split("/")[1], value["source_uri"])
+                          for name, value in releases.items()}, expected)
         self.assertFalse(any(value["source_uri"].startswith("oci://") for value in releases.values()))
         self.assertTrue({urllib_scheme(value["source_uri"]) for value in releases.values()} <= {"gs", "https"})
 

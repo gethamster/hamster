@@ -325,6 +325,12 @@ selection never silently falls back.
 
 ## Docker component packaging
 
+`docker-linux-arm64` is no longer a release target. New candidates cover the
+native Mac, native Linux, Kubernetes, and standalone targets. The signed catalog
+keeps the docker target already published there until the next publication omits
+it; this repository does not edit that catalog. `scripts/package-docker-track.py`
+still verifies that published metadata and refuses to write a new docker target.
+
 Docker target metadata v2 retains the complete v1 distribution under
 `distribution` and adds a `components` map. Each component repeats the exact
 root version, source commit, and archive identity, then binds verified files or
@@ -336,12 +342,11 @@ Several components can share an aggregate image without sharing a version.
 The embedded Studio and Agent application records must name the same source
 commits as the selected root components; their execution profiles remain intact.
 
-`scripts/package-docker-track.py` generates this metadata from the root manifest,
-existing distribution, placement map, and immutable component archives. It checks
-every image identity before creating temporary stopped inspection containers,
-verifies all declared file bytes, and removes its inspection containers. It does
-not build, pull, publish, or change an installation. The owning publisher must
-still qualify and sign the generated target through the normal release flow.
+The metadata binds the root manifest, the existing distribution, a placement map,
+and immutable component archives. Verification checks every image identity,
+declared file bytes, and inspection containers, then removes those containers.
+It does not build, pull, publish, or change an installation. New releases do not
+generate this target.
 
 The placement input maps component IDs to image keys and relative paths, for
 example `{"signals":[{"image":"local/core/signals","paths":{"bin/signals":"usr/local/bin/signals"}}]}`.
@@ -355,10 +360,10 @@ directories normalize to mode 0755; the placement root itself is excluded.
 Each placement names either files or one tree. A component may bind its complete
 tree and a separate live executable, provided their image paths do not overlap
 any claimed files or directories.
-Pass it with `--placements`, the root policy with `--manifest`, the existing full
-distribution with `--distribution`, and its immutable archives with `--archives`.
-`--output` must name a new file. Component versions are copied from the root;
-the legacy distribution version continues to identify its existing bundle files.
+Published metadata copied component versions from the root. The legacy
+distribution version continues to identify its existing bundle files. The
+command that wrote a new file from `--placements`, `--manifest`, `--distribution`,
+and `--archives` now refuses.
 
 New readers retain v1 support. Deploy the new reader through existing update
 paths before publishing v2 metadata; old readers cannot consume v2. V2 uses the
@@ -376,8 +381,6 @@ release versions remain available for reader migration. The installer CLI may be
 newer than the selected System helper without replacing that service component.
 
 ## Existing native reader migration
-
-The migration generator requires Python 3.11 or newer.
 
 For an existing installation whose reader cannot accept a newer service topology,
 use the current verified installer CLI to upgrade the reader first:
@@ -404,72 +407,6 @@ component versions. Retry the same command after an interrupted reader activatio
 its journal prevents a competing reader operation or application update from
 replacing the unfinished operation. Existing pause and manual-update settings are
 preserved, so installing a reader alone does not resume automatic updates.
-
-Where the installed helper's service consumers remain compatible, an existing
-Mac installation can also receive a helper-only update through the
-schema-1 signed native release format before it reads track metadata. Prepare
-that release with `scripts/native-reader-bridge.py`, using the verified installed
-release's envelope and catalog plus the new helper's owning build receipt. The
-generator preserves other component pins, private configuration references,
-authored-agent identity, and data paths. Use the independent reader command above
-when moving across service retirement; the older reader must not be asked to
-apply the new service topology before its own upgrade. The generator writes an unsigned payload
-for the existing release authority to verify and sign; it does not publish or
-install anything. When using the component builder's `build.json`, supply its
-owning source checkout through `--helper-source` to verify the recorded source tree.
-
-Publish this migration artifact as a **prerelease**, without changing GitHub's
-Latest release or publishing a new standalone CLI, installer metadata, or fresh
-installation entrypoint. Native default discovery excludes prereleases;
-`make_latest=false` alone is insufficient because native discovery has its own
-release selection. The bridge is an explicit update for an existing installation,
-not the default full-system release.
-
-After the old reader's update path and the new reader's installed-state path
-have passed qualification, the installation owner can select the exact bridge:
-
-```sh
-system update --plan --version BRIDGE_RELEASE --state-dir EXISTING_NATIVE_STATE
-system update --version BRIDGE_RELEASE --state-dir EXISTING_NATIVE_STATE
-system update --status --state-dir EXISTING_NATIVE_STATE
-```
-
-Retain the installation's `--scope standalone` when applicable. An authenticated
-offline mirror can add `--release-dir ABSOLUTE_MIRROR`; it must contain the same
-signed release and immutable artifacts. Existing pause, manual-update, and pin
-choices remain in force. The qualification must show that only the helper and
-its affected service change, and that the new reader accepts the resulting
-historical installed state. It must not bypass an authored-owner migration or
-weaken the identity requirements of a fresh installation.
-
-Publish the new fresh installer and the complete identity-capable native catalog
-together only after that combination is qualified. Do not advertise the bridge
-as a fresh-install target or use its presence as proof that every installation
-has adopted the new reader. Reader inventory and successful migration receipts
-remain prerequisites for publishing formats those installations cannot yet read.
-
-Managed Linux hosts with the older native reader use their existing GCS update
-transport. The same generator accepts the verified `linux-x86_64` schema-1
-baseline and a Linux helper receipt. It preserves the complete catalog, every
-other component pin, the authored owner, and the existing image pin. Its unsigned
-`manifest.payload.json` is signed through the existing System release authority
-and published at `releases/BRIDGE_RELEASE/manifest.json` with its catalog and
-helper archive. Do not change the shared `channels/stable.json` or
-`channels/candidate.json`, rebuild a VM image, or add credentials for this step.
-
-The existing host's administrator uses the explicit release path, first reviewing
-the plan and then applying the approved migration:
-
-```sh
-sudo system update --plan --version BRIDGE_RELEASE --host-config /etc/system/host.json
-sudo system update --version BRIDGE_RELEASE --host-config /etc/system/host.json
-sudo system update --status --host-config /etc/system/host.json
-```
-
-This path uses the host's existing attached identity and signature trust. Pins
-still require explicit migration. A new VM bootstrap containing the new reader
-does not update an existing host, and a non-GCE Linux installation must have its
-actual supported transport established rather than receive invented credentials.
 
 ## Feature defaults
 
@@ -782,8 +719,8 @@ Introducing a target requires its exact immutable metadata and artifacts before
 it can be selected. Installation and update checks remain adapter-specific;
 missing artifacts or an incompatible forward update hold the installation.
 
-Metadata coverage alone does not establish runtime health. All five targets need
-artifact and configuration verification; live public-URL qualification uses the
+Metadata coverage alone does not establish runtime health. A new release's four
+targets need artifact and configuration verification; live public-URL qualification uses the
 production tenant profile and the enrolled cohorts above. A release remains
 incomplete until early qualification and verified cleanup succeed.
 

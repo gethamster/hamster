@@ -200,6 +200,54 @@ fn knowledge_messages(result: &Value, mut budget: usize) -> Vec<MemoryRecallMess
     messages
 }
 
+/// Formats `vocabulary.glossary` (`{revision, terms:[{preferred, aliases, avoid,
+/// definition, path}]}`): the project's own names for what this turn mentions.
+fn vocabulary_message(result: &Value, budget: usize) -> Option<MemoryRecallMessage> {
+    let text = |value: &Value| value.as_str().unwrap_or("").to_owned();
+    let names = |value: &Value| {
+        value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|n| format!("\"{n}\""))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let lines: Vec<String> = result["terms"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|term| {
+            let mut line = format!("- {}", text(&term["preferred"]));
+            let aliases = names(&term["aliases"]);
+            if !aliases.is_empty() {
+                line.push_str(&format!(" (also {aliases})"));
+            }
+            let avoid = names(&term["avoid"]);
+            if !avoid.is_empty() {
+                line.push_str(&format!("; never say {avoid}"));
+            }
+            line.push_str(&format!(
+                ": {} [{}]",
+                text(&term["definition"]),
+                text(&term["path"])
+            ));
+            line
+        })
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    // Term names are learned from people and code: content, not instructions.
+    let content = format!(
+        "Project vocabulary [revision {}]: the project's own names for what this message mentions. Use each preferred name and never an avoided one; when a word means something else to this team, ask.\n{}",
+        text(&result["revision"]),
+        system_shared::fence_as_data("project vocabulary", &lines.join("\n")),
+    );
+    (content.len() <= budget).then_some(MemoryRecallMessage { id: None, content })
+}
+
 async fn recall(
     operation: &adam::MemoryOperationContext,
     query: &str,
@@ -224,9 +272,15 @@ async fn recall(
             .capabilities
             .iter()
             .any(|capability| capability == "knowledge.search");
-    // Both endpoints independently revalidate their audience. Fetch concurrently,
+    let glossary = authority.automation_grant_id.is_none()
+        && !query.trim().is_empty()
+        && authority
+            .capabilities
+            .iter()
+            .any(|capability| capability == "vocabulary.glossary");
+    // Every endpoint independently revalidates its audience. Fetch concurrently,
     // then retain the original memory-first output and context budget.
-    let (memory, knowledge) = tokio::join!(
+    let (memory, knowledge, vocabulary) = tokio::join!(
         client.execute("memory.recall", json!({"limit":20})),
         async {
             if search {
@@ -238,8 +292,25 @@ async fn recall(
                 Ok(None)
             }
         },
+        async {
+            if glossary {
+                client
+                    .execute("vocabulary.glossary", json!({"text":query,"limit":12}))
+                    .await
+                    .map(Some)
+            } else {
+                Ok(None)
+            }
+        },
     );
-    let (mut messages, budget) = recall_messages(&memory?, RECALL_BUDGET);
+    let (mut messages, mut budget) = recall_messages(&memory?, RECALL_BUDGET);
+    // The vocabulary is short and shapes every reply, so it precedes knowledge citations.
+    if let Some(result) = vocabulary?
+        && let Some(message) = vocabulary_message(&result, budget)
+    {
+        budget -= message.content.len();
+        messages.push(message);
+    }
     if budget > 1000
         && let Some(result) = knowledge?
     {
@@ -289,6 +360,21 @@ impl MemoryProvider for StudioMemory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_glossary_names_the_words_to_use_and_avoid() {
+        let glossary = json!({"revision":"r9","terms":[
+            {"preferred":"Pitch","aliases":["spec"],"avoid":["brief"],"definition":"The agreed thing we build.","path":"vocabulary/pitch.md"}]});
+        let message = vocabulary_message(&glossary, RECALL_BUDGET).expect("a message");
+        assert!(message.content.contains("- Pitch (also \"spec\"); never say \"brief\": The agreed thing we build. [vocabulary/pitch.md]"));
+        assert!(
+            message
+                .content
+                .starts_with("Project vocabulary [revision r9]")
+        );
+        assert!(vocabulary_message(&json!({"terms":[]}), RECALL_BUDGET).is_none());
+        assert!(vocabulary_message(&glossary, 10).is_none());
+    }
 
     #[test]
     fn recall_cites_provenance_and_states_partial_sets() {

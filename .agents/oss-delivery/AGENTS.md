@@ -49,13 +49,16 @@ decide pass or fail, and ship. Do not turn a bounded fix into speculative
 engineering, permanent test infrastructure, or repeated review loops. Honor
 narrower requests and existing protections; do not ask again for granted authority.
 
-For System release-track work, artifact publication is an intermediate result.
-Complete the release through qualified developer preview, qualified early release,
-and verified cleanup of release-owned production test tenants; leave general
-release unchanged. Follow the [release-track completion contract](../skills/verified-delivery/references/verification.md#release-track-completion)
-and the owning [System runbook](https://github.com/gethamster/oss-system/blob/main/docs/release-tracks.md).
-Ordinary component publication and guidance-only changes retain their own
-requested endpoints.
+**Remove unnecessary machinery; do not replace it with process.** Do not add
+tests for deleted tests, recursive verification, speculative migration support,
+or fresh delivery gates. Once the requested outcome and applicable checks pass,
+merge and deliver.
+
+For System release-track work, follow the current owning
+[System runbook](https://github.com/gethamster/oss-system/blob/main/docs/release-tracks.md)
+and the user's authorized destination. Keep target lists, stage requirements,
+and observation policy there rather than duplicating them in shared guidance.
+Ordinary component publication and guidance-only changes retain their own endpoints.
 
 Local development is authorized without additional approval. Create and iterate
 installation-owned local services, isolated test databases, test users and agent

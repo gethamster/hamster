@@ -67,12 +67,6 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
             inputs_ready = false;
         }
         result["executionArtifactVersions"] = active["artifactVersions"].clone();
-        if let Some(brief) =
-            crate::knowledge_files::artifacts::frozen_brief(state, id, &active["artifactVersions"])
-                .await?
-        {
-            result["executionBrief"] = json!(brief);
-        }
         result["runId"] = json!(run(state, &scope).await?);
         result["backend"] = json!({"summary":public_summary::project(&summary),"inputsPending":!inputs_ready,"mergeCheckpoint":null});
         // A connected Run needs fresh projected evidence before a saved released

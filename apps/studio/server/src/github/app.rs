@@ -220,6 +220,73 @@ impl GitHubApp {
         serde_json::from_value(value).map_err(|_| unavailable())
     }
 
+    /// The commit a branch points at, read with a token narrowed to that repository.
+    pub async fn branch_head(
+        &self,
+        installation: u64,
+        repository: u64,
+        full_name: &str,
+        branch: &str,
+    ) -> AppResult<String> {
+        let token = self
+            .installation_token(installation, Some(&[repository]))
+            .await?;
+        let value = self
+            .send(
+                self.http
+                    .get(format!(
+                        "{}/repos/{full_name}/commits/{}",
+                        self.api,
+                        urlencode(branch)
+                    ))
+                    .bearer_auth(&token.token),
+            )
+            .await?;
+        value["sha"]
+            .as_str()
+            .filter(|sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(str::to_owned)
+            .ok_or_else(unavailable)
+    }
+
+    /// One commit's gzipped tarball, bounded so a huge repository cannot exhaust
+    /// memory. Callers treat its content as untrusted data.
+    pub async fn tarball(
+        &self,
+        installation: u64,
+        repository: u64,
+        full_name: &str,
+        commit: &str,
+        max_bytes: usize,
+    ) -> AppResult<Vec<u8>> {
+        let token = self
+            .installation_token(installation, Some(&[repository]))
+            .await?;
+        let mut response = self
+            .http
+            .get(format!("{}/repos/{full_name}/tarball/{commit}", self.api))
+            .bearer_auth(&token.token)
+            .header("accept", "application/vnd.github+json")
+            .header("x-github-api-version", "2022-11-28")
+            .send()
+            .await
+            .map_err(|_| unavailable())?;
+        if !response.status().is_success() {
+            tracing::warn!(status = %response.status(), "GitHub archive request failed");
+            return Err(unavailable());
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
+            if bytes.len() + chunk.len() > max_bytes {
+                return Err(AppError::Unavailable(
+                    "The repository archive is larger than the inventory limit.".into(),
+                ));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
+    }
+
     /// Every repository an installation grants, paged.
     pub async fn repositories(&self, installation: u64) -> AppResult<Vec<Repository>> {
         let token = self.installation_token(installation, None).await?;

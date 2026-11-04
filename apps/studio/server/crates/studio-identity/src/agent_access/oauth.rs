@@ -30,10 +30,9 @@ impl AuthorizationRequest {
             || URL_SAFE_NO_PAD.decode(&self.code_challenge).is_err()
             || !client.redirect_uris.contains(&self.redirect_uri)
             || self.state.as_ref().is_some_and(|s| s.len() > 2048)
-            || self
-                .scope
-                .as_deref()
-                .is_some_and(|s| s.split_whitespace().any(|scope| scope != "system:access"))
+            // `scope` is not checked: clients such as ChatGPT also ask for `openid email
+            // offline_access`. RFC 6749 §3.3 lets the server grant less than requested, and
+            // the token response reports the granted `system:access`.
             || self
                 .resource
                 .as_ref()

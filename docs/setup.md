@@ -250,7 +250,8 @@ system setup component-connection-enroll studio <state-dir> discover
 system setup component-connection-status studio <state-dir> discover
 ```
 
-These commands currently support the installed Studio host-Docker profile. They
+These commands currently support an already installed Studio host-Docker profile.
+That profile is no longer updated; reinstall natively for a current release. They
 select one owning entry from the compiled component catalog and require its
 existing successful authenticated Delivery registration receipt. They do not
 register a missing project. Run enrollment during quiescent installation

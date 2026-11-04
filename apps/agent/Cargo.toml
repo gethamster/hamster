@@ -46,6 +46,7 @@ sha2 = "0.10"
 tempfile = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+serde_yaml = "0.9"
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 hyper = { version = "1", features = ["server", "http1"] }
@@ -81,6 +82,10 @@ opt-level = 3
 [[test]]
 name = "tools_smoke"
 path = "evals/tools_smoke.rs"
+
+[[test]]
+name = "vocabulary"
+path = "evals/vocabulary.rs"
 
 [patch.crates-io]
 object_store = { path = "vendor/object_store" }

@@ -2,7 +2,7 @@
 
 Read and apply the [shared contributor guide](.agents/oss-delivery/AGENTS.md)
 from [oss-delivery](https://github.com/gethamster/oss-delivery), pinned at
-`4c0e791922c5dd15d03222f4f95eeb1180f0de11` in [.agents/oss-delivery/lock.json](.agents/oss-delivery/lock.json).
+`54bcd7ed7b59c7ffd1a4cf57f179c92c0e95eaf2` in [.agents/oss-delivery/lock.json](.agents/oss-delivery/lock.json).
 The complete pack is available locally in `.agents/skills/`; `.claude/skills/`
 contains regular-file entrypoints to the same instructions.
 
@@ -79,5 +79,10 @@ opening or updating a pull request. A pull request adds at most one Studio migra
 [provider-profiles](.agents/skills/provider-profiles/SKILL.md) is repository-local:
 apply it when a sandbox workload needs a credential.
 
-Contributor-only changes use the lightweight CI path. The required check names
-remain available; application or mixed changes run the existing build/test jobs.
+Contributor-only and documentation changes use the lightweight CI path. Pull
+requests and pushes to `main` run each application job only when that
+component or a shared dependency changes (root `Cargo.toml` and `Cargo.lock`,
+the identity and provider crates, toolchain and `.cargo` config, or
+`.github/workflows/check.yml`). A manual run, or a push with no base commit,
+runs every application job. The required check names `system`, `studio`, and
+`agent` still succeed when their build is not required.

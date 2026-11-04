@@ -15,8 +15,14 @@
 //! Methods and lessons bind by scope: an accepted method without `applies_to`
 //! binds all work; a lesson always carries `applies_to` and binds only matching
 //! work. Proposed, rejected, superseded and retired lessons never bind.
+//!
+//! Vocabulary terms are never required guidance themselves. An accepted term the
+//! request names (by its preferred name, an alias or an avoided name) seeds the
+//! closure, so the rules a person linked to it apply, and lends its names and keys to
+//! `applies_to` matching with `matched: "alias"`. Proposed terms change nothing.
 use super::graph::Graph;
-use super::okf::{Status, is_method_like};
+use super::okf::{Status, is_method_like, is_term};
+use super::vocabulary::{Phrase, Via};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use uuid::Uuid;
@@ -30,6 +36,8 @@ pub const MAX_DEPTH: usize = 4;
 /// Above this many required records the work is too broad to bind; it must be split
 /// or re-scoped before delegation. Every record is still listed.
 pub const MAX_REQUIRED: usize = 64;
+/// Most vocabulary terms one selection carries; more are counted, never silently cut.
+pub const VOCABULARY_CAP: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gap {
@@ -77,6 +85,10 @@ pub struct Selection {
     pub pending_constraints: Vec<(Uuid, Value)>,
     /// Gaps that prevent a complete binding.
     pub unresolved: Vec<Value>,
+    /// Accepted vocabulary terms that apply, with reasons. Supporting context, never a gap.
+    pub vocabulary: Vec<(Uuid, Vec<Value>)>,
+    /// Applicable terms beyond `VOCABULARY_CAP`.
+    pub vocabulary_truncated: usize,
 }
 
 impl Selection {
@@ -105,20 +117,32 @@ pub fn normalize(key: &str) -> String {
     key.trim().to_lowercase()
 }
 
+/// What the work is about, for `applies_to` matching.
+#[derive(Default)]
+pub struct WorkKeys {
+    /// Normalized keys of the work's seed documents.
+    pub seed_keys: BTreeSet<String>,
+    /// Stemmed tokens of the request text.
+    pub request_terms: BTreeSet<String>,
+    /// Phrases an accepted term the request names lends to matching: its names and
+    /// its own `applies_to` keys, each with the term and the request phrase.
+    pub alias_keys: BTreeMap<Phrase, (Uuid, String)>,
+}
+
 /// The explicit applicability match for a record's keys, if any: a key shared with
-/// the work's seed documents, or a key whose every token appears in the request.
-fn key_match(
-    keys: &[String],
-    work_keys: &BTreeSet<String>,
-    request_terms: &BTreeSet<String>,
-) -> Option<Value> {
+/// the work's seed documents, a key whose every token appears in the request, or a
+/// key that is another name (or a key) of a term the request names.
+fn key_match(keys: &[String], work: &WorkKeys) -> Option<Value> {
     keys.iter().find_map(|key| {
-        if work_keys.contains(&normalize(key)) {
+        if work.seed_keys.contains(&normalize(key)) {
             return Some(json!({"kind":"appliesTo","key":key,"matched":"seed"}));
         }
         let tokens = super::graph::tokens(key);
-        (!tokens.is_empty() && tokens.iter().all(|t| request_terms.contains(t)))
-            .then(|| json!({"kind":"appliesTo","key":key,"matched":"request"}))
+        if !tokens.is_empty() && tokens.iter().all(|t| work.request_terms.contains(t)) {
+            return Some(json!({"kind":"appliesTo","key":key,"matched":"request"}));
+        }
+        let (term, phrase) = work.alias_keys.get(&Phrase::of(key)?)?;
+        Some(json!({"kind":"appliesTo","key":key,"matched":"alias","term":term,"phrase":phrase}))
     })
 }
 
@@ -164,16 +188,22 @@ fn binding_edges(graph: &Graph, at: Uuid) -> Vec<(String, Uuid)> {
     forward.chain(inverse).collect()
 }
 
+#[derive(Default)]
 struct Builder {
     required: BTreeMap<Uuid, Vec<Value>>,
     required_order: Vec<Uuid>,
     methods: BTreeMap<Uuid, Vec<Value>>,
     method_order: Vec<Uuid>,
+    terms: BTreeMap<Uuid, Vec<Value>>,
+    term_order: Vec<Uuid>,
 }
 
 impl Builder {
     fn require(&mut self, graph: &Graph, id: Uuid, reason: Value) {
-        let (map, order) = if is_method_like(&kind(graph, id)) {
+        let kind = kind(graph, id);
+        let (map, order) = if is_term(&kind) {
+            (&mut self.terms, &mut self.term_order)
+        } else if is_method_like(&kind) {
             (&mut self.methods, &mut self.method_order)
         } else {
             (&mut self.required, &mut self.required_order)
@@ -188,20 +218,49 @@ impl Builder {
     }
 }
 
-/// Selects required guidance for work starting at `seeds`.
+/// Accepted terms the text names as whole phrases: (term, phrase as written, how).
+pub fn named_terms(graph: &Graph, text: &str) -> Vec<(Uuid, String, Via)> {
+    let vocabulary = graph.vocabulary();
+    let mut found: Vec<(Uuid, String, Via)> = Vec::new();
+    for hit in vocabulary.scan(text) {
+        let accepted: Vec<(Uuid, Via)> = hit
+            .terms
+            .iter()
+            .copied()
+            .filter(|(id, _)| vocabulary.entries.get(id).is_some_and(|e| e.accepted()))
+            .collect();
+        // A phrase naming several terms is ambiguous: it seeds nothing.
+        if let [(id, via)] = accepted.as_slice()
+            && !found.iter().any(|f| f.0 == *id)
+        {
+            found.push((*id, hit.phrase.as_str().to_owned(), *via));
+        }
+    }
+    found
+}
+
+/// Selects required guidance for work starting at `seeds`, without request text.
+#[cfg(test)]
 pub fn select(
     graph: &Graph,
     seeds: &[Seed],
     request_terms: &BTreeSet<String>,
     relevant: &[(Uuid, f64)],
 ) -> Selection {
+    select_for(graph, seeds, request_terms, relevant, "")
+}
+
+/// Selects required guidance for work starting at `seeds`, reading the request text
+/// for the vocabulary terms it names.
+pub fn select_for(
+    graph: &Graph,
+    seeds: &[Seed],
+    request_terms: &BTreeSet<String>,
+    relevant: &[(Uuid, f64)],
+    request: &str,
+) -> Selection {
     let mut out = Selection::default();
-    let mut b = Builder {
-        required: BTreeMap::new(),
-        required_order: Vec::new(),
-        methods: BTreeMap::new(),
-        method_order: Vec::new(),
-    };
+    let mut b = Builder::default();
     let seed_ids: BTreeSet<Uuid> = seeds.iter().map(|s| s.id).collect();
     // 1. Constraint/dependency closure from the seeds.
     let mut seen: BTreeSet<Uuid> = seed_ids.clone();
@@ -210,6 +269,37 @@ pub fn select(
     for seed in seeds {
         if graph.status(seed.id) == Some(Status::Accepted) {
             b.require(graph, seed.id, json!({"kind":"seed","seed":seed.why}));
+        }
+    }
+    let named = named_terms(graph, request);
+    let mut work = WorkKeys {
+        request_terms: request_terms.clone(),
+        ..WorkKeys::default()
+    };
+    for (term, phrase, via) in &named {
+        b.require(
+            graph,
+            *term,
+            json!({"kind":"named","phrase":phrase,"matched":via}),
+        );
+        let entry = &graph.vocabulary().entries[term];
+        let keys = entry
+            .spec
+            .names()
+            .map(str::to_owned)
+            .chain(applies_to(graph, *term));
+        for key in keys {
+            if let Some(key) = Phrase::of(&key) {
+                work.alias_keys
+                    .entry(key)
+                    .or_insert((*term, phrase.clone()));
+            }
+        }
+    }
+    // A named term starts the closure like a seed, so its binding links apply.
+    for (term, _, _) in &named {
+        if seen.insert(*term) {
+            queue.push_back((*term, Vec::new(), *term));
         }
     }
     while let Some((at, chain, seed)) = queue.pop_front() {
@@ -270,7 +360,7 @@ pub fn select(
         }
     }
     // 2. Explicit applicability from the seeds' keys or keys the request names.
-    let work_keys: BTreeSet<String> = seeds
+    work.seed_keys = seeds
         .iter()
         .flat_map(|s| applies_to(graph, s.id))
         .map(|k| normalize(&k))
@@ -282,8 +372,12 @@ pub fn select(
         }
         let keys = applies_to(graph, node.id);
         let kind = kind(graph, node.id);
+        if is_term(&kind) {
+            // A term applies when the request or a seed names it; its keys alone do not.
+            continue;
+        }
         let is_method = is_method_like(&kind);
-        if let Some(reason) = key_match(&keys, &work_keys, request_terms) {
+        if let Some(reason) = key_match(&keys, &work) {
             b.require(graph, node.id, reason);
         } else if kind == "method" && keys.is_empty() {
             b.require(graph, node.id, json!({"kind":"general","detail":"Accepted method without applies_to scope applies to all project work."}));
@@ -312,6 +406,13 @@ pub fn select(
         .collect();
     out.excluded_methods
         .retain(|(id, _)| !b.methods.contains_key(id));
+    out.vocabulary_truncated = b.term_order.len().saturating_sub(VOCABULARY_CAP);
+    out.vocabulary = b
+        .term_order
+        .iter()
+        .take(VOCABULARY_CAP)
+        .map(|id| (*id, b.terms[id].clone()))
+        .collect();
     let count = out.required.len() + out.methods.len();
     if count > MAX_REQUIRED {
         out.unresolved.push(json!({"gap":Gap::RequiredOverflow.as_str(),"required":count,"limit":MAX_REQUIRED,

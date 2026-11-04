@@ -87,7 +87,9 @@ pub(super) async fn create(
         let publication = Publish {
             operation_id: input.operation_id.clone(),
             expected_revision: head,
-            files,
+            files: Some(files),
+            changed: None,
+            removed: None,
         };
         match publish(state, grant, publication, storage).await {
             Ok(published) => {

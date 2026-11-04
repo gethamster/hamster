@@ -284,10 +284,7 @@ fn projection_matches(stack: &Value, snapshot: &Value) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        install::ReleaseSource,
-        release_tracks::{Track, TrackRelease},
-    };
+    use crate::release_tracks::{Track, TrackRelease};
 
     fn selection() -> Selection {
         let image = format!("ghcr.io/gethamster/studio@sha256:{}", "a".repeat(64));
@@ -301,7 +298,6 @@ mod tests {
             track: Track::GeneralRelease,
             release: entry,
             target: "kubernetes-linux-x86_64".into(),
-            source: ReleaseSource::Github("r1".into()),
             manifest: json!({"schema_version":1,"platform":"linux-x86_64",
                 "components":{"studio":{"version":"1.2.0","source_commit":source,"image":image}}}),
         }

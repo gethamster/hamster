@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+import unittest
+
+import check_scope
+
+
+def jobs(paths, event='pull_request', base='abc'):
+    flags = check_scope.classify(paths, event, base)
+    return {name for name in check_scope.JOBS if flags[name]}, flags
+
+
+class CheckScopeTest(unittest.TestCase):
+    def test_studio_web_skips_database_and_other_components(self):
+        selected, flags = jobs(['apps/studio/web/src/Login.tsx'])
+        self.assertEqual(selected, {'studio_runtime'})
+        self.assertFalse(flags['release_tools'])
+        self.assertTrue(flags['application'])
+        self.assertFalse(flags['bridge'])
+
+    def test_studio_server_runs_runtime_and_database(self):
+        selected, _ = jobs([
+            'apps/studio/server/src/source/create.rs',
+            'apps/studio/web/src/SourceSettings.tsx',
+        ])
+        self.assertEqual(selected, {'studio_runtime', 'studio_database'})
+
+    def test_studio_migrations_run_database(self):
+        selected, _ = jobs(['apps/studio/server/crates/studio-db/migrations/0094_example.sql'])
+        self.assertEqual(selected, {'studio_runtime', 'studio_database'})
+
+    def test_identity_deploy_reaches_system_and_macos(self):
+        selected, _ = jobs(['apps/studio/deploy/identity/assemble-native.py'])
+        self.assertEqual(selected, {'studio_runtime', 'system_runtime', 'native_macos'})
+
+    def test_agent_change_is_agent_only(self):
+        selected, _ = jobs(['apps/agent/src/minion_owner/boot.rs', 'apps/agent/README.md'])
+        self.assertEqual(selected, {'agent_runtime'})
+
+    def test_agent_extensions_also_run_their_package_jobs(self):
+        network, _ = jobs(['apps/agent/extensions/sandbox-network-profile/src/lib.rs'])
+        self.assertEqual(network, {'agent_runtime', 'sandbox_access'})
+        federation, _ = jobs(['apps/agent/extensions/model-federation/Cargo.lock'])
+        self.assertEqual(federation, {'agent_runtime', 'model_broker'})
+
+    def test_package_jobs_stay_separate(self):
+        sandbox, _ = jobs(['packages/sandbox-access/src/lib.rs', 'packages/sandbox-credential-relay/src/lib.rs'])
+        self.assertEqual(sandbox, {'sandbox_access'})
+        broker, _ = jobs(['packages/model-broker/Cargo.lock'])
+        self.assertEqual(broker, {'model_broker'})
+        preview, _ = jobs(['packages/sandbox-preview/src/routes.rs'])
+        self.assertEqual(preview, {'system_runtime'})
+        bridge, flags = jobs(['delivery/bridge/main.go'])
+        self.assertEqual(bridge, {'system_runtime'})
+        self.assertTrue(flags['bridge'])
+
+    def test_shared_crates_reach_their_dependents(self):
+        identity, _ = jobs(['packages/identity/src/lib.rs'])
+        self.assertEqual(identity, {
+            'system_runtime', 'native_macos', 'studio_runtime', 'studio_database',
+            'agent_runtime', 'sandbox_access',
+        })
+        provider, _ = jobs(['packages/provider-library/src/lib.rs'])
+        self.assertEqual(provider, {
+            'system_runtime', 'studio_runtime', 'studio_database', 'sandbox_access',
+        })
+
+    def test_root_lock_toolchain_and_workflow_run_everything(self):
+        for path in ('Cargo.lock', 'Cargo.toml', '.cargo/config.toml',
+                     'rust-toolchain.toml', '.github/workflows/check.yml',
+                     'scripts/check_scope.py'):
+            selected, flags = jobs([path])
+            self.assertEqual(selected, set(check_scope.JOBS), path)
+            self.assertFalse(flags['release_tools'])
+            self.assertEqual(flags['bridge'], path in check_scope.BRIDGE_SHARED)
+
+    def test_docs_and_other_workflows_skip_application_jobs(self):
+        selected, flags = jobs([
+            'docs/releases.md',
+            'AGENTS.md',
+            'apps/studio/docs/source.md',
+            '.github/workflows/release-images.yml',
+            '.github/actionlint.yaml',
+        ])
+        self.assertEqual(selected, set())
+        self.assertFalse(flags['application'])
+        self.assertFalse(flags['release_tools'])
+        self.assertFalse(flags['bridge'])
+
+    def test_release_tooling_paths_do_not_imply_every_job(self):
+        selected, flags = jobs(['.github/workflows/release-tracks.yml'])
+        self.assertEqual(selected, set())
+        self.assertTrue(flags['release_tools'])
+        selected, flags = jobs(['distribution/tracks.json'])
+        self.assertEqual(selected, set())
+        self.assertTrue(flags['release_tools'])
+
+    def test_release_smoke_script_runs_studio_and_system(self):
+        selected, flags = jobs(['scripts/release-public-smoke.test.mjs'])
+        self.assertEqual(selected, set())
+        self.assertTrue(flags['release_tools'])
+
+    def test_native_scripts_run_macos_and_system(self):
+        selected, _ = jobs(['scripts/native-local-darwin-smoke.py'])
+        self.assertEqual(selected, {'native_macos', 'system_runtime'})
+
+    def test_unclassified_path_runs_everything(self):
+        selected, _ = jobs(['.env.example'])
+        self.assertEqual(selected, set(check_scope.JOBS))
+
+    def test_main_push_uses_the_same_filters(self):
+        selected, flags = jobs(['apps/studio/web/src/Login.tsx'], event='push')
+        self.assertEqual(selected, {'studio_runtime'})
+        self.assertFalse(flags['release_tools'])
+        selected, flags = jobs(['distribution/tracks.json'], event='push')
+        self.assertEqual(selected, set())
+        self.assertTrue(flags['release_tools'])
+
+    def test_manual_run_executes_every_application_job(self):
+        selected, flags = jobs(['docs/releases.md'], event='workflow_dispatch')
+        self.assertEqual(selected, set(check_scope.JOBS))
+        self.assertFalse(flags['release_tools'])
+        self.assertTrue(flags['bridge'])
+
+    def test_missing_base_is_conservative(self):
+        selected, flags = jobs(['apps/agent/src/lib.rs'], base='0' * 40)
+        self.assertEqual(selected, set(check_scope.JOBS))
+        self.assertTrue(flags['bridge'])
+
+
+if __name__ == '__main__':
+    unittest.main()

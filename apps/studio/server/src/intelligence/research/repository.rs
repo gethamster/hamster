@@ -72,6 +72,15 @@ fn read(dir: &Dir, path: &str) -> AppResult<(String, String)> {
         .map_err(|_| AppError::Invalid("Repository source must be UTF-8 text.".into()))?;
     Ok((content, digest))
 }
+/// Every approved file of a read-only source export, with its content.
+pub(super) fn read_all(root: &str, files: &[String]) -> AppResult<Vec<(String, String)>> {
+    let dir = open_root(root, files)?;
+    files
+        .iter()
+        .map(|f| read(&dir, f).map(|(content, _)| (f.clone(), content)))
+        .collect()
+}
+
 pub(super) fn read_or_search(
     root: &str,
     files: &[String],

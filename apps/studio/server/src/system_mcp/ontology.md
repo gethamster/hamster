@@ -113,7 +113,7 @@ Studio.
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | search | `knowledge?q=<words>[&type=<type>,<type>][&standing=…][&limit=1-50][&revision=<revision>]` | none | Searches documents by words, only of the given types when `type` is set; each result has its id, path, type, standing, score and snippet. |
-| search | `knowledge/context[?seed=<documentId>,<documentId>][&revision=<revision>]` | required: the feature request | The guidance a feature must follow: `applicableDecisions` and `method` are the complete required guidance, each with why it applies; `selection` reports completeness, gaps and omitted items. Also pending replacements, open proposals, relevant documents, open questions and related work. |
+| search | `knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]` | required: the feature request | The guidance a feature must follow: `applicableDecisions` and `method` are the complete required guidance, each with why it applies; `selection` reports completeness, gaps and omitted items. `vocabulary` lists the project's own names for what the request is about. With `term`, `coverage` says which of those phrases the vocabulary resolves, which are names to avoid, which are ambiguous and which are new. Also pending replacements, open proposals, relevant documents, open questions and related work. |
 | read | `knowledge[?type=<type>,<type>][&standing=<standing>][&proposed=any][&limit=1-500][&revision=<revision>]` | none | Lists documents, each with its `type` and a one-line `snippet`. To list one kind, filter by its type instead of listing everything: a team that writes `decision` documents lists its accepted decisions with `knowledge?type=decision&standing=accepted`. `proposed=any` also lists every proposed document, whatever its type, so `knowledge?type=decision&proposed=any` is the team's decisions and everything awaiting a person. `read /` lists the types your team uses. An empty list with `revision` null means nothing is published yet. |
 | read | `knowledge/<documentId>[?revision=<revision>]` | none | One document: Markdown content, standing, rationale, links, backlinks and `studioUrl`. |
 | read | `knowledge/<document path>[?revision=<revision>]` | none | The same, by path, for example `knowledge/notes/checkout.md`. |
@@ -122,6 +122,20 @@ Studio.
 
 A decided record's `decided_revision` is the proposal revision the person reviewed;
 recording the decision published a newer revision.
+
+## vocabulary
+
+Your team's own names for its product's concepts: each term's preferred name, other
+names it answers to, names to avoid, a short definition and where it lives in code. Use
+a term's preferred name and never an avoided one when you write for this team. System
+learns and reviews the vocabulary from the team's conversations and code; people undo or
+correct changes in Studio. It can't be changed here.
+
+| Verb | Path | Body | What it does |
+|---|---|---|---|
+| read | `vocabulary[?standing=…][&limit=1-500][&revision=<revision>]` | none | Lists the terms, each with its preferred name, aliases, avoided names, definition and code anchors. |
+| search | `vocabulary?q=<text>[&limit=1-64][&revision=<revision>]` | none | The accepted terms the text names, by any of their names: paste a message or request as `q` to learn the words to use. |
+| read | `vocabulary/<termId>[?revision=<revision>]` | none | One term with its links and whether each code anchor still exists. |
 
 ## memory
 
