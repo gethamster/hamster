@@ -350,7 +350,7 @@ pub(crate) async fn bind(
     let node = graph.nodes.get(&scope).ok_or(AppError::NotFound)?;
     if graph.status(scope) != Some(Status::Accepted) {
         return Err(AppError::Conflict(
-            "Bind delivery to an accepted scope; ask an authorized person to accept it in Studio."
+            "This scope is not accepted, and delegating could not accept it: only its author, holding approve on this project, accepts it by delegating. No thread was started. Tell the member which scope awaits acceptance and that someone with approve must accept it in Studio; do not start other threads in its place."
                 .into(),
         ));
     }

@@ -223,5 +223,62 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     let still = knowledge_files::load_unchecked(&state, project, None, &storage).await?;
     assert_eq!(still.revision, proposed.revision);
     assert_eq!(scopes(&still.files), 2);
+
+    // Delegating someone else's proposal does not accept it, even with approve.
+    let others = json!({
+        "operationId": "others-scope",
+        "title": "Deliver the editor's scope",
+        "message": "Deliver it.",
+        "scopeId": drafted.0,
+    });
+    let refused = delegate_as(&state, &approver, others).await;
+    let Err(AppError::Conflict(message)) = refused else {
+        anyhow::bail!("expected an unaccepted-scope conflict, got {refused:?}");
+    };
+    assert!(message.contains("only its author"), "{message}");
+    assert_eq!(threads(pool.clone()).await?, before);
+
+    // An approving author drafts unattended (left proposed), then asks in chat to
+    // deliver it: delegating records their acceptance and the thread binds it.
+    let mut unattended = Member {
+        context: approver.context.clone(),
+        grant: approver.grant.clone(),
+    };
+    unattended.context.automation_grant_id = Some(Uuid::new_v4());
+    let own = json!({
+        "operationId": "own-scope",
+        "title": "Document the release steps",
+        "message": "Write down how a release is cut.",
+    });
+    let drafted_own = delegate_as(&state, &unattended, own).await;
+    assert!(
+        matches!(drafted_own, Err(AppError::Conflict(_))),
+        "{drafted_own:?}"
+    );
+    let latest = knowledge_files::load_unchecked(&state, project, None, &storage).await?;
+    let own_scope = latest
+        .files
+        .iter()
+        .find(|f| f.1.starts_with("scopes/document-the-release-steps-"))
+        .expect("own proposal published")
+        .0;
+    let deliver = json!({
+        "operationId": "deliver-own-scope",
+        "title": "Document the release steps",
+        "message": "Deliver the scope.",
+        "scopeId": own_scope,
+    });
+    let started = delegate_as(&state, &approver, deliver).await?;
+    assert_eq!(
+        started["scopeBinding"]["scope"]["fileId"],
+        json!(own_scope),
+        "{started}"
+    );
+    let receipts = knowledge_files::acceptance::receipts(&state, project, own_scope).await?;
+    assert_eq!(receipts[0]["actorId"], json!(owner), "{receipts}");
+    assert_eq!(
+        receipts[0]["rationale"],
+        json!(knowledge_files::request_scope::DELEGATED_BY_AUTHOR)
+    );
     Ok(())
 }

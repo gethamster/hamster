@@ -410,8 +410,9 @@ async fn document(
     Ok(Json(found))
 }
 
-/// Revisions at which this file's bytes changed, newest first.
-async fn history(state: &AppState, project: Uuid, id: Uuid) -> AppResult<Value> {
+/// Revisions at which this file's bytes changed, newest first. Each entry is the
+/// earliest publication of those bytes, so the first names who wrote the current content.
+pub(super) async fn history(state: &AppState, project: Uuid, id: Uuid) -> AppResult<Value> {
     let storage = Storage::configured()?;
     let rows = sqlx::query("SELECT p.revision,p.actor_id,p.created_at,p.manifest_ref,u.name FROM knowledge_file_publications p JOIN users u ON u.id=p.actor_id WHERE p.project_id=$1 ORDER BY p.created_at DESC LIMIT 100")
         .bind(project)
