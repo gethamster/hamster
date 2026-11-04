@@ -485,6 +485,38 @@ mod tests {
             let pool = pool.clone();
             async move { authorize_placement(&pool, "tenant-a", input).await }
         };
+        sqlx::query("UPDATE projects SET backend_tenant_id='tenant-a',backend_project_id='route' WHERE id=$1").bind(project).execute(&pool).await?;
+        sqlx::query("UPDATE agent_conversations SET execution_tenant='tenant-a',execution_project='route' WHERE id=$1").bind(conversation).execute(&pool).await?;
+        let binding = Uuid::new_v4();
+        let sandbox = Uuid::new_v4();
+        sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name) VALUES($1,'openshell','active',1,$2,$3)")
+            .bind(thread).bind(sandbox.to_string()).bind(&thread_ref).execute(&pool).await?;
+        sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,1,$3,$4,'http://owner/thread/')")
+            .bind(binding).bind(thread).bind(sandbox.to_string()).bind(&thread_ref).execute(&pool).await?;
+        let mut read = request(actor, conversation, thread_ref.clone(), None);
+        read.action = "read".into();
+        let admitted = authorize_request(&pool, &authz, "tenant-a", read).await?;
+        assert_eq!(admitted["owner_binding"]["binding_id"], json!(binding));
+        assert_eq!(admitted["owner_binding"]["sandbox_id"], json!(sandbox));
+        assert_eq!(
+            admitted["owner_binding"]["workload_template"],
+            "thread-minion"
+        );
+        sqlx::query(
+            "UPDATE team_delivery_bindings SET state='revoked',revoked_at=now() WHERE id=$1",
+        )
+        .bind(binding)
+        .execute(&pool)
+        .await?;
+        let mut read = request(actor, conversation, thread_ref.clone(), None);
+        read.action = "execute".into();
+        assert!(
+            matches!(
+                authorize_request(&pool, &authz, "tenant-a", read).await,
+                Err(AppError::Forbidden)
+            ),
+            "revoked thread binding cannot authorize preview execution"
+        );
         assert_eq!(workspace(None).await?["project_id"], json!(other));
         assert!(
             matches!(workspace(Some(other)).await, Err(AppError::Forbidden)),

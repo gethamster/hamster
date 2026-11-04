@@ -251,3 +251,16 @@ Generated preview hosts are `pv-<32 lowercase hex>.studio.tryhamster.dev`;
 `tryhamster.dev`'s shared tenant wildcard remains independent. The existing
 Studio session, CSRF, conversation authorization, exact sandbox inspection and
 stream revocation requirements apply to every native preview.
+
+Preview reads `/api/v1/conversations/{id}/metadata` for the authenticated user's
+conversation identity. That read never routes to an agent or synchronizes its
+transcript, so a busy or paused agent does not delay authorization.
+
+For owner-managed thread and team workspaces, Studio authorizes the actual
+user, organization and conversation against the current persisted binding. The
+authorization response carries its binding ID, generation, sandbox UUID and
+owner template name. Preview checks that UUID and owner template against the
+gateway result and the enrolled immutable image/template/version tuples. It
+pins the binding in the preview grant and rechecks it on requests and lease
+renewal. Revocation or promotion ends an old preview; it never retargets the
+existing grant. Generic sandbox bindings retain their conversation-label check.
