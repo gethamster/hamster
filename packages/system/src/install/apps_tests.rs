@@ -1,6 +1,49 @@
 use super::super::{InstallOptions, ReleaseSource};
 use super::*;
 #[test]
+fn missing_model_access_allows_setup_and_later_configuration() {
+    for provider in ["chatgpt", "openai", "tuara", "openrouter"] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut p = candidate(temp.path());
+        p.manifest["applications"]["agent"]["local"]["execution"]["modelProvider"] =
+            json!(provider);
+        let path = p.options.config.as_ref().unwrap();
+        let mut values: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        values.as_object_mut().unwrap().remove("OPENAI_API_KEY");
+        values["SYSTEM_CONFIG_INPUT_ONLY"] = json!("1");
+        private_json(path, &values).unwrap();
+        configure(&p).unwrap();
+        let runtime = read(&p).unwrap();
+        assert!(!runtime.native_env.contains_key("SYSTEM_SETUP_ONLY"));
+        assert!(
+            configure_native(&p).unwrap()["agent"]
+                .get("SYSTEM_SETUP_ONLY")
+                .is_none()
+        );
+        let (key, _) =
+            model_credential_kind(&p.manifest["applications"]["agent"]["local"]["execution"])
+                .unwrap();
+        assert!(!runtime.native_env.contains_key(key));
+        configure(&p).unwrap();
+        assert_eq!(read(&p).unwrap().organization_id, runtime.organization_id);
+        if provider != "chatgpt" {
+            values[key] = json!("synthetic-model-key");
+            private_json(path, &values).unwrap();
+            configure(&p).unwrap();
+            let configured = read(&p).unwrap();
+            assert!(!configured.native_env.contains_key("SYSTEM_SETUP_ONLY"));
+            assert!(
+                configure_native(&p).unwrap()["agent"]
+                    .get("SYSTEM_SETUP_ONLY")
+                    .is_none()
+            );
+            assert_eq!(configured.native_env[key], "synthetic-model-key");
+            assert_eq!(configured.organization_id, runtime.organization_id);
+        }
+    }
+}
+
+#[test]
 fn provider_scope_comes_from_explicit_installation_configuration() {
     let empty = Environment::new();
     assert_eq!(provider_execution_scope(&empty, None).unwrap(), "process");

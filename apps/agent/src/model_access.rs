@@ -17,7 +17,7 @@ use std::{fs::File, io::Read, path::PathBuf, sync::Arc};
 const MAX_AUTH_BYTES: u64 = 64 * 1024;
 
 fn validate_router_key(key: Option<&str>, name: &str) -> ModelAuthResult<()> {
-    if key.is_some_and(|key| {
+    if key.is_none_or(|key| {
         !key.is_empty() && key.len() <= 48 * 1024 && key.bytes().all(|byte| byte.is_ascii_graphic())
     }) {
         return Ok(());
@@ -51,11 +51,16 @@ pub fn install_from_env() -> ModelAuthResult<()> {
                 "OpenRouter and Tuara require an attached OpenShell provider, outside hosted broker mode.",
             ));
         }
-        // The explicit ModelInstance names only the attached provider placeholder.
-        return validate_router_key(
-            crate::integration_config::var(key_name).ok().as_deref(),
-            key_name,
-        );
+        // Absent access must not prevent Settings from selecting another provider.
+        // Explicit malformed access still fails closed before serving requests.
+        let key = match crate::integration_config::var(key_name) {
+            Ok(key) => Some(key),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(std::env::VarError::NotUnicode(_)) => {
+                return Err(ModelAuthError::message(format!("Invalid {key_name}.")));
+            }
+        };
+        return validate_router_key(key.as_deref(), key_name);
     }
     if provider != crate::execution::ModelProvider::ChatGpt {
         return Ok(());
@@ -66,23 +71,41 @@ pub fn install_from_env() -> ModelAuthResult<()> {
             "Borrowed ChatGPT access requires the deployment runtime.",
         ));
     }
-    let path = std::env::var_os("SYSTEM_AGENT_CHATGPT_ACCESS_FILE")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .ok_or_else(|| {
-            ModelAuthError::message(
-                "Set SYSTEM_AGENT_CHATGPT_ACCESS_FILE to an absolute read-only owner credential path.",
-            )
-        })?;
-    let source = BorrowedAccess { path };
-    // Fail startup on missing, malformed, mismatched or expired owner access. Never log contents.
-    source.read((system_now())())?;
+    let source =
+        borrowed_access(std::env::var_os("SYSTEM_AGENT_CHATGPT_ACCESS_FILE").map(PathBuf::from))?;
     install_default_codex_token_broker(CodexTokenBroker::new(
-        Arc::new(source),
+        source,
         Arc::new(NoCredentialStore),
         system_now(),
     ));
     Ok(())
+}
+
+fn borrowed_access(path: Option<PathBuf>) -> ModelAuthResult<Arc<dyn CodexAppServer>> {
+    let Some(path) = path else {
+        return Ok(Arc::new(UnconfiguredAccess));
+    };
+    if !path.is_absolute() {
+        return Err(ModelAuthError::message(
+            "Configured ChatGPT access file must be absolute.",
+        ));
+    }
+    let source = BorrowedAccess { path };
+    // Explicit access still fails startup when malformed, mismatched or expired.
+    source.read((system_now())())?;
+    Ok(Arc::new(source))
+}
+
+struct UnconfiguredAccess;
+
+impl CodexAppServer for UnconfiguredAccess {
+    fn resolve_token(&self, _: bool, _: u64) -> BoxFuture<'_, ModelAuthResult<ChatGptToken>> {
+        Box::pin(async {
+            Err(ModelAuthError::message(
+                "ChatGPT access is not configured. Select and connect an inference provider in Settings.",
+            ))
+        })
+    }
 }
 
 struct BorrowedAccess {
@@ -209,8 +232,8 @@ mod tests {
     #[test]
     fn router_access_is_explicit_and_never_echoes_invalid_secrets() {
         validate_router_key(Some("synthetic-gateway-placeholder"), "TUARA_API_KEY").unwrap();
+        validate_router_key(None, "OPENROUTER_API_KEY").unwrap();
         for key in [
-            None,
             Some(""),
             Some(" "),
             Some("leading key"),
@@ -249,6 +272,20 @@ mod tests {
         assert_eq!(token.account_id.as_deref(), Some("owner"));
         assert_eq!(token.expires_at, Some(100000));
         assert!(!format!("{token:?}").contains(&token.token));
+    }
+
+    #[tokio::test]
+    async fn missing_chatgpt_access_allows_startup_but_never_borrows_a_login() {
+        let source = borrowed_access(None).expect("provider setup is optional at startup");
+        for refresh in [false, true] {
+            let error = source.resolve_token(refresh, 1000).await.unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("Select and connect an inference provider")
+            );
+        }
+        assert!(borrowed_access(Some(PathBuf::from("relative.json"))).is_err());
     }
 
     #[tokio::test]
