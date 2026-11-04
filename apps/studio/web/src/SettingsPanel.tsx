@@ -22,9 +22,10 @@ import { AccountSecurity } from "./AccountSecurity";
 
 import { TelemetrySettings } from "./TelemetrySettings";
 import { SystemUpdates } from "./SystemUpdates";
+import { ProjectVariables } from "./ProjectVariables";
 import { useAuth } from "./auth/AuthBoundary";
 
-export type SettingsPage = "telemetry" | "github" | "github-organization" | "updates" | "appearance" | "security" | "identity" | "agents" | "routines" | "providers" | "models" | OrganizationPage;
+export type SettingsPage = "variables" | "telemetry" | "github" | "github-organization" | "updates" | "appearance" | "security" | "identity" | "agents" | "routines" | "providers" | "models" | OrganizationPage;
 type SettingsNavItem = { id: SettingsPage; label: string; icon: LucideIcon };
 const personalPages: SettingsNavItem[] = [
   { id: "appearance", label: "Appearance", icon: SunMoon },
@@ -43,6 +44,7 @@ const organizationPages: SettingsNavItem[] = [
   { id: "access", label: "Access", icon: LockKeyhole },
   { id: "activity", label: "Activity", icon: History },
   { id: "github-organization", label: "Source", icon: GitBranch },
+  { id: "variables", label: "Variables and Secrets", icon: LockKeyhole },
   { id: "telemetry", label: "Telemetry", icon: Radio },
 ];
 const installationPages: SettingsNavItem[] = [{ id: "updates", label: "Updates", icon: CloudDownload }];
@@ -117,6 +119,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
             {open && page === "agents" && <AgentConnections orgId={orgId} />}
             {open && page === "github" && <GitHubAccount />}
             {open && page === "github-organization" && orgId && <GitHubOrganization orgId={orgId} />}
+            {open && page === "variables" && orgId && <ProjectVariables orgId={orgId} projectId={projectId} />}
             {open && page === "routines" && <IntelligenceRoutines orgId={orgId}/>}
             {page === "appearance" && <>
               <PanelContentHeader title="Appearance" />
