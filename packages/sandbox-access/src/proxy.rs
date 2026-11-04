@@ -127,6 +127,19 @@ pub async fn forward(
             "sandbox_identity_required",
         ));
     }
+    if requested_runtime == Some(crate::runtime::Runtime::Standard)
+        && [
+            "ConfigureProviderRefresh",
+            "RotateProviderCredential",
+            "DeleteProviderRefresh",
+        ]
+        .contains(&method.as_str())
+    {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "refresh_authority_is_docker_gateway",
+        ));
+    }
     let initial_runtime = requested_runtime.unwrap_or(if method == "CreateSandbox" {
         app.config.default_runtime()
     } else {

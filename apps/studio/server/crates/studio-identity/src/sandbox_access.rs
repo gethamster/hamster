@@ -125,17 +125,29 @@ pub enum Error {
 }
 
 /// The installation's sandbox access: its private origin and the tenant workspace.
+#[derive(Clone)]
 pub struct SandboxAccess {
     endpoint: String,
     workspace: String,
     ca_file: Option<PathBuf>,
     identity_file: PathBuf,
+    runtime: Option<&'static str>,
+    dual: bool,
 }
 
 /// Studio's required sandbox configuration: every installation places thread and team
 /// environments through its sandbox access and lifecycle owner. Checked at startup.
 pub fn require() -> anyhow::Result<()> {
     provider_execution_scope()?;
+    anyhow::ensure!(
+        matches!(
+            studio_core::env::var("SYSTEM_SANDBOX_RUNTIME_MODE")
+                .ok()
+                .as_deref(),
+            None | Some("single" | "dual")
+        ),
+        "invalid sandbox runtime mode"
+    );
     let var = |name: &str| {
         studio_core::env::var(name)
             .ok()
@@ -187,7 +199,19 @@ impl SandboxAccess {
             workspace: var("STUDIO_SANDBOX_ACCESS_TENANT")?,
             ca_file: var("STUDIO_SANDBOX_ACCESS_CA_FILE").map(PathBuf::from),
             identity_file: var("SYSTEM_SERVICE_IDENTITY_FILE")?.into(),
+            runtime: None,
+            dual: studio_core::env::var("SYSTEM_SANDBOX_RUNTIME_MODE")
+                .ok()
+                .as_deref()
+                == Some("dual"),
         })
+    }
+
+    fn for_runtime(&self, runtime: &'static str) -> Self {
+        Self {
+            runtime: Some(runtime),
+            ..self.clone()
+        }
     }
 
     async fn channel(&self) -> Result<Channel, Error> {
@@ -238,6 +262,12 @@ impl SandboxAccess {
             value.set_sensitive(true);
             request.metadata_mut().insert(name, value);
         }
+        if let Some(runtime) = self.runtime {
+            request.metadata_mut().insert(
+                "x-openshell-runtime",
+                runtime.parse().map_err(|_| Error::NotConfigured)?,
+            );
+        }
         let mut client = Grpc::new(self.channel().await?);
         client.ready().await.map_err(|_| Error::Unavailable)?;
         client
@@ -279,6 +309,35 @@ impl SandboxAccess {
 
     /// Store a fixed-profile credential in OpenShell; Studio retains no secret.
     pub async fn save(
+        &self,
+        provider: &str,
+        profile: &str,
+        credential: &str,
+        token: &str,
+        member: Uuid,
+        organization: Uuid,
+    ) -> Result<(), Error> {
+        if self.dual && self.runtime.is_none() {
+            self.for_runtime("docker")
+                .save_one(provider, profile, credential, token, member, organization)
+                .await?;
+            return self
+                .for_runtime("standard")
+                .save_one(
+                    provider,
+                    profile,
+                    credential,
+                    "openshell:shared-credential",
+                    member,
+                    organization,
+                )
+                .await;
+        }
+        self.save_one(provider, profile, credential, token, member, organization)
+            .await
+    }
+
+    async fn save_one(
         &self,
         provider: &str,
         profile: &str,
@@ -343,6 +402,9 @@ impl SandboxAccess {
         member: Uuid,
         organization: Uuid,
     ) -> Result<(), Error> {
+        if self.runtime == Some("standard") {
+            return Err(Error::NotConfigured);
+        }
         let operation = Uuid::new_v4();
         self.call(
             "/openshell.v1.OpenShell/ConfigureProviderRefresh",
@@ -372,6 +434,24 @@ impl SandboxAccess {
     }
 
     pub async fn delete(
+        &self,
+        provider: &str,
+        member: Uuid,
+        organization: Uuid,
+    ) -> Result<(), Error> {
+        if self.dual && self.runtime.is_none() {
+            self.for_runtime("docker")
+                .delete_one(provider, member, organization)
+                .await?;
+            return self
+                .for_runtime("standard")
+                .delete_one(provider, member, organization)
+                .await;
+        }
+        self.delete_one(provider, member, organization).await
+    }
+
+    async fn delete_one(
         &self,
         provider: &str,
         member: Uuid,
