@@ -120,6 +120,10 @@ impl Observation {
             self.started.elapsed(),
         ));
     }
+    pub(crate) fn static_prefix_hash(&mut self, hash: &str) {
+        self.attributes
+            .push(string("gen_ai.prompt.static_prefix_hash", hash));
+    }
     pub(crate) fn headers(&mut self) {
         self.attributes.push(milliseconds(
             "model.upstream_headers.duration_ms",

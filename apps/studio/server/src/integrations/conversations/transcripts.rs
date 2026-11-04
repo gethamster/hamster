@@ -412,10 +412,10 @@ impl Live {
             let Ok(chunk) = timeout_at(deadline, response.chunk()).await else {
                 return Ok(Read::Quiet);
             };
-            let chunk = chunk
-                .map_err(|_| AppError::Unavailable("Agent history was interrupted.".into()))?;
-            let Some(bytes) = chunk else {
-                // The lease ended or the harness closed the read: continue from the cursor.
+            // A dropped relay is like a closed read: the cursor is stored, so reopen from it.
+            // Only a reopen that fails ends the live read.
+            let Some(bytes) = chunk.ok().flatten() else {
+                // The lease ended, the harness closed the read or the relay dropped.
                 self.response = None;
                 let pause = tokio::time::Instant::now() + REOPEN_DELAY;
                 tokio::time::sleep_until(pause.min(deadline)).await;

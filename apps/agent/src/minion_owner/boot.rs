@@ -1,7 +1,7 @@
 //! One generation's boot files: binding and derived key. They live owner-only
 //! on the host until uploaded.
 use super::{config::Config, state::private_file};
-use crate::execution::{ExecutionConfig, ModelProvider};
+use crate::execution::ExecutionConfig;
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use serde_json::Value;
@@ -166,14 +166,7 @@ fn shell_quote(value: &str) -> String {
 
 /// Forward model selection only; the owner's broker transport and credentials stay on the host.
 fn model_relay_environment(config: &ExecutionConfig) -> String {
-    let provider = match config.provider {
-        ModelProvider::Anthropic => "anthropic",
-        ModelProvider::OpenAi => "openai",
-        ModelProvider::ChatGpt => "chatgpt",
-        ModelProvider::Tuara => "tuara",
-        ModelProvider::OpenRouter => "openrouter",
-        ModelProvider::Vertex => "vertex",
-    };
+    let provider = config.provider.name();
     [
         ("SYSTEM_AGENT_MODEL_BROKER_RELAY", "1".to_owned()),
         ("SYSTEM_AGENT_NATIVE_BUDGETS", "1".to_owned()),

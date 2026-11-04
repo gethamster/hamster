@@ -3,8 +3,11 @@ use anyhow::{Context, Result, ensure};
 use std::{collections::HashMap, time::Duration};
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Identity};
 
-pub(super) async fn seed(app: &App, binding: &Binding) -> Result<String> {
-    let config = &app.config;
+async fn client(
+    app: &App,
+    runtime: crate::runtime::Runtime,
+) -> Result<open_shell_client::OpenShellClient<Channel>> {
+    let config = app.config.for_runtime(runtime)?;
     let channel = Channel::from_shared(config.gateway_endpoint.clone())?
         .tls_config(
             ClientTlsConfig::new()
@@ -20,7 +23,35 @@ pub(super) async fn seed(app: &App, binding: &Binding) -> Result<String> {
         .timeout(Duration::from_secs(5))
         .connect()
         .await?;
-    let mut client = open_shell_client::OpenShellClient::new(channel);
+    Ok(open_shell_client::OpenShellClient::new(channel))
+}
+
+pub(super) async fn sandbox_id(app: &App, name: &str) -> Result<String> {
+    let binding = app
+        .store
+        .binding("local-dogfood")?
+        .context("fixture binding missing")?;
+    let value = client(app, crate::runtime::Runtime::Standard).await?.get_sandbox(GetSandboxRequest {
+        name: name.into(), workspace_scope: Some(crate::proto::openshell::datamodel::v1::WorkspaceSelector {
+            selection: Some(crate::proto::openshell::datamodel::v1::workspace_selector::Selection::Workspace(binding.workspace_id.clone()))
+        })
+    }).await?.into_inner().sandbox.and_then(|s| s.metadata).context("source metadata missing")?;
+    ensure!(
+        value.name == name
+            && value.workspace == binding.workspace_id
+            && uuid::Uuid::parse_str(&value.id).is_ok(),
+        "source identity differs"
+    );
+    Ok(value.id)
+}
+
+pub(super) async fn seed(
+    app: &App,
+    binding: &Binding,
+    runtime: crate::runtime::Runtime,
+) -> Result<String> {
+    let config = app.config.for_runtime(runtime)?;
+    let mut client = client(app, runtime).await?;
     let workspace = match client
         .get_workspace(GetWorkspaceRequest {
             name: binding.workspace_id.clone(),

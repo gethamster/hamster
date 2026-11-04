@@ -93,7 +93,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: gethamster/oss-sre
-          ref: fee30e92eceae9d66690847c6a36d1d8ba2f82ff
+          ref: a4baa318f162fc2dae673c0c4765a8755d44a3bb
           path: release-tools
           token: ${{ steps.release-tools-token.outputs.token }}
           persist-credentials: false
@@ -246,7 +246,7 @@ jobs:
       group: system-public-release-mirror
       cancel-in-progress: false
     runs-on: oss-linux-small
-    timeout-minutes: 60
+    timeout-minutes: 180
     env:
       SYSTEM_PROJECT_ID: ${{ vars.SYSTEM_PROJECT_ID }}
       SYSTEM_ARTIFACT_BUCKET: ${{ vars.SYSTEM_ARTIFACT_BUCKET }}
@@ -255,15 +255,6 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Create read-only release asset token
-        id: release-tools-token
-        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
-        with:
-          app-id: ${{ vars.OSS_CI_APP_ID }}
-          private-key: ${{ secrets.OSS_CI_APP_PRIVATE_KEY }}
-          owner: gethamster
-          repositories: system
-          permission-contents: read
       - uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ vars.SYSTEM_RELEASE_WORKLOAD_IDENTITY_PROVIDER }}
@@ -271,5 +262,5 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v2
       - name: Mirror the accepted signed catalog
         env:
-          PUBLIC_MIRROR_GH_TOKEN: ${{ steps.release-tools-token.outputs.token }}
+          PUBLIC_MIRROR_GH_TOKEN: ${{ github.token }}
         run: python3 scripts/mirror-public-releases.py --from-accepted-channel --public-key distribution/native/release-public-key.pem --install-script distribution/install.sh

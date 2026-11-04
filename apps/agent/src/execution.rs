@@ -20,6 +20,20 @@ pub enum ModelProvider {
     Vertex,
 }
 
+impl ModelProvider {
+    /// The provider name Studio and the packaged environment use.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Anthropic => "anthropic",
+            Self::OpenAi => "openai",
+            Self::ChatGpt => "chatgpt",
+            Self::OpenRouter => "openrouter",
+            Self::Tuara => "tuara",
+            Self::Vertex => "vertex",
+        }
+    }
+}
+
 pub const OPENROUTER_KEY_ENV: &str = "OPENROUTER_API_KEY";
 pub const OPENROUTER_DEFAULT_MODEL: &str = "openai/gpt-oss-120b";
 pub const TUARA_KEY_ENV: &str = "TUARA_API_KEY";

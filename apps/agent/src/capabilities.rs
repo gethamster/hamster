@@ -148,7 +148,7 @@ where
                             crate::delivery_tools::effect(name)
                                 .unwrap_or_else(|| capability_effect(capability))
                         ),
-                        "Tool group is unavailable"
+                        outside_role(name)
                     );
                     let parsed: T = serde_json::from_value(input)?;
                     let mut args = serde_json::to_value(parsed)?;
@@ -157,7 +157,7 @@ where
                         let command: WorkspaceCommand = serde_json::from_value(args)?;
                         anyhow::ensure!(
                             groups.allows_effect(command.command.group(), command.command.effect()),
-                            "Command group is unavailable"
+                            outside_role(name)
                         );
                         args = command.body();
                         args["threadId"] = JsonValue::String(command.thread_id);
@@ -165,16 +165,21 @@ where
                     let client = client(ctx.as_ref(), specialist)?;
                     let context = client.context().await?;
                     crate::guidance::register_client(&ctx.session().id, client.clone());
+                    // Definitions are stable for the conversation; current authority is
+                    // checked here, before dispatch, and again by Studio.
                     anyhow::ensure!(
                         context
                             .capabilities
                             .iter()
                             .any(|allowed| allowed == capability),
-                        "Capability is unavailable for this session"
+                        unavailable(name, capability)
                     );
                     anyhow::ensure!(
                         crate::delivery_tools::admitted(name, &context.capabilities),
-                        "Delivery action is unavailable for this session"
+                        unavailable(
+                            name,
+                            crate::delivery_tools::marker(name).unwrap_or(capability)
+                        )
                     );
                     if name == "system_coding_session" {
                         crate::coding::execute(client, serde_json::from_value(args)?).await
@@ -220,6 +225,24 @@ where
             })
         }),
     ))
+}
+
+/// A refusal written for the model: what is missing, that nothing ran, and what to do.
+/// Only static tool and capability names are interpolated, never caller input.
+fn unavailable(name: &str, permission: &str) -> String {
+    format!(
+        "{name} is not available in this conversation right now: this session does not \
+         currently hold the `{permission}` permission. Nothing was executed. Do not retry \
+         it; continue with the tools you can use, or tell the member which permission is \
+         needed."
+    )
+}
+
+fn outside_role(name: &str) -> String {
+    format!(
+        "{name} cannot perform this action for this agent's role. Nothing was executed. \
+         Do not retry it; use another tool or hand the work to the agent that owns it."
+    )
 }
 
 /// Anthropic requires an object root. A `oneOf` enum root is presented as the
@@ -275,8 +298,28 @@ fn object_root(schema: JsonValue) -> JsonValue {
     root
 }
 
+/// Admits a root session and registers its Studio transport for this turn's
+/// callbacks, independent of tool definitions. A failure is logged: unadmitted
+/// sessions fail closed in guidance resolution, tool handlers and Studio.
+pub async fn admit_root_turn(auth: &SessionAuthContext, session: &str) {
+    let admitted = async {
+        crate::external_native::admit_root(auth, session).await?;
+        let client = StudioClient::from_session(auth, session)?;
+        client.context().await?;
+        crate::guidance::register_client(session, client);
+        anyhow::Ok(())
+    };
+    if let Err(error) = admitted.await {
+        tracing::warn!(session_id = %session, error = %error, "root admission failed for this turn");
+    }
+}
+
 /// Native shims provide their specialist's fixed group ceiling. Studio supplies
 /// current operation authority, and handlers re-fetch it before every dispatch.
+///
+/// Chief's definitions come from its role (group ceiling and session identity),
+/// never live grants, so they stay byte-identical for a conversation and keep the
+/// prompt cache. A thread minion keeps Studio's live minion allowlist.
 pub async fn native_tools(
     auth: &SessionAuthContext,
     session: &str,
@@ -286,13 +329,15 @@ pub async fn native_tools(
     // Resolver callbacks do not contain a trusted parent. Root discovery can
     // query its exact binding; specialists publish only their fixed ceiling.
     // The handler has SessionInfo and registers/revalidates lineage before use.
-    let permitted = if specialist.is_none() {
+    let permitted = if specialist.is_none() && crate::minion::thread_minion() {
         crate::external_native::admit_root(auth, session).await?;
         let client = StudioClient::from_session(auth, session)?;
         let context = client.context().await?;
         crate::guidance::register_client(session, client.clone());
         Some(context.capabilities)
     } else {
+        // Chief's catalog needs no network call, so session-start resolution
+        // cannot fail transiently and leave the conversation without tools.
         None
     };
     let mut out = BTreeMap::new();

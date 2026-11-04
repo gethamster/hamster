@@ -21,6 +21,10 @@ mirror = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mirror)
 
 
+def urllib_scheme(uri):
+    return uri.split("://", 1)[0]
+
+
 def artifact(uri, value):
     return {"uri": uri, "sha256": hashlib.sha256(value).hexdigest(), "bytes": len(value)}
 
@@ -84,6 +88,39 @@ class MirrorPlanTests(unittest.TestCase):
             key.write_text("key")
             install.write_text("script")
             with self.assertRaisesRegex(ValueError, "share a public release path"):
+                mirror.release_plan(catalog, b"catalog", b"signature", key, install)
+
+    def test_real_catalog_shapes_plan_without_containers_or_collisions(self):
+        import track_catalog
+        environment = {"SYSTEM_ARTIFACT_BUCKET": "oss-foundry-system-artifacts",
+                       "SYSTEM_PROJECT_ID": "oss-foundry", "SYSTEM_INSTANCE_ID": "hamster"}
+        with mock.patch.dict(os.environ, environment):
+            catalog = track_catalog.load(ROOT / "distribution/tracks.json")
+        schemes = {urllib_scheme(source["uri"]) for entry in catalog["tracks"].values()
+                   for source in [target["manifest"] for target in entry["targets"].values()]
+                   + [artifact for component in entry["components"].values()
+                      for artifact in component["artifacts"].values()]}
+        self.assertEqual(schemes, {"gs", "https", "oci"})
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            key, install = root / "key.pem", root / "install.sh"
+            key.write_text("key")
+            install.write_text("script")
+            plan = mirror.release_plan(catalog, b"catalog", b"signature", key, install)
+        releases = {name: value for name, value in plan.items() if name.startswith("releases/")}
+        self.assertGreater(len(releases), 100)
+        self.assertFalse(any(value["source_uri"].startswith("oci://") for value in releases.values()))
+        self.assertTrue({urllib_scheme(value["source_uri"]) for value in releases.values()} <= {"gs", "https"})
+
+    def test_unknown_artifact_schemes_still_fail_closed(self):
+        catalog = {"tracks": {"general-release": {"release_id": "v1", "targets": {}, "components": {
+            "one": {"artifacts": {"local-linux-x86_64": artifact("ftp://host/system.tar.gz", b"one")}}}}}}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            key, install = root / "key.pem", root / "install.sh"
+            key.write_text("key")
+            install.write_text("script")
+            with self.assertRaisesRegex(ValueError, "not a downloadable object"):
                 mirror.release_plan(catalog, b"catalog", b"signature", key, install)
 
     def test_gcs_commands_cannot_write(self):
@@ -173,8 +210,46 @@ class MirrorPlanTests(unittest.TestCase):
                           "permission-pull-requests", "gcloud storage cp", "gcloud storage rm"):
             self.assertNotIn(forbidden, mirror_job)
         self.assertIn("mirror-public-releases.py --from-accepted-channel", mirror_job)
+        self.assertIn("PUBLIC_MIRROR_GH_TOKEN: ${{ github.token }}", mirror_job)
+        self.assertNotIn("create-github-app-token", mirror_job)
+        self.assertNotIn("repositories: system", mirror_job)
         self.assertIn("github.event.schedule != '*/15 * * * *'", reconcile)
         self.assertIn("inputs.mirror_only != true", reconcile)
+
+    def test_retired_repository_assets_are_read_from_oss_system(self):
+        retired = "https://github.com/gethamster/system/releases/download/v0.1.18-naming.1/bridge.tar.gz"
+        current = "https://github.com/gethamster/oss-system/releases/download/v0.1.18-naming.1/bridge.tar.gz"
+        self.assertEqual(mirror.release_asset_url(retired), current)
+        self.assertEqual(mirror.release_asset_url(current), current)
+        self.assertEqual(mirror.release_asset_url("gs://bucket/releases/v1/bridge.tar.gz"),
+                         "gs://bucket/releases/v1/bridge.tar.gz")
+        captured = {}
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, _size):
+                if getattr(self, "done", False):
+                    return b""
+                self.done = True
+                return b"asset"
+
+        def urlopen(request, timeout):
+            captured["url"] = request.full_url
+            captured["authorization"] = request.get_header("Authorization")
+            captured["timeout"] = timeout
+            return Response()
+
+        with tempfile.TemporaryDirectory() as temporary, \
+             mock.patch.object(mirror.urllib.request, "urlopen", side_effect=urlopen), \
+             mock.patch.dict(os.environ, {"PUBLIC_MIRROR_GH_TOKEN": "workflow-token"}):
+            mirror.download(retired, Path(temporary) / "bridge.tar.gz")
+        self.assertEqual(captured["url"], current)
+        self.assertEqual(captured["authorization"], "Bearer workflow-token")
 
 
 class InstallScriptTests(unittest.TestCase):

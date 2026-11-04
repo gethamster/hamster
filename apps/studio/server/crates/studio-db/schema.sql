@@ -1532,6 +1532,8 @@ CREATE TABLE public.intelligence_model_calls (
     output_bytes_actual bigint,
     bytes_settled_at timestamp with time zone,
     hosted_broker boolean DEFAULT false NOT NULL,
+    cache_read_actual bigint DEFAULT 0 NOT NULL,
+    cache_write_actual bigint DEFAULT 0 NOT NULL,
     CONSTRAINT intelligence_model_calls_check CHECK ((((state = 'reserved'::text) AND (input_actual IS NULL) AND (output_actual IS NULL)) OR ((state = 'settled'::text) AND (input_actual IS NOT NULL) AND (output_actual IS NOT NULL)))),
     CONSTRAINT intelligence_model_calls_input_actual_check CHECK ((input_actual >= 0)),
     CONSTRAINT intelligence_model_calls_input_bytes_check CHECK ((input_bytes >= 0)),
@@ -3572,6 +3574,13 @@ ALTER TABLE ONLY public.intelligence_invocations
 
 ALTER TABLE ONLY public.intelligence_invocations
     ADD CONSTRAINT intelligence_invocations_pkey PRIMARY KEY (id);
+
+--
+-- Name: intelligence_model_calls intelligence_model_calls_cache_actual_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.intelligence_model_calls
+    ADD CONSTRAINT intelligence_model_calls_cache_actual_check CHECK (((cache_read_actual >= 0) AND (cache_write_actual >= 0))) NOT VALID;
 
 --
 -- Name: intelligence_model_calls intelligence_model_calls_pkey; Type: CONSTRAINT; Schema: public; Owner: -
