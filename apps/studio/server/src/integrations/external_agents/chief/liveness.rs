@@ -93,6 +93,8 @@ pub(super) async fn deliveries(state: &AppState, conversation: Uuid) -> AppResul
         .bind(conversation)
         .fetch_all(&state.pool)
         .await?;
+    // Without a configured service identity the order of received IDs still binds deliveries.
+    let principal = crate::agent_access::local_principal().ok();
     let mut found = Deliveries::default();
     for row in rows {
         let state: String = row.get("state");
@@ -102,11 +104,19 @@ pub(super) async fn deliveries(state: &AppState, conversation: Uuid) -> AppResul
         }
         let operation: String = row.get("operation_id");
         found.accepted.push(Delivery {
-            eve: crate::intelligence::presentation::eve_delivery(
-                row.get("org_id"),
-                conversation,
-                &format!("{}:{operation}", row.get::<Uuid, _>("actor_id")),
-            ),
+            eve: principal
+                .as_ref()
+                .map(|principal| {
+                    let actor: Uuid = row.get("actor_id");
+                    crate::intelligence::presentation::eve_delivery(
+                        principal,
+                        row.get("org_id"),
+                        conversation,
+                        actor,
+                        &format!("{actor}:{operation}"),
+                    )
+                })
+                .unwrap_or_default(),
             operation,
             state,
             at: row.get("updated_at"),
