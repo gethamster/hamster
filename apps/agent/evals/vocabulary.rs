@@ -111,7 +111,10 @@ fn every_case_baits_one_move_and_asserts_three_behaviours() {
         let id = case["id"].as_str().expect("id");
         assert!(id.starts_with(&format!("vocab-{:03}-", i + 1)), "{id}");
         for key in ["prompt", "setup", "expected_output"] {
-            assert!(case[key].as_str().is_some_and(|s| !s.is_empty()), "{id} {key}");
+            assert!(
+                case[key].as_str().is_some_and(|s| !s.is_empty()),
+                "{id} {key}"
+            );
         }
         assert_eq!(case["assertions"].as_array().map(Vec::len), Some(3), "{id}");
     }
@@ -135,5 +138,8 @@ fn chief_guidance_covers_the_conversation_cases() {
     ] {
         assert!(guidance.contains(rule), "guidance states: {rule}");
     }
-    assert!(!guidance.contains("`briefs/`"), "retired brief folder is gone");
+    assert!(
+        !guidance.contains("`briefs/`"),
+        "retired brief folder is gone"
+    );
 }

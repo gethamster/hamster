@@ -5,7 +5,8 @@ import { ListPanel } from "./components/ListPanel";
 import { SearchInput } from "./components/SearchInput";
 import { Button } from "./components/ui/button";
 import { knowledgeRoute, knowledgeHash, standingLabel, knowledgeListPaths, mergeKnowledgeResults } from "./knowledge.mjs";
-import { Grid2X2, Plus, Table2, X } from "lucide-react";
+import { Grid2X2, History, Plus, Table2, X } from "lucide-react";
+import { VocabularyChanges } from "./VocabularyChanges";
 import { ListDisplay } from "./components/ListDisplay";
 import { FileList } from "./components/FileList";
 import { Panel, ReorderablePanels, useStackedPanes } from "./components/ReorderablePanels";
@@ -38,6 +39,7 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
   const [kinds, setKinds] = useState<string[]>([]);
   const [results, setResults] = useState<Summary[]>([]);
   const [creating, setCreating] = useState(false);
+  const [feed, setFeed] = useState(false);
   const [layout, setLayout] = useListLayout("studio.knowledge-layout", "grid");
   const [view, setView] = useState<DocumentView | null>(null);
   const [rationale, setRationale] = useState("");
@@ -111,7 +113,10 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
   return <ReorderablePanels scope={`knowledge:${orgId || "personal"}`} className="knowledge-panels">
     <Panel id="library" label="Knowledge" hidden={stacked && (creating || !!route.doc)} surface="plain" contentWidth="standard" minWidth={320}>
       <ListPanel className="knowledge-page" title="Knowledge"
-        actions={<Button variant="ghost" size="icon" aria-label="Add knowledge" disabled={!route.project} onClick={() => { setCreating(true); window.location.hash = knowledgeHash({ project: route.project }); }}><Plus size={18} /></Button>}
+        actions={<>
+          <Button variant="ghost" size="icon" aria-label="Vocabulary changed" aria-pressed={feed} disabled={!route.project} onClick={() => setFeed(value => !value)}><History size={18} /></Button>
+          <Button variant="ghost" size="icon" aria-label="Add knowledge" disabled={!route.project} onClick={() => { setCreating(true); window.location.hash = knowledgeHash({ project: route.project }); }}><Plus size={18} /></Button>
+        </>}
         search={<SearchInput label="Search knowledge" value={query} onChange={setQuery} />}
         filters={[{ ariaLabel: "Filter knowledge status", singularLabel: "Status", pluralLabel: "Statuses", values: standing, onChange: setStanding,
           options: standings.filter(([value]) => value).map(([value, label]) => ({ value, label })) },
@@ -124,6 +129,9 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
           files={results.filter(item => kindMatches(item, kinds)).map(item => ({ id: item.id, title: displayTitle(item), type: item.type || "", status: standingLabel(item.standing) }))}
           onOpen={id => { setCreating(false); open(id); }} />
       </ListPanel>
+    </Panel>
+    <Panel id="vocabulary" label="Vocabulary changed" hidden={!feed || !route.project} minWidth={320}>
+      {feed && route.project && <VocabularyChanges projectId={route.project} onClose={() => setFeed(false)} onOpenTerm={id => { setCreating(false); open(id); }} />}
     </Panel>
     <Panel id="document" label={creating ? "New knowledge" : "Knowledge document"} hidden={!creating && !route.doc} minWidth={320}>
       {creating && route.project ? <KnowledgeEditor key={route.project} projectId={route.project} onClose={close} onCreated={id => { setCreating(false); setStanding([]); setQuery(""); setReload(value => value + 1); open(id); }} />

@@ -175,6 +175,71 @@ pub(crate) async fn decide_tx(
     )
 }
 
+/// The principal on automatic vocabulary receipts. It cannot sign in.
+pub(crate) const SYSTEM_VOCABULARY: Uuid = Uuid::from_u128(0x5b5f0000_0000_4000_8000_00000000000a);
+
+/// System's acceptance of verified vocabulary changes (ADR 0012): the files are
+/// published accepted (or retired) by System vocabulary, each with an acceptance
+/// receipt, in the caller's transaction. Only `type: term` files are admitted, so rules
+/// (decisions, methods, lessons) keep human acceptance. `expected` refuses the change
+/// when the head moved since the change was verified.
+pub(crate) async fn system_accept_tx(
+    state: &AppState,
+    tx: &mut Transaction<'_, Postgres>,
+    project: Uuid,
+    operation: &str,
+    expected: Option<Uuid>,
+    upserts: Vec<(Uuid, String, String)>,
+    note: &str,
+) -> AppResult<Uuid> {
+    let mut receipts = Vec::with_capacity(upserts.len());
+    for (id, _, content) in &upserts {
+        let concept = okf::parse(content).map_err(invalid)?;
+        if !okf::is_term(&concept.kind) {
+            return Err(AppError::Forbidden);
+        }
+        let action = match concept.status {
+            Some(Status::Accepted) => "accept",
+            Some(Status::Retired) => "retire",
+            _ => {
+                return Err(invalid(
+                    "System vocabulary writes accepted or retired terms only.",
+                ));
+            }
+        };
+        receipts.push((*id, action, concept.applies_to.join(",")));
+    }
+    // The principal exists from the first automatic acceptance on. It is never created
+    // by a migration: an installation with any user is no longer a fresh install.
+    sqlx::query("INSERT INTO users(id,name,active) VALUES($1,'System vocabulary',false) ON CONFLICT(id) DO NOTHING")
+        .bind(SYSTEM_VOCABULARY)
+        .execute(&mut **tx)
+        .await?;
+    let storage = Storage::configured()?;
+    let (result, replayed) = apply_system_tx(
+        state,
+        tx,
+        project,
+        SYSTEM_VOCABULARY,
+        operation,
+        expected,
+        upserts,
+        &storage,
+    )
+    .await?;
+    if replayed {
+        return Ok(result);
+    }
+    let reviewed = expected.unwrap_or(result);
+    for (file, action, applicability) in receipts {
+        sqlx::query("INSERT INTO knowledge_file_acceptances(id,project_id,thread_id,file_id,revision,previous_revision,applicability,actor_id,operation_id,action,result_revision,rationale,superseded) VALUES($1,$2,NULL,$3,$4,$5,$6,$7,$8,$9,$10,$11,'[]')")
+            .bind(Uuid::new_v4()).bind(project).bind(file).bind(reviewed).bind(expected)
+            .bind(&applicability).bind(SYSTEM_VOCABULARY).bind(format!("{operation}:{file}"))
+            .bind(action).bind(result).bind(note).execute(&mut **tx).await?;
+    }
+    Ok(result)
+}
+
 async fn thread_project(
     conn: &mut Transaction<'_, Postgres>,
     org: Uuid,

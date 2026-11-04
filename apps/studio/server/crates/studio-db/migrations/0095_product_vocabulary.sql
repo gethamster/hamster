@@ -3,12 +3,6 @@
 -- Terms themselves are OKF knowledge files; these tables hold receipts, evidence,
 -- suppressions, runs and scheduling, never term content.
 
--- The principal recorded on automatic vocabulary acceptance receipts. It cannot
--- sign in: it has no identity subject and is inactive.
-INSERT INTO users (id, name, active)
-VALUES ('5b5f0000-0000-4000-8000-00000000000a', 'System vocabulary', false)
-ON CONFLICT (id) DO NOTHING;
-
 -- One row per project: the operator pause, capture switch, schedule and counters.
 CREATE TABLE vocabulary_settings (
     project_id uuid PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
@@ -16,7 +10,9 @@ CREATE TABLE vocabulary_settings (
     paused boolean NOT NULL DEFAULT false,
     capture boolean NOT NULL DEFAULT true,
     next_due_at timestamptz NOT NULL DEFAULT now(),
+    due_reason text NOT NULL DEFAULT 'schedule' CHECK (due_reason IN ('schedule', 'code', 'bootstrap')),
     review_due_at timestamptz NOT NULL DEFAULT now(),
+    reviewed jsonb NOT NULL DEFAULT '{}',
     last_run_at timestamptz,
     bootstrap jsonb NOT NULL DEFAULT '{}',
     capture_failures bigint NOT NULL DEFAULT 0,
@@ -109,6 +105,7 @@ CREATE TABLE vocabulary_runs (
     org_id uuid NOT NULL REFERENCES organizations(id),
     project_id uuid NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     mode text NOT NULL CHECK (mode IN ('learn', 'review', 'bootstrap')),
+    actor_id uuid NOT NULL REFERENCES users(id),
     area text,
     state text NOT NULL CHECK (state IN ('proposing', 'applied', 'no_change', 'rejected', 'stale', 'expired', 'failed')),
     lease_until timestamptz NOT NULL,

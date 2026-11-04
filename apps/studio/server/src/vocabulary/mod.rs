@@ -2,7 +2,14 @@
 //! OKF knowledge files (`type: term`); this module owns what surrounds them: code
 //! inventories that anchor terms, learning through project-mode dreaming, undo, and
 //! the Studio and agent surfaces that read them.
+pub mod dreaming;
+pub mod evidence;
 pub mod inventory;
+pub mod settings;
+pub mod terms;
+#[cfg(test)]
+mod tests;
+pub mod verify;
 
 use crate::{
     AppState,
@@ -11,10 +18,13 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    extract::{Path, State},
-    routing::get,
+    extract::{Path, Query, State},
+    routing::{get, post},
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
+use sqlx::Row;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 /// How often Studio checks project repositories for a new commit to scan.
@@ -27,7 +37,7 @@ pub async fn watch(state: AppState) {
         match inventory::watched_projects(&state).await {
             Ok(projects) => {
                 for (org, project) in projects {
-                    if let Err(error) = inventory::scan_project(&state, org, project).await {
+                    if let Err(error) = rescan_and_learn(&state, org, project).await {
                         tracing::warn!(%project, %error, "Vocabulary inventory scan pending");
                     }
                 }
@@ -38,8 +48,124 @@ pub async fn watch(state: AppState) {
     }
 }
 
+/// Scans the project's code and, when a commit is new, records what changed as evidence
+/// and makes the project due: code moved, or (first scan) the vocabulary bootstraps.
+pub async fn rescan_and_learn(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+) -> AppResult<Vec<inventory::Scanned>> {
+    let scanned = inventory::scan_project(state, org, project).await?;
+    for change in scanned.iter().filter(|s| s.changed) {
+        let previous = inventory::previous(state, project, &change.repo, &change.commit).await?;
+        let current = inventory::latest(state, project)
+            .await?
+            .into_iter()
+            .find(|i| i.repo == change.repo);
+        let Some(current) = current else { continue };
+        let first = previous.is_none();
+        let excerpt = inventory_delta(&current, previous.as_ref());
+        evidence::record(
+            state,
+            org,
+            project,
+            evidence::Source::Inventory,
+            &format!("inventory:{}@{}", change.repo, change.commit),
+            None,
+            &excerpt,
+        )
+        .await?;
+        evidence::requeue_held(state, project).await?;
+        settings::due_now(
+            state,
+            org,
+            project,
+            if first { "bootstrap" } else { "code" },
+        )
+        .await?;
+    }
+    Ok(scanned)
+}
+
+/// What changed between two inventories, as evidence text: new identifier phrases and
+/// anchors, and anchors that disappeared. The first inventory lists its most frequent.
+fn inventory_delta(
+    current: &system_product_inventory::Inventory,
+    previous: Option<&system_product_inventory::Inventory>,
+) -> String {
+    let mut identifiers: Vec<(&String, &u32)> = current
+        .identifiers
+        .iter()
+        .filter(|(p, _)| previous.is_none_or(|old| !old.identifiers.contains_key(*p)))
+        .collect();
+    identifiers.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+    let added: Vec<String> = current
+        .anchors
+        .iter()
+        .filter(|a| previous.is_none_or(|old| !old.anchors.contains(a)))
+        .filter(|a| {
+            !matches!(
+                a,
+                system_product_inventory::Anchor::Code { symbol: None, .. }
+                    | system_product_inventory::Anchor::Doc { heading: None, .. }
+            )
+        })
+        .take(80)
+        .map(ToString::to_string)
+        .collect();
+    let removed: Vec<String> = previous
+        .map(|old| {
+            old.anchors
+                .iter()
+                .filter(|a| !current.anchors.contains(a))
+                .take(40)
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    format!(
+        "Code {} in {} at {}.\nIdentifiers: {}\nNew anchors: {}\nRemoved anchors: {}",
+        if previous.is_some() {
+            "changed"
+        } else {
+            "first scanned"
+        },
+        current.repo,
+        current.commit,
+        identifiers
+            .iter()
+            .take(60)
+            .map(|(p, _)| p.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
+        added.join(", "),
+        removed.join(", "),
+    )
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/api/v1/projects/{project}/vocabulary", get(status))
+        .route(
+            "/api/v1/projects/{project}/vocabulary/settings",
+            axum::routing::patch(update_settings),
+        )
+        .route(
+            "/api/v1/projects/{project}/vocabulary/changes",
+            get(changes),
+        )
+        .route(
+            "/api/v1/projects/{project}/vocabulary/changes/{change}/undo",
+            post(undo),
+        )
+        .route(
+            "/api/v1/projects/{project}/vocabulary/terms/{term}/not-a-term",
+            post(not_a_term),
+        )
+        .route(
+            "/api/v1/projects/{project}/vocabulary/terms/{term}/correct",
+            post(correct),
+        )
         .route(
             "/api/v1/projects/{project}/vocabulary/inventory",
             get(inventories).post(rescan),
@@ -85,7 +211,7 @@ async fn rescan(
     Path(project): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
     let org = project_org(&state, user.user_id, project, "edit").await?;
-    let scanned = inventory::scan_project(&state, org, project).await?;
+    let scanned = rescan_and_learn(&state, org, project).await?;
     Ok(Json(json!({
         "scanned": scanned.iter().map(|s| json!({"repo":s.repo,"commit":s.commit,"changed":s.changed,"anchors":s.anchors,"incomplete":s.incomplete})).collect::<Vec<_>>(),
     })))
@@ -121,4 +247,248 @@ async fn term_anchors(
         .and_then(|c| c.term.as_ref())
         .map(|t| t.represents.clone())
         .unwrap_or_default())
+}
+
+async fn status(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(project): Path<Uuid>,
+) -> AppResult<Json<Value>> {
+    project_org(&state, user.user_id, project, "read").await?;
+    Ok(Json(dreaming::status(&state, project).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SettingsInput {
+    paused: Option<bool>,
+    capture: Option<bool>,
+}
+
+/// The operator pause and capture switch belong to people who manage the project.
+async fn update_settings(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(project): Path<Uuid>,
+    Json(input): Json<SettingsInput>,
+) -> AppResult<Json<Value>> {
+    let org = project_org(&state, user.user_id, project, "approve").await?;
+    Ok(Json(
+        settings::update(
+            &state,
+            org,
+            project,
+            user.user_id,
+            input.paused,
+            input.capture,
+        )
+        .await?,
+    ))
+}
+
+/// The "Vocabulary changed" feed: newest first, with who or what made each change.
+async fn changes(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(project): Path<Uuid>,
+    Query(query): Query<HashMap<String, String>>,
+) -> AppResult<Json<Value>> {
+    project_org(&state, user.user_id, project, "read").await?;
+    let limit: i64 = query
+        .get("limit")
+        .and_then(|l| l.parse().ok())
+        .unwrap_or(50)
+        .clamp(1, 200);
+    let rows = sqlx::query("SELECT c.id,c.run_id,c.term_id,c.operation,c.origin,c.summary,cardinality(c.evidence_refs) AS evidence,c.revision,c.created_at,c.undone_at,u.name AS actor,v.name AS undone_by FROM vocabulary_changes c JOIN users u ON u.id=c.actor_id LEFT JOIN users v ON v.id=c.undone_by WHERE c.project_id=$1 ORDER BY c.created_at DESC LIMIT $2")
+        .bind(project).bind(limit).fetch_all(&state.pool).await?;
+    let can_edit = state
+        .authz
+        .check(
+            user.user_id,
+            project_org(&state, user.user_id, project, "read").await?,
+            project,
+            "edit",
+        )
+        .await
+        .is_ok();
+    Ok(Json(json!({
+        "canEdit": can_edit,
+        "changes": rows.iter().map(|r| json!({
+            "id": r.get::<Uuid,_>("id"),
+            "runId": r.get::<Option<Uuid>,_>("run_id"),
+            "termId": r.get::<Uuid,_>("term_id"),
+            "operation": r.get::<String,_>("operation"),
+            "origin": r.get::<String,_>("origin"),
+            "summary": r.get::<Value,_>("summary"),
+            "evidenceCount": r.get::<Option<i32>,_>("evidence").unwrap_or(0),
+            "revision": r.get::<Uuid,_>("revision"),
+            "at": r.get::<chrono::DateTime<chrono::Utc>,_>("created_at"),
+            "by": r.get::<String,_>("actor"),
+            "undoneAt": r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("undone_at"),
+            "undoneBy": r.get::<Option<String>,_>("undone_by"),
+        })).collect::<Vec<_>>(),
+    })))
+}
+
+async fn undo(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((project, change)): Path<(Uuid, Uuid)>,
+) -> AppResult<Json<Value>> {
+    let org = project_org(&state, user.user_id, project, "edit").await?;
+    Ok(Json(
+        terms::undo(&state, org, project, user.user_id, change).await?,
+    ))
+}
+
+async fn not_a_term(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((project, term)): Path<(Uuid, Uuid)>,
+) -> AppResult<Json<Value>> {
+    let org = project_org(&state, user.user_id, project, "edit").await?;
+    Ok(Json(
+        terms::not_a_term(&state, org, project, user.user_id, term).await?,
+    ))
+}
+
+/// A person's correction from Studio: human-made, applied immediately.
+async fn correct(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((project, term)): Path<(Uuid, Uuid)>,
+    Json(draft): Json<terms::Draft>,
+) -> AppResult<Json<Value>> {
+    let org = project_org(&state, user.user_id, project, "edit").await?;
+    let source = format!("studio:{}", user.user_id);
+    let operation = format!(
+        "vocabulary-correct:{}:{}",
+        term,
+        crate::evidence_support::digest(&serde_json::to_string(&draft).unwrap_or_default())
+    );
+    Ok(Json(
+        terms::correct(
+            &state,
+            org,
+            project,
+            user.user_id,
+            Some(term),
+            &draft,
+            &source,
+            &operation,
+        )
+        .await?,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Correction {
+    operation_id: String,
+    /// The term being corrected; omit to name a new concept.
+    term_id: Option<Uuid>,
+    #[serde(flatten)]
+    draft: terms::Draft,
+}
+
+/// Agent capabilities: Chief's in-turn correction, the run's two tools, and status.
+pub async fn execute(
+    state: &AppState,
+    ctx: &crate::intelligence::ExecutionContext,
+    capability: &str,
+    args: Value,
+) -> AppResult<Value> {
+    match capability {
+        "vocabulary.dream_snapshot" => dreaming::snapshot(state, ctx, &args).await,
+        "vocabulary.dream_propose" => dreaming::propose(state, ctx, &args).await,
+        "vocabulary.status" => {
+            let project = ctx.project_id.ok_or(AppError::Forbidden)?;
+            project_org(state, ctx.actor_id, project, "read").await?;
+            dreaming::status(state, project).await
+        }
+        "vocabulary.correct" => correct_from_conversation(state, ctx, args).await,
+        _ => Err(AppError::Invalid("Unknown vocabulary capability.".into())),
+    }
+}
+
+/// A correction Chief records for the person it is talking to. It is human-made only
+/// when the person's newest typed message supports it: every name it introduces appears
+/// there and any new definition is supported by it. Otherwise the message (already
+/// captured as evidence) is learned from by the next run instead.
+async fn correct_from_conversation(
+    state: &AppState,
+    ctx: &crate::intelligence::ExecutionContext,
+    args: Value,
+) -> AppResult<Value> {
+    let input: Correction = serde_json::from_value(args)
+        .map_err(|_| AppError::Invalid("Provide operationId, an optional termId, preferred, definition and optional aliases and avoid.".into()))?;
+    crate::integrations::operations::validate_operation(&input.operation_id)?;
+    let (Some(conversation), Some(project)) = (ctx.conversation_id, ctx.project_id) else {
+        return Err(AppError::Forbidden);
+    };
+    let org = project_org(state, ctx.actor_id, project, "edit").await?;
+    let mut tx = state.pool.begin().await?;
+    let message = crate::intelligence::memory::newest_human_message(
+        &mut tx,
+        ctx.organization_id,
+        ctx.actor_id,
+        conversation,
+    )
+    .await?;
+    tx.commit().await?;
+    let Some((operation, text)) = message else {
+        return Err(AppError::Forbidden);
+    };
+    let trusted = crate::evidence_support::trusted_text(&text);
+    let graph = crate::knowledge_files::system_graph(state, project).await?;
+    let previous = input
+        .term_id
+        .and_then(|id| graph.nodes.get(&id))
+        .and_then(|n| n.concept.as_ref())
+        .and_then(|c| c.term.clone());
+    let mut draft = input.draft.clone();
+    if draft.definition.trim().is_empty()
+        && let Some(previous) = &previous
+    {
+        draft.definition = previous.definition.clone();
+    }
+    // Only names the person's message introduces need its support; kept names do not.
+    let fresh: Vec<String> = draft
+        .names()
+        .into_iter()
+        .filter(|n| {
+            previous.as_ref().is_none_or(|p| {
+                !p.names()
+                    .chain(p.avoid.iter().map(|a| a.name.as_str()))
+                    .any(|m| verify::phrase_in(m, n))
+            })
+        })
+        .collect();
+    let named = fresh.iter().all(|n| verify::phrase_in(&trusted, n));
+    let defined = previous
+        .as_ref()
+        .is_some_and(|p| p.definition == draft.definition)
+        || crate::evidence_support::support(
+            &draft.definition,
+            &format!("{trusted}\n{}", draft.names().join(" ")),
+        ) >= crate::evidence_support::SUPPORTED;
+    if !(named && defined) {
+        settings::due_now(state, org, project, "code").await?;
+        return Ok(json!({"applied":false,"queued":true,
+            "detail":"The person's latest message does not state every name and the definition in this correction, so it was not applied as theirs. Their message is evidence; the next vocabulary run learns from it. Use their words, or ask them to confirm."}));
+    }
+    let source = format!("message:{conversation}/{operation}");
+    let mut result = terms::correct(
+        state,
+        org,
+        project,
+        ctx.actor_id,
+        input.term_id,
+        &draft,
+        &source,
+        &format!("vocabulary-correct:{}", input.operation_id),
+    )
+    .await?;
+    result["applied"] = json!(true);
+    Ok(result)
 }

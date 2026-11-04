@@ -56,13 +56,25 @@ pub(crate) async fn confine(
     let Some(conversation) = context.conversation_id else {
         return Ok(());
     };
-    let run: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations WHERE id=$1 AND creator_id=$2 AND creation_operation LIKE 'memory-dream:%' AND isolated)")
-        .bind(conversation).bind(context.initiating_actor_id).fetch_one(&state.pool).await?;
+    let operation: Option<String> = sqlx::query_scalar("SELECT creation_operation FROM agent_conversations WHERE id=$1 AND creator_id=$2 AND isolated AND (creation_operation LIKE 'memory-dream:%' OR creation_operation LIKE 'vocabulary-dream:%')")
+        .bind(conversation).bind(context.initiating_actor_id).fetch_optional(&state.pool).await?.flatten();
+    let memory_run = operation
+        .as_deref()
+        .is_some_and(|o| o.starts_with("memory-dream:"));
+    let vocabulary_run = operation
+        .as_deref()
+        .is_some_and(|o| o.starts_with(crate::vocabulary::dreaming::RUN_PREFIX));
+    // Each kind of run holds its own two tools and nothing else; no other conversation
+    // holds any run tool.
     let allowed = |cap: &str| {
-        if run {
+        if memory_run {
             cap == "context" || RUN_CAPABILITIES.contains(&cap)
+        } else if vocabulary_run {
+            cap == "context" || crate::vocabulary::dreaming::is_run_capability(cap)
         } else {
-            cap != "memory.dreaming" && !RUN_CAPABILITIES.contains(&cap)
+            cap != "memory.dreaming"
+                && !RUN_CAPABILITIES.contains(&cap)
+                && !crate::vocabulary::dreaming::is_run_capability(cap)
         }
     };
     context.capabilities.retain(|cap| allowed(cap));
@@ -79,6 +91,10 @@ pub async fn run(state: AppState) {
     loop {
         if let Err(error) = tick(&state).await {
             tracing::warn!(%error, "Private memory dreaming step pending");
+        }
+        // Project vocabulary runs share this loop with their own limits (ADR 0012).
+        if let Err(error) = crate::vocabulary::dreaming::tick(&state).await {
+            tracing::warn!(%error, "Vocabulary dreaming step pending");
         }
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }

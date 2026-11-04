@@ -106,6 +106,7 @@ pub fn capability_effect(capability: &str) -> Effect {
                 | "vocabulary.terms"
                 | "vocabulary.coverage"
                 | "vocabulary.glossary"
+                | "vocabulary.status"
                 | "workspace.orient"
                 | "signals.inspect"
                 | "workspace.context"
@@ -754,6 +755,34 @@ pub async fn native_tools(
         "memory.dream_propose",
         Orientation,
         "Submit one proposal for the current dreaming run: noChange with a reason, or changes and lessons each citing evidence IDs. System verifies and applies the whole batch or rejects it."
+    );
+    tool!(
+        crate::vocabulary::RunRef,
+        "system_vocabulary_dream_snapshot",
+        "vocabulary.dream_snapshot",
+        Orientation,
+        "Read the snapshot for the vocabulary run named in this conversation's System message: current terms with expectedSha, the review slice, untrusted evidence, code identifiers and candidate anchors."
+    );
+    tool!(
+        crate::vocabulary::Proposal,
+        "system_vocabulary_dream_propose",
+        "vocabulary.dream_propose",
+        Orientation,
+        "Submit one proposal for the current vocabulary run: noChange with a reason, or operations (createTerm, reviseTerm, mergeTerms, dropAnchor, retireTerm, resolveClash, reviewed) citing evidence IDs. System verifies the whole batch and applies it automatically, or rejects it with reasons."
+    );
+    tool!(
+        crate::vocabulary::Correction,
+        "system_vocabulary_correct",
+        "vocabulary.correct",
+        Artifacts,
+        "Record a person's correction of the project's vocabulary in the same turn they make it: the preferred name, other names, names never to use, and their definition. System applies it as theirs when their latest message states it, with no review step, and shows it in the Vocabulary changed feed where anyone can undo it; otherwise their message is learned from by the next vocabulary run. Pass termId to correct an existing term. Use a stable operationId."
+    );
+    tool!(
+        Empty,
+        "system_vocabulary_status",
+        "vocabulary.status",
+        Research,
+        "Read the project's vocabulary learning status: schedule, evidence counts, recent runs and their outcomes, names held for corroboration, code inventories and health."
     );
     tool!(
         Empty,

@@ -679,6 +679,15 @@ async fn send_scoped(
             text,
         )
         .await;
+        crate::vocabulary::evidence::capture_message(
+            state,
+            conversation.org,
+            actor,
+            id,
+            operation,
+            text,
+        )
+        .await;
     }
     result
 }

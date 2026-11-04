@@ -381,6 +381,7 @@ fn specialist_permits(name: &str, capability: &str) -> bool {
             | "vocabulary.terms"
             | "vocabulary.term"
             | "vocabulary.coverage"
+            | "vocabulary.status"
             | "memory.recall"
             | "memory.search"
             | "invocation.get"
@@ -402,6 +403,7 @@ fn specialist_permits(name: &str, capability: &str) -> bool {
             capability.starts_with("knowledge.")
                 || capability.starts_with("guidance.")
                 || capability == "memory.remember"
+                || capability == "vocabulary.correct"
         }
         "delivery-steward" => matches!(
             capability,
@@ -439,6 +441,7 @@ fn automation_permits(action: &str, capability: &str) -> bool {
             | "vocabulary.terms"
             | "vocabulary.term"
             | "vocabulary.coverage"
+            | "vocabulary.status"
             | "goals.list"
             | "goals.get"
             | "invocation.get"
@@ -635,6 +638,10 @@ fn capability_catalog() -> Vec<String> {
         "vocabulary.terms",
         "vocabulary.term",
         "vocabulary.coverage",
+        "vocabulary.status",
+        "vocabulary.correct",
+        "vocabulary.dream_snapshot",
+        "vocabulary.dream_propose",
         "outreach.prepare",
         "outreach.cancel",
         "memory.recall",
@@ -952,6 +959,15 @@ pub async fn execute(
     }
     if capability.starts_with("team.") {
         return crate::team_work::native(state, context, capability, args).await;
+    }
+    if matches!(
+        capability,
+        "vocabulary.dream_snapshot"
+            | "vocabulary.dream_propose"
+            | "vocabulary.correct"
+            | "vocabulary.status"
+    ) {
+        return crate::vocabulary::execute(state, context, capability, args).await;
     }
     if capability.starts_with("knowledge.")
         || matches!(
