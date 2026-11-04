@@ -21,6 +21,10 @@ mirror = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mirror)
 
 
+def urllib_scheme(uri):
+    return uri.split("://", 1)[0]
+
+
 def artifact(uri, value):
     return {"uri": uri, "sha256": hashlib.sha256(value).hexdigest(), "bytes": len(value)}
 
@@ -84,6 +88,39 @@ class MirrorPlanTests(unittest.TestCase):
             key.write_text("key")
             install.write_text("script")
             with self.assertRaisesRegex(ValueError, "share a public release path"):
+                mirror.release_plan(catalog, b"catalog", b"signature", key, install)
+
+    def test_real_catalog_shapes_plan_without_containers_or_collisions(self):
+        import track_catalog
+        environment = {"SYSTEM_ARTIFACT_BUCKET": "oss-foundry-system-artifacts",
+                       "SYSTEM_PROJECT_ID": "oss-foundry", "SYSTEM_INSTANCE_ID": "hamster"}
+        with mock.patch.dict(os.environ, environment):
+            catalog = track_catalog.load(ROOT / "distribution/tracks.json")
+        schemes = {urllib_scheme(source["uri"]) for entry in catalog["tracks"].values()
+                   for source in [target["manifest"] for target in entry["targets"].values()]
+                   + [artifact for component in entry["components"].values()
+                      for artifact in component["artifacts"].values()]}
+        self.assertEqual(schemes, {"gs", "https", "oci"})
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            key, install = root / "key.pem", root / "install.sh"
+            key.write_text("key")
+            install.write_text("script")
+            plan = mirror.release_plan(catalog, b"catalog", b"signature", key, install)
+        releases = {name: value for name, value in plan.items() if name.startswith("releases/")}
+        self.assertGreater(len(releases), 100)
+        self.assertFalse(any(value["source_uri"].startswith("oci://") for value in releases.values()))
+        self.assertTrue({urllib_scheme(value["source_uri"]) for value in releases.values()} <= {"gs", "https"})
+
+    def test_unknown_artifact_schemes_still_fail_closed(self):
+        catalog = {"tracks": {"general-release": {"release_id": "v1", "targets": {}, "components": {
+            "one": {"artifacts": {"local-linux-x86_64": artifact("ftp://host/system.tar.gz", b"one")}}}}}}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            key, install = root / "key.pem", root / "install.sh"
+            key.write_text("key")
+            install.write_text("script")
+            with self.assertRaisesRegex(ValueError, "not a downloadable object"):
                 mirror.release_plan(catalog, b"catalog", b"signature", key, install)
 
     def test_gcs_commands_cannot_write(self):

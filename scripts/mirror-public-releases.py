@@ -107,6 +107,10 @@ def release_plan(catalog, payload, signature, public_key, install_script):
             if isinstance(component, dict):
                 sources.extend(component.get("artifacts", {}).values())
         for source in sources:
+            # Digest-pinned container images live in the private image registry and
+            # are not files the public bootstrap installer can download.
+            if isinstance(source.get("uri"), str) and source["uri"].startswith("oci://"):
+                continue
             name, digest, size = checked_artifact(source.get("uri"), source)
             key = f"releases/{version}/{name}"
             existing = releases.get(key)
