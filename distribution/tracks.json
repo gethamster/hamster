@@ -1320,7 +1320,7 @@
             "docker-linux-arm64": {
               "bytes": 78215003,
               "sha256": "5cba11af9a930c933b3cffb0eae728764910c0ee9ebc914e2b9b510fef77f643",
-              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.41-normal.1/system-docker-linux-arm64-agent-5cba11af9a930c93.tar.gz"
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.41-normal.2/system-docker-linux-arm64-agent-5cba11af9a930c93.tar.gz"
             },
             "kubernetes-linux-x86_64": {
               "uri": "oci://us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/dashboard/native-agent@sha256:654657fe576e517dc9d181f0b4bd8aba48054da954fc298b95daeb04a0948a63",
@@ -1328,7 +1328,7 @@
               "bytes": 953
             },
             "local-darwin-arm64": {
-              "uri": "https://github.com/gethamster/system/releases/download/v0.1.41-normal.1/system-native-local-darwin-arm64-agent-6c703fb4a38c0532.tar.gz",
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.41-normal.2/system-native-local-darwin-arm64-agent-6c703fb4a38c0532.tar.gz",
               "sha256": "6c703fb4a38c0532a60663b73beebc022250a89aeb18eeb512fd6fa6d006fff6",
               "bytes": 35576370
             },
@@ -1749,7 +1749,7 @@
             "docker-linux-arm64": {
               "bytes": 28149644,
               "sha256": "4fb36d1a0395d2fa217bb0a9547b5f1cec0c1d17c4fb347585d64a68b8ae2f98",
-              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.41-normal.1/system-docker-linux-arm64-studio-4fb36d1a0395d2fa.tar.gz"
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.41-normal.2/system-docker-linux-arm64-studio-4fb36d1a0395d2fa.tar.gz"
             },
             "kubernetes-linux-x86_64": {
               "uri": "oci://us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/dashboard/platform-studio@sha256:6428a9cff8f77bff3e77626230f5dc5a594ae20a347782da62d3ed40b31c9964",
@@ -1757,7 +1757,7 @@
               "bytes": 1370
             },
             "local-darwin-arm64": {
-              "uri": "https://github.com/gethamster/system/releases/download/v0.1.41-normal.1/system-native-local-darwin-arm64-studio-b474395e5390b57b.tar.gz",
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.41-normal.2/system-native-local-darwin-arm64-studio-b474395e5390b57b.tar.gz",
               "sha256": "b474395e5390b57b7c690cb9a22ed3f6840a9353f7b0ca6c94288073c3e89f75",
               "bytes": 26023703
             },
@@ -1848,7 +1848,7 @@
         "studio.release-details": true
       },
       "generation": 27,
-      "release_id": "system-v0.1.41-normal.1",
+      "release_id": "system-v0.1.41-normal.2",
       "targets": {
         "docker-linux-arm64": {
           "components": [
@@ -1872,8 +1872,8 @@
             "walgit"
           ],
           "manifest": {
-            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.41-normal.1/system-docker-linux-arm64.json",
-            "sha256": "959057bb19db469ef57d198e8abc75951efe39f76790d20bfdd946d70806dbf4",
+            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.41-normal.2/system-docker-linux-arm64.json",
+            "sha256": "669b7416f1804086e52bccdcc026a9bdf278593bf29711e4ef9a492883e44505",
             "bytes": 49661
           }
         },
@@ -1886,7 +1886,7 @@
             "zitadel"
           ],
           "manifest": {
-            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.41-normal.1/system-kubernetes-linux-x86_64.json",
+            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.41-normal.2/system-kubernetes-linux-x86_64.json",
             "sha256": "1d5cae2ac6330f7e81f4a71c98ea0507df636c4a5058767ec99c903975cb9aa2",
             "bytes": 1435
           }
@@ -1914,8 +1914,8 @@
             "zitadel"
           ],
           "manifest": {
-            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.41-normal.1/system-update-local-darwin-arm64.json",
-            "sha256": "ba440b5be2e4351b12482ecbbf6061b4c83add3f1db30e820e2b1f861489442d",
+            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.41-normal.2/system-update-local-darwin-arm64.json",
+            "sha256": "7073dadc5ad62ab778fdbe69a8b6b4eb8920f7014a8eadd75e2621d7a265c566",
             "bytes": 9943
           }
         },
