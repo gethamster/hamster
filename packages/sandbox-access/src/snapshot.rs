@@ -61,6 +61,18 @@ async fn snapshot(app: &App, tenant: &str) -> Result<Value, ApiError> {
         normal["docker_gateway_endpoint"] = docker["gateway_endpoint"].take();
         normal["docker_workspace"] = docker["workspace"].take();
         normal["docker_template_sha256"] = docker["template_sha256"].take();
+        let mut owners = normal["owner_workloads"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        for owner in docker["owner_workloads"].as_array().into_iter().flatten() {
+            if !owners.contains(owner) {
+                owners.push(owner.clone());
+            }
+        }
+        if !owners.is_empty() {
+            normal["owner_workloads"] = json!(owners);
+        }
         normal
     } else {
         docker
@@ -90,6 +102,7 @@ async fn snapshot_runtime(app: &App, tenant: &str) -> Result<Value, ApiError> {
     )
     .await?;
     let (template, version) = templates::inspect(&mut client, &binding, &app.config).await?;
+    let owners = templates::inspect_owners(&mut client, &binding, &app.config).await?;
     // Workspace revisions do not establish member/template stability. Compare a
     // second complete collection before hashing; this is optimistic, not a lock.
     let confirmed_workspace = self::workspace(&mut client, &binding).await?;
@@ -102,14 +115,16 @@ async fn snapshot_runtime(app: &App, tenant: &str) -> Result<Value, ApiError> {
     .await?;
     let (confirmed_template, confirmed_version) =
         templates::inspect(&mut client, &binding, &app.config).await?;
+    let confirmed_owners = templates::inspect_owners(&mut client, &binding, &app.config).await?;
     if confirmed_workspace != workspace
         || confirmed_members != members
         || confirmed_template != template
         || confirmed_version != version
+        || confirmed_owners != owners
     {
         return Err(ApiError(StatusCode::CONFLICT, "workspace_changed"));
     }
-    let result = evidence(
+    let mut result = evidence(
         app,
         &binding,
         &workspace,
@@ -118,6 +133,9 @@ async fn snapshot_runtime(app: &App, tenant: &str) -> Result<Value, ApiError> {
         &version,
         &gateway_ca,
     )?;
+    if !owners.is_empty() {
+        result["owner_workloads"] = json!(owners);
+    }
     Ok(result)
 }
 fn verified_binding(app: &App, tenant: &str) -> Result<Binding, ApiError> {

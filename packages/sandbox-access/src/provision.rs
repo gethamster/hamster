@@ -254,12 +254,13 @@ pub async fn enroll(
 
     let replaced_owner =
         prior_owner.filter(|prior| binding.owner_principal.as_ref() != Some(prior));
-    let docker_version = enroll_runtime(&app, &binding, &tenant, replaced_owner.as_deref()).await?;
+    let (docker_version, docker_owners) =
+        enroll_runtime(&app, &binding, &tenant, replaced_owner.as_deref()).await?;
     let default_app = app.for_runtime(app.config.default_runtime())?;
-    let template_version = if app.config.standard_runtime.is_some() {
+    let (template_version, mut owners) = if app.config.standard_runtime.is_some() {
         enroll_runtime(&default_app, &binding, &tenant, replaced_owner.as_deref()).await?
     } else {
-        docker_version.clone()
+        (docker_version.clone(), docker_owners.clone())
     };
     app.store
         .publish(binding.clone())
@@ -267,9 +268,17 @@ pub async fn enroll(
     use axum::response::IntoResponse;
     let mut response = json!({"tenant_id":binding.tenant_id,"workspace_id":binding.workspace_id,"team_namespace":binding.team_namespace,"sandbox_namespace":binding.sandbox_namespace,"principal":principal,"audience":registration.audience,"owner_subject":registration.owner_subject,"studio_subject":registration.studio_subject,"workload_template":crate::templates::NAME,"workload_template_version":template_version,"sandbox_image":default_app.config.sandbox_image});
     if app.config.standard_runtime.is_some() {
+        for owner in docker_owners {
+            if !owners.contains(&owner) {
+                owners.push(owner);
+            }
+        }
         response["docker_workload_template"] = json!(crate::templates::NAME);
         response["docker_workload_template_version"] = json!(docker_version);
         response["docker_sandbox_image"] = json!(app.config.sandbox_image);
+    }
+    if !owners.is_empty() {
+        response["owner_workloads"] = json!(owners);
     }
     Ok(([("cache-control", "no-store")], Json(response)).into_response())
 }
@@ -279,7 +288,7 @@ async fn enroll_runtime(
     binding: &Binding,
     tenant: &str,
     replaced_owner: Option<&str>,
-) -> Result<String, ApiError> {
+) -> Result<(String, Vec<crate::templates::OwnerWorkload>), ApiError> {
     let mut client = admin_client(app).await?;
     let existing = client
         .get_workspace(request(
@@ -334,10 +343,21 @@ async fn enroll_runtime(
     let template_version =
         crate::templates::ensure_configured(&mut client, binding, &app.config).await?;
     // The owner places thread, project thread and team environments only from these templates.
+    let mut owners = Vec::new();
     for placement in app.config.placements() {
-        crate::templates::converge_configured(&mut client, binding, &app.config, placement).await?;
+        let version =
+            crate::templates::converge_configured(&mut client, binding, &app.config, placement)
+                .await?;
+        if app
+            .config
+            .owner_placements
+            .iter()
+            .any(|owner| owner.template == placement.template)
+        {
+            owners.push(crate::templates::OwnerWorkload::new(placement, version));
+        }
     }
-    Ok(template_version)
+    Ok((template_version, owners))
 }
 
 #[derive(Default, Deserialize)]
@@ -833,6 +853,24 @@ mod tests {
             Some(fixture.app.config.owner_placements[0].resources.resources())
         );
         assert_eq!(first["workload_template_version"], "1");
+        let owners = first["owner_workloads"]
+            .as_array()
+            .expect("owner workloads");
+        assert_eq!(owners.len(), fixture.app.config.owner_placements.len());
+        for owner in &fixture.app.config.owner_placements {
+            let tuple = owners
+                .iter()
+                .find(|value| value["workload_template"] == owner.template)
+                .expect("owner tuple");
+            assert_eq!(tuple["sandbox_image"], owner.image);
+            let actual = fixture.state.templates.lock().await
+                [&format!("tenant-c/{}", owner.template)]
+                .metadata
+                .as_ref()
+                .expect("template metadata")
+                .resource_version;
+            assert_eq!(tuple["workload_template_version"], actual.to_string());
+        }
         assert_eq!(
             first["sandbox_image"],
             format!("registry.example/guest@sha256:{}", "a".repeat(64))

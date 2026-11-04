@@ -55,6 +55,10 @@ async fn authenticated_snapshot_hashes_real_reads_without_mutation() {
     assert_eq!(value["schema_version"], 2);
     assert_eq!(value["workspace"]["resource_version"], "7");
     assert_eq!(value["workload_template_version"], "9");
+    assert_eq!(
+        value["owner_workloads"][0]["workload_template_version"],
+        "17"
+    );
     assert_eq!(value["principal"]["subject"], "tenant:tenant-a");
     assert!(value.get("service_token_sha256").is_none());
     assert_eq!(
@@ -69,22 +73,21 @@ async fn authenticated_snapshot_hashes_real_reads_without_mutation() {
         std::fs::read(g.app.config.state_dir.join("bindings.json")).expect("isolated test fixture")
     );
     let calls = g.data.lock().expect("isolated test fixture").calls.clone();
-    assert_eq!(
-        calls,
-        vec![
-            "GetWorkspace",
-            "ListWorkspaceMembers",
-            "GetSandboxTemplate",
-            "GetWorkspace",
-            "ListWorkspaceMembers",
-            "GetSandboxTemplate",
-            "GetWorkspace",
-            "ListWorkspaceMembers",
-            "GetSandboxTemplate",
-            "GetWorkspace",
-            "ListWorkspaceMembers",
-            "GetSandboxTemplate",
-        ]
+    let mut collection = vec!["GetWorkspace", "ListWorkspaceMembers", "GetSandboxTemplate"];
+    collection.extend(std::iter::repeat_n(
+        "GetSandboxTemplate",
+        g.app.config.owner_placements.len(),
+    ));
+    assert_eq!(calls, collection.repeat(4));
+}
+
+#[tokio::test]
+async fn snapshot_rejects_an_omitted_owner_template() {
+    let g = Gateway::new().await;
+    g.data.lock().expect("fixture data").owners.clear();
+    error(
+        snapshot(&g.app, "tenant-a").await,
+        "invalid_template_response",
     );
 }
 
