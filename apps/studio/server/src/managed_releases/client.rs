@@ -150,35 +150,6 @@ impl Client {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn managed_endpoint_keeps_scope_in_encoded_path_segments() {
-        let client = Client::new(
-            "https://example.test/private/",
-            "tenant/one",
-            "project",
-            "fixture",
-        )
-        .unwrap();
-        assert_eq!(
-            client.endpoint.as_str(),
-            "https://example.test/private/v1/managed/tenant%2Fone/project"
-        );
-        assert!(Client::new("https://token@example.test", "tenant", "project", "fixture").is_err());
-        assert!(
-            Client::new(
-                "https://example.test?token=secret",
-                "tenant",
-                "project",
-                "fixture"
-            )
-            .is_err()
-        );
-    }
-}
-
 /// Installation enrollment remains limited to explicitly configured organizations.
 pub(super) fn token_for(org: Uuid, tenant: &str, project: &str) -> AppResult<Option<String>> {
     let grants: HashMap<String, Credentials> = serde_json::from_str(
@@ -208,4 +179,33 @@ pub(super) fn token_for(org: Uuid, tenant: &str, project: &str) -> AppResult<Opt
     Ok(studio_core::env::var("STUDIO_MANAGED_RELEASES_TOKEN")
         .ok()
         .filter(|token| token.len() >= 32))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn managed_endpoint_keeps_scope_in_encoded_path_segments() {
+        let client = Client::new(
+            "https://example.test/private/",
+            "tenant/one",
+            "project",
+            "fixture",
+        )
+        .unwrap();
+        assert_eq!(
+            client.endpoint.as_str(),
+            "https://example.test/private/v1/managed/tenant%2Fone/project"
+        );
+        assert!(Client::new("https://token@example.test", "tenant", "project", "fixture").is_err());
+        assert!(
+            Client::new(
+                "https://example.test?token=secret",
+                "tenant",
+                "project",
+                "fixture"
+            )
+            .is_err()
+        );
+    }
 }
