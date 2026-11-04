@@ -703,6 +703,9 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
         authorization: Some("Bearer routine-token".into()),
         events: events.iter().map(|e| (*e).to_owned()).collect(),
     };
+    // Without a way to hear events, help offers one to the person.
+    let help = settings::help(&state, &owner).await?;
+    assert!(help["suggestion"]["ask"].as_str().is_some(), "{help}");
     let refused = settings::configure(&state, &owner, webhook(&[]), &Sender::loopback()).await;
     assert!(refused.is_err(), "an event kind is required");
     settings::configure(
@@ -810,9 +813,47 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     let help = settings::help(&state, &owner).await?;
     assert_eq!(help["webhooks"][0]["setIn"], "studio");
     assert_eq!(help["webhooks"][0]["host"], "127.0.0.1");
-    store::replace_studio(&pool, owner.id, None).await?;
+    assert!(
+        help.get("suggestion").is_none(),
+        "a held webhook ends the offer"
+    );
+
+    // The connection's own agent sets the same webhook through the MCP.
+    let (other_url, other) = listen(false).await;
+    let saved = mcp(
+        &state,
+        &owner,
+        "webhook.save",
+        json!({"url": other_url, "authorization": "Bearer agent-made"}),
+    )
+    .await?;
+    assert_eq!(saved["webhook"]["host"], "127.0.0.1");
+    assert_eq!(saved["webhook"]["authorization"], true);
+    let events = saved["webhook"]["events"].as_array().unwrap().len();
+    assert_eq!(events, 2, "both kinds by default: {saved}");
+    let seen = received(&other, 1).await;
+    assert_eq!(seen[0].0["authorization"], "Bearer agent-made");
+    let read = mcp(&state, &owner, "webhook.get", json!({})).await?;
+    assert_eq!(read["webhook"], saved["webhook"]);
+    // A receiver that refuses the test event keeps the earlier webhook.
+    let (refusing, refuser) = listen(false).await;
+    refuser.statuses.lock().unwrap().push(401);
+    let refused = mcp(&state, &owner, "webhook.save", json!({"url": refusing})).await;
+    assert!(refused.is_err());
+    assert_eq!(store::held(&pool, owner.id).await?.len(), 2);
+    mcp(&state, &owner, "webhook.remove", json!({})).await?;
     assert!(store::held(&pool, owner.id).await?.is_empty());
     Ok(())
+}
+
+/// One `webhook` call as the connection's agent makes it.
+async fn mcp(
+    state: &AppState,
+    grant: &Grant,
+    operation: &str,
+    args: Value,
+) -> crate::error::AppResult<Value> {
+    settings::execute_with(state, grant, operation, &args, &Sender::loopback()).await
 }
 
 async fn step(state: &AppState, thread: Uuid, sql: &str) -> anyhow::Result<()> {

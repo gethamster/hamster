@@ -111,7 +111,7 @@ pub(super) enum Empty {
 /// One verb on one path: the Studio operation it runs and how its arguments are built.
 pub(super) struct Route {
     pub(super) verb: Verb,
-    /// Starts with the entity: `discovery`, `threads`, `knowledge`, `memory` or `help`.
+    /// Starts with the entity: `discovery`, `threads`, `knowledge`, `memory`, `help` or `webhook`.
     pub(super) path: &'static [Seg],
     pub(super) operation: &'static str,
     /// The argument `?key=` sets; required when present.
@@ -159,7 +159,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 25] = [
+pub(super) static ROUTES: [Route; 28] = [
     base(&[Seg::Lit("threads")], "threads.list"),
     base(&[Seg::Lit("threads"), THREAD], "team.get"),
     Route {
@@ -319,6 +319,19 @@ pub(super) static ROUTES: [Route; 25] = [
     },
     // What this connection's client needs to receive System events.
     base(&[Seg::Lit("help")], "help.get"),
+    // This connection's own event webhook: the one Settings > Agents also sets.
+    base(&[Seg::Lit("webhook")], "webhook.get"),
+    Route {
+        verb: Verb::Update,
+        body: Body::Optional("authorization"),
+        query: &[Query::Text("url", "url"), Query::List("events", "events")],
+        requires: Some("url"),
+        ..base(&[Seg::Lit("webhook")], "webhook.save")
+    },
+    Route {
+        verb: Verb::Delete,
+        ..base(&[Seg::Lit("webhook")], "webhook.remove")
+    },
     // The person's own private memory (ADR 0011). Every call acts for the grant's member
     // only; facts are theirs alone and never another member's.
     Route {
