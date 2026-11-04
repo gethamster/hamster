@@ -300,6 +300,8 @@ pub fn verify(ctx: &RunContext, proposal: &Proposal) -> Result<Verified, Vec<Ref
         .collect();
     let mut working: Working = BTreeMap::new();
     let mut touched = BTreeSet::new();
+    // Seed terms this batch folds into the project's own term (see MergeTerms).
+    let mut folded = BTreeSet::new();
     for (i, op) in proposal.operations.iter().enumerate() {
         let at = format!("operations[{i}]");
         let cite = |ids: &[Uuid], required: bool, refusals: &mut Vec<Refusal>| -> Vec<&Evidence> {
@@ -488,7 +490,17 @@ pub fn verify(ctx: &RunContext, proposal: &Proposal) -> Result<Verified, Vec<Ref
                     .spec
                     .names()
                     .any(|n| gone.spec.names().any(|m| same_name(n, m)));
-                if !(shared_anchor || shared_name) {
+                // Learning overrides seed terms freely (ADR 0012): people using a name of
+                // each term together are the proof, and the fold need not wait for review.
+                let folds_seed = gone.spec.origin == Origin::Seed
+                    && cited.iter().any(|e| {
+                        gone.spec.names().any(|n| phrase_in(&e.text, n))
+                            && kept.spec.names().any(|n| phrase_in(&e.text, n))
+                    });
+                if folds_seed {
+                    folded.insert(*retire);
+                }
+                if !(shared_anchor || shared_name || folds_seed) {
                     refusals.push(Refusal::NotProven {
                         at: at.clone(),
                         detail: "Merged terms must share an anchor or a name.".into(),
@@ -666,7 +678,7 @@ pub fn verify(ctx: &RunContext, proposal: &Proposal) -> Result<Verified, Vec<Ref
             Operation::DropAnchor { target, .. } | Operation::RetireTerm { target, .. } => {
                 Some(*target)
             }
-            Operation::MergeTerms { retire, .. } => Some(*retire),
+            Operation::MergeTerms { retire, .. } if !folded.contains(retire) => Some(*retire),
             _ => None,
         };
         if let Some(target) = target
@@ -1053,6 +1065,33 @@ mod tests {
 
     fn ctx_with(evidence: Vec<Evidence>) -> RunContext {
         ctx(evidence, Vec::new())
+    }
+
+    #[test]
+    fn learning_folds_a_seed_term_into_the_human_term_people_equate_it_with() {
+        let said = evidence("For us a spec is just another name for a pitch.", false);
+        let other = evidence("The next spec should cover restoring tasks.", false);
+        let pitch = current("Pitch", &[], Origin::Human);
+        let spec = current("Spec", &[], Origin::Seed);
+        let (keep, retire) = (pitch.id, spec.id);
+        let ctx = ctx(vec![said.clone(), other.clone()], vec![pitch, spec]);
+        let merge = |evidence: &Evidence| Operation::MergeTerms {
+            keep,
+            retire,
+            evidence: vec![evidence.id],
+        };
+        // Outside the review slice and with no shared anchor: the words are the proof.
+        let folded = verify(&ctx, &proposal(vec![merge(&said)])).unwrap();
+        let kept = folded.outcomes.iter().find(|o| o.id == keep).unwrap();
+        assert_eq!(kept.spec.aliases, vec!["Spec".to_owned()]);
+        assert_eq!(kept.spec.definition, "The Pitch.");
+        assert_eq!(kept.spec.origin, Origin::Human);
+        assert!(folded.outcomes.iter().any(|o| o.id == retire && o.retired));
+        // Evidence that never names the kept term proves nothing.
+        assert_eq!(
+            codes(verify(&ctx, &proposal(vec![merge(&other)]))),
+            vec!["not_proven", "stale_target"]
+        );
     }
 
     #[test]

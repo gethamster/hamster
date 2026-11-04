@@ -64,7 +64,8 @@ identifiers; definitions supported; anchors offered and resolving; no duplicate 
 existing term; no undeclared collision; no suppressed wording; no links (terms never
 carry rules); no instruction-shaped text; current content hashes; human-made terms may
 only gain names and anchors; review operations proven (dangling twice, unused 90 days,
-or resting only on withdrawn evidence). Verified changes publish through
+or resting only on withdrawn evidence); a seed term folds into another term in any run
+when cited evidence names both. Verified changes publish through
 `acceptance::system_accept_tx` as accepted by the `System vocabulary` principal with a
 receipt per file, record a feed entry, and settle evidence in one transaction. Nobody
 approves before; people Undo, mark Not a term, or Correct in the Vocabulary changed feed,
