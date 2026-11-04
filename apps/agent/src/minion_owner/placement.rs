@@ -113,7 +113,7 @@ pub trait Placement: Send + Sync {
         Ok(ids)
     }
 
-    /// Copies a frozen workspace through the helper's confined archive protocol.
+    /// Quiesces and exports the source in one admitted execution, then verifies its copy.
     async fn transfer_workspace(
         &self,
         _source: &Authority,

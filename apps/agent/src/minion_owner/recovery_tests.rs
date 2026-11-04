@@ -63,7 +63,7 @@ impl Placement for Scripted {
         &self,
         source: &Authority,
         source_name: &str,
-        _: &str,
+        source_id: &str,
         target: &Authority,
         target_name: &str,
         _: &str,
@@ -71,6 +71,7 @@ impl Placement for Scripted {
         ensure!(source.runtime == crate::openshell::runtime::Runtime::Standard);
         ensure!(target.runtime == crate::openshell::runtime::Runtime::Docker);
         self.log(format!("transfer {source_name} {target_name}"));
+        self.set(source_name, source_id, Phase::Other)?;
         ensure!(!*self.transfer_fails.lock().unwrap(), "transfer failed");
         Ok(())
     }
@@ -155,11 +156,22 @@ impl Placement for Scripted {
     async fn exec(
         &self,
         _: &Authority,
-        _: &str,
-        _: &str,
+        name: &str,
+        id: &str,
         command: Vec<String>,
         stdin: Vec<u8>,
     ) -> Result<()> {
+        if command.get(1).is_some_and(|value| value == "thaw") {
+            ensure!(
+                self.sandboxes.lock().unwrap().get(name) == Some(&(id.to_owned(), Phase::Ready)),
+                "thaw requires a running verified source"
+            );
+            self.log(format!("thaw {name}"));
+        }
+        ensure!(
+            !command.get(1).is_some_and(|value| value == "quiesce"),
+            "quiescence and export must share one admitted execution"
+        );
         // `upload` runs `sh -c <script> upload <remote>` with the bytes on stdin.
         if command.get(3).map(String::as_str) == Some("upload") {
             self.uploads
@@ -1013,6 +1025,15 @@ async fn failed_docker_transfer_keeps_the_source_and_retries_the_same_target() {
         Some("tm-thread1-4-id")
     );
     assert!(h.sent("activate").await.is_empty());
+    assert_eq!(h.placement.sandboxes.lock().unwrap()[NAME].1, Phase::Ready);
+    assert!(h.placement.calls().windows(3).any(|calls| calls
+        == [
+            format!("transfer {NAME} tm-thread1-4"),
+            format!("start {NAME}"),
+            format!("thaw {NAME}"),
+        ]));
+    // Reconcile a process loss after quiescence but before source recovery.
+    h.placement.set(NAME, SANDBOX, Phase::Other).unwrap();
     assert!(h.owner.converge(&desired("run", "lost")).await.is_err());
     assert_eq!(
         h.placement

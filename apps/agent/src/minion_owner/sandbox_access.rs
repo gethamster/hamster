@@ -274,7 +274,12 @@ impl Placement for SandboxAccess {
                 source,
                 source_name,
                 source_id,
-                command(),
+                // Quiescence exits the canonical main holder. Keep the export
+                // in this same admitted stream before the source completes.
+                vec![
+                    "/usr/local/bin/kata-workspace".into(),
+                    "quiesce-export".into(),
+                ],
                 Vec::new(),
                 1024 * 1024 * 1024,
             )
