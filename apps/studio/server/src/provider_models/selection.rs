@@ -5,7 +5,9 @@ use serde::Serialize;
 pub(crate) struct Selection {
     pub provider: String,
     pub model_id: String,
-    pub context_window_tokens: u64,
+    /// The window the model advertises; absent when no catalog advertises one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window_tokens: Option<u64>,
     pub connection_id: Uuid,
     pub connection_revision: i64,
 }
@@ -94,10 +96,11 @@ pub(super) async fn for_scope(
     {
         return Err(AppError::Unavailable("This installation's hosted model transport does not support the selected provider yet.".into()));
     }
+    let provider = compatible(&library).ok_or(AppError::Forbidden)?;
     Ok(Some(Selection {
-        provider: compatible(&library).ok_or(AppError::Forbidden)?.into(),
+        provider: provider.into(),
+        context_window_tokens: super::catalog::advertised_window(provider, &model).await,
         model_id: model,
-        context_window_tokens: 32000,
         connection_id: row.get("connection_id"),
         connection_revision: row.get("revision"),
     }))
@@ -114,7 +117,26 @@ pub(crate) async fn native(
     ) {
         return Err(AppError::Forbidden);
     }
-    Ok(json!({"selection":selected(state,context,specialist).await?}))
+    let selection = selected(state, context, specialist).await?;
+    // An agent names its packaged model so the window follows what that model advertises
+    // when no Settings choice applies.
+    let packaged = &args["model"];
+    if selection.is_none()
+        && let (Some(provider), Some(model)) =
+            (packaged["provider"].as_str(), packaged["modelId"].as_str())
+        && compatible_provider(provider)
+        && valid_model(model)
+    {
+        let window = super::catalog::advertised_window(provider, model).await;
+        return Ok(json!({"selection":null,"contextWindowTokens":window}));
+    }
+    Ok(json!({"selection":selection}))
+}
+fn compatible_provider(provider: &str) -> bool {
+    matches!(
+        provider,
+        "openrouter" | "tuara" | "openai" | "anthropic" | "chatgpt" | "vertex"
+    )
 }
 pub(super) fn model_for_library(library: &str, model: &str) -> bool {
     valid_model(model)

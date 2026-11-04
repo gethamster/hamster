@@ -20,6 +20,8 @@ import publication_config
 
 
 PUBLIC_ORIGIN = "https://dl.tryhamster.dev"
+RELEASE_ASSET_REPOSITORY = "gethamster/oss-system"
+RETIRED_RELEASE_REPOSITORY = "gethamster/system"
 SECRET_PROJECT = "oss-foundry"
 SECRET_NAME = "oss-r2-dl-writer"
 R2_ACCOUNT_ID = "c4f45ee61843660e3099d69196a2c1c6"
@@ -105,6 +107,10 @@ def release_plan(catalog, payload, signature, public_key, install_script):
             if isinstance(component, dict):
                 sources.extend(component.get("artifacts", {}).values())
         for source in sources:
+            # Digest-pinned container images live in the private image registry and
+            # are not files the public bootstrap installer can download.
+            if isinstance(source.get("uri"), str) and source["uri"].startswith("oci://"):
+                continue
             name, digest, size = checked_artifact(source.get("uri"), source)
             key = f"releases/{version}/{name}"
             existing = releases.get(key)
@@ -160,6 +166,14 @@ def credentials():
     return value
 
 
+def release_asset_url(uri):
+    """Fetch retired repository URLs from the repository that now holds the assets."""
+    prefix = f"https://github.com/{RETIRED_RELEASE_REPOSITORY}/"
+    if uri.startswith(prefix):
+        return f"https://github.com/{RELEASE_ASSET_REPOSITORY}/" + uri[len(prefix):]
+    return uri
+
+
 def download(uri, destination):
     if uri.startswith("gs://"):
         command = ["gcloud", "storage", "cp", uri, str(destination),
@@ -167,6 +181,7 @@ def download(uri, destination):
         require_gcs_read(command)
         subprocess.run(command, check=True)
         return
+    uri = release_asset_url(uri)
     headers = {"User-Agent": "supabuild-release-mirror/1"}
     if urllib.parse.urlparse(uri).netloc == "github.com" and os.environ.get("PUBLIC_MIRROR_GH_TOKEN"):
         headers["Authorization"] = "Bearer " + os.environ["PUBLIC_MIRROR_GH_TOKEN"]

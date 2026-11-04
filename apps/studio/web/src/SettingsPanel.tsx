@@ -30,7 +30,7 @@ const personalPages: SettingsNavItem[] = [
   { id: "appearance", label: "Appearance", icon: SunMoon },
   { id: "security", label: "Security", icon: Shield },
   { id: "agents", label: "Agents", icon: Plug },
-  { id: "github", label: "GitHub", icon: GitBranch },
+  { id: "github", label: "Source", icon: GitBranch },
   { id: "routines", label: "Routines", icon: Clock },
 ];
 const organizationPages: SettingsNavItem[] = [
@@ -42,7 +42,7 @@ const organizationPages: SettingsNavItem[] = [
   { id: "roles", label: "Roles", icon: BadgeCheck },
   { id: "access", label: "Access", icon: LockKeyhole },
   { id: "activity", label: "Activity", icon: History },
-  { id: "github-organization", label: "GitHub", icon: GitBranch },
+  { id: "github-organization", label: "Source", icon: GitBranch },
   { id: "telemetry", label: "Telemetry", icon: Radio },
 ];
 const installationPages: SettingsNavItem[] = [{ id: "updates", label: "Updates", icon: CloudDownload }];

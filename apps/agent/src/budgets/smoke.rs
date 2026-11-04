@@ -27,6 +27,8 @@ impl LanguageModel for FixtureModel {
     fn verified_terminal_usage(&self, _: &ModelStreamPart) -> Option<adam::model::ModelUsage> {
         self.verified.then_some(adam::model::ModelUsage {
             input_tokens: 2,
+            cache_read_tokens: 30,
+            cache_write_tokens: 4,
             output_tokens: 1,
             ..Default::default()
         })
@@ -248,7 +250,9 @@ async fn native_byte_receipts_bound_streams_and_reconcile_lost_replies() -> anyh
     assert!(parts.iter().all(Result::is_ok));
     let receipts = settlements(&peer);
     assert_eq!(receipts.len(), 1);
-    assert_eq!(receipts[0]["arguments"]["inputTokens"], 2);
+    assert_eq!(receipts[0]["arguments"]["inputTokens"], 36);
+    assert_eq!(receipts[0]["arguments"]["cacheReadTokens"], 30);
+    assert_eq!(receipts[0]["arguments"]["cacheWriteTokens"], 4);
     assert_eq!(receipts[0]["arguments"]["outputTokens"], 1);
     for (finish, fail) in [(false, false), (false, true)] {
         let (_, sends) = run_model(&peer, policy_value("bounded_calls"), finish, fail, false).await;
