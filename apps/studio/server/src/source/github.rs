@@ -110,15 +110,19 @@ pub(super) async fn select(
         .authz
         .check_in_tx(&mut tx, user.user_id, org, org, "manage_org")
         .await?;
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE org_id=$1 AND id=$2)")
+    let exists: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM projects WHERE org_id=$1 AND id=$2 FOR UPDATE")
             .bind(org)
             .bind(project)
-            .fetch_one(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await?;
-    if !exists {
+    if exists.is_none() {
         return Err(AppError::NotFound);
     }
+    sqlx::query("UPDATE our_git_repositories SET selected=false WHERE project_id=$1 AND selected")
+        .bind(project)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("DELETE FROM project_repositories WHERE org_id=$1 AND project_id=$2")
         .bind(org)
         .bind(project)

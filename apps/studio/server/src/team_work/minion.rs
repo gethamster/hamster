@@ -823,7 +823,7 @@ async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
         let actor: Uuid = serde_json::from_value(environment["actorId"].clone())
             .map_err(|_| AppError::Invalid("Environment actor is missing.".into()))?;
         environment["githubProviders"] =
-            json!(crate::source::github_providers_in(&state.pool, thread, actor).await?);
+            json!(crate::source::providers_in(&state.pool, thread, actor).await?);
     }
     Ok(environments)
 }
