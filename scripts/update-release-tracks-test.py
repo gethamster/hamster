@@ -762,6 +762,37 @@ class SmokeWorkflowTests(unittest.TestCase):
         self.assertEqual(set(receipt['targets']),self.rollout.track_smoke.required_targets(self.entry))
         self.assertTrue(all('feature-defaults' in value['checks'] for value in receipt['targets'].values()))
 
+    def test_tenant_baseline_is_smoked_before_staging_and_reused_after_enrollment(self):
+        result = dict(stage='developer-preview', digest=self.digest, candidate={})
+        events = []
+        def run(*args):
+            if 'sign-candidate' in args:
+                Path(args[args.index('--envelope') + 1]).write_bytes(b'signed baseline')
+            self.assertIn('--tenant-only', args)
+        def invoke():
+            return automation.stage_tenant_baseline(result, self.payload, self.directory/'key.pem',
+                ROOT/'scripts', self.directory, 'a'*40, 'gethamster/oss-system', self.rollout, self.storage)
+        with mock.patch.object(automation, 'run', side_effect=run) as commands, \
+                mock.patch.object(self.rollout, 'verify', return_value=self.manifest), \
+                mock.patch.object(self.rollout, 'snapshot'), \
+                mock.patch.object(automation, 'smoke_candidate', side_effect=lambda *args: events.append('smoke')) as smoke, \
+                mock.patch.object(automation.release_production_tests, 'retry_mutation',
+                                  side_effect=lambda *args, **kwargs: events.append('stage') or {'baseline_repair': {'tenant_only': True}}) as stage:
+            self.assertTrue(invoke()['candidate']['baseline_repair']['tenant_only'])
+            self.assertEqual(events, ['smoke', 'stage'])
+            self.assertTrue(stage.call_args.kwargs['tenant_only'])
+            smoke.side_effect = ValueError('smoke failed')
+            stage.reset_mock()
+            with self.assertRaisesRegex(ValueError, 'smoke failed'):
+                invoke()
+            stage.assert_not_called()
+            for record in ({'baseline_repair': {'tenant_only': True}},
+                           {'production_test': {'stages': {'developer-preview': {}}}}):
+                result['candidate'] = record
+                commands.reset_mock()
+                self.assertIs(invoke(), result)
+                commands.assert_not_called()
+
     def test_missing_test_wrong_resolution_or_untrusted_workflow_cannot_attest(self):
         for mutation in ('zero-tests','wrong-digest','wrong-head','wrong-ref','missing-root','wrong-source'):
             with self.subTest(mutation=mutation):
