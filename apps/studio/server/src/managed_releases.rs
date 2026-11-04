@@ -15,11 +15,13 @@ use uuid::Uuid;
 mod artifacts;
 mod client;
 mod mutations;
+mod source_credentials;
 #[cfg(test)]
 mod tests;
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/internal/managed-releases/{tenant}/{project}/source-credential", axum::routing::post(source_credentials::lease))
         .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/releases",
             get(overview).put(mutations::save),
@@ -86,6 +88,7 @@ async fn client_for(
         (row.get("backend_tenant_id"), row.get("backend_project_id"));
     match binding {
         (Some(tenant), Some(backend)) => client::Client::configured(org, &tenant, &backend),
+        (None, None) => client::Client::configured(org, &org.to_string(), &project.to_string()),
         _ => Ok(None),
     }
 }

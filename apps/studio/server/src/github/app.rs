@@ -209,6 +209,17 @@ impl GitHubApp {
         serde_json::from_value(value).map_err(|_| unavailable())
     }
 
+    /// Mint read-only repository access for the release source reader.
+    pub async fn source_token(
+        &self,
+        installation: u64,
+        repository: u64,
+    ) -> AppResult<InstallationToken> {
+        let value=self.send(self.http.post(format!("{}/app/installations/{installation}/access_tokens",self.api))
+            .bearer_auth(self.jwt()?).json(&json!({"repository_ids":[repository],"permissions":{"contents":"read","pull_requests":"read"}}))).await?;
+        serde_json::from_value(value).map_err(|_| unavailable())
+    }
+
     /// Every repository an installation grants, paged.
     pub async fn repositories(&self, installation: u64) -> AppResult<Vec<Repository>> {
         let token = self.installation_token(installation, None).await?;
