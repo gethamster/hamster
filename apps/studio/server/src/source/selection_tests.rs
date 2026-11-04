@@ -51,6 +51,12 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         user_id: actor,
         session_id: Uuid::new_v4(),
     };
+    assert_eq!(
+        crate::source::status::get(State(state.clone()), user, Path((org, project)))
+            .await?
+            .0["provider"],
+        "github"
+    );
     assert!(matches!(
         select(
             State(state.clone()),
@@ -78,6 +84,21 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .await?
     .0;
     assert_eq!(selected, replay);
+    let source_status =
+        crate::source::status::get(State(state.clone()), user, Path((org, project)))
+            .await?
+            .0;
+    assert_eq!(source_status["provider"], "our_git");
+    assert_eq!(source_status["connection"]["id"], json!(id));
+    assert!(!source_status.to_string().contains(&name));
+    assert!(
+        crate::source::status::get(State(state.clone()), user, Path((org, other)))
+            .await?
+            .0["repositories"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
     let mut tx = pool.begin().await?;
     let binding = thread_repositories(&mut tx, after, actor).await?.0;
     assert_eq!(binding[0]["provider"], "our_git");
@@ -114,6 +135,12 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .bind(id)
         .execute(&pool)
         .await?;
+    assert_eq!(
+        crate::source::status::get(State(state.clone()), user, Path((org, project)))
+            .await?
+            .0["connection"]["state"],
+        "revoked"
+    );
     let blocked = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO resources(id,org_id,project_id,kind,creator_id) VALUES($1,$2,$3,'thread',$4)",

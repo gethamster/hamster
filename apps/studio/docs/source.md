@@ -3,6 +3,11 @@
 Studio owns repository connections and immutable thread repository bindings.
 Managed Releases remains optional and does not authorize source access.
 
+`GET /api/v1/admin/organizations/{org}/projects/{project}/source` reports the
+current provider and repository selection. For Our Git it also reports the
+connection's revision and availability state, without credential values or
+broker provider names. The endpoint requires organization administration.
+
 ## Our Git enrollment
 
 Our Git enrollment is available to organization administrators through
