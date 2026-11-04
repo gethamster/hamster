@@ -264,14 +264,13 @@ fn hash_tree(hasher: &mut Sha256, root: &Path, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// A digest of everything the image build can read: the Dockerfile, its allowlist of
+/// A hash of everything the image build can read: the Dockerfile, its allowlist of
 /// System paths (`!path` lines in Dockerfile.dockerignore), the Adam override and the
-/// Adam source.
-fn fingerprint(layout: &Layout, adam: &Path, target: &str) -> Result<String> {
+/// Adam source. Both targets share it, so it is computed once; see `fingerprint`.
+fn sources(layout: &Layout, adam: &Path) -> Result<Sha256> {
     let recipe = layout.system.join(RECIPE);
     let ignore = fs::read_to_string(recipe.join("Dockerfile.dockerignore"))?;
     let mut hasher = Sha256::new();
-    hasher.update(target.as_bytes());
     hasher.update(super::stack::MODEL.as_bytes());
     hasher.update(fs::read(recipe.join("Dockerfile"))?);
     hasher.update(ignore.as_bytes());
@@ -290,17 +289,32 @@ fn fingerprint(layout: &Layout, adam: &Path, target: &str) -> Result<String> {
     }
     hasher.update(b"adam\0");
     hash_tree(&mut hasher, adam, adam)?;
-    Ok(hasher
+    Ok(hasher)
+}
+
+/// The digest one image target is recorded under: the shared sources plus the target.
+fn fingerprint(sources: &Sha256, target: &str) -> String {
+    let mut hasher = sources.clone();
+    hasher.update(b"target\0");
+    hasher.update(target.as_bytes());
+    hasher
         .finalize()
         .iter()
         .map(|b| format!("{b:02x}"))
-        .collect())
+        .collect()
 }
 
 /// Builds a sandbox image from the System checkout, with Adam's source as the named
 /// `adam` context (filtered by Adam's own .dockerignore).
-fn image(layout: &Layout, adam: &Path, what: &str, folder: &str, tag: &str) -> Result<String> {
-    let digest = fingerprint(layout, adam, folder)?;
+fn image(
+    layout: &Layout,
+    adam: &Path,
+    sources: &Sha256,
+    what: &str,
+    folder: &str,
+    tag: &str,
+) -> Result<String> {
+    let digest = fingerprint(sources, folder);
     let recipe = layout.system.join(RECIPE);
     let record = layout.path(&format!("build/{folder}.image"));
     if let Some((recorded, id)) = fs::read_to_string(&record)
@@ -500,10 +514,12 @@ fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> 
 /// The thread and team environment images, the sandbox base image and the policies.
 fn images(layout: &Layout, adam: &Adam) -> Result<(String, String)> {
     let tag = |folder: &str| format!("{}/{folder}:latest", slot().gateway());
+    let sources = sources(layout, adam.root())?;
     // The workspace image reuses the minion image's builder layers, so these run in order.
     let minion_image = image(
         layout,
         adam.root(),
+        &sources,
         "Build thread minion image",
         "thread-minion",
         &tag("thread-minion"),
@@ -511,6 +527,7 @@ fn images(layout: &Layout, adam: &Adam) -> Result<(String, String)> {
     let workspace_image = image(
         layout,
         adam.root(),
+        &sources,
         "Build team workspace image",
         "team-workspace",
         &tag("team-workspace"),
