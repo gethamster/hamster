@@ -1,8 +1,7 @@
 import { useEffect, useState } from "react";
-import { Button } from "@/components/ui/button";
 import { answerOutcome, answerPath, captureCard, captureStoppedContext, elapsed, keepPolling, nextPollDelay, POLL_CEILING_MS, pollStep, refusal, type CaptureCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
-import { Actions, CardFrame, Heading, studioAction } from "./shared";
+import { Actions, CardFrame, Heading, studioAction, useCardAction } from "./shared";
 
 const MAX_OPTION_BUTTONS = 3;
 
@@ -52,32 +51,26 @@ function usePolling(card: CaptureCard) {
   return { timedOut, now };
 }
 
-/** The first open question, with its options as the card's actions. Sending shows progress; a failure says why and, when it can help, lets the person try again. */
+/** The first open question, with its options as the card's actions. */
 function Answer({ card }: { card: CaptureCard }) {
-  const [sending, setSending] = useState(false);
-  const [failure, setFailure] = useState<{ message: string; retry: boolean } | null>(null);
+  const { run, busy, locked, exit, notice } = useCardAction("Sending your answer…");
   const request = card.requests[0];
   if (!request) return null;
-  const choose = async (option: string) => {
-    setSending(true);
-    setFailure(null);
+  const choose = (option: string) => run(option, async () => {
     const result = await bridge.callTool("update", { path: answerPath(card, request.requestId, option) });
     const outcome = answerOutcome(result);
-    setSending(false);
-    if (outcome.sent) bridge.showFollowUp(result);
-    else setFailure(outcome);
+    if (outcome.done) bridge.showFollowUp(result);
     if (outcome.refresh) await refresh(card);
-  };
+    return outcome;
+  });
   const options = request.options.length <= MAX_OPTION_BUTTONS ? request.options : [];
   return <>
     <p className="mcp-apps-prose" dir="auto">{request.prompt}</p>
-    {failure && <p className="mcp-apps-prose" role="alert">{failure.message}</p>}
-    {sending && <p className="mcp-apps-muted" role="status">Sending your answer…</p>}
-    {options.length
-      ? <div className="mcp-apps-actions" data-actions>
-        {options.map((option, index) => <Button key={option.id} variant={index === 0 ? "default" : "outline"} disabled={sending || (failure !== null && !failure.retry)} onClick={() => void choose(option.id)}>{option.label}</Button>)}
-      </div>
-      : <p className="mcp-apps-muted">Answer in chat.</p>}
+    {notice}
+    {exit ? <Actions actions={[studioAction(exit)]} />
+      : options.length
+        ? <Actions max={MAX_OPTION_BUTTONS} actions={options.map((option, index) => ({ id: option.id, label: busy === option.id ? "Sending…" : option.label, primary: index === 0, busy: busy === option.id, disabled: locked, onClick: () => void choose(option.id) }))} />
+        : <p className="mcp-apps-muted">Answer in chat.</p>}
   </>;
 }
 

@@ -1,9 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   captureActivity, captureContext, distinctStage, cardModel, decisionContext, documentUrl, elapsed, fence, isStudioUrl, keepPolling,
-  cardMeta, captureStoppedContext, followUpResult, hostShowsTitle, isFullLayout, nextPollDelay, whyText, cardKind, isEntrypoint, pollStep, answerPath, answerOutcome,
+  cardMeta, captureStoppedContext, followUpResult, hostShowsTitle, isFullLayout, nextPollDelay, whyText, cardKind, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
+  rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard,
 } from "./mcp-apps-cards.mjs";
+
+// decide_proposal's results as the server's `decided()` writes them; a server test keeps this file current.
+const DECIDED = JSON.parse(readFileSync(new URL("./mcp-apps-decide-fixtures.json", import.meta.url), "utf8"));
 
 const PROJECT = "11111111-1111-4111-8111-111111111111";
 const DOC = "22222222-2222-4222-8222-222222222222";
@@ -87,6 +92,27 @@ test("show_decision drops frontmatter and turns links into chips with Studio URL
   assert.equal(card.links[0].studioUrl, docUrl(OTHER));
 });
 
+test("decision cards carry canDecide and the reviewed revision", () => {
+  const document = { ...summary(DOC, "Allow optional checks", "proposed"), content: "" };
+  const card = cardModel("decision", ok({ revision: " r2 ", canDecide: true, document }));
+  assert.equal(card.canDecide, true);
+  assert.equal(card.revision, "r2");
+  assert.equal(cardModel("decision", ok({ revision: "r2", canDecide: "true", document })).canDecide, false);
+  assert.equal(cardModel("decision", ok({ document })).canDecide, false);
+  assert.equal(cardModel("decision", ok({ document })).revision, "");
+});
+
+test("scope links show Depends on chips", () => {
+  const card = cardModel("decision", ok({
+    document: { ...summary(DOC, "Ship CSV export", "proposed"), content: "" },
+    links: {
+      outgoing: [{ rel: "depends_on", document: summary(OTHER, "Export uses UTF-8", "accepted") }],
+      backlinks: [{ rel: "depends_on", document: summary(PROJECT, "Scheduled exports", "proposed") }],
+    },
+  }));
+  assert.deepEqual(card.links.map(link => [link.label, link.title]), [["Depends on", "Export uses UTF-8"], ["Needed by", "Scheduled exports"]]);
+});
+
 test("refusals become the error card, with the decision and unavailable copy", () => {
   const refusal = (code, message) => ({ isError: true, structuredContent: { error: { code, status: 404, message, retryable: false, recovery: "" } } });
   assert.deepEqual(cardModel("decision", refusal("not_found", "The requested item was not found.")),
@@ -96,6 +122,12 @@ test("refusals become the error card, with the decision and unavailable copy", (
   assert.equal(cardModel("thread", refusal("not_found", "The requested item was not found.")).message, "This thread isn't in this project, or you can't see it.");
   assert.equal(cardModel("decisions", refusal("invalid_input", "Invalid arguments for find_decisions: \"\" is shorter than 1 character")).message, "This request couldn't be read. Ask again in other words.");
   assert.equal(cardModel("thread", { isError: true }).message, "Studio could not complete this request.");
+  assert.deepEqual(cardModel("decision", hostRefused()), { kind: "error", code: "host_refused", message: "This host couldn't run that.", hint: "Try again in a moment." });
+});
+
+test("a cancelled call leaves the skeleton for a cancelled card that opens Studio when it can", () => {
+  assert.deepEqual(cardModel("capture", toolCancelled(KNOWLEDGE), { title: "CSV first" }), { kind: "cancelled", message: "Cancelled. Nothing was saved.", studioUrl: KNOWLEDGE });
+  assert.deepEqual(cardModel("decision", toolCancelled()), { kind: "cancelled", message: "Cancelled. Nothing was saved.", studioUrl: "" });
 });
 
 test("capture follows each Discovery status", () => {
@@ -219,7 +251,7 @@ test("polling continues while working, retries what may pass, and stops on a ref
   assert.equal(pollStep(ok({ invocationId: "conv-1", status: "input_required", inputRequests: { q: { prompt: "Which?" } } })), "open");
   assert.equal(pollStep(ok({ invocationId: "conv-1", status: "completed", result: { text: "Done" } })), "settled");
   assert.equal(pollStep(refused("unavailable", true)), "retry");
-  assert.equal(pollStep({ isError: true, structuredContent: { error: { code: "unavailable" } } }), "retry");
+  assert.equal(pollStep(hostRefused()), "retry");
   assert.equal(pollStep(refused("forbidden", false)), "refused");
   assert.equal(pollStep(refused("not_found", false)), "refused");
 });
@@ -231,10 +263,105 @@ test("clicking an option sends update on the request's path and reports the outc
     const callTool = async (name, args) => { calls.push([name, args]); return reply; };
     return answerOutcome(await callTool("update", { path: answerPath(card, card.requests[0].requestId, option) }));
   };
-  assert.deepEqual(await click(ok({ invocationId: "conv 1", status: "working" })), { sent: true, message: "", retry: false, refresh: false });
+  assert.deepEqual(await click(ok({ invocationId: "conv 1", status: "working" })), { done: true, message: "", retry: false, refresh: false });
   assert.deepEqual(calls[0], ["update", { path: "discovery/conv%201/requests/q%2F1?option=csv%26x" }]);
-  assert.deepEqual(await click({ isError: true, structuredContent: { error: { code: "conflict", message: "The request's session changed." } } }), { sent: false, message: "Your answer wasn't sent: The request's session changed.", retry: false, refresh: true });
-  assert.deepEqual(await click({ isError: true, structuredContent: { error: { code: "unavailable" } } }), { sent: false, message: "Your answer wasn't sent: Studio could not complete this request.", retry: true, refresh: false });
+  assert.deepEqual(await click({ isError: true, structuredContent: { error: { code: "conflict", message: "The request's session changed." } } }), { done: false, message: "Your answer wasn't sent: The request's session changed.", retry: false, refresh: true });
+  assert.deepEqual(await click(hostRefused()), { done: false, message: "Your answer wasn't sent: This host couldn't run that.", retry: true, refresh: false });
+});
+
+test("an answer refused as forbidden stops retrying", () => {
+  assert.deepEqual(answerOutcome({ isError: true, structuredContent: { error: { code: "forbidden", message: "No access." } } }),
+    { done: false, message: "Your answer wasn't sent: No access.", retry: false, refresh: false });
+});
+
+test("decideOutcome says what happened in the card's own words, retries what Studio calls retryable and re-reads a changed or missing decision", () => {
+  const { accepted, forbidden, conflict, not_found, unavailable, invalid_input } = DECIDED;
+  const studio = docUrl(DOC);
+  for (const refused of [forbidden, conflict, not_found, invalid_input]) assert.equal(refused.isError, false, "Studio returns a refusal as an outcome");
+  assert.equal(unavailable.isError, true, "a server fault stays an error");
+  assert.deepEqual(decideOutcome(accepted, studio), { done: true, message: "", retry: false, refresh: false });
+  assert.deepEqual(decideOutcome(forbidden, studio), { done: false, message: "You need approve permission on this project to decide.", retry: false, refresh: false, studioUrl: studio });
+  assert.deepEqual(decideOutcome(conflict, studio), { done: false, message: "It was already decided or changed.", retry: false, refresh: true, studioUrl: studio });
+  assert.deepEqual(decideOutcome(not_found, studio), { done: false, message: "It was already decided or changed.", retry: false, refresh: true, studioUrl: studio });
+  assert.deepEqual(decideOutcome(unavailable, studio), { done: false, message: "Nothing was decided. Try again.", retry: true, refresh: false });
+  assert.deepEqual(decideOutcome(invalid_input, studio), { done: false, message: "Studio couldn't record that. Decide in Studio.", retry: false, refresh: false, studioUrl: studio });
+  for (const refused of [forbidden, conflict, not_found, unavailable, invalid_input]) assert.ok(!decideOutcome(refused, studio).message.includes("https://"), "the card shows no raw URL");
+  assert.deepEqual(decideOutcome(hostRefused(), studio), { done: false, message: "This host couldn't run that here. Decide in Studio.", retry: false, refresh: true, studioUrl: studio, host: true });
+});
+
+test("a host error without Studio's JSON never reached Studio and can be retried", () => {
+  const transient = { done: false, message: "Couldn't reach Studio. Try again.", retry: true, refresh: false };
+  assert.deepEqual(decideOutcome({ isError: true, content: [{ type: "text", text: "Network error" }] }), transient);
+  assert.deepEqual(decideOutcome({ isError: true }), transient);
+});
+
+test("a re-read lets the person decide again, or shows the decision someone already made", () => {
+  const { conflict, not_found } = DECIDED;
+  const reread = (standing, canDecide) => cardModel("decision", ok({ document: summary(DOC, "Retry once", standing), revision: "r2", canDecide }));
+  const refused = decideOutcome(conflict);
+  assert.deepEqual(rereadOutcome(refused, reread("proposed", true)), { done: false, message: "This changed since the card loaded. Review it and decide again.", retry: true, refresh: false, calm: true });
+  for (const standing of ["accepted", "rejected", "historical"]) assert.deepEqual(rereadOutcome(refused, reread(standing, false)), { done: true, message: "", retry: false, refresh: false });
+  assert.equal(rereadOutcome(refused, reread("proposed", false)), refused, "a proposal this person can no longer decide keeps the refusal");
+  const missing = decideOutcome(not_found);
+  assert.equal(rereadOutcome(missing, cardModel("decision", { isError: true, structuredContent: not_found.structuredContent })), missing, "a re-read that fails keeps the refusal");
+});
+
+test("a decided card's pill says what happened when the document records it, else its standing", () => {
+  const card = (standing, status) => cardModel("decision", ok({ document: { ...summary(DOC, "Retry once", standing), content: status ? `---\ntype: scope\nsupabuild:\n  status: ${status}\n---\n# Retry once\n` : "" }, revision: "r2", canDecide: false })).document;
+  assert.equal(decisionLabel(card("historical", "rejected")), "Rejected");
+  assert.equal(decisionLabel(card("historical", "superseded")), "Superseded");
+  assert.equal(decisionLabel(card("historical", "retired")), "Retired");
+  assert.equal(decisionLabel(card("historical", "")), "Historical");
+  assert.equal(decisionLabel(card("accepted", "accepted")), "Accepted guidance");
+  assert.equal(decisionLabel(card("proposed", "proposed")), "Proposal");
+});
+
+test("a host that rejects the call is no verdict: the re-read decides what the card shows", () => {
+  const studio = docUrl(DOC);
+  const reread = (standing, canDecide) => cardModel("decision", ok({ document: summary(DOC, "Retry once", standing), revision: "r1", canDecide }));
+  const refused = decideOutcome(hostRefused(), studio);
+  assert.deepEqual(rereadOutcome(refused, reread("accepted", false)), { done: true, message: "", retry: false, refresh: false }, "it landed after all");
+  assert.deepEqual(rereadOutcome(refused, reread("proposed", true)), { done: false, message: "Couldn't complete that. Try again.", retry: true, refresh: false });
+  assert.equal(rereadOutcome(refused, reread("proposed", false)), refused, "no longer decidable here: decide in Studio");
+  assert.equal(rereadOutcome(refused, cardModel("decision", hostRefused())), refused, "the re-read failed too: decide in Studio");
+});
+
+test("one operation_id per Accept or Reject intent, kept until the outcome is definitive", () => {
+  let minted = 0;
+  const mint = () => `op-${++minted}`;
+  const { accepted, conflict, unavailable } = DECIDED;
+  const first = operationFor(null, "accept", mint);
+  assert.deepEqual(first, { action: "accept", id: "op-1" });
+  // A transient failure or a retryable refusal keeps the operation, so the retry replays rather than deciding twice.
+  for (const retryable of [{ isError: true }, unavailable]) {
+    const kept = pendingOperation(first, decideOutcome(retryable));
+    assert.equal(kept, first);
+    assert.equal(operationFor(kept, "accept", mint), first);
+  }
+  assert.deepEqual(operationFor(first, "reject", mint), { action: "reject", id: "op-2" }, "the other action is a new intent");
+  for (const definitive of [accepted, conflict]) assert.equal(pendingOperation(first, decideOutcome(definitive)), null);
+  assert.equal(pendingOperation(first, rereadOutcome(decideOutcome(hostRefused()), cardModel("decision", ok({ document: summary(DOC, "Retry once", "proposed"), revision: "r1", canDecide: true })))), first, "a host refusal that can be retried keeps the operation");
+  assert.deepEqual(operationFor(null, "accept", mint), { action: "accept", id: "op-3" });
+});
+
+test("a decision re-read in the sidebar updates its row, so the list no longer shows it awaiting a decision", () => {
+  const [proposed, other] = decisionsCard({ decisions: [summary(DOC, "Retry once", "proposed"), summary(OTHER, "Other", "proposed")] }).decisions;
+  const decided = cardModel("decision", ok({ document: summary(DOC, "Retry once", "accepted"), revision: "r2", canDecide: false }));
+  assert.deepEqual(refreshedRow(proposed, decided), { ...proposed, standing: "accepted" });
+  assert.equal(refreshedRow(other, decided), other);
+  assert.equal(refreshedRow(proposed, undefined), proposed);
+  assert.equal(refreshedRow(proposed, cardModel("decision", DECIDED.not_found)), proposed);
+});
+
+test("a content-only result reads its structuredContent from its JSON text", () => {
+  const data = { revision: "r1", decisions: [] };
+  const stripped = withStructuredContent({ content: [{ type: "text", text: JSON.stringify(data) }], _meta: { "supabuild/card": { kind: "decisions", title: "Decisions" } } });
+  assert.deepEqual(stripped.structuredContent, data);
+  assert.equal(cardModel(cardKind(stripped, ""), stripped).kind, "decisions");
+  const full = ok(data);
+  assert.equal(withStructuredContent(full), full);
+  assert.equal(withStructuredContent({ content: [{ type: "text", text: "not json" }] }), null);
+  assert.equal(withStructuredContent({ content: [] }), null);
 });
 
 test("a poll or answer result keeps the card's kind and Studio link, without toolInfo", () => {
@@ -263,7 +390,7 @@ test("an entrypoint open with no toolInfo and no result loads the decisions card
   const card = cardModel(cardKind(loaded, ""), loaded);
   assert.equal(card.kind, "decisions");
   assert.equal(card.mode, "open");
-  assert.equal(isFullLayout({ displayMode: "inline", availableDisplayModes: ["inline", "fullscreen"] }, true), true);
+  assert.equal(isFullLayout({ displayMode: "inline", availableDisplayModes: ["inline", "fullscreen"] }, true, false), true);
 });
 
 test("each server card result renders through its declared kind alone", () => {
@@ -279,14 +406,19 @@ test("each server card result renders through its declared kind alone", () => {
   assert.deepEqual(results.map(result => cardModel(cardKind(result, ""), result).kind), ["decisions", "decision", "capture", "thread", "threads", "guidance"]);
 });
 
-test("fullscreen, entrypoint opens and panels that can't expand lay out as a page", () => {
+test("fullscreen, entrypoint opens and ChatGPT panels that can't expand lay out as a page", () => {
   const modes = ["inline", "fullscreen"];
-  assert.equal(isFullLayout({ displayMode: "inline", availableDisplayModes: modes }, false), false);
-  assert.equal(isFullLayout({ displayMode: "fullscreen", availableDisplayModes: modes }, false), true);
-  assert.equal(isFullLayout({ displayMode: "inline", availableDisplayModes: modes }, true), true);
-  assert.equal(isFullLayout({ displayMode: "inline", availableDisplayModes: ["inline"] }, false), true);
-  assert.equal(isFullLayout({ displayMode: "pip" }, false), true);
-  assert.equal(isFullLayout({}, false), false);
+  assert.equal(isFullLayout({ displayMode: "inline", availableDisplayModes: modes }, false, true), false);
+  assert.equal(isFullLayout({ displayMode: "fullscreen", availableDisplayModes: modes }, false, false), true);
+  assert.equal(isFullLayout({ displayMode: "inline", availableDisplayModes: modes }, true, false), true);
+  assert.equal(isFullLayout({ displayMode: "inline", availableDisplayModes: ["inline"] }, false, true), true);
+  assert.equal(isFullLayout({ displayMode: "pip" }, false, false), true);
+  assert.equal(isFullLayout({}, false, true), false);
+});
+
+test("inline-only hosts keep the compact layout outside ChatGPT", () => {
+  assert.equal(isFullLayout({ displayMode: "inline", availableDisplayModes: ["inline"] }, false, false), false);
+  assert.equal(isFullLayout({ displayMode: "inline", availableDisplayModes: ["inline"] }, false, true), true);
 });
 
 test("the view titles itself unless ChatGPT's side panel already does", () => {

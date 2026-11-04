@@ -1,9 +1,10 @@
+import type { ReactNode } from "react";
 import { MessageCircleQuestion, Network, Truck } from "lucide-react";
 import { ListRow } from "@/components/ListRow";
 import { StatusPill } from "@/components/StatusPill";
 import { type ThreadCard, type ThreadDelivery, type ThreadsCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
-import { Actions, CardFrame, Empty, expandAction, Heading, Rows, Section, studioAction, useRowLimit } from "./shared";
+import { Actions, CardFrame, Empty, ExpandButton, Heading, Rows, Section, studioAction, useRowLimit } from "./shared";
 
 const DELIVERY_LABELS: Record<string, string> = { queued: "Queued", delivered: "Delivered", blocked: "Blocked", exhausted: "Failed" };
 
@@ -21,9 +22,9 @@ export function ThreadRows({ card, limit }: { card: ThreadsCard; limit: number }
 }
 
 /** The thread's name, then where it stands: the state pill and the attention line. */
-function ThreadHeading({ card }: { card: ThreadCard }) {
+function ThreadHeading({ card, trailing }: { card: ThreadCard; trailing?: ReactNode }) {
   return <div className="mcp-apps-stack-tight">
-    <Heading title={card.title} />
+    <Heading title={card.title} trailing={trailing} />
     <p className="mcp-apps-status"><StatusPill>{card.state}</StatusPill>{card.stage && <span>{card.stage}</span>}</p>
   </div>;
 }
@@ -47,7 +48,7 @@ export function Thread({ card, full }: { card: ThreadCard; full: boolean }) {
   </CardFrame>;
   const [first] = card.openQuestions;
   return <CardFrame full={false}>
-    <ThreadHeading card={card} />
+    <ThreadHeading card={card} trailing={<ExpandButton />} />
     {card.waiting && <p className="mcp-apps-prose" dir="auto">{card.waiting}</p>}
     {first && first.question !== card.waiting && <p className="mcp-apps-prose" dir="auto">{first.question}</p>}
     {(card.openQuestions.length > 0 || card.latestDelivery) && <p className="mcp-apps-muted">
@@ -56,7 +57,7 @@ export function Thread({ card, full }: { card: ThreadCard; full: boolean }) {
         card.latestDelivery && `${deliveryTitle(card.latestDelivery)}: ${deliveryLabel(card.latestDelivery).toLowerCase()}`,
       ].filter(Boolean).join(" · ")}
     </p>}
-    <Actions actions={[studioAction(card.studioUrl), expandAction()]} />
+    <Actions actions={[studioAction(card.studioUrl)]} />
   </CardFrame>;
 }
 

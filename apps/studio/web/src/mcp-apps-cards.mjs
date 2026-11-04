@@ -1,6 +1,6 @@
 // MCP Apps card models: each card tool's structuredContent, shaped for the view in src/mcp-apps.
 // The server declares each result's kind and title in `_meta["supabuild/card"]` and sorts its lists.
-import { knowledgeHash, knowledgeRoute } from "./knowledge.mjs";
+import { knowledgeHash, knowledgeRoute, standingLabel } from "./knowledge.mjs";
 import { splitFrontmatter } from "./markdown.mjs";
 import { displayTitle } from "./display-title.mjs";
 
@@ -29,8 +29,8 @@ export function refusal(result, kind) {
   return {
     kind: "error",
     code,
-    message: text(error.message) || "Studio could not complete this request.",
-    hint: code === "unavailable" ? "Try again in a moment." : "",
+    message: (code === HOST_REFUSED && "This host couldn't run that.") || text(error.message) || "Studio could not complete this request.",
+    hint: code === "unavailable" || code === HOST_REFUSED ? "Try again in a moment." : "",
   };
 }
 
@@ -80,12 +80,13 @@ export function decisionsCard(data) {
   };
 }
 
-const LINK_LABELS = { supersedes: "Supersedes", constrained_by: "Constrained by" };
-const BACKLINK_LABELS = { supersedes: "Superseded by", constrained_by: "Constrains" };
+const LINK_LABELS = { supersedes: "Supersedes", constrained_by: "Constrained by", depends_on: "Depends on" };
+const BACKLINK_LABELS = { supersedes: "Superseded by", constrained_by: "Constrains", depends_on: "Needed by" };
 
 export function decisionCard(data) {
   const source = object(data);
   const doc = object(source.document);
+  const { meta, body } = splitFrontmatter(typeof doc.content === "string" ? doc.content : "");
   const studioUrl = text(doc.studioUrl);
   const links = object(source.links);
   const chip = labels => link => {
@@ -103,11 +104,22 @@ export function decisionCard(data) {
       standing: text(doc.standing) || "reference",
       rationale: text(doc.rationale),
       appliesTo: list(doc.appliesTo).map(text).filter(Boolean),
-      body: splitFrontmatter(typeof doc.content === "string" ? doc.content : "").body.trim(),
+      body: body.trim(),
+      status: text(meta.find(([key]) => key === "supabuild.status")?.[1]),
       studioUrl,
     },
     links: [...list(links.outgoing).map(chip(LINK_LABELS)), ...list(links.backlinks).map(chip(BACKLINK_LABELS))].filter(Boolean),
+    revision: text(source.revision),
+    canDecide: source.canDecide === true,
   };
+}
+
+/** The lifecycle words a decided document's frontmatter records. A standing alone reads "Historical" for each. */
+const OUTCOME_LABELS = { rejected: "Rejected", retired: "Retired", superseded: "Superseded" };
+
+/** A decision's pill: what happened to it when its frontmatter says so, else its standing. */
+export function decisionLabel(document) {
+  return OUTCOME_LABELS[document.status] ?? standingLabel(document.standing);
 }
 
 // Discovery's tool steps, in words. Steps without a mapping only count toward the total.
@@ -269,12 +281,12 @@ export function cardKind(result, tool) {
   return cardMeta(result).kind || TOOL_KINDS[tool] || "";
 }
 
-/** Whether to lay the card out as a page: fullscreen, an entrypoint open, or a host panel that offers no way
- * to expand (ChatGPT's thread entrypoint opens a side panel that reports itself as inline). */
-export function isFullLayout(hostContext, entrypoint) {
+/** Whether to lay the card out as a page: fullscreen, an entrypoint open, or (in ChatGPT) an inline panel that
+ * offers no way to expand: ChatGPT's thread entrypoint opens a side panel that reports itself as inline. */
+export function isFullLayout(hostContext, entrypoint, chatgpt) {
   const { displayMode, availableDisplayModes } = object(hostContext);
   if (!displayMode) return false;
-  return entrypoint || displayMode !== "inline" || !list(availableDisplayModes).includes("fullscreen");
+  return entrypoint || displayMode !== "inline" || (chatgpt && !list(availableDisplayModes).includes("fullscreen"));
 }
 
 /** Whether the host already heads the view with the card's title. ChatGPT does in its side panels (an
@@ -291,9 +303,24 @@ export function isEntrypoint(tool, input, result) {
   return !result && !input && (!tool || tool === "open_decisions");
 }
 
+/** A tool result with its structuredContent. Some hosts (Claude Desktop) hand the view a result without it; the
+ * server's first text item is the same JSON, so it is read from there. `null` when the result carries neither. */
+export function withStructuredContent(result) {
+  const source = object(result);
+  if (source.structuredContent !== undefined) return result;
+  const first = object(list(source.content)[0]);
+  if (first.type !== "text" || typeof first.text !== "string") return null;
+  try {
+    return { ...source, structuredContent: JSON.parse(first.text) };
+  } catch {
+    return null;
+  }
+}
+
 /** The card model for a result of the given kind. `input` is the tool's arguments, when known. */
 export function cardModel(kind, result, input) {
   if (!result) return kind === "capture" ? captureCard({}, input) : { kind: "loading" };
+  if (result.isError && object(object(result.structuredContent).error).code === CANCELLED) return cancelledCard(result);
   if (result.isError) return refusal(result, kind);
   const data = result.structuredContent;
   switch (kind) {
@@ -311,7 +338,7 @@ export function cardModel(kind, result, input) {
 export function pollStep(result) {
   if (!result.isError) return ["working", "input_required"].includes(captureCard(result.structuredContent).status) ? "open" : "settled";
   const error = object(object(result.structuredContent).error);
-  return error.retryable === true || error.code === "unavailable" ? "retry" : "refused";
+  return error.retryable === true || error.code === "unavailable" || error.code === HOST_REFUSED ? "retry" : "refused";
 }
 
 /** The `update` path that answers a Discovery request with one of its options. */
@@ -319,14 +346,96 @@ export function answerPath(card, requestId, optionId) {
   return `discovery/${encodeURIComponent(card.invocationId)}/requests/${encodeURIComponent(requestId)}?option=${encodeURIComponent(optionId)}`;
 }
 
-/** An answer's result: sent, or failed with what to tell the person and whether retrying can help. */
+/** A card action's result: done, or failed with what to tell the person, whether retrying can help and whether
+ * to re-read the card. Retrying helps when Studio says so, or when the host refused the call. Studio refuses as
+ * a conflict when the item changed under the card (already answered or decided, a changed session...), and as
+ * not found when it is gone: say what it said and re-read, which shows the real state. `failed` words the
+ * failure for the action from the refusal's message and the server's error. */
+function actionOutcome(result, kind, failed) {
+  if (!result.isError) return { done: true, message: "", retry: false, refresh: false };
+  const error = object(object(result.structuredContent).error);
+  const { code, message } = refusal(result, kind);
+  return { done: false, message: failed(message, error), retry: error.retryable === true || code === HOST_REFUSED, refresh: code === "conflict" || code === "not_found" };
+}
+
+/** An answer's result. */
 export function answerOutcome(result) {
-  if (!result.isError) return { sent: true, message: "", retry: false, refresh: false };
-  const { code, message } = refusal(result, "capture");
-  // Studio refuses an answer as a conflict for several reasons (already answered, a changed session or
-  // audience...): say what it said and re-read the capture, which shows its real state.
-  if (code === "conflict") return { sent: false, message: `Your answer wasn't sent: ${message}`, retry: false, refresh: true };
-  return { sent: false, message: `Your answer wasn't sent: ${message}`, retry: true, refresh: false };
+  return actionOutcome(result, "capture", message => `Your answer wasn't sent: ${message}`);
+}
+
+/** The code of a call the host refused to run, which carries no message of Studio's. */
+export const HOST_REFUSED = "host_refused";
+
+/** The result of a call the host refused to run. */
+export function hostRefused() {
+  return { isError: true, structuredContent: { error: { code: HOST_REFUSED } } };
+}
+
+/** The code of a tool call the host or the person cancelled before it returned. */
+const CANCELLED = "cancelled";
+
+/** The result the view shows for a cancelled tool call, with the Studio page to open instead, when known. */
+export function toolCancelled(studioUrl = "") {
+  return { isError: true, structuredContent: { error: { code: CANCELLED }, studioUrl } };
+}
+
+function cancelledCard(result) {
+  return { kind: "cancelled", message: "Cancelled. Nothing was saved.", studioUrl: text(object(result.structuredContent).studioUrl) };
+}
+
+/** What the card says for each of Studio's decide refusals. The server's `recovery` names the Studio URL for a
+ * reader without the card; the card links Studio itself, so it says only what happened. */
+const DECIDE_REFUSALS = {
+  forbidden: "You need approve permission on this project to decide.",
+  conflict: "It was already decided or changed.",
+  not_found: "It was already decided or changed.",
+  unavailable: "Nothing was decided. Try again.",
+  internal: "Nothing was decided. Try again.",
+};
+
+/** A decision's result. Studio returns a refusal as an outcome (`structuredContent.error`) and only a server fault as
+ * an error. A changed, missing or host-refused decision re-reads the card (`refresh`), which shows what is true now;
+ * a host may turn any result into a rejection, so a host refusal is no verdict until the re-read says so. A refusal
+ * that retrying can't help links `studioUrl`, the decision's Studio page, and the card offers that instead. A host
+ * error that carries none of Studio's JSON never reached Studio, so it can be retried. */
+export function decideOutcome(result, studioUrl = "") {
+  const error = object(object(object(result).structuredContent).error);
+  const code = typeof error.code === "string" ? error.code : "";
+  if (code === HOST_REFUSED) return { done: false, message: "This host couldn't run that here. Decide in Studio.", retry: false, refresh: true, studioUrl, host: true };
+  if (!code) return result.isError ? { done: false, message: "Couldn't reach Studio. Try again.", retry: true, refresh: false } : { done: true, message: "", retry: false, refresh: false };
+  const retry = error.retryable === true;
+  const outcome = { done: false, message: DECIDE_REFUSALS[code] ?? "Studio couldn't record that. Decide in Studio.", retry, refresh: code === "conflict" || code === "not_found" };
+  return retry ? outcome : { ...outcome, studioUrl };
+}
+
+/** A refused decision after the card re-read it. Studio refuses a click made at an earlier project revision, so a
+ * proposal that still awaits a decision says it changed and offers Accept and Reject again at the new revision; after
+ * a host refusal it offers the same click again. One that is decided now (by an earlier attempt of this click, or by
+ * someone else) shows its new standing alone. A re-read that fails, or a proposal this person can no longer decide,
+ * keeps the refusal. */
+export function rereadOutcome(outcome, card) {
+  if (card.kind !== "decision") return outcome;
+  if (card.document.standing !== "proposed") return { done: true, message: "", retry: false, refresh: false };
+  if (!card.canDecide) return outcome;
+  return outcome.host
+    ? { done: false, message: "Couldn't complete that. Try again.", retry: true, refresh: false }
+    : { done: false, message: "This changed since the card loaded. Review it and decide again.", retry: true, refresh: false, calm: true };
+}
+
+/** The decide_proposal operation for an Accept or Reject click. A retry of the same intent reuses the pending one, so
+ * a decision that landed but whose answer was lost replays instead of conflicting; the other action starts a new one. */
+export function operationFor(pending, action, mint) {
+  return pending?.action === action ? pending : { action, id: mint() };
+}
+
+/** The operation to keep after decide_proposal's outcome: only one a retry may still complete. */
+export function pendingOperation(operation, outcome) {
+  return outcome.retry ? operation : null;
+}
+
+/** An open_decisions row brought up to date with the decision the card re-read, so the list shows its new standing. */
+export function refreshedRow(row, card) {
+  return card?.kind === "decision" && card.document.id === row.id ? { ...row, title: card.document.title, standing: card.document.standing } : row;
 }
 
 /** A follow-up result from a path tool (a poll or an answer) for the card already shown. Path tools carry no card

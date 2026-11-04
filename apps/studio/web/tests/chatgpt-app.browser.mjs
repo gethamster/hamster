@@ -26,7 +26,8 @@ const password = process.env.STUDIO_LOGIN_PASSWORD;
 assert.ok(origin && email && password,
   'Set STUDIO_PUBLIC_ORIGIN and STUDIO_LOGIN_EMAIL/STUDIO_LOGIN_PASSWORD.');
 const seedOnly = process.argv.includes('--seed-only');
-// `--only=decision,thread` runs just those card variants of the grid.
+// `--only=decision,thread` runs just those card variants of the grid; `accept` runs the accept-from-card steps and
+// `touch` the touch-target check.
 const only = process.argv.find(arg => arg.startsWith('--only='))?.slice(7).split(',');
 const work = join(tmpdir(), 'supabuild-chatgpt');
 const shots = process.env.SUPABUILD_HARNESS_SHOTS || join(work, 'harness-shots');
@@ -41,6 +42,7 @@ const VIEW_VERSION = (await readFile(new URL('../chatgpt-view-version', import.m
 const VIEW_URI = `ui://supabuild/view-${VIEW_VERSION}.html`;
 const ASSETS = `${origin}/chatgpt/${VIEW_VERSION}`;
 const PATH_TOOLS = ['read', 'search', 'create', 'update', 'message', 'delete'];
+const DECIDE_TOOL = 'decide_proposal';
 const CARD_META = 'supabuild/card';
 const PORTS = { seeded: 4171, host: 4172, sandbox: 4173, empty: 4174 };
 const ORIGINS = Object.fromEntries(Object.entries(PORTS).map(([name, port]) => [name, `http://localhost:${port}`]));
@@ -338,8 +340,10 @@ async function startHost(tokens, project) {
 /** Checks the ChatGPT surface and returns each card tool's title, by name. */
 async function checkSurface(token) {
   const { tools } = await rpc(token, 'tools/list');
-  const cards = tools.filter(tool => tool._meta?.ui?.resourceUri === VIEW_URI);
-  assert.deepEqual(tools.filter(tool => !cards.includes(tool)).map(tool => tool.name).sort(), [...PATH_TOOLS].sort(), 'A ChatGPT connection keeps the six path tools.');
+  const decide = tools.find(tool => tool.name === DECIDE_TOOL);
+  assert.deepEqual(decide?._meta?.ui?.visibility, ['app'], `${DECIDE_TOOL} is app-only.`);
+  const cards = tools.filter(tool => tool !== decide && tool._meta?.ui?.resourceUri === VIEW_URI);
+  assert.deepEqual(tools.filter(tool => tool !== decide && !cards.includes(tool)).map(tool => tool.name).sort(), [...PATH_TOOLS].sort(), 'A ChatGPT connection keeps the six path tools.');
   assert.equal(cards.length, 6, 'A ChatGPT connection adds six card tools.');
   for (const tool of cards) {
     assert.deepEqual(tool._meta?.ui?.visibility, ['model', 'app'], `${tool.name} visibility`);
@@ -408,8 +412,20 @@ function viewFrame(page) {
   return page.frames().find(frame => frame.parentFrame()?.url().startsWith(`${ORIGINS.sandbox}/sandbox.html`));
 }
 
-/** Layout facts measured inside the view document. */
-function measure(clearance) {
+/** Opens the host page for `query` and returns the view's frame once the card is ready. */
+async function openView(page, query) {
+  await page.goto(`${ORIGINS.host}/index.html?${query}`);
+  await page.waitForFunction(() => ['ready', 'failed'].includes(document.body.dataset.status), null, { timeout: 90_000 });
+  const hostError = await page.locator('#host-error').textContent();
+  if (hostError) throw new Error(`host: ${hostError}`);
+  const frame = viewFrame(page);
+  assert.ok(frame, 'view frame');
+  await frame.waitForFunction(() => document.body?.dataset.status === 'ready', null, { timeout: 30_000 });
+  return frame;
+}
+
+/** Layout facts measured inside the view document. `expand` names the host's fullscreen control, which isn't a primary action. */
+function measure({ clearance, expand }) {
   const visible = element => {
     const style = getComputedStyle(element);
     return element.getClientRects().length > 0 && style.visibility !== 'hidden' && style.display !== 'none';
@@ -426,7 +442,8 @@ function measure(clearance) {
       && (element.scrollHeight > element.clientHeight + 1 || element.scrollWidth > element.clientWidth + 1);
   }).map(label);
   const actions = document.querySelector('[data-actions]');
-  const actionCount = actions ? [...actions.querySelectorAll('button, a[href], [role="button"]')].filter(visible).length : 0;
+  const actionCount = actions ? [...actions.querySelectorAll('button, a[href], [role="button"]')].filter(visible)
+    .filter(element => (element.getAttribute('aria-label') ?? element.textContent ?? '').trim() !== expand).length : 0;
   const root = document.documentElement;
   window.scrollTo(0, root.scrollHeight);
   const contentBottom = Math.max(0, ...all.filter(element => !element.children.length || element.matches('button, a[href]'))
@@ -461,16 +478,10 @@ async function runCell(browser, cell) {
   try {
     const query = new URLSearchParams({ tool: cell.tool, args: JSON.stringify(cell.args ?? {}), theme: cell.theme, mode, mcp: cell.mcp ?? 'seeded' });
     if (cell.result) query.set('result', cell.result);
-    await page.goto(`${ORIGINS.host}/index.html?${query}`);
-    await page.waitForFunction(() => ['ready', 'failed'].includes(document.body.dataset.status), null, { timeout: 90_000 });
-    const hostError = await page.locator('#host-error').textContent();
-    if (hostError) throw new Error(`host: ${hostError}`);
-    const frame = viewFrame(page);
-    assert.ok(frame, 'view frame');
-    await frame.waitForFunction(() => document.body?.dataset.status === 'ready', null, { timeout: 30_000 });
+    const frame = await openView(page, query);
     if (cell.waitFor) await frame.getByText(cell.waitFor, { exact: false }).first().waitFor({ timeout: 120_000 });
     await page.waitForTimeout(400);
-    const facts = await frame.evaluate(measure, FULLSCREEN_CLEARANCE);
+    const facts = await frame.evaluate(measure, { clearance: FULLSCREEN_CLEARANCE, expand: cell.expand ?? '' });
     check(!facts.overflowX, 'horizontal overflow');
     check(!facts.smallText.length, `text under 12px: ${facts.smallText.join(', ')}`);
     check(!facts.smallTargets.length, `tap targets under 24px: ${facts.smallTargets.join(', ')}`);
@@ -538,6 +549,7 @@ function cells({ threadId, haveWorking }) {
       { state: 'error', args: { query: '' } },
     ] },
     { variant: 'decision', kind: 'decision', tool: 'show_decision', args: { document_id: SEED.optionalChecks }, states: [
+      // ≤ 2 primary actions: a decidable proposal spends them on Accept and Reject; Expand is apart.
       { state: 'inline', expectText: /Allow optional checks per repository/, expand: 'Expand' },
       { state: 'fullscreen', mode: 'fullscreen', expectText: /Repository admins may turn/ },
       { state: 'error', args: { document_id: random }, expectText: /isn't in this project/ },
@@ -568,6 +580,124 @@ function cells({ threadId, haveWorking }) {
   ];
   return variants.flatMap(({ states, ...variant }) => states.flatMap(state => ['light', 'dark'].flatMap(theme =>
     ['desktop', 'phone'].map(width => ({ ...variant, ...state, theme, width })))));
+}
+
+/** Publishes a new proposed decision as an agent and returns its id. */
+async function createProposal(token, title) {
+  const run = randomUUID();
+  const created = await callTool(token, 'create', {
+    path: `knowledge/decisions/card-accept-${run}.md?key=card-accept-${run}`,
+    body: okf('Decision', `${title} (${run.slice(0, 8)})`, '  rationale: People decide where they read the proposal.\n',
+      'A person with approve may accept or reject a proposal on its card in chat.'),
+  });
+  assert.ok(!created.isError, `create the proposal: ${JSON.stringify(created.structuredContent)}`);
+  return created.structuredContent.documentId;
+}
+
+/** Opens a decision's inline card and returns its frame. */
+const openDecision = (page, id, extra = {}) => openView(page, new URLSearchParams({ tool: 'show_decision', args: JSON.stringify({ document_id: id }), theme: 'light', mode: 'inline', mcp: 'seeded', ...extra }));
+const acceptButton = frame => frame.locator('[data-actions]').getByRole('button', { name: 'Accept', exact: true });
+
+async function assertAccepted(token, id) {
+  const read = await callTool(token, 'read', { path: `knowledge/${id}` });
+  assert.equal(read.structuredContent?.document?.standing, 'accepted', `Studio reads the decision as accepted: ${JSON.stringify(read.structuredContent)}`);
+}
+
+/** Runs `steps` on fresh pages, keeping a screenshot of each when a step fails. */
+async function withPages(browser, count, name, steps, options = { viewport: VIEWPORTS.inline.desktop }) {
+  const pages = await Promise.all(Array.from({ length: count }, () => browser.newPage(options)));
+  try {
+    await steps(...pages);
+  } catch (error) {
+    await Promise.all(pages.map((page, index) => page.screenshot({ path: join(shots, `${name}-${index + 1}.failed.png`) }).catch(() => {})));
+    throw error;
+  } finally {
+    await Promise.all(pages.map(page => page.close()));
+  }
+}
+
+/** A person accepts a new proposed decision on its inline card; Studio then reads it as accepted. */
+async function acceptFromCard(browser, token) {
+  const id = await createProposal(token, 'Accept proposals from their card');
+  await withPages(browser, 1, 'accept-from-card', async page => {
+    const frame = await openDecision(page, id);
+    const accept = acceptButton(frame);
+    await accept.click({ timeout: 10_000 });
+    await frame.getByText('Accepted guidance', { exact: true }).first().waitFor({ timeout: 30_000 });
+    assert.equal(await accept.count(), 0, 'An accepted decision offers no Accept.');
+  });
+  await assertAccepted(token, id);
+  return id;
+}
+
+const CHANGED = 'This changed since the card loaded. Review it and decide again.';
+
+/** Two proposals' cards are open in one chat. Accepting the first moves the project's revision, so the second card's
+ * first Accept is refused as stale: it says so calmly, keeps Accept and Reject usable, and accepts on the next click. */
+async function acceptStaleCard(browser, token) {
+  const ids = [await createProposal(token, 'First of two open cards'), await createProposal(token, 'Second of two open cards')];
+  await withPages(browser, 2, 'accept-stale-card', async (first, second) => {
+    const frames = [await openDecision(first, ids[0]), await openDecision(second, ids[1])];
+    await acceptButton(frames[0]).click({ timeout: 10_000 });
+    await frames[0].getByText('Accepted guidance', { exact: true }).first().waitFor({ timeout: 30_000 });
+    const accept = acceptButton(frames[1]);
+    await accept.click({ timeout: 10_000 });
+    await frames[1].getByRole('status').filter({ hasText: CHANGED }).waitFor({ timeout: 30_000 });
+    assert.equal(await frames[1].getByRole('alert').count(), 0, 'A stale card is a notice, not an error.');
+    assert.ok(await accept.isEnabled(), 'Accept stays usable after the card re-reads the proposal.');
+    assert.ok(await frames[1].locator('[data-actions]').getByRole('button', { name: 'Reject', exact: true }).isEnabled(), 'Reject stays usable too.');
+    await accept.click({ timeout: 10_000 });
+    await frames[1].getByText('Accepted guidance', { exact: true }).first().waitFor({ timeout: 30_000 });
+  });
+  for (const id of ids) await assertAccepted(token, id);
+  return ids;
+}
+
+/** The host answers the card's decide call with a bare JSON-RPC error, as chatgpt.com does for any error result. The
+ * card re-reads the proposal, finds it still undecided and decidable, and offers the same click again. */
+async function hostRejectsDecide(browser, token) {
+  const id = await createProposal(token, 'Host rejects the decide call');
+  await withPages(browser, 1, 'host-rejects-decide', async page => {
+    const frame = await openDecision(page, id, { reject: 'decide_proposal' });
+    const accept = acceptButton(frame);
+    await accept.click({ timeout: 10_000 });
+    await frame.getByText("Couldn't complete that. Try again.", { exact: true }).waitFor({ timeout: 30_000 });
+    assert.ok(await accept.isEnabled(), 'Accept stays usable: the host refusal was no verdict.');
+    assert.equal(await frame.getByText('Decide in Studio', { exact: false }).count(), 0, 'A retryable host refusal does not send the person to Studio.');
+  });
+  const read = await callTool(token, 'read', { path: `knowledge/${id}` });
+  assert.equal(read.structuredContent?.document?.standing, 'proposed', 'The rejected call never reached Studio.');
+  return id;
+}
+
+/** A decidable proposal's inline card on a touch screen: its buttons are at least 44 px tall, and its title link
+ * keeps the heading at the height it has under a mouse. */
+async function touchTargets(browser) {
+  const measureCard = async options => {
+    let facts;
+    await withPages(browser, 1, `touch-${options.hasTouch ? 'coarse' : 'fine'}`, async page => {
+      const frame = await openDecision(page, SEED.optionalChecks);
+      await acceptButton(frame).waitFor({ timeout: 10_000 });
+      facts = await frame.evaluate(() => ({
+        coarse: matchMedia('(pointer: coarse)').matches,
+        heading: document.querySelector('.mcp-apps-heading').getBoundingClientRect().height,
+        titleLink: Boolean(document.querySelector('.mcp-apps-heading a[href]')),
+        buttons: [...document.querySelectorAll('button')].filter(button => button.getClientRects().length)
+          .map(button => ({ label: (button.textContent ?? '').trim(), height: button.getBoundingClientRect().height })),
+      }));
+    }, { viewport: VIEWPORTS.inline.phone, ...options });
+    return facts;
+  };
+  const fine = await measureCard({ hasTouch: false });
+  // Touch alone, not isMobile: a mobile viewport would lay the host page out at another width.
+  const coarse = await measureCard({ hasTouch: true });
+  assert.equal(fine.coarse, false, 'The mouse run must not match pointer: coarse.');
+  assert.equal(coarse.coarse, true, 'The touch run must match pointer: coarse.');
+  assert.ok(coarse.titleLink, 'A decidable card links its title to Studio.');
+  const small = coarse.buttons.filter(button => button.height < 44);
+  assert.deepEqual(small, [], 'Touch buttons are at least 44 px tall.');
+  assert.equal(coarse.heading, fine.heading, 'The title link leaves the heading height unchanged on touch.');
+  return { heading: coarse.heading, buttons: coarse.buttons.length };
 }
 
 // ---------- Run ----------
@@ -604,6 +734,16 @@ try {
     const failed = results.filter(result => !result.ok);
     console.log(JSON.stringify({ step: 'grid', cells: results.length, failed: failed.length, shots }));
     assert.equal(failed.length, 0, `${failed.length} of ${results.length} cells failed`);
+    if (!only || only.includes('touch')) {
+      console.log(JSON.stringify({ step: 'touch targets on a decidable card', ...await touchTargets(browser) }));
+    }
+    if (!only || only.includes('accept')) {
+      const accepted = await acceptFromCard(browser, token);
+      console.log(JSON.stringify({ step: 'accept a proposed decision from its card', documentId: accepted }));
+      const stale = await acceptStaleCard(browser, token);
+      console.log(JSON.stringify({ step: 'accept a second card after the first moved the revision', documentIds: stale }));
+      console.log(JSON.stringify({ step: 'the host rejects the decide call; the card re-reads and offers it again', documentId: await hostRejectsDecide(browser, token) }));
+    }
   }
 } finally {
   await stopHost?.();
