@@ -62,6 +62,7 @@ impl Fixture {
         let connection = Uuid::new_v4();
         let call = Uuid::new_v4();
         let tenant = super::config::Tenant {
+            billing: None,
             id: "one".to_owned(),
             ingress_hash: hex::encode(sha2::Sha256::digest("a".repeat(64).as_bytes())),
             authority: super::authority::Authority {
@@ -70,6 +71,7 @@ impl Fixture {
                 token: zeroize::Zeroizing::new("authority-only".to_owned()),
             },
             connections: vec![super::config::Connection {
+                platform_funded: false,
                 id: connection,
                 revision: 1,
                 route: "openai.responses",

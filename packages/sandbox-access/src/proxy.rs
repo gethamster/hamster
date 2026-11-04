@@ -76,6 +76,21 @@ pub async fn forward(
         .caller(&principal)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable"))?
         .ok_or(ApiError(StatusCode::UNAUTHORIZED, "invalid_identity"))?;
+    // Serialize starts with the durable stop gate, including in-flight admission.
+    let _compute_guard =
+        if ["CreateSandbox", "StartSandbox", "ResumeSandbox"].contains(&method.as_str()) {
+            let guard = app.store.mutation.lock().await;
+            if app
+                .store
+                .compute_suspended(&binding.tenant_id)
+                .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?
+            {
+                return Err(ApiError(StatusCode::PAYMENT_REQUIRED, "compute_suspended"));
+            }
+            Some(guard)
+        } else {
+            None
+        };
     let permit = app.limits.admit(&binding.tenant_id).await?;
     let context = ContextClaims::parse(headers)?;
     let expected_id = match headers.get("x-openshell-sandbox-id") {
