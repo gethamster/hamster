@@ -31,6 +31,12 @@ struct AuthorizationRequest {
     /// it from its own operator configuration, never from the caller.
     #[serde(default)]
     template_project: Option<Uuid>,
+    /// The workload template of a project placement (`snap-<14 hex>`), with the
+    /// runtime it is placed on; Studio returns that project's ready snapshot.
+    #[serde(default)]
+    workload_template: Option<String>,
+    #[serde(default)]
+    runtime: Option<String>,
 }
 
 /// System's own actor for a project's team workspace placement (matches the owner).
@@ -127,6 +133,15 @@ async fn authorize_placement(
         {
             return Err(AppError::Forbidden);
         }
+        // A project template must be this thread's project's; it names the
+        // project's ready snapshot for access to verify.
+        let snapshot = crate::project_snapshots::for_placement(
+            pool,
+            project,
+            input.workload_template.as_deref(),
+            input.runtime.as_deref(),
+        )
+        .await?;
         if input.action == "detach_provider"
             && !crate::providers::can_detach(
                 pool,
@@ -143,7 +158,7 @@ async fn authorize_placement(
         {
             return Err(AppError::Forbidden);
         }
-        return Ok(json!({"authorized":true,"thread_id":thread}));
+        return Ok(json!({"authorized":true,"thread_id":thread,"snapshot":snapshot}));
     }
     if let Some(rest) = input.sandbox_ref.strip_prefix("tw-") {
         let project = input.conversation_id;
@@ -168,6 +183,7 @@ async fn authorize_placement(
                     .iter()
                     .any(|provider| !models.contains(provider)))
             || input.template_project.is_some()
+            || input.workload_template.is_some()
         {
             return Err(AppError::Forbidden);
         }
@@ -475,6 +491,29 @@ mod tests {
             matches!(place(Some(other)).await, Err(AppError::Forbidden)),
             "another project's template must not boot this thread"
         );
+        // A project template names the thread's project's ready snapshot for
+        // the requested runtime; another project's template is refused.
+        let snapshot = format!("registry.example/snapshots@sha256:{}", "1".repeat(64));
+        let base = format!("registry.example/thread-minion@sha256:{}", "c".repeat(64));
+        sqlx::query("INSERT INTO project_snapshots(project_id,runtime,build_status,build_trigger,current_image,current_base_image,current_fingerprint,current_source_commit,current_ready_at) VALUES($1,'docker','ready','source',$2,$3,'fixture',$4,now())")
+            .bind(project).bind(&snapshot).bind(&base).bind("a".repeat(40)).execute(&pool).await?;
+        let snapshot_place = |template: String, runtime: &str| {
+            let mut input = request(actor, conversation, thread_ref.clone(), None);
+            input.workload_template = Some(template);
+            input.runtime = Some(runtime.into());
+            let pool = pool.clone();
+            async move { authorize_placement(&pool, "tenant-a", input).await }
+        };
+        let own = crate::project_snapshots::template_for(project);
+        let placed = snapshot_place(own.clone(), "docker").await?;
+        assert_eq!(placed["snapshot"]["project"], project.to_string());
+        assert_eq!(placed["snapshot"]["image"], snapshot);
+        assert_eq!(placed["snapshot"]["base_image"], base);
+        assert!(snapshot_place(own, "standard").await?["snapshot"].is_null());
+        assert!(matches!(
+            snapshot_place(crate::project_snapshots::template_for(other), "docker").await,
+            Err(AppError::Forbidden)
+        ));
         let workspace = |template| {
             let input = request(
                 SYSTEM_PLACEMENT_ACTOR,

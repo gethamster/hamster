@@ -7,6 +7,7 @@ pub mod limits;
 pub mod network_profile;
 pub mod policy;
 mod power;
+pub mod project_snapshot;
 pub mod provision;
 pub mod proxy;
 pub mod runtime;

@@ -81,10 +81,6 @@ struct Owner {
     backoff: backoff::Backoff,
 }
 
-/// With project templates on, a thread of a project is placed from that project's
-/// template, `snap-<first 14 hex of the project ID>`. Sandbox access alone decides what
-/// it is: the project's snapshot when one is configured, otherwise the thread-minion
-/// image. Off, every thread is placed from thread-minion.
 /// The gateway's answer to a replayed create whose first admission never succeeded.
 fn refused_replay(error: &anyhow::Error) -> bool {
     error
@@ -92,6 +88,11 @@ fn refused_replay(error: &anyhow::Error) -> bool {
         .is_some_and(|status| status.code() == tonic::Code::FailedPrecondition)
 }
 
+/// With project templates on (the default), a thread of a project is placed from that
+/// project's template, `snap-<first 14 hex of the project ID>`. Sandbox access alone
+/// decides what it is: the project's snapshot (Studio's record, once access verifies
+/// it, or an operator override), otherwise the thread-minion image. Off, every thread
+/// is placed from thread-minion.
 fn thread_template(project_templates: bool, work: &Value) -> String {
     work["projectId"]
         .as_str()

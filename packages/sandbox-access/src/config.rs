@@ -156,8 +156,14 @@ pub struct Config {
     /// The thread-minion and team-workspace templates with their exact policies.
     pub owner_placements: Vec<OwnerPlacement>,
     /// Per-project thread images; each inherits the thread-minion resources and policy.
+    /// An operator override that wins over the snapshot Studio records.
     #[serde(default)]
     pub project_placements: Vec<ProjectPlacement>,
+    /// The repository prefix (`<registry host>/<path>`) whose digest-pinned images this
+    /// runtime may serve as Studio-recorded project snapshots. Absent, access never
+    /// serves a Studio record.
+    #[serde(default)]
+    pub snapshot_registry: Option<String>,
     /// Canonical policy bytes per template name, loaded once at startup.
     /// Project templates carry a copy of the thread-minion policy.
     #[serde(skip)]
@@ -198,6 +204,7 @@ impl Config {
             config.owner_placements = standard.owner_placements.clone();
             config.owner_policies = standard.owner_policies.clone();
             config.provider_execution_scope = system_provider_library::ExecutionScope::Process;
+            config.snapshot_registry = standard.snapshot_registry.clone();
             config = config.with_project_placements(standard.project_placements.clone());
         }
         Ok(config)
@@ -363,6 +370,13 @@ impl Config {
         }
         let local = self.deployment_profile == DeploymentProfile::Local;
         validate_image(&self.sandbox_image, local)?;
+        if let Some(registry) = &self.snapshot_registry {
+            crate::project_snapshot::validate_registry(registry)?;
+        } else if self.snapshot_prefix().is_none() {
+            tracing::info!(
+                "project snapshots disabled: the thread-minion image derives no snapshot repository and snapshot_registry is not set"
+            );
+        }
         for (_, policy) in &self.owner_policies {
             crate::policy::validate_owner_policy(
                 policy,
@@ -599,7 +613,7 @@ pub fn provider_name(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-fn validate_image(value: &str, local: bool) -> anyhow::Result<()> {
+pub(crate) fn validate_image(value: &str, local: bool) -> anyhow::Result<()> {
     // A developer machine places locally built images by their immutable image ID.
     if local && let Some(id) = value.strip_prefix("sha256:") {
         ensure!(
@@ -648,7 +662,7 @@ pub fn test_owner_placements() -> (Vec<OwnerPlacement>, Vec<(String, Vec<u8>)>) 
         placements.push(OwnerPlacement {
             template: (*template).to_owned(),
             image: format!(
-                "registry.example/{template}@sha256:{}",
+                "registry.example/team/dashboard/{template}@sha256:{}",
                 digest.to_string().repeat(64)
             ),
             resources: SandboxResourceProfile::Owner4Cpu8Gib,
@@ -1083,6 +1097,7 @@ mod project_placement_tests {
             owner_placements: vec![normal_thread.clone()],
             owner_policies: vec![(THREAD_TEMPLATE.into(), normal_policy.clone())],
             project_placements: vec![normal_snapshot.clone()],
+            snapshot_registry: None,
         });
         let docker_snapshot = test_project_placement(configured);
         let config = config.with_project_placements(vec![docker_snapshot.clone()]);

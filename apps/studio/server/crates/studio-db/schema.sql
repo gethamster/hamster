@@ -2021,6 +2021,37 @@ CREATE TABLE public.project_repositories (
 );
 
 --
+-- Name: project_snapshots; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.project_snapshots (
+    project_id uuid NOT NULL,
+    runtime text NOT NULL,
+    current_image text,
+    current_base_image text,
+    current_fingerprint text,
+    current_source_commit text,
+    current_ready_at timestamp with time zone,
+    build_status text NOT NULL,
+    build_trigger text NOT NULL,
+    build_requested_by uuid,
+    build_requested_at timestamp with time zone DEFAULT now() NOT NULL,
+    build_fingerprint text,
+    build_source_commit text,
+    build_log_tail text,
+    build_started_at timestamp with time zone,
+    build_finished_at timestamp with time zone,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT project_snapshots_build_log_tail_check CHECK ((length(build_log_tail) <= 16384)),
+    CONSTRAINT project_snapshots_build_status_check CHECK ((build_status = ANY (ARRAY['requested'::text, 'building'::text, 'ready'::text, 'failed'::text]))),
+    CONSTRAINT project_snapshots_build_trigger_check CHECK ((build_trigger = ANY (ARRAY['manual'::text, 'source'::text, 'base'::text]))),
+    CONSTRAINT project_snapshots_current_base_image_check CHECK ((length(current_base_image) <= 512)),
+    CONSTRAINT project_snapshots_current_complete CHECK ((((current_image IS NULL) = (current_base_image IS NULL)) AND ((current_image IS NULL) = (current_fingerprint IS NULL)) AND ((current_image IS NULL) = (current_source_commit IS NULL)) AND ((current_image IS NULL) = (current_ready_at IS NULL)))),
+    CONSTRAINT project_snapshots_current_image_check CHECK ((length(current_image) <= 512)),
+    CONSTRAINT project_snapshots_runtime_check CHECK ((runtime = ANY (ARRAY['standard'::text, 'docker'::text])))
+);
+
+--
 -- Name: project_variables; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3907,6 +3938,13 @@ ALTER TABLE ONLY public.project_repositories
     ADD CONSTRAINT project_repositories_pkey PRIMARY KEY (project_id, repository_id);
 
 --
+-- Name: project_snapshots project_snapshots_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_snapshots
+    ADD CONSTRAINT project_snapshots_pkey PRIMARY KEY (project_id, runtime);
+
+--
 -- Name: project_variables project_variables_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4626,6 +4664,12 @@ CREATE UNIQUE INDEX our_git_project_selection ON public.our_git_repositories USI
 --
 
 CREATE INDEX project_repositories_installation ON public.project_repositories USING btree (org_id, installation_id);
+
+--
+-- Name: project_snapshots_requested; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX project_snapshots_requested ON public.project_snapshots USING btree (build_requested_at) WHERE (build_status = 'requested'::text);
 
 --
 -- Name: provider_instance_default; Type: INDEX; Schema: public; Owner: -
@@ -6233,6 +6277,20 @@ ALTER TABLE ONLY public.project_repositories
 
 ALTER TABLE ONLY public.project_repositories
     ADD CONSTRAINT project_repositories_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: project_snapshots project_snapshots_build_requested_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_snapshots
+    ADD CONSTRAINT project_snapshots_build_requested_by_fkey FOREIGN KEY (build_requested_by) REFERENCES public.users(id) ON DELETE SET NULL;
+
+--
+-- Name: project_snapshots project_snapshots_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_snapshots
+    ADD CONSTRAINT project_snapshots_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
 
 --
 -- Name: project_variables project_variables_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

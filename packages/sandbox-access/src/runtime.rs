@@ -30,6 +30,9 @@ pub struct StandardRuntime {
     pub owner_placements: Vec<crate::config::OwnerPlacement>,
     #[serde(default)]
     pub project_placements: Vec<crate::config::ProjectPlacement>,
+    /// This runtime's own snapshot repository prefix; see `Config::snapshot_registry`.
+    #[serde(default)]
+    pub snapshot_registry: Option<String>,
     #[serde(skip)]
     pub owner_policies: Vec<(String, Vec<u8>)>,
 }

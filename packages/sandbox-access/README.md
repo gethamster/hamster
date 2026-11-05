@@ -305,29 +305,100 @@ installation providers (empty when a model broker serves models) or member
 subscriptions named `claude-sub-<12 hex>`; member providers are forwarded to
 Studio as `providers` for authorization against the requesting actor.
 
-A deployment can also configure `project_placements`. Each one is a snapshot
-image for the threads of one project:
+### Project snapshots
 
-```json
-"project_placements": [
-  {"project": "0123456789ab4def8123456789abcdef",
-   "template": "snap-0123456789ab4d",
-   "image": "registry.example/project@sha256:…"}
-]
-```
+The owner places each thread of a project from that project's template,
+`snap-<first 14 lowercase hex digits of the project UUID>` (OpenShell limits
+template names to 19 characters). Access alone decides what that template is,
+in this order:
 
-The template name must be `project-` followed by the project UUID as 32
-lowercase hex digits without dashes. Template names must be unique, and the
-image must be pinned by digest like every other guest image. A project placement
-has no resources or policy of its own. It uses the `thread-minion` resources and
-native policy, so a project cannot widen policy or capacity. Enrollment converges
-and removal deletes project templates together with the owner templates.
+1. An operator `project_placements` entry for the template (an override):
+
+   ```json
+   "project_placements": [
+     {"project": "0123456789ab4def8123456789abcdef",
+      "template": "snap-0123456789ab4d",
+      "image": "registry.example/project@sha256:…"}
+   ]
+   ```
+
+2. The snapshot Studio records for the thread's project on the placement's
+   runtime, when Access accepts it (below).
+3. Otherwise the `thread-minion` image under the project's template name.
+
+Every project template has the `thread-minion` resources and native policy, so a
+project cannot widen policy or capacity. A configured image must be pinned by
+digest, and configured template names must be unique and match their project.
 
 When an owner CreateSandbox names a project template, Access adds
-`template_project` (the hyphenated project UUID from its own configuration) to the
-Studio authorization request. Studio denies the placement when the thread's
-project is a different project. Other templates and other actions do not send
-`template_project`.
+`workload_template` and `runtime` (`standard` or `docker`, the runtime the
+sandbox is placed on) to the Studio authorization request, and
+`template_project` when the template is configured. Studio denies the placement
+when the template, or the configured project, is not the thread's project. It
+answers with the project's current ready snapshot for that runtime:
+
+```json
+{"authorized": true, "thread_id": "…",
+ "snapshot": {"project": "01234567-89ab-4def-8123-456789abcdef",
+              "image": "registry.example/snapshots/<tenant>/<project>@sha256:…",
+              "base_image": "registry.example/thread-minion@sha256:…"}}
+```
+
+`snapshot` is `null` when the project has no ready snapshot on that runtime. A
+`snapshot` with another shape fails the authorization (closed): it is a broken
+Studio, not a missing snapshot. Studio is trusted to authorize tenants, not to
+choose images, so Access serves the recorded image only when all of these hold
+for the placement's runtime profile:
+
+- the image is `<repository>@sha256:<64 hex>`;
+- `project` is the project of the placement's `snap-` template;
+- the repository is exactly `<snapshot prefix>/<tenant id>/<project UUID>`, where
+  the tenant id is the enrolled tenant Access authorizes the placement for
+  (`tenant_id` of its enrollment binding) and the project UUID is the
+  `project` of the record, hyphenated and lowercase. Another tenant's or
+  project's path, a deeper or shallower path, a case variant, `..` and
+  percent-encoding all differ from that string and are refused;
+- `base_image` has the same digest as the runtime's current `thread-minion`
+  image, so a snapshot built on an earlier thread image is never served.
+
+Otherwise the template is the `thread-minion` placement, exactly as for a
+project without a snapshot.
+
+Snapshots never live in the thread-minion image's repository. Artifact Registry
+permissions are per repository, so a writer of snapshots there could overwrite
+release images. Each runtime therefore derives its snapshot prefix, with no
+operator input, as the `snapshots` repository beside the parent of its
+`thread-minion` repository: the last path segment of the parent is replaced by
+`snapshots`. Only a pusher with write access to that repository, and only below
+a tenant's own path, can supply an image Access serves.
+
+| thread-minion image | snapshot prefix | the one accepted repository |
+| --- | --- | --- |
+| `us-central1-docker.pkg.dev/oss-foundry/dashboard/thread-minion@sha256:…` | `us-central1-docker.pkg.dev/oss-foundry/snapshots` | `us-central1-docker.pkg.dev/oss-foundry/snapshots/<tenant>/<project>` |
+| `ghcr.io/org/thread-minion@sha256:…` | none | none (set `snapshot_registry`) |
+| `localhost:5000/thread-minion@sha256:…` | none | none (set `snapshot_registry`) |
+
+The derived prefix must keep a namespace below the host. A thread image with
+fewer than three path segments has no prefix, because `<host>/snapshots` is
+another owner's namespace on GHCR or Docker Hub. A thread image without a host
+(a local `sha256:` image ID, or a bare repository name) has no prefix either.
+Without a prefix that runtime serves no Studio records, and Access logs this at
+startup. An optional
+`snapshot_registry` (top-level for Docker, `standard_runtime.snapshot_registry`
+for the normal runtime) overrides the derived prefix, for example on a
+`cargo dev` stack whose thread image is a local image ID
+(`SUPABUILD_SNAPSHOT_REGISTRY` sets it there; the local tenant is `local-team`,
+or `local-team-N` in slot N). The override binds tenant and project the same way.
+
+Before each placement Access converges the named template to the chosen image:
+an owned template with another image is deleted and created again, under the
+same lock as enrollment. Existing sandboxes keep the image they were created
+with; only the next created sandbox (a new thread, a replacement, or a Docker
+promotion successor, which asks for the Docker runtime's record) uses the
+current snapshot. Removing a tenant deletes all of its project templates.
+Other templates and other actions send none of these fields.
+
+### Member credentials
 
 Studio may write member subscriptions: type `claude-subscription`, name
 `claude-sub-<12 hex>`, exactly one `CLAUDE_CODE_OAUTH_TOKEN` credential, and
