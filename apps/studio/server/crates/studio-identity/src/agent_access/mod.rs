@@ -1,8 +1,11 @@
 //! Studio-owned delegation of existing human permissions to external agents.
 mod connections;
 mod consent;
+mod guard;
 mod oauth;
 mod registration;
+use guard::drain_revoked;
+pub use guard::{OperationGuard, operation_guard};
 pub use registration::{
     CHATGPT_REDIRECT_URI, CLAUDE_REDIRECT_URI, CURSOR_WEB_REDIRECT_URI, Host, host,
 };
@@ -262,87 +265,6 @@ fn service_identity(path: &str) -> AppResult<system_identity::ServiceClient> {
     Ok(identity)
 }
 
-/// A dedicated bounded connection keeps grant locks out of the workspace pool.
-pub struct OperationGuard {
-    connection: sqlx::PgConnection,
-    _permit: tokio::sync::OwnedSemaphorePermit,
-}
-impl OperationGuard {
-    pub async fn commit(self) -> AppResult<()> {
-        use sqlx::Connection;
-        let Self {
-            connection,
-            _permit,
-        } = self;
-        connection.close().await?;
-        Ok(())
-    }
-}
-/// Hold through one admitted capability call, not through a background Run.
-/// Revocation commits first, so no new call is admitted, then waits up to
-/// `REVOKE_DRAIN` for admitted calls to finish.
-pub async fn operation_guard(state: &AppState, id: Uuid) -> AppResult<OperationGuard> {
-    connection_guard(state, id, true).await
-}
-/// Under the load balancer's 30s backend timeout, so a slow drain never fails the revoke.
-const REVOKE_DRAIN: &str = "10s";
-/// Wait for calls admitted before a committed revocation. A long-running call must not
-/// block the revocation itself: it is already in effect for every new call.
-async fn drain_revoked(state: &AppState, id: Uuid) {
-    let drained = async {
-        let guard = connection_guard_within(state, id, false, REVOKE_DRAIN).await?;
-        guard.commit().await
-    };
-    if let Err(error) = drained.await {
-        tracing::warn!(connection = %id, %error, "revoked agent connection still has calls in flight");
-    }
-}
-async fn connection_guard(state: &AppState, id: Uuid, shared: bool) -> AppResult<OperationGuard> {
-    connection_guard_within(state, id, shared, "30s").await
-}
-async fn connection_guard_within(
-    state: &AppState,
-    id: Uuid,
-    shared: bool,
-    timeout: &str,
-) -> AppResult<OperationGuard> {
-    use sqlx::Connection;
-    static READERS: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
-        std::sync::OnceLock::new();
-    static WRITERS: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
-        std::sync::OnceLock::new();
-    let slots = if shared { &READERS } else { &WRITERS };
-    let permit = slots
-        .get_or_init(|| {
-            std::sync::Arc::new(tokio::sync::Semaphore::new(if shared { 8 } else { 4 }))
-        })
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| {
-            AppError::Unavailable("Agent operations are busy. Try again shortly.".into())
-        })?;
-    let mut connection = sqlx::PgConnection::connect_with(&state.pool.connect_options()).await?;
-    sqlx::query("SELECT set_config('statement_timeout',$1,false)")
-        .bind(timeout)
-        .execute(&mut connection)
-        .await?;
-    let query = if shared {
-        "SELECT pg_advisory_lock_shared($1)"
-    } else {
-        "SELECT pg_advisory_lock($1)"
-    };
-    sqlx::query(query)
-        .bind(grant_key(id))
-        .execute(&mut connection)
-        .await?;
-    Ok(OperationGuard {
-        connection,
-        _permit: permit,
-    })
-}
-fn grant_key(id: Uuid) -> i64 {
-    i64::from_be_bytes(id.as_bytes()[..8].try_into().expect("UUID prefix")) ^ 0x4167656e74477261
-}
 /// Re-read both the grant and live Studio policy; a cached token is never authority.
 pub async fn active_grant(state: &AppState, id: Uuid) -> AppResult<Grant> {
     let grant = sqlx::query_as::<_, Grant>("SELECT c.id,c.actor_id,c.org_id,c.project_id,c.client_id FROM agent_connections c JOIN users u ON u.id=c.actor_id WHERE c.id=$1 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND u.active AND (u.google_subject IS NULL OR u.google_subject NOT LIKE 'smoke:%' OR $2)")

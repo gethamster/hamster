@@ -1,5 +1,5 @@
 //! Durable MCP Events subscriptions and the state each one last observed.
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::{PgPool, Row};
@@ -211,6 +211,13 @@ pub async fn replace_studio(
         .bind(format!("mcp-event-subscriptions:{grant_id}"))
         .execute(&mut *tx)
         .await?;
+    // Reconnect moves the webhook to the new grant in the transaction that revokes this one.
+    // The row lock orders a call still running on the old grant against that move.
+    sqlx::query("SELECT 1 FROM agent_connections WHERE id=$1 AND revoked_at IS NULL FOR SHARE")
+        .bind(grant_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AppError::Unauthorized)?;
     sqlx::query("DELETE FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio'")
         .bind(grant_id)
         .execute(&mut *tx)
