@@ -140,3 +140,21 @@ The legacy Docker distribution preparer still targets Mac/ARM; Linux native
 hosts use the native catalog and the Rust host installer. The seed archive is
 the complete release directory. The signed release-envelope JSON is a separate
 artifact, signed by the publisher and used by tenant update verification.
+
+Managed System helper imports also emit `<component>.cli-evidence.json`. Pass
+that file to `package-distribution.py --cli-archive TARGET=PATH` and select
+`--reuse-cli TARGET` to assemble the distribution from the retained helper.
+The existing distribution producer rechecks the source, archive, member hashes,
+license, and target headers. This path never invokes the helper compiler.
+
+### Managed Agent source inputs
+
+`scripts/managed-agent.py` consumes the controller-verified `source.bundle` and
+`sdk.bundle`. It checks System's original commit and tree, then matches the SDK
+commit to `apps/agent/Cargo.lock` before packaging. The private source service
+owns repository access; the packaging worker needs no source credentials.
+
+The helper runs the existing native package builder and retains its completed
+archive under the worker cache. Source, SDK commit, actual compiler, platform,
+and execution settings identify that result. Later checks and exports verify
+its recorded hashes and copy the completed files without compiling again.

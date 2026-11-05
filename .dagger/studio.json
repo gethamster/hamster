@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "module": ".",
+  "build": "build-studio",
+  "checks": {"package": "test-studio"},
+  "source_argument": "source-identity",
+  "inputs_argument": "source-inputs",
+  "variables_argument": "variables"
+}

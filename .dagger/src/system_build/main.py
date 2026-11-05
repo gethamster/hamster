@@ -3,7 +3,7 @@ import json
 from typing import Annotated
 import dagger
 from dagger import DefaultPath, dag, function, object_type
-from . import services
+from . import services, agent, environments
 
 RUST = "rust@sha256:620dbcd124499c59e2406d3741574b5c5838cf9eb9656f0c3a03948f79b02959"
 UBUNTU = "ubuntu@sha256:076e7bf82319619f28dd0aa9c02ab34b055ad37100395b4f49a2ffba04fb5e11"
@@ -49,6 +49,61 @@ class SystemBuild:
                 .directory("/output"))
 
     @function
+    async def test_environments(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
+                                source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> str:
+        return await environments.test(source, source_inputs, source_identity, platform, variables)
+
+    @function
+    async def build_environments(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
+                           source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> dagger.Directory:
+        return await environments.build(source, source_inputs, source_identity, platform, variables)
+
+    @function
+    async def publish_environments(self, platform: str, artifacts: dagger.Directory, execution: str,
+                                   registry_token: dagger.Secret, secret_versions: str, variables: str = '{}') -> str:
+        values = json.loads(variables)
+        if set(values) != {'REGISTRY_BASE'}:
+            raise ValueError('Environment publication requires its configured registry base')
+        result = {}
+        for name in environments.COMPONENTS:
+            binding = json.dumps({'COMPONENT': name, 'REGISTRY_IMAGE': values['REGISTRY_BASE'] + '/' + name})
+            result[name] = json.loads(await services.publish_tenant_image(
+                platform, artifacts, execution, registry_token, secret_versions, binding))
+        return json.dumps(result, sort_keys=True)
+
+    @function
+    async def test_studio(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
+                          source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> str:
+        if json.loads(variables):
+            raise ValueError('Studio has no build-variable overrides')
+        return await services.test_tenant_image(source, platform, '{"COMPONENT":"studio"}')
+
+    @function
+    def build_studio(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
+                     source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> dagger.Directory:
+        if json.loads(variables):
+            raise ValueError('Studio has no build-variable overrides')
+        return services.tenant_image_output(source, platform, '{"COMPONENT":"studio"}')
+
+    @function
+    async def test_agent(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
+                         source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> str:
+        entries = await agent.output(source, source_inputs, source_identity, platform, variables).directory('/output').entries()
+        if not any(name.endswith('.tar.gz') for name in entries):
+            raise ValueError('Agent package is missing')
+        return json.dumps({'native_package_verified': True})
+
+    @function
+    def build_agent(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
+                    source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> dagger.Directory:
+        return agent.release(source, source_inputs, source_identity, platform, variables)
+
+    @function
+    async def publish_agent(self, platform: str, artifacts: dagger.Directory, execution: str,
+                            registry_token: dagger.Secret, secret_versions: str, variables: str = '{}') -> str:
+        return await services.publish_tenant_image(platform, artifacts, execution, registry_token, secret_versions, variables)
+
+    @function
     async def test_model_broker(self, platform: str, source: Annotated[dagger.Directory, DefaultPath("/")], variables: str = "{}") -> str:
         return await services.model_broker(source, platform).with_exec(["cargo", "test", "--locked", "--release", "--manifest-path", "packages/model-broker/Cargo.toml"]).stdout()
 
@@ -60,3 +115,16 @@ class SystemBuild:
     async def publish_model_broker(self, platform: str, artifacts: dagger.Directory, execution: str,
                                    registry_token: dagger.Secret, secret_versions: str, variables: str = "{}") -> str:
         return await services.publish_model_broker(platform, artifacts, execution, registry_token, secret_versions, variables)
+
+    @function
+    async def test_tenant_service(self, platform: str, source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> str:
+        return await services.test_tenant_image(source, platform, variables)
+
+    @function
+    def build_tenant_service(self, platform: str, source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> dagger.Directory:
+        return services.tenant_image_output(source, platform, variables)
+
+    @function
+    async def publish_tenant_service(self, platform: str, artifacts: dagger.Directory, execution: str,
+                                     registry_token: dagger.Secret, secret_versions: str, variables: str = '{}') -> str:
+        return await services.publish_tenant_image(platform, artifacts, execution, registry_token, secret_versions, variables)
