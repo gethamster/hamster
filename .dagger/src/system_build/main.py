@@ -12,6 +12,22 @@ PLATFORMS = {"linux/amd64": "linux-amd64", "linux/arm64": "linux-arm64"}
 
 @object_type
 class SystemBuild:
+    @function
+    def assemble_components(self, platform: str, artifact_inputs: dagger.Directory,
+                            source_inputs: dagger.Directory, source_identity: str,
+                            source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> dagger.Directory:
+        values = json.loads(variables)
+        if set(values) != {'ASSEMBLY_SPEC'} or json.loads(values['ASSEMBLY_SPEC'])['platform'] != platform:
+            raise ValueError('Exact native component assembly selection required')
+        return (dag.container(platform=dagger.Platform('linux/amd64')).from_(UBUNTU)
+                .with_exec(['sh', '-ec', 'apt-get update && apt-get install -y --no-install-recommends python3 git && rm -rf /var/lib/apt/lists/*'])
+                .with_directory('/recipe', source).with_workdir('/recipe')
+                .with_directory('/inputs', artifact_inputs).with_directory('/sources', source_inputs)
+                .with_exec(['python3', 'scripts/managed-assembly.py', '--artifact-inputs', '/inputs',
+                            '--source-inputs', '/sources', '--identity', source_identity,
+                            '--selection', values['ASSEMBLY_SPEC'], '--output', '/output'])
+                .directory('/output'))
+
     def container(self, platform: str, source: dagger.Directory, variables: str) -> dagger.Container:
         if platform not in PLATFORMS:
             raise ValueError("Use the enrolled native worker for macOS")
