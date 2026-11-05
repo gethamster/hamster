@@ -333,9 +333,10 @@ fn paged(
 /// What a `decision.requested` subscription observes this sweep, by document, each status
 /// carrying the member's `decider`. Nothing while no knowledge in the project moved, or while
 /// a member who cannot decide has no proposal on record. Otherwise the grant's listed
-/// proposals (or its one document), and a read of each recorded proposal no longer listed, so
-/// a decided, removed or unreadable one is seen. `None`: the approval check failed, so this
-/// subscription waits for the next sweep.
+/// proposals (or its one document), a read of each recorded proposal no longer listed, so
+/// a decided, removed or unreadable one is seen, and a full read of each listed proposal that
+/// starts waiting, for `proposedBy`. `None`: the approval check failed, so this subscription
+/// waits for the next sweep.
 async fn decision_statuses(
     state: &AppState,
     grant: &Grant,
@@ -380,10 +381,18 @@ async fn decision_statuses(
         key.as_ref() != keys.get(resource)
     });
     // A listed proposal that now waits for this member is read in full, for who proposed it.
+    // A failed read sends the listed status without `proposedBy` rather than hold every event.
     for (resource, status) in statuses.iter_mut() {
         if DecisionKey::of(status).waiting() && status.get("proposedBy").is_none() {
-            *status = document(state, grant, *resource).await?;
-            status["decider"] = json!(decider);
+            match document(state, grant, *resource).await {
+                Ok(read) => {
+                    *status = read;
+                    status["decider"] = json!(decider);
+                }
+                Err(error) => {
+                    tracing::warn!(%resource, %error, "MCP Events proposer read failed; sent without proposedBy");
+                }
+            }
         }
     }
     Ok(Some(statuses))

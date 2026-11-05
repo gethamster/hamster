@@ -1137,6 +1137,14 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
             .is_some_and(|step| step.contains("events/subscribe")),
         "{help}"
     );
+    // The person approves how a decision is told: in text first, the card only on request.
+    let text_first = "I tell you here in text: its title, who proposed it and its Studio link, and I offer to open it. I open its decision card only when you ask.";
+    for said in [&help["suggestion"]["ask"], &help["suggestion"]["onYes"][1]] {
+        assert!(
+            said.as_str().is_some_and(|s| s.contains(text_first)),
+            "{help}"
+        );
+    }
     assert!(help["events"][DECISION_REQUESTED].is_string());
 
     // A proposal already waiting before anyone subscribes.

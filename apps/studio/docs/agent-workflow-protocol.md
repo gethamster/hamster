@@ -226,20 +226,20 @@ are served at `/mcp` with the same grant as the tools.
 | --- | --- | --- |
 | `discovery.updated` | `invocationId?` | `completed`, `input_required`, `failed`, `progress`. The payload is the `read discovery/<invocationId>` result plus `change`. |
 | `thread.updated` | `threadId?` | `started`, `progress`, `ready`, `question`, `blocked`, `completed`, `failed`, with `state`, `progress`, open `questions` (with `respondentId`), `results`, undelivered `deliveries` and `studioUrl`. |
-| `decision.requested` | `documentId?` | `requested`, then `accepted`, `rejected` or `withdrawn`, with `documentId`, `standing`, `canDecide`, the agent-written `title`, `proposedBy` (who published the proposal's current content, by name and time, as `read knowledge/<documentId>` reports it) and `studioUrl`. |
+| `decision.requested` | `documentId?` | `requested`, then `accepted`, `rejected` or `withdrawn`, with `documentId`, `standing`, `canDecide`, the agent-written `title`, `proposedBy` (who published the proposal's current content, by name and time, as `read knowledge/<documentId>` reports it; only while it is proposed and Studio can tell) and `studioUrl`. |
 
 Every payload also carries `summary`, one line Studio writes from the change and IDs only,
 and, as data, the System calls for it: `readWith`, the read that returns the current state,
-and, when the grant's member can act on the change, `answerWith` (a question asked of them,
-or a Discovery ask's input), `messageWith` (a thread that is ready) or `retryWith` (a
-blocked delivery). Each is `{tool, arguments}`. A teammate's question carries no
-`answerWith`.
+and the call that acts on the change: `answerWith` for a question asked of the grant's
+member (or a Discovery ask's input), `messageWith` when a thread is ready and `retryWith`
+for a blocked delivery. Each is `{tool, arguments}`. A thread question asked of a teammate
+carries no `answerWith`; `messageWith` and `retryWith` still need `execute` on the thread.
 
 Payloads hold facts, not instructions: OpenAI's MCP Events guide says not to add
 instructions about how the model behaves inside the payload, and ChatGPT follows the
 person's instructions for how to respond. Event descriptions say what the event is and
 when it fires. How an agent tells the person lives in text the person approves: the
-`watch_suggestion` that `read help` returns to an `openai` connection, and the
+`suggestion` that `read help` returns to an `openai` connection, and the
 instructions a Studio-configured routine is given.
 
 - A subscription belongs to the subscribing grant and only reports what that grant can
