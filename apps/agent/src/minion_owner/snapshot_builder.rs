@@ -1051,7 +1051,7 @@ impl Session<'_> {
             }
         }
         if stage_dirs.is_empty() {
-            let message = "No linked repository has a .system/sandbox.Containerfile at the built commit, so there is no snapshot to build.";
+            let message = "No linked repository has a .system/sandbox.Dockerfile at the built commit, so there is no snapshot to build.";
             return Ok(match job.work {
                 Work::Trial { .. } => Outcome::Failed(message.into()),
                 Work::Build { .. } => Outcome::None(message.into()),
@@ -1061,7 +1061,7 @@ impl Session<'_> {
             && sources.trial_recipe.is_none()
         {
             return Ok(Outcome::Failed(
-                "The trial's repository has no .system/sandbox.Containerfile at that commit.".into(),
+                "The trial's repository has no .system/sandbox.Dockerfile at that commit.".into(),
             ));
         }
         // Each stage's fingerprint chains the previous one (the first the base).
@@ -1759,7 +1759,7 @@ mod tests {
         assert!(refused.contains("not-from-base") && refused.contains("changes-runtime"));
         let own = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../.system/sandbox.Containerfile"
+            "/../../.system/sandbox.Dockerfile"
         ))
         .unwrap();
         assert_eq!(refused_recipe(&own), None);

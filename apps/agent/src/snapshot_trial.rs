@@ -44,7 +44,7 @@ pub enum Runtime {
     deny_unknown_fields
 )]
 pub enum Input {
-    /// Build and verify `.system/sandbox.Containerfile` at the repository's current
+    /// Build and verify `.system/sandbox.Dockerfile` at the repository's current
     /// commit, which must be committed and pushed. Retry with the same operationId.
     Start {
         operation_id: String,

@@ -193,7 +193,7 @@ jobs:
           if-no-files-found: error
           retention-days: 90
   snapshot:
-    # System's own project snapshot (.system/sandbox.Containerfile) on the thread image this
+    # System's own project snapshot (.system/sandbox.Dockerfile) on the thread image this
     # run published: the toolchain and dependency caches a thread needs to build System
     # with no network. Sandbox access binds it to an installation's System project in
     # `project_placements`; the image itself names no project.

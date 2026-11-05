@@ -1,4 +1,4 @@
-//! The recipe check: the contract a repository's `.system/sandbox.Containerfile` must
+//! The recipe check: the contract a repository's `.system/sandbox.Dockerfile` must
 //! meet before a snapshot is built from it. Pure: it reads the recipe and, when
 //! given, the repository tree; it runs nothing and opens no network connection.
 use crate::dockerfile::{self, Instruction, Token};
@@ -116,7 +116,7 @@ impl Checker {
     }
 }
 
-/// Check `recipe` (the bytes of `.system/sandbox.Containerfile`) and, when `tree` is
+/// Check `recipe` (the bytes of `.system/sandbox.Dockerfile`) and, when `tree` is
 /// given, that it copies every manifest and lockfile of the ecosystems it caches.
 pub fn check(recipe: &[u8], tree: Option<&dyn Tree>) -> Report {
     let mut checker = Checker {
