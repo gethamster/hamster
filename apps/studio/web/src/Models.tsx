@@ -23,7 +23,7 @@ function unusableNotice(items:UnusableConnection[],tab:ProviderScope) {
   const others=[...new Set(shown.filter(item=>item.category!=='Subscription').map(item=>item.name))];
   return [
     subscriptions.length?`${list.format(subscriptions)} ${subscriptions.length>1?'run':'runs'} only as a coding tool in threads.`:'',
-    others.length?`${list.format(others)} can't serve models here yet.`:'',
+    others.length?`${list.format(others)} can’t serve models here yet.`:'',
     'Connect an API key provider to choose models here.',
   ].filter(Boolean).join(' ');
 }

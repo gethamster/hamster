@@ -45,6 +45,7 @@ function OurGit({org,project}:{org:string;project:string}) {
    {!data.ourGitRepositories.length && !form && <SettingsStatus label="No repositories connected" />}
    <DividedList card>{data.ourGitRepositories.map(repo=><DetailRow key={repo.repositoryId} icon={<GitBranch size={16}/>} title={repo.displayName??repo.fullName} meta={repo.displayName&&repo.displayName!==repo.fullName?`${repo.fullName} · ${repo.baseBranch}`:repo.baseBranch} actions={<Button variant="ghost" size="sm" disabled={busy||data.repositories.some(r=>r.repositoryId===repo.repositoryId)} onClick={()=>void act(()=>choose(repo.repositoryId))}>{data.repositories.some(r=>r.repositoryId===repo.repositoryId)?'Selected':'Use repository'}</Button>}/>)}</DividedList>
    <OurGitReview org={org} project={project}/>
+   {!!data.repositories.length&&<ImportedSourceReview org={org} project={project}/>}
    {!!data.ourGitCreations?.length&&<section className="grid gap-2" aria-label="Unfinished repositories"><h3 className="text-sm font-medium">Finish creating a repository</h3><DividedList card>{data.ourGitCreations.map(item=><DetailRow key={item.operationId} icon={<GitBranch size={16}/>} title={item.name} meta={item.baseBranch} actions={<Button variant="outline" size="sm" disabled={busy||!data.ourGitCreationAvailable} onClick={()=>void act(()=>createRepository(item))}>Resume creation</Button>}/>)}</DividedList></section>}
    <div className="flex flex-wrap gap-2">{data.ourGitCreationAvailable&&<Button size="sm" disabled={busy} onClick={()=>openForm('create')}>Create repository</Button>}{data.ourGitEnrollmentAvailable&&<Button variant="outline" size="sm" disabled={busy} onClick={()=>openForm('connect',true)}>Connect with installation access</Button>}<Button variant="outline" size="sm" disabled={busy} onClick={()=>openForm('connect')}>Connect repository</Button></div>
    {form==='create'&&<form className={formClass} onSubmit={e=>{e.preventDefault();void act(()=>createRepository({operationId:operation,name,baseBranch:branch}))}}>
@@ -81,5 +82,22 @@ function OurGitReview({org,project}:{org:string;project:string}) {
   </form>}
   <DividedList card>{data.submissions.map(s=><DetailRow key={s.id} icon={<GitBranch size={16}/>} title={s.head_sha.slice(0,12)} meta={s.state==='merged'?`Merged as ${s.merge_sha?.slice(0,12)}`:s.state==='held'?'Source changed. Reconcile the thread and submit again.':s.state} actions={s.state==='pending'?<Button size="sm" variant="outline" disabled={busy} onClick={()=>void act(async()=>setReview(await request(url+'/'+s.id)))}>Review changes</Button>:undefined}/>)}</DividedList>
   {review&&<section aria-label="Review submitted commit" className="grid gap-3"><p className="text-sm break-all">Commit {review.headSha}</p><pre className="max-h-96 overflow-auto rounded-xl bg-muted p-3 text-xs whitespace-pre-wrap">{review.diff}</pre><div className="flex gap-2"><Button disabled={busy} onClick={()=>void act(async()=>{await request(url+'/'+review.id+'/approve',{method:'POST',body:JSON.stringify({headSha:review.headSha})});setReview(null)})}>Approve and merge</Button><Button variant="ghost" onClick={()=>setReview(null)}>Close review</Button></div></section>}
+ </section>;
+}
+
+
+type ImportedRevision = {repositoryId:string;baseSha:string;commitSha:string;treeSha:string;diff:string};
+function ImportedSourceReview({org,project}:{org:string;project:string}) {
+ const [commit,setCommit]=useState('');const [review,setReview]=useState<ImportedRevision|null>(null);
+ const [operation,setOperation]=useState(()=>crypto.randomUUID());const [busy,setBusy]=useState(false);
+ const [error,setError]=useState('');const [notice,setNotice]=useState('');
+ const url=path(org,project)+'/our-git/imports';
+ async function inspect(){setBusy(true);setError('');setNotice('');try{setReview(await request<ImportedRevision>(url+'/'+encodeURIComponent(commit.trim()||'current')));setOperation(crypto.randomUUID())}catch(e){setError((e as Error).message)}finally{setBusy(false)}}
+ async function approve(){if(!review)return;setBusy(true);setError('');try{await request(url,{method:'POST',body:JSON.stringify({operationId:operation,repositoryId:review.repositoryId,baseSha:review.baseSha,commitSha:review.commitSha,treeSha:review.treeSha})});setNotice('Imported revision approved: '+review.commitSha);setReview(null)}catch(e){setError((e as Error).message)}finally{setBusy(false)}}
+ return <section aria-label="Imported source review" className="grid gap-3"><h3 className="text-sm font-medium">Imported source</h3>
+  <p className="text-sm text-muted-foreground">Review existing history before allowing it into release builds. Approval preserves the commit and does not move the source branch.</p>
+  {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}{notice&&<p role="status" className="text-sm">{notice}</p>}
+  <form className={formClass} onSubmit={e=>{e.preventDefault();void inspect()}}><Field label="Imported commit"><Input placeholder="Current branch revision" value={commit} onChange={e=>{setCommit(e.target.value);setReview(null)}} disabled={busy}/></Field><div><Button type="submit" size="sm" variant="outline" disabled={busy}>Review imported revision</Button></div></form>
+  {review&&<section aria-label="Review imported revision" className="grid gap-3"><p className="text-sm break-all">Commit {review.commitSha}</p><p className="text-xs text-muted-foreground break-all">Tree {review.treeSha}</p><pre className="max-h-96 overflow-auto rounded-xl bg-muted p-3 text-xs whitespace-pre-wrap">{review.diff}</pre><div className="flex gap-2"><Button disabled={busy} onClick={()=>void approve()}>Approve imported revision</Button><Button variant="ghost" disabled={busy} onClick={()=>setReview(null)}>Close review</Button></div></section>}
  </section>;
 }

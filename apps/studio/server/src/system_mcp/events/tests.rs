@@ -1184,6 +1184,12 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
         help["steps"][1], "Until then this connection hears no events.",
         "{help}"
     );
+    let first_step = help["steps"][0].as_str().unwrap_or_default();
+    assert!(
+        first_step.contains("in a ChatGPT Work chat or a dot"),
+        "{help}"
+    );
+    assert!(!first_step.contains("Codex"), "{help}");
     assert!(
         help["suggestion"]["onYes"][0]
             .as_str()

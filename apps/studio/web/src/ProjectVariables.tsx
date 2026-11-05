@@ -9,6 +9,7 @@ import { SettingsRow, SettingsStatus } from './components/SettingsSection';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
+import { StatusRegion } from './components/StatusRegion';
 import { deleteSecret, saveSecret, deleteVariable, loadVariables, saveVariable, saveDeliveryVariableEnvironment, type DeliveryVariableEnvironment, type ProjectVariable, type VariableConsumer, type VariableInput } from './variables';
 
 const consumers: { value: VariableConsumer; label: string }[] = [
@@ -79,7 +80,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
     <PanelAddAction label="Add variable" open={form !== null} disabled={busy || !records} onToggle={() => form ? setForm(null) : begin()} />
     {secretsAvailable && !form && <div><Button variant="outline" size="sm" onClick={() => begin(undefined, true)} disabled={busy}>Add secret</Button></div>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-    {notice && <p role="status" className="text-sm">{notice}</p>}
+    <StatusRegion className={notice ? 'text-sm' : 'sr-only'}>{notice}</StatusRegion>
     {form && <form className={formClass} onSubmit={event => { event.preventDefault(); void act(save, secret ? 'Secret saved. Save Releases settings to bind this version.' : 'Variable saved.'); }}>
       <Field label="Name"><Input required autoFocus maxLength={128} pattern="[A-Z_][A-Z0-9_]*" value={form.name}
         disabled={busy || form.expectedRevision !== undefined} onChange={event => setForm({ ...form, name: event.target.value })} /></Field>

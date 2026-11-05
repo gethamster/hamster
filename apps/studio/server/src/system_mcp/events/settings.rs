@@ -336,7 +336,7 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
             subscribed.join(", ")
         )],
         "openai" => {
-            let mut steps = vec!["This client (ChatGPT, or Codex through the ChatGPT connection) subscribes to System events itself (events/subscribe), but only when the person asks it to watch something. Tell the person, for example: \"Ask me to tell you when a decision is waiting for you.\"".to_owned()];
+            let mut steps = vec!["This client subscribes to System events itself (events/subscribe) in a ChatGPT Work chat or a dot, and only when the person asks it to watch something. Tell the person, for example: \"Ask me to tell you when a decision is waiting for you.\" In any other ChatGPT chat it cannot subscribe: tell the person to ask from a Work chat or a dot.".to_owned()];
             if webhooks.is_empty() {
                 steps.push("Until then this connection hears no events.".into());
             }

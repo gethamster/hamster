@@ -32,26 +32,6 @@
 .prototype-changes[hidden] {
   display: none;
 }
-.prototype-running .app-preview-label {
-  display: none;
-}
-.prototype-running .app-preview-canvas {
-  min-height: clamp(360px, 55dvh, 720px);
-  padding: clamp(var(--space-3), 2vw, var(--space-8));
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-direction: column;
-  gap: var(--space-4);
-}
-.prototype-running .calculator {
-  width: 360px;
-}
-.prototype-running .preview-app {
-  width: 100%;
-  max-width: 640px;
-  padding: var(--space-5);
-}
 .prototype-summary {
   color: var(--text-secondary);
   font-size: var(--text-body);
@@ -134,10 +114,6 @@
   .prototype-toolbar-actions {
     margin-left: auto;
   }
-  .prototype-running .preview-app {
-    padding: var(--space-3);
-  }
 }
-.standalone-preview .app-preview-canvas { min-height: 100dvh; border-radius: 0; }
 .standalone-preview-unavailable { padding: var(--space-8); }
 .prototype-summary-lead { font-size: var(--text-prose); line-height: var(--text-prose--line-height); color: var(--text-primary); margin-bottom: var(--space-8); }

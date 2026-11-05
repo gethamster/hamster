@@ -24,7 +24,7 @@ export function TermAnchors({ projectId, termId }: { projectId: string; termId: 
   if (!anchors?.length) return null;
   return <section className="term-anchors" aria-label="Anchors">
     <h3>Anchors</h3>
-    <ul>{anchors.map(item => <li key={item.anchor} data-resolution={item.resolution}>
+    <ul role="list">{anchors.map(item => <li key={item.anchor} data-resolution={item.resolution}>
       <code>{item.anchor}</code> <span className="muted-note">{LABEL[item.resolution]}{item.repo ? ` · ${item.repo}@${item.commit?.slice(0, 12)}` : ""}</span>
     </li>)}</ul>
   </section>;
