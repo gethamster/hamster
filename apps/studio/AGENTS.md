@@ -9,7 +9,7 @@ Casbin authorization. The Adam harness runs sessions inside sandboxes; Studio
 owns durable state. System runs the native Discovery and Delivery roles through Adam and OpenShell; Releases and Signals retain their separate domains. The retained Run bridge remains a distinct integration contract.
 Reuse existing React components and
 [interface-design](../../.agents/skills/interface-design/SKILL.md).
-User-facing copy uses the typographic ellipsis `…` and the curly apostrophe `’`; code, identifiers and string delimiters keep a straight `'`.
+New or edited user-facing copy in `apps/studio/web/src` uses the typographic ellipsis `…` and the curly apostrophe `’`. Code, comments, identifiers, string delimiters and server messages keep a straight `'`.
 
 Use relevant local smoke and browser flows for changed behavior. Do not expand
 coverage or exhaustively retest unaffected states. Never simulate success or
