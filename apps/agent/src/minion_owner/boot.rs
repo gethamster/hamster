@@ -488,12 +488,33 @@ pub fn grant_changed(booted: Option<&str>, current: &str) -> bool {
     booted != Some(current)
 }
 
+/// How long a booted generation's agent has to answer its health route.
+pub const READY_WITHIN: Duration = Duration::from_secs(150);
+const FIRST_PAUSE: Duration = Duration::from_millis(500);
+const PAUSE_CAP: Duration = Duration::from_secs(5);
+
+/// Pauses between readiness probes within `within`: 0.5 s doubling to a 5 s cap.
+/// Each probe opens a ForwardTcp stream through sandbox access, which counts against
+/// the tenant's operation budget, so a sandbox that never serves must not probe at a
+/// fixed fast rate.
+fn probe_pauses(within: Duration) -> impl Iterator<Duration> {
+    let mut pause = FIRST_PAUSE;
+    let mut waited = Duration::ZERO;
+    std::iter::from_fn(move || {
+        let next = pause;
+        waited = waited.checked_add(next).filter(|total| *total <= within)?;
+        pause = (pause * 2).min(PAUSE_CAP);
+        Some(next)
+    })
+}
+
 /// The agent serves once its Eve health route answers successfully through the
 /// forwarded port. Any other answer (including the 404 of a route the agent does not
 /// serve, or a tunnel error status) is not readiness: Studio starts delivering as soon
-/// as the owner reports a generation ready.
-pub async fn healthy(http: &reqwest::Client, port: u16, attempts: u32) -> Result<()> {
-    for _ in 0..attempts {
+/// as the owner reports a generation ready. `Duration::ZERO` probes once.
+pub async fn healthy(http: &reqwest::Client, port: u16, within: Duration) -> Result<()> {
+    let mut pauses = probe_pauses(within);
+    loop {
         let probe = http
             .get(format!("http://127.0.0.1:{port}/eve/v1/health"))
             .timeout(Duration::from_secs(2))
@@ -502,7 +523,8 @@ pub async fn healthy(http: &reqwest::Client, port: u16, attempts: u32) -> Result
         if probe.is_ok_and(|response| response.status().is_success()) {
             return Ok(());
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        let Some(pause) = pauses.next() else { break };
+        tokio::time::sleep(pause).await;
     }
     bail!("agent on port {port} did not become ready")
 }
@@ -562,6 +584,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_sandbox_that_never_serves_is_probed_with_backoff() {
+        let pauses: Vec<_> = super::probe_pauses(super::READY_WITHIN).collect();
+        // The fixed 500 ms schedule probed 240 times (about 96 ForwardTcp calls a
+        // minute); the backoff probes at most 35 times in the same window.
+        let probes = pauses.len() + 1;
+        assert!(probes <= 35, "{probes} probes");
+        assert_eq!(
+            pauses[..4],
+            [500, 1000, 2000, 4000].map(Duration::from_millis)
+        );
+        assert!(
+            pauses[4..]
+                .iter()
+                .all(|pause| *pause == Duration::from_secs(5))
+        );
+        assert!(pauses.iter().sum::<Duration>() <= super::READY_WITHIN);
+        let per_minute = 60.0 * probes as f64 / super::READY_WITHIN.as_secs_f64();
+        assert!(per_minute < 15.0, "{per_minute} probes a minute");
+        assert_eq!(super::probe_pauses(Duration::ZERO).count(), 0);
+    }
+
     #[tokio::test]
     async fn readiness_requires_a_successful_eve_health_answer() {
         use axum::{Router, http::StatusCode, routing::get};
@@ -580,7 +624,9 @@ mod tests {
         });
         let http = reqwest::Client::new();
         assert!(
-            super::healthy(&http, port, 2).await.is_err(),
+            super::healthy(&http, port, Duration::from_secs(1))
+                .await
+                .is_err(),
             "an error status is not ready"
         );
         server.abort();
@@ -594,7 +640,11 @@ mod tests {
             .await
             .unwrap()
         });
-        assert!(super::healthy(&http, port, 2).await.is_ok());
+        assert!(
+            super::healthy(&http, port, Duration::from_secs(1))
+                .await
+                .is_ok()
+        );
         server.abort();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -607,7 +657,9 @@ mod tests {
             .unwrap()
         });
         assert!(
-            super::healthy(&http, port, 2).await.is_err(),
+            super::healthy(&http, port, Duration::from_secs(1))
+                .await
+                .is_err(),
             "a 404 health route is not ready"
         );
         server.abort();

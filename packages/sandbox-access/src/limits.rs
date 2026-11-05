@@ -8,6 +8,17 @@ use std::{
 };
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 
+/// The admission budget for one tenant call. ForwardTcp streams (data-plane
+/// traffic such as readiness probes and relay polls) have their own budget, so a
+/// sandbox that keeps reconnecting cannot starve the tenant's lifecycle calls.
+pub fn budget(tenant: &str, method: &str) -> String {
+    if method == "ForwardTcp" {
+        format!("{tenant}:forward")
+    } else {
+        tenant.to_owned()
+    }
+}
+
 /// Fixed-window admission. Keys are only enrolled tenants or the provisioner.
 #[derive(Clone)]
 pub struct Limits {
@@ -23,7 +34,7 @@ impl Default for Limits {
     }
 }
 impl Limits {
-    /// Enforce 120 operations per minute for a validated identity and 128 active calls.
+    /// Enforce 120 operations per minute for a validated budget and 128 active calls.
     pub async fn admit(&self, key: &str) -> Result<OwnedSemaphorePermit, ApiError> {
         let mut windows = self.windows.lock().await;
         windows.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(60));
