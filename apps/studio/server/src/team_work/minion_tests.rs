@@ -287,6 +287,79 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!((routed.binding, routed.key.as_str()), (b1, k1.as_str()));
     assert_eq!(routed.url, "http://127.0.0.1:18810/sandboxes/tm-contract/");
 
+    // Previews: the current generation's agent declares a port; only thread readers open it.
+    let (gen1, _) = active(&state, b1).await?;
+    let delivery = crate::intelligence::ExecutionContext {
+        organization_id: org,
+        actor_id: actor,
+        initiating_actor_id: actor,
+        conversation_id: Some(conversation),
+        audience: vec![actor],
+        project_id: Some(project),
+        resource_id: Some(thread),
+        policy_revision: 0,
+        external_grant_id: Some(grant),
+        capabilities: vec![],
+    };
+    let declare =
+        |port: i64, operation: &str| json!({"operationId":operation,"port":port,"name":"web"});
+    let opened =
+        super::super::preview::open(&state, &delivery, &gen1, &declare(3000, "p-1")).await?;
+    assert_eq!(opened["preview"]["active"], true);
+    assert_eq!(
+        opened["preview"]["path"],
+        format!("/api/v1/threads/{thread}/previews/3000/")
+    );
+    let again =
+        super::super::preview::open(&state, &delivery, &gen1, &declare(3000, "p-2")).await?;
+    assert_eq!(
+        again["preview"]["operationId"], "p-1",
+        "one preview per generation and port"
+    );
+    for invalid in [declare(80, "p-3"), declare(18785, "p-3")] {
+        assert!(
+            super::super::preview::open(&state, &delivery, &gen1, &invalid)
+                .await
+                .is_err()
+        );
+    }
+    for port in 3001..=3003 {
+        super::super::preview::open(&state, &delivery, &gen1, &declare(port, "p-4")).await?;
+    }
+    assert!(matches!(
+        super::super::preview::open(&state, &delivery, &gen1, &declare(3004, "p-5")).await,
+        Err(AppError::Conflict(_))
+    ));
+    let owner = crate::auth::CurrentUser {
+        user_id: actor,
+        session_id: Uuid::new_v4(),
+    };
+    let opened = super::super::preview::authorized(&state, &owner, thread, 3000).await?;
+    assert_eq!(opened.minion.as_ref().map(|route| route.binding), Some(b1));
+    assert!(
+        matches!(
+            super::super::preview::authorized(&state, &owner, thread, 4000).await,
+            Err(AppError::NotFound)
+        ),
+        "an undeclared port is not reachable"
+    );
+    let outsider = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Outsider')")
+        .bind(outsider)
+        .execute(pool)
+        .await?;
+    let outsider = crate::auth::CurrentUser {
+        user_id: outsider,
+        session_id: Uuid::new_v4(),
+    };
+    assert!(
+        matches!(
+            super::super::preview::authorized(&state, &outsider, thread, 3000).await,
+            Err(AppError::NotFound)
+        ),
+        "a member who cannot read the thread learns nothing"
+    );
+
     // Callback verification: only the binding's derived key, for its own conversation.
     let verify = |token: String, binding: Option<Uuid>, id: Uuid| {
         let state = state.clone();
@@ -472,6 +545,16 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(winner["projectVariables"]["environment"], "preview");
     crate::identity_fixture::bind_token(pool, &delivery_bearer, b2).await?;
     assert_ne!(b1, b2);
+    let previews = super::super::preview::list(&state, org, thread).await?;
+    assert_eq!(previews.len(), 4);
+    assert!(
+        previews.iter().all(|preview| preview["active"] == false),
+        "a new generation ends earlier previews: {previews:?}"
+    );
+    assert!(matches!(
+        super::super::preview::authorized(&state, &owner, thread, 3000).await,
+        Err(AppError::NotFound)
+    ));
     assert!(
         verify(
             assertion(&k1, org, conversation, actor, grant),

@@ -297,7 +297,7 @@ pub(crate) fn location(thread: Uuid, port: i64, value: &str) -> Option<String> {
 }
 
 /// Who may open which preview. Errors read as "stopped" so a non-member learns nothing.
-async fn authorized(
+pub(super) async fn authorized(
     state: &AppState,
     user: &CurrentUser,
     thread: Uuid,
