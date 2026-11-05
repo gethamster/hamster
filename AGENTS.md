@@ -83,6 +83,7 @@ Contributor-only and documentation changes use the lightweight CI path. Pull
 requests and pushes to `main` run each application job only when that
 component or a shared dependency changes (root `Cargo.toml` and `Cargo.lock`,
 the identity and provider crates, toolchain and `.cargo` config, or
-`.github/workflows/check.yml`). A manual run, or a push with no base commit,
+`.github/workflows/check.yml`). Frontend-only changes run the web checks without rebuilding the Studio server;
+`web/chatgpt-view-version` is shared with the server. A manual run, or a push with no base commit,
 runs every application job. The required check names `system`, `studio`, and
 `agent` still succeed when their build is not required.
