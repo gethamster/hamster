@@ -60,7 +60,15 @@ pub fn write_config(layout: &Layout, minion_image: &str, workspace_image: &str) 
              "policy_file": layout.path("policies/thread-minion.yaml")},
             {"template": "team-workspace", "image": workspace_image, "resources": "owner-4cpu-8gib",
              "policy_file": layout.path("policies/team-workspace.yaml")},
+            {"template": "snapshot-builder", "image": minion_image, "resources": "owner-4cpu-8gib",
+             "policy_file": layout.path("policies/snapshot-builder.yaml")},
         ],
+        // The local thread image is an image ID, so no snapshot prefix derives from
+        // it: the slot's registry (or SUPABUILD_SNAPSHOT_REGISTRY) is the prefix, and
+        // access serves and pushes only <prefix>/<tenant>/<project> below it. The
+        // slot registry takes pushes without authentication.
+        "snapshot_push": "none",
+        "snapshot_registry": super::snapshots::prefix(),
         "owner_installation_providers": ["vertex-local"],
         "studio_endpoint_template": format!("http://127.0.0.1:{}/internal/sandbox/authorize", ports().studio),
         "google_audience": origin(),
@@ -74,11 +82,6 @@ pub fn write_config(layout: &Layout, minion_image: &str, workspace_image: &str) 
         "admin_client_key_file": tls.join("operator/tls.key"),
     });
     add_project_placements(layout, &mut config)?;
-    // The local thread image is an image ID, so no snapshot prefix derives from it.
-    // Access serves only <registry>/<tenant>/<project> below it.
-    if let Ok(registry) = env::var("SUPABUILD_SNAPSHOT_REGISTRY") {
-        config["snapshot_registry"] = json!(registry);
-    }
     private_file(
         &layout.path("access.json"),
         &serde_json::to_vec_pretty(&config)?,

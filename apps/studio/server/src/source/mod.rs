@@ -13,6 +13,8 @@ mod our_git;
 mod providers;
 mod revisions;
 mod selection;
+mod snapshot_source;
+pub(crate) use snapshot_source::{RECIPE, project_source};
 mod status;
 mod submissions;
 pub(crate) use bindings::thread_repositories;

@@ -205,6 +205,8 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(studio::system_mcp::events::run(state.clone()));
     studio::github::require()?;
     tokio::spawn(studio::github::tokens::run(state.clone()));
+    // As `studio serve`: project snapshot rebuild triggers.
+    tokio::spawn(studio::project_snapshots::run(state.clone()));
     // Product vocabulary: scan project code when it moves, as the Studio server does.
     tokio::spawn(studio::vocabulary::watch(state.clone()));
     let diagnosis = studio::telemetry_scheduler::start(state.clone());

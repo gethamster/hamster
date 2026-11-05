@@ -15,6 +15,7 @@ mod orphans;
 mod s3;
 mod secrets;
 mod services;
+mod snapshots;
 mod stack;
 mod supervise;
 mod tools;

@@ -361,6 +361,8 @@ fn config(root: &Path, system: &str, identity: &Path) -> Config {
         workspace_image_revision: None,
         retain_replaced_workspaces: false,
         project_templates: false,
+        snapshot_builder_policy: None,
+        snapshot_builder_docker_host: None,
         root: root.to_owned(),
         sandbox_access: "http://127.0.0.1:1".into(),
         sandbox_workspace: "eval".into(),

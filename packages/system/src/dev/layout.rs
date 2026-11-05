@@ -74,6 +74,8 @@ impl Slot {
             identity: shift(base.identity),
             sandbox_access: shift(base.sandbox_access),
             github_callback: shift(base.github_callback),
+            snapshot_registry: shift(base.snapshot_registry),
+            builder_docker: shift(base.builder_docker),
         }
     }
 
@@ -129,6 +131,10 @@ pub struct Ports {
     pub sandbox_access: u16,
     /// Listens only while `cargo dev github-app` runs.
     pub github_callback: u16,
+    /// The slot's project snapshot registry.
+    pub snapshot_registry: u16,
+    /// The Docker daemon the slot's snapshot build sandboxes use.
+    pub builder_docker: u16,
 }
 
 impl Ports {
@@ -145,6 +151,8 @@ impl Ports {
         identity: 28783,
         sandbox_access: 28796,
         github_callback: 28797,
+        snapshot_registry: 28698,
+        builder_docker: 28699,
     };
 
     /// The services a running stack listens on.

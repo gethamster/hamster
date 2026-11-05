@@ -435,7 +435,7 @@ fn render_policies(layout: &Layout) -> Result<()> {
         let source = fs::read_to_string(layout.examples().join(folder).join("policy.yaml"))?;
         private_file(&dir.join(format!("{folder}.yaml")), source.as_bytes())?;
     }
-    Ok(())
+    super::snapshots::render_policy(layout)
 }
 
 /// The thread minion image the last `cargo dev up` built, from its build record.
