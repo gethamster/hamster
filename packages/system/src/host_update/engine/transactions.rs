@@ -117,8 +117,13 @@ impl Engine<'_> {
             &self.host.installed()?,
             request,
         )?;
+        let held = if planned.no_change {
+            None
+        } else {
+            self.host.hold(&release.catalog)?
+        };
         Ok(
-            json!({"release_id":planned.release_id,"selected":planned.selected,"artifacts":planned.artifacts,"versions":release.release.artifacts.iter().map(|(id,p)|(id, &p.version)).collect::<BTreeMap<_,_>>(),"services":planned.services,"retired_services":planned.retired,"catalog_sha256":planned.catalog_sha256,"no_change":planned.no_change}),
+            json!({"release_id":planned.release_id,"selected":planned.selected,"artifacts":planned.artifacts,"versions":release.release.artifacts.iter().map(|(id,p)|(id, &p.version)).collect::<BTreeMap<_,_>>(),"services":planned.services,"retired_services":planned.retired,"catalog_sha256":planned.catalog_sha256,"no_change":planned.no_change,"held":held}),
         )
     }
     pub fn apply(
@@ -241,6 +246,9 @@ impl Engine<'_> {
             return Ok(
                 json!({"status":"ready","changed":false,"release_id":resolved.release.release_id}),
             );
+        }
+        if let Some(reason) = self.host.hold(&resolved.catalog)? {
+            anyhow::bail!(reason);
         }
         self.verify_receipt(
             before
