@@ -50,12 +50,13 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let request = json!({"runtime":"docker","repositoryId":"10","commit":commit});
 
     // Invalid requests: unknown or missing repository (two are linked), a short
-    // commit, an oversized recipe.
+    // commit, an oversized recipe, a recipe with a NUL byte.
     for invalid in [
         json!({"runtime":"docker","repositoryId":"99","commit":commit}),
         json!({"runtime":"docker","commit":commit}),
         json!({"runtime":"docker","repositoryId":"10","commit":"main"}),
-        json!({"runtime":"docker","repositoryId":"10","commit":commit,"recipe":"x".repeat(MAX_RECIPE + 1)}),
+        json!({"runtime":"docker","repositoryId":"10","commit":commit,"recipe":"x".repeat(crate::project_recipes::MAX_UPLOAD_BYTES + 1)}),
+        json!({"runtime":"docker","repositoryId":"10","commit":commit,"recipe":format!("{RECIPE}\0")}),
     ] {
         let response = http(&app, &trials, invalid.clone(), None, &cookie, &csrf).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{invalid}");
@@ -199,6 +200,40 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             "{repository} {other_project}"
         );
     }
+
+    // A trial nobody claimed for over an hour is failed, so it no longer blocks
+    // the project; only the claim that holds the lease may record.
+    let stale: Uuid = sqlx::query_scalar("INSERT INTO project_snapshot_trials(project_id,runtime,repository_id,source_commit,recipe_source,requested_at) VALUES($1,'docker','10',$2,'repo',now() - interval '2 hours') RETURNING id")
+        .bind(project).bind(&commit).fetch_one(&pool).await?;
+    let fresh = body(http(&app, &trials, request.clone(), None, &cookie, &csrf).await).await;
+    let expired: (String, Option<String>) =
+        sqlx::query_as("SELECT status,log_tail FROM project_snapshot_trials WHERE id=$1")
+            .bind(stale)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(expired.0, "failed");
+    assert!(expired.1.unwrap_or_default().starts_with("Expired"));
+    let claimed = body(http(&app, claim, runtimes.clone(), Some(&owner), "", "").await).await;
+    let id = claimed["claim"]["trial"]["id"].as_str().unwrap();
+    assert_eq!(id, fresh["trial"]["id"].as_str().unwrap());
+    let record = format!("/internal/project-snapshot-trials/{id}/record");
+    let secret = format!("ghp_{}", "a".repeat(36));
+    let stale_claim = json!({"status":"passed","claimedAt":"2000-01-01T00:00:00Z"});
+    assert_eq!(
+        http(&app, &record, stale_claim, Some(&owner), "", "")
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let own = json!({"status":"failed","logTail":format!("token {secret} end"),
+        "claimedAt":claimed["claim"]["trial"]["startedAt"]});
+    let done = body(http(&app, &record, own, Some(&owner), "", "").await).await;
+    assert_eq!(done["trial"]["status"], "failed");
+    let log = done["trial"]["logTail"].as_str().unwrap();
+    assert!(
+        !log.contains(&secret) && log.contains("[redacted]"),
+        "{log}"
+    );
 
     // Ten trials an hour per project.
     sqlx::query("INSERT INTO project_snapshot_trials(project_id,runtime,repository_id,source_commit,recipe_source,status) SELECT $1,'docker','10',$2,'repo','failed' FROM generate_series(1,7)")
