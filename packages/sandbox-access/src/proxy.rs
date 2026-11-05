@@ -231,6 +231,7 @@ pub async fn forward(
     }
     // A restart with a new operator image, or a new project snapshot, converges the
     // template before its next placement. Existing sandboxes keep their image.
+    let mut start_image = None;
     if let Some(template) = &operation.workload_template {
         let mut runtime_app = app.clone();
         runtime_app.config = std::sync::Arc::new(
@@ -239,6 +240,16 @@ pub async fn forward(
                 .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable"))?,
         );
         let snapshot = snapshot.filter(|_| snapshot_runtime == Some(runtime));
+        // `compute_guard` is held until the upstream answers, so the
+        // template the new sandbox is created from is the one decided here.
+        if method == "CreateSandbox" && snapshot_runtime == Some(runtime) {
+            start_image = crate::start_image::decide(
+                &runtime_app.config,
+                template,
+                &binding.tenant_id,
+                snapshot.as_ref(),
+            );
+        }
         // CreateSandbox already holds the store mutation lock; locking it again would deadlock.
         match &compute_guard {
             Some(guard) => {
@@ -329,7 +340,10 @@ pub async fn forward(
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "upstream_unavailable"))?;
     let response =
         receive_upstream_headers(&method, &cancellation, app.upstream.0.request(upstream)).await?;
-    let (parts, mut body) = response.into_parts();
+    let (mut parts, mut body) = response.into_parts();
+    if let Some(value) = start_image.and_then(|start| start.header_value()) {
+        parts.headers.insert(crate::start_image::HEADER, value);
+    }
     let (sender, receiver) = tokio::sync::mpsc::channel(1);
     tokio::spawn(async move {
         let _lifetime = lifetime;
