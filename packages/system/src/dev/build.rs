@@ -438,22 +438,6 @@ fn render_policies(layout: &Layout) -> Result<()> {
     super::snapshots::render_policy(layout)
 }
 
-/// The thread minion image the last `cargo dev up` built, from its build record.
-pub fn minion_image(layout: &Layout) -> Result<String> {
-    let record = layout.path("build/thread-minion.image");
-    fs::read_to_string(&record)
-        .ok()
-        .as_deref()
-        .and_then(|r| r.trim().split_once(' '))
-        .map(|(_, id)| id.to_owned())
-        .with_context(|| {
-            format!(
-                "no thread minion image recorded at {}; run `cargo dev up` once first",
-                record.display()
-            )
-        })
-}
-
 pub fn all(layout: &Layout) -> Result<Artifacts> {
     let system = &layout.system;
     let adam = Adam::resolve(layout)?;

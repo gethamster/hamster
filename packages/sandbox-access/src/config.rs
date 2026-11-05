@@ -36,7 +36,7 @@ pub const OWNER_TEMPLATES: [&str; 2] = [THREAD_TEMPLATE, "team-workspace"];
 /// The optional short-lived sandbox that builds a project snapshot from its recipe.
 /// It runs only on the Docker runtime and has its own pinned policy.
 pub const BUILDER_TEMPLATE: &str = "snapshot-builder";
-/// The per-thread placement whose resources and policy project placements inherit.
+/// The per-thread placement whose resources and policy project templates inherit.
 pub const THREAD_TEMPLATE: &str = "thread-minion";
 
 /// One operator-pinned workload template (image and resources) and the exact
@@ -50,30 +50,22 @@ pub struct OwnerPlacement {
     pub policy_file: PathBuf,
 }
 
-/// A per-project snapshot image for threads of one project.
-///
-/// It has no resources or policy of its own: the owner places it with the
-/// `thread-minion` resources and native policy.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProjectPlacement {
-    pub project: uuid::Uuid,
-    /// Always `snap-<first 14 lowercase hex digits of the project ID>`.
-    pub template: String,
-    pub image: String,
+/// The retired operator snapshot key. Access ignores it with a warning, so a
+/// deployment that still writes it keeps starting; Studio's records replace it.
+const RETIRED_PROJECT_PLACEMENTS: &str = "project_placements";
+
+/// A project's thread template: `snap-<first 14 lowercase hex digits of the
+/// project ID>`. OpenShell limits template names to 19 characters, so the name
+/// carries 56 bits of the ID. It has no resources or policy of its own: the
+/// owner places it with the `thread-minion` resources and native policy.
+pub fn project_template(project: uuid::Uuid) -> String {
+    format!("snap-{}", &project.simple().to_string()[..14])
 }
-impl ProjectPlacement {
-    /// The only template name a project placement may use. OpenShell limits
-    /// template names to 19 characters, so the name carries 56 bits of the ID;
-    /// a clash between two projects fails validation as a duplicate template.
-    pub fn template_for(project: uuid::Uuid) -> String {
-        format!("snap-{}", &project.simple().to_string()[..14])
-    }
-    /// The template of a project's snapshot candidate under verification
-    /// (`sv-<first 14 hex>`): the candidate image with the thread placement.
-    pub fn verify_template_for(project: uuid::Uuid) -> String {
-        format!("sv-{}", &project.simple().to_string()[..14])
-    }
+
+/// The template of a project's snapshot candidate under verification
+/// (`sv-<first 14 hex>`): the candidate image with the thread placement.
+pub fn verify_template(project: uuid::Uuid) -> String {
+    format!("sv-{}", &project.simple().to_string()[..14])
 }
 
 /// Whether `name` has the shape of a candidate verification template, `sv-<14 lowercase hex>`.
@@ -179,10 +171,6 @@ pub struct Config {
     pub network_profile: Option<crate::network_profile::Profile>,
     /// The thread-minion and team-workspace templates with their exact policies.
     pub owner_placements: Vec<OwnerPlacement>,
-    /// Per-project thread images; each inherits the thread-minion resources and policy.
-    /// An operator override that wins over the snapshot Studio records.
-    #[serde(default)]
-    pub project_placements: Vec<ProjectPlacement>,
     /// The repository prefix (`<registry host>/<path>`) whose digest-pinned images this
     /// runtime may serve as Studio-recorded project snapshots. Absent, access never
     /// serves a Studio record.
@@ -192,8 +180,8 @@ pub struct Config {
     /// the snapshot repository. Absent, access accepts no snapshot uploads.
     #[serde(default)]
     pub snapshot_push: Option<crate::snapshot_push::PushAuth>,
-    /// Canonical policy bytes per template name, loaded once at startup.
-    /// Project templates carry a copy of the thread-minion policy.
+    /// Canonical policy bytes per owner template name, loaded once at startup.
+    /// Project templates are pinned to the thread-minion policy at admission.
     #[serde(skip)]
     pub owner_policies: Vec<(String, Vec<u8>)>,
     /// Installation providers the owner may attach to any placement (e.g. Vertex);
@@ -233,7 +221,6 @@ impl Config {
             config.owner_policies = standard.owner_policies.clone();
             config.provider_execution_scope = system_provider_library::ExecutionScope::Process;
             config.snapshot_registry = standard.snapshot_registry.clone();
-            config = config.with_project_placements(standard.project_placements.clone());
         }
         Ok(config)
     }
@@ -277,8 +264,9 @@ impl Config {
     }
     /// Load and validate operator configuration without logging its contents.
     pub fn load(path: &std::path::Path) -> anyhow::Result<Self> {
-        let mut config: Self =
+        let value: serde_json::Value =
             serde_json::from_slice(&std::fs::read(path).context("read configuration")?)?;
+        let mut config: Self = serde_json::from_value(without_retired_keys(value))?;
         if let Some(runtime) = &mut config.standard_runtime {
             runtime.owner_policies = runtime
                 .owner_placements
@@ -302,71 +290,25 @@ impl Config {
                     .map(|policy| (placement.template.clone(), policy.canonical()))
             })
             .collect::<anyhow::Result<_>>()?;
-        let loaded = Self {
+        let config = Self {
             network_profile,
             owner_policies,
-            project_placements: Vec::new(),
             ..config
         };
-        let config = loaded.with_project_placements(config.project_placements);
         config.validate()?;
         Ok(config)
     }
-    /// Set the project placements and bind each one to the thread-minion policy.
-    /// A project can never bring its own policy.
-    pub fn with_project_placements(self, project_placements: Vec<ProjectPlacement>) -> Self {
-        let owner_policies: Vec<(String, Vec<u8>)> = self
-            .owner_policies
-            .into_iter()
-            .filter(|(template, _)| {
-                self.owner_placements
-                    .iter()
-                    .any(|placement| &placement.template == template)
-            })
-            .collect();
-        let thread_policy = owner_policies
-            .iter()
-            .find(|(template, _)| template == THREAD_TEMPLATE)
-            .map(|(_, bytes)| bytes.clone());
-        let project_policies = thread_policy.into_iter().flat_map(|bytes| {
-            project_placements
-                .iter()
-                .map(move |placement| (placement.template.clone(), bytes.clone()))
-        });
-        let owner_policies = owner_policies.into_iter().chain(project_policies).collect();
-        Self {
-            owner_policies,
-            project_placements,
-            ..self
-        }
-    }
-    /// Every template the owner may place from: the owner placements, then the
-    /// project placements with the thread-minion resources.
+    /// Every operator-pinned template the owner may place from.
     pub fn placements(&self) -> impl Iterator<Item = Placement<'_>> {
-        let owner = self.owner_placements.iter().map(|placement| Placement {
+        self.owner_placements.iter().map(|placement| Placement {
             template: &placement.template,
             image: &placement.image,
             resources: placement.resources,
-        });
-        let thread = self
-            .owner_placements
-            .iter()
-            .find(|placement| placement.template == THREAD_TEMPLATE);
-        let projects = thread.into_iter().flat_map(|thread| {
-            self.project_placements
-                .iter()
-                .map(move |placement| Placement {
-                    template: &placement.template,
-                    image: &placement.image,
-                    resources: thread.resources,
-                })
-        });
-        owner.chain(projects)
+        })
     }
     /// The placement the owner may create from `template`. A project template
-    /// (`snap-<14 hex>`) with no configured snapshot is the thread-minion placement
-    /// under that name, so the owner always names its project's template and this
-    /// configuration alone decides which projects have a snapshot.
+    /// (`snap-<14 hex>`) is the thread-minion placement under that name; at
+    /// admission, [`Config::placement_with`] serves Studio's verified record instead.
     pub fn placement<'a>(&'a self, template: &'a str) -> Option<Placement<'a>> {
         self.placements()
             .find(|placement| placement.template == template)
@@ -379,13 +321,6 @@ impl Config {
                     .flatten()
                     .map(|thread| Placement { template, ..thread })
             })
-    }
-    /// The project a project template belongs to, from operator configuration only.
-    pub fn template_project(&self, template: &str) -> Option<uuid::Uuid> {
-        self.project_placements
-            .iter()
-            .find(|placement| placement.template == template)
-            .map(|placement| placement.project)
     }
     /// Reject insecure or ambiguous production endpoints.
     pub fn validate(&self) -> anyhow::Result<()> {
@@ -427,11 +362,9 @@ impl Config {
             "owner_placements must define exactly the thread-minion and team-workspace templates, and optionally snapshot-builder"
         );
         ensure!(
-            self.owner_placements.len() + self.project_placements.len()
-                == self.owner_policies.len(),
+            self.owner_placements.len() == self.owner_policies.len(),
             "owner placement policies must be loaded before startup"
         );
-        self.validate_project_placements(local)?;
         for placement in &self.owner_placements {
             validate_image(&placement.image, local)?;
             // A standalone host sizes every Kata guest from its one operator VM profile.
@@ -590,42 +523,6 @@ impl Config {
     }
 }
 impl Config {
-    /// Each project placement names its own template and uses the thread-minion policy.
-    fn validate_project_placements(&self, local: bool) -> anyhow::Result<()> {
-        let thread_policy = self
-            .owner_policies
-            .iter()
-            .find(|(template, _)| template == THREAD_TEMPLATE)
-            .map(|(_, bytes)| bytes)
-            .context("thread-minion policy must be loaded before startup")?;
-        let mut templates = BTreeSet::new();
-        for placement in &self.project_placements {
-            ensure!(!placement.project.is_nil(), "invalid project placement ID");
-            ensure!(
-                placement.template == ProjectPlacement::template_for(placement.project),
-                "project placement template must be snap-<first 14 hex digits of the project ID>"
-            );
-            ensure!(
-                !OWNER_TEMPLATES.contains(&placement.template.as_str()),
-                "project placement template collides with an owner template"
-            );
-            ensure!(
-                templates.insert(placement.template.as_str()),
-                "project placement templates must be unique"
-            );
-            validate_image(&placement.image, local)?;
-            ensure!(
-                self.owner_policies
-                    .iter()
-                    .any(|(template, bytes)| template == &placement.template
-                        && bytes == thread_policy),
-                "project placements use the thread-minion policy"
-            );
-        }
-        Ok(())
-    }
-}
-impl Config {
     /// The separate policy principal always holds Workspace Admin membership: it
     /// brokers member credential writes and, when profiled, network updates.
     pub fn policy_broker(&self) -> bool {
@@ -702,14 +599,28 @@ pub fn test_owner_placements() -> (Vec<OwnerPlacement>, Vec<(String, Vec<u8>)>) 
     (placements, policies)
 }
 
-/// A valid project placement for configuration fixtures.
-#[doc(hidden)]
-pub fn test_project_placement(project: uuid::Uuid) -> ProjectPlacement {
-    ProjectPlacement {
-        project,
-        template: ProjectPlacement::template_for(project),
-        image: format!("registry.example/project@sha256:{}", "e".repeat(64)),
-    }
+/// The configuration without the retired operator snapshot key, at the top
+/// level and in `standard_runtime`. Each one dropped is logged as a warning:
+/// the projects it named get Studio's recorded snapshot or the thread image.
+fn without_retired_keys(mut value: serde_json::Value) -> serde_json::Value {
+    let retired = |object: Option<&mut serde_json::Map<String, serde_json::Value>>, at: &str| {
+        if object
+            .and_then(|object| object.remove(RETIRED_PROJECT_PLACEMENTS))
+            .is_some()
+        {
+            tracing::warn!(
+                "ignoring retired `{at}{RETIRED_PROJECT_PLACEMENTS}`: project snapshots come only from Studio's records"
+            );
+        }
+    };
+    retired(value.as_object_mut(), "");
+    retired(
+        value
+            .get_mut("standard_runtime")
+            .and_then(serde_json::Value::as_object_mut),
+        "standard_runtime.",
+    );
+    value
 }
 
 fn loopback_url(value: &str) -> anyhow::Result<()> {
@@ -785,7 +696,7 @@ mod tests {
     fn project_templates_fit_the_gateway_name_limit() {
         // OpenShell rejects template names longer than 19 characters.
         for project in [uuid::Uuid::max(), uuid::Uuid::new_v4()] {
-            assert!(super::ProjectPlacement::template_for(project).len() <= 19);
+            assert!(super::project_template(project).len() <= 19);
         }
     }
 
@@ -909,18 +820,27 @@ mod tests {
         });
         std::fs::write(&config, serde_json::to_vec(&value).expect("configuration"))
             .expect("config");
+        // The retired operator snapshot key is ignored, so a deployment that still
+        // writes it keeps starting; it adds no template, image or policy.
         let loaded = super::Config::load(&config).expect("operator configuration");
-        let thread_policy = loaded
-            .owner_policies
-            .iter()
-            .find(|(template, _)| template == super::THREAD_TEMPLATE)
-            .expect("thread policy");
+        assert_eq!(loaded.placements().count(), loaded.owner_placements.len());
+        assert_eq!(loaded.owner_policies.len(), loaded.owner_placements.len());
         assert!(
             loaded
-                .owner_policies
-                .contains(&("snap-0123456789ab4d".into(), thread_policy.1.clone())),
-            "loading binds the project template to the thread-minion policy"
+                .placements()
+                .all(|placement| !placement.image.starts_with("registry.example/project"))
         );
+        // Any other unknown key is still refused.
+        let mut unknown = value.clone();
+        unknown["project_overrides"] = serde_json::json!([]);
+        std::fs::write(
+            &config,
+            serde_json::to_vec(&unknown).expect("configuration"),
+        )
+        .expect("config");
+        assert!(super::Config::load(&config).is_err());
+        std::fs::write(&config, serde_json::to_vec(&value).expect("configuration"))
+            .expect("config");
         let digest = loaded
             .network_profile
             .as_ref()
@@ -1098,12 +1018,12 @@ mod standalone_resource_tests {
 }
 
 #[cfg(test)]
-mod project_placement_tests {
+mod project_template_tests {
     use super::*;
 
-    /// New sandboxes default to the normal runtime, which has its own thread image,
-    /// policy and project placements: each runtime resolves project templates from
-    /// its own profile, never from the other.
+    /// New sandboxes default to the normal runtime, which has its own thread image
+    /// and policy: each runtime resolves a project template to its own
+    /// thread-minion placement, never the other's.
     #[tokio::test]
     async fn each_runtime_resolves_project_templates_from_its_own_profile() {
         let fixture = crate::test_fixture::fixture().await;
@@ -1115,52 +1035,29 @@ mod project_placement_tests {
             ..docker_thread.clone()
         };
         let normal_policy = b"normal-thread-policy".to_vec();
-        let (configured, unconfigured) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
-        let normal_snapshot = ProjectPlacement {
-            image: format!("registry.example/normal-snapshot@sha256:{}", "8".repeat(64)),
-            ..test_project_placement(configured)
-        };
         config.standard_runtime = Some(crate::runtime::StandardRuntime {
             gateway_endpoint: "https://normal.example".into(),
             sandbox_image: config.sandbox_image.clone(),
             sandbox_resource_profile: config.sandbox_resource_profile,
             owner_placements: vec![normal_thread.clone()],
             owner_policies: vec![(THREAD_TEMPLATE.into(), normal_policy.clone())],
-            project_placements: vec![normal_snapshot.clone()],
             snapshot_registry: None,
         });
-        let docker_snapshot = test_project_placement(configured);
-        let config = config.with_project_placements(vec![docker_snapshot.clone()]);
-        let (snap, other) = (
-            ProjectPlacement::template_for(configured),
-            ProjectPlacement::template_for(unconfigured),
-        );
+        let snap = project_template(uuid::Uuid::new_v4());
 
         let normal = config
             .for_runtime(crate::runtime::Runtime::Standard)
             .expect("test fixture");
+        let placement = normal.placement(&snap).expect("test fixture");
         assert_eq!(
-            normal.placement(&snap).expect("test fixture").image,
-            normal_snapshot.image
-        );
-        let fallback = normal.placement(&other).expect("test fixture");
-        assert_eq!(
-            (fallback.template, fallback.image, fallback.resources),
+            (placement.template, placement.image, placement.resources),
             (
-                other.as_str(),
+                snap.as_str(),
                 normal_thread.image.as_str(),
                 normal_thread.resources
             )
         );
-        assert_eq!(normal.template_project(&snap), Some(configured));
-        assert_eq!(normal.template_project(&other), None);
-        // The policy access pins for a normal-runtime project template is the normal one.
         let rules = crate::policy::OwnerRules::from_config(&normal);
-        assert!(
-            rules
-                .policies
-                .contains(&(snap.clone(), normal_policy.clone()))
-        );
         assert!(
             rules
                 .policies
@@ -1178,115 +1075,29 @@ mod project_placement_tests {
             .expect("test fixture");
         assert_eq!(
             docker.placement(&snap).expect("test fixture").image,
-            docker_snapshot.image
-        );
-        assert_eq!(
-            docker.placement(&other).expect("test fixture").image,
             docker_thread.image
         );
         assert!(docker.placement("not-a-template").is_none());
+        assert!(
+            docker
+                .placement(&project_template(uuid::Uuid::new_v4()).to_uppercase())
+                .is_none()
+        );
     }
 
-    #[tokio::test]
-    async fn project_placements_are_bound_to_their_project_and_the_thread_policy() {
-        let fixture = crate::test_fixture::fixture().await;
-        let base = fixture.app.config.as_ref().clone();
-        let project = uuid::Uuid::new_v4();
-        let placement = test_project_placement(project);
-        let config = base
-            .clone()
-            .with_project_placements(vec![placement.clone()]);
-        config.validate().expect("valid project placement");
-        let thread = &base.owner_placements[0];
-        assert_eq!(thread.template, THREAD_TEMPLATE);
+    #[test]
+    fn the_retired_operator_snapshot_key_is_dropped_at_both_levels() {
+        let value = serde_json::json!({
+            "listen": "127.0.0.1:1",
+            "project_placements": [{"project": "x"}],
+            "standard_runtime": {"gateway_endpoint": "https://n", "project_placements": []},
+        });
         assert_eq!(
-            config.placements().last(),
-            Some(Placement {
-                template: &placement.template,
-                image: &placement.image,
-                resources: thread.resources,
-            }),
-            "project placements inherit the thread-minion resources"
-        );
-        let thread_policy = &base.owner_policies[0].1;
-        assert!(
-            config
-                .owner_policies
-                .contains(&(placement.template.clone(), thread_policy.clone())),
-            "project placements inherit the thread-minion policy"
-        );
-        assert_eq!(config.template_project(&placement.template), Some(project));
-        assert_eq!(config.template_project(THREAD_TEMPLATE), None);
-        // Replacing the placements does not keep stale project policies.
-        let cleared = config.clone().with_project_placements(Vec::new());
-        assert_eq!(cleared.owner_policies, base.owner_policies);
-
-        let rejected = |placements: Vec<ProjectPlacement>, reason: &str| {
-            assert!(
-                base.clone()
-                    .with_project_placements(placements)
-                    .validate()
-                    .is_err(),
-                "{reason}"
-            );
-        };
-        for template in [
-            format!("project-{}", project.simple()),
-            format!("snap-{}", &project.hyphenated().to_string()[..14]),
-            ProjectPlacement::template_for(project).to_uppercase(),
-            ProjectPlacement::template_for(uuid::Uuid::new_v4()),
-            THREAD_TEMPLATE.to_owned(),
-            "team-workspace".to_owned(),
-            "system-agent".to_owned(),
-        ] {
-            rejected(
-                vec![ProjectPlacement {
-                    template: template.clone(),
-                    ..placement.clone()
-                }],
-                &template,
-            );
-        }
-        rejected(
-            vec![placement.clone(), placement.clone()],
-            "duplicate template",
-        );
-        rejected(
-            vec![ProjectPlacement {
-                project: uuid::Uuid::nil(),
-                template: ProjectPlacement::template_for(uuid::Uuid::nil()),
-                ..placement.clone()
-            }],
-            "nil project",
-        );
-        for image in [
-            "registry.example/project:latest".to_owned(),
-            format!("sha256:{}", "e".repeat(64)),
-        ] {
-            rejected(
-                vec![ProjectPlacement {
-                    image: image.clone(),
-                    ..placement.clone()
-                }],
-                &image,
-            );
-        }
-        // A project cannot carry another policy, even if one is injected directly.
-        let mut wider = config.clone();
-        wider.owner_policies.last_mut().expect("project policy").1 = b"other".to_vec();
-        assert!(wider.validate().is_err());
-        let missing = Config {
-            owner_policies: base.owner_policies.clone(),
-            ..config
-        };
-        assert!(missing.validate().is_err());
-        // Project placements name no resources or policy of their own.
-        assert!(
-            serde_json::from_value::<ProjectPlacement>(serde_json::json!({
-                "project": project, "template": placement.template, "image": placement.image,
-                "policy_file": "/tmp/other.yaml"
-            }))
-            .is_err()
+            without_retired_keys(value),
+            serde_json::json!({
+                "listen": "127.0.0.1:1",
+                "standard_runtime": {"gateway_endpoint": "https://n"},
+            })
         );
     }
 }

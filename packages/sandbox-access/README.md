@@ -308,33 +308,20 @@ Studio as `providers` for authorization against the requesting actor.
 
 The owner places each thread of a project from that project's template,
 `snap-<first 14 lowercase hex digits of the project UUID>` (OpenShell limits
-template names to 19 characters). Access alone decides what that template is,
-in this order:
-
-1. An operator `project_placements` entry for the template (an override):
-
-   ```json
-   "project_placements": [
-     {"project": "0123456789ab4def8123456789abcdef",
-      "template": "snap-0123456789ab4d",
-      "image": "registry.example/project@sha256:…"}
-   ]
-   ```
-
-2. The snapshot Studio records for the thread's project on the placement's
-   runtime, when Access accepts it (below).
-3. Otherwise the `thread-minion` image under the project's template name.
+template names to 19 characters). Access alone decides what that template is:
+the snapshot Studio records for the thread's project on the placement's runtime,
+when Access accepts it (below); otherwise the `thread-minion` image under the
+project's template name. There is no operator snapshot input. Access ignores a
+retired `project_placements` key (top level or in `standard_runtime`) and logs a
+warning, so an older deployment configuration still starts.
 
 Every project template has the `thread-minion` resources and native policy, so a
-project cannot widen policy or capacity. A configured image must be pinned by
-digest, and configured template names must be unique and match their project.
+project cannot widen policy or capacity.
 
 When an owner CreateSandbox names a project template, Access adds
 `workload_template` and `runtime` (`standard` or `docker`, the runtime the
-sandbox is placed on) to the Studio authorization request, and
-`template_project` when the template is configured. Studio denies the placement
-when the template, or the configured project, is not the thread's project. It
-answers with the project's current ready snapshot for that runtime:
+sandbox is placed on) to the Studio authorization request. Studio denies the
+placement when the template is not the thread's project's. It answers with the project's current ready snapshot for that runtime:
 
 ```json
 {"authorized": true, "thread_id": "…",
@@ -400,7 +387,6 @@ answers, so the header names the image the new sandbox was created from:
 
 ```json
 {"source": "snapshot", "image": "<the served record's image>"}
-{"source": "operator", "image": "<the configured project placement's image>"}
 {"source": "thread-image", "image": "<the thread-minion image>", "reason": "stale-base"}
 ```
 

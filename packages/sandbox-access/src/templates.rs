@@ -773,48 +773,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn project_placements_converge_with_their_image_and_thread_resources() {
-        let mut fixture = crate::test_fixture::fixture().await;
-        let project = crate::config::test_project_placement(uuid::Uuid::new_v4());
-        let config = fixture
-            .app
-            .config
-            .as_ref()
-            .clone()
-            .with_project_placements(vec![project.clone()]);
-        let thread = config.owner_placements[0].clone();
-        fixture.app.config = std::sync::Arc::new(config);
+    async fn project_templates_converge_with_the_thread_image_and_resources() {
+        let fixture = crate::test_fixture::fixture().await;
+        let thread = fixture.app.config.owner_placements[0].clone();
         let binding = fixture
             .app
             .store
             .prepare("tenant-a")
             .expect("private fixture binding");
-        converge_owner_placement(&fixture.app, &binding, &project.template, None)
-            .await
-            .expect("project template converged at placement");
-        let key = format!("tenant-a/{}", project.template);
-        let template = fixture.state.templates.lock().await[&key].clone();
-        let workload = template
-            .spec
-            .as_ref()
-            .and_then(|spec| spec.workload.as_ref())
-            .expect("workload");
-        assert_eq!(workload.image, project.image);
-        assert_eq!(workload.resources, Some(thread.resources.resources()));
-        // A project without a configured snapshot gets the thread-minion image and
+        // A project without a recorded snapshot gets the thread-minion image and
         // resources under its own template name.
-        let other = crate::config::ProjectPlacement::template_for(uuid::Uuid::new_v4());
-        converge_owner_placement(&fixture.app, &binding, &other, None)
-            .await
-            .expect("unconfigured project template converged as thread-minion");
-        let template = fixture.state.templates.lock().await[&format!("tenant-a/{other}")].clone();
-        let workload = template
-            .spec
-            .as_ref()
-            .and_then(|spec| spec.workload.as_ref())
-            .expect("workload");
-        assert_eq!(workload.image, thread.image);
-        assert_eq!(workload.resources, Some(thread.resources.resources()));
+        let (project, other) = (
+            crate::config::project_template(uuid::Uuid::new_v4()),
+            crate::config::project_template(uuid::Uuid::new_v4()),
+        );
+        for template in [&project, &other] {
+            converge_owner_placement(&fixture.app, &binding, template, None)
+                .await
+                .expect("project template converged as thread-minion");
+            let converged =
+                fixture.state.templates.lock().await[&format!("tenant-a/{template}")].clone();
+            let workload = converged
+                .spec
+                .as_ref()
+                .and_then(|spec| spec.workload.as_ref())
+                .expect("workload");
+            assert_eq!(workload.image, thread.image);
+            assert_eq!(workload.resources, Some(thread.resources.resources()));
+        }
+        let key = format!("tenant-a/{project}");
         assert_eq!(
             converge_owner_placement(&fixture.app, &binding, "project-x", None)
                 .await
@@ -822,7 +809,7 @@ mod tests {
                 .0,
             StatusCode::FORBIDDEN
         );
-        // Tenant removal deletes both project templates, configured or not.
+        // Tenant removal deletes every project template.
         let mut client = crate::provision::admin_client(&fixture.app)
             .await
             .expect("fixture admin client");

@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::{THREAD_TEMPLATE, test_project_placement};
+use crate::config::THREAD_TEMPLATE;
 use uuid::Uuid;
 
 const TENANT: &str = "tenant-a";
@@ -36,7 +36,7 @@ fn ready(config: &Config) -> StudioSnapshot {
 }
 
 fn own_template() -> String {
-    ProjectPlacement::template_for(PROJECT)
+    project_template(PROJECT)
 }
 
 fn fallback(config: &Config, snapshot: Option<&StudioSnapshot>) -> Fallback {
@@ -151,22 +151,6 @@ async fn a_runtime_without_a_snapshot_repository_refuses_records() {
         fallback(&config, Some(&snapshot)),
         Fallback::NoSnapshotRepository
     );
-}
-
-#[tokio::test]
-async fn an_operator_placement_wins_and_says_so() {
-    let config = config().await;
-    let operator = test_project_placement(PROJECT);
-    let config = config.with_project_placements(vec![operator.clone()]);
-    let snapshot = ready(&config);
-    for record in [None, Some(&snapshot)] {
-        assert_eq!(
-            decide(&config, &operator.template, TENANT, record),
-            Some(StartImage::Operator {
-                image: operator.image.clone()
-            })
-        );
-    }
 }
 
 #[tokio::test]

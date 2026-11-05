@@ -469,8 +469,6 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     // gcloud takes a few seconds to mint the token; do it while the builds run.
     let token = std::thread::spawn(access::provisioner_token);
     let artifacts = build::all(layout)?;
-    // Snapshots are built on the thread image; place none on an old one.
-    crate::snapshot::rebuild_stale(&layout.path("snapshots.json"), &artifacts.minion_image)?;
     let mut vite = web(layout)?;
     eprintln!("==> Start Postgres and RustFS");
     services::ensure_all(layout, &secrets)?;

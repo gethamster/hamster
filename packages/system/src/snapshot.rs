@@ -4,8 +4,13 @@
 //! build context is the committed project tree). The recipe installs the toolchain and
 //! fills dependency caches under `/usr/local/share/system-minion/seed` (which the thread
 //! entry copies into `/sandbox` on first boot) from the lockfiles; a project without a
-//! linked repository also places its source at [`APP_DIR`]. The result is recorded in
-//! a registry file (`snapshots.json`) that sandbox access and the minion owner read.
+//! linked repository also places its source at [`APP_DIR`].
+//!
+//! Installations build snapshots with the lifecycle owner's builder and serve
+//! them from Studio's records; nothing reads this command's output. It stays for
+//! debugging a recipe by hand: it builds and verifies the image on a given base
+//! (layers extend the base, start settings unchanged) and can push it. The
+//! `--registry` file only remembers what was built, so an unchanged rebuild is skipped.
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -94,20 +99,6 @@ impl Registry {
         snapshots.push(entry);
         snapshots.sort_by_key(|entry| entry.project);
         Self { snapshots }
-    }
-
-    /// The `project_placements` list for the sandbox access configuration.
-    pub fn placements(&self) -> Vec<serde_json::Value> {
-        self.snapshots
-            .iter()
-            .map(|entry| {
-                serde_json::json!({
-                    "project": entry.project,
-                    "template": entry.template,
-                    "image": entry.image,
-                })
-            })
-            .collect()
     }
 
     /// Atomic, owner-only write: temporary file, then rename.
@@ -596,45 +587,6 @@ pub fn build(request: &Request) -> Result<Entry> {
     Ok(entry)
 }
 
-/// Rebuilds each registered snapshot that is not built on `base`, so no thread runs
-/// on an old base image. It fails when a stale snapshot cannot be rebuilt.
-pub fn rebuild_stale(registry: &Path, base: &str) -> Result<()> {
-    let base_id = docker(&["image", "inspect", "--format", "{{.Id}}", base])
-        .with_context(|| format!("base image {base} is not available locally"))?;
-    for entry in Registry::load(registry)?.snapshots {
-        let reason = if entry.base != base_id {
-            "base image changed"
-        } else if !image_exists(&entry.image) {
-            "image is missing"
-        } else {
-            continue;
-        };
-        let stale = format!(
-            "snapshot {} (project {}) cannot be used: its {reason}",
-            entry.template, entry.project
-        );
-        let fix = format!(
-            "Run `cargo dev snapshot {} <repo-path>`, or remove its entry from {}",
-            entry.project,
-            registry.display()
-        );
-        let repo = entry
-            .repo
-            .with_context(|| format!("{stale} and has no recorded repository. {fix}"))?;
-        eprintln!("==> Rebuild snapshot {}: {reason}", entry.template);
-        build(&Request {
-            project: entry.project,
-            repo,
-            base: base_id.clone(),
-            registry: registry.to_path_buf(),
-            allow_dirty: entry.allow_dirty,
-            push: entry.push,
-        })
-        .with_context(|| format!("{stale} and could not be rebuilt. {fix}"))?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -685,17 +637,13 @@ mod tests {
     }
 
     #[test]
-    fn registry_round_trips_and_placements_omit_fingerprint() {
+    fn registry_round_trips() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("snapshots.json");
         assert!(Registry::load(&path).unwrap().snapshots.is_empty());
         let registry = Registry::default().with_entry(entry(Uuid::from_u128(7), "sha256:x"));
         registry.save(&path).unwrap();
         assert_eq!(Registry::load(&path).unwrap(), registry);
-        let placements = registry.placements();
-        assert_eq!(placements[0]["image"], "sha256:x");
-        assert_eq!(placements[0]["project"], Uuid::from_u128(7).to_string());
-        assert!(placements[0].get("fingerprint").is_none());
     }
 
     #[test]

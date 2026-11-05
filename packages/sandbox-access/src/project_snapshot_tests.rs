@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    config::{OwnerPlacement, ProjectPlacement, test_project_placement},
+    config::{OwnerPlacement, project_template, verify_template},
     runtime::{Runtime, StandardRuntime},
 };
 use serde_json::json;
@@ -17,7 +17,7 @@ fn own_repository() -> String {
 }
 
 fn own_template() -> String {
-    ProjectPlacement::template_for(PROJECT)
+    project_template(PROJECT)
 }
 
 fn hex(digit: char) -> String {
@@ -242,7 +242,7 @@ async fn only_the_exact_tenant_and_project_repository_is_served() {
         assert_fallback(&config, &record, reason);
     }
     // The template must be the record's project's, whoever owns the repository.
-    let foreign = ProjectPlacement::template_for(other_project);
+    let foreign = project_template(other_project);
     let own = record(&own_repository(), PROJECT);
     let placement = config
         .placement_with(&foreign, TENANT, Some(&own))
@@ -301,23 +301,6 @@ async fn a_thread_image_without_a_repository_path_serves_no_records() {
 }
 
 #[tokio::test]
-async fn operator_project_placements_win_over_records() {
-    let config = config().await;
-    let project = uuid::Uuid::new_v4();
-    let operator = test_project_placement(project);
-    let config = config.with_project_placements(vec![operator.clone()]);
-    let snapshot = ready(&config);
-    assert!(config.accepts_snapshot(TENANT, &snapshot));
-    assert_eq!(
-        config
-            .placement_with(&operator.template, TENANT, Some(&snapshot))
-            .expect("operator placement")
-            .image,
-        operator.image
-    );
-}
-
-#[tokio::test]
 async fn records_never_change_owner_templates_or_unknown_templates() {
     let config = config().await;
     let snapshot = ready(&config);
@@ -357,7 +340,6 @@ async fn each_runtime_verifies_records_against_its_own_profile() {
         sandbox_resource_profile: config.sandbox_resource_profile,
         owner_placements: vec![normal_thread.clone()],
         owner_policies: vec![(THREAD_TEMPLATE.into(), config.owner_policies[0].1.clone())],
-        project_placements: Vec::new(),
         snapshot_registry: None,
     });
     let docker = config.for_runtime(Runtime::Docker).expect("docker profile");
@@ -602,7 +584,7 @@ async fn a_candidate_is_placed_only_for_verification_and_never_served() {
         .expect("project placement");
     assert_eq!(served.image, thread_image(&config));
     // The verification template places exactly the candidate...
-    let verify = ProjectPlacement::verify_template_for(PROJECT);
+    let verify = verify_template(PROJECT);
     assert!(crate::config::is_verify_template(&verify));
     let placed = config
         .placement_with(&verify, TENANT, Some(&candidate))
@@ -621,7 +603,7 @@ async fn a_candidate_is_placed_only_for_verification_and_never_served() {
             .placement_with(&verify, "tenant-b", Some(&candidate))
             .is_none()
     );
-    let other = ProjectPlacement::verify_template_for(Uuid::new_v4());
+    let other = verify_template(Uuid::new_v4());
     assert!(
         config
             .placement_with(&other, TENANT, Some(&candidate))

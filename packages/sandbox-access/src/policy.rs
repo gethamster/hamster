@@ -439,17 +439,11 @@ impl Policy {
             .pool
             .get_message_by_name("openshell.sandbox.v1.SandboxPolicy")
             .context("missing native policy descriptor")?;
-        // A project template without a configured snapshot pins the thread policy.
-        let pinned_as = if self
-            .owner
-            .policies
-            .iter()
-            .any(|(name, _)| name == &template)
-            || !crate::config::is_snapshot_template(&template)
-        {
-            template.as_str()
-        } else {
+        // A project or candidate template pins the thread-minion policy.
+        let pinned_as = if crate::config::is_snapshot_template(&template) {
             crate::config::THREAD_TEMPLATE
+        } else {
+            template.as_str()
         };
         let pinned = self.owner.policies.iter().any(|(pinned_template, bytes)| {
             pinned_template == pinned_as
@@ -869,10 +863,8 @@ mod tests {
     }
     #[test]
     fn project_templates_are_placed_only_with_the_thread_minion_policy() {
-        let project = crate::config::ProjectPlacement::template_for(uuid::Uuid::new_v4());
-        let mut rules = owner_rules();
-        let thread = rules.policies[0].1.clone();
-        rules.policies.push((project.clone(), thread));
+        let project = crate::config::project_template(uuid::Uuid::new_v4());
+        let rules = owner_rules();
         let project_owner = |method| {
             Policy::for_caller(method, "mine", Caller::Owner, None, rules.clone())
                 .expect("test fixture succeeds")
@@ -884,9 +876,8 @@ mod tests {
             operation.workload_template.as_deref(),
             Some(project.as_str())
         );
-        // A project without a configured snapshot names its template too; it pins
-        // the thread-minion policy.
-        let unconfigured = crate::config::ProjectPlacement::template_for(uuid::Uuid::new_v4());
+        // Every project names its own template; each pins the thread-minion policy.
+        let unconfigured = crate::config::project_template(uuid::Uuid::new_v4());
         project_owner("CreateSandbox")
             .accept(&placement(&unconfigured, PINNED, &[]))
             .expect("unconfigured project template with the thread-minion policy");

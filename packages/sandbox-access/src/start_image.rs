@@ -7,7 +7,7 @@
 //! The template is converged under the store mutation lock that admission
 //! holds until the upstream answers, so the decision names the image the new
 //! sandbox was created from.
-use crate::config::{Config, ProjectPlacement, is_project_template};
+use crate::config::{Config, is_project_template, project_template};
 use crate::project_snapshot::{StudioSnapshot, digest, snapshot_repository};
 use serde::{Deserialize, Serialize};
 
@@ -20,8 +20,6 @@ pub const HEADER: &str = "x-system-start-image";
 pub enum StartImage {
     /// Studio's recorded project snapshot, verified by access.
     Snapshot { image: String },
-    /// An operator-configured project placement, which takes precedence.
-    Operator { image: String },
     /// The plain thread-minion image.
     ThreadImage { image: String, reason: Fallback },
 }
@@ -64,12 +62,6 @@ pub fn decide(
     }
     let placement = config.placement_with(template, tenant_id, snapshot)?;
     let image = placement.image.to_owned();
-    if config
-        .placements()
-        .any(|placed| placed.template == template)
-    {
-        return Some(StartImage::Operator { image });
-    }
     let reason = match snapshot {
         None => Fallback::NoSnapshot,
         Some(snapshot) if snapshot.image == image => return Some(StartImage::Snapshot { image }),
@@ -86,7 +78,7 @@ fn fallback(
     tenant_id: &str,
     snapshot: &StudioSnapshot,
 ) -> Fallback {
-    if template != ProjectPlacement::template_for(snapshot.project) {
+    if template != project_template(snapshot.project) {
         return Fallback::OtherProject;
     }
     let Some(prefix) = config.snapshot_prefix() else {

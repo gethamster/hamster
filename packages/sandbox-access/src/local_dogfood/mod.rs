@@ -136,7 +136,6 @@ impl FixtureConfig {
                 .transpose()?,
             owner_placements: crate::config::test_owner_placements().0,
             owner_policies: crate::config::test_owner_placements().1,
-            project_placements: Vec::new(),
             snapshot_registry: None,
             snapshot_push: None,
             owner_installation_providers: Default::default(),
@@ -165,7 +164,6 @@ impl FixtureConfig {
                 sandbox_resource_profile: SandboxResourceProfile::Local1Cpu2Gib,
                 owner_placements: config.owner_placements.clone(),
                 owner_policies: config.owner_policies.clone(),
-                project_placements: Vec::new(),
                 snapshot_registry: None,
             });
         }

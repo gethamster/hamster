@@ -4,12 +4,13 @@
 //! authorization, not for images. Access serves a recorded image under the
 //! project's `snap-` template only when it is pinned by digest, lives in exactly
 //! `<snapshot prefix>/<tenant id>/<project UUID>` (the prefix is the sibling
-//! `snapshots` repository of the thread-minion image's repository, or an
-//! operator override), and was built on that runtime's current thread-minion
+//! `snapshots` repository of the thread-minion image's repository, or the
+//! operator's `snapshot_registry`), and was built on that runtime's current thread-minion
 //! image. Otherwise the template is the thread-minion placement, exactly as for
 //! a project without a snapshot.
 use crate::config::{
-    Config, Placement, ProjectPlacement, THREAD_TEMPLATE, is_project_template, is_verify_template,
+    Config, Placement, THREAD_TEMPLATE, is_project_template, is_verify_template, project_template,
+    verify_template,
 };
 use anyhow::{Context, ensure};
 use serde::Deserialize;
@@ -172,23 +173,19 @@ impl Config {
     }
 
     /// The placement the owner creates from `template`, given Studio's record for
-    /// the thread's project. Operator configuration wins; then an accepted record,
-    /// with the thread-minion resources; otherwise the configured placement or the
-    /// thread-minion fallback of [`Config::placement`].
+    /// the thread's project: an accepted record, with the thread-minion resources;
+    /// otherwise the owner placement or the thread-minion fallback of
+    /// [`Config::placement`].
     pub fn placement_with<'a>(
         &'a self,
         template: &'a str,
         tenant_id: &str,
         snapshot: Option<&'a StudioSnapshot>,
     ) -> Option<Placement<'a>> {
-        let configured = self
-            .placements()
-            .any(|placement| placement.template == template);
         match snapshot {
             Some(snapshot)
-                if !configured
-                    && is_project_template(template)
-                    && template == ProjectPlacement::template_for(snapshot.project)
+                if is_project_template(template)
+                    && template == project_template(snapshot.project)
                     && self.accepts_snapshot(tenant_id, snapshot) =>
             {
                 self.placement(THREAD_TEMPLATE).map(|thread| Placement {
@@ -201,7 +198,7 @@ impl Config {
             // falls back to another image.
             Some(snapshot)
                 if is_verify_template(template)
-                    && template == ProjectPlacement::verify_template_for(snapshot.project)
+                    && template == verify_template(snapshot.project)
                     && self.accepts_candidate(tenant_id, snapshot) =>
             {
                 self.placement(THREAD_TEMPLATE).map(|thread| Placement {

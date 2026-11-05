@@ -91,15 +91,13 @@ fn refused_replay(error: &anyhow::Error) -> bool {
         .is_some_and(|status| status.code() == tonic::Code::FailedPrecondition)
 }
 
-/// With project templates on (the default), a thread of a project is placed from that
-/// project's template, `snap-<first 14 hex of the project ID>`. Sandbox access alone
-/// decides what it is: the project's snapshot (Studio's record, once access verifies
-/// it, or an operator override), otherwise the thread-minion image. Off, every thread
-/// is placed from thread-minion.
-fn thread_template(project_templates: bool, work: &Value) -> String {
+/// A thread of a project is placed from that project's template,
+/// `snap-<first 14 hex of the project ID>`. Sandbox access alone decides what it
+/// is: the project's snapshot (Studio's record, once access verifies it),
+/// otherwise the thread-minion image. A thread without a project uses thread-minion.
+fn thread_template(work: &Value) -> String {
     work["projectId"]
         .as_str()
-        .filter(|_| project_templates)
         .and_then(|project| uuid::Uuid::parse_str(project).ok())
         .map_or_else(
             || placement::THREAD_TEMPLATE.to_owned(),
@@ -747,7 +745,7 @@ impl Owner {
             subscribed.then_some(member.as_str()),
             work,
         );
-        let template = thread_template(self.config.project_templates, work);
+        let template = thread_template(work);
         let command = promotion::command(&record.name, authority.runtime, &[ENTRY])?;
         let command = command.iter().map(String::as_str).collect::<Vec<_>>();
         let created = self
@@ -1694,23 +1692,12 @@ mod tests {
     #[test]
     fn a_projects_thread_names_its_project_template() {
         assert_eq!(
-            thread_template(
-                true,
-                &json!({"projectId": "8AA4EAD3-395C-4C4C-B8CC-C7E132DF1DCF"})
-            ),
+            thread_template(&json!({"projectId": "8AA4EAD3-395C-4C4C-B8CC-C7E132DF1DCF"})),
             "snap-8aa4ead3395c4c"
         );
         for work in [json!({}), json!({"projectId": "not-a-uuid"})] {
-            assert_eq!(thread_template(true, &work), placement::THREAD_TEMPLATE);
+            assert_eq!(thread_template(&work), placement::THREAD_TEMPLATE);
         }
-        // Off until the deployment's sandbox access serves unconfigured project templates.
-        assert_eq!(
-            thread_template(
-                false,
-                &json!({"projectId": "8aa4ead3-395c-4c4c-b8cc-c7e132df1dcf"})
-            ),
-            placement::THREAD_TEMPLATE
-        );
     }
 }
 

@@ -131,37 +131,31 @@ Rules:
   variables of `/etc/system/sandbox.env`, and a copy of the commit as the working
   directory `/sandbox/repos/<repository>`; a failure fails the build. Notes runs
   `cargo fetch --locked --offline`, Hello Node `npm ci --offline`.
-- A recipe cannot read private sources: the snapshot builder holds no credential
-  for them, so the BuildKit secret `github_token` exists only for operator builds.
+- A recipe cannot read private sources directly: the build holds no credential.
+  The snapshot builder mirrors the GitHub git dependencies named in each
+  repository's `Cargo.lock` or `package-lock.json` and passes them as the build
+  context `gitdeps` (System's recipe reads them through
+  `url.file:///gitdeps/…insteadOf`). The BuildKit secret `github_token` exists
+  only for a manual `system snapshot build`.
 
 Studio builds a project's snapshot itself (see "Project snapshots" in
 [sandbox access](../../packages/sandbox-access/README.md#project-snapshots)): on a
 member's rebuild, when the default branch moves (unchanged recipe inputs make that
 a check, not an image build), daily, and when a release changes the thread image.
 
-Build a snapshot for the running dev stack:
+On a `cargo dev` stack the same builder runs: request Rebuild in the project's
+settings (or a trial), and the stack's owner builds into the slot's registry.
+There is no operator snapshot file and no `cargo dev snapshot`.
+
+To debug a recipe by hand, `system snapshot build` builds and verifies it on a
+given base (`--registry` is a scratch file that lets an unchanged rebuild be
+skipped; nothing serves it):
 
 ```sh
-cargo dev snapshot <project-uuid> examples/local-projects/notes
+cargo run -p system-setup --bin system -- snapshot build --project <uuid> \
+  --repo examples/local-projects/notes --base <thread-minion image> \
+  --registry /tmp/snapshots.json
 ```
-
-This uses the stack's thread image and writes `snapshots.json` in the dev state
-directory. The files the recipe copies must be committed (or pass `--allow-dirty`).
-If the base image, the recipe and those files are unchanged, the command prints
-"snapshot up to date". A recipe that copies `.`, uses a wildcard or bind-mounts
-the build context is fingerprinted on the whole repository.
-Restart `cargo dev up` to apply the snapshot; there is no hot reload.
-
-Each registry entry records its base image ID and repository path. When
-`cargo dev up` builds a new thread image, it rebuilds each snapshot on that base
-before it starts the stack ("Rebuild snapshot `<template>`: base image changed").
-If a rebuild fails, or the entry has no recorded repository, `cargo dev up`
-stops: a thread must not run an old base image. Fix the recipe, or run
-`cargo dev snapshot` again, or remove the entry from `snapshots.json`.
-
-`--push <registry/repository>` also pushes the snapshot as
-`<repository>:<template>` and records the image as `<repository>@sha256:<digest>`.
-Hosted installations need this form; see `../../sandboxes/README.md`.
 
 Prove a recipe offline the way the builder does (Python shown; Go runs
 `go test` with `GOPROXY=off`):

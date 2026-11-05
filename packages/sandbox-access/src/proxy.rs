@@ -588,10 +588,8 @@ struct PreflightSpec {
 ///
 /// A placement from a project template names the template and its runtime, so
 /// Studio binds the template to the thread's project and returns that project's
-/// snapshot for the runtime. An operator-configured template also names its
-/// project, taken from operator configuration and never from the request.
+/// snapshot for the runtime. Studio, not access, names the template's project.
 fn authorize_body(
-    config: &crate::config::Config,
     binding: &Binding,
     context: &ContextClaims,
     operation: &Operation,
@@ -603,16 +601,6 @@ fn authorize_body(
     object.insert("sandbox_ref".into(), json!(operation.sandbox_ref));
     if !operation.providers.is_empty() {
         object.insert("providers".into(), json!(operation.providers));
-    }
-    if let Some(project) = operation
-        .workload_template
-        .as_deref()
-        .and_then(|template| config.template_project(template))
-    {
-        object.insert(
-            "template_project".into(),
-            json!(project.hyphenated().to_string()),
-        );
     }
     if let (Some(template), Some(runtime)) = (&operation.workload_template, snapshot_runtime) {
         object.insert("workload_template".into(), json!(template));
@@ -638,7 +626,7 @@ pub async fn authorize(
         .binding(&binding.tenant_id)?
         .context("tenant no longer enrolled")?;
     ensure!(current == *binding, "tenant identity changed");
-    let body = authorize_body(&app.config, binding, context, operation, snapshot_runtime)?;
+    let body = authorize_body(binding, context, operation, snapshot_runtime)?;
     let endpoint = studio_endpoint(&app.config, binding);
     let mut client = reqwest::Client::builder()
         .tls_built_in_root_certs(false)
@@ -836,17 +824,12 @@ mod deadline_tests {
 mod authorize_body_tests {
     use super::*;
 
-    #[tokio::test]
-    async fn only_project_template_placements_name_their_configured_project() {
-        let fixture = crate::test_fixture::fixture().await;
+    /// Access never names a template's project: Studio binds the template to the
+    /// thread's project from its own records.
+    #[test]
+    fn a_placement_names_its_template_and_runtime_but_no_project() {
         let project = uuid::Uuid::new_v4();
-        let placement = crate::config::test_project_placement(project);
-        let config = fixture
-            .app
-            .config
-            .as_ref()
-            .clone()
-            .with_project_placements(vec![placement.clone()]);
+        let template = crate::config::project_template(project);
         let binding = Binding::for_tenant("tenant-a").expect("valid test fixture");
         let context = ContextClaims {
             actor_id: uuid::Uuid::new_v4(),
@@ -866,32 +849,25 @@ mod authorize_body_tests {
             workload_template: template.map(str::to_owned),
         };
         let body = authorize_body(
-            &config,
             &binding,
             &context,
-            &operation("create", Some(&placement.template)),
-            None,
+            &operation("create", Some(&template)),
+            Some(crate::runtime::Runtime::Docker),
         )
         .expect("authorization body");
-        assert_eq!(body["template_project"], project.hyphenated().to_string());
+        assert_eq!(body["workload_template"], template);
+        assert_eq!(body["runtime"], "docker");
         assert_eq!(body["backend_project"], "backend-label");
         for (action, template) in [
+            ("create", Some(template.as_str())),
             ("create", Some("thread-minion")),
-            ("create", Some("team-workspace")),
             ("read", None),
-            ("execute", None),
             ("delete", None),
         ] {
-            let body = authorize_body(
-                &config,
-                &binding,
-                &context,
-                &operation(action, template),
-                None,
-            )
-            .expect("authorization body");
+            let body = authorize_body(&binding, &context, &operation(action, template), None)
+                .expect("authorization body");
             assert!(
-                body.get("template_project").is_none(),
+                body.get("template_project").is_none() && body.get("runtime").is_none(),
                 "{action} {template:?}"
             );
             assert_eq!(body["action"], action);
@@ -959,7 +935,6 @@ mod runtime_tests {
             sandbox_resource_profile: config.sandbox_resource_profile,
             owner_placements: config.owner_placements.clone(),
             owner_policies: config.owner_policies.clone(),
-            project_placements: Vec::new(),
             snapshot_registry: None,
         });
         app.config = std::sync::Arc::new(config);

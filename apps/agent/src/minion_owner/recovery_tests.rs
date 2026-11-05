@@ -377,7 +377,6 @@ fn config(root: &Path, system: &str, identity: &Path) -> Config {
     Config {
         workspace_image_revision: None,
         retain_replaced_workspaces: false,
-        project_templates: false,
         snapshot_builder_policy: None,
         snapshot_builder_docker_host: None,
         root: root.to_owned(),
@@ -1352,9 +1351,11 @@ async fn failed_docker_transfer_keeps_the_source_and_retries_the_same_target() {
 async fn promotion_places_the_docker_successor_from_the_projects_template() {
     use crate::openshell::runtime::Runtime;
     const PROJECT: &str = "8aa4ead3-395c-4c4c-b8cc-c7e132df1dcf";
-    for (project_templates, template) in [(true, "snap-8aa4ead3395c4c"), (false, "thread-minion")] {
+    for (project, template) in [
+        (Some(PROJECT), "snap-8aa4ead3395c4c"),
+        (None, "thread-minion"),
+    ] {
         let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
-        h.owner.config.project_templates = project_templates;
         h.owner
             .store
             .update(THREAD, |mut record| {
@@ -1369,7 +1370,9 @@ async fn promotion_places_the_docker_successor_from_the_projects_template() {
             })
             .unwrap();
         let mut work = desired("run", "lost");
-        work["projectId"] = PROJECT.into();
+        if let Some(project) = project {
+            work["projectId"] = project.into();
+        }
         let _ = h.owner.converge(&work).await;
         assert!(
             h.placement
@@ -1377,7 +1380,7 @@ async fn promotion_places_the_docker_successor_from_the_projects_template() {
                 .lock()
                 .unwrap()
                 .contains(&("tm-thread1-4".to_owned(), template.to_owned())),
-            "project_templates={project_templates}: {:?}",
+            "project={project:?}: {:?}",
             h.placement.created_templates.lock().unwrap()
         );
     }
@@ -1438,7 +1441,6 @@ async fn an_accepted_activation_clears_the_report_and_a_reused_sandbox_sends_non
 async fn a_docker_promotion_activates_with_the_successors_start_image() {
     use crate::openshell::runtime::Runtime;
     let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
-    h.owner.config.project_templates = true;
     let served = json!({"source": "snapshot",
         "image": format!("registry.example/snapshots/t/p@sha256:{}", "1".repeat(64))});
     *h.placement.start_image.lock().unwrap() = Some(served.clone());

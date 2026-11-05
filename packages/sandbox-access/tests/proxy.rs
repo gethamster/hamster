@@ -319,7 +319,6 @@ pub(crate) async fn fixture() -> Fixture {
         network_profile: None,
         owner_placements: system_sandbox_access::config::test_owner_placements().0,
         owner_policies: system_sandbox_access::config::test_owner_placements().1,
-        project_placements: Vec::new(),
         snapshot_registry: None,
         snapshot_push: None,
         owner_installation_providers: Default::default(),

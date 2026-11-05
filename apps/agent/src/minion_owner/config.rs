@@ -19,11 +19,6 @@ pub struct Config {
     pub model_provider: Option<String>,
     pub workspace_image_revision: Option<String>,
     pub retain_replaced_workspaces: bool,
-    /// Place a project's threads from its project template (`snap-…`); on by default.
-    /// Sandbox access decides what the template is: the project's verified snapshot,
-    /// or the thread-minion image. `--project-templates false` places every thread
-    /// from thread-minion; the flag stays accepted for existing deployment arguments.
-    pub project_templates: bool,
     /// The pinned policy of the `snapshot-builder` placement. With it, the owner
     /// builds its tenant's project snapshots (see `snapshot_builder`).
     pub snapshot_builder_policy: Option<SandboxPolicy>,
@@ -46,13 +41,31 @@ pub struct Config {
 const USAGE: &str = "system-agent minion-owner --runtime DIR --sandbox-access URL --workspace NAME \
 --policy PATH --workspace-policy PATH \
 --system-url URL --ingress-listen ADDR --ingress-url URL [--sandbox-access-ca PATH] [--model-provider NAME] \
-[--project-templates true|false] [--snapshot-builder-policy PATH] [--first-port N] [--relay-first-port N] [--interval-ms N]  \
+[--snapshot-builder-policy PATH] [--first-port N] [--relay-first-port N] [--interval-ms N]  \
 (SYSTEM_SERVICE_IDENTITY_FILE names the sandbox-owner principal's private OIDC configuration)";
 
 fn absolute(value: String, what: &str) -> Result<PathBuf> {
     let path = PathBuf::from(value);
     ensure!(path.is_absolute(), "{what} must be an absolute path");
     Ok(path)
+}
+
+/// Project templates are always on. Deployment arguments written before that
+/// still pass `--project-templates true`; it is accepted with a warning for one
+/// release. `false` asked for no project snapshots, which no longer exists, so
+/// it is refused rather than silently ignored.
+fn retired_project_templates(value: Option<String>) -> Result<()> {
+    match value.as_deref() {
+        None => Ok(()),
+        Some("true") => {
+            eprintln!("minion owner: --project-templates is retired and has no effect; remove it");
+            Ok(())
+        }
+        Some(other) => bail!(
+            "--project-templates {other} is no longer supported: every thread is placed from \
+             its project's template; remove the flag"
+        ),
+    }
 }
 
 impl Config {
@@ -115,11 +128,6 @@ impl Config {
                 .map(|value| value.parse())
                 .transpose()?
                 .unwrap_or(false),
-            project_templates: values
-                .remove("project-templates")
-                .map(|value| value.parse())
-                .transpose()?
-                .unwrap_or(true),
             snapshot_builder_policy: values
                 .remove("snapshot-builder-policy")
                 .map(|p| SandboxPolicy::load(&absolute(p, "--snapshot-builder-policy")?))
@@ -137,6 +145,7 @@ impl Config {
             identity: system_identity::ServiceClient::load(&identity_file)?,
             identity_file,
         };
+        retired_project_templates(values.remove("project-templates"))?;
         if let Some(path) = values.remove("vault-dir") {
             config.vault_dir = absolute(path, "--vault-dir")?;
         }
@@ -198,6 +207,18 @@ impl Config {
                 .standard_workspace_policy
                 .as_ref()
                 .context("standard workspace policy is not configured"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod retired_flag_tests {
+    #[test]
+    fn project_templates_true_is_a_no_op_and_false_is_refused() {
+        assert!(super::retired_project_templates(None).is_ok());
+        assert!(super::retired_project_templates(Some("true".into())).is_ok());
+        for value in ["false", "yes", ""] {
+            assert!(super::retired_project_templates(Some(value.into())).is_err());
         }
     }
 }
