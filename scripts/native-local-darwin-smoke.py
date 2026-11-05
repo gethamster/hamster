@@ -101,13 +101,16 @@ def envelope(path, public_key):
 def asset_path(mirror, uri):
     parsed = urlsplit(uri)
     parts = parsed.path.split("/")
-    require(parsed.scheme == "https" and parsed.netloc == "github.com"
-            and not parsed.query and not parsed.fragment and len(parts) == 7
-            and parts[1] == "gethamster" and parts[2] in {"system", "oss-system"}
-            and parts[3:5] == ["releases", "download"], "unsupported native mirror URI")
+    github = (parsed.netloc == "github.com" and len(parts) == 7
+              and parts[1] == "gethamster" and parts[2] in {"system", "oss-system"}
+              and parts[3:5] == ["releases", "download"])
+    r2 = parsed.netloc == "dl.tryhamster.dev" and len(parts) == 4 and parts[1] == "releases"
+    require(parsed.scheme == "https" and not parsed.query and not parsed.fragment
+            and (github or r2), "unsupported native mirror URI")
+    release_path = parts[-2:]
     require(all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", item)
-                and item not in {".", ".."} for item in parts[5:]), "invalid native asset path")
-    path = mirror.joinpath(*parts[5:])
+                and item not in {".", ".."} for item in release_path), "invalid native asset path")
+    path = mirror.joinpath(*release_path)
     require(path.resolve().is_relative_to(mirror.resolve())
             and not any(parent.is_symlink() for parent in [path, *path.parents]
                         if parent != mirror.parent), "mirror assets cannot traverse links")

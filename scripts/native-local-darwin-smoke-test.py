@@ -128,12 +128,43 @@ class SmokeTests(unittest.TestCase):
     def test_mirror_rejects_foreign_hosts_paths_and_symlinks(self):
         mirror = self.root / "mirror"
         mirror.mkdir()
-        for uri in ["https://example.com/gethamster/system/releases/download/r1/x", "https://github.com/gethamster/other/releases/download/r1/x", "https://github.com/gethamster/system/releases/download/../x"]:
+        for uri in ["https://example.com/gethamster/system/releases/download/r1/x", "https://github.com/gethamster/other/releases/download/r1/x", "https://github.com/gethamster/system/releases/download/../x",
+                    "https://dl.tryhamster.dev/releases/../x", "https://dl.tryhamster.dev/releases/r1/%2e%2e",
+                    "https://dl.tryhamster.dev/releases/r1/x?token=private", "https://dl.tryhamster.dev/releases/r1/x#fragment",
+                    "https://user@dl.tryhamster.dev/releases/r1/x", "https://dl.tryhamster.dev:443/releases/r1/x",
+                    "http://dl.tryhamster.dev/releases/r1/x", "https://dl.tryhamster.dev/other/r1/x",
+                    "https://dl.tryhamster.dev/releases/r1/nested/x"]:
             with self.assertRaises(ValueError):
                 smoke.asset_path(mirror, uri)
         (mirror / "r1").symlink_to(self.root)
         with self.assertRaises(ValueError):
             smoke.asset_path(mirror, "https://github.com/gethamster/system/releases/download/r1/x")
+        with self.assertRaises(ValueError):
+            smoke.asset_path(mirror, "https://dl.tryhamster.dev/releases/r1/x")
+
+    def test_r2_frozen_target_retains_signature_and_artifact_verification(self):
+        args, entry, native = self.fixture()
+        def relocate(pin):
+            pin["uri"] = "https://dl.tryhamster.dev/releases/r1/" + pin["uri"].rsplit("/", 1)[1]
+        relocate(native["catalog"])
+        for pin in native["artifacts"].values():
+            relocate(pin)
+        native_path = args.mirror / "r1/native.json"
+        self.sign(native, native_path)
+        target_pin = entry["targets"][smoke.TARGET]["manifest"]
+        relocate(target_pin)
+        target_pin.update(sha256=smoke.digest(native_path), bytes=native_path.stat().st_size)
+        for component in entry["components"].values():
+            relocate(component["artifacts"][smoke.TARGET])
+        self.sign({"schema_version": 1, "tracks": {args.track: entry}}, args.manifest)
+        args.entry_digest = hashlib.sha256(smoke.encoded(entry)).hexdigest()
+        with patch.object(smoke, "TRUST_KEY", self.public):
+            actual, _, _, _, archives = smoke.verify(args)
+            self.assertEqual(actual, entry)
+            self.assertEqual(set(archives), set(entry["components"]))
+            (args.mirror / "r1/agent.tar.gz").write_bytes(b"tampered")
+            with self.assertRaisesRegex(ValueError, "artifact bytes"):
+                smoke.verify(args)
 
     def test_owner_configuration_is_optional_for_installation(self):
         output = self.root / "generated"
