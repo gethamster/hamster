@@ -42,20 +42,23 @@ function Links({ card }: { card: DecisionCard }) {
   </div>;
 }
 
-/** A decision's full record: rationale, links and the document body. Accept and Reject sit in a footer pinned inside
- * the safe area, so a long document never scrolls them out of reach. */
+/** A decision's full record: rationale, links and the document body. The record scrolls in its own column and
+ * Accept and Reject sit below it, inside the safe area, so a long document never scrolls them out of reach and
+ * nothing passes under them: the footer needs no surface of its own, and the host's page shows through both. */
 export function DecisionDetail({ card, onDecided }: { card: DecisionCard; onDecided?: (result: ToolResultLike) => void }) {
   const { document } = card;
   const { actions, notice } = useDecide(card, onDecided);
-  return <div className="mcp-apps-stack">
-    <div className="mcp-apps-stack-tight">
-      <Heading title={document.title} pill={decisionLabel(document)} />
-      {document.typeLabel && <p className="mcp-apps-muted">{document.typeLabel}</p>}
+  return <div className="mcp-apps-detail">
+    <div className="mcp-apps-stack mcp-apps-detail-body">
+      <div className="mcp-apps-stack-tight">
+        <Heading title={document.title} pill={decisionLabel(document)} />
+        {document.typeLabel && <p className="mcp-apps-muted">{document.typeLabel}</p>}
+      </div>
+      {document.rationale && <Section label="Why"><p className="mcp-apps-prose" dir="auto">{document.rationale}</p></Section>}
+      {document.appliesTo.length > 0 && <Section label="Applies to"><p className="mcp-apps-prose" dir="auto">{document.appliesTo.join(", ")}</p></Section>}
+      <Links card={card} />
+      {document.body && <MarkdownView content={document.body} frontmatter={false} omitTitle={document.title} />}
     </div>
-    {document.rationale && <Section label="Why"><p className="mcp-apps-prose" dir="auto">{document.rationale}</p></Section>}
-    {document.appliesTo.length > 0 && <Section label="Applies to"><p className="mcp-apps-prose" dir="auto">{document.appliesTo.join(", ")}</p></Section>}
-    <Links card={card} />
-    {document.body && <MarkdownView content={document.body} frontmatter={false} omitTitle={document.title} />}
     <div className="mcp-apps-footer">
       {notice}
       <Actions actions={actions} />

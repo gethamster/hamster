@@ -445,6 +445,8 @@ function measure({ clearance }) {
   const actionCount = actions ? [...actions.querySelectorAll('button, a[href], [role="button"]')].filter(visible).length : 0;
   const root = document.documentElement;
   window.scrollTo(0, root.scrollHeight);
+  for (const column of document.querySelectorAll('.mcp-apps-detail-body')) column.scrollTop = column.scrollHeight;
+  const footer = document.querySelector('.mcp-apps-full .mcp-apps-footer');
   const contentBottom = Math.max(0, ...all.filter(element => !element.children.length || element.matches('button, a[href]'))
     .map(element => element.getBoundingClientRect().bottom));
   return {
@@ -455,6 +457,9 @@ function measure({ clearance }) {
     docHeight: root.scrollHeight, viewHeight: window.innerHeight,
     clearanceOk: contentBottom <= window.innerHeight - clearance + 1,
     contentBottom,
+    // The fullscreen footer paints what the view behind it paints, so no band shows in any host.
+    footerBackground: footer && getComputedStyle(footer).backgroundColor,
+    viewBackground: getComputedStyle(document.querySelector('.mcp-apps-full') ?? document.body).backgroundColor,
     text: document.body.innerText,
   };
 }
@@ -495,6 +500,7 @@ async function runCell(browser, cell) {
       check(Math.abs(frameHeight - 2 - facts.docHeight) <= 4, `frame height ${frameHeight} isn't content-driven (${facts.docHeight})`);
     } else {
       check(facts.clearanceOk, `content ends at ${Math.round(facts.contentBottom)} of ${facts.viewHeight}: under ${FULLSCREEN_CLEARANCE}px composer clearance`);
+      if (facts.footerBackground) check(facts.footerBackground === facts.viewBackground, `footer paints ${facts.footerBackground} over a ${facts.viewBackground} view`);
     }
     // A live successful result names its card kind and its tool's title for the view.
     if (!cell.result && cell.state !== 'error') {
