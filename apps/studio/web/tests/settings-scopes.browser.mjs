@@ -32,13 +32,13 @@ try {
   await open();
   const organization = page.getByRole('region', { name: 'Organization', exact: true });
   const instance = page.getByRole('region', { name: 'Instance settings', exact: true });
-  const personal = page.getByRole('region', { name: 'Personal', exact: true });
   const first = page.getByRole('region', { name: 'Project: First project', exact: true });
   const second = page.getByRole('region', { name: 'Project: Second project', exact: true });
   await instance.getByRole('button', { name: 'Integrations', exact: true }).waitFor();
-  await personal.getByRole('button', { name: 'Telemetry', exact: true }).waitFor();
+  await instance.getByRole('button', { name: 'Telemetry', exact: true }).waitFor();
   await instance.getByRole('button', { name: 'Providers', exact: true }).waitFor();
   await instance.getByRole('button', { name: 'Models', exact: true }).waitFor();
+  assert.deepEqual(await page.locator('.settings-navigation-group h3').allTextContents(), ['Personal', 'Instance', 'Organization', 'First project', 'Second project']);
   assert.equal(await organization.getByRole('button', { name: 'Integrations', exact: true }).count(), 0);
   assert.equal(await organization.getByRole('button', { name: 'Telemetry', exact: true }).count(), 0);
   assert.equal(await instance.getByRole('button', { name: 'Updates', exact: true }).count(), 0);
@@ -79,7 +79,7 @@ try {
   await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
   await page.setViewportSize({ width: 1280, height: 1000 });
   assert.equal(await instance.getByRole('button', { name: 'Integrations', exact: true }).count(), 0);
-  assert.equal(await personal.getByRole('button', { name: 'Telemetry', exact: true }).count(), 0);
+  assert.equal(await instance.getByRole('button', { name: 'Telemetry', exact: true }).count(), 0);
   assert.equal(await instance.getByRole('button', { name: 'Providers', exact: true }).count(), 1);
   assert.equal(await first.count(), 0);
   assert.equal(await second.count(), 0);

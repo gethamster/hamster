@@ -33,7 +33,6 @@ const personalPages: SettingsNavItem[] = [
   { id: "security", label: "Security", icon: Shield },
   { id: "agents", label: "Agents", icon: Plug },
   { id: "github", label: "Source", icon: GitBranch },
-  { id: "telemetry", label: "Telemetry", icon: Radio },
 ];
 const organizationPages: SettingsNavItem[] = [
   { id: "people", label: "People", icon: UserRound },
@@ -54,6 +53,7 @@ const instancePages: SettingsNavItem[] = [
   { id: "providers", label: "Providers", icon: Cpu },
   { id: "models", label: "Models", icon: SlidersHorizontal },
   { id: "integrations", label: "Integrations", icon: Plug },
+  { id: "telemetry", label: "Telemetry", icon: Radio },
   { id: "updates", label: "Updates", icon: CloudDownload },
 ];
 
@@ -135,11 +135,10 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   const managesOrg = !!session.organizations.find(o => o.id === orgId)?.canManageOrganization;
   const projects = session.projects.filter(p => p.orgId === orgId);
   const hasProject = projects.length > 0;
-  const userPages = personalPages.filter(p => p.id !== "telemetry" || !!orgId && (managesOrg || hasProject));
   const orgPages = orgId && managesOrg ? organizationPages : [];
   const projPages = orgId && managesOrg && hasProject ? projectPages : [];
-  const instPages = instancePages.filter(p => p.id === "updates" ? session.canManageInstance : p.id === "integrations" ? !!orgId && managesOrg : true);
-  const visible = [...userPages, ...orgPages, ...projPages, ...instPages].map(item => item.id);
+  const instPages = instancePages.filter(p => p.id === "updates" ? session.canManageInstance : p.id === "integrations" ? !!orgId && managesOrg : p.id === "telemetry" ? !!orgId && (managesOrg || hasProject) : true);
+  const visible = [...personalPages, ...orgPages, ...projPages, ...instPages].map(item => item.id);
   const activeProjectId = settingsProjectId || projects[0]?.id || "";
   const isProjectPage = projectPages.some(item => item.id === selected);
   const page: SettingsPage = visible.includes(selected) && (!isProjectPage || projects.some(project => project.id === activeProjectId)) ? selected : "appearance";
@@ -164,8 +163,12 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
           <nav aria-label="Settings pages" className="settings-page-links">
             <section aria-labelledby="personal-settings-label" className="settings-navigation-group">
               <h3 id="personal-settings-label">Personal</h3>
-              {userPages.map(item => navItem(item))}
+              {personalPages.map(item => navItem(item))}
             </section>
+            {instPages.length > 0 && <section aria-label="Instance settings" className="settings-navigation-group">
+              <h3>Instance</h3>
+              {instPages.map(item => navItem(item))}
+            </section>}
             {orgPages.length > 0 && <section aria-labelledby="organization-settings-label" className="settings-navigation-group">
               <h3 id="organization-settings-label">Organization</h3>
               {orgPages.map(item => navItem(item))}
@@ -174,10 +177,6 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
               <h3 className="truncate" title={project.name}>{project.name}</h3>
               {projPages.map(item => navItem(item, project.id))}
             </section>)}
-            {instPages.length > 0 && <section aria-label="Instance settings" className="settings-navigation-group">
-              <h3>Instance</h3>
-              {instPages.map(item => navItem(item))}
-            </section>}
           </nav>
           <div className="settings-mobile-pages">
             <PillPicker variant="field" ariaLabel="Settings page" value={destination} onChange={value=>{
@@ -185,10 +184,10 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
               if (selectedProject) setSettingsProjectId(selectedProject);
               setPage(settingsPageFromHash(`#settings/${value}`) || 'appearance');
             }} options={[
-              ...userPages.map(item=>({value:item.id,label:item.label})),
+              ...personalPages.map(item=>({value:item.id,label:item.label})),
+              ...instPages.map(item=>({value:item.id,label:item.label})),
               ...orgPages.map(item=>({value:item.id,label:item.label})),
               ...projects.flatMap(project=>projPages.map(item=>({value:`projects/${encodeURIComponent(project.id)}/${item.id}`,label:`${project.name} · ${item.label}`}))),
-              ...instPages.map(item=>({value:item.id,label:item.label})),
             ]}/>
           </div>
         </aside>
