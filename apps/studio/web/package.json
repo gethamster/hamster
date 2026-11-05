@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 8765 --strictPort",
-    "build": "tsc --noEmit && vite build && vite build --config vite.chatgpt.config.ts",
+    "build": "tsc --noEmit && vite build && vite build --config vite.mcp-apps.config.ts",
     "test": "node --test src/*.test.mjs",
     "preview": "vite preview --host 127.0.0.1 --port 8765 --strictPort",
     "test:conversation-recovery": "node tests/conversation-recovery.browser.mjs",
@@ -16,11 +16,13 @@
     "test:project-variables": "node tests/project-variables.browser.mjs",
     "test:model-settings": "node tests/model-settings.browser.mjs",
     "test:settings-scopes": "node tests/settings-scopes.browser.mjs",
+    "test:settings-form-layout": "node tests/settings-form-layout.browser.mjs",
     "test:conversation-stream": "node tests/conversation-stream.browser.mjs",
     "test:chat-attachments": "node tests/chat-attachments.browser.mjs",
     "test:source-branches": "node tests/source-branches.browser.mjs",
     "test:managed-releases": "node tests/managed-releases.browser.mjs",
-    "test:chatgpt-app": "node tests/chatgpt-app.browser.mjs"
+    "test:chatgpt-app": "node tests/chatgpt-app.browser.mjs",
+    "test:settings-organization": "node tests/settings-organization.browser.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.8.0",

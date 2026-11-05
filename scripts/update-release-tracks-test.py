@@ -673,6 +673,26 @@ class AutomationTests(unittest.TestCase):
                         automation.publish_private_mirror(envelope, 'a' * 40, 'gethamster/oss-system', Path('/tools'), Path('/key'))
                 self.assertFalse(any(call.args[:3] == ('gh', 'release', 'create') for call in commands.call_args_list))
 
+    def test_public_event_fetch_is_bounded_and_hash_pinned(self):
+        import hashlib
+        import io
+        data = b'{"signed":"event"}'
+        digest = hashlib.sha256(data).hexdigest()
+        uri = 'https://dl.tryhamster.dev/releases/component-events/' + digest + '.json'
+        with tempfile.TemporaryDirectory() as temporary:
+            opener = mock.Mock()
+            opener.open.return_value = io.BytesIO(data)
+            with mock.patch.object(proposal.urllib.request, 'build_opener', return_value=opener):
+                self.assertEqual(proposal.fetch_event(uri, Path(temporary)).read_bytes(), data)
+            opener.open.return_value = io.BytesIO(b'tampered')
+            with mock.patch.object(proposal.urllib.request, 'build_opener', return_value=opener):
+                with self.assertRaisesRegex(ValueError, 'immutable object identity'):
+                    proposal.fetch_event(uri, Path(temporary))
+        for invalid in (uri.replace('dl.tryhamster.dev', 'dl.tryhamster.dev.evil'),
+                        uri + '?credential=x', uri.replace('/component-events/', '/other/')):
+            with self.assertRaises(ValueError):
+                proposal.fetch_event(invalid, Path('/unused'))
+
     def test_private_event_fetch_binds_exact_object_generation_and_hash(self):
         import hashlib
         data = b'{"signed":"event"}'

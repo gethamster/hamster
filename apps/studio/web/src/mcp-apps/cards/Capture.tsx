@@ -1,8 +1,7 @@
 import { useEffect, useState } from "react";
-import { Button } from "@/components/ui/button";
-import { answerOutcome, answerPath, captureCard, captureStoppedContext, elapsed, keepPolling, nextPollDelay, POLL_CEILING_MS, pollStep, refusal, type CaptureCard } from "../../chatgpt-cards.mjs";
+import { answerOutcome, answerPath, captureCard, captureStoppedContext, elapsed, keepPolling, nextPollDelay, POLL_CEILING_MS, pollStep, refusal, type CaptureCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
-import { Actions, CardFrame, Heading, studioAction } from "./shared";
+import { Actions, CardFrame, Heading, studioAction, useCardAction } from "./shared";
 
 const MAX_OPTION_BUTTONS = 3;
 
@@ -52,32 +51,26 @@ function usePolling(card: CaptureCard) {
   return { timedOut, now };
 }
 
-/** The first open question, with its options as the card's actions. Sending shows progress; a failure says why and, when it can help, lets the person try again. */
+/** The first open question, with its options as the card's actions. */
 function Answer({ card }: { card: CaptureCard }) {
-  const [sending, setSending] = useState(false);
-  const [failure, setFailure] = useState<{ message: string; retry: boolean } | null>(null);
+  const { run, busy, locked, exit, notice } = useCardAction("Sending your answer…");
   const request = card.requests[0];
   if (!request) return null;
-  const choose = async (option: string) => {
-    setSending(true);
-    setFailure(null);
+  const choose = (option: string) => run(option, async () => {
     const result = await bridge.callTool("update", { path: answerPath(card, request.requestId, option) });
     const outcome = answerOutcome(result);
-    setSending(false);
-    if (outcome.sent) bridge.showFollowUp(result);
-    else setFailure(outcome);
+    if (outcome.done) bridge.showFollowUp(result);
     if (outcome.refresh) await refresh(card);
-  };
+    return outcome;
+  });
   const options = request.options.length <= MAX_OPTION_BUTTONS ? request.options : [];
   return <>
-    <p className="chatgpt-prose" dir="auto">{request.prompt}</p>
-    {failure && <p className="chatgpt-prose" role="alert">{failure.message}</p>}
-    {sending && <p className="chatgpt-muted" role="status">Sending your answer…</p>}
-    {options.length
-      ? <div className="chatgpt-actions" data-actions>
-        {options.map((option, index) => <Button key={option.id} variant={index === 0 ? "default" : "outline"} disabled={sending || (failure !== null && !failure.retry)} onClick={() => void choose(option.id)}>{option.label}</Button>)}
-      </div>
-      : <p className="chatgpt-muted">Answer in chat.</p>}
+    <p className="mcp-apps-prose" dir="auto">{request.prompt}</p>
+    {notice}
+    {exit ? <Actions actions={[studioAction(exit)]} />
+      : options.length
+        ? <Actions max={MAX_OPTION_BUTTONS} actions={options.map((option, index) => ({ id: option.id, label: busy === option.id ? "Sending…" : option.label, primary: index === 0, busy: busy === option.id, disabled: locked, onClick: () => void choose(option.id) }))} />
+        : <p className="mcp-apps-muted">Answer in chat.</p>}
   </>;
 }
 
@@ -87,38 +80,38 @@ function Body({ card, full }: { card: CaptureCard; full: boolean }) {
   switch (card.status) {
     case "pending":
       return <>
-        <h2 className="chatgpt-title" dir="auto">Capturing {name}…</h2>
-        <p className="chatgpt-muted">Sending it to Discovery</p>
+        <h2 className="mcp-apps-title" dir="auto">Capturing {name}…</h2>
+        <p className="mcp-apps-muted">Sending it to Discovery</p>
       </>;
     case "working":
       if (timedOut) return <>
-        <h2 className="chatgpt-title">Still working</h2>
-        <p className="chatgpt-muted">Open Studio or ask again later.</p>
+        <h2 className="mcp-apps-title">Still working</h2>
+        <p className="mcp-apps-muted">Open Studio or ask again later.</p>
         <Actions actions={[studioAction(card.studioUrl)]} />
       </>;
       return <>
         <Heading title="Discovery is drafting the proposal" pill={card.createdAt && elapsed(card.createdAt, now)} />
-        {card.activity && <p className="chatgpt-muted" dir="auto">{card.activity}</p>}
+        {card.activity && <p className="mcp-apps-muted" dir="auto">{card.activity}</p>}
       </>;
     case "input_required":
       return <>
-        <h2 className="chatgpt-title">Discovery has a question</h2>
+        <h2 className="mcp-apps-title">Discovery has a question</h2>
         <Answer key={card.requests[0]?.requestId} card={card} />
       </>;
     // Discovery's reply names paths and revisions; it reaches only the model context.
     case "completed":
       return <>
-        <div className="chatgpt-stack-tight">
-          <h2 className="chatgpt-title" dir="auto">{card.title || "Proposal ready for review"}</h2>
-          <p className="chatgpt-muted">Proposed, waiting for a person to review</p>
+        <div className="mcp-apps-stack-tight">
+          <h2 className="mcp-apps-title" dir="auto">{card.title || "Proposal ready for review"}</h2>
+          <p className="mcp-apps-muted">Proposed, waiting for a person to review</p>
         </div>
         {!full && <Actions actions={[studioAction(card.studioUrl, "Review in Studio")]} />}
       </>;
     case "failed":
-      return <div role="alert" className="chatgpt-stack-tight">
-        <h2 className="chatgpt-title">Capture failed</h2>
-        {card.errorMessage && <p className="chatgpt-prose" dir="auto">{card.errorMessage}</p>}
-        <p className="chatgpt-muted">Change the wording to capture again.</p>
+      return <div role="alert" className="mcp-apps-stack-tight">
+        <h2 className="mcp-apps-title">Capture failed</h2>
+        {card.errorMessage && <p className="mcp-apps-prose" dir="auto">{card.errorMessage}</p>}
+        <p className="mcp-apps-muted">Change the wording to capture again.</p>
       </div>;
   }
 }

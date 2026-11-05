@@ -125,6 +125,32 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         first
     );
     recovered.rollback().await?;
+    // A held delivery with a lower sequence must not starve a newer thread once it
+    // is due again: the dispatcher serves the longest-waiting due delivery first.
+    sqlx::query("UPDATE team_deliveries SET next_attempt_at=now()+interval '1 hour' WHERE id=$1")
+        .bind(first)
+        .execute(pool)
+        .await?;
+    assert_eq!(
+        sqlx::query(NEXT_DELIVERY)
+            .fetch_one(pool)
+            .await?
+            .get::<Uuid, _>("id"),
+        independent,
+        "a held delivery does not block a newer thread"
+    );
+    sqlx::query("UPDATE team_deliveries SET next_attempt_at=now() WHERE id=$1")
+        .bind(first)
+        .execute(pool)
+        .await?;
+    assert_eq!(
+        sqlx::query(NEXT_DELIVERY)
+            .fetch_one(pool)
+            .await?
+            .get::<Uuid, _>("id"),
+        independent,
+        "a re-held delivery with a lower sequence does not starve a newer thread"
+    );
     sqlx::query("UPDATE team_deliveries SET state='delivered' WHERE id=$1")
         .bind(independent)
         .execute(pool)

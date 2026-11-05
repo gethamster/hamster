@@ -4,9 +4,11 @@
 .detail-row-panel-card { padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface-control); }
 .detail-row-panel-card:has([data-tone="destructive"]) { border-color: color-mix(in oklab, var(--destructive) 40%, transparent); }
 .detail-row-heading { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
+.detail-row-heading > .list-row-title { min-width: 0; max-width: 100%; }
 .detail-row-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
 .detail-row-content > .list-row-subtitle { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
 @container (max-width: 28rem) {
+  .detail-row-panel { grid-column: 1 / -1; }
   .detail-row-actions { grid-column: 2 / -1; justify-content: flex-start; }
 }
 .detail-row-body { margin-top: var(--space-2); display: grid; gap: var(--space-3); }
