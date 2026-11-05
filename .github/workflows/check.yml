@@ -261,7 +261,7 @@ jobs:
         with:
           workspaces: apps/studio/server
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: ./apps/studio/scripts/check.sh
+      - run: ./apps/studio/scripts/check.sh ${{ needs.changes.outputs.studio-database != 'true' && '--web' || '' }}
   studio-database:
     needs: changes
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.studio-database == 'true'
