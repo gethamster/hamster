@@ -51,7 +51,8 @@ an OIDC web client with the exact callback
 `<walgit-public-url>/_auth/callback`. Configure `server.auth.mode = "oidc"`,
 `issuer`, `oauth_client_id`, and the admitted `allowed_domains` or
 `allowed_emails`. Keep `anonymous_read = false`. Supply the client secret and
-session secret through the private environment. Existing static service tokens
+session secret through the private environment. Environment overrides parse TOML
+values, so encode a numeric OAuth client ID as a quoted string. Existing static service tokens
 can remain in `server.auth.tokens` for Source synchronization and approved merges.
 
 The client must return the verified email in its ID token. WALGIT uses that email
