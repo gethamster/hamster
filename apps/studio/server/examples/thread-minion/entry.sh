@@ -113,6 +113,37 @@ fi
 if [ -d "$state/current/code" ]; then
   "$agent" code-restore "$state/current/code" || echo "code checkpoint restore failed" >&2
 fi
+# A project snapshot keeps its dependency caches (CARGO_HOME, npm's cache) in the
+# image under /usr/local/share/system-minion/seed, mirroring /sandbox. On hosted Kata
+# /sandbox is an empty persistent volume mounted over the image, so nothing the image
+# holds there is visible; the sandbox filesystem policy also admits writes only to
+# /sandbox and /tmp. Each entry is copied into /sandbox once (a retained
+# environment keeps its own, possibly grown, cache) through a temporary name, so an
+# interrupted copy is never taken for a cache. The copy is synchronous: cargo and npm
+# do not reliably tolerate a half-copied cache, so the agent starts after it. GNU cp
+# (the Ubuntu base) shares blocks where the volume supports it (--reflink=auto) and
+# copies bytes otherwise.
+if [ -d /usr/local/share/system-minion/seed ]; then
+  for seed in /usr/local/share/system-minion/seed/.[!.]* /usr/local/share/system-minion/seed/*; do
+    [ -e "$seed" ] || continue
+    target=/sandbox/${seed##*/}
+    [ -e "$target" ] && continue
+    rm -rf "$target.seeding"
+    cp -R --reflink=auto --preserve=mode,timestamps "$seed" "$target.seeding" && mv "$target.seeding" "$target" \
+      || echo "seeding $target failed" >&2
+  done
+fi
+# Migration for retained environments: an earlier snapshot recipe vendored every crate
+# into /sandbox/.cargo and wrote a global cargo config with a source replacement and
+# `[net] offline = true`. The seed is skipped for such an environment, so that config
+# would keep cargo offline forever. Move it aside only when it is exactly that
+# generated config (vendor directory and offline setting); other configs stay.
+cargo_config=/sandbox/.cargo/config.toml
+if [ -f "$cargo_config" ] && grep -qx 'offline = true' "$cargo_config" \
+  && grep -qF 'directory = "/sandbox/.cargo/vendor"' "$cargo_config"; then
+  mv "$cargo_config" "$cargo_config.pre-snapshot" \
+    && echo "moved the offline vendored cargo config to $cargo_config.pre-snapshot" >&2
+fi
 # The example application persists in the thread environment after first
 # preparation (or its restore). It is a local git repository, so a project without GitHub
 # repositories still delivers on a branch with reviewable commits.
