@@ -1,5 +1,5 @@
 {
-  "source": "Copied verbatim from gethamster/media scene-engine/supabuild/seed (corpus and plan.json) at 15bdbc39.",
+  "source": "From gethamster/media scene-engine/supabuild/seed at 15bdbc39: the corpus copied verbatim; this plan reduced to the file ids and paths and each step's order, added files, and decide action, operationId and rationale.",
   "files": {
     "01": {
       "id": "7e55e7a0-5eed-4000-8000-000000000101",

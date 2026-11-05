@@ -188,11 +188,12 @@ const callTool = (token, name, args) => rpc(token, 'tools/call', { name, argumen
 
 // ---------- Seed: the Tessera team's knowledge, as published by its agents and decided by a person ----------
 
-// The media repo's Tessera corpus and plan, copied verbatim into tessera/ (the plan gains a `source` pin): 36 documents
-// (decisions, scopes, methods, lessons, features, notes) with their own titles, links and lengths, published step by
-// step, then accepted, rejected, superseded and retired by a person in plan order with each decision's own note. Ids
-// come from the plan, so cells name documents by their plan key. Two files the plan marks `draft` are published at
-// their final content, without the draft revision; re-copy both directories when the media corpus changes.
+// The media repo's Tessera corpus, copied verbatim into tessera/, and its plan reduced to what seeding needs (file ids
+// and paths, each step's added files, and each decision's action, operationId and note; `source` names the commit):
+// 36 documents (decisions, scopes, methods, lessons, features, notes) with their own titles, links and lengths,
+// published step by step, then accepted, rejected, superseded and retired by a person in plan order. Ids come from the
+// plan, so cells name documents by their plan key. Two files the plan marks `draft` are published at their final
+// content, without the draft revision; re-copy the corpus and re-derive the plan when the media corpus changes.
 const tesseraRoot = fileURLToPath(new URL('./tessera/', import.meta.url));
 const TESSERA = JSON.parse(await readFile(join(tesseraRoot, 'plan.json'), 'utf8'));
 const doc = key => TESSERA.files[key].id;
@@ -505,6 +506,9 @@ async function runCell(browser, cell) {
     check(facts.dark === (cell.theme === 'dark'), `theme ${cell.theme} not applied`);
     check(facts.text.trim().length > 0, 'empty card');
     if (cell.expectText) check(cell.expectText.test(facts.text), `missing ${cell.expectText}`);
+    for (const name of cell.actions ?? []) {
+      check(await frame.locator('[data-actions]').getByRole('button', { name, exact: true }).count() === 1, `no ${name} in the action row`);
+    }
     if (mode === 'inline') {
       check(!facts.nestedScroll.length, `nested scroll: ${facts.nestedScroll.join(', ')}`);
       check(facts.actionCount <= 2, `${facts.actionCount} inline actions`);
@@ -576,8 +580,8 @@ function cells({ threadId, haveWorking, live }) {
     ] },
     // ≤ 2 primary actions: a decidable proposal spends them on Accept and Reject; Expand is apart.
     { variant: 'proposal', kind: 'decision', tool: 'show_decision', args: { document_id: doc('21') }, states: [
-      { state: 'inline', expectText: /Hold EU-Frankfurt at the 25% step/, expand: 'Expand' },
-      { state: 'fullscreen', mode: 'fullscreen', expectText: /What it costs/ },
+      { state: 'inline', expectText: /Hold EU-Frankfurt at the 25% step/, expand: 'Expand', actions: ['Accept', 'Reject'] },
+      { state: 'fullscreen', mode: 'fullscreen', expectText: /What it costs/, actions: ['Accept', 'Reject'] },
     ] },
     // A proposed scope through the decision card's layout.
     { variant: 'scope', kind: 'decision', tool: 'show_decision', args: { document_id: doc('10') }, states: [
