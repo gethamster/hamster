@@ -173,18 +173,34 @@ fn select_stable_release(scope: &str, bytes: &[u8]) -> Result<Option<String>> {
 }
 
 impl Storage for GithubStorage {
-    fn fetch_tracks(&self, _configured: &str, limit: u64, output: &mut dyn Write) -> Result<bool> {
+    fn fetch_tracks(&self, configured: &str, limit: u64, output: &mut dyn Write) -> Result<bool> {
+        if super::model::public_object(configured).is_ok() {
+            return super::source::public_download(
+                &super::model::channel_object(configured, "tracks")?,
+                limit,
+                output,
+            );
+        }
         self.fetch_tracks_with(limit, output, &mut stream_command)
     }
-    fn channel_manifest_uri(&self, _configured: &str) -> Result<String> {
+    fn channel_manifest_uri(&self, configured: &str) -> Result<String> {
+        if super::model::public_object(configured).is_ok() {
+            return Ok(configured.into());
+        }
         self.immutable_manifest_uri(&self.latest_release()?, "")
     }
 
     fn fetch_uri(&self, uri: &str, limit: u64, output: &mut dyn Write) -> Result<bool> {
+        if super::model::public_object(uri).is_ok() {
+            return super::source::public_download(uri, limit, output);
+        }
         self.fetch_uri_with(uri, limit, output, &mut stream_command)
     }
 
-    fn immutable_manifest_uri(&self, release: &str, _configured: &str) -> Result<String> {
+    fn immutable_manifest_uri(&self, release: &str, configured: &str) -> Result<String> {
+        if super::model::public_object(configured).is_ok() {
+            return super::compose::immutable_manifest(release, configured);
+        }
         ensure!(identifier(release), "invalid immutable release identity");
         Ok(format!(
             "https://github.com/gethamster/system/releases/download/{release}/system-update-{}-darwin-arm64.json",

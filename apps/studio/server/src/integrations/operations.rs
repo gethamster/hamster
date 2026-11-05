@@ -109,3 +109,18 @@ pub async fn frozen_request(
     }
     Ok(None)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_uncertain_delivery_blocks_the_next_message() {
+        assert_eq!(
+            outcome(&Err(AppError::Unavailable("lost".into()))).0,
+            "unknown"
+        );
+        // A not-ready agent or route guarantees that nothing was delivered.
+        assert_eq!(outcome(&Err(AppError::AgentSessionStarting)).0, "rejected");
+    }
+}

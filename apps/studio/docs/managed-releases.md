@@ -6,7 +6,7 @@ and save the source-controlled recipe path, platform, and required checks. The
 first save creates Releases configuration from that selected source. Existing
 configured projects retain their source binding and optimistic revision checks.
 **Build and publish** uses either an installation-configured artifact destination
-or a source-controlled publication function. Installation **Updates** stays separate.
+or a source-controlled publication function. Instance **Updates** stays separate.
 
 ## Private service connection
 

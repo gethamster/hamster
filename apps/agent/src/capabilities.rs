@@ -189,8 +189,10 @@ where
                     }
                 }
                 .await;
-                run.map(ToolOutcome::from)
-                    .map_err(|error| adam::ToolError::message(error.to_string()))
+                // Coding transcripts, validation logs and file reads can carry
+                // credential placeholders; the model must never receive one.
+                run.map(|result| ToolOutcome::from(crate::redaction::value(result)))
+                    .map_err(crate::redaction::error)
             })
         }),
     ))

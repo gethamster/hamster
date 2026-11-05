@@ -38,6 +38,7 @@ if [[ "${1:-}" != --web ]]; then
   cargo clippy --manifest-path server/Cargo.toml --workspace --all-targets --locked -- -D warnings
   cargo test --manifest-path server/Cargo.toml --workspace --locked
   (cd scripts && python3 -m unittest migrations_test)
+  bash scripts/our_git_entry_test.sh
 fi
 npm --prefix web ci --no-audit --no-fund
 npm --prefix web test
