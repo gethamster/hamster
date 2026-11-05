@@ -208,7 +208,11 @@ impl Remote {
         let pump = tokio::spawn(async move {
             let result: Result<()> = async {
                 while let Some(event) = stream.message().await.map_err(|status| {
-                    anyhow::anyhow!("OpenShell execution stream returned {}", status.code())
+                    anyhow::anyhow!(
+                        "OpenShell execution stream returned {}: {}",
+                        status.code(),
+                        status.message().chars().take(300).collect::<String>()
+                    )
                 })? {
                     if let Some(wire::event::Payload::Exit(exit)) = &event.payload
                         && exit.exit_code == 125
