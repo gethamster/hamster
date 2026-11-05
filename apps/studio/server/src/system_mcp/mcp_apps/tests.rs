@@ -137,8 +137,8 @@ fn chatgpt_instructions_route_in_the_preview() {
 
 #[test]
 fn resource_meta_and_shell() {
-    let listed = serde_json::to_value(resource("https://acme.example")).unwrap();
-    let read = serde_json::to_value(contents("https://acme.example")).unwrap();
+    let listed = serde_json::to_value(resource("https://acme.example", true)).unwrap();
+    let read = serde_json::to_value(contents("https://acme.example", true)).unwrap();
     assert_eq!(listed["mimeType"], "text/html;profile=mcp-app");
     assert_eq!(read["mimeType"], listed["mimeType"]);
     assert_eq!(listed["uri"], *VIEW_URI);
@@ -158,7 +158,18 @@ fn resource_meta_and_shell() {
     assert_eq!(meta["ui"]["prefersBorder"], true);
     assert_eq!(meta["openai/ui"]["preferredDisplayMode"], "inline");
 
-    let local = serde_json::to_value(resource("http://localhost:18420")).unwrap()["_meta"].clone();
+    let other = serde_json::to_value(resource("https://acme.example", false)).unwrap();
+    let other_read = serde_json::to_value(contents("https://acme.example", false)).unwrap();
+    assert_eq!(other["_meta"], other_read["_meta"]);
+    assert!(other["_meta"]["ui"].get("domain").is_none());
+    assert!(other["_meta"].get("openai/widgetDomain").is_none());
+    assert_eq!(
+        other["_meta"]["ui"]["csp"]["resourceDomains"],
+        json!(["https://acme.example"])
+    );
+
+    let local =
+        serde_json::to_value(resource("http://localhost:18420", true)).unwrap()["_meta"].clone();
     assert!(local["ui"].get("domain").is_none());
     assert!(local.get("openai/widgetDomain").is_none());
 
@@ -294,6 +305,14 @@ fn a_capture_is_one_keyed_ask_for_its_wording() {
     ] {
         assert!(message.contains(part), "{part:?} in {message}");
     }
+    // Every host gets the same ask, and the same words for who decides.
+    assert!(
+        message.starts_with("Record this decision from this conversation as proposed knowledge.")
+            && message.contains(people_decide!())
+            && !message.contains("ChatGPT"),
+        "{message}"
+    );
+    assert!(Card::Capture.description().contains(people_decide!()));
     let intent = routed(&translated(
         Card::Capture,
         json!({"kind":"intent","title":"T","statement":"S"}),
@@ -334,7 +353,8 @@ fn doc(title: &str, standing: &str) -> Value {
 }
 
 fn card_of(card: Card, arguments: Value, content: Value) -> Value {
-    let result = translated(card, arguments).card(card, content, "https://studio.example", PROJECT);
+    let result =
+        translated(card, arguments).card(card, content, "https://studio.example", PROJECT, false);
     conforms(card, &result).unwrap_or_else(|error| panic!("{error} in {result}"));
     result
 }
@@ -456,15 +476,204 @@ fn card_results_follow_the_contract() {
     );
 }
 
+/// A decision's receipt and its refusal both fit `decide_proposal`'s own outputSchema, which
+/// a host or view checks a tool call result against. A refusal is an outcome, not an error;
+/// only a server fault is `isError`.
+#[test]
+fn decide_results_fit_their_output_schema() {
+    let tool = serde_json::to_value(decide_definition()).unwrap();
+    let validator = jsonschema::validator_for(&tool["outputSchema"]).unwrap();
+    let fits = |result: &Value| {
+        let issues: Vec<String> = validator
+            .iter_errors(&result["structuredContent"])
+            .map(|e| e.to_string())
+            .collect();
+        assert!(issues.is_empty(), "{issues:?} in {result}");
+    };
+    let studio = "https://studio.example/#knowledge";
+    for revision in [json!(Uuid::new_v4()), Value::Null] {
+        let receipt = json!({"fileId": Uuid::new_v4(), "action": "accept", "reviewedRevision": Uuid::new_v4(), "revision": revision, "replayed": false});
+        let decided = decided(Ok(receipt), studio);
+        assert_eq!(decided["isError"], false, "{decided}");
+        fits(&decided);
+    }
+    for refusal in [
+        crate::error::AppError::Forbidden,
+        crate::error::AppError::Conflict("Only a proposed record can be decided.".into()),
+        crate::error::AppError::NotFound,
+    ] {
+        let refused = decided(Err(refusal), studio);
+        assert_eq!(refused["isError"], false, "{refused}");
+        fits(&refused);
+    }
+    let fault = decided(
+        Err(crate::error::AppError::Unavailable("storage".into())),
+        studio,
+    );
+    assert_eq!(fault["isError"], true, "{fault}");
+    fits(&fault);
+    let invalid = decide_request(&json!({"action": "accept"})).unwrap_err();
+    assert_eq!(invalid["isError"], false, "{invalid}");
+    fits(&invalid);
+}
+
+/// The decision results the card's web tests read, rebuilt from `decided`: a change here
+/// fails until `web/src/mcp-apps-decide-fixtures.json` matches it.
+#[test]
+fn decide_fixtures_match_decided() {
+    use crate::error::AppError;
+    let studio = "https://studio.example/#knowledge&project=11111111-1111-4111-8111-111111111111";
+    let receipt = json!({"fileId": "22222222-2222-4222-8222-222222222222", "action": "accept", "reviewedRevision": "33333333-3333-4333-8333-333333333333", "revision": "44444444-4444-4444-8444-444444444444", "replayed": false});
+    let conflict = "Only a proposed record can be decided; author a new proposal instead.";
+    let unavailable = "Knowledge object storage configuration failed.";
+    let built = json!({
+        "accepted": decided(Ok(receipt), studio),
+        "forbidden": decided(Err(AppError::Forbidden), studio),
+        "conflict": decided(Err(AppError::Conflict(conflict.into())), studio),
+        "not_found": decided(Err(AppError::NotFound), studio),
+        "unavailable": decided(Err(AppError::Unavailable(unavailable.into())), studio),
+        "invalid_input": decide_request(&json!({"action": "accept"})).unwrap_err(),
+    });
+    let committed: Value = serde_json::from_str(include_str!(
+        "../../../../web/src/mcp-apps-decide-fixtures.json"
+    ))
+    .unwrap();
+    assert_eq!(committed, built, "the fixtures should be:\n{built:#}");
+}
+
+#[test]
+fn decide_proposal_is_app_only() {
+    let tool = serde_json::to_value(decide_definition()).unwrap();
+    assert_eq!(tool["name"], DECIDE);
+    assert_eq!(
+        tool["_meta"],
+        json!({"ui": {"resourceUri": *VIEW_URI, "visibility": ["app"]}}),
+        "no openai/ui, openai/toolInvocation or openai/outputTemplate"
+    );
+    let input = &tool["inputSchema"];
+    assert_eq!(input["additionalProperties"], false);
+    for field in ["document_id", "revision", "operation_id"] {
+        assert_eq!(input["properties"][field]["format"], "uuid", "{field}");
+    }
+    assert_eq!(
+        input["required"],
+        json!(["document_id", "revision", "action", "operation_id"])
+    );
+    let hints = &tool["annotations"];
+    assert_eq!(
+        (
+            &hints["readOnlyHint"],
+            &hints["destructiveHint"],
+            &hints["idempotentHint"],
+            &hints["openWorldHint"]
+        ),
+        (&json!(false), &json!(false), &json!(true), &json!(false))
+    );
+    let model_text = [
+        crate::system_mcp::server::INSTRUCTIONS,
+        ROUTING,
+        tools::ONTOLOGY,
+    ]
+    .into_iter()
+    .chain(Card::ALL.into_iter().map(Card::description));
+    for text in model_text {
+        assert!(!text.contains(DECIDE), "{text}");
+    }
+    let id = Uuid::new_v4();
+    let (operation, decide) = decide_request(
+        &json!({"document_id":id,"revision":id,"action":"reject","operation_id":id}),
+    )
+    .unwrap_or_else(|refusal| panic!("{refusal}"));
+    assert_eq!((operation, decide.action.as_str()), (id, "reject"));
+    for refused in [
+        json!({"document_id":id,"revision":id,"action":"retire","operation_id":id}),
+        json!({"document_id":id,"revision":id,"action":"accept","operation_id":"x"}),
+        json!({"document_id":id,"revision":id,"action":"accept","operation_id":id,"extra":1}),
+    ] {
+        let Err(refusal) = decide_request(&refused) else {
+            panic!("{refused}");
+        };
+        assert_eq!(
+            refusal["structuredContent"]["error"]["code"], "invalid_input",
+            "{refused}"
+        );
+    }
+}
+
+/// Every card's result carries its structured content as text, so a host that renders no
+/// card still gives the model the Studio link.
+#[test]
+fn every_card_result_carries_its_text_and_studio_url() {
+    let id = Uuid::new_v4();
+    let samples = [
+        (
+            Card::OpenDecisions,
+            json!({}),
+            json!({"revision":null,"documents":[doc("A","proposed")]}),
+        ),
+        (
+            Card::FindDecisions,
+            json!({"query":"a"}),
+            json!({"revision":"r","results":[]}),
+        ),
+        (
+            Card::ShowDecision,
+            json!({"document_id":id}),
+            json!({"revision":"r","document":{"id":id,"path":"scopes/a.md","type":"scope","title":"A","standing":"proposed","content":"# A","rationale":null,"studioUrl":"https://studio.example/#x"},"links":{"outgoing":[],"backlinks":[]},"untrusted":["document"]}),
+        ),
+        (
+            Card::Capture,
+            json!({"kind":"intent","title":"T","statement":"S"}),
+            json!({"invocationId":id,"createdAt":"2026-11-04T00:00:00.000Z","status":"working"}),
+        ),
+        (
+            Card::ShowThread,
+            json!({"thread_id":id}),
+            json!({"threadId":id,"title":null,"attention":null,"questions":[],"deliveries":[],"studioUrl":"https://studio.example/#thread=x"}),
+        ),
+        (Card::ShowThread, json!({}), json!([])),
+        (
+            Card::GetGuidance,
+            json!({"request":"A"}),
+            json!({"applicableDecisions":[],"method":[],"openProposals":[],"openQuestions":[],"selection":{}}),
+        ),
+    ];
+    for (card, arguments, content) in samples {
+        let result = card_of(card, arguments, content);
+        let text: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap())
+            .unwrap_or_else(|error| panic!("{}: {error}", card.name()));
+        assert_eq!(text, result["structuredContent"], "{}", card.name());
+        assert!(text.to_string().contains("studioUrl"), "{}", card.name());
+    }
+}
+
 async fn chatgpt_state() -> anyhow::Result<AppState> {
+    let client = |client_id: &str, provider: &str, redirect: &str| agent_access::OAuthClient {
+        client_id: client_id.into(),
+        name: client_id.into(),
+        provider: provider.into(),
+        redirect_uris: vec![redirect.into()],
+    };
     state_with(
         "/nonexistent".as_ref(),
-        vec![agent_access::OAuthClient {
-            client_id: "chatgpt-fixture".into(),
-            name: "ChatGPT".into(),
-            provider: "openai".into(),
-            redirect_uris: vec![agent_access::CHATGPT_REDIRECT_URI.into()],
-        }],
+        vec![
+            client(
+                "chatgpt-fixture",
+                "openai",
+                agent_access::CHATGPT_REDIRECT_URI,
+            ),
+            client(
+                "claude-fixture",
+                "claude",
+                agent_access::CLAUDE_REDIRECT_URI,
+            ),
+            client(
+                "claude-unpinned",
+                "claude",
+                "https://attacker.example/callback",
+            ),
+            client("codex-fixture", "openai", "http://127.0.0.1:1455/callback"),
+        ],
     )
     .await
 }
@@ -491,20 +700,21 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
     let chatgpt = || grant_for("chatgpt-fixture");
     let listed = rpc(chatgpt(), "tools/list", json!({})).await?;
     let listed = listed["result"]["tools"].as_array().unwrap().clone();
-    assert_eq!(listed.len(), 12);
+    assert_eq!(listed.len(), 13);
     assert_eq!(
-        listed[6..],
+        listed[6..12],
         tools_json()[..],
         "the SDK passes every card field through"
     );
+    assert_eq!(listed[12], serde_json::to_value(decide_definition())?);
     let resources = rpc(chatgpt(), "resources/list", json!({})).await?;
     let resources = resources["result"]["resources"].as_array().unwrap().clone();
     assert_eq!(resources.len(), 2);
-    assert_eq!(resources[1], serde_json::to_value(resource(ORIGIN))?);
+    assert_eq!(resources[1], serde_json::to_value(resource(ORIGIN, true))?);
     let read = rpc(chatgpt(), "resources/read", view.clone()).await?;
     assert_eq!(
         read["result"]["contents"][0],
-        serde_json::to_value(contents(ORIGIN))?,
+        serde_json::to_value(contents(ORIGIN, true))?,
         "{read}"
     );
     let handshake = rpc(chatgpt(), "initialize", initialize.clone()).await?;
@@ -522,6 +732,62 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
         invalid["result"]["structuredContent"]["error"]["code"],
         "invalid_input"
     );
+    let decide = call_as(
+        state.clone(),
+        chatgpt(),
+        None,
+        DECIDE,
+        json!({"action":"accept"}),
+    )
+    .await?;
+    assert_eq!(
+        decide["result"]["structuredContent"]["error"]["code"], "invalid_input",
+        "{decide}"
+    );
+
+    let claude = || grant_for("claude-fixture");
+    let listed = rpc(claude(), "tools/list", json!({})).await?;
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names.len(), 13, "{listed}");
+    assert!(names.contains(&DECIDE), "{listed}");
+    let handshake = rpc(claude(), "initialize", initialize.clone()).await?;
+    assert_eq!(
+        handshake["result"]["instructions"],
+        instructions(),
+        "a pinned card host gets the routing paragraph, so its model doesn't restate a card"
+    );
+    let read = rpc(claude(), "resources/read", view.clone()).await?;
+    let read = &read["result"]["contents"][0];
+    assert_eq!(read, &serde_json::to_value(contents(ORIGIN, false))?);
+    assert!(read["_meta"]["ui"].get("domain").is_none(), "{read}");
+
+    for (client, kind) in [("claude-unpinned", "Claude"), ("codex-fixture", "Codex")] {
+        let listed = rpc(grant_for(client), "tools/list", json!({})).await?;
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 12, "{kind}: cards, never decide");
+        assert!(tools.iter().all(|tool| tool["name"] != DECIDE), "{kind}");
+        let handshake = rpc(grant_for(client), "initialize", initialize.clone()).await?;
+        assert_eq!(
+            handshake["result"]["instructions"],
+            crate::system_mcp::server::INSTRUCTIONS,
+            "{kind}: no routing paragraph"
+        );
+        let decide = call_as(
+            state.clone(),
+            grant_for(client),
+            None,
+            DECIDE,
+            json!({"action":"accept"}),
+        )
+        .await?;
+        assert_eq!(decide["error"]["code"], -32602, "{kind}: {decide}");
+        assert_eq!(decide["error"]["message"], tools::unknown_tool(DECIDE));
+    }
 
     let other = || grant_for("claude-code");
     let listed = rpc(other(), "tools/list", json!({})).await?;
@@ -531,7 +797,7 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
         resources["result"]["resources"].as_array().unwrap().len(),
         1
     );
-    let handshake = rpc(other(), "initialize", initialize).await?;
+    let handshake = rpc(other(), "initialize", initialize.clone()).await?;
     assert_eq!(
         handshake["result"]["instructions"],
         crate::system_mcp::server::INSTRUCTIONS
@@ -544,6 +810,8 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
     );
     let read = rpc(other(), "resources/read", view).await?;
     assert_eq!(read["error"]["code"], -32002, "{read}");
+    let decide = call_as(state.clone(), other(), None, DECIDE, json!({})).await?;
+    assert_eq!(decide["error"]["code"], -32602, "{decide}");
 
     let discover = |grant: Grant| {
         let body = serde_json::from_str::<Value>(&format!(
@@ -599,6 +867,13 @@ async fn a_failed_classification_is_retryable_for_cards() -> anyhow::Result<()> 
     assert_eq!(
         (&error["code"], &error["retryable"]),
         (&json!("unavailable"), &json!(true))
+    );
+    let decide = call_as(state.clone(), grant(), None, DECIDE, json!({})).await?;
+    let error = &decide["result"]["structuredContent"]["error"];
+    assert_eq!(
+        (&error["code"], &error["retryable"]),
+        (&json!("unavailable"), &json!(true)),
+        "{decide}"
     );
     let read = rpc("resources/read", json!({"uri": *VIEW_URI})).await?;
     assert_eq!(
@@ -903,5 +1178,260 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(keys[0], keys[1], "the same wording is the same ask");
     assert_ne!(keys[0], keys[2], "a new wording is a new ask");
     assert!(keys.iter().flatten().all(|key| key.starts_with("capture-")));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_card_decides_as_the_member() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_card_decide", card_decides).await
+}
+
+async fn card_decides(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let state = events::tests::state_for(pool.clone()).await?;
+    let (owner, editor) = (Uuid::new_v4(), Uuid::new_v4());
+    let project = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    for (user, name) in [(owner, "Owner"), (editor, "Editor")] {
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+            .bind(user)
+            .bind(name)
+            .execute(&mut *tx)
+            .await?;
+    }
+    let org = state.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')")
+        .bind(org)
+        .bind(editor)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Cards','cards')")
+        .bind(project)
+        .bind(org)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(project).bind(org).bind(owner).execute(&mut *tx).await?;
+    state
+        .authz
+        .grant_participant_role_in_tx(&mut tx, org, project, owner, editor, "Editor")
+        .await?;
+    let mut grants = Vec::new();
+    for user in [owner, editor] {
+        let grant = Grant {
+            id: Uuid::new_v4(),
+            actor_id: user,
+            org_id: org,
+            project_id: project,
+            client_id: "other".into(),
+        };
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Cards',$5,now()+interval '1 hour')")
+            .bind(grant.id).bind(user).bind(org).bind(project).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
+        grants.push(grant);
+    }
+    tx.commit().await?;
+    let client = format!("dcr_{}", "d".repeat(43));
+    let mut editor = grants.pop().unwrap();
+    let mut owner = grants.pop().unwrap();
+    as_chatgpt(&pool, &mut owner, &client).await?;
+    as_chatgpt(&pool, &mut editor, &client).await?;
+    let call = |grant: &Grant, name: &'static str, arguments: Value| {
+        let (state, grant) = (state.clone(), grant.clone());
+        async move {
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            let response = call_as(state, grant, Some(guard), name, arguments).await?;
+            anyhow::Ok(response["result"].clone())
+        }
+    };
+    let scope = |title: &str| {
+        format!(
+            "---\ntype: scope\ntitle: {title:?}\nsupabuild:\n  status: proposed\n---\n# {title}\n\n## In scope\n\nCSV export.\n"
+        )
+    };
+    let (accepted, refused) = (Uuid::new_v4(), Uuid::new_v4());
+    let guard = agent_access::operation_guard(&state, owner.id).await?;
+    external_agents::perform(
+        &state,
+        guard,
+        &owner,
+        "knowledge.publish",
+        &json!({"operationId":"card-decide-seed","expectedRevision":null,"files":[
+            {"id":accepted,"path":"scopes/csv-export.md","content":scope("CSV export")},
+            {"id":refused,"path":"scopes/rate-limits.md","content":scope("Rate limits")},
+        ]}),
+    )
+    .await?;
+
+    // A proposed scope renders as a decision card the owner may decide.
+    let shown = call(&owner, "show_decision", json!({"document_id":accepted})).await?;
+    assert_eq!(shown["isError"], false, "{shown}");
+    conforms(Card::ShowDecision, &shown).unwrap_or_else(|error| panic!("{error} in {shown}"));
+    assert_eq!(shown["_meta"][CARD_META]["kind"], "decision");
+    assert_eq!(shown["structuredContent"]["document"]["type"], "scope");
+    assert_eq!(shown["structuredContent"]["canDecide"], true, "{shown}");
+    let revision = shown["structuredContent"]["revision"].clone();
+
+    let operation = Uuid::new_v4();
+    let accept = json!({"document_id":accepted,"revision":revision,"action":"accept","operation_id":operation});
+    let decided = call(&owner, DECIDE, accept.clone()).await?;
+    assert_eq!(decided["isError"], false, "{decided}");
+    assert!(decided.get("_meta").is_none(), "{decided}");
+    let receipt = &decided["structuredContent"];
+    let mcp_app = Channel::McpApp.as_str();
+    assert_eq!(
+        (
+            &receipt["channel"],
+            &receipt["replayed"],
+            &receipt["action"]
+        ),
+        (&json!(mcp_app), &json!(false), &json!("accept"))
+    );
+    assert_eq!(
+        receipt["studioUrl"],
+        links::knowledge_page(state.config.origin(), project)
+    );
+    let reread = call(&owner, "show_decision", json!({"document_id":accepted})).await?;
+    let document = &reread["structuredContent"]["document"];
+    assert_eq!(document["standing"], "accepted", "{reread}");
+    assert!(
+        document["content"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("decided_via: {mcp_app}")),
+        "{document}"
+    );
+    assert_eq!(reread["structuredContent"]["canDecide"], false);
+    let channel: Option<String> = sqlx::query_scalar(
+        "SELECT channel FROM knowledge_file_acceptances WHERE project_id=$1 AND file_id=$2",
+    )
+    .bind(project)
+    .bind(accepted)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(channel.as_deref(), Some(mcp_app));
+    let receipts = crate::knowledge_files::acceptance::receipts(&state, project, accepted).await?;
+    assert_eq!(receipts[0]["channel"], mcp_app, "{receipts}");
+
+    // The same click again is the same decision.
+    let replayed = call(&owner, DECIDE, accept).await?;
+    assert_eq!(
+        replayed["structuredContent"]["replayed"], true,
+        "{replayed}"
+    );
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM knowledge_file_acceptances WHERE project_id=$1 AND file_id=$2",
+    )
+    .bind(project)
+    .bind(accepted)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(rows, 1);
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'operation'=$1 AND data->>'operationId'=$2",
+    )
+    .bind(DECIDE_AUDIT)
+    .bind(format!("{DECIDE_KEY_PREFIX}{operation}"))
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(audited, 2, "each call is audited");
+
+    // The column takes exactly the channels the code writes, and refuses a receipt without one.
+    let reviewed: Uuid = serde_json::from_value(revision)?;
+    let insert = |channel: Option<&'static str>| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query("INSERT INTO knowledge_file_acceptances(id,project_id,thread_id,file_id,revision,previous_revision,applicability,actor_id,operation_id,action,result_revision,rationale,superseded,channel) VALUES($1,$2,NULL,$3,$4,NULL,'',$5,$6,'accept',NULL,'','[]',$7)")
+                .bind(Uuid::new_v4()).bind(project).bind(accepted).bind(reviewed).bind(owner.actor_id)
+                .bind(Uuid::new_v4().to_string()).bind(channel).execute(&pool).await
+        }
+    };
+    for channel in Channel::ALL {
+        insert(Some(channel.as_str())).await?;
+    }
+    assert!(insert(None).await.is_err());
+    assert!(insert(Some("other")).await.is_err());
+
+    // A member without approve sees no decision on the card, and a decision is refused.
+    let shown = call(&editor, "show_decision", json!({"document_id":refused})).await?;
+    assert_eq!(shown["structuredContent"]["canDecide"], false, "{shown}");
+    let denied = call(
+        &editor,
+        DECIDE,
+        json!({"document_id":refused,"revision":shown["structuredContent"]["revision"],"action":"reject","operation_id":Uuid::new_v4()}),
+    )
+    .await?;
+    assert_eq!(
+        denied["isError"], false,
+        "a refusal is the card's outcome: {denied}"
+    );
+    assert_eq!(denied["structuredContent"]["error"]["code"], "forbidden");
+    assert!(
+        denied["structuredContent"]["error"]["recovery"]
+            .as_str()
+            .unwrap()
+            .contains(&links::knowledge_page(state.config.origin(), project))
+    );
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM knowledge_file_acceptances WHERE project_id=$1 AND file_id=$2",
+    )
+    .bind(project)
+    .bind(refused)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(rows, 0);
+
+    // A guest, even with a role on the project, has no approve there: the card offers no
+    // decision, a forced one is refused, and nothing is recorded.
+    let guest_user = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Guest')")
+        .bind(guest_user)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'guest')")
+        .bind(owner.org_id)
+        .bind(guest_user)
+        .execute(&mut *tx)
+        .await?;
+    state
+        .authz
+        .grant_participant_role_in_tx(
+            &mut tx,
+            owner.org_id,
+            project,
+            owner.actor_id,
+            guest_user,
+            "Reviewer",
+        )
+        .await?;
+    let mut guest = Grant {
+        id: Uuid::new_v4(),
+        actor_id: guest_user,
+        org_id: owner.org_id,
+        project_id: project,
+        client_id: "other".into(),
+    };
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Cards',$5,now()+interval '1 hour')")
+        .bind(guest.id).bind(guest_user).bind(owner.org_id).bind(project).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
+    tx.commit().await?;
+    as_chatgpt(&pool, &mut guest, &client).await?;
+    let forced = call(
+        &guest,
+        DECIDE,
+        json!({"document_id":refused,"revision":shown["structuredContent"]["revision"],"action":"accept","operation_id":Uuid::new_v4()}),
+    )
+    .await?;
+    assert_eq!(
+        forced["structuredContent"]["error"]["code"], "forbidden",
+        "a guest cannot decide: {forced}"
+    );
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM knowledge_file_acceptances WHERE project_id=$1 AND file_id=$2",
+    )
+    .bind(project)
+    .bind(refused)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(rows, 0, "a guest's refused decision records nothing");
     Ok(())
 }

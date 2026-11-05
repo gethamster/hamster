@@ -1,0 +1,110 @@
+{
+  "accepted": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"action\":\"accept\",\"channel\":\"mcp-app\",\"documentId\":\"22222222-2222-4222-8222-222222222222\",\"replayed\":false,\"reviewedRevision\":\"33333333-3333-4333-8333-333333333333\",\"revision\":\"44444444-4444-4444-8444-444444444444\",\"studioUrl\":\"https://studio.example/#knowledge&project=11111111-1111-4111-8111-111111111111\"}"
+      }
+    ],
+    "structuredContent": {
+      "documentId": "22222222-2222-4222-8222-222222222222",
+      "action": "accept",
+      "reviewedRevision": "33333333-3333-4333-8333-333333333333",
+      "revision": "44444444-4444-4444-8444-444444444444",
+      "replayed": false,
+      "channel": "mcp-app",
+      "studioUrl": "https://studio.example/#knowledge&project=11111111-1111-4111-8111-111111111111"
+    },
+    "isError": false
+  },
+  "forbidden": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"error\":{\"code\":\"forbidden\",\"message\":\"You do not have access to this action.\",\"recovery\":\"You need approve permission on this project to decide. Open it in Studio: https://studio.example/#knowledge&project=11111111-1111-4111-8111-111111111111\",\"retryable\":false,\"status\":403}}"
+      }
+    ],
+    "structuredContent": {
+      "error": {
+        "code": "forbidden",
+        "status": 403,
+        "message": "You do not have access to this action.",
+        "retryable": false,
+        "recovery": "You need approve permission on this project to decide. Open it in Studio: https://studio.example/#knowledge&project=11111111-1111-4111-8111-111111111111"
+      }
+    },
+    "isError": false
+  },
+  "conflict": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"error\":{\"code\":\"conflict\",\"message\":\"Only a proposed record can be decided; author a new proposal instead.\",\"recovery\":\"It was already decided or changed. Open it in Studio: https://studio.example/#knowledge&project=11111111-1111-4111-8111-111111111111\",\"retryable\":false,\"status\":409}}"
+      }
+    ],
+    "structuredContent": {
+      "error": {
+        "code": "conflict",
+        "status": 409,
+        "message": "Only a proposed record can be decided; author a new proposal instead.",
+        "retryable": false,
+        "recovery": "It was already decided or changed. Open it in Studio: https://studio.example/#knowledge&project=11111111-1111-4111-8111-111111111111"
+      }
+    },
+    "isError": false
+  },
+  "not_found": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"error\":{\"code\":\"not_found\",\"message\":\"The requested item was not found.\",\"recovery\":\"It was already decided or changed. Open it in Studio: https://studio.example/#knowledge&project=11111111-1111-4111-8111-111111111111\",\"retryable\":false,\"status\":404}}"
+      }
+    ],
+    "structuredContent": {
+      "error": {
+        "code": "not_found",
+        "status": 404,
+        "message": "The requested item was not found.",
+        "retryable": false,
+        "recovery": "It was already decided or changed. Open it in Studio: https://studio.example/#knowledge&project=11111111-1111-4111-8111-111111111111"
+      }
+    },
+    "isError": false
+  },
+  "unavailable": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"error\":{\"code\":\"unavailable\",\"message\":\"Knowledge object storage configuration failed.\",\"recovery\":\"Nothing was decided. Try again, or decide in Studio: https://studio.example/#knowledge&project=11111111-1111-4111-8111-111111111111\",\"retryable\":true,\"status\":503}}"
+      }
+    ],
+    "structuredContent": {
+      "error": {
+        "code": "unavailable",
+        "status": 503,
+        "message": "Knowledge object storage configuration failed.",
+        "retryable": true,
+        "recovery": "Nothing was decided. Try again, or decide in Studio: https://studio.example/#knowledge&project=11111111-1111-4111-8111-111111111111"
+      }
+    },
+    "isError": true
+  },
+  "invalid_input": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"error\":{\"code\":\"invalid_input\",\"message\":\"Invalid arguments for decide_proposal: \\\"document_id\\\" is a required property; \\\"revision\\\" is a required property; \\\"operation_id\\\" is a required property\",\"recovery\":\"Correct what the message names and call again.\",\"retryable\":false,\"status\":400}}"
+      }
+    ],
+    "structuredContent": {
+      "error": {
+        "code": "invalid_input",
+        "status": 400,
+        "message": "Invalid arguments for decide_proposal: \"document_id\" is a required property; \"revision\" is a required property; \"operation_id\" is a required property",
+        "retryable": false,
+        "recovery": "Correct what the message names and call again."
+      }
+    },
+    "isError": false
+  }
+}

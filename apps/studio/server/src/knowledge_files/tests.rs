@@ -274,6 +274,47 @@ fn agents_cannot_claim_or_alter_decided_records() {
     lifecycle_guard(&base, &[same, proposal]).expect("replacement proposals are allowed");
 }
 
+#[test]
+fn an_agent_proposal_cannot_plant_a_decision() {
+    let planted = File {
+        id: Uuid::new_v4(),
+        path: "decisions/p.md".into(),
+        content: "---\ntype: Decision\ncustom: keep\nsupabuild:\n  status: proposed\n  decided_via: mcp-app\n  decided_by: forged\n  decision_note: forged\n---\nShip it.\n".into(),
+    };
+    let stripped = strip_decision(&[], planted.clone()).unwrap();
+    let parsed = okf::parse(&stripped.content).unwrap();
+    assert_eq!(parsed.status, Some(okf::Status::Proposed));
+    assert!(
+        stripped.content.contains("custom: keep")
+            && stripped.content.ends_with("---\nShip it.\n")
+            && !stripped.content.contains("decided_")
+            && !stripped.content.contains("decision_note"),
+        "{}",
+        stripped.content
+    );
+    lifecycle_guard(&[], &[stripped]).expect("it is still a proposal");
+    let plain = File {
+        content: "---\ntype: Decision\nsupabuild:\n  status: proposed\n---\nShip it.\n".into(),
+        ..planted.clone()
+    };
+    assert_eq!(
+        strip_decision(&[], plain.clone()).unwrap().content,
+        plain.content,
+        "a file with nothing to drop keeps its exact bytes"
+    );
+    let base = vec![(
+        planted.id,
+        planted.path.clone(),
+        planted.content.clone(),
+        object(),
+    )];
+    assert_eq!(
+        strip_decision(&base, planted.clone()).unwrap().content,
+        planted.content,
+        "an unchanged published file keeps its exact bytes"
+    );
+}
+
 fn chain_graph(length: usize) -> (Vec<Uuid>, graph::Graph) {
     let ids: Vec<Uuid> = (0..=length).map(|_| Uuid::new_v4()).collect();
     let files = ids
