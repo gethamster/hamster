@@ -21,7 +21,8 @@
     "test:chat-attachments": "node tests/chat-attachments.browser.mjs",
     "test:source-branches": "node tests/source-branches.browser.mjs",
     "test:managed-releases": "node tests/managed-releases.browser.mjs",
-    "test:chatgpt-app": "node tests/chatgpt-app.browser.mjs"
+    "test:chatgpt-app": "node tests/chatgpt-app.browser.mjs",
+    "test:settings-organization": "node tests/settings-organization.browser.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.8.0",

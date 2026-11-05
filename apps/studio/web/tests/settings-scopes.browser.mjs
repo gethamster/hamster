@@ -33,7 +33,7 @@ try {
   const organization = page.getByRole('region', { name: 'Organization', exact: true });
   const first = page.getByRole('region', { name: 'Project: First project', exact: true });
   const second = page.getByRole('region', { name: 'Project: Second project', exact: true });
-  await organization.getByRole('button', { name: 'GitHub', exact: true }).waitFor();
+  await organization.getByRole('button', { name: 'Integrations', exact: true }).waitFor();
   assert.equal(await organization.getByRole('button', { name: 'Releases', exact: true }).count(), 0);
   assert.equal(await organization.getByRole('button', { name: 'Source', exact: true }).count(), 0);
   await first.getByRole('button', { name: 'Source', exact: true }).waitFor();
@@ -53,7 +53,7 @@ try {
   await first.getByRole('button', { name: 'Releases', exact: true }).click();
   await page.getByRole('status').filter({hasText:'Managed Releases'}).getByText('Not configured', { exact: true }).waitFor();
   assert.ok(reads.includes('/api/v1/admin/organizations/org-1/projects/project-1/releases'));
-  await organization.getByRole('button', { name: 'GitHub', exact: true }).click();
+  await organization.getByRole('button', { name: 'Integrations', exact: true }).click();
   await page.getByRole('button', { name: 'Connect installations', exact: true }).waitFor();
   assert.equal(await picker.count(), 0);
   assert.equal(await page.getByRole('region', { name: 'Project repositories', exact: true }).count(), 0);

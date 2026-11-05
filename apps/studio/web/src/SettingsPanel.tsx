@@ -17,7 +17,7 @@ import { PillPicker } from "./components/PillPicker";
 import { AgentConnections } from "./AgentConnections";
 import { GitHubAccount, GitHubOrganization } from "./GitHubSettings";
 import { SourceSettings } from "./SourceSettings";
-import { IdentitySettings } from "./admin/IdentitySettings";
+import { SignInSettings } from "./admin/SignInSettings";
 import { AccountSecurity } from "./AccountSecurity";
 
 import { TelemetrySettings } from "./TelemetrySettings";
@@ -26,7 +26,7 @@ import { ManagedReleases } from "./ManagedReleases";
 import { ProjectVariables } from "./ProjectVariables";
 import { useAuth } from "./auth/AuthBoundary";
 
-export type SettingsPage = "source" | "releases" | "variables" | "telemetry" | "github" | "github-organization" | "updates" | "appearance" | "security" | "identity" | "agents" | "providers" | "models" | OrganizationPage;
+export type SettingsPage = "source" | "releases" | "variables" | "telemetry" | "github" | "github-organization" | "updates" | "appearance" | "security" | "identity" | "sign-in" | "integrations" | "agents" | "providers" | "models" | OrganizationPage;
 type SettingsNavItem = { id: SettingsPage; label: string; icon: LucideIcon };
 const personalPages: SettingsNavItem[] = [
   { id: "appearance", label: "Appearance", icon: SunMoon },
@@ -35,15 +35,15 @@ const personalPages: SettingsNavItem[] = [
   { id: "github", label: "Source", icon: GitBranch },
 ];
 const organizationPages: SettingsNavItem[] = [
-  { id: "identity", label: "Identity", icon: Fingerprint },
   { id: "people", label: "People", icon: UserRound },
+  { id: "sign-in", label: "Sign-in", icon: Fingerprint },
   { id: "units", label: "Business units", icon: Building2 },
   { id: "projects", label: "Projects", icon: Folder },
   { id: "groups", label: "Groups", icon: Users },
   { id: "roles", label: "Roles", icon: BadgeCheck },
   { id: "access", label: "Access", icon: LockKeyhole },
   { id: "activity", label: "Activity", icon: History },
-  { id: "github-organization", label: "GitHub", icon: GitBranch },
+  { id: "integrations", label: "Integrations", icon: Plug },
   { id: "telemetry", label: "Telemetry", icon: Radio },
 ];
 const projectPages: SettingsNavItem[] = [
@@ -51,7 +51,12 @@ const projectPages: SettingsNavItem[] = [
   { id: "releases", label: "Releases", icon: Package },
   { id: "variables", label: "Variables and Secrets", icon: LockKeyhole },
 ];
-const installationPages: SettingsNavItem[] = [{ id: "updates", label: "Updates", icon: CloudDownload }];
+const instancePages: SettingsNavItem[] = [{ id: "updates", label: "Updates", icon: CloudDownload }];
+
+// Keep existing bookmarks/callbacks resolving to the page that now owns their work.
+export function canonicalSettingsPage(page: SettingsPage): SettingsPage {
+  return page === "identity" ? "people" : page === "github-organization" ? "integrations" : page;
+}
 
 // Deep link: `#settings`, `#settings/<page>`, or `#settings/projects/<id>/<page>`.
 // Returns null when the hash is not a settings link,
@@ -60,7 +65,7 @@ export function settingsPageFromHash(hash = window.location.hash): SettingsPage 
   const project = /^#settings\/projects\/([^/]+)\/(source|releases|variables)$/.exec(hash);
   if (project) return settingsProjectFromHash(hash) ? project[2] as SettingsPage : null;
   const match = /^#settings(?:\/([\w-]+))?$/.exec(hash);
-  return match ? (match[1] ?? "") as SettingsPage | "" : null;
+  return match ? (match[1] ? canonicalSettingsPage(match[1] as SettingsPage) : "") : null;
 }
 export function settingsProjectFromHash(hash = window.location.hash): string | null {
   const match = /^#settings\/projects\/([^/]+)\/(source|releases|variables)$/.exec(hash);
@@ -92,7 +97,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
     try { return readAppearance(window.localStorage); } catch { return "system"; }
   });
   const [error, setError] = useState("");
-  useEffect(() => { if (open && initialPage) setPage(initialPage); }, [open, initialPage]);
+  useEffect(() => { if (open && initialPage) setPage(canonicalSettingsPage(initialPage)); }, [open, initialPage]);
   // Settings always sits on its own history entry, so Back closes it and the page beneath keeps its hash.
   const backOnClose = useRef(false);
   const linkReturn = useRef<string | null>(null);
@@ -128,7 +133,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   const hasProject = projects.length > 0;
   const orgPages = !orgId ? [] : managesOrg ? organizationPages : organizationPages.filter(p => p.id === "telemetry" && hasProject);
   const projPages = orgId && managesOrg && hasProject ? projectPages : [];
-  const instPages = session.canManageInstance ? installationPages : [];
+  const instPages = session.canManageInstance ? instancePages : [];
   const visible = ["providers", "models", ...[...personalPages, ...orgPages, ...projPages, ...instPages].map(item => item.id)];
   const activeProjectId = settingsProjectId || projects[0]?.id || "";
   const isProjectPage = projectPages.some(item => item.id === selected);
@@ -165,8 +170,8 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
               <h3 className="truncate" title={project.name}>{project.name}</h3>
               {projPages.map(item => navItem(item, project.id))}
             </section>)}
-            {instPages.length > 0 && <section aria-label="Installation settings" className="settings-navigation-group">
-              <h3>Installation</h3>
+            {instPages.length > 0 && <section aria-label="Instance settings" className="settings-navigation-group">
+              <h3>Instance</h3>
               {instPages.map(item => navItem(item))}
             </section>}
           </nav>
@@ -189,12 +194,12 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
             {open && page === "telemetry" && orgId && <TelemetrySettings orgId={orgId} />}
             {open && page === "updates" && <SystemUpdates />}
             {open && page === "security" && <AccountSecurity />}
-            {open && page === "identity" && orgId && <IdentitySettings orgId={orgId} />}
+            {open && page === "sign-in" && orgId && <SignInSettings orgId={orgId} />}
             {open && page === "providers" && <Providers />}
             {open && page === "models" && <Models onOpenProviders={()=>setPage("providers")} />}
             {open && page === "agents" && <AgentConnections orgId={orgId} />}
             {open && page === "github" && <GitHubAccount />}
-            {open && page === "github-organization" && orgId && <GitHubOrganization orgId={orgId} />}
+            {open && page === "integrations" && orgId && <section className="grid gap-5"><PanelContentHeader title="Integrations" /><GitHubOrganization orgId={orgId} hideHeader /></section>}
             {open && page === "source" && orgId && <SourceSettings orgId={orgId} projectId={activeProjectId} />}
             {open && page === "releases" && orgId && <ManagedReleases orgId={orgId} projectId={activeProjectId} />}
             {open && page === "variables" && orgId && <ProjectVariables orgId={orgId} projectId={activeProjectId} />}

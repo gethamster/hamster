@@ -1,6 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Building2, Folder, UserRound } from 'lucide-react';
-import { useAuth } from '@/auth/AuthBoundary';
+import { Building2, Folder } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { PanelAddAction } from '@/components/PanelAddAction';
@@ -9,12 +8,10 @@ import { DetailRow } from '@/components/DetailRow';
 import { Choice, Empty, FormActions, NameField, formClass, formValue } from './AdminControls';
 import { pageTitles, type PageProps } from './admin-types';
 
-type BasicPage = 'people' | 'units' | 'projects';
+type BasicPage = 'units' | 'projects';
 export function BasicPages({ page, data, base, busy, mutate }: PageProps & { page: BasicPage }) {
-  const { session } = useAuth();
   const [adding, setAdding] = useState(false);
   const [connecting, setConnecting] = useState<string | null>(null);
-  const [confirmSuspend, setConfirmSuspend] = useState<string | null>(null);
   const unitName = (id?: string | null) => id ? data.units.find(unit => unit.id === id)?.name ?? 'Removed business unit' : 'Organization';
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -25,7 +22,7 @@ export function BasicPages({ page, data, base, busy, mutate }: PageProps & { pag
     if (await mutate(`${base}/${page}`, payload)) setAdding(false);
   }
   return <>
-    <PanelContentHeader title={pageTitles[page]} actions={page !== 'people' && <PanelAddAction label={page === 'units' ? 'Add business unit' : 'Add project'} open={adding} disabled={busy} onToggle={() => setAdding(!adding)} />} />
+    <PanelContentHeader title={pageTitles[page]} actions={<PanelAddAction label={page === 'units' ? 'Add business unit' : 'Add project'} open={adding} disabled={busy} onToggle={() => setAdding(!adding)} />} />
     {adding && <form onSubmit={submit} className={formClass}>
       <fieldset disabled={busy} className="grid gap-4">
         <NameField />
@@ -34,17 +31,6 @@ export function BasicPages({ page, data, base, busy, mutate }: PageProps & { pag
         <FormActions busy={busy} label="Create" />
       </fieldset>
     </form>}
-    {page === 'people' && <>
-      {!data.members.length && <Empty>No people in this organization.</Empty>}
-      <DividedList card>{data.members.map(person => <DetailRow key={person.id} icon={<UserRound size={16} />} title={person.name}
-        meta={<>{person.email && <span>{person.email} · </span>}{person.active ? (person.kind === 'guest' ? 'Guest' : 'Member') : 'Suspended'}{person.id === session.user.id && ' · You'}</>}
-        actions={person.active ? (person.id !== session.user.id && <Button size="sm" variant="secondary" disabled={busy} aria-label={`Suspend ${person.name}`} onClick={() => setConfirmSuspend(confirmSuspend === person.id ? null : person.id)}>Suspend</Button>) : <Button size="sm" variant="secondary" disabled={busy} aria-label={`Restore ${person.name}`} onClick={() => void mutate(`${base}/members/${person.id}`, { active: true })}>Restore</Button>}>
-        {confirmSuspend === person.id && <div className="grid gap-3">
-          <p className="text-sm">Suspend {person.name}’s access to this organization?</p>
-          <div className="flex gap-2"><Button size="sm" variant="destructive" disabled={busy} onClick={async () => { if (await mutate(`${base}/members/${person.id}`, { active: false })) setConfirmSuspend(null); }}>Suspend access</Button><Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmSuspend(null)}>Cancel</Button></div>
-        </div>}
-      </DetailRow>)}</DividedList>
-    </>}
     {page === 'units' && <>
       {!data.units.length && <Empty>No business units yet.</Empty>}
       <DividedList card>{data.units.map(unit => <DetailRow key={unit.id} icon={<Building2 size={16} />} title={unit.name} meta={`Within ${unitName(unit.parent_id)}`} />)}</DividedList>
