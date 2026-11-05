@@ -1603,3 +1603,89 @@ async fn uncertain_failed_workspace_records_cleanup_before_advancing_name() {
         after.creation_request_id
     );
 }
+
+// Readiness waits run off the convergence loop.
+
+fn booted(thread: &str) -> Ready {
+    Ready::Thread {
+        thread: thread.into(),
+        sandbox: SANDBOX.into(),
+        generation: 4,
+        binding: "binding-4".into(),
+        started: Instant::now(),
+    }
+}
+
+fn starting(thread: &str) -> Value {
+    json!({"kind":"thread","threadId":thread,"want":"run","phase":"starting","generation":4})
+}
+
+#[tokio::test]
+async fn an_agent_that_never_answers_does_not_delay_other_environments() {
+    let mut h = Harness::thread(None, vec![lifecycle("lost", 200)]).await;
+    // Nothing listens: the fixed readiness wait for this port lasts minutes.
+    h.owner
+        .await_ready("thread-stuck", free_port(), booted("thread-stuck"));
+    let started = Instant::now();
+    assert!(
+        h.owner
+            .awaiting_boot(&starting("thread-stuck"), "thread-stuck")
+    );
+    h.owner.settle_boots().await;
+    assert!(
+        h.owner.booting.contains_key("thread-stuck"),
+        "still waiting"
+    );
+    // Another environment converges at once instead of after the stuck wait.
+    h.owner.converge(&desired("run", "active")).await.unwrap();
+    assert_eq!(h.sent("lost").await.len(), 1);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    h.owner.booting.clear();
+}
+
+#[tokio::test]
+async fn a_changed_desired_state_ends_the_readiness_wait() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    h.owner.await_ready(THREAD, free_port(), booted(THREAD));
+    let mut lost = starting(THREAD);
+    lost["phase"] = json!("lost");
+    assert!(!h.owner.awaiting_boot(&lost, THREAD));
+    assert!(h.owner.booting.is_empty());
+}
+
+#[tokio::test]
+async fn an_answering_agent_is_reported_ready_by_a_later_pass() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("ready", 200)]).await;
+    let agent = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/eve/v1/health"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&agent)
+        .await;
+    let principal: system_identity::Principal =
+        serde_json::from_value(json!({"issuer":"https://system.example","subject":"studio"}))
+            .unwrap();
+    h.owner
+        .store
+        .update(THREAD, |r| Record {
+            verify_key: Some("verify-key".into()),
+            system_principal: Some(principal.clone()),
+            ..r
+        })
+        .unwrap();
+    h.owner
+        .await_ready(THREAD, agent.address().port(), booted(THREAD));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !h.owner.booting[THREAD].probe.is_finished() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    h.owner.settle_boots().await;
+    assert!(h.owner.booting.is_empty());
+    let ready = h.sent("ready").await;
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0]["generation"], 4);
+    assert!(h.owner.backoff.ready(THREAD, Instant::now()));
+}
