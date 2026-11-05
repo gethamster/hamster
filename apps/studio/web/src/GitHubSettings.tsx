@@ -4,6 +4,7 @@ import { Button, buttonVariants } from './components/ui/button';
 import { PanelContentHeader } from './components/PanelContentHeader';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
+import { SettingsRow } from './components/SettingsSection';
 import { Input } from './components/ui/input';
 import { Field, formClass } from './admin/AdminControls';
 import {
@@ -47,9 +48,9 @@ export function GitHubAccount() {
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
-    {data && !data.configured && <p className="text-sm text-muted-foreground">This installation has no GitHub App yet. An operator sets it up with <code>cargo dev github-app</code> or the installation's GitHub settings.</p>}
+    {data && !data.configured && <DividedList as="div" card><SettingsRow label="GitHub" description="Not configured" /></DividedList>}
     {data?.configured && <>
-      <p className="text-sm text-muted-foreground">Branches and pull requests from threads you start are created as your GitHub account. Your token never enters a sandbox: the gateway adds it to requests to GitHub.</p>
+      <p className="text-sm text-muted-foreground">Branches and pull requests from threads you start use your GitHub account.</p>
       <DividedList card>
         <DetailRow icon={<GitBranch size={16} />} title="GitHub account"
           meta={data.account ? `Connected as ${data.account.login} · ${new Date(data.account.linkedAt).toLocaleString()}` : 'Not connected'}
@@ -120,7 +121,7 @@ function GitHubSettings({ orgId, projectId, hideHeader }: { orgId: string; proje
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
-    {data && !data.configured && <p className="text-sm text-muted-foreground">This installation has no GitHub App yet. An operator sets it up with <code>cargo dev github-app</code> or the installation's GitHub settings.</p>}
+    {data && !data.configured && <DividedList as="div" card><SettingsRow label="GitHub" description="Not configured" /></DividedList>}
     {data?.configured && <>
       {!projectId && <>
       <p className="text-sm text-muted-foreground">Install the {data.appSlug} GitHub App on the accounts whose repositories your projects work on.</p>
