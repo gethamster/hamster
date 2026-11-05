@@ -37,12 +37,17 @@ pub async fn capture_native_inputs(state:&AppState,context:&ExecutionContext)->A
             continue;
         }
         let event=native_request_event(events,&request_id)?;
-        let routed=crate::intelligence::outreach::respondent_for_request(state,&conversation,&request,event).await?;
-        let respondent=match routed {Some(actor)=>actor,None=>native_respondent(state,&conversation,events,&request_id,&request).await?};
+        let routed=match crate::intelligence::outreach::respondent_for_request(state,&conversation,&request,event).await {
+            // A teammate's lapsed private route holds back only its own question, never the asker's conversation.
+            Err(AppError::Forbidden|AppError::NotFound|AppError::Unavailable(_)|AppError::Conflict(_)) if crate::intelligence::outreach::names_private_route(&mut *state.pool.acquire().await?,&request).await? => continue,
+            routed=>routed?,
+        };
+        let respondent=match &routed {Some(routed)=>routed.actor_id,None=>native_respondent(state,&conversation,events,&request_id,&request).await?};
         let event_id=event["meta"]["id"].as_str().filter(|id|!id.is_empty()&&id.len()<=256).ok_or(AppError::Unavailable("The native request has no durable event identity.".into()))?;
         let deliveries:Vec<String>=event["meta"]["deliveryIds"].as_array().into_iter().flatten().filter_map(|value|value.as_str().map(str::to_owned)).collect();
         let target=conversation.thread.unwrap_or(id);
-        let mut scoped=browser_context(state,respondent,conversation.org,Some(target)).await?;
+        let private=routed.as_ref().is_some_and(|routed|routed.private);
+        let mut scoped=if private {routed::private_respondent_context(state,respondent,&conversation).await?} else {browser_context(state,respondent,conversation.org,Some(target)).await?};
         scoped.conversation_id=Some(id);
         if routed.is_some() {scoped.audience=vec![respondent];}
         sources::revalidate(state,&scoped).await?;
@@ -58,6 +63,10 @@ pub async fn capture_native_inputs(state:&AppState,context:&ExecutionContext)->A
     }
     for request_id in resolved {
         sqlx::query("UPDATE intelligence_native_inputs SET state='resolved' WHERE conversation_id=$1 AND session_id=$2 AND input_request_id=$3").bind(id).bind(session).bind(request_id).execute(&state.pool).await?;
+    }
+    // A read is when answers held behind a lapsed teammate route can go.
+    if let Err(error)=routed::flush_held(state,&conversation).await {
+        tracing::warn!(conversation=%id,%error,"held teammate answers not sent yet");
     }
     Ok(())
 }
@@ -318,7 +327,13 @@ async fn input_reason_in_connection(
     if audience.is_empty() || audience.len() > 500 {
         return Ok(Some("The audience changed."));
     }
-    for actor in &audience {
+    // A live private teammate route stands in for its respondent's access to the conversation.
+    // Rows that name no route skip the lookup.
+    let private =
+        crate::intelligence::outreach::names_route(&row.get::<Value, _>("native_request"))
+            && crate::intelligence::outreach::private_route_live_in_tx(state, conn, row.get("id"))
+                .await?;
+    for actor in audience.iter().filter(|_| !private) {
         match state
             .authz
             .check_in_tx(conn, *actor, context.organization_id, target, "read")
@@ -359,7 +374,7 @@ async fn input_reason_in_connection(
     if row.get::<Uuid, _>("respondent_id") != context.actor_id {
         return Ok(Some("This question is assigned to another person."));
     }
-    for resource in [conversation.id, target] {
+    for resource in [conversation.id, target].into_iter().filter(|_| !private) {
         match state
             .authz
             .check_in_tx(
@@ -520,6 +535,18 @@ async fn reply_as(state: &AppState, actor: Uuid, id: Uuid, input: Reply) -> AppR
     .await?;
     context.conversation_id = Some(id);
     capture_native_inputs(state, &context).await?;
+    reply_in(state, &context, &conversation, input).await
+}
+
+/// Reply to one captured native input as `context`'s actor, under today's authority.
+async fn reply_in(
+    state: &AppState,
+    context: &ExecutionContext,
+    conversation: &conversations::Conversation,
+    input: Reply,
+) -> AppResult<Value> {
+    operations::validate_operation(&input.operation_id)?;
+    let (actor, id) = (context.actor_id, conversation.id);
     let row=sqlx::query("SELECT * FROM intelligence_native_inputs WHERE org_id=$1 AND conversation_id=$2 AND input_request_id=$3 AND session_id=$4").bind(conversation.org).bind(id).bind(&input.input_request_id).bind(&conversation.session).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
     let response = native_response(
         &row.get("native_request"),
@@ -527,7 +554,7 @@ async fn reply_as(state: &AppState, actor: Uuid, id: Uuid, input: Reply) -> AppR
         &input.value,
     )?;
     // Replay may return the receipt, but it must still satisfy today's authority.
-    let reason = input_reason(state, &context, &conversation, &row).await?;
+    let reason = input_reason(state, context, conversation, &row).await?;
     if reason.is_some_and(|reason| reason != "This question has already been answered.") {
         return Err(AppError::Conflict(reason.unwrap().into()));
     }
@@ -574,10 +601,25 @@ async fn reply_as(state: &AppState, actor: Uuid, id: Uuid, input: Reply) -> AppR
         .await?;
         return result;
     }
+    if routed::batch_waiting(state, &row).await? {
+        let result = Ok(
+            json!({"id":row.get::<Uuid,_>("id"),"inputRequestId":row.get::<String,_>("input_request_id"),"operationId":input.operation_id,"state":"held"}),
+        );
+        operations::finish(
+            state,
+            conversation.org,
+            actor,
+            &input.operation_id,
+            &lease,
+            &result,
+        )
+        .await?;
+        return result;
+    }
     let result = dispatch_reply(
         state,
-        &context,
-        &conversation,
+        context,
+        conversation,
         &row,
         &input.operation_id,
         &response,
@@ -607,6 +649,15 @@ async fn dispatch_reply(
     response: &Value,
 ) -> AppResult<Value> {
     let mut tx = state.pool.begin().await?;
+    // One sender per batch: concurrent last answers must not both send it.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!(
+            "native-batch:{}:{}",
+            conversation.id,
+            row.get::<String, _>("input_event_id")
+        ))
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("native-input:{}", row.get::<Uuid, _>("id")))
         .execute(&mut *tx)
@@ -640,6 +691,12 @@ async fn dispatch_reply(
         || current.get::<Option<Uuid>, _>("replied_by") != Some(context.actor_id)
     {
         return Err(AppError::Conflict("Native reply identity changed.".into()));
+    }
+    // Already sent with its batch by the batch's last answer.
+    if current.get::<String, _>("state") != "pending" {
+        return Ok(
+            json!({"id":row.get::<Uuid,_>("id"),"inputRequestId":row.get::<String,_>("input_request_id"),"operationId":operation,"state":"submitted"}),
+        );
     }
     let version: i64 =
         sqlx::query_scalar("SELECT version FROM resources WHERE org_id=$1 AND id=$2 FOR SHARE")
@@ -688,6 +745,15 @@ async fn dispatch_reply(
     let execution_actor = continuation
         .as_ref()
         .map_or(context.actor_id, |identity| identity.actor_id);
+    let batch = routed::held_batch(state, &mut tx, row, response).await?;
+    // In a batch with a private teammate route, every answer resumes the asker's session with
+    // the asker's own connection, never the grant of whoever caused this send.
+    let external_grant = continuation
+        .as_ref()
+        .and_then(|identity| identity.asker_external_grant)
+        .or(batch.asker_grant)
+        .unwrap_or_else(|| state.authz.external_grant_id());
+    let (responses, sent) = (batch.responses, batch.ids);
     let receipt = json_response(
         clients
             .conversation_request_with_attributes(
@@ -695,12 +761,12 @@ async fn dispatch_reply(
                 &["eve", "v1", "session", session],
                 conversation,
                 execution_actor,
-                state.authz.external_grant_id(),
+                external_grant,
                 continuation
                     .as_ref()
                     .map(|identity| &identity.auth_attributes),
             )?
-            .json(&json!({"deliveryId":delivery,"inputResponses":[response]}))
+            .json(&json!({"deliveryId":delivery,"inputResponses":responses}))
             .send()
             .await,
     )
@@ -710,11 +776,19 @@ async fn dispatch_reply(
             "The harness did not confirm the owning input session.".into(),
         ));
     }
+    sqlx::query("UPDATE intelligence_native_inputs SET state=CASE WHEN state='resolved' THEN state ELSE 'submitted' END,replied_at=coalesce(replied_at,now()) WHERE id=ANY($1)")
+        .bind(&sent)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(
         json!({"id":row.get::<Uuid,_>("id"),"inputRequestId":row.get::<String,_>("input_request_id"),"operationId":operation,"state":"submitted","receipt":receipt}),
     )
 }
+
+#[path = "routed.rs"]
+mod routed;
+pub(crate) use routed::{RoutedAnswer, routed_replies, routed_requests};
 
 #[cfg(test)]
 #[path = "runtime_limits_smoke.rs"]

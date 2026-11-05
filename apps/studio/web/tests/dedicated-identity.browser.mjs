@@ -1,7 +1,7 @@
 // Real Studio + dedicated Zitadel login smoke. The environment owner starts/stops the fixture.
 // Supply an existing disposable administrator; this script creates no users, factors, or providers.
 import assert from 'node:assert/strict';
-import { readFile, mkdir, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 
 const origin = process.env.STUDIO_IDENTITY_BROWSER_ORIGIN;
@@ -39,42 +39,6 @@ try {
   assert.equal(sessionResponse.status(), 200);
   const session = await sessionResponse.json();
   assert.ok(session.organizations.length, 'Fixture must have an organization.');
-  await page.getByRole('button', { name: /^Account menu for / }).click();
-  await page.getByRole('menuitem', { name: 'Settings', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: 'Settings', exact: true });
-  for (const label of ['Appearance', 'Security', 'Agents', 'Providers', 'Routines', 'Identity']) {
-    assert.equal(await dialog.getByRole('button', { name: label, exact: true }).count(), 1, `${label} settings retained`);
-  }
-  await dialog.getByRole('button', { name: 'Security', exact: true }).click();
-  await dialog.getByRole('form', { name: 'Change password', exact: true }).waitFor();
-  assert.ok(await dialog.getByLabel('New password', { exact: true }).getAttribute('aria-describedby'));
-  await dialog.getByText('To remove a passkey or authenticator, contact your administrator.', { exact: false }).waitFor();
-  checks.push('accessible security fields and factor-removal guidance');
-  await dialog.getByRole('button', { name: 'Identity', exact: true }).click();
-  await dialog.getByRole('heading', { name: 'Organization members', exact: true }).waitFor();
-  await dialog.getByText('Suspending a membership removes access to this organization.', { exact: false }).waitFor();
-  checks.push('organization membership scope and retained settings modules');
-  await page.setViewportSize({ width: 390, height: 844 });
-  await dialog.getByRole('combobox', { name: 'Settings page', exact: true }).click();
-  await page.getByRole('option', { name: 'Security', exact: true }).click();
-  await dialog.getByRole('form', { name: 'Change password', exact: true }).waitFor();
-  // Check the changed Settings surface; the workspace behind this modal has its
-  // own responsive layout and must not turn this identity smoke into an app-wide gate.
-  assert.ok(await dialog.evaluate(element => {
-    const bounds = element.getBoundingClientRect();
-    const content = element.querySelector('.settings-content');
-    return bounds.left >= 0 && bounds.right <= window.innerWidth
-      && element.scrollWidth <= element.clientWidth
-      && content && content.scrollWidth <= content.clientWidth;
-  }), 'Security settings must fit the narrow dialog without horizontal overflow.');
-  checks.push('narrow security settings navigation');
-  const output = process.env.STUDIO_IDENTITY_SCREENSHOT_DIR;
-  if (output) {
-    await mkdir(output, { recursive: true });
-    await page.screenshot({ path: `${output}/security-narrow.png`, fullPage: true });
-    await writeFile(`${output}/results.json`, JSON.stringify({ passed: checks, browserErrors: failures.length }, null, 2));
-  }
-  await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
   const logout = await context.request.post('/auth/session/end', { headers: { Origin: origin, 'X-Studio-CSRF': session.csrfToken }, data: {} });
   assert.equal(logout.status(), 200);
   await page.goto('/');

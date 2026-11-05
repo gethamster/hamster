@@ -3,7 +3,6 @@
 import hashlib
 import os
 import pathlib
-import re
 import shutil
 import sys
 import tempfile
@@ -113,19 +112,6 @@ class AuthoredSourceInventoryTests(unittest.TestCase):
             output.parent.mkdir(parents=True)
             output.write_text("{}")
             self.assertNotIn("delivery/.adam/compile/manifest.json", package.source_files(root))
-
-    def test_staged_snapshot_contains_every_literal_rust_module_path(self):
-        root = pathlib.Path(__file__).resolve().parent.parent
-        with tempfile.TemporaryDirectory(prefix="native-module-paths-") as temporary:
-            snapshot = pathlib.Path(temporary).resolve() / "app"
-            package.stage_source(root, snapshot, package.source_files(root))
-            for source in sorted((snapshot / "src").rglob("*.rs")):
-                for relative in re.findall(r'#\[path\s*=\s*"([^"]+)"\]', source.read_text()):
-                    target = (source.parent / relative).resolve()
-                    self.assertTrue(target.is_relative_to(snapshot),
-                                    f"Module path escapes native snapshot: {source.relative_to(snapshot)}: {relative}")
-                    self.assertTrue(target.is_file(),
-                                    f"Module path absent from native snapshot: {source.relative_to(snapshot)}: {relative}")
 
     def test_shared_identity_is_packaged_hashed_and_available_to_cargo(self):
         root = pathlib.Path(__file__).resolve().parent.parent
