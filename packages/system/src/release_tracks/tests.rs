@@ -38,6 +38,30 @@ fn committed_tracks_resolve_their_published_targets() -> Result<()> {
 }
 
 #[test]
+fn public_track_artifacts_require_immutable_release_paths() {
+    let artifact = |uri: &str| Artifact {
+        uri: uri.into(),
+        sha256: "a".repeat(64),
+        bytes: 1,
+    };
+    for uri in [
+        "https://dl.tryhamster.dev/releases/build/catalog.json",
+        "https://dl.tryhamster.dev/components/scope/artifact",
+    ] {
+        assert!(artifact(uri).validate().is_ok(), "{uri}");
+    }
+    for uri in [
+        "https://dl.tryhamster.dev/channels/tracks.json",
+        "https://dl.tryhamster.dev/keys/release-public-key.pem",
+        "https://dl.tryhamster.dev/releases/../channels/tracks.json",
+        "https://dl.tryhamster.dev/releases/object?version=1",
+        "https://other.example/releases/object",
+    ] {
+        assert!(artifact(uri).validate().is_err(), "{uri}");
+    }
+}
+
+#[test]
 fn unrelated_track_changes_do_not_change_qualification_identity() -> Result<()> {
     let mut value = manifest();
     let original = Manifest::parse(&serde_json::to_vec(&value)?)?;

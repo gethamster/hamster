@@ -106,6 +106,13 @@ impl Artifact {
             "artifact URI contains credentials or mutable parameters"
         );
         match uri.scheme() {
+            "https" if uri.host_str() == Some("dl.tryhamster.dev") => {
+                let key = crate::host_update::model::public_object(&self.uri)?;
+                ensure!(
+                    key.starts_with("releases/") || key.starts_with("components/"),
+                    "artifact must name an immutable public release object"
+                );
+            }
             "https" => {
                 ensure!(
                     uri.host_str() == Some("github.com"),
