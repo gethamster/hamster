@@ -23,9 +23,10 @@ body {
      colour (Claude dark: both #262624) and send a translucent border (40% alpha), so neither carries a chip; the
      host's border pulled 35% toward its text colour does: 5.7:1 on Claude dark's #262624, 4.6:1 on its light page. */
   --sb-edge: color-mix(in oklab, var(--border), var(--foreground) 35%);
-  /* An inline card's title: one step above body text, its line tall enough for the pill beside it. */
-  --sb-title: 1rem;
-  --sb-title--line-height: 1.375rem;
+  /* An inline card's title: the host's heading size when it sends one (bridge HOST_TOKENS; Claude's heading-md),
+     else body size, so a host that asks for few sizes (ChatGPT) gets body text set in the emphasized weight. */
+  --sb-title: var(--text-body);
+  --sb-title--line-height: var(--text-body--line-height);
 }
 
 /* Two weights: regular, and medium for titles (card, list row, section) and the primary action; Studio's semibold
