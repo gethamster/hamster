@@ -368,7 +368,11 @@ fn view(row: Value) -> Value {
 }
 
 /// The project must belong to the organization in the path.
-async fn require_project(pool: &sqlx::PgPool, org: Uuid, project: Uuid) -> AppResult<()> {
+pub(crate) async fn require_project(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    project: Uuid,
+) -> AppResult<()> {
     let exists: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND org_id=$2)")
             .bind(project)

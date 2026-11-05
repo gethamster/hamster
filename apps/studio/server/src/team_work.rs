@@ -403,6 +403,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                     | "team.coding"
                     | "team.validation"
                     | "team.code_checkpoint"
+                    | "team.snapshot_trial"
                     | "terminology.check"
                     | "team.progress"
                     | "team.complete"
@@ -441,6 +442,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 | "team.coding"
                 | "team.validation"
                 | "team.code_checkpoint"
+                | "team.snapshot_trial"
                 | "terminology.check"
         )
     });
@@ -469,6 +471,12 @@ pub(crate) async fn native(
     let binding = minion_binding(state, &args, thread).await?;
     if operation == "team.get" {
         return status(state, context.actor_id, context.organization_id, thread).await;
+    }
+    // A trial build is the builder's record, outside the thread lock.
+    if operation == "team.snapshot_trial" {
+        binding.as_ref().ok_or(AppError::Forbidden)?;
+        return crate::snapshot_trials::thread_operation(state, thread, context.actor_id, &args)
+            .await;
     }
     // Uploads run outside the thread lock: they touch only checkpoint receipts.
     if operation == "team.code_checkpoint" {
