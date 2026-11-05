@@ -5,7 +5,7 @@ import { useActionFeedback } from "./components/ActionFeedback";
 import { threadKind, threadParents, threadChildren, hierarchyChildCandidates } from "./thread-hierarchy.mjs";
 import { parseThreadCommand } from "./thread-command.mjs";
 import { projectThreadList, readThreadListPreference, saveThreadListPreference } from "./thread-list-view.mjs";
-import { SettingsPanel, type SettingsPage } from "./SettingsPanel";
+import { SettingsPanel, leavesSettingsToPageBeneath, settingsPageFromHash, type SettingsPage } from "./SettingsPanel";
 import { pendingProviderConnectionKey } from "./auth/identity-client";
 import { conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
 import { descriptionLine, recordAttentionState, recordStateLabels, recordStatusGroup, statusGroupOrder, threadListPresentation } from "./thread-list-presentation.mjs";
@@ -75,8 +75,8 @@ export default function App() {
 
 function WorkspaceApp() {
   const { session } = useAuth();
-  const [settingsOpen, setSettingsOpen] = useState(() => gitHubCallbackPending() || new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || Boolean(sessionStorage.getItem(pendingProviderConnectionKey)));
-  const [settingsInitialPage, setSettingsInitialPage] = useState<SettingsPage | undefined>(() => gitHubCallbackPending() ? gitHubCallbackPage() : new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || sessionStorage.getItem(pendingProviderConnectionKey) ? 'security' : undefined);
+  const [settingsOpen, setSettingsOpen] = useState(() => gitHubCallbackPending() || new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || Boolean(sessionStorage.getItem(pendingProviderConnectionKey)) || settingsPageFromHash() !== null);
+  const [settingsInitialPage, setSettingsInitialPage] = useState<SettingsPage | undefined>(() => gitHubCallbackPending() ? gitHubCallbackPage() : new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || sessionStorage.getItem(pendingProviderConnectionKey) ? 'security' : settingsPageFromHash() || undefined);
   const [section,setSection] = useState<Section | "System" | "Knowledge" | "Signals">(isSignalsHash(window.location.hash) ? "Signals" : window.location.hash === "#system" ? "System" : isKnowledgeHash(window.location.hash) ? "Knowledge" : "Threads");
 
   const [orgId,setOrgId] = useState(session?.organizations[0]?.id || "");
@@ -127,7 +127,13 @@ function WorkspaceApp() {
     return ()=>{disposed=true;window.clearInterval(timer);};
   },[orgId]);
   useEffect(()=>{
-    const route=()=>{setNativeRecordId(new URLSearchParams(window.location.hash.slice(1)).get("record"));setSelected(new URLSearchParams(window.location.hash.slice(1)).get("thread"));setSection(isSignalsHash(window.location.hash)?"Signals":window.location.hash === "#system"?"System":isKnowledgeHash(window.location.hash)?"Knowledge":"Threads");setCreating(false);};
+    const route=(event:HashChangeEvent)=>{
+      // Settings links open the modal; leaving one closes it. Returning to the page beneath skips re-routing, so its state (e.g. a draft) survives.
+      const settings=settingsPageFromHash();
+      if(settings!==null){setSettingsInitialPage(settings||undefined);setSettingsOpen(true);return;}
+      if(settingsPageFromHash(new URL(event.oldURL).hash)!==null){setSettingsOpen(false);setSettingsInitialPage(undefined);}
+      if(leavesSettingsToPageBeneath(event))return;
+      setNativeRecordId(new URLSearchParams(window.location.hash.slice(1)).get("record"));setSelected(new URLSearchParams(window.location.hash.slice(1)).get("thread"));setSection(isSignalsHash(window.location.hash)?"Signals":window.location.hash === "#system"?"System":isKnowledgeHash(window.location.hash)?"Knowledge":"Threads");setCreating(false);};
     window.addEventListener("hashchange",route);return()=>window.removeEventListener("hashchange",route);
   },[]);
   const conversations = useMemo(()=>{

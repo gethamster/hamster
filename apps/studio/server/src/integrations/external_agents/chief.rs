@@ -70,6 +70,72 @@ async fn owned(state: &AppState, grant: &Grant, args: &Value) -> AppResult<Uuid>
     Ok(id)
 }
 
+/// Each response as (request ID, answer, idempotent operation ID).
+/// `scope` keys a teammate's operations by the ask too: request IDs are unique only within one
+/// ask. The asker's own operations keep their existing keys.
+fn answers(args: &Value, scope: Option<Uuid>) -> AppResult<Vec<(String, String, String)>> {
+    let responses = args["responses"]
+        .as_array()
+        .filter(|r| !r.is_empty())
+        .ok_or_else(|| AppError::Invalid("responses must be a non-empty array.".into()))?;
+    responses
+        .iter()
+        .map(|response| {
+            let request = response["requestId"]
+                .as_str()
+                .ok_or_else(|| AppError::Invalid("Each response needs a requestId.".into()))?;
+            let answer = response["optionId"]
+                .as_str()
+                .or(response["text"].as_str())
+                .ok_or_else(|| AppError::Invalid("Answer with optionId or text.".into()))?;
+            let (key, prefix) = match scope {
+                Some(ask) => (format!("{ask}\n{request}\n{answer}"), "mcp-teammate-answer"),
+                None => (format!("{request}\n{answer}"), "mcp-answer"),
+            };
+            let digest = format!("{:x}", Sha256::digest(key.as_bytes()));
+            Ok((
+                request.to_owned(),
+                answer.to_owned(),
+                format!("{prefix}-{}", &digest[..32]),
+            ))
+        })
+        .collect()
+}
+
+/// The ask a teammate's call names, when it is not their own.
+fn routed(args: &Value) -> AppResult<Uuid> {
+    args["invocationId"]
+        .as_str()
+        .and_then(|v| Uuid::parse_str(v).ok())
+        .ok_or_else(|| AppError::Invalid("invocationId is required.".into()))
+}
+
+/// Someone else's ask as the teammate it asked sees it: only the questions routed to them,
+/// never the ask's messages, progress or result. `NotFound` unless a live route names them.
+async fn teammate_view(state: &AppState, grant: &Grant, id: Uuid) -> AppResult<Value> {
+    let requests = crate::intelligence::presentation::routed_requests(
+        state,
+        grant.actor_id,
+        grant.project_id,
+        id,
+    )
+    .await?;
+    // Nothing else of the ask is the teammate's to see, not even that it finished.
+    if requests.is_empty() {
+        return Err(AppError::NotFound);
+    }
+    let requests: serde_json::Map<String, Value> = requests
+        .into_iter()
+        .filter_map(|r| Some((r["requestId"].as_str()?.to_owned(), r)))
+        .collect();
+    Ok(json!({
+        "invocationId": id,
+        "status": "input_required",
+        "teammateAsk": true,
+        "inputRequests": requests,
+    }))
+}
+
 /// The ask's turn in the transcript: from the event that records its delivery (`ask`,
 /// Eve's delivery ID) to the one that records the next delivery (`later`). `None` until the
 /// agent records receiving it, so a just-sent follow-up never reports an earlier answer.
@@ -463,39 +529,67 @@ pub(super) async fn execute(
                 .await?;
             invocation(state, grant, conversation, Some(&send)).await
         }
-        "chief.get" => {
-            let id = owned(state, grant, args).await?;
-            invocation(state, grant, id, None).await
-        }
+        "chief.get" => match owned(state, grant, args).await {
+            Ok(id) => invocation(state, grant, id, None).await,
+            Err(AppError::NotFound) => teammate_view(state, grant, routed(args)?).await,
+            Err(error) => Err(error),
+        },
         "chief.update" => {
-            let id = owned(state, grant, args).await?;
-            let responses = args["responses"]
-                .as_array()
-                .filter(|r| !r.is_empty())
-                .ok_or_else(|| AppError::Invalid("responses must be a non-empty array.".into()))?;
-            for response in responses {
-                let request = response["requestId"]
-                    .as_str()
-                    .ok_or_else(|| AppError::Invalid("Each response needs a requestId.".into()))?;
-                let answer = response["optionId"]
-                    .as_str()
-                    .or(response["text"].as_str())
-                    .ok_or_else(|| AppError::Invalid("Answer with optionId or text.".into()))?;
-                let digest = format!(
-                    "{:x}",
-                    Sha256::digest(format!("{request}\n{answer}").as_bytes())
-                );
-                crate::intelligence::presentation::channel_reply(
-                    state,
-                    grant.actor_id,
-                    id,
-                    request,
-                    &format!("mcp-answer-{}", &digest[..32]),
-                    answer,
-                )
-                .await?;
+            let owner_answers = answers(args, None)?;
+            match owned(state, grant, args).await {
+                Ok(id) => {
+                    for (request, answer, operation) in &owner_answers {
+                        crate::intelligence::presentation::channel_reply(
+                            state,
+                            grant.actor_id,
+                            id,
+                            request,
+                            operation,
+                            answer,
+                        )
+                        .await?;
+                    }
+                    invocation(state, grant, id, None).await
+                }
+                Err(AppError::NotFound) => {
+                    let id = routed(args)?;
+                    let answers = answers(args, Some(id))?;
+                    let given: Vec<crate::intelligence::presentation::RoutedAnswer> = answers
+                        .iter()
+                        .map(|(request, answer, operation)| {
+                            crate::intelligence::presentation::RoutedAnswer {
+                                request_id: request,
+                                operation,
+                                answer,
+                            }
+                        })
+                        .collect();
+                    let replies = crate::intelligence::presentation::routed_replies(
+                        state,
+                        grant.actor_id,
+                        grant.project_id,
+                        id,
+                        &given,
+                    )
+                    .await?;
+                    let held = replies.iter().any(|reply| reply["state"] == "held");
+                    let answered: Vec<&String> = answers.iter().map(|(r, _, _)| r).collect();
+                    // A held answer waits for the other teammates asked in the same batch.
+                    let summary = if held {
+                        "Your answer is saved. It goes to the Discovery agent when the other teammates it asked have answered."
+                    } else {
+                        "Your answer reached the Discovery agent. The teammate who asked continues the work."
+                    };
+                    Ok(json!({
+                        "invocationId": id,
+                        "teammateAsk": true,
+                        "answered": answered,
+                        "held": held,
+                        "summary": summary,
+                    }))
+                }
+                Err(error) => Err(error),
             }
-            invocation(state, grant, id, None).await
         }
         "chief.cancel" => {
             let id = owned(state, grant, args).await?;

@@ -24,7 +24,7 @@ use uuid::Uuid;
 
 pub mod observe;
 pub mod settings;
-mod store;
+pub(crate) mod store;
 mod sweep;
 
 pub use sweep::{INTERVAL, run};
