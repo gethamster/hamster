@@ -88,6 +88,27 @@ def unpack(archive, root):
                 target.chmod(0o755 if member.mode & 0o111 else 0o644)
 
 
+def normalize_adam(root, platform):
+    # Preserve the owning release archive, including its dependency licenses.
+    # Adam packages one versioned root rather than the assembler's bin layout.
+    triples = {'linux/amd64': 'x86_64-unknown-linux-gnu',
+               'linux/arm64': 'aarch64-unknown-linux-gnu',
+               'darwin/arm64': 'aarch64-apple-darwin'}
+    entries = list(root.iterdir())
+    producer.require(len(entries) == 1 and entries[0].is_dir()
+                     and re.fullmatch(r'adam-v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?-'
+                                      + re.escape(triples[platform]), entries[0].name),
+                     'Expected the owning Adam release directory')
+    package = entries[0]
+    producer.require((package / 'adam').is_file() and (package / 'LICENSE').is_file(),
+                     'Adam release lacks its executable or license')
+    for path in package.iterdir():
+        path.rename(root / path.name)
+    package.rmdir()
+    (root / 'bin').mkdir()
+    (root / 'adam').rename(root / 'bin/adam')
+
+
 def import_component(plan, name, receipt_path, receipt_sha256, artifact_directory, artifact_name, output):
     regular(receipt_path, 8 * 1024**2)
     producer.require(re.fullmatch('[a-f0-9]{64}', receipt_sha256) is not None
@@ -133,6 +154,8 @@ def import_component(plan, name, receipt_path, receipt_sha256, artifact_director
         artifact = measured(artifact_name)
         if artifact_name.endswith('.tar.gz'):
             unpack(artifact, root)
+            if name == "adam":
+                normalize_adam(root, platform)
         else:
             producer.require(name == 'releases' and artifact_name == 'releases', 'Expected a native component archive')
             (root / 'bin').mkdir()
