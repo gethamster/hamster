@@ -133,6 +133,24 @@ if [ -d /usr/local/share/system-minion/seed ]; then
       || echo "seeding $target failed" >&2
   done
 fi
+# The image's Rust toolchain is read-only, but RUSTUP_HOME is /sandbox/.rustup (see
+# DEFAULTS in apps/agent/src/sandbox_env.rs) so rust-toolchain.toml channels install
+# there. Link the image's toolchains in and make its own the default on every boot, so
+# an image update moves the default with it; links into an older image are removed.
+# Rustup never updates itself here. A failure leaves Rust usable through a pinned
+# channel and is never fatal.
+rust=/usr/local/toolchains/rust
+if [ -d "$rust/rustup/toolchains" ]; then
+  mkdir -p /sandbox/.rustup/toolchains
+  find /sandbox/.rustup/toolchains -maxdepth 1 -type l ! -exec test -e {} \; -delete
+  for toolchain in "$rust"/rustup/toolchains/*; do
+    ln -sfn "$toolchain" "/sandbox/.rustup/toolchains/${toolchain##*/}"
+  done
+  default=$(sed -n 's/^default_toolchain = "\(.*\)"/\1/p' "$rust/rustup/settings.toml")
+  RUSTUP_HOME=/sandbox/.rustup CARGO_HOME=/sandbox/.cargo sh -c \
+    "rustup default '$default' && rustup set auto-self-update disable && rustup set profile minimal" \
+    >/dev/null 2>&1 || echo "linking the image's Rust toolchain failed" >&2
+fi
 # Migration for retained environments: an earlier snapshot recipe vendored every crate
 # into /sandbox/.cargo and wrote a global cargo config with a source replacement and
 # `[net] offline = true`. The seed is skipped for such an environment, so that config
