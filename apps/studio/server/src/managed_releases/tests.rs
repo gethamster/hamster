@@ -286,6 +286,28 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
 
     assert!(client::token_for(stranger, &stranger.to_string(), &project.to_string())?.is_none());
     assert!(client::token_for(org, "another-tenant", &project.to_string())?.is_none());
+    // SAFETY: this ignored database probe runs alone in its own process.
+    unsafe {
+        std::env::set_var(
+            "STUDIO_BACKEND_CREDENTIALS_JSON",
+            json!({initial_project.to_string(): {
+                "organizationId": org,
+                "tenantId": org.to_string(),
+                "releasesToken": "managed-fixture",
+                "releasesScope": {"tenantId": "tenant", "projectId": "repo"}
+            }})
+            .to_string(),
+        );
+    }
+    let connected = overview(State(state.clone()), user, Path((org, initial_project)))
+        .await?
+        .0;
+    assert_eq!(connected["available"], true);
+    assert_eq!(connected["configuration"]["source"]["repositoryId"], "repo");
+    assert!(matches!(
+        client::Client::configured(stranger, &org.to_string(), &initial_project.to_string()),
+        Err(AppError::Forbidden)
+    ));
     server.abort();
     Ok(())
 }
