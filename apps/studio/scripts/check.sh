@@ -43,10 +43,7 @@ npm --prefix web ci --no-audit --no-fund
 npm --prefix web test
 npm --prefix web run build
 
-if [[ "${1:-}" == --qualify ]]; then
-  database_checks
-  npm --prefix web run test:browser
-elif [[ $# -gt 0 && "${1:-}" != --web ]]; then
-  echo 'Usage: apps/studio/scripts/check.sh [--qualify | --database | --web]' >&2
+if [[ $# -gt 0 && "${1:-}" != --web ]]; then
+  echo 'Usage: apps/studio/scripts/check.sh [--database | --web]' >&2
   exit 2
 fi

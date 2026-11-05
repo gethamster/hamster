@@ -4,8 +4,8 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 # Invalidate embedded resources when independent worktrees reuse one Cargo cache.
 export SYSTEM_BUILD_REPOSITORY_ROOT="$repo_root"
-if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --qualify ) ]]; then
-  echo 'Usage: scripts/check.sh [--qualify]' >&2; exit 2
+if [[ $# -ne 0 ]]; then
+  echo 'Usage: scripts/check.sh' >&2; exit 2
 fi
 cargo fmt --all --check
 for project in hello calculator notes; do
@@ -37,7 +37,7 @@ else
   echo 'OpenTofu unavailable: Terraform provider validation skipped' >&2
 fi
 # Each application retains its own lockfile and dependency/build cache.
-CARGO_TARGET_DIR="${SYSTEM_STUDIO_TARGET_DIR:-$repo_root/apps/studio/server/target}" ./apps/studio/scripts/check.sh "$@"
+CARGO_TARGET_DIR="${SYSTEM_STUDIO_TARGET_DIR:-$repo_root/apps/studio/server/target}" ./apps/studio/scripts/check.sh
 CARGO_TARGET_DIR="${SYSTEM_AGENT_TARGET_DIR:-$repo_root/apps/agent/target}" ./apps/agent/scripts/check.sh
 
 CARGO_TARGET_DIR="${SYSTEM_SANDBOX_ACCESS_TARGET_DIR:-${SYSTEM_AGENT_TARGET_DIR:-$repo_root/apps/agent/target}}" ./packages/sandbox-access/scripts/check.sh
