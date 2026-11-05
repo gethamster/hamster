@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "build_function": "build-agent",
+  "checks": {
+    "test-agent": [
+      [
+        "python3",
+        "scripts/managed-agent.py",
+        "--output",
+        "dist-native-agent"
+      ]
+    ]
+  },
+  "build": [
+    [
+      "python3",
+      "scripts/managed-agent.py",
+      "--output",
+      "dist-native-agent"
+    ]
+  ],
+  "artifacts": "dist-native-agent"
+}

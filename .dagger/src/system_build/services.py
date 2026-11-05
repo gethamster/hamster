@@ -113,7 +113,7 @@ def tenant_image_output(source, platform, variables):
 async def publish_tenant_image(platform, artifacts, execution, registry_token, secret_versions, variables):
     values, identity, versions = json.loads(variables), json.loads(execution), json.loads(secret_versions)
     component, destination = values.get('COMPONENT'), values.get('REGISTRY_IMAGE', '')
-    if (platform not in {'linux/amd64', 'linux/arm64'} or component not in TENANT_RECIPES
+    if (platform not in {'linux/amd64', 'linux/arm64'} or component not in {*TENANT_RECIPES, 'agent', 'thread-minion', 'team-workspace'}
             or set(values) != {'COMPONENT', 'REGISTRY_IMAGE'} or set(versions) != {'REGISTRY_TOKEN'}
             or not re.fullmatch(r'[a-z0-9-]+-docker\.pkg\.dev/[a-z][a-z0-9-]+/[a-z0-9._-]+/' + re.escape(component), destination)):
         raise ValueError('Invalid tenant service publication binding')
