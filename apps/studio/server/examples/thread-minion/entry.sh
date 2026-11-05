@@ -205,6 +205,12 @@ if [ -f "$cargo_config" ] && grep -qx 'offline = true' "$cargo_config" \
   mv "$cargo_config" "$cargo_config.pre-snapshot" \
     && echo "moved the offline vendored cargo config to $cargo_config.pre-snapshot" >&2
 fi
+# The image's thread defaults for Cargo (see sandboxes/environments/Dockerfile), when
+# CARGO_HOME has no config of its own yet. A seeded or edited config is kept.
+if [ ! -e "$cargo_config" ] && [ -f /usr/local/share/system-minion/cargo-config.toml ]; then
+  mkdir -p /sandbox/.cargo && cp /usr/local/share/system-minion/cargo-config.toml "$cargo_config" \
+    || echo "writing $cargo_config failed" >&2
+fi
 # The example application persists in the thread environment after first
 # preparation (or its restore). It is a local git repository, so a project without GitHub
 # repositories still delivers on a branch with reviewable commits.
