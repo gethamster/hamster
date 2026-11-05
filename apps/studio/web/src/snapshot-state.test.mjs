@@ -111,6 +111,8 @@ test("builder failures are told apart from recipe failures, and a working recipe
   assert.equal(builderProblem("Could not read this project's repositories: GitHub is unavailable. Try again. Check Settings → Source, then rebuild."), true);
   assert.equal(builderProblem("The image build failed (exit 10).\n#5 ERROR: npm ci"), false);
   assert.equal(builderProblem(null), false);
+  // The 45-minute limit usually means a slow recipe: a retry would end the same way.
+  assert.equal(builderProblem("The snapshot build could not run: the snapshot build ran out of time"), false);
   assert.equal(nextPollDelay([], true, [{ thread: { state: "running" } }]), POLL_MS);
   assert.equal(nextPollDelay([], true, [{ thread: { state: "ready" } }]), IDLE_POLL_MS);
   assert.equal(nextPollDelay([], false, [{ thread: { state: "running" } }]), null);

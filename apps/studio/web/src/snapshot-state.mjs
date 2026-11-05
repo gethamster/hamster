@@ -137,8 +137,11 @@ const BUILDER_PROBLEMS = [
   "Could not read this project's repositories",
   "No sandbox runtime on this installation",
 ];
+/** The owner's session deadline: usually a slow recipe, so a retry alone would end the same way. */
+const OUT_OF_TIME = "the snapshot build ran out of time";
 /** Whether a failed build's log says the builder failed, not the recipe. */
-export const builderProblem = (log) => typeof log === "string" && BUILDER_PROBLEMS.some((prefix) => log.startsWith(prefix));
+export const builderProblem = (log) => typeof log === "string" && !log.includes(OUT_OF_TIME)
+  && BUILDER_PROBLEMS.some((prefix) => log.startsWith(prefix));
 
 /** Recipe thread states that mean the thread is still working. */
 const ACTIVE_THREAD = new Set(["queued", "running", "waiting"]);
