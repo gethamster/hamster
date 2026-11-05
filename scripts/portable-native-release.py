@@ -213,11 +213,12 @@ def build_payload(catalog, *, scope, release_id, generation, system_version,
         require(isinstance(override, dict) and set(override).issubset({'kind', 'version', 'release'}), 'invalid artifact override fields')
         require(native_baseline is None or 'release' not in override, 'Archive locations derive from the signed baseline')
         old = {} if native_baseline is None else native_baseline['artifacts'].get(name, {})
-        if (old and all(old.get(field) == value for field, value in
-                        (('sha256', artifact['sha256']), ('bytes', artifact['bytes']), ('source_commit', artifact['sourceCommit'])))
-                and isinstance(old.get('uri'), str) and old['uri'].rsplit('/', 1)[-1] == artifact['archive']):
+        if old and all(old.get(field) == value for field, value in
+                       (('sha256', artifact['sha256']), ('bytes', artifact['bytes']), ('source_commit', artifact['sourceCommit']))):
             # An unchanged artifact keeps its exact signed pin, including its
-            # original release location, version and kind.
+            # original release location (whose filename may predate the
+            # catalog's archive name), version and kind. Content identity is
+            # bound by the digest and the baseline signature.
             require(all(old.get(field) == value for field, value in override.items()),
                     'unchanged artifact cannot change its signed version or kind')
             pins[name] = copy.deepcopy(old)

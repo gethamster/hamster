@@ -128,7 +128,7 @@ class ProducerTests(unittest.TestCase):
         before = build(value, release_id='v-old')
         before['catalog']['uri'] = 'https://github.com/gethamster/oss-system/releases/download/v-old/system-native-local-darwin-arm64.json'
         # Signed pins carry their own history: legacy repository, release tag, version and kind.
-        before['artifacts']['agent'].update(uri='https://github.com/gethamster/system/releases/download/v-agent/agent.tar.gz', version='a' * 40)
+        before['artifacts']['agent'].update(uri='https://github.com/gethamster/system/releases/download/v-agent/agent-renamed.tar.gz', version='a' * 40)
         before['artifacts']['legacy'] = {'kind': 'dependency', 'version': '1.0', 'source_commit': 'a' * 40,
             'uri': 'https://github.com/gethamster/system/releases/download/v-dep/legacy.tar.gz',
             'sha256': hashlib.sha256(b'legacy').hexdigest(), 'bytes': 6}
