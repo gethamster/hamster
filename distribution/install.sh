@@ -1,17 +1,18 @@
 #!/bin/sh
-# Install the signed Supabuild bootstrap for this host's exact platform.
+# Install the signed Hamster OSS `system` CLI for this host's exact platform.
 set -eu
 
 ORIGIN=https://dl.tryhamster.dev
-TRACK=${SUPABUILD_TRACK:-general-release}
-PREFIX=${SUPABUILD_PREFIX:-"$HOME/.local"}
+TRACK=${SYSTEM_TRACK:-general-release}
+PREFIX=${SYSTEM_PREFIX:-"$HOME/.local"}
 
 usage() {
   cat <<'EOF'
 Usage: install.sh [--track TRACK] [--prefix PREFIX]
 
-Installs the signed Supabuild system bootstrap. TRACK defaults to
-general-release; SUPABUILD_TRACK supplies the same default.
+Installs the signed Hamster OSS `system` CLI. TRACK defaults to
+general-release; SYSTEM_TRACK supplies the same default, and SYSTEM_PREFIX
+supplies the PREFIX default.
 EOF
 }
 
@@ -140,4 +141,4 @@ tar -xzf "$ARCHIVE" -C "$WORK/archive"
 mkdir -p "$PREFIX/bin"
 cp "$WORK/archive/bin/system" "$PREFIX/bin/system"
 chmod 755 "$PREFIX/bin/system"
-echo "Installed Supabuild bootstrap for $PLATFORM at $PREFIX/bin/system"
+echo "Installed the Hamster OSS \`system\` CLI for $PLATFORM at $PREFIX/bin/system"

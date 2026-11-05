@@ -414,8 +414,9 @@ esac
         path.write_text(body)
         path.chmod(0o755)
 
-    def run_install(self, *args, system="Linux", machine="x86_64"):
+    def run_install(self, *args, system="Linux", machine="x86_64", **extra):
         environment = {
+            **extra,
             "PATH": str(self.bin) + os.pathsep + os.defpath,
             "SUPABUILD_TEST_UNAME_S": system,
             "SUPABUILD_TEST_UNAME_M": machine,
@@ -433,6 +434,16 @@ esac
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("/releases/early-v2/system.tar.gz", self.log.read_text())
         self.assertTrue((self.root / "home/.local/bin/system").is_file())
+
+    def test_environment_selects_track_and_prefix_and_names_the_product(self):
+        prefix = self.root / "prefix"
+        result = self.run_install(SYSTEM_TRACK="early-release", SYSTEM_PREFIX=str(prefix))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("/releases/early-v2/system.tar.gz", self.log.read_text())
+        self.assertTrue((prefix / "bin/system").is_file())
+        self.assertEqual(result.stdout.strip(),
+                         f"Installed the Hamster OSS `system` CLI for linux-amd64 at {prefix}/bin/system")
+        self.assertNotIn("upabuild", (ROOT / "distribution/install.sh").read_text().replace("supabuild-install", ""))
 
     def test_envelope_uses_signed_public_artifact_location(self):
         value = json.loads(self.catalog.read_bytes())
