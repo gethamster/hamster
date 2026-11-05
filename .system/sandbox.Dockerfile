@@ -117,5 +117,16 @@ RUN mkdir -p /etc/system \
  && printf 'CARGO_HOME=/sandbox/.cargo\nRUSTUP_HOME=/usr/local/rustup\nCARGO_NET_GIT_FETCH_WITH_CLI=true\n' \
     > /etc/system/sandbox.env
 
+# The snapshot builder's offline check: with networking off, the environment above
+# and a copy of the commit at /sandbox/repos/<repository> (its working directory),
+# every lockfile resolves from the caches.
+RUN printf '%s\n' '#!/bin/sh' 'set -eu' \
+      'for manifest in Cargo.toml packages/model-broker/Cargo.toml packages/sandbox-access/Cargo.toml packages/sandbox-credential-relay/Cargo.toml packages/sandbox-preview/Cargo.toml apps/agent/Cargo.toml apps/agent/extensions/model-federation/Cargo.toml apps/studio/server/Cargo.toml; do' \
+      '  cargo fetch --locked --offline --manifest-path "$manifest"' \
+      'done' \
+      'cd apps/studio/web && npm ci --offline --ignore-scripts --no-audit --no-fund' \
+    > /etc/system/sandbox.verify \
+ && chmod 755 /etc/system/sandbox.verify
+
 # The sandbox policy makes the image's working directory writable; keep the base's.
 WORKDIR /sandbox
