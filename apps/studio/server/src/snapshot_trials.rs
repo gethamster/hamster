@@ -195,6 +195,19 @@ pub(crate) async fn get(state: &AppState, project: Uuid, id: Uuid) -> AppResult<
 /// lease expired, in one locked update.
 pub async fn claim(pool: &sqlx::PgPool, input: &ClaimRequest) -> AppResult<Value> {
     input.validate()?;
+    // A trial on a runtime the owner does not report would wait forever.
+    for runtime in ["standard", "docker"] {
+        if !input.names().contains(&runtime) {
+            sqlx::query(
+                "UPDATE project_snapshot_trials SET status='failed',finished_at=now(),log_tail=$2
+                 WHERE runtime=$1 AND status='requested'",
+            )
+            .bind(runtime)
+            .bind(crate::project_snapshots::absent_runtime(runtime))
+            .execute(pool)
+            .await?;
+        }
+    }
     let row: Option<Value> = sqlx::query_scalar(
         "WITH c AS (SELECT id FROM project_snapshot_trials
                WHERE runtime = ANY($1) AND (status='requested'

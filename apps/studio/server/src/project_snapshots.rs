@@ -476,6 +476,7 @@ pub async fn claim(pool: &sqlx::PgPool, input: &ClaimRequest) -> AppResult<Value
         request_base(pool, runtime).await?;
     }
     let runtimes = input.names();
+    settle_absent(pool, &runtimes).await?;
     let row: Option<Value> = sqlx::query_scalar(
         "UPDATE project_snapshots s SET build_status='building',build_started_at=now(),build_finished_at=NULL,build_log_tail=NULL,build_image=NULL,build_base_image=NULL,updated_at=now()
          FROM (SELECT project_id,runtime FROM project_snapshots
@@ -507,6 +508,41 @@ pub async fn claim(pool: &sqlx::PgPool, input: &ClaimRequest) -> AppResult<Value
         "organizationId": organization,
         "repositories": sources.iter().map(crate::source::SnapshotSource::claim).collect::<Vec<_>>(),
     }}))
+}
+
+/// Why a request for a runtime the owner does not report never builds.
+pub(crate) fn absent_runtime(runtime: &str) -> String {
+    format!(
+        "This installation has no {runtime} runtime that builds snapshots, so there is no snapshot to build; threads do not run there."
+    )
+}
+
+/// Builds requested for a runtime the owner does not report (the installation
+/// has no such runtime, or it serves no snapshots) would wait forever: they
+/// end like a project without a recipe. A record with no current snapshot is
+/// removed; one with a snapshot keeps it and shows why nothing was built.
+async fn settle_absent(pool: &sqlx::PgPool, reported: &[&'static str]) -> AppResult<()> {
+    let absent: Vec<&str> = ["standard", "docker"]
+        .into_iter()
+        .filter(|runtime| !reported.contains(runtime))
+        .collect();
+    for runtime in absent {
+        sqlx::query(
+            "DELETE FROM project_snapshots WHERE runtime=$1 AND build_status='requested' AND current_image IS NULL",
+        )
+        .bind(runtime)
+        .execute(pool)
+        .await?;
+        sqlx::query(
+            "UPDATE project_snapshots SET build_status='failed',build_log_tail=$2,build_finished_at=now(),updated_at=now()
+             WHERE runtime=$1 AND build_status='requested'",
+        )
+        .bind(runtime)
+        .bind(absent_runtime(runtime))
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
 }
 
 /// Queue a member's rebuild. A queued request is kept; a running build refuses.
