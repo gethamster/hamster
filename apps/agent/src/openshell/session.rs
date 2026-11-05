@@ -375,12 +375,32 @@ impl SandboxProcess for Process {
                 .clone()
                 .ok_or("OpenShell stdin is closed")?;
             for chunk in bytes.chunks(65536) {
-                sender
+                if sender
                     .send(wire::Input {
                         payload: Some(wire::input::Payload::Stdin(chunk.to_vec())),
                     })
                     .await
-                    .map_err(|_| "OpenShell stdin stream closed")?;
+                    .is_err()
+                {
+                    let detail =
+                        match tokio::time::timeout(Duration::from_secs(5), self.wait()).await {
+                            Ok(Err(error)) => error.to_string(),
+                            Ok(Ok(exit)) => {
+                                let state = self
+                                    .output
+                                    .state
+                                    .lock()
+                                    .expect("OpenShell output lock poisoned");
+                                let stderr = String::from_utf8_lossy(&state.stderr);
+                                format!(
+                                    "process exited {exit}: {}",
+                                    stderr.chars().take(1024).collect::<String>()
+                                )
+                            }
+                            Err(_) => "no terminal response within five seconds".into(),
+                        };
+                    return Err(format!("OpenShell stdin stream closed: {detail}").into());
+                }
             }
             Ok(())
         })
