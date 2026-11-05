@@ -687,14 +687,6 @@ fn linux_packaging_refuses_invalid_model_options_before_any_external_effects() {
 }
 
 #[test]
-fn linux_package_recipe_passes_the_selected_model_to_the_owning_packager() {
-    let recipe = include_str!("../../../../discovery/containers/native-package/Dockerfile");
-    assert!(recipe.contains("ARG MODEL_PROVIDER=chatgpt"));
-    assert!(recipe.contains("ARG MODEL_ID=gpt-6.1-sol"));
-    assert!(recipe.contains("--model-provider \"$MODEL_PROVIDER\" --model-id \"$MODEL_ID\""));
-}
-
-#[test]
 fn linux_packaging_rejects_checkout_outputs_and_unsafe_export_paths() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("source");

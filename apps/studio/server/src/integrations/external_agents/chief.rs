@@ -522,23 +522,20 @@ mod tests {
     fn a_working_ask_reports_its_progress() {
         let events = vec![
             json!({"type":"message.received"}),
-            json!({"type":"action.input.appended","data":{"name":"system_orient"}}),
+            json!({"type":"action.input.appended","data":{"name":"orient"}}),
             json!({"type":"step.completed"}),
-            json!({"type":"action.input.appended","data":{"name":"system_create_thread"}}),
+            json!({"type":"action.input.appended","data":{"name":"create_thread"}}),
             json!({"type":"step.completed"}),
             json!({"type":"step.started"}),
         ];
         let progress = progress(&events);
         assert_eq!(progress["stepsCompleted"], 2);
-        assert_eq!(
-            progress["recentTools"],
-            json!(["system_orient", "system_create_thread"])
-        );
+        assert_eq!(progress["recentTools"], json!(["orient", "create_thread"]));
         assert!(
             progress["summary"]
                 .as_str()
                 .unwrap()
-                .contains("system_create_thread")
+                .contains("create_thread")
         );
         assert_eq!(
             super::progress(&[])["summary"],
@@ -744,8 +741,8 @@ mod tests {
         let (value, reads, reports) = settle_with(
             working(),
             vec![
-                moved(false, Some("system_orient")),
-                moved(false, Some("system_orient")),
+                moved(false, Some("orient")),
+                moved(false, Some("orient")),
                 moved(true, None),
             ],
             vec![Ok(done.clone())],
@@ -759,9 +756,7 @@ mod tests {
         );
         assert_eq!(
             reports,
-            [Some(
-                "The Discovery agent is running system_orient.".to_owned()
-            )],
+            [Some("The Discovery agent is running orient.".to_owned())],
             "a running tool is reported once"
         );
         for state in ["failed", "input_required"] {
@@ -862,12 +857,12 @@ mod tests {
         assert_eq!(
             signal(&[
                 json!({"type":"step.started"}),
-                json!({"type":"action.input.appended","data":{"toolName":"system_orient"}}),
+                json!({"type":"action.input.appended","data":{"toolName":"orient"}}),
                 json!({"type":"message.appended","data":{"messageDelta":"Hel"}}),
             ]),
             Signal::Moved {
                 decisive: false,
-                activity: Some("The Discovery agent is running system_orient.".into())
+                activity: Some("The Discovery agent is running orient.".into())
             }
         );
         for decisive in ["session.waiting", "turn.failed", "input.requested"] {

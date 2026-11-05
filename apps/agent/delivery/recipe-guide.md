@@ -109,7 +109,7 @@ Working examples, each proven offline: `examples/local-projects/hello-python`
 2. Write `.system/sandbox.Dockerfile`; run `system-agent recipe check` until it
    reports no errors.
 3. Commit on the delivery branch and push.
-4. Ask for a trial build of that commit (Delivery's `system_snapshot_trial`). It
+4. Ask for a trial build of that commit (Delivery's `snapshot_trial`). It
    builds the recipe and runs `sandbox.verify` without changing the snapshot threads
    use. Fix the recipe from its log until a trial passes.
 5. Open the pull request. Merging it to the default branch builds the snapshot.

@@ -103,17 +103,28 @@ fn builder_name(rest: &str, project: Uuid) -> bool {
 }
 
 /// A project's snapshot build sandbox (`sb-<compact project>-<3 alphanumerics>`), placed by System's
-/// own actor. It is created only while the project has a claimed build, and it
-/// attaches only the provider that clones the project's source.
+/// own actor. It is created only while the project has a claimed build or trial,
+/// and it attaches only the providers that clone the project's repositories.
+///
+/// A verification sandbox (`sv-<compact project>-<3>`, `verify`) is the same,
+/// but only while a build's candidate awaits its check on the target runtime,
+/// and only from the project's `sv-<14 hex>` template: Studio returns the
+/// candidate, which access places with the thread policy and never serves.
 async fn authorize_builder(
     pool: &sqlx::PgPool,
     rest: &str,
     input: AuthorizationRequest,
+    verify: bool,
 ) -> AppResult<Value> {
     let project = input.conversation_id;
-    let building: Option<bool> = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM project_snapshots WHERE project_id=p.id AND build_status='building') FROM projects p WHERE p.id=$1 AND p.org_id=$2",
-    )
+    let building: Option<bool> = sqlx::query_scalar(if verify {
+        "SELECT EXISTS(SELECT 1 FROM project_snapshots WHERE project_id=p.id AND build_status='building' AND build_image IS NOT NULL)
+         FROM projects p WHERE p.id=$1 AND p.org_id=$2"
+    } else {
+        "SELECT EXISTS(SELECT 1 FROM project_snapshots WHERE project_id=p.id AND build_status='building')
+           OR EXISTS(SELECT 1 FROM project_snapshot_trials WHERE project_id=p.id AND status='building')
+         FROM projects p WHERE p.id=$1 AND p.org_id=$2"
+    })
     .bind(project)
     .bind(input.organization_id)
     .fetch_optional(pool)
@@ -121,25 +132,33 @@ async fn authorize_builder(
     let Some(building) = building else {
         return Err(AppError::Forbidden);
     };
-    let source = crate::source::project_source(pool, project)
+    let sources = crate::source::project_sources(pool, project)
         .await
-        .ok()
-        .flatten();
+        .unwrap_or_default();
     if input.actor_id != SYSTEM_PLACEMENT_ACTOR
         || !builder_name(rest, project)
         || (input.action == "create" && !building)
         || (input.action != "detach_provider"
-            && input.providers.iter().any(|provider| {
-                source
-                    .as_ref()
-                    .is_none_or(|source| &source.provider != provider)
-            }))
+            && input
+                .providers
+                .iter()
+                .any(|provider| !sources.iter().any(|source| &source.provider == provider)))
         || input.template_project.is_some()
-        || input.workload_template.is_some()
+        || (!verify && input.workload_template.is_some())
     {
         return Err(AppError::Forbidden);
     }
-    Ok(json!({"authorized":true,"project_id":project}))
+    if !verify {
+        return Ok(json!({"authorized":true,"project_id":project}));
+    }
+    let snapshot = crate::project_snapshots::candidate_for_placement(
+        pool,
+        project,
+        input.workload_template.as_deref(),
+        input.runtime.as_deref(),
+    )
+    .await?;
+    Ok(json!({"authorized":true,"project_id":project,"snapshot":snapshot}))
 }
 
 /// The lifecycle owner places, runs and deletes exactly the environments System
@@ -214,7 +233,11 @@ async fn authorize_placement(
     }
     if let Some(rest) = input.sandbox_ref.strip_prefix("sb-") {
         let rest = rest.to_owned();
-        return authorize_builder(pool, &rest, input).await;
+        return authorize_builder(pool, &rest, input, false).await;
+    }
+    if let Some(rest) = input.sandbox_ref.strip_prefix("sv-") {
+        let rest = rest.to_owned();
+        return authorize_builder(pool, &rest, input, true).await;
     }
     if let Some(rest) = input.sandbox_ref.strip_prefix("tw-") {
         let project = input.conversation_id;

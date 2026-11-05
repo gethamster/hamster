@@ -15,16 +15,19 @@ const sha=(c)=>c.repeat(64);
 const current={image:`registry.example/snapshots/t/p@sha256:${sha('a')}`,baseImage:`registry.example/thread-minion@sha256:${sha('b')}`,fingerprint:'fp',sourceCommit:'995be55'.padEnd(40,'0'),readyAt:new Date(Date.now()-3*3600e3).toISOString()};
 const build=(status,trigger='source',extra={})=>({status,trigger,requestedBy:null,requestedAt:new Date(Date.now()-120e3).toISOString(),fingerprint:null,sourceCommit:null,startedAt:null,finishedAt:null,logTail:null,...extra});
 const log=Array.from({length:60},(_,i)=>`step ${i}: npm ci --prefer-offline ${'x'.repeat(i%7===0?240:20)}`).join('\n')+'\nerror: lockfile out of date';
+const src=(id,name,provider,c,recipe)=>({repositoryId:id,fullName:name,provider,commit:c.repeat(40),recipe,recipeSha256:recipe?c.repeat(64):null});
+const linked=[src('11','acme/api','github','1',true),src('7f1c2e4a-0000-4000-8000-000000000000','acme/web','our_git','2',false)];
 const fixtures={
   'p-none':{records:[],rebuild:true},
   'p-ready':{records:[{runtime:'standard',current,build:build('ready','source')}],rebuild:true},
   'p-building':{records:[{runtime:'standard',current,build:build('building','manual')}],rebuild:true},
   'p-failed':{records:[{runtime:'standard',current,build:build('failed','source',{logTail:log})}],rebuild:true},
   'p-behind':{records:[{runtime:'standard',current,build:build('building','base')}],rebuild:true},
+  'p-repos':{records:[{runtime:'standard',current:{...current,sources:linked},build:build('failed','source',{logTail:'error: npm ci failed',sources:[src('11','acme/api','github','3',true),linked[1]]})}],rebuild:true},
   'p-guest':{records:[{runtime:'standard',current,build:build('ready')}],rebuild:false},
   'p-busy':{records:[{runtime:'standard',current,build:build('ready')},{runtime:'docker',current:null,build:build('requested','manual')}],rebuild:true,conflict:true},
 };
-const names={'p-none':'None','p-ready':'Ready','p-building':'Building','p-failed':'Failed','p-behind':'Behind','p-guest':'Guest','p-busy':'Busy'};
+const names={'p-none':'None','p-ready':'Ready','p-building':'Building','p-failed':'Failed','p-behind':'Behind','p-repos':'Repositories','p-guest':'Guest','p-busy':'Busy'};
 const gets={};const posts=[];
 await page.route('**/auth/session',route=>reply(route,{
   user:{id:'user-1',name:'Owner'},csrfToken:'fixture',organizations:[{id:'org-1',name:'Fixture',canManageOrganization:true}],
@@ -82,6 +85,17 @@ try{
   await standard().getByText('Behind',{exact:true}).waitFor();
   await standard().getByText(/start on the plain thread image/).waitFor();
   await shot('behind-light');
+  // Repositories: each linked repository's commit and recipe, the snapshot in use and the failed build.
+  await choose('Repositories');
+  const repos=page.getByRole('list',{name:'Repositories'});
+  await repos.waitFor();
+  const api=await repos.getByRole('listitem',{name:'acme/api'}).innerText();
+  assert.match(api,/GitHub/);assert.match(api,/In use now\s*1111111 · recipe/);assert.match(api,/Failed build\s*3333333 · recipe/);
+  const web=await repos.getByRole('listitem',{name:'acme/web'}).innerText();
+  assert.match(web,/Our Git/);assert.match(web,/2222222 · no recipe, skipped/);assert.doesNotMatch(web,/Failed build/);
+  assert.doesNotMatch(await standard().innerText(),/main @/);
+  assert.equal(await hasHorizontalScroll(),false);
+  await shot('repositories-light');
   // Permission: no Rebuild without approve.
   await choose('Guest');
   await standard().getByText('Ready',{exact:true}).waitFor();
@@ -111,11 +125,14 @@ try{
   assert.equal(gets['p-building'],settled,'no polling once settled');
   // Dark and narrow.
   await page.evaluate(()=>document.documentElement.classList.add('dark'));
-  for(const [project,label] of [['Failed','failed'],['Ready','ready'],['None','none'],['Behind','behind']]){await choose(project);await standard().waitFor();await shot(`${label}-dark`);}
+  for(const [project,label] of [['Failed','failed'],['Ready','ready'],['None','none'],['Behind','behind'],['Repositories','repositories']]){await choose(project);await standard().waitFor();await shot(`${label}-dark`);}
   await page.setViewportSize({width:390,height:844});
   await choose('Failed');await standard().getByText('Failed',{exact:true}).waitFor();
   assert.equal(await hasHorizontalScroll(),false);
   await shot('failed-narrow');
+  await choose('Repositories');await page.getByRole('list',{name:'Repositories'}).waitFor();
+  assert.equal(await hasHorizontalScroll(),false);
+  await shot('repositories-narrow');
   assert.deepEqual(errors,[]);
-  console.log('Sandbox snapshot states, rebuild permission, conflict handling, polling and log layout passed.');
+  console.log('Sandbox snapshot states, rebuild permission, conflict handling, polling, repositories and log layout passed.');
 }finally{await browser.close();await server.close();}

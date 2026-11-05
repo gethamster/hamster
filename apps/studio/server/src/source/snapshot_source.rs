@@ -1,11 +1,16 @@
-//! The source a project snapshot is built from: the project's first repository
-//! on its default branch, the provider that lets a build sandbox clone it, and
-//! the branch tip Studio observes to start a rebuild.
+//! The sources a project snapshot is built from: each repository the project
+//! links, in link order, on its default branch; the provider that lets a build
+//! sandbox clone it; and the branch tip Studio observes to start a rebuild.
+//!
+//! Link order is the order the repositories were added
+//! (`project_repositories.added_at`, or `our_git_repositories.created_at` for the
+//! selected Our Git repositories, then name). The snapshot chains each repository's recipe in this
+//! order, so a later repository builds on an earlier one's toolchain.
 use super::{Provider, RepositoryBinding};
 use crate::error::{AppError, AppResult};
 use uuid::Uuid;
 
-/// The recipe a project commits to have a snapshot.
+/// The recipe a repository commits to contribute to its project's snapshot.
 pub(crate) const RECIPE: &str = ".system/sandbox.Dockerfile";
 
 #[derive(Clone, Debug)]
@@ -17,58 +22,74 @@ pub(crate) struct SnapshotSource {
     installation: Option<u64>,
 }
 
-/// The repository a project's snapshot is built from, if the project has one.
-pub(crate) async fn project_source(
+/// The repositories a project's snapshot is built from, in link order; empty
+/// when the project has none (or its Our Git connection is unavailable).
+pub(crate) async fn project_sources(
     pool: &sqlx::PgPool,
     project: Uuid,
-) -> AppResult<Option<SnapshotSource>> {
+) -> AppResult<Vec<SnapshotSource>> {
     let org: Option<Uuid> = sqlx::query_scalar("SELECT org_id FROM projects WHERE id=$1")
         .bind(project)
         .fetch_optional(pool)
         .await?;
     let Some(org) = org else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
+    // Every selected Our Git repository with an active connection, in the order
+    // it was linked (an Our Git project selects one today).
+    let tenant = studio_core::env::var("STUDIO_SANDBOX_ACCESS_TENANT").unwrap_or_default();
+    let our_git: Vec<(Uuid, String, String, serde_json::Value, String)> = sqlx::query_as(
+        "SELECT s.id,s.full_name,s.base_branch,p.public_config,p.provider_name FROM our_git_repositories s JOIN provider_connections p ON p.id=s.id
+         WHERE s.project_id=$1 AND s.selected AND p.state='active' AND p.org_id=$2 AND p.library_id='our-git' AND p.tenant_id=$3
+         ORDER BY s.created_at,s.full_name",
+    )
+    .bind(project)
+    .bind(org)
+    .bind(&tenant)
+    .fetch_all(pool)
+    .await?;
+    if !our_git.is_empty() {
+        return Ok(our_git
+            .into_iter()
+            .filter_map(|(id, full_name, base_branch, config, provider)| {
+                Some(SnapshotSource {
+                    binding: RepositoryBinding {
+                        provider: Provider::OurGit,
+                        repository_id: id.to_string(),
+                        full_name,
+                        base_branch,
+                        remote: Some(config["remote"].as_str()?.to_owned()),
+                    },
+                    provider,
+                    installation: None,
+                })
+            })
+            .collect());
+    }
     let mut tx = pool.begin().await?;
     let selection = super::bindings::project_selection(&mut tx, project, org).await;
     tx.commit().await?;
-    let Some(binding) = selection?.into_iter().next() else {
-        return Ok(None);
-    };
-    let (provider, installation) = match binding.provider {
-        Provider::Github => {
-            let installation: Option<i64> = sqlx::query_scalar(
-                "SELECT installation_id FROM project_repositories WHERE project_id=$1 AND repository_id::text=$2",
-            )
-            .bind(project)
-            .bind(&binding.repository_id)
-            .fetch_optional(pool)
-            .await?;
-            (
-                crate::github::tokens::repo_provider(project),
-                installation.and_then(|id| u64::try_from(id).ok()),
-            )
-        }
-        Provider::OurGit => {
-            let id = Uuid::parse_str(&binding.repository_id)
-                .map_err(|_| AppError::Unavailable("Invalid Our Git repository.".into()))?;
-            let provider: Option<String> = sqlx::query_scalar(
-                "SELECT provider_name FROM provider_connections WHERE id=$1 AND library_id='our-git' AND state='active'",
-            )
-            .bind(id)
-            .fetch_optional(pool)
-            .await?;
-            let Some(provider) = provider else {
-                return Ok(None);
-            };
-            (provider, None)
-        }
-    };
-    Ok(Some(SnapshotSource {
-        binding,
-        provider,
-        installation,
-    }))
+    let selection = selection?;
+    let linked: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT repository_id,installation_id FROM project_repositories WHERE project_id=$1 ORDER BY added_at,full_name",
+    )
+    .bind(project)
+    .fetch_all(pool)
+    .await?;
+    let provider = crate::github::tokens::repo_provider(project);
+    Ok(linked
+        .into_iter()
+        .filter_map(|(repository, installation)| {
+            let binding = selection
+                .iter()
+                .find(|binding| binding.repository_id == repository.to_string())?;
+            Some(SnapshotSource {
+                binding: binding.clone(),
+                provider: provider.clone(),
+                installation: u64::try_from(installation).ok(),
+            })
+        })
+        .collect())
 }
 
 impl SnapshotSource {
@@ -126,5 +147,13 @@ impl SnapshotSource {
             }
             Provider::OurGit => Ok(false),
         }
+    }
+
+    /// What the owner's build sandbox needs to clone this source: the binding
+    /// and the sandbox provider that clones it.
+    pub(crate) fn claim(&self) -> serde_json::Value {
+        let mut value = serde_json::to_value(&self.binding).unwrap_or_default();
+        value["sandboxProvider"] = serde_json::json!(self.provider);
+        value
     }
 }

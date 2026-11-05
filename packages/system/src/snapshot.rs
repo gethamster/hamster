@@ -2,7 +2,8 @@
 //!
 //! A project commits `.system/sandbox.Dockerfile` (`ARG BASE` / `FROM ${BASE}`; the
 //! build context is the committed project tree). The recipe installs the toolchain and
-//! fills dependency caches under `/sandbox` from the lockfiles; a project without a
+//! fills dependency caches under `/usr/local/share/system-minion/seed` (which the thread
+//! entry copies into `/sandbox` on first boot) from the lockfiles; a project without a
 //! linked repository also places its source at [`APP_DIR`]. The result is recorded in
 //! a registry file (`snapshots.json`) that sandbox access and the minion owner read.
 use anyhow::{Context, Result, bail};

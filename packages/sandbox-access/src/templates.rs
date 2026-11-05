@@ -236,7 +236,9 @@ pub(crate) async fn ensure_configured(
         &config.sandbox_image,
         config.sandbox_resource_profile,
     );
-    ensure_target(client, binding, target).await
+    // A release that changes the sandbox image re-enrolls the workspace; replace the
+    // earlier release's template rather than refusing the enrollment.
+    converge_target(client, binding, target).await
 }
 
 pub(crate) async fn converge_configured(
@@ -252,12 +254,28 @@ pub(crate) async fn converge_configured(
         placement.image,
         placement.resources,
     );
-    if let Some(template) = get_named(client, binding, placement.template).await? {
+    converge_target(client, binding, target).await
+}
+
+/// Keeps a matching template, replaces one this access service owns with another spec,
+/// and never touches a foreign template. Existing sandboxes keep running.
+async fn converge_target(
+    client: &mut open_shell_client::OpenShellClient<Channel>,
+    binding: &Binding,
+    target: SandboxWorkloadTemplate,
+) -> Result<String, ApiError> {
+    let name = target
+        .metadata
+        .as_ref()
+        .expect("operator metadata")
+        .name
+        .clone();
+    if let Some(template) = get_named(client, binding, &name).await? {
         if let Ok(version) = verify_target(&template, binding, &target) {
             return Ok(version);
         }
-        owned(&template, binding, placement.template)?;
-        delete_named(client, binding, placement.template).await?;
+        owned(&template, binding, &name)?;
+        delete_named(client, binding, &name).await?;
     }
     ensure_target(client, binding, target).await
 }
@@ -472,7 +490,7 @@ pub(crate) async fn remove_project_templates(
             page.templates
                 .into_iter()
                 .filter_map(|template| template.metadata.map(|metadata| metadata.name))
-                .filter(|name| crate::config::is_project_template(name)),
+                .filter(|name| crate::config::is_snapshot_template(name)),
         );
         if page.next_page_token.is_empty() {
             break;
@@ -579,6 +597,48 @@ mod tests {
             .expect_err("hosted profile must reject a local template");
         assert_eq!(error.0, StatusCode::CONFLICT);
         assert_eq!(*fixture.state.templates.lock().await, before);
+    }
+
+    #[tokio::test]
+    async fn the_workspace_template_converges_to_a_new_release_image() {
+        let fixture = crate::test_fixture::fixture().await;
+        let binding = fixture
+            .app
+            .store
+            .prepare("tenant-a")
+            .expect("private fixture binding");
+        let mut client = crate::provision::admin_client(&fixture.app)
+            .await
+            .expect("authenticated operator channel");
+        let config = fixture.app.config.as_ref().clone();
+        // The workspace template an earlier release enrolled with another guest image.
+        ensure(
+            &mut client,
+            &binding,
+            "registry.example/old@sha256:0000",
+            config.sandbox_resource_profile,
+        )
+        .await
+        .expect("earlier template");
+        ensure_configured(&mut client, &binding, &config)
+            .await
+            .expect("re-enrollment converges");
+        let (template, _) = inspect(&mut client, &binding, &config)
+            .await
+            .expect("current release template");
+        assert_eq!(
+            template
+                .spec
+                .as_ref()
+                .and_then(|spec| spec.workload.as_ref())
+                .map(|workload| workload.image.as_str()),
+            Some(config.sandbox_image.as_str())
+        );
+        let converged = fixture.state.templates.lock().await.clone();
+        ensure_configured(&mut client, &binding, &config)
+            .await
+            .expect("idempotent");
+        assert_eq!(*fixture.state.templates.lock().await, converged);
     }
 
     #[tokio::test]

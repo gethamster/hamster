@@ -79,7 +79,7 @@ pub(crate) fn request(
     let mut message = format!(
         "Add {RECIPE_PATH} to the repository {repository}, for this project's shared sandbox \
          snapshot. Follow `system-agent recipe guide`, validate with `system-agent recipe \
-         check`, prove it with a passing trial build (system_snapshot_trial) of the pushed \
+         check`, prove it with a passing trial build (snapshot_trial) of the pushed \
          commit, and open a pull request."
     );
     let attached = |recipe: Option<&str>| -> AppResult<String> {
@@ -264,7 +264,7 @@ mod tests {
     fn requests_name_the_repository_and_attach_only_what_the_kind_needs() {
         let (title, create) = request(Kind::Create, "acme/api", None, None).unwrap();
         assert_eq!(title, "Add a sandbox recipe for acme/api");
-        assert!(create.contains("system_snapshot_trial") && create.contains("acme/api"));
+        assert!(create.contains("snapshot_trial") && create.contains("acme/api"));
         assert!(request(Kind::Create, "acme/api", Some("FROM x"), None).is_err());
         let convert = request(
             Kind::Convert,

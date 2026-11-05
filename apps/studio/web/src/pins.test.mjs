@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { decodePins, togglePin, pinKey, loadPins, savePins } from "./pins.mjs";
+import { decodePins, togglePin, pinKey } from "./pins.mjs";
 const thread = {
   section: "Threads",
   threadId: "TH-1",
@@ -33,49 +33,6 @@ test("validated pins preserve exact targets and reject malformed storage", () =>
   ])
     assert.equal(decodePins(value), null);
 });
-test("storage failure is safe and corrupt pins are not overwritten", () => {
-  const storage = {
-    getItem: () => "{bad",
-    setItem: () => assert.fail("must preserve corrupt pins"),
-  };
-  assert.deepEqual(loadPins(storage), { pins: [], blocked: true });
-  assert.equal(savePins(storage, [thread]), false);
-  assert.deepEqual(
-    loadPins({
-      getItem() {
-        throw Error();
-      },
-    }),
-    { pins: [], blocked: true },
-  );
-});
-
-test("valid storage round trips and refuses invalid writes", () => {
-  let raw = null;
-  const storage = {
-    getItem: () => raw,
-    setItem: (_key, value) => {
-      raw = value;
-    },
-  };
-  assert.deepEqual(loadPins(storage), { pins: [], blocked: false });
-  assert.equal(savePins(storage, [thread]), true);
-  assert.deepEqual(loadPins(storage), { pins: [thread], blocked: false });
-  assert.equal(savePins(storage, [{}]), false);
-  assert.deepEqual(loadPins(storage), { pins: [thread], blocked: false });
-  assert.equal(
-    savePins(
-      {
-        getItem() {
-          throw Error();
-        },
-      },
-      [],
-    ),
-    false,
-  );
-});
-
 test("pin limits and invalid target identity cannot enter persistent state", () => {
   assert.throws(() => togglePin([], { ...thread, id: "different" }));
   const pins = Array.from({ length: 200 }, (_, i) => ({

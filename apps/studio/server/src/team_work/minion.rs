@@ -749,7 +749,7 @@ async fn replacement_continuation(
     let files = if restarted {
         "The sandbox restarted in place, so its files are kept, but the turn in progress when it stopped was interrupted: check the state of your work on disk and rerun validation before completing.".to_owned()
     } else if checkpoint.is_null() {
-        "No code checkpoint was saved from the lost sandbox, so its files are not recovered: re-establish them, rerun validation, and record any loss with system_team_progress before completing.".to_owned()
+        "No code checkpoint was saved from the lost sandbox, so its files are not recovered: re-establish them, rerun validation, and record any loss with team_progress before completing.".to_owned()
     } else {
         format!(
             "The repositories were restored from the code checkpoint saved at {} (generation {}): branches, commits and uncommitted changes as they were then. Read /sandbox/.coding/restore.json for what was restored and anything that was not, run git status in each repository, redo work done after that checkpoint, and rerun validation before completing. Coding sessions from the lost sandbox are gone: start new ones with new operation IDs.",

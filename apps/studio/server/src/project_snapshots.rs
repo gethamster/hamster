@@ -31,7 +31,7 @@ const MAX_REFERENCE: usize = 512;
 const REQUEST_PAGE: i64 = 50;
 /// How long a claimed build may run before another owner claim may take it
 /// over, so a build whose owner restarted is never `building` forever.
-const BUILD_LEASE_MINUTES: i32 = 60;
+pub(crate) const BUILD_LEASE_MINUTES: i32 = 60;
 
 /// A sandbox runtime with its own thread-minion image and snapshots.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -108,6 +108,65 @@ pub struct BuildRecord {
     pub trigger: Option<BuildTrigger>,
     #[serde(default)]
     pub log_tail: Option<String>,
+    /// The repositories the build used, in stage order.
+    #[serde(default)]
+    pub sources: Option<Vec<SourceRecord>>,
+}
+
+/// The most repositories one project snapshot chains.
+pub const MAX_SOURCES: usize = 10;
+
+/// One repository a snapshot build used: `recipe` is whether it has a recipe
+/// (a stage); a repository without one is recorded and skipped.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SourceRecord {
+    pub repository_id: String,
+    pub full_name: String,
+    pub provider: SourceProvider,
+    pub commit: String,
+    pub recipe: bool,
+    #[serde(default)]
+    pub recipe_sha256: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceProvider {
+    Github,
+    OurGit,
+}
+
+impl SourceRecord {
+    fn valid(&self) -> bool {
+        let name = |value: &str, max: usize| {
+            !value.is_empty()
+                && value.len() <= max
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
+        };
+        name(&self.repository_id, 64)
+            && name(&self.full_name, 255)
+            && hex(&self.commit, &[40, 64])
+            && match &self.recipe_sha256 {
+                Some(sha) => self.recipe && hex(sha, &[64]),
+                None => true,
+            }
+    }
+}
+
+/// Validated sources as the JSON Studio stores.
+pub(crate) fn sources_json(sources: Option<&[SourceRecord]>) -> AppResult<Option<Value>> {
+    let Some(sources) = sources else {
+        return Ok(None);
+    };
+    if sources.len() > MAX_SOURCES || !sources.iter().all(SourceRecord::valid) {
+        return Err(AppError::Invalid(
+            "Provide at most ten valid snapshot sources.".into(),
+        ));
+    }
+    Ok(Some(json!(sources)))
 }
 
 /// The ready snapshot sandbox access is offered for a thread placement.
@@ -121,6 +180,7 @@ pub struct CurrentSnapshot {
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .merge(crate::snapshot_trials::router())
         .route(
             "/api/v1/organizations/{org}/projects/{project}/snapshots",
             get(list),
@@ -132,9 +192,13 @@ pub fn router() -> Router<AppState> {
         .route("/internal/project-snapshots/record", post(record_route))
         .route("/internal/project-snapshots/requests", get(requests_route))
         .route("/internal/project-snapshots/claim", post(claim_route))
+        .route(
+            "/internal/project-snapshots/candidate",
+            post(candidate_route),
+        )
 }
 
-fn hex(value: &str, lengths: &[usize]) -> bool {
+pub(crate) fn hex(value: &str, lengths: &[usize]) -> bool {
     lengths.contains(&value.len())
         && value
             .bytes()
@@ -168,7 +232,7 @@ fn pinned(reference: &str) -> bool {
 }
 
 /// A pinned reference, or a local `sha256:<64 hex>` image ID (a developer stack).
-fn base_reference(reference: &str) -> bool {
+pub(crate) fn base_reference(reference: &str) -> bool {
     pinned(reference)
         || reference
             .strip_prefix("sha256:")
@@ -176,7 +240,7 @@ fn base_reference(reference: &str) -> bool {
 }
 
 /// The last `LOG_TAIL_BYTES` of a log, cut on a character boundary.
-fn tail(log: &str) -> &str {
+pub(crate) fn tail(log: &str) -> &str {
     let mut start = log.len().saturating_sub(LOG_TAIL_BYTES);
     while !log.is_char_boundary(start) {
         start += 1;
@@ -225,6 +289,7 @@ impl BuildRecord {
 /// `failed` leave the current snapshot in place.
 pub async fn record(pool: &sqlx::PgPool, input: &BuildRecord) -> AppResult<Value> {
     input.validate()?;
+    let sources = sources_json(input.sources.as_deref())?;
     if input.status == RecordedStatus::None {
         return record_none(pool, input).await;
     }
@@ -247,9 +312,10 @@ pub async fn record(pool: &sqlx::PgPool, input: &BuildRecord) -> AppResult<Value
         RecordedStatus::Failed | RecordedStatus::None => "failed",
     };
     let row: Option<Value> = sqlx::query_scalar(
-        "INSERT INTO project_snapshots AS s (project_id,runtime,build_status,build_trigger,build_fingerprint,build_source_commit,build_log_tail,build_started_at,build_finished_at,current_image,current_base_image,current_fingerprint,current_source_commit,current_ready_at)
+        "INSERT INTO project_snapshots AS s (project_id,runtime,build_status,build_trigger,build_fingerprint,build_source_commit,build_log_tail,build_started_at,build_finished_at,current_image,current_base_image,current_fingerprint,current_source_commit,current_ready_at,build_sources,current_sources)
          SELECT p.id,$2,$3,COALESCE($4,'source'),$5,$6,$7,now(),CASE WHEN $3='building' THEN NULL ELSE now() END,
-                CASE WHEN $3='ready' THEN $8 END,CASE WHEN $3='ready' THEN $9 END,CASE WHEN $3='ready' THEN $5 END,CASE WHEN $3='ready' THEN $6 END,CASE WHEN $3='ready' THEN now() END
+                CASE WHEN $3='ready' THEN $8 END,CASE WHEN $3='ready' THEN $9 END,CASE WHEN $3='ready' THEN $5 END,CASE WHEN $3='ready' THEN $6 END,CASE WHEN $3='ready' THEN now() END,
+                $10,CASE WHEN $3='ready' THEN $10 END
          FROM projects p WHERE p.id=$1
          ON CONFLICT (project_id,runtime) DO UPDATE SET
           build_status=$3,
@@ -264,6 +330,10 @@ pub async fn record(pool: &sqlx::PgPool, input: &BuildRecord) -> AppResult<Value
           current_fingerprint=CASE WHEN $3='ready' THEN $5 ELSE s.current_fingerprint END,
           current_source_commit=CASE WHEN $3='ready' THEN $6 ELSE s.current_source_commit END,
           current_ready_at=CASE WHEN $3='ready' THEN now() ELSE s.current_ready_at END,
+          build_sources=$10,
+          build_image=NULL,
+          build_base_image=NULL,
+          current_sources=CASE WHEN $3='ready' THEN $10 ELSE s.current_sources END,
           updated_at=now()
          RETURNING to_jsonb(s)",
     )
@@ -276,6 +346,7 @@ pub async fn record(pool: &sqlx::PgPool, input: &BuildRecord) -> AppResult<Value
     .bind(log)
     .bind(&input.image)
     .bind(&input.base_image)
+    .bind(&sources)
     .fetch_optional(pool)
     .await?;
     row.map(view).ok_or(AppError::NotFound)
@@ -286,6 +357,7 @@ pub async fn record(pool: &sqlx::PgPool, input: &BuildRecord) -> AppResult<Value
 /// says why.
 async fn record_none(pool: &sqlx::PgPool, input: &BuildRecord) -> AppResult<Value> {
     let runtime = input.runtime.as_str();
+    let sources = sources_json(input.sources.as_deref())?;
     sqlx::query(
         "DELETE FROM project_snapshots WHERE project_id=$1 AND runtime=$2 AND current_image IS NULL",
     )
@@ -294,14 +366,15 @@ async fn record_none(pool: &sqlx::PgPool, input: &BuildRecord) -> AppResult<Valu
     .execute(pool)
     .await?;
     let row: Option<Value> = sqlx::query_scalar(
-        "UPDATE project_snapshots s SET build_status='failed',build_log_tail=$3,build_finished_at=now(),updated_at=now()
+        "UPDATE project_snapshots s SET build_status='failed',build_log_tail=$3,build_sources=$4,build_image=NULL,build_base_image=NULL,build_finished_at=now(),updated_at=now()
          WHERE project_id=$1 AND runtime=$2 RETURNING to_jsonb(s)",
     )
     .bind(input.project_id)
     .bind(runtime)
     .bind(input.log_tail.as_deref().map(tail).unwrap_or(
-        "The default branch has no .system/sandbox.Dockerfile, so there is no snapshot to build.",
+        "No repository's default branch has a .system/sandbox.Dockerfile, so there is no snapshot to build.",
     ))
+    .bind(&sources)
     .fetch_optional(pool)
     .await?;
     Ok(row.map(view).unwrap_or(Value::Null))
@@ -310,7 +383,7 @@ async fn record_none(pool: &sqlx::PgPool, input: &BuildRecord) -> AppResult<Valu
 /// Queue a build for `trigger` unless one is already queued or running, so
 /// concurrent triggers coalesce into one build. `None` when the project has
 /// no record on `runtime`.
-async fn request(
+pub(crate) async fn request(
     pool: &sqlx::PgPool,
     project: Uuid,
     runtime: &str,
@@ -318,7 +391,7 @@ async fn request(
 ) -> AppResult<bool> {
     let result = sqlx::query(
         "UPDATE project_snapshots SET build_status='requested',build_trigger=$3,build_requested_by=NULL,build_requested_at=now(),
-          build_fingerprint=NULL,build_source_commit=NULL,build_log_tail=NULL,build_started_at=NULL,build_finished_at=NULL,updated_at=now()
+          build_fingerprint=NULL,build_source_commit=NULL,build_sources=NULL,build_image=NULL,build_base_image=NULL,build_log_tail=NULL,build_started_at=NULL,build_finished_at=NULL,updated_at=now()
          WHERE project_id=$1 AND runtime=$2 AND build_status IN ('ready','failed')",
     )
     .bind(project)
@@ -327,57 +400,6 @@ async fn request(
     .execute(pool)
     .await?;
     Ok(result.rows_affected() > 0)
-}
-
-/// The default branch of `project` is at `commit`. Each of its records whose
-/// last build was for another commit gets a `source` build; the builder skips
-/// the image build when the snapshot's inputs did not change. A project
-/// without a record gets one (on the docker runtime, which every installation
-/// has; the owner adds its other runtimes) when `has_recipe`.
-pub async fn source_changed(
-    pool: &sqlx::PgPool,
-    project: Uuid,
-    commit: &str,
-    has_recipe: bool,
-) -> AppResult<usize> {
-    let stale: Vec<String> = sqlx::query_scalar(
-        "SELECT runtime FROM project_snapshots WHERE project_id=$1 AND build_status IN ('ready','failed')
-          AND COALESCE(build_source_commit,current_source_commit,'') <> $2",
-    )
-    .bind(project)
-    .bind(commit)
-    .fetch_all(pool)
-    .await?;
-    let mut queued = 0;
-    for runtime in stale {
-        queued += usize::from(request(pool, project, &runtime, BuildTrigger::Source).await?);
-    }
-    if has_recipe {
-        let inserted = sqlx::query(
-            "INSERT INTO project_snapshots(project_id,runtime,build_status,build_trigger)
-             SELECT id,'docker','requested','source' FROM projects WHERE id=$1
-               AND NOT EXISTS(SELECT 1 FROM project_snapshots WHERE project_id=$1)
-             ON CONFLICT DO NOTHING",
-        )
-        .bind(project)
-        .execute(pool)
-        .await?;
-        queued += inserted.rows_affected() as usize;
-    }
-    Ok(queued)
-}
-
-/// Daily: every record whose last build finished a day ago is built again;
-/// unchanged inputs make that a fingerprint check, not an image build.
-pub async fn request_daily(pool: &sqlx::PgPool) -> AppResult<u64> {
-    let result = sqlx::query(
-        "UPDATE project_snapshots SET build_status='requested',build_trigger='source',build_requested_by=NULL,build_requested_at=now(),
-          build_fingerprint=NULL,build_source_commit=NULL,build_log_tail=NULL,build_started_at=NULL,build_finished_at=NULL,updated_at=now()
-         WHERE build_status IN ('ready','failed') AND COALESCE(build_finished_at,updated_at) < now() - interval '1 day'",
-    )
-    .execute(pool)
-    .await?;
-    Ok(result.rows_affected())
 }
 
 /// One runtime the owner builds for, with its current thread-minion image.
@@ -392,6 +414,30 @@ pub struct OwnerRuntime {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClaimRequest {
     pub runtimes: Vec<OwnerRuntime>,
+}
+
+impl ClaimRequest {
+    pub(crate) fn validate(&self) -> AppResult<()> {
+        if self.runtimes.is_empty()
+            || self.runtimes.len() > 2
+            || self
+                .runtimes
+                .iter()
+                .any(|runtime| !base_reference(&runtime.base_image))
+        {
+            return Err(AppError::Invalid(
+                "Report each runtime once with its pinned thread image.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn names(&self) -> Vec<&'static str> {
+        self.runtimes
+            .iter()
+            .map(|runtime| runtime.runtime.as_str())
+            .collect()
+    }
 }
 
 /// The owner's runtimes changed or were reported: each runtime gets a record
@@ -411,7 +457,7 @@ async fn request_base(pool: &sqlx::PgPool, runtime: &OwnerRuntime) -> AppResult<
     .await?;
     sqlx::query(
         "UPDATE project_snapshots SET build_status='requested',build_trigger='base',build_requested_by=NULL,build_requested_at=now(),
-          build_fingerprint=NULL,build_source_commit=NULL,build_log_tail=NULL,build_started_at=NULL,build_finished_at=NULL,updated_at=now()
+          build_fingerprint=NULL,build_source_commit=NULL,build_sources=NULL,build_image=NULL,build_base_image=NULL,build_log_tail=NULL,build_started_at=NULL,build_finished_at=NULL,updated_at=now()
          WHERE runtime=$1 AND build_status='ready' AND current_base_image IS DISTINCT FROM $2",
     )
     .bind(name)
@@ -425,27 +471,13 @@ async fn request_base(pool: &sqlx::PgPool, runtime: &OwnerRuntime) -> AppResult<
 /// whose lease expired. The claim is one locked update, so two owners (or an
 /// owner and its restart) never run the same build.
 pub async fn claim(pool: &sqlx::PgPool, input: &ClaimRequest) -> AppResult<Value> {
-    if input.runtimes.is_empty()
-        || input.runtimes.len() > 2
-        || input
-            .runtimes
-            .iter()
-            .any(|runtime| !base_reference(&runtime.base_image))
-    {
-        return Err(AppError::Invalid(
-            "Report each runtime once with its pinned thread image.".into(),
-        ));
-    }
+    input.validate()?;
     for runtime in &input.runtimes {
         request_base(pool, runtime).await?;
     }
-    let runtimes: Vec<&str> = input
-        .runtimes
-        .iter()
-        .map(|runtime| runtime.runtime.as_str())
-        .collect();
+    let runtimes = input.names();
     let row: Option<Value> = sqlx::query_scalar(
-        "UPDATE project_snapshots s SET build_status='building',build_started_at=now(),build_finished_at=NULL,build_log_tail=NULL,updated_at=now()
+        "UPDATE project_snapshots s SET build_status='building',build_started_at=now(),build_finished_at=NULL,build_log_tail=NULL,build_image=NULL,build_base_image=NULL,updated_at=now()
          FROM (SELECT project_id,runtime FROM project_snapshots
                WHERE runtime = ANY($1) AND (build_status='requested'
                  OR (build_status='building' AND build_started_at < now() - make_interval(mins => $2)))
@@ -467,15 +499,13 @@ pub async fn claim(pool: &sqlx::PgPool, input: &ClaimRequest) -> AppResult<Value
         .fetch_one(pool)
         .await?;
     // An unavailable source is a build without a repository: the owner records none.
-    let source = crate::source::project_source(pool, project)
+    let sources = crate::source::project_sources(pool, project)
         .await
-        .ok()
-        .flatten();
+        .unwrap_or_default();
     Ok(json!({"claim": {
         "snapshot": view(row),
         "organizationId": organization,
-        "repository": source.as_ref().map(|source| &source.binding),
-        "provider": source.as_ref().map(|source| &source.provider),
+        "repositories": sources.iter().map(crate::source::SnapshotSource::claim).collect::<Vec<_>>(),
     }}))
 }
 
@@ -491,7 +521,7 @@ pub async fn request_rebuild(
          VALUES ($1,$2,'requested','manual',$3)
          ON CONFLICT (project_id,runtime) DO UPDATE SET
           build_status='requested',build_trigger='manual',build_requested_by=$3,build_requested_at=now(),
-          build_fingerprint=NULL,build_source_commit=NULL,build_log_tail=NULL,build_started_at=NULL,build_finished_at=NULL,updated_at=now()
+          build_fingerprint=NULL,build_source_commit=NULL,build_sources=NULL,build_image=NULL,build_base_image=NULL,build_log_tail=NULL,build_started_at=NULL,build_finished_at=NULL,updated_at=now()
          WHERE s.build_status IN ('ready','failed')
          RETURNING to_jsonb(s)",
     )
@@ -572,6 +602,100 @@ pub async fn for_placement(
     current(pool, project, runtime).await
 }
 
+/// `sv-<first 14 hex digits of the project ID>`: the template of a build's
+/// candidate under verification on its target runtime.
+pub fn verify_template_for(project: Uuid) -> String {
+    format!("sv-{}", &project.simple().to_string()[..14])
+}
+
+/// The candidate of a verification placement: the building record's
+/// `build_image` on that runtime. Access places it only from its candidate
+/// repository and never serves it to a thread.
+pub async fn candidate_for_placement(
+    pool: &sqlx::PgPool,
+    project: Uuid,
+    template: Option<&str>,
+    runtime: Option<&str>,
+) -> AppResult<Option<CurrentSnapshot>> {
+    let Some(template) = template else {
+        return Ok(None);
+    };
+    if template != verify_template_for(project) {
+        return Err(AppError::Forbidden);
+    }
+    let runtime = runtime
+        .and_then(SnapshotRuntime::parse)
+        .ok_or(AppError::Forbidden)?;
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT build_image,build_base_image FROM project_snapshots WHERE project_id=$1 AND runtime=$2 AND build_status='building' AND build_image IS NOT NULL",
+    )
+    .bind(project)
+    .bind(runtime.as_str())
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|(image, base_image)| CurrentSnapshot {
+        project,
+        image,
+        base_image,
+    }))
+}
+
+/// The owner pushed a building record's candidate (`<repository>/candidate`)
+/// and checks it on the target runtime next.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Candidate {
+    pub project_id: Uuid,
+    pub runtime: SnapshotRuntime,
+    pub image: String,
+    pub base_image: String,
+}
+
+pub async fn record_candidate(pool: &sqlx::PgPool, input: &Candidate) -> AppResult<Value> {
+    let tenant = studio_core::env::var("STUDIO_SANDBOX_ACCESS_TENANT")
+        .map_err(|_| AppError::Unavailable("Project snapshots need sandbox access.".into()))?;
+    let bound_candidate = input
+        .image
+        .rsplit_once("@sha256:")
+        .is_some_and(|(repository, _)| {
+            repository.strip_suffix("/candidate").is_some_and(|served| {
+                bound(
+                    &format!("{served}@sha256:{}", "0".repeat(64)),
+                    &tenant,
+                    input.project_id,
+                )
+            })
+        });
+    if !pinned(&input.image) || !base_reference(&input.base_image) || !bound_candidate {
+        return Err(AppError::Invalid(
+            "A candidate must be pinned in the project's candidate repository.".into(),
+        ));
+    }
+    let row: Option<Value> = sqlx::query_scalar(
+        "UPDATE project_snapshots s SET build_image=$3,build_base_image=$4,updated_at=now()
+         WHERE project_id=$1 AND runtime=$2 AND build_status='building' RETURNING to_jsonb(s)",
+    )
+    .bind(input.project_id)
+    .bind(input.runtime.as_str())
+    .bind(&input.image)
+    .bind(&input.base_image)
+    .fetch_optional(pool)
+    .await?;
+    row.map(view)
+        .ok_or_else(|| AppError::Conflict("The snapshot build is not running.".into()))
+}
+
+async fn candidate_route(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<Candidate>,
+) -> AppResult<Json<Value>> {
+    agent_access::owner_auth(&state, &headers).await?;
+    Ok(Json(
+        json!({"snapshot": record_candidate(&state.pool, &input).await?}),
+    ))
+}
+
 async fn snapshots(pool: &sqlx::PgPool, project: Uuid) -> AppResult<Vec<Value>> {
     let rows: Vec<Value> = sqlx::query_scalar(
         "SELECT to_jsonb(s) FROM project_snapshots s WHERE project_id=$1 ORDER BY runtime",
@@ -588,7 +712,7 @@ fn view(row: Value) -> Value {
         json!({
             "image": row["current_image"], "baseImage": row["current_base_image"],
             "fingerprint": row["current_fingerprint"], "sourceCommit": row["current_source_commit"],
-            "readyAt": row["current_ready_at"],
+            "sources": row["current_sources"], "readyAt": row["current_ready_at"],
         })
     });
     json!({
@@ -600,7 +724,7 @@ fn view(row: Value) -> Value {
             "requestedBy": row["build_requested_by"], "requestedAt": row["build_requested_at"],
             "fingerprint": row["build_fingerprint"], "sourceCommit": row["build_source_commit"],
             "startedAt": row["build_started_at"], "finishedAt": row["build_finished_at"],
-            "logTail": row["build_log_tail"],
+            "logTail": row["build_log_tail"], "sources": row["build_sources"],
         },
         "updatedAt": row["updated_at"],
     })
@@ -689,77 +813,6 @@ async fn claim_route(
     Ok(Json(claim(&state.pool, &input).await?))
 }
 
-/// The polling interval of [`run`]: `STUDIO_SNAPSHOT_POLL_SECONDS`, default 5 minutes.
-fn poll_interval() -> std::time::Duration {
-    let seconds = studio_core::env::var("STUDIO_SNAPSHOT_POLL_SECONDS")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .filter(|seconds| *seconds >= 5)
-        .unwrap_or(300);
-    std::time::Duration::from_secs(seconds)
-}
-
-/// Studio's snapshot triggers. Each tick queues the daily rebuilds and reads
-/// the default-branch tip of every project with a repository: a new tip queues
-/// a `source` build of the project's records, and a GitHub project without a
-/// record gets one when the new tip has a recipe. Only tips that changed since
-/// the last tick are checked for a recipe.
-pub async fn run(state: AppState) {
-    let mut seen = std::collections::HashMap::<Uuid, String>::new();
-    let mut ticks = tokio::time::interval(poll_interval());
-    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        ticks.tick().await;
-        if let Err(error) = request_daily(&state.pool).await {
-            tracing::warn!(%error, "snapshot daily rebuilds were not queued");
-        }
-        let projects: Vec<Uuid> = match sqlx::query_scalar(
-            "SELECT DISTINCT project_id FROM project_repositories
-             UNION SELECT DISTINCT project_id FROM our_git_repositories WHERE selected",
-        )
-        .fetch_all(&state.pool)
-        .await
-        {
-            Ok(projects) => projects,
-            Err(error) => {
-                tracing::warn!(%error, "snapshot source poll unavailable");
-                continue;
-            }
-        };
-        for project in projects {
-            if let Err(error) = poll_project(&state.pool, project, &mut seen).await {
-                tracing::debug!(%error, %project, "snapshot source tip unavailable");
-            }
-        }
-    }
-}
-
-async fn poll_project(
-    pool: &sqlx::PgPool,
-    project: Uuid,
-    seen: &mut std::collections::HashMap<Uuid, String>,
-) -> AppResult<()> {
-    let Some(source) = crate::source::project_source(pool, project).await? else {
-        return Ok(());
-    };
-    let tip = source.tip().await?;
-    if seen.get(&project) == Some(&tip) {
-        return Ok(());
-    }
-    let recorded: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_snapshots WHERE project_id=$1)")
-            .bind(project)
-            .fetch_one(pool)
-            .await?;
-    let has_recipe = !recorded && source.has_recipe(&tip).await?;
-    let queued = source_changed(pool, project, &tip, has_recipe).await?;
-    if queued > 0 {
-        tracing::info!(%project, commit = %tip, queued, "snapshot source changed");
-    }
-    seen.insert(project, tip);
-    Ok(())
-}
-
 /// Member requests waiting for the builder, oldest first.
 async fn requests_route(
     State(state): State<AppState>,
@@ -776,6 +829,10 @@ async fn requests_route(
         json!({"requests": rows.into_iter().map(view).collect::<Vec<_>>()}),
     ))
 }
+
+#[path = "project_snapshot_triggers.rs"]
+mod triggers;
+pub use triggers::{request_daily, run, source_changed};
 
 #[cfg(test)]
 #[path = "project_snapshots_tests.rs"]

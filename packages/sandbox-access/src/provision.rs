@@ -999,20 +999,47 @@ mod tests {
                 .lock()
                 .await
                 .insert(template_key.into(), changed.clone());
-            assert_eq!(
-                app.clone()
-                    .oneshot(call("PUT", &token, &body))
+            let status = app
+                .clone()
+                .oneshot(call("PUT", &token, &body))
+                .await
+                .expect("changed template response")
+                .status();
+            let stored = fixture
+                .state
+                .templates
+                .lock()
+                .await
+                .get(template_key)
+                .cloned();
+            if matches!(field, "owner" | "workspace" | "version") {
+                // A template this access service does not own is never replaced.
+                assert_eq!(
+                    status,
+                    StatusCode::CONFLICT,
+                    "changed {field} must not be adopted"
+                );
+                assert_eq!(
+                    stored,
+                    Some(changed),
+                    "enrollment must not overwrite {field}"
+                );
+                fixture
+                    .state
+                    .templates
+                    .lock()
                     .await
-                    .expect("conflicting template response")
-                    .status(),
-                StatusCode::CONFLICT,
-                "changed {field} must not be adopted"
-            );
-            assert_eq!(
-                fixture.state.templates.lock().await.get(template_key),
-                Some(&changed),
-                "enrollment must not overwrite {field}"
-            );
+                    .insert(template_key.into(), original.clone());
+            } else {
+                // An owned template with another spec (for example an earlier release's
+                // image) is replaced by the operator-pinned one, never adopted.
+                assert_eq!(status, StatusCode::OK, "changed {field} converges");
+                assert_eq!(
+                    stored.as_ref().and_then(|template| template.spec.as_ref()),
+                    original.spec.as_ref(),
+                    "enrollment restores the pinned {field}"
+                );
+            }
         }
         let untrusted =
             json!({"studio_ca_pem":body["studio_ca_pem"],"sandbox_image":"caller-controlled"});
@@ -1024,6 +1051,20 @@ mod tests {
                 .status(),
             StatusCode::UNPROCESSABLE_ENTITY
         );
+        // Removal refuses while the workspace holds a template it does not own.
+        let mut foreign = original.clone();
+        foreign
+            .metadata
+            .as_mut()
+            .expect("metadata")
+            .labels
+            .insert("platform.tenant-id".into(), "other".into());
+        fixture
+            .state
+            .templates
+            .lock()
+            .await
+            .insert(template_key.into(), foreign);
         assert_eq!(
             app.clone()
                 .oneshot(call("DELETE", &token, &json!({})))

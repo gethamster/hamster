@@ -83,7 +83,7 @@ pub(super) async fn reconcile(state: &AppState) -> AppResult<()> {
             project,
             &Observation {
                 provider: Provider::OurGit,
-                repository_id: binding.repository_id,
+                repository_id: binding.repository_id.clone(),
                 branch_ref: format!("refs/heads/{}", binding.base_branch),
                 commit_sha: merge.clone(),
                 tree_sha: tree,
@@ -106,8 +106,14 @@ pub(super) async fn reconcile(state: &AppState) -> AppResult<()> {
             )
             .await
             .is_ok();
-        if let Err(error) =
-            crate::project_snapshots::source_changed(&state.pool, project, &merge, has_recipe).await
+        if let Err(error) = crate::project_snapshots::source_changed(
+            &state.pool,
+            project,
+            &binding.repository_id,
+            &merge,
+            has_recipe,
+        )
+        .await
         {
             tracing::warn!(%error, %project, "snapshot rebuild was not queued after a merge");
         }

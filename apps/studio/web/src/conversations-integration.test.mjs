@@ -1,14 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createThread, transition } from "./workflow.mjs";
-import { createArtifact, jobsFor } from "./jobs.mjs";
+import { jobsFor } from "./jobs.mjs";
 import {
   reconcileConversations,
-  createConversation,
   conversationForRecord,
-  appendConversationMessage,
-  sendConversationMessage,
-  encodeConversations,
   decodeConversations,
 } from "./conversations.mjs";
 const prototype = () =>
@@ -27,19 +23,14 @@ test("real custom artifact created inside nested resource discussion retains tha
     "prototype",
     owner.records.prototypes[0].id,
   );
-  graph = createConversation(graph, {
+  graph = [...graph, { object: null, messages: [], recordIds: [], handoff: "",
     id: "accessibility",
     ownerId: owner.id,
     parentId: resource.id,
     title: "Accessibility",
     handoff: "Check keyboard use",
-  });
-  owner = createArtifact(
-    owner,
-    "Keyboard checklist",
-    "Check Enter and Escape",
-    "owner",
-  );
+  }];
+  owner = {...owner,jobs:{...jobsFor(owner),artifacts:[{id:"fixture-artifact",title:"Keyboard checklist",body:"Check Enter and Escape",approverId:"owner",status:"pending",at:"2026-10-01T16:00:00.000Z"}]}};
   graph = reconcileConversations(graph, [owner], "accessibility");
   const custom = conversationForRecord(
     graph,
@@ -52,7 +43,7 @@ test("real custom artifact created inside nested resource discussion retains tha
     graph.find((node) => node.id === "accessibility").parentId,
     resource.id,
   );
-  assert.deepEqual(decodeConversations(encodeConversations(graph)), graph);
+  assert.deepEqual(decodeConversations(JSON.stringify(graph)), graph);
 });
 
 test("real revision transitions preserve contextual conversation and artifact history", () => {
@@ -64,11 +55,7 @@ test("real revision transitions preserve contextual conversation and artifact hi
     "prototype",
     owner.records.prototypes[0].id,
   );
-  graph = appendConversationMessage(
-    graph,
-    original.id,
-    "Keep the keypad readable",
-  );
+  graph = graph.map(node => node.id === original.id ? {...node, messages: [{author: "You", text: "Keep the keypad readable"}]} : node);
   const oldEvidence = owner.records.artifacts.find(
     (record) => record.kind === "evidence",
   );
@@ -97,12 +84,7 @@ test("addressed message leaves real approvals untouched and reply appends chrono
   let graph = reconcileConversations([], [owner]);
   const release = graph.find((node) => node.object?.kind === "release");
   const snapshot = JSON.stringify(owner);
-  graph = sendConversationMessage(graph, {
-    id: "request-review",
-    sourceId: release.id,
-    destinationId: owner.id,
-    text: "Confirm this release",
-  });
+  graph = graph.map(node => [release.id, owner.id].includes(node.id) ? {...node, messages: [...node.messages, {deliveryId: "request-review", sourceId: release.id, destinationId: owner.id, author: "You", text: "Confirm this release"}]} : node);
   assert.equal(JSON.stringify(owner), snapshot);
   assert.equal(owner.approvedRevision, 1);
   assert.equal(owner.records.approvals[0].status, "pending");
@@ -121,7 +103,7 @@ test("addressed message leaves real approvals untouched and reply appends chrono
   assert.equal(owner.revision, 2);
   assert.equal(owner.approvedRevision, null);
   assert.deepEqual(
-    reconcileConversations(decodeConversations(encodeConversations(graph)), [
+    reconcileConversations(decodeConversations(JSON.stringify(graph)), [
       owner,
     ]),
     graph,

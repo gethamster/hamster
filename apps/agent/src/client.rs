@@ -125,60 +125,22 @@ impl RuntimeOwner {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SessionLineage {
     root_session_id: String,
-    parent_session_id: Option<String>,
-    parent_call_id: Option<String>,
-    specialist: Option<String>,
 }
 
 impl SessionLineage {
+    /// Every System session is a root session. Child agent sessions (Adam subagents) are
+    /// not part of System and are refused.
     fn derive(
         session: &str,
         parent: Option<&adam_protocol::SessionParent>,
-        specialist: Option<&str>,
     ) -> anyhow::Result<Self> {
         let valid_id =
             |id: &str| !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control);
         anyhow::ensure!(valid_id(session), "Invalid session identity");
-        match (parent, specialist) {
-            (None, None) => Ok(Self {
-                root_session_id: session.into(),
-                parent_session_id: None,
-                parent_call_id: None,
-                specialist: None,
-            }),
-            (Some(parent), Some(name)) => {
-                anyhow::ensure!(
-                    matches!(
-                        name,
-                        "researcher"
-                            | "signals-investigator"
-                            | "product-author"
-                            | "architect"
-                            | "planner"
-                            | "delivery-steward"
-                            | "knowledge-curator"
-                    ),
-                    "Undeclared specialist"
-                );
-                anyhow::ensure!(
-                    valid_id(&parent.root_session_id)
-                        && valid_id(&parent.session_id)
-                        && valid_id(&parent.call_id),
-                    "Invalid native parent lineage"
-                );
-                anyhow::ensure!(
-                    parent.root_session_id == parent.session_id && session != parent.session_id,
-                    "Only directly declared specialist sessions are authorized"
-                );
-                Ok(Self {
-                    root_session_id: parent.root_session_id.clone(),
-                    parent_session_id: Some(parent.session_id.clone()),
-                    parent_call_id: Some(parent.call_id.clone()),
-                    specialist: Some(name.into()),
-                })
-            }
-            _ => anyhow::bail!("Specialist identity requires exact native parent lineage"),
-        }
+        anyhow::ensure!(parent.is_none(), "Child agent sessions are not authorized");
+        Ok(Self {
+            root_session_id: session.into(),
+        })
     }
 }
 
@@ -197,24 +159,11 @@ mod lineage_tests {
         }
     }
     #[test]
-    fn declared_children_keep_the_exact_root_and_parent_call() {
-        let lineage = SessionLineage::derive("child", Some(&parent()), Some("researcher")).unwrap();
+    fn only_root_sessions_are_authorized() {
+        let lineage = SessionLineage::derive("root", None).unwrap();
         assert_eq!(lineage.root_session_id, "root");
-        assert_eq!(lineage.parent_call_id.as_deref(), Some("call-1"));
-        assert_eq!(lineage.specialist.as_deref(), Some("researcher"));
-    }
-    #[test]
-    fn lineage_does_not_allow_arbitrary_or_nested_delegation() {
-        for name in [None, Some("copied-worker"), Some("agent")] {
-            assert!(SessionLineage::derive("child", Some(&parent()), name).is_err());
-        }
-        assert!(SessionLineage::derive("child", None, Some("researcher")).is_err());
-        assert!(SessionLineage::derive("root", Some(&parent()), Some("researcher")).is_err());
-        let nested = adam_protocol::SessionParent {
-            session_id: "child".into(),
-            ..parent()
-        };
-        assert!(SessionLineage::derive("grandchild", Some(&nested), Some("researcher")).is_err());
+        assert!(SessionLineage::derive("child", Some(&parent())).is_err());
+        assert!(SessionLineage::derive("", None).is_err());
     }
 
     #[test]
@@ -227,18 +176,18 @@ mod lineage_tests {
             principal_type: "service".into(),
             subject: None,
         };
-        assert!(StudioClient::from_managed_session(&auth, "actual", None).is_err());
+        assert!(StudioClient::from_managed_session(&auth, "actual").is_err());
         let mut context = adam::context::ContextContainer::new();
         context.set(&adam::context::SESSION_ID_KEY, "actual".to_string());
         context.set(&adam::context::AUTH_KEY, Some(auth.clone()));
         let context = adam::context::share(context);
         adam::context::with_context(&context, || {
-            assert!(StudioClient::from_managed_session(&auth, "forged", None).is_err());
+            assert!(StudioClient::from_managed_session(&auth, "forged").is_err());
             let forged = adam_protocol::SessionAuthContext {
                 principal_id: "forged-actor".into(),
                 ..auth.clone()
             };
-            assert!(StudioClient::from_managed_session(&forged, "actual", None).is_err());
+            assert!(StudioClient::from_managed_session(&forged, "actual").is_err());
         });
     }
 
@@ -277,7 +226,7 @@ mod lineage_tests {
             actor: "actor".into(),
             session: "session".into(),
             turn: None,
-            lineage: SessionLineage::derive("session", None, None).unwrap(),
+            lineage: SessionLineage::derive("session", None).unwrap(),
             external_grant: None,
         };
         client.verify_identity(&auth, "session", &expected).unwrap();
@@ -336,12 +285,6 @@ struct Assertion<'a> {
     session_id: &'a str,
     root_session_id: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    parent_session_id: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    parent_call_id: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    specialist: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     external_grant_id: Option<&'a str>,
 }
 
@@ -357,14 +300,6 @@ impl StudioClient {
             session_id: &'a str,
             #[serde(skip_serializing_if = "Option::is_none")]
             external_grant_id: Option<&'a str>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            root_session_id: Option<&'a str>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            parent_session_id: Option<&'a str>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            parent_call_id: Option<&'a str>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            specialist: Option<&'a str>,
         }
         serde_json::to_value(Scope {
             organization_id: &self.organization,
@@ -372,29 +307,18 @@ impl StudioClient {
             actor_id: &self.actor,
             session_id: &self.session,
             external_grant_id: self.external_grant.as_deref(),
-            root_session_id: self
-                .lineage
-                .specialist
-                .as_ref()
-                .map(|_| self.lineage.root_session_id.as_str()),
-            parent_session_id: self.lineage.parent_session_id.as_deref(),
-            parent_call_id: self.lineage.parent_call_id.as_deref(),
-            specialist: self.lineage.specialist.as_deref(),
         })
         .expect("String-only broker scope is serializable")
     }
     /// Construct only from Adam's callback-owned SessionInfo, never deserialized model input.
     /// Dynamic resolver callbacks do not carry ambient context in the pinned runtime.
-    pub fn from_callback_session(
-        session: &adam::SessionInfo,
-        specialist: Option<&str>,
-    ) -> anyhow::Result<Self> {
+    pub fn from_callback_session(session: &adam::SessionInfo) -> anyhow::Result<Self> {
         let auth = session
             .auth
             .current
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Verified Studio callback identity is required"))?;
-        let lineage = SessionLineage::derive(&session.id, session.parent.as_ref(), specialist)?;
+        let lineage = SessionLineage::derive(&session.id, session.parent.as_ref())?;
         let canonical = Self::canonical_auth_for_root(auth, &lineage.root_session_id)?;
         Ok(Self {
             lineage,
@@ -407,7 +331,6 @@ impl StudioClient {
     pub fn from_managed_session(
         auth: &SessionAuthContext,
         session_id: &str,
-        specialist: Option<&str>,
     ) -> anyhow::Result<Self> {
         let runtime_id = adam::context::require_context(&adam::context::SESSION_ID_KEY)?;
         let runtime_auth = adam::context::require_context(&adam::context::AUTH_KEY)?;
@@ -416,7 +339,7 @@ impl StudioClient {
             "Managed session identity does not match the callback"
         );
         let parent = adam::context::get_context(&adam::context::PARENT_SESSION_KEY)?;
-        let lineage = SessionLineage::derive(session_id, parent.as_ref(), specialist)?;
+        let lineage = SessionLineage::derive(session_id, parent.as_ref())?;
         let canonical = Self::canonical_auth_for_root(auth, &lineage.root_session_id)?;
         Ok(Self {
             lineage,
@@ -653,22 +576,12 @@ impl StudioClient {
             actor,
             session: session_id.into(),
             turn: None,
-            lineage: SessionLineage::derive(session_id, None, None)?,
+            lineage: SessionLineage::derive(session_id, None)?,
             external_grant,
         })
     }
 
-    pub(crate) async fn register_specialist(&self) -> anyhow::Result<()> {
-        if self.lineage.specialist.is_some() {
-            // Registration is idempotent for this exact native parent call.
-            // Studio must reject retired handles rather than recreating them.
-            self.execute("specialist.register", json!({})).await?;
-        }
-        Ok(())
-    }
-
     pub async fn context(&self) -> anyhow::Result<ExecutionContext> {
-        self.register_specialist().await?;
         Ok(serde_json::from_value(
             self.execute("context", json!({})).await?,
         )?)
@@ -708,9 +621,6 @@ impl StudioClient {
             actor_id: &self.actor,
             session_id: &self.session,
             root_session_id: &self.lineage.root_session_id,
-            parent_session_id: self.lineage.parent_session_id.as_deref(),
-            parent_call_id: self.lineage.parent_call_id.as_deref(),
-            specialist: self.lineage.specialist.as_deref(),
             external_grant_id: self.external_grant.as_deref(),
         };
         let token = signer.sign(&principal, "studio-tools", &assertion, now)?;

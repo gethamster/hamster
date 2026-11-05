@@ -90,6 +90,14 @@ fn accepts_a_snapshot_that_extends_the_current_thread_image() {
         let found = check(archive(&[&base, &snapshot], false), &thread).expect("test fixture");
         assert_eq!(found.config_digest, snapshot.config);
     }
+    // Chained repository stages add many layers; still one image over the base.
+    let chained = image(
+        &[b"base", b"rust", b"verify-a", b"node", b"verify-b", b"env"],
+        "/entry",
+    );
+    let thread = format!("registry.example/thread-minion@{}", base.manifest);
+    let found = check(archive(&[&base, &chained], false), &thread).expect("test fixture");
+    assert_eq!(found.config_digest, chained.config);
 }
 
 #[test]

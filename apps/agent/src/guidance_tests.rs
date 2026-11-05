@@ -77,7 +77,7 @@ fn the_shared_policy_states_the_untrusted_data_rule_once() {
 }
 
 #[test]
-fn specialist_skills_use_canonical_descriptions_and_bodies() {
+fn skill_modules_use_canonical_descriptions_and_bodies() {
     for node in super::ADAM_MANIFEST.nodes {
         for module in node.modules {
             let adam::Export::Skill(skill) = (module.export)() else {
@@ -109,7 +109,7 @@ fn delivery_receives_the_sandbox_recipe_workflow_and_the_guide_stays_on_demand()
     for needle in [
         "system-agent recipe guide",
         "system-agent recipe check",
-        "system_snapshot_trial",
+        "snapshot_trial",
         "offers a sandbox recipe",
     ] {
         assert!(instructions.contains(needle), "{needle}");
