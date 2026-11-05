@@ -21,15 +21,15 @@ test("marks which repositories have a recipe and what they contributed", () => {
   assert.deepEqual(listed.map(r => [r.recipe, r.commit]), [[false, "b".repeat(40)], [false, null]]);
 });
 
-test("accepts UTF-8 text uploads within 64 KiB", () => {
+test("accepts UTF-8 text uploads within 10 KiB", () => {
   assert.deepEqual(decodeUpload(new TextEncoder().encode("ARG BASE\n")), { text: "ARG BASE\n" });
   assert.match(decodeUpload(new Uint8Array([0xff, 0xfe, 0x41])).error, /UTF-8/);
   assert.match(decodeUpload(new Uint8Array([0x41, 0])).error, /text/);
-  assert.match(decodeUpload(new Uint8Array(MAX_RECIPE_BYTES + 1)).error, /64 KiB/);
+  assert.match(decodeUpload(new Uint8Array(MAX_RECIPE_BYTES + 1)).error, /10 KiB/);
   assert.equal(decodeUpload(new Uint8Array(MAX_RECIPE_BYTES).fill(0x23)).text.length, MAX_RECIPE_BYTES);
   assert.equal(uploadProblem("FROM x"), "");
   assert.match(uploadProblem("  "), /Paste/);
-  assert.match(uploadProblem("é".repeat(MAX_RECIPE_BYTES / 2 + 1)), /64 KiB/);
+  assert.match(uploadProblem("é".repeat(MAX_RECIPE_BYTES / 2 + 1)), /10 KiB/);
 });
 
 test("explains a refused production Dockerfile in plain words", () => {

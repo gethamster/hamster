@@ -41,8 +41,14 @@ would be refused. Warnings do not refuse a recipe.
 - Do not set `USER`, `ENTRYPOINT`, `CMD`, `ENV` or `SHELL`, and end with
   `WORKDIR /sandbox`. Commands get `PATH=/usr/local/bin:/usr/bin:/bin`: link tools
   into `/usr/local/bin`.
-- Files under `/sandbox` belong to the sandbox user: `chown -R 1000:1000` every cache
-  you fill there.
+- Fill each cache at its `/sandbox` path (where a thread uses it, and where
+  `sandbox.env` points), then in the same `RUN` move it into
+  `/usr/local/share/system-minion/seed` and `chown -R 1000:1000` it there. In a thread
+  and in the builder's offline check, `/sandbox` is an empty volume that hides the
+  image's `/sandbox`; the thread entry copies each entry of the seed directory into it
+  on first boot. Use a top-level name of your own (`/sandbox/go`), or merge with
+  `cp -R /sandbox/.cache/. <seed>/.cache/ && rm -rf /sandbox/.cache` when another
+  recipe may share it. The check warns (`cache-not-seeded`) when nothing is moved.
 - Do not assume an architecture: the snapshot is built for the thread image's
   platform (`linux/arm64` locally, `linux/amd64` in release). Download tools for
   `uname -m`.
@@ -51,6 +57,13 @@ would be refused. Warnings do not refuse a recipe.
   sources: a private git dependency cannot be fetched there. (An operator build may
   forward a GitHub token as the BuildKit secret `github_token`; use it only through
   `RUN --mount=type=secret,id=github_token` and never write it to a file.)
+
+- Read nothing but the repository, the recipe and earlier stages of the recipe: no
+  `# syntax=` or `# escape=` parser directive, no `RUN --mount=type=cache` (the build
+  daemon is shared), no SSH mount, no secret but `github_token`, no `COPY --from` or
+  bind mount `from=` an image, and no `ADD` of a URL or git remote (download in a
+  `RUN` step and verify a sha256 sum). Write each heredoc marker as its own word
+  (`<<EOF`, `<<-EOF`, `<<'EOF'`) and close it.
 
 A production Dockerfile is not a recipe: it starts `FROM` its own base image, copies
 the whole repository and runs the application (`CMD`, `EXPOSE`). Keep only its
@@ -83,7 +96,7 @@ heredoc and `chmod 755` it.
 Detect ecosystems from the files in the repository; read version pins from the
 repository rather than guessing.
 
-| Ecosystem | Manifests and lockfiles | Version pin | Cache and sandbox.env | sandbox.verify |
+| Ecosystem | Manifests and lockfiles | Version pin | Cache (filled here, then moved to the seed directory) and sandbox.env | sandbox.verify |
 |---|---|---|---|---|
 | Rust | every `Cargo.toml`, `Cargo.lock` | `rust-toolchain.toml` (`channel`) | `CARGO_HOME=/sandbox/.cargo`, filled by `cargo fetch --locked` per workspace (stub `src/lib.rs` files stand in for the source); link the toolchain's own binaries into `/usr/local/bin` | `cargo test --no-run --locked --offline` |
 | Node (npm) | `package.json`, `package-lock.json` | `.nvmrc`, `.node-version`, `engines.node` | `npm ci --cache /sandbox/.npm`, then `cache=/sandbox/.npm`, `prefer-offline=true`, `audit=false` in npm's global config (`npm config get globalconfig`). The thread image has `node` but not `npm`: install the npm of that exact release | `npm ci --offline` |

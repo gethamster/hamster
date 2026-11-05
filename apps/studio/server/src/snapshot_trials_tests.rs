@@ -50,12 +50,13 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let request = json!({"runtime":"docker","repositoryId":"10","commit":commit});
 
     // Invalid requests: unknown or missing repository (two are linked), a short
-    // commit, an oversized recipe.
+    // commit, an oversized recipe, a recipe with a NUL byte.
     for invalid in [
         json!({"runtime":"docker","repositoryId":"99","commit":commit}),
         json!({"runtime":"docker","commit":commit}),
         json!({"runtime":"docker","repositoryId":"10","commit":"main"}),
-        json!({"runtime":"docker","repositoryId":"10","commit":commit,"recipe":"x".repeat(MAX_RECIPE + 1)}),
+        json!({"runtime":"docker","repositoryId":"10","commit":commit,"recipe":"x".repeat(crate::project_recipes::MAX_UPLOAD_BYTES + 1)}),
+        json!({"runtime":"docker","repositoryId":"10","commit":commit,"recipe":format!("{RECIPE}\0")}),
     ] {
         let response = http(&app, &trials, invalid.clone(), None, &cookie, &csrf).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{invalid}");

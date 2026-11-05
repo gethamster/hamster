@@ -1,8 +1,9 @@
 //! A member's sandbox recipe check: before a recipe someone uploaded or pasted in
 //! Studio is trial-built, Studio applies the same check `system-agent recipe
 //! check` runs in a thread (the shared `system-sandbox-recipe` crate). Studio has
-//! no checkout here, so only the recipe itself is checked; the trial build checks
-//! it again against the repository's files.
+//! no checkout here, so only the recipe itself is checked. The snapshot builder
+//! applies the same recipe-only check to every recipe it builds; only `system-agent
+//! recipe check` in a checkout also checks the repository's files.
 //!
 //! The recipe is never stored: the repository's default branch is the only source
 //! of truth. A recipe reaches the repository through a project thread (Delivery
@@ -21,8 +22,13 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use system_sandbox_recipe::MAX_RECIPE_BYTES;
 use uuid::Uuid;
+
+/// The longest Dockerfile Studio accepts, for a check, a trial or a recipe thread:
+/// "Add to repository" attaches it to a thread request, and a scope request is at
+/// most 12,000 characters. A recipe committed to a repository may be longer
+/// (`system_sandbox_recipe::MAX_RECIPE_BYTES`).
+pub(crate) const MAX_UPLOAD_BYTES: usize = 10 * 1024;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -134,9 +140,9 @@ pub(crate) fn validate_upload(recipe: &str) -> AppResult<()> {
     if recipe.trim().is_empty() {
         return Err(AppError::Invalid("Paste or upload a Dockerfile.".into()));
     }
-    if recipe.len() > MAX_RECIPE_BYTES {
+    if recipe.len() > MAX_UPLOAD_BYTES {
         return Err(AppError::Invalid(
-            "The Dockerfile is larger than 64 KiB.".into(),
+            "The Dockerfile is larger than 10 KiB.".into(),
         ));
     }
     if recipe.contains('\0') {

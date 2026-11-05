@@ -49,6 +49,10 @@ pub trait Tree {
     fn exists(&self, path: &str) -> bool;
 }
 
+/// Where a snapshot keeps its caches; the thread entry copies each entry into the
+/// empty /sandbox volume on first boot.
+const SEED_DIR: &str = "/usr/local/share/system-minion/seed";
+
 /// Names that hold credentials; a recipe must never copy them into an image.
 fn secret_path(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -142,7 +146,27 @@ pub fn check(recipe: &[u8], tree: Option<&dyn Tree>) -> Report {
 }
 
 fn check_text(checker: &mut Checker, report: &mut Report, text: &str, tree: Option<&dyn Tree>) {
+    for (line, name) in dockerfile::directives(text) {
+        if matches!(name.as_str(), "syntax" | "escape") {
+            checker.error(
+                "parser-directive",
+                Some(line),
+                format!(
+                    "Remove the `# {name}=` parser directive: the builder and the check read \
+                     the recipe with the default Dockerfile syntax."
+                ),
+            );
+        }
+    }
     let all = dockerfile::instructions(text);
+    for instruction in all.iter().filter(|i| i.unreadable_heredoc) {
+        checker.error(
+            "heredoc",
+            Some(instruction.line),
+            "Write each heredoc as its own word (`<<EOF`, `<<-EOF` or `<<'EOF'`) and end it with \
+             its word alone on a line.",
+        );
+    }
     if all.is_empty() {
         checker.error("empty", None, "The recipe has no instructions.");
         return;
@@ -243,6 +267,7 @@ fn check_text(checker: &mut Checker, report: &mut Report, text: &str, tree: Opti
         }
     }
     let whole_tree = check_copies(checker, report, &all);
+    check_fetches(checker, &all);
     check_sandbox_env(checker, &all);
     if !text.contains("/etc/system/sandbox.verify") {
         checker.warn(
@@ -260,6 +285,18 @@ fn check_text(checker: &mut Checker, report: &mut Report, text: &str, tree: Opti
              caches you fill.",
         );
     }
+    let fills_sandbox = all
+        .iter()
+        .any(|i| i.keyword == "RUN" && i.args.contains("/sandbox/"));
+    if fills_sandbox && !text.contains(SEED_DIR) {
+        checker.warn(
+            "cache-not-seeded",
+            None,
+            "Move each cache you fill under /sandbox into /usr/local/share/system-minion/seed in \
+             the same step: /sandbox is an empty volume in a thread and in the builder's offline \
+             check, and the thread entry copies the seed directory into it.",
+        );
+    }
     report.production_like = !from_base && (whole_tree || runtime_change);
     if let Some(tree) = tree {
         check_tree(checker, report, tree);
@@ -272,10 +309,7 @@ fn check_copies(checker: &mut Checker, report: &mut Report, all: &[Instruction])
     let mut whole_tree = false;
     for instruction in all {
         let line = Some(instruction.line);
-        if instruction.keyword == "RUN"
-            && instruction.args.contains("--mount")
-            && instruction.args.contains("type=bind")
-        {
+        if instruction.keyword == "RUN" && crate::binds_context(&instruction.args) {
             whole_tree = true;
             checker.error(
                 "bind-mount",
@@ -354,6 +388,131 @@ fn check_copies(checker: &mut Checker, report: &mut Report, all: &[Instruction])
         .into_iter()
         .collect();
     whole_tree
+}
+
+/// The one BuildKit secret a recipe may read: an operator build forwards a GitHub
+/// token as `github_token` (System's own recipe fetches a private git dependency
+/// with it). The hosted builder passes no secret.
+const ALLOWED_SECRET: &str = "github_token";
+
+/// Mounts, `--from` and remote `ADD` sources: what a recipe reads besides the
+/// repository files it copies. Every input must be the recipe, the repository or
+/// an earlier stage, never a shared cache, a credential or an unpinned download.
+fn check_fetches(checker: &mut Checker, all: &[Instruction]) {
+    let mut stages: Vec<String> = Vec::new();
+    for instruction in all {
+        let line = Some(instruction.line);
+        let words: Vec<&str> = instruction.args.split_whitespace().collect();
+        let flags = words.iter().take_while(|word| word.starts_with("--"));
+        match instruction.keyword.as_str() {
+            "FROM" => {
+                let name = match words.as_slice() {
+                    [.., r#as, name] if r#as.eq_ignore_ascii_case("as") => name.to_string(),
+                    _ => String::new(),
+                };
+                stages.push(name);
+            }
+            "COPY" | "ADD" => {
+                let froms = flags
+                    .clone()
+                    .filter_map(|flag| flag.strip_prefix("--from"))
+                    .map(|from| from.trim_start_matches('='));
+                for from in froms.filter(|from| !is_stage(&stages, from)) {
+                    checker.error(
+                        "copy-from-image",
+                        line,
+                        format!(
+                            "`--from={from}` is not an earlier stage. Copy only from a stage of \
+                             this recipe (`FROM … AS <name>`), not from an image."
+                        ),
+                    );
+                }
+                if instruction.keyword == "ADD"
+                    && let Some(copy) = dockerfile::copy(instruction)
+                {
+                    for source in copy.sources.iter().filter(|s| remote(s)) {
+                        checker.error(
+                            "add-remote",
+                            line,
+                            format!(
+                                "`ADD {source}` downloads at build time without a pinned \
+                                 checksum. Download in a `RUN` step and verify a sha256 sum."
+                            ),
+                        );
+                    }
+                }
+            }
+            "RUN" => {
+                for mount in flags.filter_map(|flag| flag.strip_prefix("--mount=")) {
+                    if let Some(problem) = mount_problem(mount, &stages) {
+                        checker.error("mount", line, problem);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether `from` names an earlier stage, by name (without case) or index.
+fn is_stage(stages: &[String], from: &str) -> bool {
+    stages
+        .iter()
+        .any(|stage| !stage.is_empty() && stage.eq_ignore_ascii_case(from))
+        || from
+            .parse::<usize>()
+            .is_ok_and(|index| index < stages.len())
+}
+
+/// An `ADD` source BuildKit fetches over the network: a URL or a git remote.
+fn remote(source: &str) -> bool {
+    source.contains("://") || source.starts_with("git@") || source.starts_with("github.com/")
+}
+
+/// Why a `RUN --mount=` is refused, or `None`. Keys and types are read without
+/// case, as BuildKit does; a bind mount of the context is refused by `bind-mount`.
+fn mount_problem(mount: &str, stages: &[String]) -> Option<String> {
+    if mount.contains(['"', '\'']) {
+        return Some(format!("Write `--mount={mount}` without quotes."));
+    }
+    let options: Vec<(String, &str)> = mount
+        .split(',')
+        .map(|option| {
+            let (key, value) = option.split_once('=').unwrap_or((option, ""));
+            (key.to_ascii_lowercase(), value)
+        })
+        .collect();
+    let value = |key: &str| options.iter().find(|(k, _)| k == key).map(|(_, v)| *v);
+    let kind = value("type").unwrap_or("bind").to_ascii_lowercase();
+    match kind.as_str() {
+        "secret" if value("id") == Some(ALLOWED_SECRET) => None,
+        "secret" => Some(format!(
+            "A recipe reads no BuildKit secret but `id={ALLOWED_SECRET}` (an operator build's \
+             GitHub token); the hosted builder passes none. Fetch only public sources."
+        )),
+        "ssh" => Some(
+            "Do not mount an SSH agent: the builder forwards none. Fetch only public sources."
+                .into(),
+        ),
+        "cache" => Some(
+            "Do not use a cache mount: the build daemon is shared, so the cache would be shared \
+             with other projects' builds. Fill caches in the image instead."
+                .into(),
+        ),
+        "tmpfs" => None,
+        "bind" => match value("from") {
+            Some(from) if !is_stage(stages, from) => Some(format!(
+                "`from={from}` is not an earlier stage. Mount only a stage of this recipe."
+            )),
+            Some(_) => None,
+            // Reported as `bind-mount`.
+            None if crate::binds_context(&format!("--mount={mount}")) => None,
+            None => Some("Do not bind-mount the build context.".into()),
+        },
+        other => Some(format!(
+            "`type={other}` is not a mount type a recipe may use."
+        )),
+    }
 }
 
 fn is_copied(copied: &[String], path: &str) -> bool {
