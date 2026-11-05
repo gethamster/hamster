@@ -38,13 +38,16 @@ try {
   await instance.getByRole('button', { name: 'Telemetry', exact: true }).waitFor();
   await instance.getByRole('button', { name: 'Providers', exact: true }).waitFor();
   await instance.getByRole('button', { name: 'Models', exact: true }).waitFor();
-  assert.deepEqual(await page.locator('.settings-navigation-group h3').allTextContents(), ['Personal', 'Instance', 'Organization', 'First project', 'Second project']);
+  await instance.getByRole('button', { name: 'Projects', exact: true }).waitFor();
+  assert.equal(await organization.getByRole('button', { name: 'Projects', exact: true }).count(), 0);
+  assert.deepEqual(await page.locator('.settings-navigation-group :is(h3, h4)').allTextContents(), ['Personal', 'Instance', 'First project', 'Second project', 'Organization']);
   assert.equal(await organization.getByRole('button', { name: 'Integrations', exact: true }).count(), 0);
   assert.equal(await organization.getByRole('button', { name: 'Telemetry', exact: true }).count(), 0);
   assert.equal(await instance.getByRole('button', { name: 'Updates', exact: true }).count(), 0);
   assert.equal(await organization.getByRole('button', { name: 'Releases', exact: true }).count(), 0);
   assert.equal(await organization.getByRole('button', { name: 'Source', exact: true }).count(), 0);
   await first.getByRole('button', { name: 'Source', exact: true }).waitFor();
+  assert.equal(await instance.getByRole('region', { name: 'Project: First project', exact: true }).count(), 1);
   const picker = page.getByRole('combobox', { name: 'Project', exact: true });
   assert.equal(await picker.count(), 0);
   await second.getByRole('button', { name: 'Releases', exact: true }).click();
@@ -79,6 +82,7 @@ try {
   await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
   await page.setViewportSize({ width: 1280, height: 1000 });
   assert.equal(await instance.getByRole('button', { name: 'Integrations', exact: true }).count(), 0);
+  assert.equal(await instance.getByRole('button', { name: 'Projects', exact: true }).count(), 0);
   assert.equal(await instance.getByRole('button', { name: 'Telemetry', exact: true }).count(), 0);
   assert.equal(await instance.getByRole('button', { name: 'Providers', exact: true }).count(), 1);
   assert.equal(await first.count(), 0);
