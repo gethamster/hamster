@@ -738,7 +738,12 @@ and `SYSTEM_R2_SECRET_NAME` to the dedicated writer's Secret Manager reference;
 credential bytes are resolved only inside the publisher process. The workflow
 installs the pinned storage client and gives multipart uploads a private journal.
 Private qualification evidence and mutation locks keep their configured GCS
-locations. Enable this origin only after the signed public readers and retained
+locations. The native catalog producer also accepts this origin through
+`SYSTEM_RELEASE_ORIGIN` or `--release-origin`. It relocates verified historical
+artifact locations under the public release prefix while preserving their
+hashes, byte lengths, versions, and source identities. Copy and verify every
+referenced object before publishing the new signed metadata; generation alone
+does not publish or promote a track. Enable this origin only after the signed public readers and retained
 objects have passed cutover verification; the setting does not select or promote
 a release track.
 

@@ -102,6 +102,12 @@ class ProducerTests(unittest.TestCase):
             self.assertEqual({k: v for k, v in after['artifacts'][name].items() if k != 'uri'},
                              {k: v for k, v in pin.items() if k != 'uri'})
             self.assertTrue(after['artifacts'][name]['uri'].startswith('https://downloads.example.test/releases/'))
+        mac_before = build()
+        mac_after = build(generation=2, native_baseline=mac_before,
+                          release_origin='https://downloads.example.test')
+        for name, pin in mac_before['artifacts'].items():
+            self.assertEqual(mac_after['artifacts'][name]['sha256'], pin['sha256'])
+            self.assertIn('/releases/v0.1.13/', mac_after['artifacts'][name]['uri'])
         with self.assertRaisesRegex(ValueError, 'HTTPS origin'):
             build(value, platform='linux-x86_64', release_origin='http://downloads.example.test')
 
