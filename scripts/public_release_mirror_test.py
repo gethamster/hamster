@@ -375,7 +375,8 @@ class InstallScriptTests(unittest.TestCase):
         self.log = self.root / "urls"
         self.catalog = self.root / "catalog.json"
         self.archive = self.root / "system.tar.gz"
-        payload = b'#!/bin/sh\nprintf "%s\\n" "$*" >> "$0.args"\n'
+        payload = (b'#!/bin/sh\nif [ "$1" = --version ]; then echo "system ${FAKE_SYSTEM_VERSION:-0.1.12}"; exit 0; fi\n'
+                   b'printf "%s\\n" "$*" >> "$0.args"\n')
         archive_root = self.root / "archive"
         (archive_root / "bin").mkdir(parents=True)
         (archive_root / "bin/system").write_bytes(payload)
@@ -465,6 +466,13 @@ esac
         self.assertIn("[3/3] Installing System", result.stdout)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.root / "home/.local/bin/system.args").read_text(), "install --track early-release\n")
+
+    def test_an_older_cli_installs_only_the_cli(self):
+        self.fake_docker(True)
+        result = self.run_install(SYSTEM_SKIP_INSTALL="", FAKE_SYSTEM_VERSION="0.1.11")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("installs the system CLI only", result.stdout)
+        self.assertFalse((self.root / "home/.local/bin/system.args").exists())
 
     def test_docker_check_can_be_skipped(self):
         result = self.run_install(SYSTEM_SKIP_INSTALL="", SYSTEM_SKIP_DOCKER_CHECK="1")

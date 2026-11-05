@@ -262,6 +262,14 @@ if [ "${SYSTEM_SKIP_INSTALL:-}" = 1 ]; then
   exit 0
 fi
 
+# The one-command install needs a CLI (0.1.12 or later) that downloads from the
+# public release origin and sets up local sandboxes. Older releases stop here.
+CLI_VERSION=$("$PREFIX/bin/system" --version 2>/dev/null | sed -n 's/^system \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')
+if ! printf '%s\n' "$CLI_VERSION" | awk -F. 'NF == 3 && ($1 > 0 || $2 > 1 || ($2 == 1 && $3 >= 12)) { ok = 1 } END { exit !ok }'; then
+  say "This release installs the system CLI only. The one-command install arrives with the next release."
+  exit 0
+fi
+
 if [ "${SYSTEM_SKIP_DOCKER_CHECK:-}" = 1 ]; then
   say "[2/$STEPS] Skipping the Docker check."
 else
