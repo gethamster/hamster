@@ -32,7 +32,8 @@ try{
   const signIn=new URL(page.url());
   assert.equal(signIn.origin+signIn.pathname,`${tenant}/auth/login`);
   assert.equal(signIn.searchParams.get('next'),new URL(open).pathname);
-  await page.getByRole('heading',{name:'Sign in to continue'}).waitFor();
+  await page.getByRole('heading',{name:'Studio sign-in (test stand-in)'}).waitFor();
+  assert.equal(await page.locator('#target').innerText(),`${tenant}/auth/login?next=/sandbox-previews/open/${fixture.thread}/8080`);
   await capture(page,'1-signed-out');
 
   await context.addCookies([{name:fixture.cookie_name,value:'a'.repeat(43),domain:'tenant-a.tryhamster.dev',path:'/',httpOnly:true,secure:true,sameSite:'Lax'}]);
@@ -44,8 +45,13 @@ try{
 
   try{await page.waitForURL(url=>previewHost.test(url.hostname)&&url.pathname==='/',{timeout:20000});}
   catch(error){throw new Error(`Preview handoff failed: ${JSON.stringify({url:page.url(),requests:previewRequests.map(({cookie,...request})=>({...request,hasPreviewCookie:cookie.includes('__Host-preview=')})),text:(await page.locator('body').innerText()).slice(0,1000)})}`,{cause:error});}
-  try{await page.getByText('guest:/',{exact:true}).waitFor({timeout:10000});}
+  try{await page.getByText('live reload connected',{exact:true}).waitFor({timeout:10000});}
   catch(error){throw new Error(`Preview HTTP failed: ${JSON.stringify({requests:previewRequests.map(({cookie,...request})=>({...request,hasPreviewCookie:cookie.includes('__Host-preview=')})),text:(await page.locator('body').innerText()).slice(0,1000)})}`,{cause:error});}
+  assert.equal(await page.locator('#script').innerText(),'Written by app.js');
+  assert.equal(await page.locator('h1').evaluate(element=>getComputedStyle(element).color),'rgb(5, 150, 105)');
+  assert(await page.locator('#logo').evaluate(image=>image.complete&&image.naturalWidth===64));
+  for(const asset of ['/assets/app.css','/assets/app.js','/assets/logo.svg'])
+    assert(previewRequests.some(request=>request.path===asset&&request.cookie.includes('__Host-preview=')),asset);
   await capture(page,'3-opened-app');
   const hostname=new URL(page.url()).hostname;
 
@@ -77,8 +83,9 @@ try{
   },hostname);
   const code=await Promise.race([closed,new Promise((_,reject)=>setTimeout(()=>reject(new Error('WebSocket stayed open after revoke')),10000))]);
   assert.notEqual(code,1000);
+  await page.getByText('live reload closed',{exact:true}).waitFor({timeout:10000});
   assert.deepEqual(failures,[]);
   await page.reload();
   await page.getByText('Preview access is unavailable.',{exact:false}).waitFor();
-  process.stdout.write(JSON.stringify({status:'PASS',sign_in_redirect:true,starting_shown:true,cross_site_strict_cookie:true,websocket_echo:true,websocket_closed_on_revoke:code,revoke_denied:true})+'\n');
+  process.stdout.write(JSON.stringify({status:'PASS',sign_in_redirect:true,starting_shown:true,cross_site_strict_cookie:true,app_css_js_image:true,app_live_reload_connected:true,websocket_echo:true,websocket_closed_on_revoke:code,revoke_denied:true})+'\n');
 }finally{await browser.close();}

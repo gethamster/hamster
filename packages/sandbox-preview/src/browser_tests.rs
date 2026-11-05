@@ -11,8 +11,14 @@ use tower::ServiceExt;
 
 const TENANT_HOST: &str = "tenant-a.tryhamster.dev";
 
-/// Studio's sign-in page, reduced to what the open page's redirect needs.
-const SIGN_IN: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Sign in</title><style>body{font:16px system-ui,sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;background:#fafafa;color:#18181b}main{width:22rem;padding:2rem;border:1px solid #e4e4e7;border-radius:12px;background:#fff}h1{font-size:1.25rem;margin:0 0 .5rem}p{color:#52525b;margin:0;font-size:.875rem}</style></head><body><main><h1>Sign in to continue</h1><p>Studio returns you to the preview after you sign in.</p></main></body></html>"#;
+/// A stand-in for Studio's own sign-in page at `/auth/login`, the open page's
+/// redirect target. It shows the URL it was reached at, so the proof screenshot
+/// carries the `next` path Studio returns the member to.
+fn sign_in(target: &str) -> String {
+    format!(
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Sign in</title><style>body{{font:16px system-ui,sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;background:#fafafa;color:#18181b}}main{{width:34rem;padding:2rem;border:1px solid #e4e4e7;border-radius:12px;background:#fff}}h1{{font-size:1.25rem;margin:0 0 .5rem}}p{{color:#52525b;margin:0 0 .75rem;font-size:.875rem}}code{{display:block;font-size:.8rem;word-break:break-all;background:#f4f4f5;padding:.5rem;border-radius:6px}}</style></head><body><main><h1>Studio sign-in (test stand-in)</h1><p>The open page redirected a signed-out member to this URL. After sign-in, Studio returns them to the <b>next</b> path.</p><code id="target">{target}</code></main></body></html>"#
+    )
+}
 
 async fn front(
     State(app): State<crate::App>,
@@ -27,7 +33,8 @@ async fn front(
     }
     let host = crate::policy::single(request.headers(), "host").expect("fixture Host");
     if host == TENANT_HOST && request.uri().path() == "/auth/login" {
-        return axum::response::Html(SIGN_IN).into_response();
+        let target = request.uri().to_string();
+        return axum::response::Html(sign_in(&target)).into_response();
     }
     let router = if crate::policy::preview_host(
         host,
@@ -69,6 +76,7 @@ async fn chromium_open_page_signs_in_wakes_and_hands_off_cross_site_with_live_re
     config.preview_domain = "tryhamster.io".into();
     thread_owner(&f);
     f.backend.waking.store(1, Ordering::SeqCst);
+    f.backend.app.store(true, Ordering::SeqCst);
     browser_gate(f, "web/open-browser-test.mjs").await;
 }
 

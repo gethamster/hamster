@@ -36,6 +36,8 @@ pub(crate) struct Fake {
     thread: Uuid,
     /// Resolve answers `ready: false` this many more times.
     pub waking: AtomicU32,
+    /// Serve `APP` instead of echoing the path, for the browser proof.
+    pub app: AtomicBool,
     pub authorized: AtomicBool,
     pub active: AtomicBool,
     pub stalled: AtomicBool,
@@ -160,6 +162,17 @@ impl Backend for Fake {
                 })));
             return Ok(response);
         }
+        if self.app.load(Ordering::SeqCst)
+            && let Some((content, body)) = APP
+                .iter()
+                .find(|(path, _, _)| *path == request.uri().path())
+                .map(|(_, content, body)| (*content, *body))
+        {
+            return Ok(Response::builder()
+                .header("content-type", content)
+                .body(Body::from(body))
+                .expect("fixture app"));
+        }
         let body = if self.stalled.load(Ordering::SeqCst) {
             Body::from_stream(futures::stream::pending::<
                 std::result::Result<bytes::Bytes, std::io::Error>,
@@ -175,6 +188,31 @@ impl Backend for Fake {
             .expect("fixture response"))
     }
 }
+/// A tiny dev-server app: a page, its stylesheet, script and image, plus the
+/// live-reload socket its script opens (answered by `echo`).
+const APP: &[(&str, &str, &str)] = &[
+    (
+        "/",
+        "text/html; charset=utf-8",
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Thread app</title><link rel="stylesheet" href="/assets/app.css"></head><body><main><img id="logo" src="/assets/logo.svg" alt="Logo" width="64" height="64"><h1>Thread app</h1><p id="script">Waiting for the script</p><p id="live">Live reload connecting</p></main><script src="/assets/app.js"></script></body></html>"#,
+    ),
+    (
+        "/assets/app.css",
+        "text/css; charset=utf-8",
+        "body{margin:0;font:16px system-ui,sans-serif;background:#ecfdf5;color:#064e3b}main{padding:48px}h1{color:rgb(5, 150, 105);font-size:40px;margin:16px 0}#live{display:inline-block;padding:4px 12px;border-radius:999px;background:#d1fae5}",
+    ),
+    (
+        "/assets/app.js",
+        "text/javascript; charset=utf-8",
+        "document.getElementById('script').textContent='Written by app.js';const live=document.getElementById('live');const socket=new WebSocket(`wss://${location.host}/__vite_hmr`);socket.onopen=()=>socket.send('ping');socket.onmessage=event=>{if(event.data==='ping')live.textContent='live reload connected';};socket.onclose=()=>{live.textContent='live reload closed';};",
+    ),
+    (
+        "/assets/logo.svg",
+        "image/svg+xml",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#059669"/><path d="M18 34l9 9 19-21" stroke="#fff" stroke-width="6" fill="none" stroke-linecap="round"/></svg>"##,
+    ),
+];
+
 /// A guest WebSocket server that echoes each text or binary message.
 async fn echo(mut io: tokio::io::DuplexStream) -> std::io::Result<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -227,6 +265,7 @@ pub(crate) fn fixture() -> Fixture {
         sandbox,
         thread,
         waking: AtomicU32::new(0),
+        app: AtomicBool::new(false),
         authorized: AtomicBool::new(true),
         active: AtomicBool::new(true),
         stalled: AtomicBool::new(false),
