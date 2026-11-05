@@ -2,7 +2,7 @@ import { OrganizationAdmin, type OrganizationPage } from "./admin/OrganizationAd
 import { isOrganizationPage } from "./admin/admin-types";
 import { useEffect, useRef, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
-import { Radio, BadgeCheck, Building2, Clock, CloudDownload, Package, Cpu, SlidersHorizontal, Fingerprint, Folder, GitBranch, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, UserRound, Users, X, type LucideIcon } from "lucide-react";
+import { Radio, BadgeCheck, Building2, CloudDownload, Package, Cpu, SlidersHorizontal, Fingerprint, Folder, GitBranch, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, UserRound, Users, X, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -17,7 +17,6 @@ import { PillPicker } from "./components/PillPicker";
 import { AgentConnections } from "./AgentConnections";
 import { GitHubAccount } from "./GitHubSettings";
 import { SourceSettings } from "./SourceSettings";
-import { IntelligenceRoutines } from "./IntelligenceRecords";
 import { IdentitySettings } from "./admin/IdentitySettings";
 import { AccountSecurity } from "./AccountSecurity";
 
@@ -27,14 +26,13 @@ import { ManagedReleases } from "./ManagedReleases";
 import { ProjectVariables } from "./ProjectVariables";
 import { useAuth } from "./auth/AuthBoundary";
 
-export type SettingsPage = "releases" | "variables" | "telemetry" | "github" | "github-organization" | "updates" | "appearance" | "security" | "identity" | "agents" | "routines" | "providers" | "models" | OrganizationPage;
+export type SettingsPage = "releases" | "variables" | "telemetry" | "github" | "github-organization" | "updates" | "appearance" | "security" | "identity" | "agents" | "providers" | "models" | OrganizationPage;
 type SettingsNavItem = { id: SettingsPage; label: string; icon: LucideIcon };
 const personalPages: SettingsNavItem[] = [
   { id: "appearance", label: "Appearance", icon: SunMoon },
   { id: "security", label: "Security", icon: Shield },
   { id: "agents", label: "Agents", icon: Plug },
   { id: "github", label: "Source", icon: GitBranch },
-  { id: "routines", label: "Routines", icon: Clock },
 ];
 const organizationPages: SettingsNavItem[] = [
   { id: "identity", label: "Identity", icon: Fingerprint },
@@ -171,7 +169,6 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
             {open && page === "github-organization" && orgId && <SourceSettings orgId={orgId} />}
             {open && page === "releases" && orgId && <ManagedReleases orgId={orgId} projectId={projectId} />}
             {open && page === "variables" && orgId && <ProjectVariables orgId={orgId} projectId={projectId} />}
-            {open && page === "routines" && <IntelligenceRoutines orgId={orgId}/>}
             {page === "appearance" && <>
               <PanelContentHeader title="Appearance" />
               <SettingsSection>

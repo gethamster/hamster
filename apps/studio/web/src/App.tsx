@@ -156,9 +156,7 @@ function WorkspaceApp() {
     const types = Array.isArray(listPreference.type) ? listPreference.type : listPreference.type === "all" ? [] : [listPreference.type];
     if(types.length && !types.some((type: string) => type === "goal" ? ["goal","measure"].includes(record.kind) : type === "initiative" && record.kind === "initiative")) return false;
     const state = record.data?.state;
-    if(filter.length && !filter.some(value => value === "Needs you"
-      ? intelligence.decisions.some(decision=>decision.targetId===record.id&&decision.respondentId===session.user.id&&decision.state==="pending")
-      : value === "Working" ? state === "active" : value === "Done" && ["achieved","abandoned"].includes(state))) return false;
+    if(filter.length && !filter.some(value => value === "Working" ? state === "active" : value === "Done" && ["achieved","abandoned"].includes(state))) return false;
     return `${record.title} ${record.body||""}`.toLowerCase().includes(query.toLowerCase());
   });
   function openNativeRecord(id:string){setNativeRecordId(id);setSelected(null);setCreating(false);setSection("Threads");window.location.hash=new URLSearchParams({record:id}).toString();}
@@ -360,7 +358,6 @@ function WorkspaceApp() {
           </ListPanel>
         )}
         {section==="Threads"&&nativeRecordId&&(nativeRecord?<>
-          {(intelligence.decisions.some(decision=>decision.targetId===nativeRecord.id&&decision.state==="pending")||intelligence.automation.some(request=>request.targetId===nativeRecord.id))&&<PageContent><IntelligenceInbox orgId={orgId} decisions={intelligence.decisions.filter(decision=>decision.targetId===nativeRecord.id)} automation={intelligence.automation.filter(request=>request.targetId===nativeRecord.id)} onReplied={intelligence.refresh}/></PageContent>}
           <IntelligenceRecordView orgId={orgId} record={nativeRecord} onBack={backToThreads} onOpen={openIntelligenceSource}/>
         </>:<PageContent><p role="status">This record is unavailable.</p><Button variant="ghost" onClick={backToThreads}>Back to threads</Button></PageContent>)}
         {section === "Threads" && (creating || thread) && (
@@ -377,8 +374,8 @@ function WorkspaceApp() {
             ) : thread ? (
               <Detail
                 key={conversation!.id}
-                inbox={<IntelligenceInbox orgId={orgId} conversationId={actualConversationId} decisions={workIntelligence.decisions} inputs={workIntelligence.inputs} automation={workIntelligence.automation} onReplied={workIntelligence.refresh}/>}
-                needsYou={Object.values(pendingInbox(workIntelligence)).some(items=>items.length>0)}
+                inbox={<IntelligenceInbox conversationId={actualConversationId} inputs={workIntelligence.inputs} onReplied={workIntelligence.refresh}/>}
+                needsYou={pendingInbox(workIntelligence).inputs.length>0}
                 selectedRecordId={
                   conversation!.recordIds.includes(recordTarget?.id)
                     ? recordTarget?.id
