@@ -1,0 +1,30 @@
+import { useRef } from "react";
+import { AppWindow } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { post } from "./api";
+import type { PreviewLineValue } from "./preview-line.mjs";
+import "./preview-line.css";
+
+/** One timeline card for an app the thread's sandbox serves; it opens in this tab. */
+export function PreviewLine({ line }: { line: PreviewLineValue }) {
+  const woken = useRef(false);
+  // Pointing at the link starts a sleeping sandbox before the click. The open page
+  // resolves and waits on its own, so a failed early wake changes nothing.
+  const wake = () => {
+    if (!line.wake || woken.current) return;
+    woken.current = true;
+    post(line.wake, {}).catch(() => { woken.current = false; });
+  };
+  return (
+    <div className="preview-line" data-active={line.active ? "true" : "false"}>
+      <AppWindow size={16} aria-hidden="true" />
+      <span className="preview-line-label">{line.label}</span>
+      {line.href && (
+        <Button nativeButton={false} variant="outline" size="sm"
+          render={<a href={line.href} onPointerEnter={wake} onFocus={wake} />}>
+          Open preview
+        </Button>
+      )}
+    </div>
+  );
+}
