@@ -38,7 +38,7 @@ pub(super) struct InstallationEnrollment {
 }
 
 pub(super) fn installation_access_available() -> bool {
-    studio_core::env::var("STUDIO_OUR_GIT_DELIVERY_TOKEN").is_ok_and(|token| !token.is_empty())
+    studio_core::env::var("STUDIO_OUR_GIT_ENROLL_TOKEN").is_ok_and(|token| !token.is_empty())
 }
 
 /// Enroll with the installation's delivery credential without sending it to a browser.
@@ -52,7 +52,7 @@ pub(super) async fn enroll_installation(
         .authz
         .check(user.user_id, org, org, "manage_org")
         .await?;
-    let token = studio_core::env::var("STUDIO_OUR_GIT_DELIVERY_TOKEN").map_err(|_| {
+    let token = studio_core::env::var("STUDIO_OUR_GIT_ENROLL_TOKEN").map_err(|_| {
         AppError::Unavailable("Installation source access is not configured.".into())
     })?;
     enroll(
