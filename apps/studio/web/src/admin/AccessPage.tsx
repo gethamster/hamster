@@ -94,18 +94,12 @@ export function AccessPage({ data, base, busy, mutate, projectId }: PageProps & 
           <h3 className="text-sm font-medium">{chosen?.name || current.resource.name || 'Selected resource'}</h3>
         </div>
         <p className="text-sm text-muted-foreground">Your permissions: {permissions(current.effectiveActions) || 'None'}</p>
-        <div className="flex flex-wrap items-center gap-3 text-sm">
-          <span>{current.resource.private ? 'Only direct access and participants' : 'Inherits access from its parent'}</span>
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setInheritance(!inheritance); setAdding(false); }}>Change inheritance</Button>
-        </div>
+        <DividedList as="div" card><SettingsRow label="Inheritance" description={current.resource.private ? 'Only direct access and participants' : 'Inherits access from its parent'} control={<Button size="sm" variant="ghost" disabled={busy} onClick={() => { setInheritance(!inheritance); setAdding(false); }}>Change inheritance</Button>} /></DividedList>
         {inheritance && <div className="grid gap-3 border-l-2 border-border pl-4">
           <p className="text-sm">{current.resource.private ? 'Allow permissions from parent resources? Parent denials continue to apply.' : 'Stop inheriting allowed permissions? Direct access and participants remain. Parent denials continue to apply.'}</p>
           <div className="flex flex-wrap gap-2"><Button size="sm" disabled={busy} onClick={() => void changeInheritance()}>{current.resource.private ? 'Enable inheritance' : 'Restrict inherited access'}</Button><Button variant="ghost" size="sm" disabled={busy} onClick={() => setInheritance(false)}>Cancel</Button></div>
         </div>}
-        {chosen && chosen.kind !== 'organization' && <div className="flex flex-wrap items-center gap-3 text-sm">
-          <span>Parent: {resources.find(resource => resource.id === current.resource.parentId)?.name || 'Parent resource'}</span>
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => setMoving(!moving)}>{moving ? 'Cancel' : 'Change parent'}</Button>
-        </div>}
+        {chosen && chosen.kind !== 'organization' && <DividedList as="div" card><SettingsRow label="Parent" description={resources.find(resource => resource.id === current.resource.parentId)?.name || 'Parent resource'} control={<Button size="sm" variant="ghost" disabled={busy} onClick={() => setMoving(!moving)}>{moving ? 'Cancel' : 'Change parent'}</Button>} /></DividedList>}
         {moving && <form className={formClass} onSubmit={async event => {
           event.preventDefault(); const values = new FormData(event.currentTarget);
           if (await mutate(`${base}/resources/${selected}/parent`, { parentId: formValue(values, 'parent') }) && alive.current) { setMoving(false); await reload(); }
