@@ -23,7 +23,19 @@ export function knowledgeHash({ project, doc, revision } = {}) {
   return params.toString().replace("knowledge=", "knowledge");
 }
 
+/** The channel a decision made on a card in chat names, in Studio's Activity and the card's own. */
+export const FROM_A_CARD = "from a card in chat";
+
+/** What a person's decision on a document did, in Studio's Activity words, which the decision card's Activity shares. */
+export function receiptSentence(receipt) {
+  const did = receipt.action === "accept" ? "Approved this version as project guidance"
+    : receipt.action === "retire" ? "Stopped using this version as project guidance" : "Rejected this proposal";
+  return receipt.channel === "mcp-app" ? `${did} ${FROM_A_CARD}` : did;
+}
+
 const LABELS = { accepted: "Accepted guidance", proposed: "Proposal", historical: "Historical", reference: "Reference" };
+/** The standings as Studio's Knowledge list filters and groups them, each with its label there. */
+export const STANDING_GROUPS = [["accepted", "Accepted guidance"], ["proposed", "Proposals"], ["historical", "Historical"], ["reference", "Reference"]];
 export function standingLabel(standing) {
   return LABELS[standing] || "Reference";
 }

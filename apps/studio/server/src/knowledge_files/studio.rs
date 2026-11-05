@@ -414,6 +414,17 @@ pub(super) async fn history(
     id: Uuid,
     storage: &Storage,
 ) -> AppResult<Value> {
+    let mut found = histories(state, project, &[id], storage).await?;
+    Ok(json!(found.remove(&id).unwrap_or_default()))
+}
+
+/// `history` for several files from one read of the publications' manifests.
+pub(super) async fn histories(
+    state: &AppState,
+    project: Uuid,
+    ids: &[Uuid],
+    storage: &Storage,
+) -> AppResult<HashMap<Uuid, Vec<Value>>> {
     // One row past the window says whether anything older exists, without reading it.
     let mut rows = sqlx::query("SELECT p.revision,p.actor_id,p.created_at,p.manifest_ref,u.name FROM knowledge_file_publications p JOIN users u ON u.id=p.actor_id WHERE p.project_id=$1 ORDER BY p.created_at DESC LIMIT $2")
         .bind(project)
@@ -437,12 +448,30 @@ pub(super) async fn history(
         .buffered(MANIFEST_READS)
         .try_collect()
         .await?;
-    let mut publications = Vec::with_capacity(rows.len());
+    // Each manifest is walked once: its files land in the publications of the ids asked for,
+    // and an id it doesn't hold gets `None` there.
+    let wanted: HashMap<Uuid, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+    let mut publications: Vec<Vec<Option<Value>>> =
+        ids.iter().map(|_| Vec::with_capacity(rows.len())).collect();
     for (row, manifest) in rows.iter().zip(manifests) {
         let manifest: Manifest = serde_json::from_slice(&manifest).map_err(anyhow::Error::from)?;
-        publications.push(manifest.files.iter().find(|f| f.id == id).map(|file| json!({"revision":row.get::<Uuid,_>("revision"),"path":file.path,"contentSha256":file.object.sha256(),"actorId":row.get::<Uuid,_>("actor_id"),"actor":row.get::<String,_>("name"),"at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at")})));
+        for file_publications in &mut publications {
+            file_publications.push(None);
+        }
+        for file in &manifest.files {
+            if let Some(&i) = wanted.get(&file.id) {
+                *publications[i].last_mut().expect("pushed above") = Some(
+                    json!({"revision":row.get::<Uuid,_>("revision"),"path":file.path,"contentSha256":file.object.sha256(),"actorId":row.get::<Uuid,_>("actor_id"),"actor":row.get::<String,_>("name"),"at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at")}),
+                );
+            }
+        }
     }
-    Ok(json!(changes(publications, full)))
+    Ok(ids
+        .iter()
+        .copied()
+        .zip(publications)
+        .map(|(id, file_publications)| (id, changes(file_publications, full)))
+        .collect())
 }
 
 /// Folds a file's entries in publications, newest first (`None` where a publication doesn't

@@ -11,6 +11,7 @@ pub(super) struct Client {
     token: String,
     pub(super) tenant: String,
     pub(super) project: String,
+    pub(super) configuration_editable: bool,
 }
 
 fn unavailable() -> AppError {
@@ -30,7 +31,9 @@ impl Client {
             .get(project)
             .and_then(|grant| grant.releases_scope.as_ref())
         {
-            return Self::new(&endpoint, &scope.tenant_id, &scope.project_id, &token).map(Some);
+            let mut client = Self::new(&endpoint, &scope.tenant_id, &scope.project_id, &token)?;
+            client.configuration_editable = false;
+            return Ok(Some(client));
         }
         Self::new(&endpoint, tenant, project, &token).map(Some)
     }
@@ -68,6 +71,7 @@ impl Client {
             token: token.into(),
             tenant: tenant.into(),
             project: project.into(),
+            configuration_editable: true,
         })
     }
 

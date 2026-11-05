@@ -659,6 +659,43 @@ async fn provenance(w: &World) -> anyhow::Result<()> {
         "{proposal}"
     );
     assert_eq!(proposal["receipts"], json!([]));
+    // A list that asks for proposals names each one's own proposer, from one history read.
+    let review = Uuid::new_v4();
+    w.publish(&w.a, "tessera-review", vec![json!({"id":review,"path":"decisions/explainer-cost-review.md","content":okf("Decision","Review explainer spend monthly","  status: proposed\n","# Review explainer spend monthly")})]).await?;
+    let listed = w
+        .agent(
+            &w.a,
+            "knowledge.list",
+            json!({"types":["decision"],"proposed":"any"}),
+        )
+        .await?;
+    let rows = listed["documents"].as_array().unwrap();
+    let row = |id: Uuid| {
+        rows.iter()
+            .find(|d| d["id"] == json!(id))
+            .unwrap_or_else(|| panic!("{listed}"))
+    };
+    for (id, actor) in [(tiered, "Person B"), (review, "Person A")] {
+        let proposer = &row(id)["proposedBy"];
+        assert_eq!(proposer["actor"], actor, "{listed}");
+        assert!(proposer["at"].is_string(), "{listed}");
+        assert!(proposer.get("actorId").is_none(), "{listed}");
+    }
+    assert!(
+        row(flat).get("proposedBy").is_none(),
+        "a decided row names no proposer: {listed}"
+    );
+    let unasked = w
+        .agent(&w.a, "knowledge.list", json!({"types":["decision"]}))
+        .await?;
+    assert!(
+        unasked["documents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|d| d.get("proposedBy").is_none()),
+        "a list that doesn't ask for proposals reads no history: {unasked}"
+    );
     w.decide("tessera-accept-tiered", tiered, w.head().await?, "accept")
         .await?;
     let superseded = w.agent(&w.b, "knowledge.get", json!({"id":flat})).await?;

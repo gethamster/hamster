@@ -303,7 +303,19 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
         .await?
         .0;
     assert_eq!(connected["available"], true);
+    assert_eq!(connected["configurationEditable"], false);
+    assert_eq!(connected["variablesChanged"], false);
     assert_eq!(connected["configuration"]["source"]["repositoryId"], "repo");
+    assert!(matches!(
+        mutations::save(
+            State(state.clone()),
+            user,
+            Path((org, initial_project)),
+            Json(input(1))
+        )
+        .await,
+        Err(AppError::Forbidden)
+    ));
     assert!(matches!(
         client::Client::configured(stranger, &org.to_string(), &initial_project.to_string()),
         Err(AppError::Forbidden)

@@ -1,0 +1,4 @@
+/* Offset the 28px button's 16px icon to the content's start edge while preserving its hit area. */
+.back-button-flush {
+  margin-inline-start: calc(-1 * var(--space-1_5));
+}

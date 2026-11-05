@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { captureContext, cardKind, cardModel, isFullLayout, type Card } from "../mcp-apps-cards.mjs";
+import { CARD_WORDS, captureContext, cardKind, cardModel, isFullLayout, type Card } from "../mcp-apps-cards.mjs";
 import { bridge } from "./bridge";
 import { Capture } from "./cards/Capture";
 import { Decision } from "./cards/Decision";
@@ -13,7 +13,8 @@ function mainStudioUrl(card: Card): string {
   return "studioUrl" in card ? card.studioUrl : "";
 }
 
-function Content({ card, full }: { card: Card; full: boolean }) {
+/** `kind` is the card the view is loading, so its skeleton takes that card's shape. */
+function Content({ card, kind, full }: { card: Card; kind: string; full: boolean }) {
   switch (card.kind) {
     case "decisions": return <Decisions card={card} full={full} />;
     case "decision": return <Decision card={card} full={full} />;
@@ -23,7 +24,10 @@ function Content({ card, full }: { card: Card; full: boolean }) {
     case "guidance": return <Guidance card={card} full={full} />;
     case "error": return <CardFrame full={full}><ErrorState card={card} /></CardFrame>;
     case "cancelled": return <CardFrame full={full} studioUrl={card.studioUrl}><Empty message={card.message} />{!full && <Actions actions={[studioAction(card.studioUrl)]} />}</CardFrame>;
-    case "loading": return <CardFrame full={full}><Skeleton lines={full ? 4 : 2} /></CardFrame>;
+    case "loading": return <CardFrame full={full}>
+      <p className="sr-only" role="status">{CARD_WORDS.loading}</p>
+      {kind === "decision" && !full ? <Skeleton shape="decision" /> : <Skeleton lines={full ? 4 : 2} />}
+    </CardFrame>;
   }
 }
 
@@ -31,9 +35,10 @@ function Content({ card, full }: { card: Card; full: boolean }) {
 export function View() {
   const state = useSyncExternalStore(bridge.subscribe, bridge.getState);
   const tool = bridge.toolName();
+  const kind = cardKind(state.toolResult, tool);
   const card: Card = state.disconnected && !state.toolResult
     ? { kind: "error", code: "disconnected", message: "This card couldn't connect. Reload the conversation to try again.", hint: "" }
-    : cardModel(cardKind(state.toolResult, tool), state.toolResult, state.toolInput ?? undefined);
+    : cardModel(kind, state.toolResult, state.toolInput ?? undefined);
   const status = state.toolResult ? "ready" : card.kind === "error" ? "failed" : "loading";
   const studioUrl = mainStudioUrl(card);
   const context = card.kind === "capture" ? captureContext(card) : null;
@@ -42,5 +47,5 @@ export function View() {
   useEffect(() => { bridge.setOpenInAppUrl(studioUrl); }, [studioUrl]);
   useEffect(() => { if (context !== null) void bridge.updateModelContext(context); }, [context]);
 
-  return <Content card={card} full={isFullLayout(state.hostContext, state.entrypoint, bridge.isChatGPT())} />;
+  return <Content card={card} kind={kind} full={isFullLayout(state.hostContext, state.entrypoint, bridge.isChatGPT())} />;
 }

@@ -25,7 +25,7 @@ export type BuildDetails = {
   actions?: { id: string; phase: 'publication' | 'deployment'; state: string; attempt: number; failure_code: string | null }[];
   publications: { id: string; state: string; failure_code: string | null }[];
 };
-export type ReleaseOverview = { available: boolean; configuration: ReleaseConfiguration | null; builds: ReleaseBuild[]; source?: { provider: string; repositoryId: string; name: string; branch: string } | null; publicationAvailable?: boolean; postBuildAvailable?: boolean; variablesChanged?: boolean };
+export type ReleaseOverview = { available: boolean; configuration: ReleaseConfiguration | null; configurationEditable?: boolean; builds: ReleaseBuild[]; source?: { provider: string; repositoryId: string; name: string; branch: string } | null; publicationAvailable?: boolean; postBuildAvailable?: boolean; variablesChanged?: boolean };
 export type BuildSettings = { mode: 'disabled' | 'build_only' | 'publish' | 'deploy'; publicationMethod?: 'destination' | 'recipe'; recipe: string; platform: string; requiredChecks: string[]; expectedRevision: number; environment?: string };
 const path = (org: string, project: string) => `/api/v1/admin/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/releases`;
 export const loadReleases = (org: string, project: string, signal?: AbortSignal) => request<ReleaseOverview>(path(org, project), { signal });
