@@ -57,6 +57,21 @@ pub(crate) fn hold(state: &Path, catalog: &Value) -> Result<Option<String>> {
     ))
 }
 
+/// Explain why a Mac installation from before local sandbox access cannot be
+/// restarted into a working Studio or adopted for updates. `None` admits it.
+pub(crate) fn legacy_hold(state: &Path, scope: &str) -> Result<Option<String>> {
+    if !cfg!(target_os = "macos") {
+        return Ok(None);
+    }
+    let state = paths::state(state, false)?;
+    let receipt = read_receipt(&state, scope)?;
+    Ok(configure::legacy_issuer_hold(
+        &state,
+        configure::recorded_issuer(&state).as_deref(),
+        &receipt.catalog,
+    ))
+}
+
 /// Return the existing native process/readiness report with the shared health field.
 pub(crate) fn health(state: &Path, scope: &str) -> Result<Value> {
     let state = paths::state(state, false)?;

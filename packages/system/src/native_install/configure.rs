@@ -365,6 +365,25 @@ pub(super) fn recorded_issuer(state: &Path) -> Option<String> {
         .and_then(|proof| proof["issuer"].as_str().map(str::to_owned))
 }
 
+/// The port of a recorded plain-HTTP `localhost` issuer.
+fn localhost_issuer_port(recorded: &str) -> Option<u16> {
+    url::Url::parse(recorded)
+        .ok()
+        .filter(|issuer| issuer.scheme() == "http" && issuer.host_str() == Some("localhost"))?
+        .port()
+}
+
+fn issuer_remedy(state: &Path, port: u16) -> String {
+    let state = state.display();
+    format!(
+        "Its sign-in service was set up at http://localhost:{port}, and local sandbox access \
+         needs it at http://127.0.0.1:{port}; existing accounts cannot be moved automatically. \
+         To use the current release, stop this installation with \
+         `system stop --state-dir {state}`, then install into a new directory with \
+         `system install --state-dir <new directory>`. This installation's data stays in {state}."
+    )
+}
+
 /// Explain why an installation whose identity was created at `http://localhost`
 /// cannot take a catalog with local sandbox access.
 ///
@@ -378,18 +397,32 @@ pub(super) fn issuer_hold(
     template: Option<&str>,
 ) -> Option<String> {
     template.filter(|issuer| issuer.starts_with(NUMERIC_ISSUER))?;
-    let port = url::Url::parse(recorded?)
-        .ok()
-        .filter(|issuer| issuer.scheme() == "http" && issuer.host_str() == Some("localhost"))?
-        .port()?;
-    let state = state.display();
+    let port = localhost_issuer_port(recorded?)?;
     Some(format!(
-        "This installation stays on its current release: its sign-in service was set up at \
-         http://localhost:{port}, and the new release's local sandbox access needs it at \
-         http://127.0.0.1:{port}. Existing accounts cannot be moved automatically. To use \
-         the new release, stop this installation with `system stop --state-dir {state}`, then \
-         install into a new directory with `system install --state-dir <new directory>`. \
-         This installation's data stays in {state}."
+        "This installation stays on its current release. {}",
+        issuer_remedy(state, port)
+    ))
+}
+
+/// Explain why an installed catalog from before local sandbox access cannot start
+/// Studio, which requires sandbox access, nor move to a release that provides it.
+/// Unlike [`issuer_hold`], this needs only the installed catalog, so it also applies
+/// where no target release is at hand.
+pub(super) fn legacy_issuer_hold(
+    state: &Path,
+    recorded: Option<&str>,
+    installed: &Catalog,
+) -> Option<String> {
+    let services = &installed.profile.services;
+    if !services.contains_key("identity") || services.contains_key("sandbox-access") {
+        return None;
+    }
+    let port = localhost_issuer_port(recorded?)?;
+    Some(format!(
+        "This installation's release predates local sandbox access, which Studio now \
+         requires, so Studio cannot start, and the current release cannot be applied over \
+         it. {}",
+        issuer_remedy(state, port)
     ))
 }
 

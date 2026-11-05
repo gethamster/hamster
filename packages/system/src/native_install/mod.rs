@@ -584,6 +584,11 @@ pub fn run(action: &str, options: &InstallOptions) -> Result<Value> {
     let catalog = if action == "install" && !retained_install {
         install(&mut options, &state)?
     } else {
+        // An installation adopted for updates is refused by `admit_lifecycle`; a retained
+        // one never started, and restarting a catalog that cannot run Studio only fails.
+        if retained_install && let Some(reason) = updates::legacy_hold(&state, &options.scope)? {
+            bail!(reason);
+        }
         let receipt = read_receipt(&state, &options.scope)?;
         let offset = recorded_offset(&receipt)?;
         ensure!(

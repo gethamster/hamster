@@ -684,3 +684,37 @@ fn localhost_identity_holds_sandbox_catalog_before_any_process_change() -> Resul
     assert_eq!(hold(&installation.state, &installation.catalog)?, None);
     Ok(())
 }
+
+#[test]
+fn pre_sandbox_localhost_identity_is_held_without_a_target_release() -> Result<()> {
+    let installation = installation()?;
+    let state = &installation.state;
+    let mut catalog = installation.catalog.clone();
+    catalog["profile"]["artifacts"]["zitadel"] = catalog["profile"]["artifacts"]["two"].clone();
+    catalog["profile"]["services"]["identity"] = json!({"artifact":"zitadel","role":"service","executable":"service","arguments":["--issuer","http://localhost:{port:identity/http}"],"ports":{"http":17481},"stateDirectories":[],"environment":{},"inheritEnvironment":[]});
+    let legacy: Catalog = serde_json::from_value(catalog.clone())?;
+    let reason = configure::legacy_issuer_hold(state, Some("http://localhost:21481"), &legacy)
+        .context("a pre-sandbox localhost identity must hold")?;
+    assert!(reason.contains("predates local sandbox access"));
+    assert!(reason.contains("http://127.0.0.1:21481"));
+    // An identity at 127.0.0.1, a catalog that already has sandbox access, and an
+    // installation without a dedicated identity are not held.
+    assert_eq!(
+        configure::legacy_issuer_hold(state, Some("http://127.0.0.1:21481"), &legacy),
+        None
+    );
+    assert_eq!(configure::legacy_issuer_hold(state, None, &legacy), None);
+    catalog["profile"]["services"]["sandbox-access"] =
+        catalog["profile"]["services"]["two"].clone();
+    let current: Catalog = serde_json::from_value(catalog)?;
+    assert_eq!(
+        configure::legacy_issuer_hold(state, Some("http://localhost:21481"), &current),
+        None
+    );
+    let plain: Catalog = serde_json::from_value(installation.catalog.clone())?;
+    assert_eq!(
+        configure::legacy_issuer_hold(state, Some("http://localhost:21481"), &plain),
+        None
+    );
+    Ok(())
+}
