@@ -130,6 +130,9 @@ try {
   await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
   assert.equal(await navigation.getByRole('button', { name: 'People', exact: true }).count(), 0);
   assert.equal(await navigation.getByRole('button', { name: 'Sign-in', exact: true }).count(), 0);
+  assert.equal(await navigation.getByRole('button', { name: 'Integrations', exact: true }).count(), 0);
+  await page.getByRole('region', { name: 'Instance settings', exact: true }).getByRole('button', { name: 'Telemetry', exact: true }).waitFor();
+  await page.getByRole('region', { name: 'Instance settings', exact: true }).getByRole('button', { name: 'Updates', exact: true }).waitFor();
   assert.equal(writes.filter(write => write.path.includes('/users/') && write.path.endsWith('/active')).length, 0, 'Only one membership mutation path is used');
   assert.deepEqual(writes.filter(write => write.path.endsWith('/members/member')).map(write => write.body), [{ active: false }, { active: true }]);
   assert.deepEqual(errors, []);
