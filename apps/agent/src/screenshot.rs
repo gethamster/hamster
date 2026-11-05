@@ -23,13 +23,13 @@ pub const CAPABILITY: &str = "team.screenshot";
 pub const MAX_BYTES: u64 = 1024 * 1024;
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
-/// When the screenshot was taken.
+/// Which commit the screenshot shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Label {
-    /// Before the first code change.
+    /// The base commit (merge-base with the default branch).
     Before,
-    /// Once the change runs.
+    /// The final commit, after validation passes.
     After,
 }
 
