@@ -1301,6 +1301,13 @@ async fn card_decides(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "{document}"
     );
     assert_eq!(reread["structuredContent"]["canDecide"], false);
+    let receipts = &reread["structuredContent"]["receipts"];
+    assert_eq!(receipts[0]["action"], "accept", "{reread}");
+    assert_eq!(
+        receipts[0]["channel"], mcp_app,
+        "the card's own decision: {reread}"
+    );
+    assert!(receipts[0].get("actorId").is_none(), "{reread}");
     let channel: Option<String> = sqlx::query_scalar(
         "SELECT channel FROM knowledge_file_acceptances WHERE project_id=$1 AND file_id=$2",
     )
