@@ -1,0 +1,35 @@
+/* A timeline card, stacked: a heading, then Before | After at about 320px each. */
+.screenshot-line {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: var(--space-4) 0;
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--surface-panel);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+}
+.screenshot-line-label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.screenshot-line-head { display: flex; align-items: center; gap: var(--space-3); }
+.screenshot-line-head > svg { flex-shrink: 0; color: var(--text-secondary); }
+.screenshot-line-images { display: grid; grid-template-columns: repeat(2, minmax(0, 20rem)); gap: var(--space-3); }
+.screenshot-line-images figure { display: flex; flex-direction: column; gap: var(--space-1_5); margin: 0; }
+.screenshot-line-images figcaption { color: var(--text-secondary); }
+.screenshot-line-images button,
+.screenshot-line-missing {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  aspect-ratio: 8 / 5;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--muted);
+}
+.screenshot-line-images button { cursor: zoom-in; }
+.screenshot-line-images button:focus-visible { outline: 2px solid var(--stroke-strong); outline-offset: 2px; }
+.screenshot-line-images img { width: 100%; height: 100%; object-fit: contain; }
+.screenshot-line-missing { border-style: dashed; color: var(--text-secondary); }

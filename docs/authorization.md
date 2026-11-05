@@ -96,7 +96,11 @@ command and records its argv, exit code, git revisions, toolchain and output tai
 through `team.validation`; a missing toolchain is recorded without running.
 `snapshot_trial` (`team.snapshot_trial`) asks for a trial build of one of
 the thread's repositories at a commit the runtime resolved (committed, pushed and
-passing `system-agent recipe check`); it never changes the served snapshot. A
+passing `system-agent recipe check`); it never changes the served snapshot.
+`thread_screenshot` (`team.screenshot`) sends one PNG of at most 1 MiB, labelled
+before or after, for the current generation; Studio stores it in object storage
+and serves it at `/api/v1/threads/{id}/screenshots/{screenshot}` only to members
+who can read the thread, as `image/png` with `nosniff` and `no-store`. A
 successful Delivery calls `team_complete` with its result and the
 operation IDs of passing runs on the current revision. System refuses unrecorded,
 failed or missing-toolchain runs, and publishes

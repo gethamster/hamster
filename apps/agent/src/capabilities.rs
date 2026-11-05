@@ -154,6 +154,8 @@ where
                             .await
                         })
                         .await
+                    } else if name == "thread_screenshot" {
+                        crate::screenshot::take(client, serde_json::from_value(args)?).await
                     } else if name == "snapshot_trial" {
                         crate::snapshot_trial::execute(client, serde_json::from_value(args)?).await
                     } else if name == "terminology_check" {
@@ -418,6 +420,13 @@ pub async fn native_tools(
             "team.snapshot_trial",
             Collaboration,
             "Trial-build one repository's sandbox recipe (.system/sandbox.Dockerfile) at its pushed HEAD: System builds it and runs its offline sandbox.verify without changing the snapshot threads use. The runtime resolves the commit; it must be committed, pushed and pass `system-agent recipe check`. Start with a stable operationId, then inspect with the returned trial id until it passed or failed. A recipe delivery completes only after a passing trial of its final commit."
+        );
+        tool!(
+            crate::screenshot::Take,
+            "thread_screenshot",
+            "team.screenshot",
+            Collaboration,
+            "Attach a screenshot of the app this thread changes to the thread: label before (the base commit) or after (the final commit), both of the same page. Take the PNG yourself with the sandbox's browser CLI against the app on 127.0.0.1, then pass its absolute path; it must be a PNG of at most 1 MiB. Members who can read the thread see the pair. One before and one after per sandbox; a retry with the same operationId returns the same screenshot. A screenshot is not validation or delivery."
         );
         tool!(
             crate::vocabulary::TerminologyCheck,
