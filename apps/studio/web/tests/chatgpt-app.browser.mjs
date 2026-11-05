@@ -805,6 +805,47 @@ async function rereadOnScrollBack(browser, token) {
   return id;
 }
 
+/** A card scrolls back into view and its re-read reads the proposal, but the host is slow to hand it back. The person
+ * accepts meanwhile and the decide lands; then the old re-read arrives. The card stays accepted: a re-read older than
+ * a decide never brings Accept and Reject back. */
+async function staleRereadAfterAccept(browser, token) {
+  const id = await createProposal(token, 'A slow re-read after an accept');
+  await withPages(browser, 1, 'stale-reread-after-accept', async page => {
+    const frame = await openDecision(page, id);
+    const accept = acceptButton(frame);
+    await accept.waitFor({ timeout: 10_000 });
+    await page.evaluate(() => {
+      const spacer = document.createElement('div');
+      spacer.style.height = '3000px';
+      document.body.append(spacer);
+      window.scrollTo(0, document.body.scrollHeight);
+    });
+    await page.waitForTimeout(500);
+    // Hold the next show_decision answer: Studio reads the proposal now, and the host hands it back on `release`.
+    const read = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    let armed = true;
+    await page.route('**/mcp', async route => {
+      if (!armed || route.request().method() !== 'POST' || !route.request().postData()?.includes('"show_decision"')) return route.fallback();
+      armed = false;
+      const response = await route.fetch();
+      read.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await read.promise;
+    await accept.click({ timeout: 10_000 });
+    await frame.getByText('Accepted guidance', { exact: true }).first().waitFor({ timeout: 30_000 });
+    release.resolve();
+    await page.waitForTimeout(1_000);
+    assert.equal(await frame.getByText('Proposal', { exact: true }).count(), 0, 'The stale re-read does not bring the proposal back.');
+    assert.equal(await frame.locator('[data-actions]').getByRole('button', { name: /^(Accept|Reject)$/ }).count(), 0, 'An accepted card offers no Accept or Reject.');
+  });
+  await assertAccepted(token, id);
+  return id;
+}
+
 /** A decidable proposal's inline card on a touch screen: its buttons (Accept, Reject and one per relation kind) are at
  * least 44 px tall, its relation chip's tap area is at least 44 px tall, its Applies to slugs are text rather than
  * targets, and its title link keeps the heading at the height it has under a mouse. */
@@ -905,6 +946,7 @@ try {
       console.log(JSON.stringify({ step: 'the host rejects the decide call; the card re-reads and offers it again', documentId: await hostRejectsDecide(browser, token) }));
       console.log(JSON.stringify({ step: 'the decide call and the re-read both fail; the retry accepts', documentId: await outageThenRetry(browser, token) }));
       console.log(JSON.stringify({ step: 'a card scrolled back into view re-reads its proposal and shows the new content', documentId: await rereadOnScrollBack(browser, token) }));
+      console.log(JSON.stringify({ step: 'a re-read that returns after an accept leaves the card accepted', documentId: await staleRereadAfterAccept(browser, token) }));
     }
   }
 } finally {

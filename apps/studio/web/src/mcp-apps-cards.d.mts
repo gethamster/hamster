@@ -93,7 +93,6 @@ export function answerPath(card: CaptureCard, requestId: string, optionId: strin
 /** `studioUrl` links the Studio page to act on instead; `calm` marks a notice that isn't an error. */
 export type ActionOutcome = { done: boolean; message: string; retry: boolean; refresh: boolean; studioUrl?: string; calm?: boolean; host?: boolean };
 export function answerOutcome(result: ToolResultLike): ActionOutcome;
-export const HOST_REFUSED: "host_refused";
 export function hostRefused(): ToolResultLike;
 export function toolCancelled(studioUrl?: string): ToolResultLike;
 export function decisionLabel(document: { status: string; standing: string }): string;
@@ -118,9 +117,10 @@ export function operationFor(pending: DecideOperation | null, action: DecideOper
 export function pendingOperation(operation: DecideOperation, outcome: ActionOutcome): DecideOperation | null;
 export const REREAD_ON_VIEW_MS: number;
 export function rereadOnView(state: { wasOut: boolean; settling: boolean; last: number; now: number }): boolean;
+export function rereadApplies(state: { started: number; decides: number; settling: boolean }): boolean;
 export function refreshedRow(row: DecisionRow, card: Card | undefined): DecisionRow;
 export function followUpResult(previous: ToolResultLike | null | undefined, next: ToolResultLike): ToolResultLike;
-export function withStructuredContent(result: unknown): ToolResultLike | null;
+export function withStructuredContent<T extends ToolResultLike>(result: T): T;
 
 export const POLL_FLOOR_MS: number;
 export const POLL_CEILING_MS: number;

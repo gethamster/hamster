@@ -359,17 +359,16 @@ async fn decision_statuses(
         .await?
         .into_iter()
         .collect();
+    // Only a key that was waiting can turn into `accepted`, `rejected` or `withdrawn`.
     let recorded: BTreeSet<Uuid> = keys
         .iter()
-        .filter(|(_, key)| {
-            serde_json::from_str::<DecisionKey>(key).is_ok_and(|key| key.standing == "proposed")
-        })
+        .filter(|(_, key)| serde_json::from_str::<DecisionKey>(key).is_ok_and(|key| key.waiting()))
         .map(|(resource, _)| *resource)
         .collect();
     if !decider && recorded.is_empty() {
         return Ok(Some(Vec::new()));
     }
-    let mut statuses = current(state, grant, &subscription.id, only).await?;
+    let mut statuses = current(state, grant, only).await?;
     for resource in recorded {
         if let std::collections::btree_map::Entry::Vacant(entry) = statuses.entry(resource) {
             entry.insert(document(state, grant, resource).await?);
@@ -383,18 +382,10 @@ async fn decision_statuses(
         key.as_ref() != keys.get(resource)
     });
     // A listed proposal that now waits for this member is read in full, for who proposed it.
-    // A failed read sends the listed status without `proposedBy` rather than hold every event.
     for (resource, status) in statuses.iter_mut() {
         if DecisionKey::of(status).waiting() && status.get("proposedBy").is_none() {
-            match document(state, grant, *resource).await {
-                Ok(read) => {
-                    *status = read;
-                    status["decider"] = json!(decider);
-                }
-                Err(error) => {
-                    tracing::warn!(%resource, %error, "MCP Events proposer read failed; sent without proposedBy");
-                }
-            }
+            let read = document(state, grant, *resource).await;
+            read_in_full(status, read, decider, *resource);
         }
     }
     Ok(Some(
@@ -403,6 +394,25 @@ async fn decision_statuses(
             .map(|(resource, status)| (resource, moved, status))
             .collect(),
     ))
+}
+
+/// A listed proposal's full read replaces its listed status. A failed read keeps the listed
+/// status, sent without `proposedBy`, rather than hold every event of the subscription.
+pub(super) fn read_in_full(
+    status: &mut Value,
+    read: AppResult<Value>,
+    decider: bool,
+    resource: Uuid,
+) {
+    match read {
+        Ok(read) => {
+            *status = read;
+            status["decider"] = json!(decider);
+        }
+        Err(error) => {
+            tracing::warn!(%resource, %error, "MCP Events proposer read failed; sent without proposedBy");
+        }
+    }
 }
 
 /// Most proposals one listing returns (`knowledge.list`'s own ceiling).
@@ -418,7 +428,6 @@ const PROPOSALS_LIMIT: usize = 500;
 async fn current(
     state: &AppState,
     grant: &Grant,
-    subscription: &str,
     only: Option<Uuid>,
 ) -> AppResult<BTreeMap<Uuid, Value>> {
     if let Some(resource) = only {
@@ -439,7 +448,7 @@ async fn current(
     };
     if documents.len() >= PROPOSALS_LIMIT {
         tracing::warn!(
-            %subscription,
+            grant = %grant.id,
             limit = PROPOSALS_LIMIT,
             "MCP Events decision listing is full; proposals past the limit are not observed"
         );
@@ -481,7 +490,6 @@ async fn document(state: &AppState, grant: &Grant, resource: Uuid) -> AppResult<
 pub(super) async fn seen(
     state: &AppState,
     grant: &Grant,
-    subscription: &str,
     only: Option<Uuid>,
 ) -> AppResult<Vec<(Uuid, String)>> {
     // Nothing published yet: nothing to list, and no object storage to ask.
@@ -495,7 +503,7 @@ pub(super) async fn seen(
         return Ok(Vec::new());
     }
     let mut seen = Vec::new();
-    for (resource, mut status) in current(&scoped(state, grant), grant, subscription, only).await? {
+    for (resource, mut status) in current(&scoped(state, grant), grant, only).await? {
         status["decider"] = json!(true);
         let key = serde_json::to_string(&DecisionKey::of(&status)).map_err(anyhow::Error::from)?;
         seen.push((resource, key));
@@ -553,7 +561,10 @@ async fn deliver(pool: sqlx::PgPool, sender: Sender, event: Outgoing) {
     let error = match &outcome {
         Delivery::Delivered | Delivery::Gone => None,
         Delivery::TooLarge => Some("The receiver refused an event's size (413).".to_owned()),
-        Delivery::Failed(error) => Some(format!("Not delivered after retries: {error}.")),
+        Delivery::Failed(failure) => Some(format!(
+            "Not delivered after retries. {}",
+            failure.describe()
+        )),
     };
     if outcome != Delivery::Gone
         && let Err(failure) = store::delivered(&pool, &subscription.id, error.as_deref()).await

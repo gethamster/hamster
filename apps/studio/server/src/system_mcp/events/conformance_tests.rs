@@ -1,16 +1,13 @@
 //! Wire details OpenAI's MCP Events guide asks for: occurrence timestamps, the verification
 //! cache, categorized callback errors, `refreshBefore` at the granted expiry and dual signing
 //! while a secret rotates.
-use super::tests::{listen, member, state_for, sweep_and_settle, work};
+use super::tests::{listen, member, received, some_grant, state_for, sweep_and_settle, work};
 use super::*;
-use axum::{Json, Router, extract::State, http::HeaderMap, http::StatusCode, routing::post};
+use axum::{Router, http::HeaderMap, http::StatusCode, routing::post};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use hmac::{Hmac, Mac};
 use sqlx::PgPool;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-type Events = Arc<Mutex<Vec<(HeaderMap, Value, Vec<u8>)>>>;
+use std::sync::atomic::Ordering;
 
 fn secret(byte: u8) -> String {
     format!("whsec_{}", STANDARD.encode([byte; 32]))
@@ -20,55 +17,11 @@ fn params(event: &str, url: &str, secret: &str) -> Value {
     json!({"name": event, "arguments": {}, "delivery": {"mode": "webhook", "url": url, "secret": secret}})
 }
 
-/// A callback that echoes challenges, counting them, and records every event.
-#[derive(Clone, Default)]
-struct Receiver {
-    challenges: Arc<AtomicUsize>,
-    events: Events,
-}
-
-async fn receive(
-    State(receiver): State<Receiver>,
-    headers: HeaderMap,
-    raw: axum::body::Bytes,
-) -> Json<Value> {
-    let body: Value = serde_json::from_slice(&raw).unwrap_or_default();
-    if body["type"] == "verification" {
-        receiver.challenges.fetch_add(1, Ordering::SeqCst);
-        return Json(json!({"challenge": body["challenge"]}));
-    }
-    receiver
-        .events
-        .lock()
-        .unwrap()
-        .push((headers, body, raw.to_vec()));
-    Json(json!({}))
-}
-
 async fn serve(app: Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     format!("http://{address}/hook")
-}
-
-async fn receiver() -> (String, Receiver) {
-    let receiver = Receiver::default();
-    let app = Router::new()
-        .route("/hook", post(receive))
-        .with_state(receiver.clone());
-    (serve(app).await, receiver)
-}
-
-/// Wait for the receiver to hold `count` events.
-async fn events(receiver: &Receiver, count: usize) -> Vec<(HeaderMap, Value, Vec<u8>)> {
-    for _ in 0..100 {
-        if receiver.events.lock().unwrap().len() >= count {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    receiver.events.lock().unwrap().clone()
 }
 
 /// Standard Webhooks verification: any `v1,` signature in the space-separated header matches.
@@ -107,13 +60,7 @@ async fn callback_failures_report_only_documented_reasons() -> anyhow::Result<()
         .acquire_timeout(std::time::Duration::from_millis(200))
         .connect_lazy("postgres://localhost/unused")?;
     let state = state_for(pool).await?;
-    let grant = Grant {
-        id: Uuid::new_v4(),
-        actor_id: Uuid::new_v4(),
-        org_id: Uuid::new_v4(),
-        project_id: Uuid::new_v4(),
-        client_id: "other".into(),
-    };
+    let grant = some_grant();
     let answering = |status: u16| {
         serve(Router::new().route(
             "/hook",
@@ -194,7 +141,7 @@ async fn postgres_event_timestamp_is_when_the_change_happened() -> anyhow::Resul
         let state = state_for(pool.clone()).await?;
         let owner = member(&state, "Owner").await?;
         let (thread, _) = work(&pool, &owner).await?;
-        let (url, receiver) = receiver().await;
+        let (url, receiver) = listen(true).await;
         let scoped = scoped(&state, &owner);
         subscribe(
             &scoped,
@@ -205,7 +152,7 @@ async fn postgres_event_timestamp_is_when_the_change_happened() -> anyhow::Resul
         .await?;
         let changed = step(&pool, thread, "running", 7).await?;
         sweep_and_settle(&state).await?;
-        let seen = events(&receiver, 1).await;
+        let seen = received(&receiver, 1).await;
         assert_eq!(seen.len(), 1, "{seen:?}");
         assert_eq!(seen[0].1["data"]["change"], "started");
         assert_eq!(
@@ -225,7 +172,7 @@ async fn postgres_a_verified_callback_is_not_challenged_again() -> anyhow::Resul
         let owner = member(&state, "Owner").await?;
         let scoped = scoped(&state, &owner);
         let sender = Sender::loopback();
-        let (url, receiver) = receiver().await;
+        let (url, receiver) = listen(true).await;
         let challenges = || receiver.challenges.load(Ordering::SeqCst);
         subscribe(
             &scoped,
@@ -305,7 +252,7 @@ async fn postgres_refresh_before_is_the_granted_expiry() -> anyhow::Result<()> {
     studio_db::test_util::isolated("mcp_event_refresh", |pool| async move {
         let state = state_for(pool.clone()).await?;
         let owner = member(&state, "Owner").await?;
-        let (url, _) = receiver().await;
+        let (url, _) = listen(true).await;
         let mut request = params(THREAD_UPDATED, &url, &secret(1));
         request["ttlMs"] = json!(3_600_000);
         let subscribed = subscribe(
@@ -340,7 +287,7 @@ async fn postgres_a_rotated_secret_signs_with_both_keys_for_the_window() -> anyh
         let (thread, _) = work(&pool, &owner).await?;
         let scoped = scoped(&state, &owner);
         let sender = Sender::loopback();
-        let (url, receiver) = receiver().await;
+        let (url, receiver) = listen(true).await;
         let (old, new) = (secret(1), secret(2));
         subscribe(
             &scoped,
@@ -359,7 +306,7 @@ async fn postgres_a_rotated_secret_signs_with_both_keys_for_the_window() -> anyh
 
         step(&pool, thread, "running", 1).await?;
         sweep_and_settle(&state).await?;
-        let seen = events(&receiver, 1).await;
+        let seen = received(&receiver, 1).await;
         let (headers, _, raw) = &seen[0];
         let signatures: Vec<&str> = headers["webhook-signature"].to_str()?.split(' ').collect();
         assert_eq!(signatures.len(), 2, "{signatures:?}");
@@ -379,7 +326,7 @@ async fn postgres_a_rotated_secret_signs_with_both_keys_for_the_window() -> anyh
             .await?;
         step(&pool, thread, "completed", 1).await?;
         sweep_and_settle(&state).await?;
-        let seen = events(&receiver, 2).await;
+        let seen = received(&receiver, 2).await;
         let (headers, body, raw) = &seen[1];
         assert_eq!(body["data"]["change"], "completed");
         assert!(!headers["webhook-signature"].to_str()?.contains(' '));

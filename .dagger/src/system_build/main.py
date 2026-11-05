@@ -13,6 +13,30 @@ PLATFORMS = {"linux/amd64": "linux-amd64", "linux/arm64": "linux-arm64"}
 @object_type
 class SystemBuild:
     @function
+    def assemble_native_catalog(self, platform: str, artifact_inputs: dagger.Directory,
+                                source_inputs: dagger.Directory,
+                                source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> dagger.Directory:
+        values = json.loads(variables)
+        if platform != 'darwin/arm64' or set(values) != {'CATALOG_SPEC'}:
+            raise ValueError('Select the native Mac catalog and its frozen baseline')
+        return (dag.container(platform=dagger.Platform('linux/amd64')).from_(UBUNTU)
+                .with_exec(['sh', '-ec', 'apt-get update && apt-get install -y --no-install-recommends python3 git curl openssl ca-certificates && rm -rf /var/lib/apt/lists/*'])
+                .with_directory('/recipe', source).with_workdir('/recipe')
+                .with_directory('/inputs', artifact_inputs).with_directory('/sources', source_inputs)
+                .with_exec(['python3', 'scripts/managed-native-catalog.py', '--artifact-inputs', '/inputs',
+                            '--source-inputs', '/sources', '--selection', values['CATALOG_SPEC'], '--output', '/output'])
+                .directory('/output'))
+
+    @function
+    async def test_native_catalog(self, platform: str, artifact_inputs: dagger.Directory,
+                                  source_inputs: dagger.Directory,
+                                  source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> str:
+        entries = await self.assemble_native_catalog(platform, artifact_inputs, source_inputs, source, variables).entries()
+        if not {'system-native-local-darwin-arm64.json', 'assembly-receipt.json', 'managed-assembly.json'} <= set(entries):
+            raise ValueError('Native catalog assembly is incomplete')
+        return json.dumps({'native_catalog_verified': True})
+
+    @function
     async def test_components(self, platform: str, artifact_inputs: dagger.Directory,
                               source_inputs: dagger.Directory, source_identity: str,
                               source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> str:

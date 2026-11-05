@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Assemble a complete native Mac catalog from retained payloads and a signed baseline."""
+import argparse
+import copy
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ORIGIN = 'https://dl.tryhamster.dev/'
+
+
+def module(scripts, name):
+    spec = importlib.util.spec_from_file_location(name.replace('-', '_'), scripts / (name + '.py'))
+    value = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(value)
+    return value
+
+
+def download(pin, destination):
+    if not pin['uri'].startswith(ORIGIN + 'releases/') or not 0 < pin['bytes'] <= 2 * 1024**3:
+        raise ValueError('Native baseline must use a bounded public release object')
+    subprocess.run(['curl', '--fail', '--silent', '--show-error', '--proto', '=https',
+                    '--connect-timeout', '10', '--max-time', '300', '--max-filesize', str(pin['bytes']),
+                    '--output', str(destination), pin['uri']], check=True)
+    if destination.stat().st_size != pin['bytes'] or hashlib.file_digest(destination.open('rb'), 'sha256').hexdigest() != pin['sha256']:
+        raise ValueError('Native object differs from its frozen digest')
+
+
+def assemble(scripts, inputs, sources, selection, output):
+    sys.path.insert(0, str(scripts))
+    managed = module(scripts, 'managed-component')
+    native = module(scripts, 'native-local-darwin')
+    portable = module(scripts, 'portable-native-release')
+    require = native.require
+    require(set(selection) == {'baseline', 'release_id', 'version'} and not output.exists(), 'Exact native catalog selection and new output required')
+    package = inputs / 'components'
+    plan = native.load(package / 'artifacts/assembly-inputs.json')['plan']
+    require(plan['platform'] == native.PLATFORM, 'This recipe requires the native Mac component payloads')
+    with tempfile.TemporaryDirectory(prefix='.native-catalog-', dir=output.parent) as temp:
+        root = Path(temp).resolve();payloads = root / 'components';payloads.mkdir()
+        managed.unpack(package / 'artifacts/native-components.tar.gz', payloads)
+        envelope = root / 'baseline.json'
+        download(selection['baseline'], envelope)
+        baseline = portable.verified_darwin_baseline(envelope, scripts.parent / 'distribution/native/release-public-key.pem')
+        reference = root / 'catalog.json'
+        download(portable.relocated_pin(baseline['catalog'], ORIGIN.rstrip('/')), reference)
+        catalog = native.load(reference)
+        portable.validate_catalog(catalog)
+        require(set(plan['components']) <= set(catalog['profile']['artifacts']), 'Retained component is outside the complete catalog')
+        # Bind the downloaded complete catalog to its signed artifact identities.
+        for name, artifact in catalog['profile']['artifacts'].items():
+            old = baseline['artifacts'][name]
+            require((artifact['sha256'], artifact['bytes'], artifact['sourceCommit']) ==
+                    (old['sha256'], old['bytes'], old['source_commit']), 'Catalog differs from the signed baseline')
+        tracks = native.load(scripts.parent / 'distribution/tracks.json')
+        candidate = copy.deepcopy(tracks['tracks']['general-release'])
+        candidate['release_id'] = selection['release_id']
+        tracks['tracks']['developer-preview'] = candidate
+        repositories, assembly_inputs = {}, {}
+        for name, artifact in catalog['profile']['artifacts'].items():
+            if name not in plan['components']:
+                archive = root / artifact['archive']
+                download(portable.relocated_pin(baseline['artifacts'][name], ORIGIN.rstrip('/')), archive)
+                assembly_inputs[name] = {'archive': str(archive)}
+                continue
+            expected = plan['components'][name]['sourceCommit']
+            receipt = native.load(payloads / (name + '.provenance.json'))
+            binding = candidate['components'][name]
+            binding['source_commit'] = expected
+            binding['version'] = expected
+            binding.setdefault('artifacts', {}).pop(native.TARGET, None)
+            if name == 'zitadel':
+                binding['version'] = native.load(payloads / name / 'identity-build.json')['version']
+            source_name = 'source' if name in {'agent', 'studio', 'system-helper'} else name
+            if source_name not in repositories:
+                checkout = root / (source_name + '-source')
+                subprocess.run(['git', 'clone', '--quiet', str(sources / (source_name + '.bundle')), str(checkout)], check=True)
+                repositories[source_name] = checkout
+            repository = repositories[source_name]
+            if name == 'agent':
+                subprocess.run(['git', '-C', str(repository), 'checkout', '--quiet', '--detach', expected], check=True)
+            assembly_inputs[name] = {'payload': str(payloads / name), 'receipt': str(payloads / (name + '.provenance.json')), 'repository': str(repository)}
+        application = catalog['applications']['manifest']
+        application.update(version=selection['version'], sourceCommit=plan['systemCommit'], sourceTree=subprocess.check_output(['git', '-C', str(repositories['source']), 'rev-parse', plan['systemCommit'] + '^{tree}'], text=True).strip())
+        native.assemble(tracks, 'developer-preview', catalog, native.load(reference), assembly_inputs, output)
+        for filename in ('system-helper.source.tar.gz', 'system-helper.cli-evidence.json'):
+            if (payloads / filename).exists():shutil.copyfile(payloads / filename, output / filename)
+        (output / 'managed-assembly.json').write_text(json.dumps({'schemaVersion':1, 'baseline':selection['baseline'], 'plan':plan, 'component_receipt_sha256':hashlib.file_digest((package/'receipt.json').open('rb'),'sha256').hexdigest(), 'runtime_qualified':False},sort_keys=True)+'\n')
+    return output
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--tools-dir',type=Path,default=Path(__file__).resolve().parent)
+    p.add_argument('--artifact-inputs',type=Path,default=os.environ.get('RELEASE_ARTIFACT_INPUTS'))
+    p.add_argument('--source-inputs',type=Path,default=os.environ.get('RELEASE_SOURCE_INPUTS'))
+    p.add_argument('--selection',default=os.environ.get('CATALOG_SPEC'))
+    p.add_argument('--output',type=Path,required=True)
+    a=p.parse_args();assemble(a.tools_dir.resolve(),a.artifact_inputs.resolve(),a.source_inputs.resolve(),json.loads(a.selection),a.output.resolve())
+
+
+if __name__=='__main__':main()
