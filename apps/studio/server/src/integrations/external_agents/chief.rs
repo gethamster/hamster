@@ -36,10 +36,15 @@ const DECISIVE: [&str; 9] = [
     "authorization.required",
 ];
 
-/// Stable operation IDs derived from the client's key; retries reuse the same run.
-fn operations(key: &str) -> AppResult<(String, String)> {
+/// Stable operation IDs derived from the client's key; retries reuse the same run. A key
+/// belongs to its connection, which reaches one project, so the project is part of the ID:
+/// the same key sent to another project starts that project's own ask.
+fn operations(project: Uuid, key: &str) -> AppResult<(String, String)> {
     crate::integrations::operations::validate_operation(key)?;
-    let digest = format!("{:x}", Sha256::digest(key.as_bytes()));
+    let digest = format!(
+        "{:x}",
+        Sha256::digest(format!("{project}:{key}").as_bytes())
+    );
     let base = format!("mcp-invocation-{}", &digest[..32]);
     Ok((base.clone(), format!("{base}-start")))
 }
@@ -505,7 +510,7 @@ pub(super) async fn execute(
             let key = args["idempotencyKey"]
                 .as_str()
                 .ok_or_else(|| AppError::Invalid("idempotencyKey is required.".into()))?;
-            let (create, send) = operations(key)?;
+            let (create, send) = operations(grant.project_id, key)?;
             let text = message(args)?;
             let conversation = match args.get("continueInvocationId").filter(|v| !v.is_null()) {
                 Some(earlier) => {
@@ -978,11 +983,16 @@ mod tests {
 
     #[test]
     fn keys_map_to_stable_bounded_operations() {
-        let (a, b) = operations("task-123").unwrap();
-        assert_eq!(operations("task-123").unwrap(), (a.clone(), b.clone()));
+        let project = Uuid::new_v4();
+        let (a, b) = operations(project, "task-123").unwrap();
+        assert_eq!(
+            operations(project, "task-123").unwrap(),
+            (a.clone(), b.clone())
+        );
+        assert_ne!(operations(Uuid::new_v4(), "task-123").unwrap().0, a);
         assert!(a.starts_with("mcp-invocation-") && b.ends_with("-start"));
-        assert!(operations("").is_err() && operations(&"x".repeat(129)).is_err());
-        assert!(operations(&"x".repeat(128)).is_ok());
+        assert!(operations(project, "").is_err() && operations(project, &"x".repeat(129)).is_err());
+        assert!(operations(project, &"x".repeat(128)).is_ok());
     }
 
     #[test]
