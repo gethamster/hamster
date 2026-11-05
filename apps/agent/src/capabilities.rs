@@ -417,7 +417,7 @@ pub async fn native_tools(
             "snapshot_trial",
             "team.snapshot_trial",
             Collaboration,
-            "Trial-build one repository's sandbox recipe (.system/sandbox.Dockerfile) at its pushed HEAD: System builds it and runs its offline sandbox.verify without changing the snapshot threads use. The runtime resolves the commit; it must be committed, pushed and pass `system-agent recipe check`. Start with a stable operationId, then inspect with the returned trial id until it passed or failed. A recipe delivery completes only after a passing trial of its final commit."
+            "Trial-build one repository's sandbox recipe (.system/sandbox.Containerfile) at its pushed HEAD: System builds it and runs its offline sandbox.verify without changing the snapshot threads use. The runtime resolves the commit; it must be committed, pushed and pass `system-agent recipe check`. Start with a stable operationId, then inspect with the returned trial id until it passed or failed. A recipe delivery completes only after a passing trial of its final commit."
         );
         tool!(
             crate::vocabulary::TerminologyCheck,

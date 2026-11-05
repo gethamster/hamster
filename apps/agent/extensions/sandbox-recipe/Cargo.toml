@@ -4,7 +4,7 @@ name = "system-sandbox-recipe"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Checks a repository's sandbox recipe (.system/sandbox.Dockerfile) and parses sandbox.env"
+description = "Checks a repository's sandbox recipe (.system/sandbox.Containerfile) and parses sandbox.env"
 
 [workspace]
 

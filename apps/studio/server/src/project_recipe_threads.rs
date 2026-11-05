@@ -28,7 +28,7 @@ use uuid::Uuid;
 
 /// Delegation operation IDs of recipe threads: `snapshot-recipe:<repository>:<operation>`.
 const OPERATION_PREFIX: &str = "snapshot-recipe:";
-const RECIPE_PATH: &str = ".system/sandbox.Dockerfile";
+const RECIPE_PATH: &str = ".system/sandbox.Containerfile";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]

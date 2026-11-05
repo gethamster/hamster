@@ -1,4 +1,4 @@
-//! A repository's sandbox recipe, `.system/sandbox.Dockerfile`: the shared check
+//! A repository's sandbox recipe, `.system/sandbox.Containerfile`: the shared check
 //! that Delivery (`system-agent recipe check`), Studio (uploaded recipes) and the
 //! snapshot builder apply, the build-context paths a recipe reads, and the
 //! `/etc/system/sandbox.env` parser the agent applies to commands.
@@ -15,7 +15,7 @@ pub use ecosystem::{Ecosystem, Kind, classify, project_files, skipped_dir};
 use std::path::{Path, PathBuf};
 
 /// Where a repository keeps its recipe.
-pub const RECIPE_PATH: &str = ".system/sandbox.Dockerfile";
+pub const RECIPE_PATH: &str = ".system/sandbox.Containerfile";
 /// The largest recipe accepted anywhere (upload, check, build).
 pub const MAX_RECIPE_BYTES: usize = 64 * 1024;
 

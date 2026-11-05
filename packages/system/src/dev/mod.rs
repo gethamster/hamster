@@ -36,7 +36,7 @@ one to exactly <registry/path>/<tenant>/<project-uuid>; the tenant is local-team
   cargo dev [up] [--no-open]   Build and run everything; Ctrl-C stops it
   cargo dev login [--teammate] Print how to sign in (seeded account or a two-minute link)
   cargo dev snapshot <project-uuid> <repo-path> [--allow-dirty] [--push <registry/path>/<tenant>/<project-uuid>]
-                               Build the project's sandbox snapshot (.system/sandbox.Dockerfile)
+                               Build the project's sandbox snapshot (.system/sandbox.Containerfile)
   cargo dev status             Show ports and sandboxes
   cargo dev github-app [--org ORG] [--origin URL]... [--local] [--name NAME]
                                Create a GitHub App for the local stack and/or hosted Studio origins

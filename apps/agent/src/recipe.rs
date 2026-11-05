@@ -12,7 +12,7 @@ const USAGE: &str = "\
 usage: system-agent recipe check [REPOSITORY] [--recipe FILE]
        system-agent recipe guide
 
-check   Check REPOSITORY's .system/sandbox.Dockerfile (or FILE against REPOSITORY,
+check   Check REPOSITORY's .system/sandbox.Containerfile (or FILE against REPOSITORY,
         default the current directory). Findings go to stderr, one per line; a JSON
         report goes to stdout. Exit 0 when there are no errors (warnings allowed),
         1 when the recipe is refused, 2 on a usage or read error.
