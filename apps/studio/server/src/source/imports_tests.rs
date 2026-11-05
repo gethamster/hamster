@@ -1,5 +1,8 @@
 use super::*;
-use std::{path::Path as FsPath, process::Command};
+use std::{
+    path::Path as FsPath,
+    process::{Command, Stdio},
+};
 
 fn git(root: &FsPath, args: &[&str]) -> anyhow::Result<String> {
     let output = Command::new("git")
@@ -28,7 +31,11 @@ fn commit(root: &FsPath, contents: &str) -> anyhow::Result<String> {
 #[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
 async fn postgres_imported_source_approval_preserves_pins_and_reconciles_retries()
 -> anyhow::Result<()> {
-    studio_db::test_util::isolated("source_imports", exercise).await
+    tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        studio_db::test_util::isolated("source_imports", exercise),
+    )
+    .await?
 }
 
 async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
