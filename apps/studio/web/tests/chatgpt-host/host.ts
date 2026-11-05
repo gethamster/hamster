@@ -106,10 +106,11 @@ const CLAUDE_COLORS: Record<string, [light: string, dark: string]> = {
   "--color-border-tertiary": ["rgb(31 30 29 / 15%)", "rgb(222 220 209 / 15%)"],
   "--color-ring-primary": ["rgb(20 20 19 / 70%)", "rgb(250 249 245 / 70%)"],
 };
-/** Claude's font family, heading size, radius and border width variables, the same in both themes. */
+/** Claude's font family, heading size and weight, radius and border width variables, the same in both themes. */
 const CLAUDE_SHAPES: Record<string, string> = {
   "--font-heading-md-size": "16px",
   "--font-heading-md-line-height": "1.4",
+  "--font-weight-semibold": "600",
   "--font-sans": "Anthropic Sans, sans-serif",
   "--border-radius-sm": "6px",
   "--border-radius-md": "8px",

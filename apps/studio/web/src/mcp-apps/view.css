@@ -23,10 +23,13 @@ body {
      colour (Claude dark: both #262624) and send a translucent border (40% alpha), so neither carries a chip; the
      host's border pulled 35% toward its text colour does: 5.7:1 on Claude dark's #262624, 4.6:1 on its light page. */
   --sb-edge: color-mix(in oklab, var(--border), var(--foreground) 35%);
-  /* An inline card's title: the host's heading size when it sends one (bridge HOST_TOKENS; Claude's heading-md),
-     else body size, so a host that asks for few sizes (ChatGPT) gets body text set in the emphasized weight. */
+  /* An inline card's title: the host's heading size and semibold when it sends them (bridge HOST_TOKENS; Claude's
+     heading-md), else body size in the card's emphasized weight, so a host that asks for few sizes (ChatGPT) gets
+     body text emphasized. Tailwind's theme also defines `--font-weight-semibold`, so the host's value only arrives
+     through the bridge, never as a fallback here. */
   --sb-title: var(--text-body);
   --sb-title--line-height: var(--text-body--line-height);
+  --sb-title-weight: var(--weight-medium);
 }
 
 /* Two weights: regular, and medium for titles (card, list row, section) and the primary action; Studio's semibold
@@ -131,7 +134,7 @@ html:has(.mcp-apps-card) {
   min-height: 24px;
   font-size: var(--sb-title);
   line-height: var(--sb-title--line-height);
-  font-weight: var(--weight-semibold);
+  font-weight: var(--sb-title-weight);
   overflow-wrap: anywhere;
 }
 .mcp-apps-full .mcp-apps-title {

@@ -78,6 +78,7 @@ const HOST_TOKENS: [studio: string, host: McpUiStyleVariableKey][] = [
   ["--sb-button-radius", "--border-radius-md"],
   ["--sb-title", "--font-heading-md-size"],
   ["--sb-title--line-height", "--font-heading-md-line-height"],
+  ["--sb-title-weight", "--font-weight-semibold"],
   ["--background", "--color-background-primary"],
 ];
 
