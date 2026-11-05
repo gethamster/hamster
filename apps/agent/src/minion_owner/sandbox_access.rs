@@ -523,6 +523,8 @@ impl Placement for SandboxAccess {
             .request_id
             .map(str::to_owned)
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        // Keep the gateway status so the owner can tell a refused replay apart,
+        // and the response headers, which carry the start image.
         let created: tonic::Response<PlacedResponse> = self
             .rpc(authority, None)
             .unary_response(
@@ -542,11 +544,11 @@ impl Placement for SandboxAccess {
             )
             .await?
             .map_err(|status| {
-                anyhow::anyhow!(
-                    "OpenShell access returned {}: {}",
-                    status.code(),
-                    status.message().chars().take(300).collect::<String>()
-                )
+                let message = format!(
+                    "OpenShell access returned {}",
+                    crate::openshell::rpc::describe(&status)
+                );
+                anyhow::Error::new(status).context(message)
             })?;
         let start_image = start_image(created.metadata());
         let id = created

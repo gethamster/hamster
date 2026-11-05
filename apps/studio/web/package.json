@@ -8,7 +8,6 @@
     "build": "tsc --noEmit && vite build && vite build --config vite.chatgpt.config.ts",
     "test": "node --test src/*.test.mjs",
     "preview": "vite preview --host 127.0.0.1 --port 8765 --strictPort",
-    "test:browser": "node tests/browser-smoke.mjs",
     "test:conversation-recovery": "node tests/conversation-recovery.browser.mjs",
     "test:composer-focus": "node tests/composer-focus.browser.mjs",
     "test:system-updates": "node tests/system-updates.browser.mjs",

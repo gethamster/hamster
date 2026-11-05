@@ -6,7 +6,7 @@
 // capture results recorded from this stack in $TMPDIR/supabuild-chatgpt/recorded.
 //
 // Env: STUDIO_PUBLIC_ORIGIN, and STUDIO_LOGIN_EMAIL + STUDIO_LOGIN_PASSWORD (`cargo dev login`)
-// or STUDIO_SMOKE_TOKEN. Optional SUPABUILD_HARNESS_SHOTS (screenshot folder).
+// Optional SUPABUILD_HARNESS_SHOTS (screenshot folder).
 // `--seed-only` stops after signing in, connecting and seeding.
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -23,9 +23,8 @@ import { build } from 'vite';
 const origin = process.env.STUDIO_PUBLIC_ORIGIN?.replace(/\/+$/, '');
 const email = process.env.STUDIO_LOGIN_EMAIL;
 const password = process.env.STUDIO_LOGIN_PASSWORD;
-const smokeToken = process.env.STUDIO_SMOKE_TOKEN;
-assert.ok(origin && ((email && password) || smokeToken),
-  'Set STUDIO_PUBLIC_ORIGIN and STUDIO_LOGIN_EMAIL/STUDIO_LOGIN_PASSWORD (or STUDIO_SMOKE_TOKEN).');
+assert.ok(origin && email && password,
+  'Set STUDIO_PUBLIC_ORIGIN and STUDIO_LOGIN_EMAIL/STUDIO_LOGIN_PASSWORD.');
 const seedOnly = process.argv.includes('--seed-only');
 // `--only=decision,thread` runs just those card variants of the grid.
 const only = process.argv.find(arg => arg.startsWith('--only='))?.slice(7).split(',');
@@ -53,23 +52,15 @@ const FULLSCREEN_CLEARANCE = 184;
 
 async function signIn(browser) {
   const context = await browser.newContext({ baseURL: origin });
-  if (smokeToken) {
-    const login = await context.request.post('/auth/smoke', {
-      headers: { 'X-Studio-Smoke-Token': smokeToken, Origin: origin },
-      data: { identity: 'chatgpt-card-harness', name: 'ChatGPT card harness' },
-    });
-    assert.equal(login.status(), 200, 'The smoke identity must authenticate.');
-  } else {
-    const page = await context.newPage();
-    await page.goto('/');
-    await page.getByLabel('Email', { exact: true }).fill(email);
-    await page.getByLabel('Password', { exact: true }).fill(password);
-    const response = page.waitForResponse(r => new URL(r.url()).pathname === '/auth/password');
-    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-    assert.equal((await response).status(), 200, 'Password sign-in must succeed.');
-    await page.getByRole('button', { name: /^Account menu for / }).waitFor();
-    await page.close();
-  }
+  const page = await context.newPage();
+  await page.goto('/');
+  await page.getByLabel('Email', { exact: true }).fill(email);
+  await page.getByLabel('Password', { exact: true }).fill(password);
+  const response = page.waitForResponse(r => new URL(r.url()).pathname === '/auth/password');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  assert.equal((await response).status(), 200, 'Password sign-in must succeed.');
+  await page.getByRole('button', { name: /^Account menu for / }).waitFor();
+  await page.close();
   return context;
 }
 

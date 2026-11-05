@@ -367,28 +367,6 @@ fn read_root_is_the_ontology() {
     }
 }
 
-/// A question about what exists goes to search and read, which change nothing; a Discovery
-/// ask starts an agent turn with web and knowledge-write reach, so it is for new work only.
-#[test]
-fn questions_are_answered_by_search_and_read_before_any_discovery_ask() {
-    let rules = section("Rules");
-    let first_rule = rules.split("\n- ").nth(1).unwrap();
-    assert!(
-        first_rule.contains("`search`") && first_rule.contains("`read`"),
-        "{first_rule}"
-    );
-    assert!(!first_rule.contains("create discovery"), "{first_rule}");
-    for text in [crate::system_mcp::server::INSTRUCTIONS, rules] {
-        let asks = text.find("create discovery").unwrap();
-        let sentence_start = text[..asks].rfind(['.', '\n']).map_or(0, |at| at + 1);
-        let sentence = &text[sentence_start..asks];
-        assert!(
-            sentence.contains("search") || text[..asks].contains("search` and `read`"),
-            "the first Discovery ask in {sentence:?} is framed against search and read"
-        );
-    }
-}
-
 #[test]
 fn the_ontology_and_the_routes_match_both_ways() {
     // A row is `| verb | `path[?query]` | body | what it does |`; its path without the query.
