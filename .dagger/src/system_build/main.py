@@ -13,6 +13,16 @@ PLATFORMS = {"linux/amd64": "linux-amd64", "linux/arm64": "linux-arm64"}
 @object_type
 class SystemBuild:
     @function
+    async def test_components(self, platform: str, artifact_inputs: dagger.Directory,
+                              source_inputs: dagger.Directory, source_identity: str,
+                              source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> str:
+        entries = await self.assemble_components(platform, artifact_inputs, source_inputs, source_identity,
+                                                  source, variables).entries()
+        if set(entries) != {'assembly-inputs.json', 'native-components.tar.gz'}:
+            raise ValueError('Native component assembly is incomplete')
+        return json.dumps({'native_components_verified': True})
+
+    @function
     def assemble_components(self, platform: str, artifact_inputs: dagger.Directory,
                             source_inputs: dagger.Directory, source_identity: str,
                             source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> dagger.Directory:
