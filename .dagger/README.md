@@ -30,3 +30,12 @@ and `releases.bundle`, `signals.bundle`, and `zitadel.bundle` for the selected
 component revisions. The native worker uses `.dagger/native-catalog-worker.json`.
 The output remains unqualified and unsigned until the existing release-track
 qualification and publication steps complete.
+
+The same `native-catalog.json` recipe accepts `linux/amd64` component inputs. It
+uses `scripts/managed-linux-catalog.py` and the existing native host assembler,
+preserving the signed baseline's complete catalog. This variant also requires a
+controller-verified `sre.bundle` source input with the existing `scripts/native_release.py`
+signature and native-image validator, plus the nonsecret `SYSTEM_PROJECT_ID` and
+`SYSTEM_ARTIFACT_BUCKET` build variables required by that validator. The pinned Linux assembly environment resolves runtime shared
+libraries without modifying the retained executables. Library hashes are included
+in component provenance. No compiler runs during this assembly step.

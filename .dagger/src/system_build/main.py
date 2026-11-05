@@ -17,13 +17,20 @@ class SystemBuild:
                                 source_inputs: dagger.Directory,
                                 source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> dagger.Directory:
         values = json.loads(variables)
-        if platform != 'darwin/arm64' or set(values) != {'CATALOG_SPEC'}:
-            raise ValueError('Select the native Mac catalog and its frozen baseline')
-        return (dag.container(platform=dagger.Platform('linux/amd64')).from_(UBUNTU)
-                .with_exec(['sh', '-ec', 'apt-get update && apt-get install -y --no-install-recommends python3 git curl openssl ca-certificates && rm -rf /var/lib/apt/lists/*'])
+        scripts = {'darwin/arm64': 'managed-native-catalog.py', 'linux/amd64': 'managed-linux-catalog.py'}
+        optional = {'SYSTEM_PROJECT_ID', 'SYSTEM_ARTIFACT_BUCKET'} if platform == 'linux/amd64' else set()
+        if platform not in scripts or 'CATALOG_SPEC' not in values or set(values) - {'CATALOG_SPEC'} - optional:
+            raise ValueError('Select a supported native catalog and its frozen baseline')
+        packages = 'python3 git curl openssl ca-certificates'
+        if platform == 'linux/amd64':
+            packages += ' binutils libssl3 libstdc++6 libgcc-s1 libzstd1 zlib1g liblzma5 libbz2-1.0 libcurl4'
+        container = (dag.container(platform=dagger.Platform('linux/amd64')).from_(UBUNTU)
+                .with_exec(['sh', '-ec', 'apt-get update && apt-get install -y --no-install-recommends ' + packages + ' && rm -rf /var/lib/apt/lists/*'])
                 .with_directory('/recipe', source).with_workdir('/recipe')
-                .with_directory('/inputs', artifact_inputs).with_directory('/sources', source_inputs)
-                .with_exec(['python3', 'scripts/managed-native-catalog.py', '--artifact-inputs', '/inputs',
+                .with_directory('/inputs', artifact_inputs).with_directory('/sources', source_inputs))
+        for name in optional & set(values):
+            container = container.with_env_variable(name, values[name])
+        return (container.with_exec(['python3', 'scripts/' + scripts[platform], '--artifact-inputs', '/inputs',
                             '--source-inputs', '/sources', '--selection', values['CATALOG_SPEC'], '--output', '/output'])
                 .directory('/output'))
 
@@ -32,7 +39,9 @@ class SystemBuild:
                                   source_inputs: dagger.Directory,
                                   source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> str:
         entries = await self.assemble_native_catalog(platform, artifact_inputs, source_inputs, source, variables).entries()
-        if not {'system-native-local-darwin-arm64.json', 'assembly-receipt.json', 'managed-assembly.json'} <= set(entries):
+        expected = {'darwin/arm64': {'system-native-local-darwin-arm64.json', 'assembly-receipt.json'},
+                    'linux/amd64': {'system-native-local-linux-x86_64.json', 'provenance.json'}}
+        if not expected[platform] | {'managed-assembly.json'} <= set(entries):
             raise ValueError('Native catalog assembly is incomplete')
         return json.dumps({'native_catalog_verified': True})
 
