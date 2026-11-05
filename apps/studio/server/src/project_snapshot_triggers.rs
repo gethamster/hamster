@@ -116,13 +116,7 @@ async fn poll_project(
     let sources = crate::source::project_sources(pool, project).await?;
     for source in sources.iter().take(super::MAX_SOURCES) {
         let key = (project, source.binding.repository_id.clone());
-        let tip = match source.tip().await {
-            Ok(tip) => tip,
-            Err(error) => {
-                tracing::warn!(%error, %project, repository = %key.1, "snapshot source tip unavailable");
-                continue;
-            }
-        };
+        let tip = source.tip().await?;
         if seen.get(&key) == Some(&tip) {
             continue;
         }
@@ -132,13 +126,15 @@ async fn poll_project(
         .bind(project)
         .fetch_one(pool)
         .await?;
+        // A failed recipe check leaves the tip unseen, so the next poll checks
+        // it again. It does not stop the poll for this project's other sources.
         let has_recipe = if recorded {
             false
         } else {
             match source.has_recipe(&tip).await {
-                Ok(has_recipe) => has_recipe,
+                Ok(found) => found,
                 Err(error) => {
-                    tracing::warn!(%error, %project, repository = %key.1, "snapshot source recipe unavailable");
+                    tracing::warn!(%error, %project, repository = %key.1, commit = %tip, "snapshot recipe check failed; retrying at the next poll");
                     continue;
                 }
             }
