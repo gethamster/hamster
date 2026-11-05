@@ -191,7 +191,12 @@ pub(crate) async fn has_file(
                 "The branch moved while Studio read it.".into(),
             ));
         }
-        let listed = git(repository, None, &["ls-tree", "--name-only", &fetched, "--", path]).await?;
+        let listed = git(
+            repository,
+            None,
+            &["ls-tree", "--name-only", &fetched, "--", path],
+        )
+        .await?;
         Ok(listed == path)
     })
     .await
@@ -297,17 +302,37 @@ mod tests {
         let without = run(&source, &["rev-parse", "HEAD"]);
         let remote = format!("file://{}", source.display());
         let recipe = ".system/sandbox.Dockerfile";
-        assert!(!has_file(&remote, None, "main", &without, recipe).await.unwrap());
+        assert!(
+            !has_file(&remote, None, "main", &without, recipe)
+                .await
+                .unwrap()
+        );
         std::fs::write(source.join(recipe), "FROM scratch").unwrap();
         run(&source, &["add", recipe]);
         run(&source, &["commit", "--quiet", "-m", "recipe"]);
         let with = run(&source, &["rev-parse", "HEAD"]);
-        assert!(has_file(&remote, None, "main", &with, recipe).await.unwrap());
+        assert!(
+            has_file(&remote, None, "main", &with, recipe)
+                .await
+                .unwrap()
+        );
         // A stale commit, a missing branch and a missing remote are errors.
-        assert!(has_file(&remote, None, "main", &without, recipe).await.is_err());
-        assert!(has_file(&remote, None, "gone", &with, recipe).await.is_err());
+        assert!(
+            has_file(&remote, None, "main", &without, recipe)
+                .await
+                .is_err()
+        );
+        assert!(
+            has_file(&remote, None, "gone", &with, recipe)
+                .await
+                .is_err()
+        );
         let missing = format!("file://{}", fixture.path().join("none").display());
-        assert!(has_file(&missing, None, "main", &with, recipe).await.is_err());
+        assert!(
+            has_file(&missing, None, "main", &with, recipe)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
