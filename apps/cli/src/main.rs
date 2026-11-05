@@ -69,6 +69,11 @@ fn run() -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
+    if args.first().map(String::as_str) == Some("sandbox") {
+        let report = system_setup::native_sandbox::run(&args[1..])?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
     if args.first().map(String::as_str) == Some("native") {
         let report = system_setup::native_profile::run(&args[1..])?;
         println!("{}", serde_json::to_string_pretty(&report)?);

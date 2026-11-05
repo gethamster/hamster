@@ -249,7 +249,14 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
         let parsed = url::Url::parse(&studio_origin)?;
         let loopback = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
         let issuer = if loopback {
-            format!("http://localhost:{identity_port}")
+            // OpenShell accepts a plain-HTTP OIDC issuer only on a numeric loopback
+            // address. An existing identity keeps the issuer its tokens already carry.
+            let recorded: Option<String> =
+                fs::read(state.join("config/studio-identity/installation.json"))
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                    .and_then(|proof| proof["issuer"].as_str().map(str::to_owned));
+            recorded.unwrap_or_else(|| format!("http://127.0.0.1:{identity_port}"))
         } else {
             studio_origin.clone()
         };
