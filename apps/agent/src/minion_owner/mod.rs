@@ -352,17 +352,27 @@ impl Owner {
                             .and_then(Value::as_str)
                             .unwrap_or_default()
                             .to_owned();
-                        if !self.backoff.ready(&subject, Instant::now()) {
+                        let state = format!("{}:{}", env["phase"], env["generation"]);
+                        if self.backoff.parked(&subject, &state)
+                            || !self.backoff.ready(&subject, Instant::now())
+                        {
                             continue;
                         }
                         match self.converge(&env).await {
                             Ok(()) => self.backoff.succeeded(&subject),
                             Err(error) => {
-                                let retry = self.backoff.failed(&subject, Instant::now());
+                                let permanent = backoff::permanent(&error);
+                                let retry = if permanent {
+                                    self.backoff.park(&subject, &state);
+                                    Duration::ZERO
+                                } else {
+                                    self.backoff.failed(&subject, Instant::now())
+                                };
                                 // The desired state is unchanged; the next attempt retries.
                                 self.store.record(json!({"event": "failed",
                                     "want": env["want"], "phase": env["phase"], "subject": subject,
                                     "retryAfterMs": retry.as_millis() as u64,
+                                    "permanent": permanent,
                                     "error": format!("{error:#}").chars().take(300).collect::<String>()}));
                             }
                         }
