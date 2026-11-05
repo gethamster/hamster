@@ -706,13 +706,13 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
     let chatgpt = || grant_for("chatgpt-fixture");
     let listed = rpc(chatgpt(), "tools/list", json!({})).await?;
     let listed = listed["result"]["tools"].as_array().unwrap().clone();
-    assert_eq!(listed.len(), 13);
+    assert_eq!(listed.len(), 14);
     assert_eq!(
-        listed[6..12],
+        listed[7..13],
         tools_json()[..],
         "the SDK passes every card field through"
     );
-    assert_eq!(listed[12], serde_json::to_value(decide_definition())?);
+    assert_eq!(listed[13], serde_json::to_value(decide_definition())?);
     let resources = rpc(chatgpt(), "resources/list", json!({})).await?;
     let resources = resources["result"]["resources"].as_array().unwrap().clone();
     assert_eq!(resources.len(), 2);
@@ -759,7 +759,7 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 13, "{listed}");
+    assert_eq!(names.len(), 14, "{listed}");
     assert!(names.contains(&DECIDE), "{listed}");
     let handshake = rpc(claude(), "initialize", initialize.clone()).await?;
     assert_eq!(
@@ -775,7 +775,7 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
     for (client, kind) in [("claude-unpinned", "Claude"), ("codex-fixture", "Codex")] {
         let listed = rpc(grant_for(client), "tools/list", json!({})).await?;
         let tools = listed["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 12, "{kind}: cards, never decide");
+        assert_eq!(tools.len(), 13, "{kind}: cards, never decide");
         assert!(tools.iter().all(|tool| tool["name"] != DECIDE), "{kind}");
         let handshake = rpc(grant_for(client), "initialize", initialize.clone()).await?;
         assert_eq!(
@@ -797,7 +797,7 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
 
     let other = || grant_for("claude-code");
     let listed = rpc(other(), "tools/list", json!({})).await?;
-    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 7);
     let resources = rpc(other(), "resources/list", json!({})).await?;
     assert_eq!(
         resources["result"]["resources"].as_array().unwrap().len(),
@@ -864,7 +864,7 @@ async fn a_failed_classification_is_retryable_for_cards() -> anyhow::Result<()> 
     let listed = rpc("tools/list", json!({})).await?;
     assert_eq!(
         listed["result"]["tools"].as_array().unwrap().len(),
-        6,
+        7,
         "{listed}"
     );
     let card = call_as(state.clone(), grant(), None, "open_decisions", json!({})).await?;

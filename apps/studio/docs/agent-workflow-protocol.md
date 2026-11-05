@@ -17,6 +17,17 @@ answer); `delete` removes or ends something (its one path is the cancel call for
 `search` finds knowledge by words or by a feature request; `message` sends a message to an
 agent conversation (a thread or an ask).
 
+A seventh tool, `submit_feedback`, takes no path. The agent calls it itself when a System
+tool errors, returns something wrong or confusing, lacks what the task needs or has a
+misleading description, once per problem, and when the person asks to send feedback. It
+takes a `kind` (`broken`, `confusing`, `missing` or `idea`), a `body` saying what happened,
+and optionally the `tool`, what it `expected`, the `error` text and an `image` (base64
+`data` with a PNG, JPEG, WebP or GIF `mimeType`, at most 512 KiB). Studio records each
+report in `mcp_feedback` with the grant's member, project and OAuth client and the MCP
+client's name and version, stores the image in knowledge object storage, and audits the
+call as `feedback.send`. An identical report from the same member and project within a day
+is recorded once, and a member may send 20 an hour (`rate_limited` past that).
+
 Each tool has a `title`, explicit hints for the worst effect of any path it serves, and
 `_meta["anthropic/alwaysLoad"]: true` so clients that defer tool definitions behind a
 tool search still load it. `search` and `read` are read-only and closed-world;
@@ -77,7 +88,7 @@ runs again.
 A refused call returns `isError` with `structuredContent.error`:
 `{code, status, message, retryable, recovery}`. `code` is `invalid_input`,
 `method_not_allowed`, `unauthorized`, `forbidden`, `not_found`, `conflict`, `gone`,
-`unavailable` or `internal`; `message` is Studio's wording (internal failures are never
+`rate_limited`, `unavailable` or `internal`; `message` is Studio's wording (internal failures are never
 described); `recovery` is the next step. A wrong path or verb also carries `allow`, the
 verbs that path takes, and `ontology`, the section of the contract that applies.
 
