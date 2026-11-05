@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -40,13 +41,16 @@ def prepare(inputs, source_inputs, identity, selection, output):
         root = Path(temporary).resolve()
         source = None
         if {'agent', 'zitadel'} & set(plan['components']):
-            producer.require(identity is not None and source_inputs is not None
-                             and identity['commit_sha'] == plan['systemCommit'], 'Owning System source required')
+            producer.require(identity is not None and source_inputs is not None, 'Owning System source required')
             source = root / 'source'
             subprocess.run(['git', 'clone', '--quiet', str(source_inputs / 'source.bundle'), str(source)], check=True)
             for expression, expected in [('HEAD', identity['commit_sha']), ('HEAD^{tree}', identity['tree_sha'])]:
                 actual = subprocess.check_output(['git', '-C', str(source), 'rev-parse', expression], text=True).strip()
                 producer.require(actual == expected, 'Owning System source identity differs')
+            # New assembly tooling can consume earlier frozen application builds.
+            subprocess.run(['git', '-C', str(source), 'merge-base', '--is-ancestor',
+                            plan['systemCommit'], identity['commit_sha']], check=True)
+            subprocess.run(['git', '-C', str(source), 'checkout', '--quiet', '--detach', plan['systemCommit']], check=True)
         components = root / 'components'
         components.mkdir()
         for name, row in selection['components'].items():
@@ -55,6 +59,14 @@ def prepare(inputs, source_inputs, identity, selection, output):
             managed.import_component(plan, name, receipt, producer.sha(receipt), incoming / 'artifacts',
                                      row['artifact'], components / name, system_source=source,
                                      identity_version=row.get('identity_version'))
+            if name == 'system-helper':
+                # Keep CLI evidence relocatable when this archive is unpacked by a later job.
+                original = components / 'system-helper.source.tar.gz'
+                shutil.copyfile(incoming / 'artifacts' / row['artifact'], original)
+                evidence = components / 'system-helper.cli-evidence.json'
+                cli = producer.load(evidence)
+                cli['artifacts']['system-helper']['archive'] = original.name
+                evidence.write_text(json.dumps(cli, sort_keys=True) + '\n')
         # One deterministic archive keeps payloads and provenance together for the next assembly step.
         staged = root / 'output'
         staged.mkdir()
