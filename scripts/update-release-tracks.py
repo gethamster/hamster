@@ -34,7 +34,7 @@ def fetch_public(uri, path, expected=None):
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *args, **kwargs):
             return None
-    with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open(uri, timeout=60) as response:
+    with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open(urllib.request.Request(uri, headers={"User-Agent": "hamster-releases/1"}), timeout=60) as response:
         data = response.read(2 * 1024**2 + 1)
     if not 0 < len(data) <= 2 * 1024**2:
         raise ValueError('public release metadata exceeds its limit')
