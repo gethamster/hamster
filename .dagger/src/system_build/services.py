@@ -87,7 +87,22 @@ async def test_tenant_image(source, platform, variables):
 
 def tenant_image_output(source, platform, variables):
     component, binary, image = tenant_image(source, platform, variables)
+    native_path = 'studio/bin/studio' if component == 'studio' else 'bin/' + binary.rsplit('/', 1)[1]
+    native = (dag.directory().with_file(native_path, image.file(binary))
+              .with_file('LICENSE', source.file('LICENSE')))
+    if component == 'studio':
+        native = (native.with_directory('studio/web', image.directory('/app/web'))
+                  .with_directory('studio/migrations', source.directory('apps/studio/server/crates/studio-db/migrations')))
+    elif component == 'sandbox-preview':
+        native = native.with_directory('web', image.directory('/app/web'))
+    else:
+        native = native.with_file('bin/system-sandbox-credential-relay', image.file('/usr/local/bin/system-sandbox-credential-relay'))
+    archive = (dag.container(platform=dagger.Platform(platform)).from_(BUILD)
+               .with_directory('/payload', native).with_workdir('/payload')
+               .with_exec(['sh', '-ec', 'tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - . | gzip -n > /native.tar.gz'])
+               .file('/native.tar.gz'))
     output = (dag.directory().with_file(component + '.oci.tar', image.as_tarball())
+              .with_file(component + '-native-' + platform.replace('/', '-') + '.tar.gz', archive)
               .with_file(binary.rsplit('/', 1)[1], image.file(binary))
               .with_file('LICENSE', source.file('LICENSE')))
     if component == 'sandbox-access':
