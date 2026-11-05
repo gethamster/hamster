@@ -18,7 +18,8 @@ const bytes = (text) => new TextEncoder().encode(text).length;
  * commit the latest snapshot build took from it. Studio's repositories listing
  * answers this from the snapshot records' `sources`; the records loaded on the
  * page fill in for an older Studio that does not. The repository's latest recipe
- * thread (`thread`) comes from Studio as is.
+ * thread (`thread`) comes from Studio as is. `recipe` is null until a build has
+ * read the repository.
  */
 export function repositoryRecipes(repositories, records) {
   const sources = new Map();
@@ -32,7 +33,8 @@ export function repositoryRecipes(repositories, records) {
     const recorded = typeof repository.recipe === "boolean";
     return {
       ...repository,
-      recipe: recorded ? repository.recipe : source?.recipe === true,
+      // null: no build has read this repository yet, so whether it has a recipe is unknown.
+      recipe: recorded ? repository.recipe : source ? source.recipe === true : null,
       commit: (recorded ? repository.commit : source?.commit) ?? null,
     };
   });

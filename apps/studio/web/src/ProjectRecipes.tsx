@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CircleAlert, CircleCheck, CircleDashed, ExternalLink, FileUp, GitPullRequest, Loader, Sparkles, TriangleAlert } from "lucide-react";
 import { ApiError, operationId, post, request } from "./api";
 import { Badge } from "./components/ui/badge";
@@ -12,7 +12,8 @@ import {
   type LinkedRepository, type RecipeReport, type RepositoryRecipe, type Trial,
 } from "./recipe-state.mjs";
 import type { SnapshotRecord, SnapshotRuntime } from "./snapshot-state.mjs";
-import { shortCommit } from "./snapshot-state.mjs";
+import { builderProblem, relativeTime, shortCommit, threadActive } from "./snapshot-state.mjs";
+import { SnapshotLog } from "./SnapshotLog";
 
 type ThreadKind = "create" | "convert" | "add";
 const base = (org: string, project: string) => `/api/v1/organizations/${org}/projects/${project}/snapshots`;
@@ -23,26 +24,20 @@ const base = (org: string, project: string) => `/api/v1/organizations/${org}/pro
  * or commit it by hand (the guide). Recipe threads are project work: everyone in
  * the project sees each repository's latest one and who started it.
  */
-/** `runtime`: where a trial runs, a runtime the installation has. */
-export function ProjectRecipes({ orgId, projectId, records, permitted, failed, runtime }: {
-  orgId: string; projectId: string; records: SnapshotRecord[]; permitted: boolean; failed: boolean; runtime: SnapshotRuntime;
+/**
+ * `runtime`: where a trial runs, a runtime the installation has. `linked`: the
+ * repositories, loaded with the snapshot listing (null until then); `onChanged`
+ * reloads both after a recipe thread starts.
+ */
+export function ProjectRecipes({ orgId, projectId, records, linked, error: loadError, permitted, failed, runtime, sourceHref, onChanged }: {
+  orgId: string; projectId: string; records: SnapshotRecord[]; linked: LinkedRepository[] | null; error: string; permitted: boolean; failed: boolean;
+  runtime: SnapshotRuntime; sourceHref: string; onChanged: () => void;
 }) {
-  const [linked, setLinked] = useState<LinkedRepository[] | null>(null);
   const [error, setError] = useState("");
   const [uploading, setUploading] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
   const mounted = useRef(true);
-  const load = useCallback(async (signal?: AbortSignal) => {
-    const listing = await request<{ repositories: LinkedRepository[] }>(`${base(orgId, projectId)}/repositories`, { signal });
-    if (mounted.current && !signal?.aborted) setLinked(listing.repositories);
-  }, [orgId, projectId]);
-
-  useEffect(() => {
-    mounted.current = true;
-    const controller = new AbortController();
-    load(controller.signal).catch(failure => { if (!controller.signal.aborted) setError((failure as Error).message); });
-    return () => { mounted.current = false; controller.abort(); };
-  }, [load]);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
   async function startThread(kind: ThreadKind, repository: RepositoryRecipe, recipe = "", trialId = "") {
     setAsking(true); setError("");
@@ -53,7 +48,7 @@ export function ProjectRecipes({ orgId, projectId, records, permitted, failed, r
       });
       if (!mounted.current) return;
       setUploading(null);
-      await load();
+      onChanged();
     } catch (failure) {
       if (mounted.current) setError(recipeThreadMessage(failure as ApiError));
     } finally {
@@ -61,17 +56,18 @@ export function ProjectRecipes({ orgId, projectId, records, permitted, failed, r
     }
   }
 
-  if (!linked) return error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null;
+  if (!linked) return loadError ? <p role="alert" className="text-sm text-destructive">Couldn't load the repositories: {loadError}</p> : null;
   const repositories = repositoryRecipes(linked, records);
   const anyRecipe = repositories.some(repository => repository.recipe);
   return <SettingsSection label="Recipes" description={<>Each repository can commit its own <code>{RECIPE_PATH}</code>. The snapshot is built from the recipes on each default branch.</>}>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {repositories.length === 0
-      ? <p className="text-sm text-muted-foreground">Link a repository to this project to add a recipe.</p>
+      ? <p className="text-sm text-muted-foreground"><a className="underline underline-offset-4" href={sourceHref}>Link a repository</a> to this project to add a recipe.</p>
       : <DividedList as="div" card>
         {repositories.map(repository => <SettingsRow key={repository.repositoryId} label={repository.fullName}
           description={<RecipeStatus repository={repository} />}
-          control={permitted && (!repository.recipe || failed) ? <div className="recipe-actions">
+          // While a recipe thread works on it, starting another would open a second pull request.
+          control={permitted && (!repository.recipe || failed) && !threadActive(repository.thread) ? <div className="recipe-actions">
             {!repository.recipe && <Button variant="outline" size="sm" disabled={asking} onClick={() => void startThread("create", repository)}
               aria-label={`Create recipe for ${repository.fullName}`}><Sparkles size={14} aria-hidden="true" />Create recipe</Button>}
             <Button variant="ghost" size="sm" disabled={asking} onClick={() => setUploading(repository.repositoryId)}
@@ -81,7 +77,7 @@ export function ProjectRecipes({ orgId, projectId, records, permitted, failed, r
     {uploading && repositories.length > 0 && <Upload key={uploading} orgId={orgId} projectId={projectId} runtime={runtime} repositories={repositories}
       initial={uploading || defaultRepository(repositories)} asking={asking}
       onClose={() => setUploading(null)} onAsk={(kind, repository, recipe, trialId) => void startThread(kind, repository, recipe, trialId)} />}
-    {!anyRecipe && <p className="text-sm text-muted-foreground">
+    {!anyRecipe && repositories.length > 0 && <p className="text-sm text-muted-foreground">
       Prefer to write it yourself? Follow the <a href={GUIDE_URL} target="_blank" rel="noreferrer">recipe guide<ExternalLink size={12} aria-hidden="true" className="inline ml-1" /></a> and
       open a pull request that adds <code>{RECIPE_PATH}</code>; merging it builds the snapshot.</p>}
   </SettingsSection>;
@@ -92,7 +88,9 @@ function RecipeStatus({ repository }: { repository: RepositoryRecipe }) {
   return <span className="recipe-status-lines">
     {repository.recipe
       ? <span className="recipe-status"><CircleCheck size={14} aria-hidden="true" />Recipe{commit && <> · in the current snapshot from {commit}</>}</span>
-      : <span className="recipe-status"><CircleDashed size={14} aria-hidden="true" />No recipe</span>}
+      : repository.recipe === null
+        ? <span className="recipe-status"><CircleDashed size={14} aria-hidden="true" />Not checked yet: the next snapshot build reads {repository.defaultBranch ?? "the default branch"}</span>
+        : <span className="recipe-status"><CircleDashed size={14} aria-hidden="true" />No recipe</span>}
     {repository.thread && <span className="recipe-status"><GitPullRequest size={14} aria-hidden="true" />
       {threadLabel(repository.thread)} · <a href={`#thread=${repository.thread.id}`} aria-label={`Open the recipe thread for ${repository.fullName}`}>Open thread</a></span>}
   </span>;
@@ -157,7 +155,9 @@ function Upload({ orgId, projectId, runtime, repositories, initial, asking, onCl
   }
 
   const report = phase.kind === "checked" || phase.kind === "trial" ? phase.report : null;
-  const { errors, warnings } = findingsOf(report);
+  const { errors: found, warnings } = findingsOf(report);
+  // In line order, the order a person fixes them; findings without a line go last.
+  const errors = [...found].sort((a, b) => (a.line ?? Infinity) - (b.line ?? Infinity));
   const advice = fixAdvice(report);
   return <section className="recipe-upload" aria-label="Upload or paste a Dockerfile">
     <div className="recipe-upload-head">
@@ -179,44 +179,51 @@ function Upload({ orgId, projectId, runtime, repositories, initial, asking, onCl
     {report && !report.ok && <div className="recipe-findings" role="alert" aria-label="Recipe check">
       <p className="recipe-verdict"><CircleAlert size={14} aria-hidden="true" />This isn't a sandbox recipe yet.</p>
       {advice.length > 0 && <ul>{advice.map(line => <li key={line}>{line}</li>)}</ul>}
-      <Findings title="Problems" items={errors} />
+      {advice.length > 0
+        ? <details className="recipe-finding-details"><summary className="text-xs text-muted-foreground cursor-pointer">Line by line ({errors.length})</summary>
+          <Findings title="" items={errors} /></details>
+        : <Findings title="Problems" items={errors} />}
       <p className="text-sm">Delivery can rewrite it in a project thread and open a pull request for {repository.fullName}.</p>
       <div className="recipe-actions"><Button size="sm" disabled={asking} onClick={() => onAsk("convert", repository, text)}>
         <Sparkles size={14} aria-hidden="true" />Convert this for me</Button></div>
     </div>}
     {report && warnings.length > 0 && <Findings title="Suggestions" items={warnings} />}
     {phase.kind === "trial" && <TrialState trial={trial} error={phase.error} repository={repository} asking={asking}
-      onAdd={() => trial && onAsk("add", repository, text, trial.id)} onConvert={() => onAsk("convert", repository, text)} />}
+      onAdd={() => trial && onAsk("add", repository, text, trial.id)} onConvert={() => onAsk("convert", repository, text)} onRetry={() => void check()} />}
   </section>;
 }
 
 function Findings({ title, items }: { title: string; items: { code: string; line?: number; message: string }[] }) {
   if (items.length === 0) return null;
-  return <div className="recipe-finding-list"><p className="text-xs text-muted-foreground">{title}</p>
+  return <div className="recipe-finding-list">{title && <p className="text-xs text-muted-foreground">{title}</p>}
     <ul>{items.map((finding, index) => <li key={`${finding.code}:${index}`}>{finding.line ? `Line ${finding.line}: ` : ""}{finding.message}</li>)}</ul></div>;
 }
 
-function TrialState({ trial, error, repository, asking, onAdd, onConvert }: {
-  trial: Trial | null; error: string; repository: RepositoryRecipe; asking: boolean; onAdd: () => void; onConvert: () => void;
+function TrialState({ trial, error, repository, asking, onAdd, onConvert, onRetry }: {
+  trial: Trial | null; error: string; repository: RepositoryRecipe; asking: boolean; onAdd: () => void; onConvert: () => void; onRetry: () => void;
 }) {
   if (error) return <p role="alert" className="text-sm text-destructive">The recipe passed the check. {error}</p>;
   if (!trial) return <p role="status" className="text-sm"><Loader size={14} aria-hidden="true" className="snapshot-spin inline" /> Starting a trial build…</p>;
   const failed = trial.status === "failed";
   const passed = trial.status === "passed";
+  // A builder failure is not the recipe's fault: offer a retry, not a rewrite.
+  const broken = failed && builderProblem(trial.logTail);
+  const since = relativeTime(trial.startedAt ?? trial.requestedAt);
   return <div className="recipe-trial" aria-label="Trial build">
     <p role="status" className="recipe-verdict">
       <Badge variant={failed ? "destructive" : passed ? "secondary" : "outline"} className="snapshot-badge" data-state={trial.status}>
         {failed ? <CircleAlert aria-hidden="true" /> : passed ? <CircleCheck aria-hidden="true" /> : <Loader aria-hidden="true" className="snapshot-spin" />}
         {TRIAL_LABEL[trial.status]}</Badge>
       {passed ? " The trial build passed: the recipe builds and its offline check works. Threads keep the current snapshot until it is on the default branch."
-        : failed ? " The trial build failed. The log shows why."
-        : " Trial build: the recipe is built and checked offline without changing the snapshot threads use."}
+        : broken ? " The builder had a problem, so the trial didn't finish. Your recipe was not the cause: try again."
+        : failed ? " The trial build failed. The last lines of the log show why."
+        : ` Trial build${since ? `, started ${since}` : ""}: the recipe is built and checked offline without changing the snapshot threads use. This usually takes a few minutes.`}
     </p>
-    {trial.logTail && <div className="snapshot-log-wrap"><p className="snapshot-log-label" id="trial-log-label">Trial log, last lines</p>
-      <pre className="snapshot-log" tabIndex={0} role="region" aria-labelledby="trial-log-label">{trial.logTail}</pre></div>}
+    {trial.logTail && <SnapshotLog label="Trial log, last lines" text={trial.logTail} />}
     {passed && <div className="recipe-actions"><Button size="sm" disabled={asking} onClick={onAdd}>Add to repository</Button>
       <span className="text-xs text-muted-foreground">A project thread commits it to {repository.fullName}; Delivery opens the pull request as you.</span></div>}
-    {failed && <div className="recipe-actions"><Button size="sm" variant="outline" disabled={asking} onClick={onConvert}>
+    {broken && <div className="recipe-actions"><Button size="sm" variant="outline" onClick={onRetry}>Try again</Button></div>}
+    {failed && !broken && <div className="recipe-actions"><Button size="sm" variant="outline" disabled={asking} onClick={onConvert}>
       <TriangleAlert size={14} aria-hidden="true" />Have Delivery fix it</Button></div>}
   </div>;
 }

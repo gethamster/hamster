@@ -67,3 +67,7 @@ test("names who started a repository's recipe thread, for everyone in the projec
   assert.match(recipeThreadMessage({ status: 403 }), /permission/);
   assert.match(recipeThreadMessage({ status: 409, message: "Delegated work runs under your connected agent." }), /connected agent/);
 });
+
+test("a repository no build has read yet has an unknown recipe, not none", () => {
+  assert.equal(repositoryRecipes([{ ...repositories[0], recipe: null }], [])[0].recipe, null);
+});

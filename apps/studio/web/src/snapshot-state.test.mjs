@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { pendingSince, canRebuild, describeSnapshot, describeSources, nextPollDelay, rebuildMessage, relativeTime, runtimeDescription, shortCommit, shortDigest, shownRuntimes, withRequested, POLL_MS } from "./snapshot-state.mjs";
+import { builderProblem, pendingSince, canRebuild, describeSnapshot, describeSources, nextPollDelay, rebuildMessage, relativeTime, runtimeDescription, shortCommit, shortDigest, shownRuntimes, withRequested, POLL_MS, IDLE_POLL_MS } from "./snapshot-state.mjs";
 
 const digest = "ab".repeat(32);
 const current = { image: `registry/snapshots@sha256:${digest}`, baseImage: `registry/thread@sha256:${"cd".repeat(32)}`, fingerprint: "f", sourceCommit: "995be55".padEnd(40, "0"), readyAt: "2026-11-05T00:00:00Z" };
@@ -46,12 +46,12 @@ test("rebuild needs permission and no build in flight", () => {
   assert.equal(canRebuild(true, describeSnapshot(record("requested", "manual"))), false);
   assert.equal(canRebuild(true, describeSnapshot(record("building"))), false);
 });
-test("polling runs only while a build is in flight and the page is visible", () => {
+test("polling is fast while a build is in flight, slow otherwise, and off while the page is hidden", () => {
   assert.equal(nextPollDelay([record("building")]), POLL_MS);
   assert.equal(nextPollDelay([record("ready"), record("requested", "manual")]), POLL_MS);
-  assert.equal(nextPollDelay([record("ready"), record("failed")]), null);
+  assert.equal(nextPollDelay([record("ready"), record("failed")]), IDLE_POLL_MS);
   assert.equal(nextPollDelay([record("building")], false), null);
-  assert.equal(nextPollDelay(null), null);
+  assert.equal(nextPollDelay(null), IDLE_POLL_MS);
 });
 test("an optimistic request replaces or adds the runtime's build", () => {
   const next = withRequested([record("failed")], "standard", "p", "me", new Date("2026-11-05T01:00:00Z"));
@@ -104,4 +104,14 @@ test("a building state counts from its start, a requested one from its request",
   assert.equal(pendingSince(state("building")), times.startedAt);
   assert.equal(pendingSince(state("requested")), times.requestedAt);
   assert.equal(pendingSince(state("ready")), undefined);
+});
+
+test("builder failures are told apart from recipe failures, and a working recipe thread keeps polling", () => {
+  assert.equal(builderProblem("The snapshot build could not run: OpenShell exec stream returned Internal error"), true);
+  assert.equal(builderProblem("Could not read this project's repositories: GitHub is unavailable. Try again. Check Settings → Source, then rebuild."), true);
+  assert.equal(builderProblem("The image build failed (exit 10).\n#5 ERROR: npm ci"), false);
+  assert.equal(builderProblem(null), false);
+  assert.equal(nextPollDelay([], true, [{ thread: { state: "running" } }]), POLL_MS);
+  assert.equal(nextPollDelay([], true, [{ thread: { state: "ready" } }]), IDLE_POLL_MS);
+  assert.equal(nextPollDelay([], false, [{ thread: { state: "running" } }]), null);
 });

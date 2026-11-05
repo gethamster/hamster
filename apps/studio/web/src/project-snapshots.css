@@ -35,3 +35,5 @@
 .snapshot-sources li { display: grid; gap: 0.125rem; }
 .snapshot-source-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; font-size: 0.875rem; font-weight: 500; overflow-wrap: anywhere; }
 .snapshot-source-provider { font-size: 0.75rem; font-weight: 400; color: var(--muted-foreground); }
+.recipe-finding-details { display: grid; gap: 0.25rem; font-size: 0.875rem; }
+.recipe-finding-details > summary { width: fit-content; }
