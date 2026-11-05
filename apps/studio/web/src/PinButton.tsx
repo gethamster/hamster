@@ -1,7 +1,9 @@
 import { Pin, PinOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
+export type Section =
+  "Threads" | "Prototypes" | "Approvals" | "Releases" | "Artifacts";
 export type PinTarget = {
-  section: "Threads" | "Prototypes" | "Approvals" | "Releases" | "Artifacts";
+  section: Section;
   threadId: string;
   id: string;
   title: string;

@@ -133,7 +133,7 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
       </ListPanel>
     </Panel>
     <Panel id="vocabulary" label="Vocabulary changed" hidden={!feed || !route.project} minWidth={320}>
-      {feed && route.project && <VocabularyChanges projectId={route.project} onClose={() => setFeed(false)} onOpenTerm={id => { setCreating(false); open(id); }} />}
+      {feed && route.project && <VocabularyChanges key={route.project} projectId={route.project} onClose={() => setFeed(false)} onOpenTerm={id => { setCreating(false); open(id); }} />}
     </Panel>
     <Panel id="document" label={creating ? "New knowledge" : "Knowledge document"} hidden={!creating && !route.doc} minWidth={320}>
       {creating && route.project ? <KnowledgeEditor key={route.project} projectId={route.project} onClose={close} onCreated={id => { setCreating(false); setStanding([]); setQuery(""); setReload(value => value + 1); open(id); }} />

@@ -197,7 +197,7 @@ fn refusal_schema() -> Value {
 }
 
 /// A tool's compiled input schema, formats included; `None` when it failed to compile.
-fn compile(tool: &str, schema: &Value) -> Option<jsonschema::Validator> {
+pub(super) fn compile(tool: &str, schema: &Value) -> Option<jsonschema::Validator> {
     let validator = jsonschema::options()
         .should_validate_formats(true)
         .build(schema);
@@ -208,7 +208,7 @@ fn compile(tool: &str, schema: &Value) -> Option<jsonschema::Validator> {
 }
 
 /// A tool's typed arguments, once they fit its compiled input schema.
-fn checked<T: DeserializeOwned>(
+pub(super) fn checked<T: DeserializeOwned>(
     tool: &str,
     validator: Option<&jsonschema::Validator>,
     arguments: &Value,
@@ -546,7 +546,7 @@ struct GuidanceInput {
 }
 
 /// The refusal for arguments that don't fit the tool's input schema.
-fn invalid(tool: &str, issues: &str) -> Value {
+pub(super) fn invalid(tool: &str, issues: &str) -> Value {
     tools::result(
         tools::error(
             "invalid_input",

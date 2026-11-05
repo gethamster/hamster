@@ -1678,6 +1678,40 @@ CREATE TABLE public.mcp_event_verifications (
 );
 
 --
+-- Name: mcp_feedback; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.mcp_feedback (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    org_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    grant_id uuid NOT NULL,
+    client_id text NOT NULL,
+    client_name text,
+    client_version text,
+    kind text NOT NULL,
+    tool text,
+    body text NOT NULL,
+    expected text,
+    error text,
+    image_ref jsonb,
+    image_type text,
+    digest text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT mcp_feedback_body_check CHECK (((char_length(body) >= 1) AND (char_length(body) <= 4000))),
+    CONSTRAINT mcp_feedback_check CHECK (((image_ref IS NULL) = (image_type IS NULL))),
+    CONSTRAINT mcp_feedback_client_name_check CHECK ((char_length(client_name) <= 128)),
+    CONSTRAINT mcp_feedback_client_version_check CHECK ((char_length(client_version) <= 128)),
+    CONSTRAINT mcp_feedback_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT mcp_feedback_error_check CHECK ((char_length(error) <= 4000)),
+    CONSTRAINT mcp_feedback_expected_check CHECK ((char_length(expected) <= 4000)),
+    CONSTRAINT mcp_feedback_image_type_check CHECK ((image_type = ANY (ARRAY['image/png'::text, 'image/jpeg'::text, 'image/webp'::text, 'image/gif'::text]))),
+    CONSTRAINT mcp_feedback_kind_check CHECK ((kind = ANY (ARRAY['broken'::text, 'confusing'::text, 'missing'::text, 'idea'::text]))),
+    CONSTRAINT mcp_feedback_tool_check CHECK ((char_length(tool) <= 200))
+);
+
+--
 -- Name: member_coding_subscriptions; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3781,6 +3815,13 @@ ALTER TABLE ONLY public.mcp_event_verifications
     ADD CONSTRAINT mcp_event_verifications_pkey PRIMARY KEY (grant_id, url);
 
 --
+-- Name: mcp_feedback mcp_feedback_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mcp_feedback
+    ADD CONSTRAINT mcp_feedback_pkey PRIMARY KEY (id);
+
+--
 -- Name: member_coding_subscriptions member_coding_subscriptions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4670,6 +4711,12 @@ CREATE INDEX knowledge_file_acceptances_file ON public.knowledge_file_acceptance
 --
 
 CREATE INDEX mcp_event_subscriptions_grant ON public.mcp_event_subscriptions USING btree (grant_id);
+
+--
+-- Name: mcp_feedback_actor_recent; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX mcp_feedback_actor_recent ON public.mcp_feedback USING btree (actor_id, created_at);
 
 --
 -- Name: memory_dream_runs_one_active; Type: INDEX; Schema: public; Owner: -
@@ -6136,6 +6183,20 @@ ALTER TABLE ONLY public.mcp_event_subscriptions
 
 ALTER TABLE ONLY public.mcp_event_verifications
     ADD CONSTRAINT mcp_event_verifications_grant_id_fkey FOREIGN KEY (grant_id) REFERENCES public.agent_connections(id) ON DELETE CASCADE;
+
+--
+-- Name: mcp_feedback mcp_feedback_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mcp_feedback
+    ADD CONSTRAINT mcp_feedback_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: mcp_feedback mcp_feedback_org_id_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mcp_feedback
+    ADD CONSTRAINT mcp_feedback_org_id_project_id_fkey FOREIGN KEY (org_id, project_id) REFERENCES public.projects(org_id, id) ON DELETE CASCADE;
 
 --
 -- Name: member_coding_subscriptions member_coding_subscriptions_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

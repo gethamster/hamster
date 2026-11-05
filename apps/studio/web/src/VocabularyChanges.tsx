@@ -10,9 +10,7 @@ type Status = { paused: boolean; capture: boolean; lastRunAt?: string | null; ne
 
 /** The Vocabulary changed feed: every applied change, with Undo, Not a term and Correct. */
 export function VocabularyChanges({ projectId, onClose, onOpenTerm }: { projectId: string; onClose: () => void; onOpenTerm: (id: string) => void }) {
-  // Tagged with its project so a switch shows "Loading…" instead of the previous project's feed.
-  const [feed, setFeed] = useState<{ projectId: string; changes: Change[] } | null>(null);
-  const changes = feed?.projectId === projectId ? feed.changes : null;
+  const [changes, setChanges] = useState<Change[] | null>(null);
   const [canEdit, setCanEdit] = useState(false);
   const [status, setStatus] = useState<Status | null>(null);
   const [error, setError] = useState("");
@@ -24,7 +22,7 @@ export function VocabularyChanges({ projectId, onClose, onOpenTerm }: { projectI
     void Promise.all([
       request<{ changes: Change[]; canEdit: boolean }>(`/api/v1/projects/${projectId}/vocabulary/changes`, { signal: controller.signal }),
       request<Status>(`/api/v1/projects/${projectId}/vocabulary`, { signal: controller.signal }),
-    ]).then(([loaded, current]) => { setFeed({ projectId, changes: loaded.changes }); setCanEdit(loaded.canEdit); setStatus(current); setError(""); })
+    ]).then(([loaded, current]) => { setChanges(loaded.changes); setCanEdit(loaded.canEdit); setStatus(current); setError(""); })
       .catch(failure => { if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "The vocabulary feed is unavailable."); });
     return () => controller.abort();
   }, [projectId, reload]);
