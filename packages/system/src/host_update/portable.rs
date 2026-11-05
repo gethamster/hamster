@@ -260,7 +260,7 @@ pub(crate) fn acquire_track_install(
             Box::new(super::portable_install::DirectoryStorage::new(root)?)
         }
         crate::install::ReleaseSource::Github(_) => {
-            Box::new(GithubStorage::new(&options.scope, None)?)
+            Box::new(GithubStorage::public(&options.scope)?)
         }
     };
     let key = staging.join("release-public-key.pem");
@@ -272,7 +272,10 @@ pub(crate) fn acquire_track_install(
         release_dir: staging.to_owned(),
         catalog_path: staging.join("catalog.json"),
         trusted_public_key: key,
-        update_manifest_uri: String::new(),
+        update_manifest_uri: match &options.source {
+            crate::install::ReleaseSource::Directory(_) => String::new(),
+            crate::install::ReleaseSource::Github(_) => super::model::PUBLIC_TRACKS_URI.into(),
+        },
         tenant_id: String::new(),
         installation_id: String::new(),
         status_bucket: String::new(),
@@ -421,9 +424,7 @@ pub(crate) fn register_install(
         crate::install::ReleaseSource::Directory(root) => {
             Box::new(super::portable_install::DirectoryStorage::new(root)?)
         }
-        crate::install::ReleaseSource::Github(_) => {
-            Box::new(GithubStorage::new(&input.scope, None)?)
-        }
+        crate::install::ReleaseSource::Github(_) => Box::new(GithubStorage::public(&input.scope)?),
     };
     let options = Options {
         scope: input.scope.clone(),

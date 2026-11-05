@@ -13,11 +13,7 @@ pub trait Storage {
     /// Signed private track selection; false means no bridge publication yet.
     fn fetch_tracks(&self, configured: &str, limit: u64, output: &mut dyn Write) -> Result<bool> {
         if super::model::public_object(configured).is_ok() {
-            return self.fetch_uri(
-                &super::model::channel_object(configured, "tracks")?,
-                limit,
-                output,
-            );
+            return public_tracks(self, configured, limit, output);
         }
         let (bucket, _) = super::model::object_uri(configured)?;
         self.fetch(bucket, "channels/tracks.json", limit, output)
@@ -360,6 +356,46 @@ pub fn json_object<T: serde::de::DeserializeOwned>(
 }
 #[cfg(test)]
 mod tests;
+
+/// Read the public signed track channel as one envelope.
+///
+/// The public origin serves the catalog payload with a detached DER signature
+/// (`tracks.json.sig`), the form `install.sh` verifies. Verification still
+/// happens once, against the baked release key, on the assembled envelope.
+pub(super) fn public_tracks<S: Storage + ?Sized>(
+    source: &S,
+    configured: &str,
+    limit: u64,
+    output: &mut dyn Write,
+) -> Result<bool> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let uri = super::model::channel_object(configured, "tracks")?;
+    let mut payload = Vec::new();
+    if !source.fetch_uri(&uri, limit, &mut payload)? {
+        return Ok(false);
+    }
+    if serde_json::from_slice::<super::model::SignedEnvelope>(&payload).is_ok() {
+        output.write_all(&payload)?;
+        return Ok(true);
+    }
+    let mut signature = Vec::new();
+    ensure!(
+        source.fetch_uri(&format!("{uri}.sig"), 128, &mut signature)?,
+        "public track signature is unavailable"
+    );
+    let envelope = serde_json::to_vec(&super::model::SignedEnvelope {
+        schema_version: 1,
+        key_id: super::model::RELEASE_KEY_ID.into(),
+        payload: STANDARD.encode(&payload),
+        signature: STANDARD.encode(&signature),
+    })?;
+    ensure!(
+        envelope.len() as u64 <= limit,
+        "public track envelope exceeds its limit"
+    );
+    output.write_all(&envelope)?;
+    Ok(true)
+}
 
 /// Public artifacts never receive metadata, GitHub, or publication credentials.
 pub(super) fn public_download(uri: &str, limit: u64, output: &mut dyn Write) -> Result<bool> {
