@@ -156,7 +156,10 @@ async fn request(
 }
 
 async fn next(State(queue): State<Arc<Queue>>) -> axum::response::Response {
-    match tokio::time::timeout(Duration::from_secs(20), queue.receive.lock().await.recv()).await {
+    // Several host workers poll at once. The wait for the queue counts toward the 20
+    // seconds, so an idle poll ends before the host's 30 second request timeout.
+    let next = async { queue.receive.lock().await.recv().await };
+    match tokio::time::timeout(Duration::from_secs(20), next).await {
         Ok(Some(request)) => Json(request).into_response(),
         _ => StatusCode::NO_CONTENT.into_response(),
     }
@@ -250,6 +253,35 @@ mod tests {
             "https://another.example/internal/agent/oauth/vault",
         ] {
             assert!(!allowed_path(path));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_poll_ends_in_time_while_another_worker_holds_the_queue() {
+        // The host polls with several callback workers and gives each poll 30 seconds.
+        let router = router();
+        let poll = || {
+            let router = router.clone();
+            async move {
+                let started = tokio::time::Instant::now();
+                let response = router
+                    .oneshot(
+                        axum::http::Request::get("/_relay/next")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                (response.status(), started.elapsed())
+            }
+        };
+        let (first, second) = tokio::join!(poll(), poll());
+        for (status, elapsed) in [first, second] {
+            assert_eq!(status, StatusCode::NO_CONTENT);
+            assert!(
+                elapsed <= Duration::from_secs(20),
+                "an idle poll took {elapsed:?}"
+            );
         }
     }
 }
