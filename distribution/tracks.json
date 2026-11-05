@@ -1350,8 +1350,8 @@
       "feature_flags": {
         "studio.release-details": true
       },
-      "generation": 50,
-      "release_id": "system-40db534999cd3fed9d1a0292",
+      "generation": 53,
+      "release_id": "system-42cf0c9253b4821cb4e9da3e",
       "targets": {
         "kubernetes-linux-x86_64": {
           "components": [
@@ -1432,8 +1432,8 @@
           ],
           "manifest": {
             "bytes": 9127,
-            "sha256": "753e3ae03430dd516a3c2f1f8259bf0176713ecab45155e907ee995195ce6fa9",
-            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/component-targets/82da14a27c60da1942754f0cb1a12a9a9c517d7dc43a71ca6dd3ed46266ddf91/manifest.json"
+            "sha256": "7c35241f2be0c89050b4f3adff094c3498b55e081e08451a5de500b179d3762a",
+            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/component-targets/0f26cb2bf98ab8ec025c55ad65784ea36ec0568867fbcd02dc5496dd8b31c2c8/manifest.json"
           }
         }
       }
