@@ -9,15 +9,14 @@ pub mod outreach;
 pub mod prewarm;
 pub mod slack;
 mod slack_audience;
-pub mod work_continuation;
 
 use adam::HookContext;
 use adam_protocol::StreamEvent;
 use adam_protocol::UserContent;
 use serde_json::json;
 
-/// Text a person wrote, arriving on a channel the Eve parser does not see (Slack, email, work
-/// continuations). Like Eve input, it cannot carry the reserved tag that marks Studio's context.
+/// Text a person wrote, arriving on a channel the Eve parser does not see (Slack, email).
+/// Like Eve input, it cannot carry the reserved tag that marks Studio's context.
 pub(crate) fn member_text(text: &str) -> String {
     let UserContent::Text(text) =
         adam::channels::eve::neutralize_host_context_prefix(UserContent::Text(text.to_owned()))

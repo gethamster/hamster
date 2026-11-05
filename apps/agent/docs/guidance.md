@@ -9,7 +9,7 @@ copies of the text.
 
 Skills are selected for the work, not run as compulsory workflow stages.
 Organization guidance remains separately scoped and resolved
-by the native runtime. `upstream-maintenance` remains an Adam-specific procedure.
+by the native runtime.
 
 Native delivery evidence guidance is in `agent/native-workflow.md`, included only
 in Chief's instructions. Portable skill bodies describe the
@@ -20,8 +20,8 @@ The Adam plugin packager takes a local System checkout and an immutable System
 commit. It reads that commit's Git objects, embeds the exact baseline, copies the
 general skill packages unchanged, and records their SHA-256 hashes. Uncommitted
 changes do not affect an export. The plugin's default pin is updated after the
-System change merges. No organization resolver, native workflow commands, or
-upstream-maintenance routine belongs in the portable pack.
+System change merges. No organization resolver or native workflow commands
+belong in the portable pack.
 
 ## Verification
 
