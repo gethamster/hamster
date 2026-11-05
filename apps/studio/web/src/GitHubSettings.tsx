@@ -61,8 +61,17 @@ export function GitHubAccount() {
   </section>;
 }
 
-/** Organization: connect App installations and choose each project's repositories. */
+/** Organization: connect the GitHub App installations available to its projects. */
 export function GitHubOrganization({ orgId, hideHeader = false }: { orgId: string; hideHeader?: boolean }) {
+  return <GitHubSettings orgId={orgId} hideHeader={hideHeader} />;
+}
+
+/** Project: select repositories from the organization's connected installations. */
+export function GitHubProject({ orgId, projectId }: { orgId: string; projectId: string }) {
+  return <GitHubSettings orgId={orgId} projectId={projectId} hideHeader />;
+}
+
+function GitHubSettings({ orgId, projectId, hideHeader }: { orgId: string; projectId?: string; hideHeader: boolean }) {
   const [data, setData] = useState<GitHubOrganizationData | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [chosen, setChosen] = useState<number[]>([]);
@@ -105,14 +114,15 @@ export function GitHubOrganization({ orgId, hideHeader = false }: { orgId: strin
     await refresh();
   }
 
-  return <section aria-label="Source" className="grid gap-5" aria-busy={busy}>
-    {!hideHeader && <PanelContentHeader title="Source" actions={<Button variant="ghost" size="icon-sm" aria-label="Refresh GitHub" disabled={busy} onClick={() => void act(() => refresh())}><RefreshCw size={16} /></Button>} />}
+  return <section aria-label={projectId ? "Project repositories" : "GitHub connections"} className="grid gap-5" aria-busy={busy}>
+    {!hideHeader && <PanelContentHeader title="GitHub" actions={<Button variant="ghost" size="icon-sm" aria-label="Refresh GitHub" disabled={busy} onClick={() => void act(() => refresh())}><RefreshCw size={16} /></Button>} />}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
     {data && !data.configured && <p className="text-sm text-muted-foreground">This installation has no GitHub App yet. An operator sets it up with <code>cargo dev github-app</code> or the installation's GitHub settings.</p>}
     {data?.configured && <>
-      <p className="text-sm text-muted-foreground">Install the {data.appSlug} GitHub App on the accounts whose repositories your projects work on. Thread environments clone a project's repositories, and push as the member who started the thread.</p>
+      {!projectId && <>
+      <p className="text-sm text-muted-foreground">Install the {data.appSlug} GitHub App on the accounts whose repositories your projects work on.</p>
       <div className="grid gap-2">
         <h3 className="text-sm font-medium">Installations</h3>
         {data.installations.length === 0 && <p className="text-sm text-muted-foreground">No GitHub accounts connected yet.</p>}
@@ -126,12 +136,13 @@ export function GitHubOrganization({ orgId, hideHeader = false }: { orgId: strin
         <p className="text-xs text-muted-foreground">Install the App on GitHub for the accounts and repositories you want, then connect: Studio adds every installation your GitHub account can access.</p>
         {data.repositoriesUnavailable && <p role="alert" className="text-sm text-destructive">Some installations' repositories couldn't be loaded from GitHub.</p>}
       </div>
+      </>}
+      {projectId && <>
+      {data.repositoriesUnavailable && <p role="alert" className="text-sm text-destructive">Some installations' repositories couldn't be loaded from GitHub.</p>}
       <div className="grid gap-2">
-        <h3 className="text-sm font-medium">Project repositories</h3>
-        {data.projects.length === 0 && <p className="text-sm text-muted-foreground">Create a project first.</p>}
-        <DividedList>{data.projects.map(project => {
+        <DividedList>{data.projects.filter(project => project.id === projectId).map(project => {
           const current = selected(project.id);
-          return <DetailRow key={project.id} icon={<FolderGit2 size={16} />} title={project.name}
+          return <DetailRow key={project.id} icon={<FolderGit2 size={16} />} title="Repositories"
             meta={current.length ? current.map(r => `${r.fullName}: ${r.baseBranch ?? r.defaultBranch}`).join(', ') : 'No repositories'}
             actions={editing !== project.id && <Button variant="ghost" size="sm" disabled={busy || data.repositories.length === 0} onClick={() => edit(project.id)}>Choose</Button>}>
             {editing === project.id && <form className="grid gap-2" onSubmit={event => { event.preventDefault(); void act(() => save(project.id), 'Repositories saved.'); }}>
@@ -156,6 +167,7 @@ export function GitHubOrganization({ orgId, hideHeader = false }: { orgId: strin
           </DetailRow>;
         })}</DividedList>
       </div>
+      </>}
     </>}
   </section>;
 }

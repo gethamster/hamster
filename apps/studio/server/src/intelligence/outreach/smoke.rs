@@ -12,7 +12,6 @@ fn dm_proof_rejects_group_stale_or_extra_human() {
             project_id: None,
             resource_id: None,
             policy_revision: 0,
-            automation_grant_id: None,
             external_grant_id: None,
             capabilities: vec![],
         },
@@ -26,7 +25,6 @@ fn dm_proof_rejects_group_stale_or_extra_human() {
         workspace_id: "T-one".into(),
         external_member_id: "U-bob".into(),
         expires_at: Utc::now() + chrono::Duration::hours(1),
-        invocation_id: None,
     };
     let proof = json!({"workspaceId":"T-one","channelId":"D-one","private":true,"isDirectMessage":true,"members":["U-bob"],"observedAt":Utc::now().timestamp()});
     assert_eq!(proof_matches(&route, &proof, None).unwrap(), "D-one");

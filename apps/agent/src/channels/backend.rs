@@ -193,12 +193,6 @@ pub async fn native_receive(
     let object = preflight
         .as_object_mut()
         .context("Invalid dispatch binding")?;
-    if bind_capability == "routine.bind" {
-        object.insert("provider".into(), json!("routine"));
-    }
-    if bind_capability == "invocation.bind" {
-        object.insert("provider".into(), json!("invocation"));
-    }
     object.insert("conversationId".into(), json!(address));
     object.insert("actorId".into(), scope["actorId"].clone());
     StudioClient::broker_execute("channel.context", preflight).await?;

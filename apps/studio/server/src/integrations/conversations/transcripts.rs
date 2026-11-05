@@ -6,7 +6,7 @@
 //! generation ends and the next message starts a new one, seeded with a bounded summary of the
 //! recent turns rather than a replay of the transcript.
 
-use super::{Clients, Conversation, work};
+use super::{Clients, Conversation};
 use crate::{
     AppState,
     error::{AppError, AppResult},
@@ -199,21 +199,12 @@ pub(crate) async fn sync(
         .await?;
         return Ok(Sync::Lost);
     }
-    let identity = work::identity(state, actor, conversation, false).await?;
     let session = generation.session.as_str();
     let start = generation.synced + 1;
-    let mut response = stream_request(
-        state,
-        conversation,
-        actor,
-        identity.as_ref().map(|i| &i.attributes),
-        session,
-        start,
-        true,
-    )?
-    .send()
-    .await
-    .map_err(|_| AppError::Unavailable("Agent history is unavailable.".into()))?;
+    let mut response = stream_request(state, conversation, actor, session, start, true)?
+        .send()
+        .await
+        .map_err(|_| AppError::Unavailable("Agent history is unavailable.".into()))?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         end(&state.pool, conversation.id, session, SESSION_MISSING).await?;
         return Ok(Sync::Lost);
@@ -261,16 +252,11 @@ fn stream_request(
     state: &AppState,
     conversation: &Conversation,
     actor: Uuid,
-    attributes: Option<&Value>,
     session: &str,
     start: i64,
     bounded: bool,
 ) -> AppResult<reqwest::RequestBuilder> {
-    let segments = if attributes.is_some() {
-        vec!["internal", "channels", "work", "session", session, "stream"]
-    } else {
-        vec!["eve", "v1", "session", session, "stream"]
-    };
+    let segments = ["eve", "v1", "session", session, "stream"];
     let mut query = vec![
         ("startIndex", start.to_string()),
         ("streamControlVersion", "1".to_owned()),
@@ -279,13 +265,12 @@ fn stream_request(
         query.push(("includeTailIndex", "1".to_owned()));
     }
     Ok(Clients::configured(conversation.org)?
-        .conversation_request_with_attributes(
+        .conversation_request(
             reqwest::Method::GET,
             &segments,
             conversation,
             actor,
             state.authz.external_grant_id(),
-            attributes,
         )?
         .query(&query))
 }
@@ -341,7 +326,6 @@ pub(crate) struct Live {
     state: AppState,
     conversation: Conversation,
     actor: Uuid,
-    attributes: Option<Value>,
     generation: i64,
     session: String,
     cursor: i64,
@@ -378,14 +362,10 @@ impl Live {
             )
             .await?;
         }
-        let attributes = work::identity(state, actor, conversation, false)
-            .await?
-            .map(|identity| identity.attributes);
         Ok(Some(Self {
             state: state.clone(),
             conversation: conversation.clone(),
             actor,
-            attributes,
             generation: generation.number,
             session: generation.session,
             cursor: generation.synced + 1,
@@ -408,7 +388,6 @@ impl Live {
                     &self.state,
                     &self.conversation,
                     self.actor,
-                    self.attributes.as_ref(),
                     &self.session,
                     self.cursor,
                     false,
