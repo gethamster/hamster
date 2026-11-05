@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { request, post } from './api';
+import { DividedList } from './components/DividedList';
+import { SettingsRow } from './components/SettingsSection';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
-import { Choice, Field } from './admin/AdminControls';
+import { Choice, Field, formClass } from './admin/AdminControls';
 
 type Schedule = { enabled: boolean; minute_utc: number };
 type UpdatePolicy = 'automatic' | 'nightly' | 'manual';
@@ -117,7 +119,7 @@ export function SystemUpdates() {
     {loading && <p role="status">Loading update status…</p>}
     {(error || loadError) && <p role="alert" className="text-sm text-destructive">{error || loadError}</p>}
     {report && <>
-      <form className="grid gap-3" onSubmit={event => { event.preventDefault(); void act({ action: 'track', track }); }}>
+      <form className={formClass} onSubmit={event => { event.preventDefault(); void act({ action: 'track', track }); }}>
         <Choice label="Release track" items={tracks} value={track} disabled={busy} onValueChange={value => {
           setTrack(value as Track); setTrackDirty(true);
         }} />
@@ -125,10 +127,10 @@ export function SystemUpdates() {
       </form>
       <p className="text-sm">Installed release: {status?.installed?.release_id ?? 'Check for updates to read installed versions.'}</p>
       {status?.installed_track && status.installed_track !== status.track && <p className="text-sm">Installed track: {tracks.find(item => item.id === status.installed_track)?.name}. Waiting for a compatible update on the selected track.</p>}
-      {manifestDigest && <dl className="grid gap-2 text-sm" aria-label="Installed configuration">
-        <div><dt className="font-medium">Manifest digest</dt><dd className="break-all">{manifestDigest}</dd></div>
-        {features && Object.entries(features.flags).map(([name, enabled]) => <div key={name}><dt className="font-medium">{name}</dt><dd>{enabled ? 'Enabled' : 'Disabled'}</dd></div>)}
-      </dl>}
+      {manifestDigest && <DividedList as="div" card aria-label="Installed configuration">
+        <SettingsRow label="Manifest digest" description={<span className="break-all">{manifestDigest}</span>} />
+        {features && Object.entries(features.flags).map(([name, enabled]) => <SettingsRow key={name} label={name} control={enabled ? 'Enabled' : 'Disabled'} />)}
+      </DividedList>}
       {available && <p className="text-sm">{available.no_change ? 'This installation is up to date.' : `Available release: ${available.release_id}`}</p>}
       {artifacts.length > 0 && <div className="overflow-x-auto"><table className="w-full text-left text-sm">
         <thead><tr><th scope="col">Component</th><th scope="col">Installed</th><th scope="col">Available</th></tr></thead>
@@ -147,10 +149,10 @@ export function SystemUpdates() {
       {features?.flags['studio.release-details'] === true && <div className="grid gap-3">
         <Button className="justify-self-start" variant="ghost" disabled={loadingDetails} aria-expanded={!!details} onClick={() => details ? setDetails(null) : void loadDetails()}>{details ? 'Hide release details' : 'Show release details'}</Button>
         {details && <div className="grid gap-3 text-sm" aria-label="Release details">
-          <dl className="grid gap-2">{Object.entries(details.artifact_digests).map(([component, digest]) => <div key={component}><dt className="font-medium">{component}</dt><dd className="break-all">{digest}</dd></div>)}</dl>
+          <DividedList as="div" card>{Object.entries(details.artifact_digests).map(([component, digest]) => <SettingsRow key={component} label={component} description={<span className="break-all">{digest}</span>} />)}</DividedList>
         </div>}
       </div>}
-      {supports('schedule') ? <form className="grid gap-3" onSubmit={event => {
+      {supports('schedule') ? <form className={formClass} onSubmit={event => {
         event.preventDefault();
         void act(policy === 'automatic' ? { action: 'automatic' } : { action: 'schedule', schedule: { ...schedule, enabled: policy === 'nightly' } });
       }}>

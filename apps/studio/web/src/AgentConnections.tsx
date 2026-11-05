@@ -7,8 +7,9 @@ import { PanelContentHeader } from './components/PanelContentHeader';
 import { PanelAddAction } from './components/PanelAddAction';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
+import { SettingsRow } from './components/SettingsSection';
 import { ClaudeGlyph, GrokGlyph, OpenAIGlyph } from './components/brand-glyphs';
-import { Choice, Field } from './admin/AdminControls';
+import { Choice, Field, formClass } from './admin/AdminControls';
 import { AgentWebhook } from './AgentWebhook';
 import {
   createAgentAccess, loadAgentConnections, loadAgentWebhook, reconnectAgentAccess, renameAgentConnection, revokeAgentAccess,
@@ -164,30 +165,27 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     {!data && error && <Button variant="secondary" size="sm" className="justify-self-start" onClick={() => void act(refresh)}>Try again</Button>}
     {data && <>
       {!data.mcpUrl ? <p role="status" className="text-sm">Agent connections are not configured for this instance.</p> : <div className="grid grid-cols-1 gap-4 text-sm">
-        <div className="grid grid-cols-1 justify-items-start gap-2">
-          <span>MCP server</span>
+        <DividedList as="div" card><SettingsRow label="MCP server" control={
           <Button variant="outline" size="sm" className="max-w-full gap-2 font-mono" aria-label={copiedUrl ? 'MCP server copied' : 'Copy MCP server'} title={copiedUrl ? 'Copied' : 'Copy MCP server'} onClick={async () => {
             try { await navigator.clipboard.writeText(data.mcpUrl!); if (mounted.current) { setCopiedUrl(true); setError(''); } }
             catch { if (mounted.current) setError('Studio cannot copy the MCP server address. Select the address and copy it.'); }
           }}><code className="min-w-0 truncate">{data.mcpUrl}</code>{copiedUrl ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}</Button>
-        </div>
-        {adding && <div role="group" aria-label="Connect agent" className="grid grid-cols-1 gap-4">
-          {!access && clients.length > 1 && <div className="w-72 max-w-full"><Choice label="Agent client" items={clients.map(item => ({ id: item.value, name: item.label, icon: item.glyph }))} value={provider} disabled={busy} onValueChange={value => { if (!clients.some(client => client.value === value)) return; setProvider(value as AgentProvider); setCopied(false); }} /></div>}
+        } /></DividedList>
+        {adding && <div role="group" aria-label="Connect agent" className={formClass}>
+          {!access && clients.length > 1 && <Choice label="Agent client" items={clients.map(item => ({ id: item.value, name: item.label, icon: item.glyph }))} value={provider} disabled={busy} onValueChange={value => { if (!clients.some(client => client.value === value)) return; setProvider(value as AgentProvider); setCopied(false); }} />}
           {!access && (provider !== 'other' ? <p>Add this MCP server in {selected.label}. Sign in to your instance. Then approve a project.</p> : <>
             <p className="text-muted-foreground">Agents with sign-in (Claude, ChatGPT, Grok Bot, Cursor) do not use a token. Add the MCP server address in the agent. The agent opens Studio. Approve the connection in Studio. The connection then shows in this list. Create a token only if the agent asks for a header.</p>
-            <div className="w-72 max-w-full"><Field label="Name"><Input value={label} maxLength={LABEL_MAX} placeholder="Grok Bot" disabled={busy} onChange={event => setLabel(event.target.value)} /></Field></div>
-            <div className="w-72 max-w-full"><Choice label="Project" items={projects} value={project?.id ?? ''} disabled={busy || !projects.length} empty={!projects.length ? 'No authorized projects' : undefined} onValueChange={setProjectId} /></div>
+            <Field label="Name"><Input value={label} maxLength={LABEL_MAX} placeholder="Grok Bot" disabled={busy} onChange={event => setLabel(event.target.value)} /></Field>
+            <Choice label="Project" items={projects} value={project?.id ?? ''} disabled={busy || !projects.length} empty={!projects.length ? 'No authorized projects' : undefined} onValueChange={setProjectId} />
             <p className="text-muted-foreground">The agent uses your permissions in this project.</p>
             <Button className="justify-self-start" disabled={busy || !project || !label.trim()} onClick={() => { if (project) void act(() => saveAccess(() => createAgentAccess(project.id, provider, label.trim()))); }}>Create token</Button>
           </>)}
           {access && <div role="group" aria-label="New access token" className="grid grid-cols-1 gap-3">
-            <div className="grid grid-cols-1 justify-items-start gap-2">
-              <span>Token</span>
+            <SettingsRow label="Token" control={
               <Button variant="outline" size="sm" className="max-w-full gap-2 font-mono" disabled={busy} aria-label={copied ? 'Token copied' : 'Copy token'} title={copied ? 'Copied' : 'Copy token'} onClick={() => void act(async () => {
                 try { await navigator.clipboard.writeText(access.token); if (mounted.current) setCopied(true); }
                 catch { if (mounted.current) setTokenShown(true); throw new Error('Studio cannot copy the token. Select the token and copy it.'); }
-              })}><code className="min-w-0 truncate select-all">{tokenShown ? access.token : '•'.repeat(32)}</code>{copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}</Button>
-            </div>
+              })}><code className="min-w-0 truncate select-all">{tokenShown ? access.token : '•'.repeat(32)}</code>{copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}</Button>} />
             <p className="text-muted-foreground">Copy the token now. Studio shows the token only one time.</p>
             <div className="grid gap-2">
               <p>In your agent, add a remote MCP server. Use these values:</p>
@@ -202,7 +200,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
         </div>}
       </div>}
       {!adding && !data.connections.some(connection => connection.orgId === orgId && connection.status !== 'revoked') && <p role="status" className="text-sm text-muted-foreground">No agents connected yet.</p>}
-      {!adding && <DividedList>{data.connections.filter(connection => connection.orgId === orgId && connection.status !== 'revoked').map(connection => <DetailRow key={connection.id} icon={providers.find(item => item.value === data.oauthClients.find(client => client.clientId === connection.clientId)?.provider)?.glyph ?? <Plug size={16} />} title={title(connection)} meta={`${statuses[connection.status]} · ${connection.projectName}`} actions={rowActions(connection)} panel={open?.id === connection.id && rowPanel(connection, open.mode, open.webhook ?? null)}>
+      {!adding && <DividedList card>{data.connections.filter(connection => connection.orgId === orgId && connection.status !== 'revoked').map(connection => <DetailRow key={connection.id} icon={providers.find(item => item.value === data.oauthClients.find(client => client.clientId === connection.clientId)?.provider)?.glyph ?? <Plug size={16} />} title={title(connection)} meta={`${statuses[connection.status]} · ${connection.projectName}`} actions={rowActions(connection)} panel={open?.id === connection.id && rowPanel(connection, open.mode, open.webhook ?? null)}>
         {connection.lastUsedAt && <p className="text-sm text-muted-foreground">Last used {new Date(connection.lastUsedAt).toLocaleString()}</p>}
       </DetailRow>)}</DividedList>}
     </>}
