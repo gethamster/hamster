@@ -356,6 +356,7 @@ pub(crate) async fn fixture() -> Fixture {
         owner_installation_providers: Default::default(),
         studio_endpoint_template: format!("{base}/tenant/{{tenant}}/internal/sandbox/authorize"),
         google_audience: base,
+        local_provisioner_token_file: None,
         provisioner_emails: ["manager@example.iam.gserviceaccount.com".into()].into(),
         state_dir: dir.path().join("state"),
         service_identity_file,
