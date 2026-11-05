@@ -67,6 +67,16 @@ def prepare(inputs, source_inputs, identity, selection, output):
             managed.import_component(plan, name, receipt, producer.sha(receipt), incoming / 'artifacts',
                                      row['artifact'], components / name, system_source=source,
                                      identity_version=row.get('identity_version'))
+            if name == 'openshell':
+                provenance = components / 'openshell.provenance.json'
+                retained = producer.load(provenance)
+                retained['version'] = row['source_commit']
+                for acquisition in retained['inputs']:
+                    if acquisition.get('role') in ('cli', 'gateway'):
+                        filename = 'openshell-' + acquisition['role'] + '.source.tar.gz'
+                        shutil.copyfile(incoming / 'artifacts' / acquisition['asset'], components / filename)
+                        acquisition['path'] = filename
+                provenance.write_text(json.dumps(retained, sort_keys=True) + '\n')
             if name == 'system-helper':
                 # Keep CLI evidence relocatable when this archive is unpacked by a later job.
                 original = components / 'system-helper.source.tar.gz'

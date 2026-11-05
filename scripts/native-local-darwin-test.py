@@ -336,6 +336,15 @@ class PackagingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "differs from owning archive"):
             recipe.owning_payload("openshell", row, root, receipt, self.repo, self.catalog)
 
+    def test_openshell_retains_the_managed_build_source_binding(self):
+        root, row, receipt = self.openshell_payload()
+        tree = subprocess.check_output(['git', 'rev-parse', self.sha + '^{tree}'], cwd=self.repo, text=True).strip()
+        receipt['inputs'].append({'buildId': 'b' * 64, 'sourceCommit': self.sha, 'sourceTree': tree})
+        recipe.owning_payload('openshell', row, root, receipt, self.repo, self.catalog)
+        receipt['inputs'][-1]['sourceCommit'] = 'c' * 40
+        with self.assertRaisesRegex(ValueError, 'source differs'):
+            recipe.owning_payload('openshell', row, root, receipt, self.repo, self.catalog)
+
     def test_changed_openshell_release_uses_selected_manifest_version_and_source(self):
         (self.repo / "source.txt").write_text("future OpenShell source")
         self.commit()
