@@ -490,7 +490,7 @@ pub(crate) async fn remove_project_templates(
             page.templates
                 .into_iter()
                 .filter_map(|template| template.metadata.map(|metadata| metadata.name))
-                .filter(|name| crate::config::is_project_template(name)),
+                .filter(|name| crate::config::is_snapshot_template(name)),
         );
         if page.next_page_token.is_empty() {
             break;
