@@ -41,7 +41,7 @@ export function VocabularyChanges({ projectId, onClose, onOpenTerm }: { projectI
     {error && <p role="alert">{error}</p>}
     {!changes && !error && <p className="muted-note" role="status">Loading…</p>}
     {changes?.length === 0 && !error && <p className="muted-note">No vocabulary changes yet.</p>}
-    <ol className="vocabulary-feed">{(changes ?? []).map(change => <li key={change.id} data-undone={change.undoneAt ? "true" : undefined}>
+    <ol role="list" className="vocabulary-feed">{(changes ?? []).map(change => <li key={change.id} data-undone={change.undoneAt ? "true" : undefined}>
       <div>
         <button type="button" className="link-button" onClick={() => onOpenTerm(change.termId)}>{describeChange(change)}</button>
         {changeDetail(change) && <p className="muted-note">{changeDetail(change)}</p>}

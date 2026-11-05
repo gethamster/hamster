@@ -142,10 +142,10 @@ export function ComposerAttachments({ items, onRemove }: { items: ComposerAttach
   if (!items.length) return null;
   const failed = items.filter(item => item.status === "error");
   return <div className="composer-attachments">
-    <ul className="composer-attachment-list" aria-label="Attached files">
+    <ul role="list" className="composer-attachment-list" aria-label="Attached files">
       {items.map(item => {
         const image = item.status === "ready" && item.preview;
-        const status = item.status === "uploading" ? "Uploading…" : item.status === "error" ? "Can't attach" : typeLabel(item.mediaType);
+        const status = item.status === "uploading" ? "Uploading…" : item.status === "error" ? "Can’t attach" : typeLabel(item.mediaType);
         return <li key={item.key} className={`composer-attachment${image ? " composer-attachment-image" : ""}`}
           data-status={item.status} aria-busy={item.status === "uploading" || undefined}
           title={item.name}>

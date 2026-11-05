@@ -4,6 +4,7 @@ import { Input } from './components/ui/input';
 import { Field, formClass } from './admin/AdminControls';
 import { SettingsRow } from './components/SettingsSection';
 import { ConfirmInline } from './components/ConfirmInline';
+import { StatusRegion } from './components/StatusRegion';
 import { deliveryStatus, testAccepted } from './webhook-status.mjs';
 import { removeAgentWebhook, saveAgentWebhook, type AgentWebhook as Webhook, type WebhookEvent } from './agent-connections';
 
@@ -32,6 +33,8 @@ export function AgentWebhook({ connectionId, initial, onClose }: { connectionId:
     try { await operation(); } catch (failure) { setError((failure as Error).message); } finally { setBusy(false); }
   }
   const toggle = (value: WebhookEvent) => setEvents(chosen => chosen.includes(value) ? chosen.filter(item => item !== value) : [...chosen, value]);
+  const delivery = !saved && current ? deliveryStatus(current) : null;
+  const status = saved || (delivery?.ok ? delivery.text : '');
 
   return <form role="group" aria-label="Event webhook" className={formClass} onSubmit={event => {
     event.preventDefault();
@@ -39,8 +42,8 @@ export function AgentWebhook({ connectionId, initial, onClose }: { connectionId:
   }}>
     <p className="text-muted-foreground">Studio sends an event here when work needs you or makes progress. Use this for agents that cannot subscribe, such as a Grok routine.</p>
     {current && <p role="status">Sending {current.events.join(', ')} to <code>{current.host}</code>{current.authorization ? ' with an Authorization header' : ''}.</p>}
-    {saved && <p role="status">{saved}</p>}
-    {!saved && current && (() => { const status = deliveryStatus(current); return status && <p role={status.ok ? 'status' : 'alert'} className={status.ok ? 'text-muted-foreground' : 'text-destructive'}>{status.text}</p>; })()}
+    <StatusRegion className={!status ? 'sr-only' : saved ? undefined : 'text-muted-foreground'}>{status}</StatusRegion>
+    {delivery && !delivery.ok && <p role="alert" className="text-destructive">{delivery.text}</p>}
     <Field label={current ? 'New webhook URL' : 'Webhook URL'}><Input type="url" required autoFocus value={url} placeholder="https://" autoComplete="off" disabled={busy} onChange={event => setUrl(event.target.value)} /></Field>
     <Field label="Authorization header (optional)"><Input type="password" value={authorization} placeholder="Bearer …" autoComplete="off" disabled={busy} onChange={event => setAuthorization(event.target.value)} /></Field>
     <SettingsRow label="Events" control={<fieldset aria-label="Events" className="grid gap-1.5">

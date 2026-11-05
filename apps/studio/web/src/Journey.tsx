@@ -16,7 +16,7 @@ export function Journey({ thread, onOpenArtifact }: {
   return (
     <section className="journey">
       <PanelContentHeader title="History" />
-      <ol className="journey-events">
+      <ol role="list" className="journey-events">
         {events.map(event => {
           const Icon = event.id.startsWith("artifact:") || event.files.length ? FileText
             : /approv/i.test(event.title) ? CheckCheck

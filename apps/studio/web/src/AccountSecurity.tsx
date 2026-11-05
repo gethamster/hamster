@@ -11,6 +11,7 @@ import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { PageTabs } from './components/PageTabs';
 import { SettingsRow } from './components/SettingsSection';
+import { StatusRegion } from './components/StatusRegion';
 import { creationOptions, credentialJson, expiry, passwordRequirements, pendingProviderConnectionKey, type PasswordPolicy } from './auth/identity-client';
 
 type Enrollment = { flowId: string; secret: string; expiresAt: number };
@@ -21,9 +22,12 @@ const loadConfigured = (path: string) => request<{ configured: boolean }>(path).
   if (typeof value.configured !== 'boolean') throw new Error('Security settings are unavailable.');
   return value.configured;
 });
-/** A tab's loading line, or its load error as an alert. */
+/** A tab's loading line in a persistent status region; a load error is a separate alert. */
 function LoadStatus({ error, children }: { error: string; children: string }) {
-  return <p role={error ? 'alert' : 'status'} className="text-sm">{error || children}</p>;
+  return <>
+    <StatusRegion className={error ? 'sr-only' : 'text-sm'}>{!error && children}</StatusRegion>
+    {error && <p role="alert" className="text-sm">{error}</p>}
+  </>;
 }
 export function AccountSecurity() {
   const { session } = useAuth();
