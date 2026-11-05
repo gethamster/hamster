@@ -113,7 +113,8 @@ function Upload({ orgId, projectId, runtime, repositories, initial, asking, onCl
   const [problem, setProblem] = useState("");
   const [phase, setPhase] = useState<Phase>({ kind: "editing" });
   const mounted = useRef(true);
-  useEffect(() => () => { mounted.current = false; }, []);
+  // Set on every mount: React StrictMode (the dev server) unmounts and remounts effects once.
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const repository = repositories.find(r => r.repositoryId === repositoryId) ?? repositories[0];
   const trial = phase.kind === "trial" ? phase.trial : null;
 
