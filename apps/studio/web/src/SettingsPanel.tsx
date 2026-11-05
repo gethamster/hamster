@@ -129,7 +129,8 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   const projects = session.projects.filter(p => p.orgId === orgId);
   const hasProject = projects.length > 0;
   const orgPages = !orgId ? [] : managesOrg ? organizationPages : organizationPages.filter(p => p.id === "telemetry" && hasProject);
-  const projPages = orgId && managesOrg && hasProject ? projectPages : [];
+  // Every project member reads the sandbox snapshot; its actions check project approve.
+  const projPages = !orgId || !hasProject ? [] : managesOrg ? projectPages : projectPages.filter(p => p.id === "snapshots");
   const instPages = session.canManageInstance ? installationPages : [];
   const visible = ["providers", "models", ...[...personalPages, ...orgPages, ...projPages, ...instPages].map(item => item.id)];
   const activeProjectId = settingsProjectId || projects[0]?.id || "";
