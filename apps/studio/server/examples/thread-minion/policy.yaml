@@ -92,18 +92,24 @@ network_policies:
         protocol: rest
         access: read-write
         enforcement: enforce
-  # Public package registries, read-only and uncredentialed: a project snapshot is a
-  # warm cache, and a thread that adds or bumps a dependency downloads it. Scope is by
-  # executable, not by purpose. OpenShell matches the resolved executable, so cargo is
-  # the toolchain binary behind the /usr/local/bin link, and processes cargo starts
-  # (build scripts, proc macros, test binaries) inherit crates.io access. The npm rule
-  # names /usr/local/bin/node, so EVERY node process reaches registry.npmjs.org: npm,
-  # the Claude Code harness and any project JavaScript. Crate archives redirect from
-  # crates.io to static.crates.io.
+  # Public package indexes and toolchain downloads, read-only and uncredentialed: a
+  # thread installs a project's dependencies and the versions it pins (into /sandbox),
+  # and a snapshot is only a warm cache. Scope is by executable, not by purpose.
+  # OpenShell matches the resolved executable: cargo is the toolchain binary behind the
+  # rustup proxy, and processes a tool starts (build scripts, proc macros, test
+  # binaries, npm lifecycle scripts) inherit its access. The npm rule names node, so
+  # EVERY node process reaches the npm registry: npm, corepack, the Claude Code harness
+  # and any project JavaScript. Image toolchains live in /usr/local/toolchains;
+  # versions a thread installs (rustup channels, Go toolchains, uv Pythons, nvm Nodes,
+  # pnpm's native binary) live under /sandbox. Crate archives redirect from crates.io
+  # to static.crates.io; Go toolchain archives redirect from proxy.golang.org to
+  # storage.googleapis.com.
   crates_io:
     name: crates_io
     binaries:
       - path: /usr/local/rustup/toolchains/*/bin/cargo
+      - path: /usr/local/toolchains/rust/rustup/toolchains/*/bin/cargo
+      - path: /sandbox/.rustup/toolchains/*/bin/cargo
     endpoints:
       - host: index.crates.io
         port: 443
@@ -120,12 +126,107 @@ network_policies:
         protocol: rest
         access: read-only
         enforcement: enforce
+  # rust-toolchain.toml channels, installed by the rustup proxy that runs cargo or rustc.
+  rustup:
+    name: rustup
+    binaries:
+      - path: /usr/local/toolchains/rust/cargo/bin/*
+    endpoints:
+      - host: static.rust-lang.org
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+  # Modules and go.mod `toolchain` versions (GOTOOLCHAIN=auto), checked against the
+  # checksum database.
+  go_modules:
+    name: go_modules
+    binaries:
+      - path: /usr/local/toolchains/go/bin/go
+      - path: /sandbox/go/pkg/mod/golang.org/toolchain@*/bin/go
+    endpoints:
+      - host: proxy.golang.org
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+      - host: sum.golang.org
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+      - host: storage.googleapis.com
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+  pypi:
+    name: pypi
+    binaries:
+      - path: /usr/local/toolchains/uv/uv
+      - path: /usr/local/toolchains/uv/python/*/bin/python3.*
+      - path: /sandbox/.local/share/uv/python/*/bin/python3.*
+    endpoints:
+      - host: pypi.org
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+      - host: files.pythonhosted.org
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+  # The CPython builds uv installs for a .python-version.
+  uv_python:
+    name: uv_python
+    binaries:
+      - path: /usr/local/toolchains/uv/uv
+    endpoints:
+      - host: releases.astral.sh
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
   npm_registry:
     name: npm_registry
     binaries:
       - path: /usr/local/bin/node
+      - path: /sandbox/.nvm/versions/node/*/bin/node
+      - path: /usr/local/toolchains/bun/bun
+      - path: /sandbox/.corepack/v1/pnpm/*/bin/pnpm-native
     endpoints:
       - host: registry.npmjs.org
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+  # Yarn 2+ releases (corepack, for `packageManager`) and its registry mirror.
+  yarn:
+    name: yarn
+    binaries:
+      - path: /usr/local/bin/node
+      - path: /sandbox/.nvm/versions/node/*/bin/node
+    endpoints:
+      - host: repo.yarnpkg.com
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+      - host: registry.yarnpkg.com
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+  # Node versions nvm installs (curl) and the headers node-gyp builds native modules with.
+  nodejs:
+    name: nodejs
+    binaries:
+      - path: /usr/bin/curl
+      - path: /usr/local/bin/node
+      - path: /sandbox/.nvm/versions/node/*/bin/node
+    endpoints:
+      - host: nodejs.org
         port: 443
         protocol: rest
         access: read-only
