@@ -11,6 +11,7 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 
@@ -34,7 +35,12 @@ def prepare(inputs, identity, destination):
             and not git(source, 'status', '--porcelain'), 'System bundle identity differs')
     spec = importlib.util.spec_from_file_location('managed_native_package', source / 'apps/agent/scripts/native_package.py')
     package = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(package)
+    before = sys.dont_write_bytecode
+    try:
+        sys.dont_write_bytecode = True
+        spec.loader.exec_module(package)
+    finally:
+        sys.dont_write_bytecode = before
     revision = package.sdk_identity(source / 'apps/agent')['gitRevision']
     subprocess.run(['git', 'clone', '--quiet', '--mirror', str(inputs / 'sdk.bundle'), str(sdk)], check=True)
     require(git(sdk, 'rev-parse', 'HEAD') == revision, 'SDK bundle differs from the source-owned Cargo lock')
