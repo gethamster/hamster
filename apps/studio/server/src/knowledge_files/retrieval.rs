@@ -128,6 +128,7 @@ pub(super) async fn execute(
                     let mut hit = graph.summary(*id);
                     hit["score"] = json!((score * 1000.0).round() / 1000.0);
                     hit["snippet"] = json!(graph.snippet(*id, &input.query));
+                    hit["rationale"] = json!(graph.rationale(*id));
                     hit
                 }).collect::<Vec<_>>(),
             }))
@@ -138,7 +139,7 @@ pub(super) async fn execute(
             })?;
             let graph = graph_at(state, authority, input.revision, storage).await?;
             let proposed = matches!(input.proposed, Some(Proposed::Any));
-            let documents: Vec<Value> = graph
+            let mut documents: Vec<Value> = graph
                 .nodes
                 .values()
                 .filter(|n| graph.lists(n.id, &input.types, input.standing.as_deref(), proposed))
@@ -147,9 +148,15 @@ pub(super) async fn execute(
                 .map(|n| {
                     let mut document = graph.summary(n.id);
                     document["snippet"] = json!(graph.snippet(n.id, ""));
+                    document["rationale"] = json!(graph.rationale(n.id));
                     document
                 })
                 .collect();
+            // A list that asks for proposals names who proposed each one, from one read of
+            // the history for all of them; other lists (such as `read /`'s type count) skip it.
+            if proposed || input.standing.as_deref() == Some("proposed") {
+                name_proposers(state, authority.project_id, &graph, &mut documents, storage).await;
+            }
             Ok(json!({"revision":graph.revision,"documents":documents}))
         }
         "knowledge.get" => {
@@ -164,7 +171,7 @@ pub(super) async fn execute(
             .ok_or(AppError::NotFound)?;
             let mut document = graph.summary(node.id);
             document["content"] = json!(node.content);
-            document["rationale"] = json!(node.concept.as_ref().and_then(|c| c.rationale.clone()));
+            document["rationale"] = json!(graph.rationale(node.id));
             Ok(json!({"revision":graph.revision,"document":document,"links":graph.links(node.id)}))
         }
         "knowledge.neighbors" => {
@@ -231,23 +238,60 @@ pub(super) async fn with_provenance(
     }
     let mut proposed_by = Value::Null;
     if found["document"]["standing"] == "proposed" {
-        let sha = digest(
-            found["document"]["content"]
-                .as_str()
-                .unwrap_or_default()
-                .as_bytes(),
-        );
+        let content = found["document"]["content"].as_str().unwrap_or_default();
         let history = super::studio::history(state, project, file, storage).await?;
-        if let Some(entry) = history
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|entry| entry["contentSha256"] == sha.as_str())
-        {
-            proposed_by = json!({"actor":entry["actor"],"at":entry["at"]});
-        }
+        proposed_by = proposer(
+            history.as_array().map(Vec::as_slice).unwrap_or_default(),
+            content,
+        );
     }
     found["receipts"] = receipts;
     found["proposedBy"] = proposed_by;
     Ok(found)
+}
+
+/// Adds `proposedBy` to each proposal row, as `knowledge.get` does. The proposer only
+/// annotates the list: when the history can't be read, the rows go without it.
+async fn name_proposers(
+    state: &AppState,
+    project: Uuid,
+    graph: &Graph,
+    documents: &mut [Value],
+    storage: &Storage,
+) {
+    let proposals: Vec<Uuid> = documents
+        .iter()
+        .filter(|row| row["standing"] == "proposed")
+        .filter_map(|row| row["id"].as_str()?.parse().ok())
+        .collect();
+    if proposals.is_empty() {
+        return;
+    }
+    let histories = match super::studio::histories(state, project, &proposals, storage).await {
+        Ok(histories) => histories,
+        Err(error) => {
+            tracing::warn!(?error, %project, "knowledge.list could not read who proposed its proposals");
+            return;
+        }
+    };
+    for row in documents.iter_mut() {
+        let Some(id) = row["id"].as_str().and_then(|id| id.parse::<Uuid>().ok()) else {
+            continue;
+        };
+        if let (Some(history), Some(node)) = (histories.get(&id), graph.nodes.get(&id)) {
+            row["proposedBy"] = proposer(history, &node.content);
+        }
+    }
+}
+
+/// Who published these exact bytes, by name and time, or null when the history can't tell.
+fn proposer(history: &[Value], content: &str) -> Value {
+    let sha = digest(content.as_bytes());
+    history
+        .iter()
+        .find(|entry| entry["contentSha256"] == sha.as_str())
+        .map_or(
+            Value::Null,
+            |entry| json!({"actor":entry["actor"],"at":entry["at"]}),
+        )
 }

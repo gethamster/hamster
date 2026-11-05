@@ -2,7 +2,7 @@ import { Popover } from "@base-ui/react/popover";
 import { Plus } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { request } from "../api";
-import { initials } from "../initials.mjs";
+import { PersonAvatar } from "./PersonAvatar";
 import { peopleToAdd } from "../people-picker.mjs";
 import { Button } from "./ui/button";
 import { PeopleList } from "./PeopleList";
@@ -103,7 +103,7 @@ export function PeoplePanel({
                         onMouseDown={event => event.preventDefault()}
                         onClick={() => void add(person.id)}
                       >
-                        <span className="person-avatar" aria-hidden="true">{initials(person.name)}</span>
+                        <PersonAvatar name={person.name} />
                         <span className="people-picker-person">
                           <span dir="auto">{person.name}</span>
                           {person.detail && <small dir="auto">{person.detail}</small>}

@@ -5,21 +5,33 @@ import { EmptyList } from "@/components/EmptyList";
 import { ListRow } from "@/components/ListRow";
 import { StatusPill } from "@/components/StatusPill";
 import { standingLabel } from "../../knowledge.mjs";
-import { INLINE_ROWS, MORE_ROWS, type ActionOutcome, type DecisionRow, type ErrorCard } from "../../mcp-apps-cards.mjs";
+import { PersonAvatar } from "@/components/PersonAvatar";
+import { INLINE_ROWS, MORE_ROWS, rowMeta, type ActionOutcome, type DecisionRow, type ErrorCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 
 /** `id` keys the button when labels may repeat, such as a question's options. A `disabled` action stays focusable
- * (`aria-disabled`) and ignores clicks; a `busy` one is the action running, whose label says so. */
-export type Action = { id?: string; label: string; onClick: () => void; primary?: boolean; disabled?: boolean; busy?: boolean };
+ * (`aria-disabled`) and ignores clicks; a `busy` one is the action running, whose label says so. `busyLabel` is the
+ * label it shows while it runs, so the button is sized for both. */
+export type Action = { id?: string; label: string; onClick: () => void; primary?: boolean; disabled?: boolean; busy?: boolean; busyLabel?: string };
 
-/** The card's actions, at most `max` (two by default), primary first. */
-export function Actions({ actions, max = 2 }: { actions: (Action | false | "" | null | undefined)[]; max?: number }) {
+/** The card's actions, at most `max` (two by default), primary first. `byline` (who stands behind the card) sits at
+ * the row's end; when it doesn't fit beside the buttons it wraps under them, and the buttons keep their width. */
+export function Actions({ actions, max = 2, byline }: { actions: (Action | false | "" | null | undefined)[]; max?: number; byline?: ReactNode }) {
   const shown = actions.filter((action): action is Action => !!action).slice(0, max);
   if (!shown.length) return null;
-  return <div className="mcp-apps-actions" data-actions>
-    {shown.map(action => <Button key={action.id ?? action.label} variant={action.primary ? "default" : "outline"} className={action.primary ? "mcp-apps-primary" : undefined}
+  const buttons = shown.map(action => {
+    const label = action.busy && action.busyLabel ? action.busyLabel : action.label;
+    const other = action.busy ? action.label : action.busyLabel;
+    return <Button key={action.id ?? action.label} variant={action.primary ? "default" : "outline"} className={action.primary ? "mcp-apps-primary" : "mcp-apps-secondary"}
       aria-disabled={action.disabled || undefined} aria-busy={action.busy || undefined}
-      onClick={() => { if (!action.disabled) action.onClick(); }}>{action.label}</Button>)}
+      onClick={() => { if (!action.disabled) action.onClick(); }}>
+      {other ? <span className="mcp-apps-label-stack"><span>{label}</span><span aria-hidden>{other}</span></span> : label}
+    </Button>;
+  });
+  if (!byline) return <div className="mcp-apps-actions" data-actions>{buttons}</div>;
+  return <div className="mcp-apps-actions mcp-apps-actions-byline" data-actions>
+    <div className="mcp-apps-action-buttons">{buttons}</div>
+    {byline}
   </div>;
 }
 
@@ -35,26 +47,32 @@ export function studioLabel(standing: string, decidable = false) {
 }
 
 /** One card action at a time, such as answering a question or deciding a proposal. `run(key, send)` marks the action
- * `key` busy and locks the others; a failure says why on its own row (`notice`), linking Studio when it may be retried
- * and names it; when retrying can't help the actions stay locked and `exit` is the Studio page to act on instead. A calm outcome is a notice, not an error. */
-export function useCardAction(progress: string) {
+ * `key` busy and locks the others; a screen reader hears `progress` while it runs (one word for every action, or one
+ * per `key`) and `done(key)` once it landed. A failure says why on its own row (`notice`), linking Studio when it may
+ * be retried and names it; when retrying can't help the actions stay locked and `exit` is the Studio page to act on
+ * instead. A calm outcome is a notice, not an error. */
+export function useCardAction(progress: string | ((key: string) => string), done?: (key: string) => string) {
   const [busy, setBusy] = useState<string | null>(null);
   const [failure, setFailure] = useState<ActionOutcome | null>(null);
+  const [landed, setLanded] = useState("");
   const run = async (key: string, send: () => Promise<ActionOutcome>) => {
     if (busy) return;
     setBusy(key);
     setFailure(null);
+    setLanded("");
     const outcome = await send();
     setBusy(null);
     if (!outcome.done) setFailure(outcome);
+    else if (done) setLanded(done(key));
   };
   const locked = busy !== null || (failure !== null && !failure.retry);
   const exit = failure && !failure.retry ? failure.studioUrl ?? "" : "";
+  const status = busy ? typeof progress === "string" ? progress : progress(busy) : landed;
   const notice = <>
     {failure && <p className="mcp-apps-prose" role={failure.calm ? "status" : "alert"}>
       {failure.retry && failure.studioUrl ? <a href={failure.studioUrl} className="mcp-apps-title-link" onClick={event => { event.preventDefault(); void bridge.open(failure.studioUrl!); }}>{failure.message}</a> : failure.message}
     </p>}
-    <p className="sr-only" role="status">{busy ? progress : ""}</p>
+    <p className="sr-only" role="status">{status}</p>
   </>;
   return { run, busy, locked, exit, notice };
 }
@@ -71,21 +89,28 @@ export function ExpandButton({ then }: { then?: () => void }) {
 }
 
 /** A card's title with its status beside it, and `trailing` controls at its end on the title's first line. With
- * `href`, the title opens that Studio page; linked or not, the title's box is the same height. */
+ * `href`, the title opens that Studio page; linked or not, the title's box is the same height. The pill sits in a slot
+ * one title line tall, so it centres on the title's first line, after its last word or on a line of its own. */
 export function Heading({ title, pill, as: Tag = "h2", href, trailing }: { title: string; pill?: ReactNode; as?: "h1" | "h2"; href?: string; trailing?: ReactNode }) {
   const heading = <div className="mcp-apps-heading">
     <Tag className="mcp-apps-title" dir="auto">
       {href ? <a href={href} className="mcp-apps-title-link" onClick={event => { event.preventDefault(); void bridge.open(href); }}>{title}</a> : title}
     </Tag>
-    {pill && <StatusPill>{pill}</StatusPill>}
+    {pill && <span className="mcp-apps-pill-slot"><StatusPill>{pill}</StatusPill></span>}
   </div>;
   if (!trailing) return heading;
   return <div className="mcp-apps-heading-row">{heading}<div className="mcp-apps-heading-end">{trailing}</div></div>;
 }
 
-/** A labelled reference to another document: a link to it in Studio when it has a page there, else plain text. */
-export function Chip({ label, title, href }: { label: string; title: string; href?: string }) {
-  const content = <><span className="mcp-apps-chip-label">{label}</span><span className="mcp-apps-chip-title" dir="auto">{title}</span></>;
+/** A labelled reference to another document: a link to it in Studio when it has a page there (`href`), a button
+ * (`onClick`, spoken as `name`) when it opens something else, else plain text. `more` is a trailing count of the
+ * other relations it folds in ("+2"). */
+export function Chip({ label, title, href, onClick, more, name }: { label: string; title: string; href?: string; onClick?: () => void; more?: string; name?: string }) {
+  const content = <>
+    <span className="mcp-apps-chip-label">{label}</span>
+    <span className="mcp-apps-chip-title" dir="auto">{title}{more && <>{"\u00a0"}<span className="mcp-apps-chip-more">{more}</span></>}</span>
+  </>;
+  if (onClick) return <button type="button" className="mcp-apps-chip" aria-label={name} onClick={onClick}>{content}</button>;
   return href
     ? <a href={href} className="mcp-apps-chip" onClick={event => { event.preventDefault(); void bridge.open(href); }}>{content}</a>
     : <span className="mcp-apps-chip">{content}</span>;
@@ -109,11 +134,22 @@ const STANDING_ICONS: Record<string, ReactNode> = {
   historical: <FileX2 size={16} />,
 };
 
-export function DecisionListRow({ decision, onOpen }: { decision: DecisionRow; onOpen?: (decision: DecisionRow) => void }) {
+/** A document's standing as an icon: a check for accepted guidance, a clock for a proposal, a cross for history. */
+export function standingIcon(standing: string) {
+  return STANDING_ICONS[standing] ?? <FileText size={16} />;
+}
+
+/** A list row: the title, then a proposal's "Awaiting your decision · Jordan Kim" when the person can decide here
+ * (`canDecide`, the list's) or its proposer and date, and for any other row its type and why it holds; its standing
+ * on the right. */
+export function DecisionListRow({ decision, canDecide, onOpen }: { decision: DecisionRow; canDecide: boolean; onOpen?: (decision: DecisionRow) => void }) {
+  const meta = rowMeta(decision, canDecide, bridge.locale());
   return <ListRow
-    icon={STANDING_ICONS[decision.standing] ?? <FileText size={16} />}
+    icon={standingIcon(decision.standing)}
     title={decision.title}
-    subtitle={[decision.typeLabel, decision.snippet].filter(Boolean).join(" · ") || undefined}
+    subtitle={meta.text || undefined}
+    subtitleName={meta.name !== meta.text ? meta.name : undefined}
+    subtitleLead={meta.person && <PersonAvatar name={meta.person.actor} className="mcp-apps-avatar" />}
     trailing={<StatusPill>{standingLabel(decision.standing)}</StatusPill>}
     onClick={() => onOpen ? onOpen(decision) : void bridge.open(decision.studioUrl)}
   />;
@@ -137,7 +173,7 @@ export function CardFrame({ full, studioUrl, studioLabel = "Open in Studio", ref
   return <div className="mcp-apps-full">
     <header className="mcp-apps-topbar">
       {title && <h1 className="mcp-apps-topbar-title" dir="auto">{title}</h1>}
-      {studioUrl && <Button variant="outline" onClick={() => void bridge.open(studioUrl)}>{studioLabel}</Button>}
+      {studioUrl && <Button variant="outline" className="mcp-apps-secondary" onClick={() => void bridge.open(studioUrl)}>{studioLabel}</Button>}
     </header>
     {notice}
     {children}
@@ -152,7 +188,12 @@ export function useRowLimit(count: number, showAll = false) {
   return { limit, action };
 }
 
-export function Skeleton({ lines = 2 }: { lines?: number }) {
+/** A loading card's placeholder, shaped like what loads: `lines` bars, or a decision card's title bar, pill, two
+ * reason lines and chip row (`shape="decision"`). */
+export function Skeleton({ lines = 2, shape }: { lines?: number; shape?: "decision" }) {
+  if (shape === "decision") return <div className="mcp-apps-skeleton" data-shape="decision" aria-hidden>
+    <span data-part="title" /><span data-part="pill" /><span /><span data-part="short" /><span data-part="chips"><span /><span /></span>
+  </div>;
   return <div className="mcp-apps-skeleton" aria-hidden>
     {Array.from({ length: lines }, (_, index) => <span key={index} />)}
   </div>;

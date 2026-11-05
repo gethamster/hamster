@@ -1,11 +1,12 @@
 import { Popover } from "@base-ui/react/popover";
 import { useId, useState } from "react";
-import { ArrowLeft, Network, Send } from "lucide-react";
+import { Network, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { handleListboxKey } from "./listbox-keys";
 import { SearchInput } from "./SearchInput";
 import { useActionFeedback } from "./ActionFeedback";
 import "./thread-navigation.css";
+import { BackButton } from "./BackButton";
 import { overlayPositioning } from "./overlay";
 
 type ThreadNode = { id: string; title: string; parentId: string | null };
@@ -26,19 +27,7 @@ export function ThreadBackButton({
 }) {
   const parent = nodes.find((node) => node.id === current.parentId);
   if (!parent) return null;
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon-sm"
-      className={flush ? "thread-back-flush" : undefined}
-      title={`Back to ${parent.title}`}
-      aria-label={`Back to ${parent.title}`}
-      onClick={() => onOpen(parent.id)}
-    >
-      <ArrowLeft aria-hidden="true" />
-    </Button>
-  );
+  return <BackButton label={`Back to ${parent.title}`} onClick={() => onOpen(parent.id)} flush={flush} />;
 }
 
 export function ThreadMessageAction({

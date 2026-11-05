@@ -4,13 +4,21 @@ export const MORE_ROWS: number;
 export type ToolResultLike = { structuredContent?: unknown; content?: unknown; isError?: boolean; _meta?: unknown };
 
 export type ErrorCard = { kind: "error"; code: string; message: string; hint: string };
-export type DecisionRow = { id: string; title: string; typeLabel: string; standing: string; snippet: string; studioUrl: string };
-export type DecisionsCard = { kind: "decisions"; mode: "open" | "find"; query: string; decisions: DecisionRow[]; total: number; studioUrl: string };
-export type DecisionLink = { rel: string; label: string; id: string; title: string; studioUrl: string };
+export type Person = { actor: string; at: string };
+/** `proposedBy` is set only on proposals in a list that asked for them (open_decisions); search rows have none. */
+export type DecisionRow = { id: string; title: string; typeLabel: string; standing: string; snippet: string; proposedBy: Person | null; studioUrl: string };
+/** `canDecide`: this host can decide on a card and the member may accept or reject proposals. */
+export type DecisionsCard = { kind: "decisions"; mode: "open" | "find"; query: string; decisions: DecisionRow[]; total: number; canDecide: boolean; studioUrl: string };
+/** `rel` and `direction` say which relation it is; `label` is its words, for display only. `standing` and `status` are
+ * the linked document's, so a relation row can say whether it still holds. */
+export type DecisionLink = { rel: string; direction: "outgoing" | "backlink"; label: string; id: string; title: string; standing: string; status: string; studioUrl: string };
+export type DecisionReceipt = { id: string; action: string; actor: string; at: string; channel: string; note: string };
 export type DecisionCard = {
   kind: "decision";
   document: { id: string; title: string; typeLabel: string; standing: string; rationale: string; appliesTo: string[]; body: string; status: string; studioUrl: string };
   links: DecisionLink[];
+  receipts: DecisionReceipt[];
+  proposedBy: Person | null;
   revision: string;
   canDecide: boolean;
 };
@@ -73,6 +81,7 @@ export function distinctStage(state: string, stage: string): string;
 export function threadCard(data: unknown): ThreadCard;
 export function threadsCard(data: unknown): ThreadsCard;
 export function whyText(item: unknown): string;
+export function inlineText(value: unknown): string;
 export function guidanceCard(data: unknown): GuidanceCard;
 export function cardKind(result: ToolResultLike | null | undefined, tool: string): string;
 export function isFullLayout(hostContext: unknown, entrypoint: boolean, chatgpt: boolean): boolean;
@@ -86,7 +95,47 @@ export type ActionOutcome = { done: boolean; message: string; retry: boolean; re
 export function answerOutcome(result: ToolResultLike): ActionOutcome;
 export function hostRefused(): ToolResultLike;
 export function toolCancelled(studioUrl?: string): ToolResultLike;
-export function decisionLabel(document: DecisionCard["document"]): string;
+export function decisionLabel(document: { status: string; standing: string }): string;
+/** A list row's meta line: its text, what a screen reader says for it, and the person it names (for their avatar). */
+export function rowMeta(row: DecisionRow, canDecide: boolean, locale?: string, now?: Date): { text: string; name: string; person: Person | null };
+export function shortDate(at: string, locale?: string, now?: Date): string;
+/** `verb` is the fact label and the screen reader's lead ("Proposed"); `channel` names a decision made on a card. */
+export type PersonChip = { verb: string; actor: string; date: string; channel: string };
+type ByAction<T> = Record<"accept" | "reject", T>;
+export const CARD_WORDS: {
+  standsBehind: Record<"proposed" | "accept" | "reject" | "retire", string>;
+  personName: (verb: string, actor: string, date: string) => string;
+  note: string;
+  more: (count: number) => string;
+  moreName: (count: number) => string;
+  awaitingYourDecision: string;
+  awaitingYourDecisionBy: (actor: string) => string;
+  appliesTo: string;
+  allDecisions: string;
+  why: string;
+  relations: string;
+  activity: string;
+  loading: string;
+  deciding: ByAction<string>;
+  decided: ByAction<string>;
+  refused: string;
+  unreachable: string;
+  unreachableOrStudio: string;
+  chatCantRun: string;
+  nothingDecided: string;
+  changed: string;
+};
+export function personChip(card: DecisionCard, locale?: string, now?: Date): PersonChip | null;
+export function replacedBy(card: DecisionCard): DecisionLink | null;
+export function meaningLink(card: DecisionCard): DecisionLink | null;
+export function decisionNote(card: DecisionCard): string;
+export function inlineChips(card: DecisionCard, locale?: string, now?: Date): { person: PersonChip | null; link: DecisionLink | null; more: number };
+export function relationGroups(links: DecisionLink[]): { key: string; label: string; links: DecisionLink[] }[];
+export type DecisionFact =
+  | { kind: "person"; label: string; person: PersonChip }
+  | { kind: "link"; label: string; link: DecisionLink }
+  | { kind: "tags"; label: string; tags: string[] };
+export function decisionFacts(card: DecisionCard, locale?: string, now?: Date): DecisionFact[];
 export function decideOutcome(result: ToolResultLike, studioUrl?: string): ActionOutcome;
 export function rereadOutcome(outcome: ActionOutcome, card: Card): ActionOutcome;
 export type DecideOperation = { action: "accept" | "reject"; id: string };

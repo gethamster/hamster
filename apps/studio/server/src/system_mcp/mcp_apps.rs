@@ -292,8 +292,8 @@ pub fn decided(outcome: crate::error::AppResult<Value>, studio_url: &str) -> Val
     let (status, message) = tools::failure(error);
     let code = tools::code(status);
     let recovery = match code {
-        "forbidden" => "You need approve permission on this project to decide.",
-        "not_found" | "conflict" => "It was already decided or changed.",
+        "forbidden" => "You need approve permission to decide.",
+        "not_found" | "conflict" => "Already decided or changed.",
         "unavailable" | "internal" => "Nothing was decided. Try again.",
         _ => "Studio couldn't record that. Decide in Studio.",
     };
@@ -342,6 +342,8 @@ impl Kind {
             let mut properties = json!({
                 "id": string(), "path": string(), "type": nullable("string"),
                 "title": nullable("string"), "standing": standing(), "snippet": string(),
+                "rationale": nullable("string"),
+                "proposedBy": {"type":["object","null"],"description":"Only on proposals from open_decisions: who published the current content"},
                 "studioUrl": string(),
             });
             if extra.contains(&"score") {
@@ -368,8 +370,15 @@ impl Kind {
                     "decisions": {"type":"array","items":summary(&[]),"description":"Sorted for display"},
                     "studioUrl": page(),
                     "untrusted": strings(),
+                    "canDecide": {"type":"boolean","description":"Whether the person may decide proposals on their cards here"},
                 }),
-                &["revision", "decisions", "studioUrl", "untrusted"],
+                &[
+                    "revision",
+                    "decisions",
+                    "studioUrl",
+                    "untrusted",
+                    "canDecide",
+                ],
             ),
             Kind::Decision => object(
                 json!({
@@ -389,6 +398,8 @@ impl Kind {
                     ),
                     "untrusted": strings(),
                     "canDecide": {"type":"boolean","description":"Whether the person may accept or reject it on this card"},
+                    "receipts": {"type":"array","description":"The people's decisions on this document, newest first"},
+                    "proposedBy": {"type":["object","null"],"description":"Who published a proposal's current content"},
                 }),
                 &["revision", "document", "links", "untrusted"],
             ),
@@ -800,7 +811,8 @@ impl Card {
 impl Translated {
     /// The path call's successful structured result as the card's result, with the card's
     /// kind and title in widget-only `_meta`. `origin` is Studio's, without a trailing slash.
-    /// A decision card also says whether the person may decide it on the card.
+    /// A decision card, and a decision list for its proposal rows, also says whether the
+    /// person may decide on the card.
     pub fn card(
         self,
         card: Card,
@@ -828,10 +840,10 @@ impl Translated {
                 });
                 let total = decisions.len();
                 decisions.truncate(OPEN_LIMIT);
-                json!({"revision": content["revision"], "total": total, "decisions": decisions, "studioUrl": page, "untrusted": ["decisions"]})
+                json!({"revision": content["revision"], "total": total, "decisions": decisions, "studioUrl": page, "untrusted": ["decisions"], "canDecide": can_decide})
             }
             Shape::Find { query } => {
-                json!({"revision": content["revision"], "query": query, "decisions": list(content["results"].take()), "studioUrl": page, "untrusted": ["decisions"]})
+                json!({"revision": content["revision"], "query": query, "decisions": list(content["results"].take()), "studioUrl": page, "untrusted": ["decisions"], "canDecide": can_decide})
             }
             Shape::Threads => {
                 json!({"threads": list(content), "studioUrl": page, "untrusted": ["threads"]})

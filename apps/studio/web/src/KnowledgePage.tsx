@@ -4,7 +4,7 @@ import { request, post, operationId } from "./api";
 import { ListPanel } from "./components/ListPanel";
 import { SearchInput } from "./components/SearchInput";
 import { Button } from "./components/ui/button";
-import { knowledgeRoute, knowledgeHash, standingLabel, knowledgeListPaths, mergeKnowledgeResults } from "./knowledge.mjs";
+import { knowledgeRoute, knowledgeHash, standingLabel, knowledgeListPaths, mergeKnowledgeResults, STANDING_GROUPS } from "./knowledge.mjs";
 import { Grid2X2, History, Plus, Table2, X } from "lucide-react";
 import { VocabularyChanges } from "./VocabularyChanges";
 import { ListDisplay } from "./components/ListDisplay";
@@ -25,7 +25,7 @@ function kindMatches(item: Summary, kinds: string[]) {
   return kinds.includes(item.type === "term" ? "vocabulary" : "other");
 }
 
-const standings = [["", "All"], ["accepted", "Accepted guidance"], ["proposed", "Proposals"], ["historical", "Historical"], ["reference", "Reference"]];
+const standings = [["", "All"], ...STANDING_GROUPS];
 
 /** Browse canonical OKF documents and open their content in the shared panels. */
 export function KnowledgePage({ orgId }: { orgId?: string }) {
