@@ -731,3 +731,13 @@ cohort's per-tenant Knowledge storage and Vertex/broker setup without replacing
 requires the exact release ID, workflow run, all three derived test tenant IDs,
 and an unexpired cohort before merging this private setup. Use the
 `release_tenant_setup.py` schema; credentials stay in the private workflow file.
+
+The publication worker can select the public R2 origin with the operator variable
+`SYSTEM_RELEASE_ORIGIN=https://dl.tryhamster.dev`. Set `SYSTEM_R2_SECRET_PROJECT`
+and `SYSTEM_R2_SECRET_NAME` to the dedicated writer's Secret Manager reference;
+credential bytes are resolved only inside the publisher process. The workflow
+installs the pinned storage client and gives multipart uploads a private journal.
+Private qualification evidence and mutation locks keep their configured GCS
+locations. Enable this origin only after the signed public readers and retained
+objects have passed cutover verification; the setting does not select or promote
+a release track.
