@@ -3,7 +3,8 @@
 
 The operator pins a controller receipt's SHA256 in the assembly inputs. This
 command verifies that receipt, its accepted source and required checks, then
-copies or extracts the measured output. It never invokes a compiler.
+copies or extracts the measured output for Linux AMD64, Linux ARM64, or macOS
+ARM64. It verifies native executable headers and never invokes a compiler.
 """
 import argparse
 import importlib.util
@@ -11,6 +12,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import struct
 import tarfile
 import tempfile
 
@@ -19,6 +21,42 @@ producer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(producer)
 MAX_ARTIFACT = 2 * 1024**3
 MAX_EXPANDED = 4 * 1024**3
+PLATFORMS = {
+    ('linux', 'x86_64'): 'linux/amd64',
+    ('linux', 'arm64'): 'linux/arm64',
+    ('darwin', 'arm64'): 'darwin/arm64',
+}
+
+
+def record_payload(plan, name, root, receipt_path, inputs):
+    if plan['platform'] == producer.PLATFORM:
+        return producer.record_payload(plan, name, root, receipt_path, inputs)
+    platform = plan['platform']
+    binaries = []
+    for path in producer.files(root):
+        with path.open('rb') as stream:
+            header = stream.read(20)
+        if header[:4] == b'\x7fELF':
+            producer.require(platform == {'os': 'linux', 'architecture': 'arm64'}
+                             and len(header) == 20 and header[4:6] == b'\x02\x01'
+                             and struct.unpack('<H', header[18:20])[0] == 183,
+                             'Component contains a foreign ELF executable')
+            binaries.append(path.relative_to(root).as_posix())
+        elif header[:4] == b'\xcf\xfa\xed\xfe':
+            producer.require(platform == {'os': 'darwin', 'architecture': 'arm64'}
+                             and len(header) >= 8 and struct.unpack('<I', header[4:8])[0] == 0x100000C,
+                             'Component contains a foreign Mach-O executable')
+            binaries.append(path.relative_to(root).as_posix())
+        else:
+            producer.require(header[:4] not in (b'\xfe\xed\xfa\xcf', b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca')
+                             and header[:2] != b'MZ', 'Component contains a foreign executable')
+    producer.require(binaries, 'Component contains no measured native executable')
+    receipt = {'schemaVersion': 1, 'artifact': name, 'platform': platform,
+               'sourceCommit': plan['components'][name]['sourceCommit'],
+               'inputs': [{key: value for key, value in row.items() if key != 'path'} for row in inputs],
+               'files': producer.inventory(root), 'executables': binaries}
+    producer.put(receipt_path, receipt)
+    return receipt
 
 
 def regular(path, limit):
@@ -57,9 +95,10 @@ def import_component(plan, name, receipt_path, receipt_sha256, artifact_director
     receipt = json.loads(receipt_path.read_bytes())
     build, result = receipt['build'], receipt['result']
     source, configuration = build['source'], build['configuration']
-    producer.require(plan['platform'] == producer.PLATFORM and name in plan['components']
+    platform = PLATFORMS.get((plan['platform'].get('os'), plan['platform'].get('architecture')))
+    producer.require(platform is not None and name in plan['components']
                      and build['schema_version'] == 1 and build['state'] == 'succeeded'
-                     and configuration['platform'] == 'linux/amd64'
+                     and configuration['platform'] == platform
                      and source['commit_sha'] == plan['components'][name]['sourceCommit']
                      and producer.COMMIT.fullmatch(source['tree_sha'])
                      and result['outcome']['status'] == 'succeeded', 'Managed build does not match assembly inputs')
@@ -102,7 +141,7 @@ def import_component(plan, name, receipt_path, receipt_sha256, artifact_director
             shutil.copyfile(measured('LICENSE'), root / 'LICENSE')
         producer.require((root / 'LICENSE').is_file(), 'Component license is missing')
         provenance = Path(temporary) / 'provenance.json'
-        producer.record_payload(plan, name, root, provenance, inputs)
+        record_payload(plan, name, root, provenance, inputs)
         root.rename(output)
         provenance.rename(output.with_suffix('.provenance.json'))
     return output
