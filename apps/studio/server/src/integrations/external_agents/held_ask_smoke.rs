@@ -56,6 +56,29 @@ async fn member(state: &AppState) -> anyhow::Result<Grant> {
     Ok(grant)
 }
 
+/// The same member's live MCP connection to a second project in their organization.
+async fn second_project(state: &AppState, first: &Grant) -> anyhow::Result<Grant> {
+    let project = Uuid::new_v4();
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug,backend_tenant_id,backend_project_id) VALUES($1,$2,'Elsewhere','elsewhere','tenant','profile')")
+        .bind(project)
+        .bind(first.org_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(project).bind(first.org_id).bind(first.actor_id).execute(&mut *tx).await?;
+    let grant = Grant {
+        id: Uuid::new_v4(),
+        project_id: project,
+        client_id: "other".into(),
+        ..*first
+    };
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Held ask elsewhere',$5,now()+interval '1 hour')")
+        .bind(grant.id).bind(grant.actor_id).bind(grant.org_id).bind(project).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(grant)
+}
+
 /// One held ask; returns the result, how long it took and the progress messages sent.
 async fn ask(
     state: &AppState,
@@ -218,6 +241,13 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(result["status"], "failed", "{result}");
     assert_eq!(result["error"]["reason"], "session_ended");
     assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+
+    // A key belongs to its connection, and a connection reaches one project: the same key
+    // from the member's connection to another project starts that project's own ask.
+    let elsewhere = second_project(&state, &grant).await?;
+    let (result, _, _) = ask(&state, &elsewhere, "held-answer", Duration::from_millis(300)).await?;
+    assert_eq!(result["status"], "working", "{result}");
+    assert_ne!(result["invocationId"], json!(invocation.to_string()));
     server.abort();
     Ok(())
 }
