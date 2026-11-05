@@ -39,6 +39,8 @@ use uuid::Uuid;
 
 /// How many trials one project may request an hour.
 pub const TRIALS_PER_HOUR: i64 = 10;
+/// How many times a trial may be claimed (the first time and after expired leases).
+pub const MAX_ATTEMPTS: i32 = 3;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -141,6 +143,7 @@ pub(crate) async fn start(state: &AppState, input: TrialRequest) -> AppResult<Va
             .find(|source| source.binding.repository_id == id),
     }
     .ok_or_else(|| AppError::Invalid("Choose one of the project's linked repositories.".into()))?;
+    expire_stale(pool, project).await?;
     let recent: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM project_snapshot_trials WHERE project_id=$1 AND requested_at > now() - interval '1 hour'",
     )
@@ -220,6 +223,29 @@ pub(crate) async fn require_passed_upload(
     if passed { Ok(()) } else { Err(refused()) }
 }
 
+/// Fail this project's trials that no builder will finish, so they stop
+/// blocking new ones: requested for over an hour (no builder claimed them), or
+/// building past their lease with no attempts left or for many leases.
+async fn expire_stale(pool: &sqlx::PgPool, project: Uuid) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE project_snapshot_trials SET status='failed',finished_at=now(),
+           log_tail=CASE WHEN status='requested'
+             THEN 'Expired: no snapshot builder claimed this trial within an hour.'
+             ELSE 'Expired: the snapshot builder did not record a result before its lease ended.' END
+         WHERE project_id=$1 AND (
+           (status='requested' AND requested_at < now() - interval '1 hour')
+           OR (status='building' AND (
+             (attempts >= $3 AND started_at < now() - make_interval(mins => $2))
+             OR started_at < now() - make_interval(mins => $2 * $3))))",
+    )
+    .bind(project)
+    .bind(BUILD_LEASE_MINUTES)
+    .bind(MAX_ATTEMPTS)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// Read a trial of `project`; returns `{"trial": {...}}`.
 pub(crate) async fn get(state: &AppState, project: Uuid, id: Uuid) -> AppResult<Value> {
     let pool = &state.pool;
@@ -241,14 +267,15 @@ pub async fn claim(pool: &sqlx::PgPool, input: &ClaimRequest) -> AppResult<Value
     let row: Option<Value> = sqlx::query_scalar(
         "WITH c AS (SELECT id FROM project_snapshot_trials
                WHERE runtime = ANY($1) AND (status='requested'
-                 OR (status='building' AND started_at < now() - make_interval(mins => $2)))
+                 OR (status='building' AND attempts < $3 AND started_at < now() - make_interval(mins => $2)))
                ORDER BY requested_at LIMIT 1 FOR UPDATE SKIP LOCKED),
-         t AS (UPDATE project_snapshot_trials s SET status='building',started_at=now(),finished_at=NULL,log_tail=NULL
+         t AS (UPDATE project_snapshot_trials s SET status='building',started_at=now(),finished_at=NULL,log_tail=NULL,attempts=s.attempts+1
                FROM c WHERE s.id=c.id RETURNING s.*)
          SELECT to_jsonb(t) FROM t",
     )
     .bind(input.names())
     .bind(BUILD_LEASE_MINUTES)
+    .bind(MAX_ATTEMPTS)
     .fetch_optional(pool)
     .await?;
     let Some(row) = row else {
@@ -291,6 +318,10 @@ pub struct TrialRecord {
     pub recipe_sha256: Option<String>,
     #[serde(default)]
     pub sources: Option<Vec<SourceRecord>>,
+    /// The `startedAt` the claim returned. When given, only that claim may record,
+    /// so a slow first builder cannot overwrite a later claim's result.
+    #[serde(default)]
+    pub claimed_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -317,13 +348,19 @@ pub async fn record(pool: &sqlx::PgPool, id: Uuid, input: &TrialRecord) -> AppRe
     };
     let row: Option<Value> = sqlx::query_scalar(&format!(
         "WITH t AS (UPDATE project_snapshot_trials SET status=$2,log_tail=$3,recipe_sha256=COALESCE(recipe_sha256,$4),sources=$5,finished_at=now()
-         WHERE id=$1 AND status='building' RETURNING {COLUMNS}) SELECT to_jsonb(t) FROM t"
+         WHERE id=$1 AND status='building' AND ($6::timestamptz IS NULL OR started_at=$6) RETURNING {COLUMNS}) SELECT to_jsonb(t) FROM t"
     ))
     .bind(id)
     .bind(status)
-    .bind(input.log_tail.as_deref().map(tail))
+    .bind(
+        input
+            .log_tail
+            .as_deref()
+            .map(|log| tail(&crate::log_redact::redact(log)).to_owned()),
+    )
     .bind(&input.recipe_sha256)
     .bind(&sources)
+    .bind(input.claimed_at)
     .fetch_optional(pool)
     .await?;
     row.map(|row| view(&row))
@@ -484,12 +521,15 @@ pub(crate) async fn thread_operation(
     actor: Uuid,
     args: &Value,
 ) -> AppResult<Value> {
-    let project: Uuid = sqlx::query_scalar("SELECT project_id FROM team_work WHERE thread_id=$1")
-        .bind(thread)
-        .fetch_one(&state.pool)
-        .await?;
+    let (project, org): (Uuid, Uuid) =
+        sqlx::query_as("SELECT project_id,org_id FROM team_work WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_one(&state.pool)
+            .await?;
     match args["operation"].as_str() {
         Some("start") => {
+            // The thread's member needs the same project permission as the member route.
+            state.authz.check(actor, org, project, "approve").await?;
             let mut tx = state.pool.begin().await?;
             let (repositories, _) =
                 crate::source::thread_repositories(&mut tx, thread, actor).await?;

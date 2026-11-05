@@ -35,12 +35,14 @@ RUN cd /tmp/deps \
  && cp -R /sandbox/.cache/. /usr/local/share/system-minion/seed/.cache/ && rm -rf /sandbox/.cache \
  && chown -R 1000:1000 /usr/local/share/system-minion/seed/.cache && rm -rf /tmp/deps
 
-# The environment coding sessions and validation commands receive. uv never
-# downloads another Python; UV_LINK_MODE=copy because the cache and the clone
-# are on different filesystems.
-RUN mkdir -p /etc/system \
- && printf '%s\n' UV_CACHE_DIR=/sandbox/.cache/uv UV_PYTHON_INSTALL_DIR=/usr/local/share/uv/python \
-      UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy >> /etc/system/sandbox.env
+# The environment coding sessions and validation commands receive. sandbox.env
+# takes only cache and toolchain locations, so uv's other settings are in its
+# system configuration: it finds the installed Python, never downloads another,
+# and copies (the cache and the clone are on different filesystems).
+RUN mkdir -p /etc/system /etc/uv \
+ && printf '%s\n' 'python-install-dir = "/usr/local/share/uv/python"' \
+      'python-downloads = "never"' 'link-mode = "copy"' >> /etc/uv/uv.toml \
+ && printf '%s\n' UV_CACHE_DIR=/sandbox/.cache/uv >> /etc/system/sandbox.env
 
 # Offline proof, run by the builder in this repository's checkout with the network
 # off: install from the cache, compile every module, import the package.

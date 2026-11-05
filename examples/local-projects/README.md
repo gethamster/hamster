@@ -102,10 +102,14 @@ Rules:
   their own `HOME`, so variables the tools need go in `/etc/system/sandbox.env`:
   `KEY=VALUE` lines, `#` comments and blank lines, values taken literally. Keys
   match `[A-Z_][A-Z0-9_]*`. The agent applies them before its own variables and
-  ignores keys it sets or that change loading, proxies, trust or credentials
-  (`PATH`, `HOME`, `LD_*`, `*_PROXY`, `SSL_CERT_*`, `GIT_*`, `GITHUB_*` and
-  others). A file over 64 KiB or 128 entries is ignored. Cache locations such as
-  `CARGO_HOME`, `GOMODCACHE`, `GRADLE_USER_HOME` or `PIP_CACHE_DIR` belong here.
+  accepts only cache and toolchain locations: `CARGO_HOME`, `RUSTUP_HOME`,
+  `CARGO_NET_GIT_FETCH_WITH_CLI` (`true` or `false`), `GOMODCACHE`, `GOPATH`,
+  `GOCACHE`, `PIP_CACHE_DIR`, `UV_CACHE_DIR`, `NPM_CONFIG_CACHE` (or
+  `npm_config_cache`), `YARN_CACHE_FOLDER`, `PNPM_STORE_DIR`, `GRADLE_USER_HOME`,
+  `BUNDLE_PATH`, `GEM_HOME`, `DENO_DIR`, `COMPOSER_CACHE_DIR` and `NUGET_PACKAGES`.
+  Path values must be absolute. It refuses every other key, such as `PATH`,
+  `NODE_OPTIONS`, `RUSTC_WRAPPER` or `NPM_CONFIG_REGISTRY`, and logs a warning.
+  A file over 64 KiB or 128 entries is ignored.
 - Copy the lockfiles and manifests and fill the caches first. Copy only the files
   that step needs: the builder fingerprints the base image, the recipe and the
   files the recipe copies, so a code-only commit needs no rebuild while a
