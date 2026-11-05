@@ -159,6 +159,82 @@ fn managed_harness_command(
     Ok(managed)
 }
 
+/// Standard OTLP trace export settings a coding process may take from the agent's
+/// own environment. The agent never invents an endpoint or adds a credential.
+const OTLP_EXPORT: &[&str] = &[
+    "OTEL_EXPORTER_OTLP_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_PROTOCOL",
+    "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL",
+    "OTEL_EXPORTER_OTLP_HEADERS",
+    "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+];
+
+/// Trace export for a coding process, tagged with its Studio thread and coding
+/// attempt so the harness's spans group with the thread's work. Empty unless the
+/// agent's environment (`vars`, normally `std::env::vars()`) names an OTLP
+/// endpoint, such as the one OpenShell's agent trace relay injects.
+fn trace_context(
+    harness: Harness,
+    thread: uuid::Uuid,
+    attempt: &str,
+    vars: impl IntoIterator<Item = (String, String)>,
+) -> Vec<(String, String)> {
+    let agent: std::collections::BTreeMap<String, String> = vars
+        .into_iter()
+        .filter(|(key, value)| {
+            !value.is_empty()
+                && (OTLP_EXPORT.contains(&key.as_str()) || key == "OTEL_RESOURCE_ATTRIBUTES")
+        })
+        .collect();
+    let base = agent.get("OTEL_EXPORTER_OTLP_ENDPOINT");
+    let traces = agent.get("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT");
+    if base.is_none() && traces.is_none() {
+        return Vec::new();
+    }
+    let mut env: Vec<(String, String)> = OTLP_EXPORT
+        .iter()
+        .filter_map(|key| Some(((*key).to_owned(), agent.get(*key)?.clone())))
+        .collect();
+    // A UUID and a `valid_id` contain only baggage-safe characters; no escaping.
+    let context = format!("verdict.thread.id={thread},verdict.run.id={attempt}");
+    let attributes = match agent.get("OTEL_RESOURCE_ATTRIBUTES") {
+        Some(existing) => format!("{existing},{context}"),
+        None => context,
+    };
+    env.push(("OTEL_RESOURCE_ATTRIBUTES".into(), attributes));
+    env.push(("OSS_VERDICT_TRACE_THREAD".into(), thread.to_string()));
+    if harness == Harness::Claude {
+        // Claude Code exports only when enabled; send traces, not metrics or logs.
+        for (key, value) in [
+            ("CLAUDE_CODE_ENABLE_TELEMETRY", "1"),
+            ("CLAUDE_CODE_ENHANCED_TELEMETRY_BETA", "1"),
+            ("OTEL_TRACES_EXPORTER", "otlp"),
+            ("OTEL_METRICS_EXPORTER", "none"),
+            ("OTEL_LOGS_EXPORTER", "none"),
+        ] {
+            env.push((key.into(), value.into()));
+        }
+        let protocol = agent
+            .get("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL")
+            .or(agent.get("OTEL_EXPORTER_OTLP_PROTOCOL"));
+        if protocol.is_none() {
+            env.push(("OTEL_EXPORTER_OTLP_PROTOCOL".into(), "http/json".into()));
+        }
+        // OTLP/HTTP appends the signal path to a base endpoint; gRPC uses it as is.
+        if let Some(base) = base
+            && traces.is_none()
+            && protocol.is_none_or(|protocol| protocol != "grpc")
+        {
+            env.push((
+                "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT".into(),
+                format!("{}/v1/traces", base.trim_end_matches('/')),
+            ));
+        }
+    }
+    env
+}
+
 fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -321,21 +397,34 @@ impl Supervisor {
 
     fn command(
         &self,
-        harness: Harness,
-        session: Option<&str>,
+        attempt: &Attempt,
         resume: bool,
         text: &str,
     ) -> anyhow::Result<tokio::process::Command> {
+        let thread = crate::minion::binding()
+            .ok()
+            .flatten()
+            .and_then(|binding| binding.thread_id);
+        let trace = thread.map_or_else(Vec::new, |thread| {
+            trace_context(
+                attempt.harness,
+                thread,
+                &attempt.attempt_id,
+                std::env::vars(),
+            )
+        });
         self.command_with(
-            harness,
-            session,
+            attempt.harness,
+            attempt.native_session_id.as_deref(),
             resume,
             text,
             crate::sandbox_env::snapshot(),
+            &trace,
         )
     }
 
-    /// The coding process: the snapshot's environment, then the agent's own.
+    /// The coding process: the snapshot's environment, then the agent's own, then
+    /// the trace context from [`trace_context`].
     fn command_with(
         &self,
         harness: Harness,
@@ -343,6 +432,7 @@ impl Supervisor {
         resume: bool,
         text: &str,
         snapshot: &[(String, String)],
+        trace: &[(String, String)],
     ) -> anyhow::Result<tokio::process::Command> {
         let mut command;
         match harness {
@@ -440,6 +530,7 @@ impl Supervisor {
                 command.env(key, value);
             }
         }
+        command.envs(trace.iter().map(|(key, value)| (key, value)));
         Ok(command)
     }
 
@@ -460,12 +551,7 @@ impl Supervisor {
             self.write(&path, &turn)?;
             return Ok(turn);
         }
-        let mut command = self.command(
-            attempt.harness,
-            attempt.native_session_id.as_deref(),
-            turn > 1,
-            text,
-        )?;
+        let mut command = self.command(attempt, turn > 1, text)?;
         let helper_command_id = if crate::minion::active()
             && std::env::var("SYSTEM_AGENT_SANDBOX_RUNTIME").as_deref() == Ok("standard")
         {
@@ -1003,6 +1089,7 @@ mod tests {
     }
 
     use super::*;
+    use std::collections::BTreeMap;
     use std::os::unix::fs::PermissionsExt;
 
     fn harness(dir: &Path, name: &str, body: &str) {
@@ -1128,7 +1215,7 @@ mod tests {
         .unwrap();
         let snapshot = crate::sandbox_env::load(&file);
         let command = s
-            .command_with(Harness::Codex, None, false, "task", &snapshot)
+            .command_with(Harness::Codex, None, false, "task", &snapshot, &[])
             .unwrap();
         let env: std::collections::BTreeMap<_, _> = command
             .as_std()
@@ -1148,6 +1235,129 @@ mod tests {
                 .get_envs()
                 .any(|(k, v)| k == "CARGO_HOME"
                     && v == Some(std::ffi::OsStr::new("/sandbox/.cargo")))
+        );
+    }
+
+    const THREAD: &str = "6f1c2a4e-0b7d-4c55-9a3e-2d8f1b6c7e90";
+    const ATTEMPT: &str = "att-0123456789abcdef";
+
+    /// The variables the coding process gets beyond its usual environment when the
+    /// agent's own environment is `agent`.
+    fn trace_env(harness: Harness, agent: &[(&str, &str)]) -> BTreeMap<String, String> {
+        let env = |trace: &[(String, String)]| -> BTreeMap<String, String> {
+            let dir = tempfile::tempdir().unwrap();
+            let app = dir.path().join("app");
+            std::fs::create_dir_all(&app).unwrap();
+            let s = Supervisor::at(&dir.path().join("coding"), &app, 3);
+            let command = s
+                .command_with(harness, Some("session-1"), false, "task", &[], trace)
+                .unwrap();
+            command
+                .as_std()
+                .get_envs()
+                .filter(|(key, _)| *key != "HOME" && *key != "CODEX_HOME")
+                .map(|(key, value)| {
+                    let text = |s: &std::ffi::OsStr| s.to_str().unwrap().to_owned();
+                    (text(key), value.map(text).unwrap_or_default())
+                })
+                .collect()
+        };
+        let usual = env(&[]);
+        let agent = agent.iter().map(|(k, v)| (k.to_string(), v.to_string()));
+        let trace = trace_context(harness, THREAD.parse().unwrap(), ATTEMPT, agent);
+        env(&trace)
+            .into_iter()
+            .filter(|(key, value)| usual.get(key) != Some(value))
+            .collect()
+    }
+
+    fn vars(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn coding_process_environment_is_unchanged_without_an_agent_otlp_endpoint() {
+        let agent = [
+            ("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
+            ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"),
+            ("OTEL_EXPORTER_OTLP_HEADERS", "authorization=Bearer%20x"),
+            ("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment=staging"),
+        ];
+        for harness in [Harness::Claude, Harness::Codex, Harness::Cursor] {
+            assert!(trace_env(harness, &agent).is_empty(), "{harness:?}");
+            assert!(trace_env(harness, &[]).is_empty(), "{harness:?}");
+        }
+    }
+
+    #[test]
+    fn claude_exports_traces_to_the_agents_endpoint_tagged_with_the_thread() {
+        let agent = [
+            ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://192.0.0.8:4318/"),
+            ("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment=staging"),
+            ("OTEL_SERVICE_NAME", "system-agent"),
+        ];
+        assert_eq!(
+            trace_env(Harness::Claude, &agent),
+            vars(&[
+                ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://192.0.0.8:4318/"),
+                (
+                    "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+                    "http://192.0.0.8:4318/v1/traces"
+                ),
+                ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json"),
+                (
+                    "OTEL_RESOURCE_ATTRIBUTES",
+                    "deployment.environment=staging,verdict.thread.id=6f1c2a4e-0b7d-4c55-9a3e-2d8f1b6c7e90,verdict.run.id=att-0123456789abcdef"
+                ),
+                ("OSS_VERDICT_TRACE_THREAD", THREAD),
+                ("CLAUDE_CODE_ENABLE_TELEMETRY", "1"),
+                ("CLAUDE_CODE_ENHANCED_TELEMETRY_BETA", "1"),
+                ("OTEL_TRACES_EXPORTER", "otlp"),
+                ("OTEL_METRICS_EXPORTER", "none"),
+                ("OTEL_LOGS_EXPORTER", "none"),
+            ])
+        );
+        // A protocol the agent was given is kept, and gRPC gets no HTTP signal path.
+        let grpc = trace_env(
+            Harness::Claude,
+            &[
+                ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector:4317"),
+                ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"),
+            ],
+        );
+        assert_eq!(grpc["OTEL_EXPORTER_OTLP_PROTOCOL"], "grpc");
+        assert!(!grpc.contains_key("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"));
+    }
+
+    #[test]
+    fn codex_gets_only_the_agents_otlp_settings_and_the_thread_context() {
+        let agent = [
+            (
+                "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+                "https://otel.example/v1/traces",
+            ),
+            ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"),
+            ("OTEL_EXPORTER_OTLP_HEADERS", "authorization=Bearer%20x"),
+            ("OTEL_SERVICE_NAME", "system-agent"),
+        ];
+        assert_eq!(
+            trace_env(Harness::Codex, &agent),
+            vars(&[
+                (
+                    "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+                    "https://otel.example/v1/traces"
+                ),
+                ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"),
+                ("OTEL_EXPORTER_OTLP_HEADERS", "authorization=Bearer%20x"),
+                (
+                    "OTEL_RESOURCE_ATTRIBUTES",
+                    "verdict.thread.id=6f1c2a4e-0b7d-4c55-9a3e-2d8f1b6c7e90,verdict.run.id=att-0123456789abcdef"
+                ),
+                ("OSS_VERDICT_TRACE_THREAD", THREAD),
+            ])
         );
     }
 
