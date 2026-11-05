@@ -28,9 +28,6 @@ use uuid::Uuid;
 
 /// Delegation operation IDs of recipe threads: `snapshot-recipe:<repository>:<operation>`.
 const OPERATION_PREFIX: &str = "snapshot-recipe:";
-/// The longest Dockerfile attached to a request; the scope holds it, and a scope
-/// request is at most 12,000 characters.
-pub(crate) const MAX_ATTACHED_BYTES: usize = 10 * 1024;
 const RECIPE_PATH: &str = ".system/sandbox.Dockerfile";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -84,12 +81,8 @@ pub(crate) fn request(
     );
     let attached = |recipe: Option<&str>| -> AppResult<String> {
         let recipe = recipe.ok_or_else(|| AppError::Invalid("Attach the Dockerfile.".into()))?;
+        // Within `MAX_UPLOAD_BYTES`, so the request fits a scope.
         validate_upload(recipe)?;
-        if recipe.len() > MAX_ATTACHED_BYTES {
-            return Err(AppError::Invalid(
-                "The Dockerfile is too long to attach (10 KiB at most). Ask for a recipe written from the repository instead.".into(),
-            ));
-        }
         Ok(fence(recipe))
     };
     match kind {
@@ -294,12 +287,12 @@ mod tests {
             .1;
         assert!(add.contains(&format!("trial build {trial}")));
         assert!(request(Kind::Add, "acme/api", Some("ARG BASE\n"), None).is_err());
-        let long = "#".repeat(MAX_ATTACHED_BYTES + 1);
+        let long = "#".repeat(crate::project_recipes::MAX_UPLOAD_BYTES + 1);
         assert!(request(Kind::Convert, "acme/api", Some(&long), None).is_err());
         let (_, largest) = request(
             Kind::Convert,
             "acme/api",
-            Some(&"#".repeat(MAX_ATTACHED_BYTES)),
+            Some(&"#".repeat(crate::project_recipes::MAX_UPLOAD_BYTES)),
             None,
         )
         .unwrap();

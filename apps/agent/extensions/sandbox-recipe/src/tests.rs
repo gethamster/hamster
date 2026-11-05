@@ -55,7 +55,8 @@ fn example_recipes_pass() {
 }
 
 const GOOD: &str = "ARG BASE\nFROM ${BASE}\nCOPY Cargo.toml Cargo.lock /tmp/deps/\n\
-    RUN cargo fetch && chown -R 1000:1000 /sandbox/.cargo\n\
+    RUN cargo fetch && chown -R 1000:1000 /sandbox/.cargo \
+    && mv /sandbox/.cargo /usr/local/share/system-minion/seed/.cargo\n\
     RUN printf 'CARGO_HOME=/sandbox/.cargo\\n' >> /etc/system/sandbox.env\n\
     RUN touch /etc/system/sandbox.verify\nWORKDIR /sandbox\n";
 
@@ -108,6 +109,11 @@ fn refuses_each_contract_violation() {
             GOOD.replace("CARGO_HOME=/sandbox/.cargo", "GITHUB_TOKEN=x"),
             "sandbox-env",
         ),
+        (
+            format!("# syntax=docker/dockerfile:1\n{GOOD}"),
+            "parser-directive",
+        ),
+        (format!("# escape=`\n{GOOD}"), "parser-directive"),
     ] {
         let report = recipe_only(&recipe);
         assert!(!report.ok, "{code}: {}", human(&report));
@@ -277,4 +283,77 @@ fn a_bind_mount_from_a_named_context_reads_nothing_of_the_repository() {
         crate::context_paths(recipe),
         Some(vec!["Cargo.lock".to_owned(), "Cargo.toml".to_owned()])
     );
+}
+
+#[test]
+fn refuses_inputs_other_than_the_repository_and_earlier_stages() {
+    let run = |flags: &str| GOOD.replace("RUN cargo fetch", &format!("RUN {flags} cargo fetch"));
+    for (recipe, code) in [
+        (run("--mount=type=secret,id=npm_token"), "mount"),
+        (run("--mount=type=secret,target=/run/secrets/x"), "mount"),
+        (run("--mount=type=ssh"), "mount"),
+        (run("--mount=type=cache,target=/root/.cargo"), "mount"),
+        (run("--mount=type=cache,id=shared,target=/x"), "mount"),
+        (run("--mount=type=bind,from=alpine,target=/x"), "mount"),
+        (run("--mount=type=BIND,target=/x"), "mount"),
+        (run("--mount=source=.,target=/x"), "bind-mount"),
+        (
+            format!("{GOOD}COPY --from=busybox:latest /bin/sh /x\n"),
+            "copy-from-image",
+        ),
+        (
+            format!("{GOOD}ADD https://example.com/tool.tgz /tmp/\n"),
+            "add-remote",
+        ),
+        (
+            format!("{GOOD}ADD git@github.com:o/r.git /tmp/r\n"),
+            "add-remote",
+        ),
+    ] {
+        let report = recipe_only(&recipe);
+        assert!(
+            codes(&report, Severity::Error).contains(&code),
+            "{code}: {recipe}\n{}",
+            human(&report)
+        );
+    }
+    // An earlier stage, by name or index, the operator's GitHub token and a tmpfs.
+    let staged = GOOD.replace(
+        "ARG BASE\nFROM ${BASE}\n",
+        "ARG BASE\nFROM scratch AS gitdeps\nFROM ${BASE}\n",
+    );
+    for recipe in [
+        staged.replace(
+            "RUN cargo fetch",
+            "RUN --mount=type=bind,from=gitdeps,target=/g --mount=type=secret,id=github_token,required=true --mount=type=tmpfs,target=/t cargo fetch",
+        ),
+        format!("{staged}COPY --from=gitdeps /x /y\nCOPY --from=0 /x /z\n"),
+    ] {
+        let report = recipe_only(&recipe);
+        assert!(report.ok, "{recipe}\n{}", human(&report));
+    }
+}
+
+#[test]
+fn reads_heredocs_as_buildkit_does_and_refuses_what_it_cannot_read() {
+    // Quoted `<<` and shell arithmetic open no heredoc: the next line is an instruction.
+    for run in ["RUN echo \"<<EOF\" && echo $((1<<4))", "RUN echo '<<X'"] {
+        let report = recipe_only(&format!("{GOOD}{run}\nUSER root\n"));
+        assert!(
+            codes(&report, Severity::Error).contains(&"changes-runtime"),
+            "{run}: {}",
+            human(&report)
+        );
+    }
+    for recipe in [
+        format!("{GOOD}RUN cat <<EOF\nUSER root\n"),
+        format!("{GOOD}RUN cat <<EOF>/x\nhi\nEOF\n"),
+    ] {
+        let report = recipe_only(&recipe);
+        assert!(
+            codes(&report, Severity::Error).contains(&"heredoc"),
+            "{recipe}: {}",
+            human(&report)
+        );
+    }
 }

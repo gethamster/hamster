@@ -84,7 +84,8 @@ COPY apps/studio/server/crates/studio-identity/Cargo.toml /tmp/deps/apps/studio/
 # lockfiles. git fetches Adam (CARGO_NET_GIT_FETCH_WITH_CLI) from the `gitdeps`
 # mirrors, or with the operator's token as an HTTP header for this step only, never in
 # a URL; the step then fails if the token is anywhere in the cache. Either way cargo
-# records Adam under its github.com URL, so threads find it in the cache.
+# records Adam under its github.com URL, so threads find it in the cache. Only this
+# step mounts the secret, so the npm cache and sandbox.env steps cannot hold it.
 RUN --mount=type=secret,id=github_token \
     --mount=type=bind,from=gitdeps,target=/gitdeps \
     cd /tmp/deps \

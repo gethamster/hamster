@@ -32,6 +32,9 @@ const REQUEST_PAGE: i64 = 50;
 /// How long a claimed build may run before another owner claim may take it
 /// over, so a build whose owner restarted is never `building` forever.
 pub(crate) const BUILD_LEASE_MINUTES: i32 = 60;
+/// How long a `building` record may stay open before a member may request a new
+/// build: two leases, so a live build (or its lease takeover) is never replaced.
+const STALE_BUILD_MINUTES: i32 = 2 * BUILD_LEASE_MINUTES;
 
 /// A sandbox runtime with its own thread-minion image and snapshots.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -111,6 +114,11 @@ pub struct BuildRecord {
     /// The repositories the build used, in stage order.
     #[serde(default)]
     pub sources: Option<Vec<SourceRecord>>,
+    /// The `startedAt` the claim returned. When given, only that claim may
+    /// record, so a builder whose lease was taken over never overwrites the
+    /// later claim's result.
+    #[serde(default)]
+    pub claimed_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// The most repositories one project snapshot chains.
@@ -287,7 +295,12 @@ impl BuildRecord {
 }
 
 /// Record one build result. `ready` makes the image current; `building` and
-/// `failed` leave the current snapshot in place.
+/// `failed` leave the current snapshot in place. While another build attempt
+/// (other fingerprint or commit) is `building`, a late result of an earlier
+/// attempt is refused, so it never replaces the newer build. A result that
+/// names its claim (`claimed_at`) is recorded only while that claim is still
+/// the running build. The log tail is stored without credentials, because
+/// every project reader sees it.
 pub async fn record(pool: &sqlx::PgPool, input: &BuildRecord) -> AppResult<Value> {
     input.validate()?;
     let sources = sources_json(input.sources.as_deref())?;
@@ -305,7 +318,10 @@ pub async fn record(pool: &sqlx::PgPool, input: &BuildRecord) -> AppResult<Value
             ));
         }
     }
-    let log = input.log_tail.as_deref().map(tail);
+    let log = input
+        .log_tail
+        .as_deref()
+        .map(|log| tail(&crate::log_redact::redact(log)).to_owned());
     let trigger = input.trigger.map(BuildTrigger::as_str);
     let status = match input.status {
         RecordedStatus::Building => "building",
@@ -318,6 +334,7 @@ pub async fn record(pool: &sqlx::PgPool, input: &BuildRecord) -> AppResult<Value
                 CASE WHEN $3='ready' THEN $8 END,CASE WHEN $3='ready' THEN $9 END,CASE WHEN $3='ready' THEN $5 END,CASE WHEN $3='ready' THEN $6 END,CASE WHEN $3='ready' THEN now() END,
                 $10,CASE WHEN $3='ready' THEN $10 END
          FROM projects p WHERE p.id=$1
+          AND ($11::timestamptz IS NULL OR EXISTS(SELECT 1 FROM project_snapshots WHERE project_id=$1 AND runtime=$2))
          ON CONFLICT (project_id,runtime) DO UPDATE SET
           build_status=$3,
           build_trigger=COALESCE($4,s.build_trigger),
@@ -336,6 +353,10 @@ pub async fn record(pool: &sqlx::PgPool, input: &BuildRecord) -> AppResult<Value
           build_base_image=NULL,
           current_sources=CASE WHEN $3='ready' THEN $10 ELSE s.current_sources END,
           updated_at=now()
+         WHERE CASE WHEN $11::timestamptz IS NULL
+                THEN $3='building' OR s.build_status<>'building'
+                  OR (s.build_fingerprint,s.build_source_commit) IS NOT DISTINCT FROM ($5,$6)
+                ELSE s.build_status='building' AND s.build_started_at=$11 END
          RETURNING to_jsonb(s)",
     )
     .bind(input.project_id)
@@ -348,9 +369,21 @@ pub async fn record(pool: &sqlx::PgPool, input: &BuildRecord) -> AppResult<Value
     .bind(&input.image)
     .bind(&input.base_image)
     .bind(&sources)
+    .bind(input.claimed_at)
     .fetch_optional(pool)
     .await?;
-    row.map(view).ok_or(AppError::NotFound)
+    if let Some(row) = row {
+        return Ok(view(row));
+    }
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1)")
+        .bind(input.project_id)
+        .fetch_one(pool)
+        .await?;
+    Err(if exists {
+        AppError::Conflict("A newer snapshot build is running for this project.".into())
+    } else {
+        AppError::NotFound
+    })
 }
 
 /// No recipe. The default branches are the same for every runtime, so this
@@ -364,6 +397,22 @@ async fn record_none(pool: &sqlx::PgPool, input: &BuildRecord) -> AppResult<Valu
     let runtime = input.runtime.as_str();
     let sources = sources_json(input.sources.as_deref())?;
     let mut tx = pool.begin().await?;
+    if let Some(claimed_at) = input.claimed_at {
+        let claimed: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM project_snapshots WHERE project_id=$1 AND runtime=$2
+               AND build_status='building' AND build_started_at=$3 FOR UPDATE",
+        )
+        .bind(input.project_id)
+        .bind(runtime)
+        .bind(claimed_at)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if claimed.is_none() {
+            return Err(AppError::Conflict(
+                "A newer snapshot build is running for this project.".into(),
+            ));
+        }
+    }
     sqlx::query(
         "DELETE FROM project_snapshots WHERE project_id=$1 AND current_image IS NULL
            AND (runtime=$2 OR build_status<>'building')
@@ -380,9 +429,15 @@ async fn record_none(pool: &sqlx::PgPool, input: &BuildRecord) -> AppResult<Valu
     )
     .bind(input.project_id)
     .bind(runtime)
-    .bind(input.log_tail.as_deref().map(tail).unwrap_or(
-        "No repository's default branch has a .system/sandbox.Dockerfile, so there is no snapshot to build.",
-    ))
+    .bind(
+        input
+            .log_tail
+            .as_deref()
+            .map(|log| tail(&crate::log_redact::redact(log)).to_owned())
+            .unwrap_or_else(|| {
+                "No repository's default branch has a .system/sandbox.Dockerfile, so there is no snapshot to build.".to_owned()
+            }),
+    )
     .bind(&sources)
     .fetch_all(&mut *tx)
     .await?;
@@ -536,20 +591,15 @@ pub(crate) fn absent_runtime(runtime: &str) -> String {
 
 /// Builds requested for a runtime the owner does not report (the installation
 /// has no such runtime, or it serves no snapshots) would wait forever: they
-/// end like a project without a recipe. A record with no current snapshot is
-/// removed; one with a snapshot keeps it and shows why nothing was built.
+/// fail and show why nothing was built. A record is never removed here, so a
+/// member's request stays visible even when the owner's report briefly lacks
+/// a runtime; the member can request it again.
 async fn settle_absent(pool: &sqlx::PgPool, reported: &[&'static str]) -> AppResult<()> {
     let absent: Vec<&str> = ["standard", "docker"]
         .into_iter()
         .filter(|runtime| !reported.contains(runtime))
         .collect();
     for runtime in absent {
-        sqlx::query(
-            "DELETE FROM project_snapshots WHERE runtime=$1 AND build_status='requested' AND current_image IS NULL",
-        )
-        .bind(runtime)
-        .execute(pool)
-        .await?;
         sqlx::query(
             "UPDATE project_snapshots SET build_status='failed',build_log_tail=$2,build_finished_at=now(),updated_at=now()
              WHERE runtime=$1 AND build_status='requested'",
@@ -562,7 +612,9 @@ async fn settle_absent(pool: &sqlx::PgPool, reported: &[&'static str]) -> AppRes
     Ok(())
 }
 
-/// Queue a member's rebuild. A queued request is kept; a running build refuses.
+/// Queue a member's rebuild. A queued request is kept; a running build refuses,
+/// unless its `building` record is older than [`STALE_BUILD_MINUTES`] (its owner
+/// stopped without a result).
 pub async fn request_rebuild(
     pool: &sqlx::PgPool,
     project: Uuid,
@@ -576,11 +628,13 @@ pub async fn request_rebuild(
           build_status='requested',build_trigger='manual',build_requested_by=$3,build_requested_at=now(),
           build_fingerprint=NULL,build_source_commit=NULL,build_sources=NULL,build_image=NULL,build_base_image=NULL,build_log_tail=NULL,build_started_at=NULL,build_finished_at=NULL,updated_at=now()
          WHERE s.build_status IN ('ready','failed')
+            OR (s.build_status='building' AND s.build_started_at < now() - make_interval(mins => $4))
          RETURNING to_jsonb(s)",
     )
     .bind(project)
     .bind(runtime.as_str())
     .bind(member)
+    .bind(STALE_BUILD_MINUTES)
     .fetch_optional(pool)
     .await?;
     if let Some(row) = row {

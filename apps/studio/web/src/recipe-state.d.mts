@@ -5,7 +5,6 @@ export type LinkedRepository = { provider: string; repositoryId: string; fullNam
 export type RepositoryRecipe = Omit<LinkedRepository, "recipe" | "commit"> & { recipe: boolean; commit: string | null };
 export type Trial = { id: string; status: "requested" | "building" | "passed" | "failed"; runtime?: string; repositoryId?: string; commit?: string | null; recipeSource?: "repo" | "upload"; recipeSha256?: string; logTail?: string | null; requestedAt?: string; startedAt?: string | null; finishedAt?: string | null };
 export const MAX_RECIPE_BYTES: number;
-export const MAX_ATTACHED_BYTES: number;
 export const TRIAL_POLL_MS: number;
 export const RECIPE_PATH: string;
 export const GUIDE_URL: string;

@@ -5,9 +5,8 @@
 // pull request a member merges.
 import { relativeTime } from "./snapshot-state.mjs";
 
-export const MAX_RECIPE_BYTES = 64 * 1024;
-/** The longest Dockerfile a recipe thread request can carry. */
-export const MAX_ATTACHED_BYTES = 10 * 1024;
+/** The longest Dockerfile Studio accepts: "Add to repository" attaches it to a thread request. */
+export const MAX_RECIPE_BYTES = 10 * 1024;
 export const TRIAL_POLL_MS = 5000;
 export const RECIPE_PATH = ".system/sandbox.Dockerfile";
 export const GUIDE_URL = "https://github.com/gethamster/oss-system/blob/main/apps/agent/delivery/recipe-guide.md";
@@ -44,7 +43,7 @@ export const defaultRepository = (repositories) => (repositories.find((r) => !r.
 
 /** Read an uploaded file as UTF-8 text within the size limit, or explain why not. */
 export function decodeUpload(buffer) {
-  if (buffer.byteLength > MAX_RECIPE_BYTES) return { error: "The file is larger than 64 KiB. A recipe is a short Dockerfile." };
+  if (buffer.byteLength > MAX_RECIPE_BYTES) return { error: "The file is larger than 10 KiB. A recipe is a short Dockerfile." };
   try {
     const text = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
     return text.includes("\0") ? { error: "The file is not a text file." } : { text };
@@ -56,7 +55,7 @@ export function decodeUpload(buffer) {
 /** Why pasted text cannot be checked, or "" when it can. */
 export function uploadProblem(text) {
   if (!text.trim()) return "Paste or upload a Dockerfile.";
-  if (bytes(text) > MAX_RECIPE_BYTES) return "The Dockerfile is larger than 64 KiB.";
+  if (bytes(text) > MAX_RECIPE_BYTES) return "The Dockerfile is larger than 10 KiB.";
   if (text.includes("\0")) return "The Dockerfile must be text.";
   return "";
 }

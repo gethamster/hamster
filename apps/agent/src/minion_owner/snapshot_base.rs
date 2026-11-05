@@ -78,13 +78,58 @@ pub const CACHED: &str =
 /// The reference of a daemon image that is already the thread image: a tag of
 /// [`cache_repository`] is the image's ID hex, so it counts only when the
 /// image with that tag still has exactly that ID (a retagged or replaced image
-/// does not). `listing` is the [`CACHED`] output.
-pub fn cached(listing: &str) -> Option<String> {
+/// does not), and that ID is one the owner verified for the pin: `accepted`
+/// holds the pin and the config and manifest digests (hex) of the archive it
+/// checked (see [`Verified`]). `listing` is the [`CACHED`] output.
+pub fn cached(listing: &str, accepted: &[&str]) -> Option<String> {
     listing.lines().find_map(|line| {
         let (tag, id) = line.split_once(' ')?;
         let id = id.trim();
-        (pinned(id) == Some(tag) && id.starts_with("sha256:")).then(|| id.to_owned())
+        (pinned(id) == Some(tag) && id.starts_with("sha256:") && accepted.contains(&tag))
+            .then(|| id.to_owned())
     })
+}
+
+/// The digests the owner verified for a pinned thread image, kept in its
+/// scratch directory so a later build accepts the daemon's cached copy only
+/// when its ID is one of them.
+#[derive(Debug, Default, serde::Deserialize, serde::Serialize)]
+pub struct Verified {
+    pub config: String,
+    pub manifest: Option<String>,
+}
+
+impl Verified {
+    fn path(scratch: &Path, pin: &str) -> std::path::PathBuf {
+        scratch.join(format!("{pin}.base.json"))
+    }
+
+    /// The record for `pin`, or the default (nothing verified yet).
+    pub async fn read(scratch: &Path, pin: &str) -> Self {
+        tokio::fs::read(Self::path(scratch, pin))
+            .await
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    pub async fn write(&self, scratch: &Path, pin: &str) -> Result<()> {
+        tokio::fs::write(Self::path(scratch, pin), serde_json::to_vec(self)?).await?;
+        Ok(())
+    }
+
+    /// The image IDs (hex) a cached copy of `pin` may have.
+    pub fn accepted<'a>(&'a self, pin: &'a str) -> Vec<&'a str> {
+        [
+            Some(pin),
+            Some(self.config.as_str()),
+            self.manifest.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|hex| !hex.is_empty())
+        .collect()
+    }
 }
 
 /// The image an archive holds for a thread image reference.
@@ -348,12 +393,21 @@ mod tests {
     fn cached_base_needs_a_tag_equal_to_the_image_id() {
         let id = format!("sha256:{}", "a".repeat(64));
         let listing = format!("{} {id}\n", "a".repeat(64));
-        assert_eq!(cached(&listing), Some(id.clone()));
+        let (pin, a) = ("p".repeat(64), "a".repeat(64));
+        let verified = Verified {
+            config: a.clone(),
+            manifest: None,
+        };
+        assert_eq!(cached(&listing, &verified.accepted(&pin)), Some(id.clone()));
+        // An image the owner never verified for this pin is not the thread image,
+        // even when its tag equals its ID.
+        assert_eq!(cached(&listing, &Verified::default().accepted(&pin)), None);
+        assert_eq!(cached(&listing, &[a.as_str()]), Some(id.clone()));
         // A tag that now points at a different image is not the thread image.
         let other = format!("{} sha256:{}\n", "a".repeat(64), "b".repeat(64));
-        assert_eq!(cached(&other), None);
-        assert_eq!(cached(""), None);
-        assert_eq!(cached("latest <none>\n"), None);
+        assert_eq!(cached(&other, &[a.as_str()]), None);
+        assert_eq!(cached("", &[a.as_str()]), None);
+        assert_eq!(cached("latest <none>\n", &[a.as_str()]), None);
         assert_eq!(
             cache_repository(&"c".repeat(64)),
             format!("system-thread-base/{}", "c".repeat(64))

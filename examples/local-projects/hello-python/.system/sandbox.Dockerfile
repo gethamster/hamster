@@ -21,7 +21,9 @@ RUN [ "$(uv --version 2>/dev/null | cut -d' ' -f2)" = "$UV" ] \
 # python3 on the default PATH. Then the uv cache, filled from the lockfile. The
 # project builds itself with hatchling (build-system.requires), so it is installed
 # once from an empty stand-in package: that caches the build backend too, or an
-# offline `uv sync` in the clone fails.
+# offline `uv sync` in the clone fails. The cache is filled at /sandbox/.cache/uv,
+# where a thread uses it, then merged into the seed directory, which the thread entry
+# copies into the empty /sandbox volume on first boot.
 COPY .python-version pyproject.toml uv.lock /tmp/deps/
 RUN cd /tmp/deps \
  && export UV_PYTHON_INSTALL_DIR=/usr/local/share/uv/python UV_CACHE_DIR=/sandbox/.cache/uv \
@@ -29,14 +31,18 @@ RUN cd /tmp/deps \
  && chmod -R a+rX /usr/local/share/uv \
  && mkdir -p src/hello_python && touch src/hello_python/__init__.py \
  && uv sync --frozen --all-groups \
- && chown -R 1000:1000 /sandbox/.cache && rm -rf /tmp/deps
+ && mkdir -p /usr/local/share/system-minion/seed/.cache \
+ && cp -R /sandbox/.cache/. /usr/local/share/system-minion/seed/.cache/ && rm -rf /sandbox/.cache \
+ && chown -R 1000:1000 /usr/local/share/system-minion/seed/.cache && rm -rf /tmp/deps
 
-# The environment coding sessions and validation commands receive. uv never
-# downloads another Python; UV_LINK_MODE=copy because the cache and the clone
-# are on different filesystems.
-RUN mkdir -p /etc/system \
- && printf '%s\n' UV_CACHE_DIR=/sandbox/.cache/uv UV_PYTHON_INSTALL_DIR=/usr/local/share/uv/python \
-      UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy >> /etc/system/sandbox.env
+# The environment coding sessions and validation commands receive. sandbox.env
+# takes only cache and toolchain locations, so uv's other settings are in its
+# system configuration: it finds the installed Python, never downloads another,
+# and copies (the cache and the clone are on different filesystems).
+RUN mkdir -p /etc/system /etc/uv \
+ && printf '%s\n' 'python-install-dir = "/usr/local/share/uv/python"' \
+      'python-downloads = "never"' 'link-mode = "copy"' >> /etc/uv/uv.toml \
+ && printf '%s\n' UV_CACHE_DIR=/sandbox/.cache/uv >> /etc/system/sandbox.env
 
 # Offline proof, run by the builder in this repository's checkout with the network
 # off: install from the cache, compile every module, import the package.

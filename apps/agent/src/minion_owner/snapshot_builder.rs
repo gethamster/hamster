@@ -28,6 +28,7 @@
 //! checks and records only passed or failed: it is never uploaded or served.
 use super::placement::{Authority, Create, Placement, SYSTEM_PLACEMENT_ACTOR};
 use super::snapshot_base;
+use super::snapshot_protect;
 use super::snapshot_stages::{
     self as stages, ENVIRONMENTS, EXIT_BUILD, EXIT_CHECK, EXIT_USER, FINISH, GIT_DEPENDENCIES,
     GITDEPS_CONTEXT, MAX_REPOSITORIES, OBJECTS, RECIPE, STAGES, TARGET_CHECK,
@@ -59,6 +60,10 @@ const MAX_ARCHIVE: u64 = 24 * 1024 * 1024 * 1024;
 const PLACEMENT_RETRIES: u32 = 8;
 /// The build log tail recorded with a failed build.
 const LOG_TAIL: u64 = 16 * 1024;
+/// The longest the thread image download waits for a response or the next chunk.
+const IDLE: Duration = Duration::from_secs(120);
+/// How long the owner waits before asking a busy sandbox access again.
+const BUSY_RETRY: Duration = Duration::from_secs(15);
 
 /// What the owner needs to build its tenant's snapshots.
 pub struct Builder {
@@ -107,14 +112,25 @@ struct Repository {
 enum Work {
     Build {
         trigger: Option<String>,
+        /// The claim's `startedAt`, sent back so only this claim records.
+        claimed_at: Option<String>,
         current: Option<Value>,
     },
     Trial {
         id: Uuid,
+        /// The claim's `startedAt`, sent back so only this claim records.
+        claimed_at: Option<String>,
         repository: String,
         commit: String,
         recipe: Option<Vec<u8>>,
     },
+}
+
+/// The recipe check's findings when it refuses `recipe`. The build sandbox holds
+/// the checkout, so only the recipe itself is checked here.
+fn refused_recipe(recipe: &[u8]) -> Option<String> {
+    let report = system_sandbox_recipe::check(recipe, None);
+    (!report.ok).then(|| system_sandbox_recipe::human(&report))
 }
 
 /// One claimed build or trial.
@@ -257,20 +273,30 @@ impl Builder {
     }
 
     /// Downloads the runtime's thread image archive from sandbox access to
-    /// `path` (at most [`snapshot_base::MAX_ARCHIVE`] bytes).
+    /// `path` (at most [`snapshot_base::MAX_ARCHIVE`] bytes). Access serves a
+    /// few at a time; a busy answer is retried (the caller bounds the time).
+    /// A response or chunk that does not arrive within [`IDLE`] fails it.
     async fn thread_image(&self, runtime: Runtime, path: &std::path::Path) -> Result<()> {
         use futures::StreamExt;
         use tokio::io::AsyncWriteExt;
-        let response = self
-            .access_http()?
-            .get(format!(
-                "{}/v1/owner/thread-image",
-                self.sandbox_access.trim_end_matches('/')
-            ))
-            .query(&[("runtime", runtime_name(runtime))])
-            .bearer_auth(self.identity.bearer().await?)
-            .send()
-            .await?;
+        let response = loop {
+            let request = self
+                .access_http()?
+                .get(format!(
+                    "{}/v1/owner/thread-image",
+                    self.sandbox_access.trim_end_matches('/')
+                ))
+                .query(&[("runtime", runtime_name(runtime))])
+                .bearer_auth(self.identity.bearer().await?)
+                .send();
+            let response = tokio::time::timeout(IDLE, request)
+                .await
+                .context("sandbox access did not answer")??;
+            if response.status() != reqwest::StatusCode::TOO_MANY_REQUESTS {
+                break response;
+            }
+            tokio::time::sleep(BUSY_RETRY).await;
+        };
         let status = response.status();
         if !status.is_success() {
             let body: Value = response.json().await.unwrap_or(Value::Null);
@@ -285,7 +311,10 @@ impl Builder {
         let mut file = tokio::fs::File::create(path).await?;
         let mut size = 0u64;
         let mut body = response.bytes_stream();
-        while let Some(chunk) = body.next().await {
+        while let Some(chunk) = tokio::time::timeout(IDLE, body.next())
+            .await
+            .context("the thread image download stalled")?
+        {
             let chunk = chunk?;
             size += chunk.len() as u64;
             ensure!(
@@ -299,6 +328,25 @@ impl Builder {
     }
 
     async fn studio(&self, path: &str, body: Value) -> Result<Value> {
+        let (status, text) = self.post(path, body).await?;
+        ensure!(
+            status.is_success(),
+            "Studio {path} returned {status}: {}",
+            text.chars().take(300).collect::<String>()
+        );
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    /// Records one build result. `false` when Studio refuses it with 409: a
+    /// newer claim (a lease takeover) or another build on that runtime
+    /// superseded it, so the result is dropped instead of retried.
+    async fn record_snapshot(&self, record: Value) -> Result<bool> {
+        let path = "/internal/project-snapshots/record";
+        let (status, text) = self.post(path, record).await?;
+        recorded(status, &text)
+    }
+
+    async fn post(&self, path: &str, body: Value) -> Result<(reqwest::StatusCode, String)> {
         let response = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(30))
@@ -309,33 +357,33 @@ impl Builder {
             .send()
             .await?;
         let status = response.status();
-        let text = response.text().await.unwrap_or_default();
-        ensure!(
-            status.is_success(),
-            "Studio {path} returned {status}: {}",
-            text.chars().take(300).collect::<String>()
-        );
-        Ok(serde_json::from_str(&text)?)
+        Ok((status, response.text().await.unwrap_or_default()))
     }
 
-    /// Claims and runs builds and trials until the process stops.
-    /// Deletes the verify sandboxes an earlier owner left (every record).
-    async fn sweep_all_verify(&self) {
+    /// Deletes the verify sandboxes an earlier owner left (every record) and
+    /// the image archives it left in the scratch directory.
+    async fn sweep_scratch(&self) {
         let Ok(mut dir) = tokio::fs::read_dir(&self.scratch).await else {
             return;
         };
         while let Ok(Some(entry)) = dir.next_entry().await {
             let path = entry.path();
-            if path.to_string_lossy().ends_with(".verify.json")
+            let name = path.to_string_lossy();
+            if name.ends_with(".verify.json")
                 && let Err(error) = sweep_verify(self.placement.as_ref(), &path).await
             {
                 journal(json!({"event": "stale_verify_failed", "error": format!("{error:#}")}));
+            } else if name.ends_with(".tar")
+                && let Err(error) = tokio::fs::remove_file(&path).await
+            {
+                journal(json!({"event": "stale_archive_failed", "error": format!("{error:#}")}));
             }
         }
     }
 
+    /// Claims and runs builds and trials until the process stops.
     pub async fn run(self) {
-        self.sweep_all_verify().await;
+        self.sweep_scratch().await;
         loop {
             match self.next().await {
                 Ok(true) => continue,
@@ -391,17 +439,6 @@ impl Builder {
             .clone();
         journal(json!({"event": "claimed", "project": job.project,
             "runtime": runtime_name(job.runtime), "work": format!("{:?}", job.work).split([' ', '{']).next()}));
-        if let Err(error) = sweep_verify(
-            self.placement.as_ref(),
-            &verify_record(&self.scratch, job.project),
-        )
-        .await
-        {
-            journal(
-                json!({"event": "stale_verify_failed", "project": job.project,
-                "error": format!("{error:#}")}),
-            );
-        }
         let mut sources = Sources::default();
         let outcome = match builder {
             Some(builder) => self.build(&job, &target, builder, &mut sources).await,
@@ -413,23 +450,25 @@ impl Builder {
             Outcome::Failed(format!("The snapshot build could not run: {error:#}"))
         });
         match &job.work {
-            Work::Trial { id, .. } => self.record_trial(*id, outcome, sources).await?,
-            Work::Build { trigger, .. } => {
-                self.record_build(
-                    &job,
-                    trigger.as_deref(),
-                    &target,
-                    &targets,
-                    outcome,
-                    sources,
-                )
-                .await?
+            Work::Trial { id, claimed_at, .. } => {
+                self.record_trial(*id, claimed_at.as_deref(), outcome, sources)
+                    .await?
+            }
+            Work::Build { .. } => {
+                self.record_build(&job, &target, &targets, outcome, sources)
+                    .await?
             }
         }
         Ok(true)
     }
 
-    async fn record_trial(&self, id: Uuid, outcome: Outcome, sources: Sources) -> Result<()> {
+    async fn record_trial(
+        &self,
+        id: Uuid,
+        claimed_at: Option<&str>,
+        outcome: Outcome,
+        sources: Sources,
+    ) -> Result<()> {
         let (status, log) = match outcome {
             Outcome::Passed(log) => ("passed", log),
             Outcome::None(log) | Outcome::Failed(log) | Outcome::Ready { log, .. } => {
@@ -440,7 +479,7 @@ impl Builder {
         self.studio(
             &format!("/internal/project-snapshot-trials/{id}/record"),
             json!({"status": status, "logTail": log, "recipeSha256": sources.trial_recipe,
-                   "sources": sources.records}),
+                   "sources": sources.records, "claimedAt": claimed_at}),
         )
         .await?;
         Ok(())
@@ -449,12 +488,19 @@ impl Builder {
     async fn record_build(
         &self,
         job: &Job,
-        trigger: Option<&str>,
         target: &Target,
         targets: &Targets,
         outcome: Outcome,
         sources: Sources,
     ) -> Result<()> {
+        let (trigger, claimed_at) = match &job.work {
+            Work::Build {
+                trigger,
+                claimed_at,
+                ..
+            } => (trigger.as_deref(), claimed_at.as_deref()),
+            Work::Trial { .. } => (None, None),
+        };
         let fingerprint = sources.fingerprint.unwrap_or_else(|| "unknown".into());
         let commit = sources.commit.unwrap_or_else(|| "0".repeat(40));
         let mut record = match outcome {
@@ -473,11 +519,18 @@ impl Builder {
         if let Some(trigger) = trigger {
             record["trigger"] = json!(trigger);
         }
+        if let Some(claimed_at) = claimed_at {
+            record["claimedAt"] = json!(claimed_at);
+        }
+        if !self.record_snapshot(record.clone()).await? {
+            journal(
+                json!({"event": "superseded", "project": job.project, "runtime": runtime_name(job.runtime), "status": record["status"]}),
+            );
+            return Ok(());
+        }
         journal(
             json!({"event": "recorded", "project": job.project, "status": record["status"], "image": record["image"]}),
         );
-        self.studio("/internal/project-snapshots/record", record.clone())
-            .await?;
         // Another runtime with the same thread image and snapshot repository gets
         // the same snapshot instead of a second build.
         if record["status"] == "ready" {
@@ -487,12 +540,15 @@ impl Builder {
                     && other.snapshot_prefix.is_some()
                     && other.snapshot_prefix == target.snapshot_prefix
             }) {
-                let mut shared = record.clone();
-                shared["runtime"] = json!(runtime_name(other.runtime));
-                self.studio("/internal/project-snapshots/record", shared)
-                    .await?;
+                let shared = shared_record(&record, other.runtime);
+                let event = if self.record_snapshot(shared).await? {
+                    "recorded"
+                } else {
+                    // That runtime runs its own build; its result stands.
+                    "superseded"
+                };
                 journal(
-                    json!({"event": "recorded", "project": job.project, "runtime": runtime_name(other.runtime), "shared": true}),
+                    json!({"event": event, "project": job.project, "runtime": runtime_name(other.runtime), "shared": true}),
                 );
             }
         }
@@ -524,8 +580,14 @@ impl Builder {
             organization: job.organization.clone(),
             conversation: job.project.to_string(),
         };
-        // A build sandbox an interrupted owner left for this project is deleted first.
+        // The build and verify sandboxes an interrupted owner left for this
+        // project are deleted first; while one cannot be, the job fails.
         tokio::fs::create_dir_all(&self.scratch).await?;
+        sweep_verify(
+            self.placement.as_ref(),
+            &verify_record(&self.scratch, job.project),
+        )
+        .await?;
         let placed = self
             .scratch
             .join(format!("{}.sandbox.json", job.project.simple()));
@@ -619,6 +681,9 @@ impl Builder {
                 .as_ref()
                 .context("the standard runtime has no thread policy")?,
         };
+        let record = verify_record(&self.scratch, job.project);
+        // Never overwrite the record of a verify sandbox that still exists.
+        sweep_verify(self.placement.as_ref(), &record).await?;
         let template = format!("sv-{}", &job.project.simple().to_string()[..14]);
         let name = format!("sv{}", &sandbox_name(job.project)[2..]);
         let sandbox = self
@@ -636,7 +701,6 @@ impl Builder {
             )
             .await
             .context("placing the check on the target runtime")?;
-        let record = verify_record(&self.scratch, job.project);
         tokio::fs::create_dir_all(&self.scratch).await?;
         let tracked = tokio::fs::write(
             &record,
@@ -830,18 +894,6 @@ impl Session<'_> {
             if matches!(&job.work, Work::Trial { repository: id, .. } if *id == repository.repository_id)
             {
                 sources.trial_recipe = recipe_sha.clone();
-                // The trial's recipe meets the same check `system-agent recipe check`
-                // and Studio apply, before anything is built from it.
-                if let Some(recipe) = &cloned.recipe {
-                    let report = system_sandbox_recipe::check(recipe, None);
-                    if !report.ok {
-                        return Ok(Outcome::Failed(format!(
-                            "The recipe check refused the recipe of {}:\n{}",
-                            repository.full_name,
-                            system_sandbox_recipe::human(&report)
-                        )));
-                    }
-                }
             }
             sources.records.push(json!({
                 "repositoryId": repository.repository_id, "fullName": repository.full_name,
@@ -849,6 +901,15 @@ impl Session<'_> {
                 "recipeSha256": recipe_sha,
             }));
             sources.commit.get_or_insert(cloned.commit);
+            // Every recipe, of a build or a trial, meets the check `system-agent
+            // recipe check` and Studio apply before anything is built from it: a
+            // recipe merged without a trial is refused here, as a failed build.
+            if let Some(refused) = cloned.recipe.as_deref().and_then(refused_recipe) {
+                return Ok(Outcome::Failed(format!(
+                    "The recipe check refused the recipe of {}:\n{refused}",
+                    repository.full_name
+                )));
+            }
             dirs.push(dir.clone());
             if let Some(recipe) = cloned.recipe {
                 stage_dirs.push(dir);
@@ -930,6 +991,9 @@ impl Session<'_> {
             };
             return Ok(Outcome::Failed(self.log(what, code, &stderr).await?));
         }
+        if let Some(refusal) = self.protected().await? {
+            return Ok(Outcome::Failed(refusal));
+        }
         let stage_args: Vec<&str> = stage_dirs.iter().map(String::as_str).collect();
         let (code, stdout, stderr) = self.output(ENVIRONMENTS, &stage_args).await?;
         ensure!(
@@ -983,6 +1047,36 @@ impl Session<'_> {
         outcome
     }
 
+    /// The refusal when the built stages change an owner-trusted file of the
+    /// thread image or how the sandbox starts (see `snapshot_protect`).
+    async fn protected(&self) -> Result<Option<String>> {
+        let mut listings = Vec::new();
+        for image in ["system-snapshot-base:build", "system-snapshot:staged"] {
+            let mut args = vec![image];
+            args.extend(snapshot_protect::PROTECTED);
+            let (code, stdout, stderr) = self.output(snapshot_protect::LISTING, &args).await?;
+            ensure!(
+                code == 0,
+                "listing the owner-trusted files of {image} failed: {}",
+                String::from_utf8_lossy(&stderr)
+            );
+            listings.push(String::from_utf8_lossy(&stdout).into_owned());
+        }
+        let changes = snapshot_protect::changes(&listings[0], &listings[1])?;
+        if changes.is_empty() {
+            return Ok(None);
+        }
+        journal(json!({"event": "protected_refused", "changes": changes}));
+        Ok(Some(format!(
+            "A recipe changes owner-trusted files of the thread image, which every member's threads run with their credentials. Remove these steps from the recipe:\n{}",
+            changes
+                .iter()
+                .map(|change| format!("- the snapshot {change}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )))
+    }
+
     /// Mirrors the GitHub git dependencies of the stage `dir` for its
     /// `gitdeps` build context.
     async fn mirror(&self, job: &Job, dir: &str) -> Result<()> {
@@ -1021,8 +1115,12 @@ impl Session<'_> {
                     &[&snapshot_base::cache_repository(pin)],
                 )
                 .await?;
+            let verified = snapshot_base::Verified::read(&self.builder.scratch, pin).await;
             if code == 0
-                && let Some(cached) = snapshot_base::cached(&String::from_utf8_lossy(&stdout))
+                && let Some(cached) = snapshot_base::cached(
+                    &String::from_utf8_lossy(&stdout),
+                    &verified.accepted(pin),
+                )
             {
                 journal(json!({"event": "base_cached", "project": job.project, "image": cached}));
                 return Ok(cached);
@@ -1033,7 +1131,10 @@ impl Session<'_> {
             .builder
             .scratch
             .join(format!("{}.base.tar", job.project.simple()));
-        let loaded = self.load_base(job, thread, &archive).await;
+        // The download, upload and load share the build's deadline.
+        let loaded = tokio::time::timeout(self.remaining()?, self.load_base(job, thread, &archive))
+            .await
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("loading the thread image ran out of time")));
         let _ = tokio::fs::remove_file(&archive).await;
         let loaded = loaded?;
         journal(
@@ -1061,9 +1162,8 @@ impl Session<'_> {
                 .context("the thread image archive is refused")?;
         self.upload_file(archive, "/sandbox/build/base.tar").await?;
         let manifest = base.manifest.as_deref().unwrap_or("-");
-        let repository = snapshot_base::cache_repository(
-            snapshot_base::pinned(&thread).context("the thread image is not pinned")?,
-        );
+        let pin = snapshot_base::pinned(thread).context("the thread image is not pinned")?;
+        let repository = snapshot_base::cache_repository(pin);
         let (code, stdout, stderr) = self
             .output(snapshot_base::LOAD, &[&base.config, manifest, &repository])
             .await?;
@@ -1072,6 +1172,12 @@ impl Session<'_> {
             "loading the thread image into the build daemon failed (exit {code}): {}",
             String::from_utf8_lossy(&stderr)
         );
+        snapshot_base::Verified {
+            config: base.config,
+            manifest: base.manifest,
+        }
+        .write(&self.builder.scratch, pin)
+        .await?;
         Ok(String::from_utf8_lossy(&stdout).trim().to_owned())
     }
 
@@ -1242,6 +1348,30 @@ impl Session<'_> {
 mod bundles;
 
 /// A claim from either queue.
+/// Whether Studio recorded a build result: `false` on 409 (superseded).
+fn recorded(status: reqwest::StatusCode, text: &str) -> Result<bool> {
+    if status == reqwest::StatusCode::CONFLICT {
+        return Ok(false);
+    }
+    ensure!(
+        status.is_success(),
+        "Studio /internal/project-snapshots/record returned {status}: {}",
+        text.chars().take(300).collect::<String>()
+    );
+    Ok(true)
+}
+
+/// A ready record copied to another runtime. The other runtime's record has
+/// its own claim (or none), so the copy names no claim.
+fn shared_record(record: &Value, runtime: Runtime) -> Value {
+    let mut shared = record.clone();
+    shared["runtime"] = json!(runtime_name(runtime));
+    if let Some(fields) = shared.as_object_mut() {
+        fields.remove("claimedAt");
+    }
+    shared
+}
+
 fn parse_claim(claim: &Value) -> Result<Job> {
     let repositories: Vec<Repository> =
         serde_json::from_value(claim["repositories"].clone()).context("claim repositories")?;
@@ -1264,6 +1394,7 @@ fn parse_claim(claim: &Value) -> Result<Job> {
             repositories,
             work: Work::Trial {
                 id: trial["id"].as_str().context("trial id")?.parse()?,
+                claimed_at: trial["startedAt"].as_str().map(str::to_owned),
                 repository: trial["repositoryId"]
                     .as_str()
                     .context("trial repository")?
@@ -1288,6 +1419,7 @@ fn parse_claim(claim: &Value) -> Result<Job> {
         repositories,
         work: Work::Build {
             trigger: snapshot["build"]["trigger"].as_str().map(str::to_owned),
+            claimed_at: snapshot["build"]["startedAt"].as_str().map(str::to_owned),
             current: snapshot["current"]
                 .as_object()
                 .map(|_| snapshot["current"].clone()),
@@ -1395,10 +1527,12 @@ mod tests {
         assert_eq!(trial.repositories[0].repository_id, "r");
         let build = parse_claim(
             &json!({"snapshot":{"projectId":Uuid::nil(),"runtime":"standard",
-            "build":{"trigger":"base"},"current":null},"organizationId":"org","repositories":[]}),
+            "build":{"trigger":"base","startedAt":"2026-01-01T00:00:00.123456+00:00"},"current":null},"organizationId":"org","repositories":[]}),
         )
         .unwrap();
-        assert!(matches!(build.work, Work::Build { current: None, .. }));
+        assert!(
+            matches!(&build.work, Work::Build { current: None, claimed_at: Some(at), .. } if at == "2026-01-01T00:00:00.123456+00:00")
+        );
         assert_eq!(
             refusal(
                 reqwest::StatusCode::UNPROCESSABLE_ENTITY,
@@ -1413,5 +1547,32 @@ mod tests {
             ),
             "409 Conflict no_snapshot_registry"
         );
+    }
+
+    #[test]
+    fn a_build_refuses_a_recipe_the_check_refuses() {
+        let refused =
+            refused_recipe(b"ARG BASE\nFROM ubuntu\nENV LD_PRELOAD=/x.so\nWORKDIR /sandbox\n")
+                .expect("refused");
+        assert!(refused.contains("not-from-base") && refused.contains("changes-runtime"));
+        let own = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../.system/sandbox.Dockerfile"
+        ))
+        .unwrap();
+        assert_eq!(refused_recipe(&own), None);
+    }
+
+    #[test]
+    fn superseded_records_are_dropped_and_copies_name_no_claim() {
+        assert!(!recorded(reqwest::StatusCode::CONFLICT, "").unwrap());
+        assert!(recorded(reqwest::StatusCode::OK, "{}").unwrap());
+        assert!(recorded(reqwest::StatusCode::BAD_GATEWAY, "down").is_err());
+        let record =
+            json!({"runtime":"docker","status":"ready","claimedAt":"2026-01-01T00:00:00Z"});
+        let shared = shared_record(&record, Runtime::Standard);
+        assert_eq!(shared["runtime"], "standard");
+        assert!(shared.get("claimedAt").is_none());
+        assert_eq!(record["claimedAt"], "2026-01-01T00:00:00Z");
     }
 }

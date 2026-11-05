@@ -116,7 +116,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         // "Add to repository" names a trial that passed with this recipe; an unknown one is refused.
         json!({"operationId":"x","kind":"add","repositoryId":"42","recipe":"ARG BASE\n","trialId":Uuid::new_v4()}),
         json!({"operationId":"x y","kind":"create","repositoryId":"42"}),
-        json!({"operationId":"x","kind":"convert","repositoryId":"42","recipe":"#".repeat(MAX_ATTACHED_BYTES + 1)}),
+        json!({"operationId":"x","kind":"convert","repositoryId":"42","recipe":"#".repeat(crate::project_recipes::MAX_UPLOAD_BYTES + 1)}),
     ] {
         let status = http(&app, &start, bad.clone(), None, &cookie, &csrf)
             .await

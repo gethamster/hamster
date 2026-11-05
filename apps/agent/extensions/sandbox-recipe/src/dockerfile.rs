@@ -12,26 +12,101 @@ pub struct Instruction {
     pub args: String,
     /// Heredoc bodies the instruction opened, as `(word, body)`.
     pub heredocs: Vec<(String, String)>,
+    /// A heredoc marker this parser cannot read exactly, or a heredoc without its
+    /// closing word: the lines after it may not be what BuildKit reads.
+    pub unreadable_heredoc: bool,
 }
 
-/// The heredoc words an instruction opens: `<<EOF`, `<<-EOF`, `<<'EOF'`, `<<"EOF"`.
-fn heredoc_words(args: &str) -> Vec<(String, bool)> {
+/// What a word of an instruction's arguments says about heredocs.
+#[derive(Debug, PartialEq, Eq)]
+enum Marker {
+    /// Not a heredoc marker (a herestring `<<<`, or no `<<` at the word's start).
+    None,
+    /// `<<EOF`, `<<-EOF`, `<<'EOF'`, `<<"EOF"`: the word, and whether tabs are stripped.
+    Heredoc(String, bool),
+    /// Starts like a heredoc but is not a plain marker (`<<EOF>file`, `<<$X`).
+    Unsupported,
+}
+
+/// BuildKit reads a heredoc only from a whole word (quotes kept) that starts with
+/// optional digits and `<<`; `cat<<EOF`, `"<<EOF"` and `$((1<<X))` are not
+/// heredocs. A marker this parser cannot read exactly is `Unsupported`, so the
+/// check refuses it instead of reading other instructions than BuildKit does.
+fn marker(word: &str) -> Marker {
+    let Some(rest) = word
+        .trim_start_matches(|c: char| c.is_ascii_digit())
+        .strip_prefix("<<")
+    else {
+        return Marker::None;
+    };
+    if rest.starts_with('<') {
+        return Marker::None;
+    }
+    let strip_tabs = rest.starts_with('-');
+    let rest = rest.strip_prefix('-').unwrap_or(rest);
+    let name = ['\'', '"']
+        .iter()
+        .find_map(|q| rest.strip_prefix(*q).and_then(|r| r.strip_suffix(*q)))
+        .unwrap_or(rest);
+    if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        Marker::Heredoc(name.to_owned(), strip_tabs)
+    } else {
+        Marker::Unsupported
+    }
+}
+
+/// Split at unquoted whitespace, keeping quotes and escapes in the words.
+fn raw_words(args: &str) -> Vec<String> {
     let mut words = Vec::new();
-    let mut rest = args;
-    while let Some(start) = rest.find("<<") {
-        rest = &rest[start + 2..];
-        let strip_tabs = rest.starts_with('-');
-        let word = rest.trim_start_matches('-');
-        let word: String = word
-            .chars()
-            .take_while(|c| !c.is_whitespace() && !matches!(c, ';' | '&' | '|' | '>' | ')'))
-            .collect();
-        let word = word.trim_matches(['\'', '"']).to_owned();
-        if !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            words.push((word, strip_tabs));
+    let mut word = String::new();
+    let mut quote = None;
+    let mut chars = args.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (None, c) if c.is_whitespace() => {
+                if !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+                continue;
+            }
+            (None, '\'' | '"') => quote = Some(c),
+            (Some(q), c) if c == q => quote = None,
+            (None | Some('"'), '\\') => {
+                word.push(c);
+                if let Some(next) = chars.next() {
+                    word.push(next);
+                }
+                continue;
+            }
+            _ => {}
         }
+        word.push(c);
+    }
+    if !word.is_empty() {
+        words.push(word);
     }
     words
+}
+
+/// The parser directives at the top of the file (`# syntax=…`, `# escape=…`), as
+/// `(line, lower-case name)`. They end at the first line that is not one.
+pub fn directives(text: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        let Some((name, _)) = line
+            .trim()
+            .strip_prefix('#')
+            .and_then(|rest| rest.split_once('='))
+        else {
+            break;
+        };
+        let name = name.trim();
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric()) {
+            break;
+        }
+        out.push((index + 1, name.to_ascii_lowercase()));
+    }
+    out
 }
 
 pub fn instructions(text: &str) -> Vec<Instruction> {
@@ -72,31 +147,47 @@ pub fn instructions(text: &str) -> Vec<Instruction> {
             .map_or((joined.as_str(), ""), |(k, a)| (k, a.trim()));
         let keyword = keyword.to_ascii_uppercase();
         let mut heredocs = Vec::new();
-        if matches!(keyword.as_str(), "RUN" | "COPY" | "ADD") {
-            for (word, strip_tabs) in heredoc_words(args) {
-                let mut body = String::new();
-                while index < lines.len() {
-                    let line = lines[index];
-                    index += 1;
-                    let line = if strip_tabs {
-                        line.trim_start_matches('\t')
-                    } else {
-                        line
-                    };
-                    if line.trim_end() == word {
-                        break;
-                    }
-                    body.push_str(line);
-                    body.push('\n');
+        let mut unreadable_heredoc = false;
+        let markers = if matches!(keyword.as_str(), "RUN" | "COPY" | "ADD") {
+            raw_words(args).iter().map(|w| marker(w)).collect()
+        } else {
+            Vec::new()
+        };
+        for marker in markers {
+            let (word, strip_tabs) = match marker {
+                Marker::None => continue,
+                Marker::Unsupported => {
+                    unreadable_heredoc = true;
+                    continue;
                 }
-                heredocs.push((word, body));
+                Marker::Heredoc(word, strip_tabs) => (word, strip_tabs),
+            };
+            let mut body = String::new();
+            let mut closed = false;
+            while index < lines.len() {
+                let line = lines[index];
+                index += 1;
+                let line = if strip_tabs {
+                    line.trim_start_matches('\t')
+                } else {
+                    line
+                };
+                if line.trim_end() == word {
+                    closed = true;
+                    break;
+                }
+                body.push_str(line);
+                body.push('\n');
             }
+            unreadable_heredoc |= !closed;
+            heredocs.push((word, body));
         }
         out.push(Instruction {
             line: start + 1,
             keyword,
             args: args.to_owned(),
             heredocs,
+            unreadable_heredoc,
         });
     }
     out

@@ -570,7 +570,6 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                 binding
             };
             super::start_image::record(
-                state,
                 &mut tx,
                 &super::start_image::Activated {
                     org: env.get("org_id"),

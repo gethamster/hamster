@@ -4,10 +4,11 @@
 //! variable the snapshot image sets (`ENV CARGO_HOME=…`) never reaches them. A
 //! snapshot recipe may instead write [`FILE`]: `KEY=VALUE` lines, `#` comments and
 //! blank lines, values taken literally (no quotes, no expansion). The agent applies
-//! these after clearing the environment and before its own fixed variables. Keys the
-//! agent sets, and keys that steer loading, proxies, trust or credentials, are
-//! refused. A missing file changes nothing; an unreadable or oversized file is
-//! ignored with a warning and never fails a session.
+//! these after clearing the environment and before its own fixed variables. Only an
+//! allowlist of cache and toolchain locations is accepted (see
+//! `system_sandbox_recipe::env::PATH_KEYS`); path values must be absolute. Every other
+//! key is refused with a warning. A missing file changes nothing; an unreadable or
+//! oversized file is ignored with a warning and never fails a session.
 use std::io::Read;
 use std::path::Path;
 use std::sync::OnceLock;
