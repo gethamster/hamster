@@ -32,6 +32,7 @@ pub fn install_timing() {
     adam::model::install_model_wrapper(Some(Arc::new(timing::wrap)));
 }
 mod completion;
+mod prompt_layout;
 mod timing;
 
 /// A user's files reach the model with the turn that sent them. In later turns they are
@@ -472,6 +473,7 @@ impl LanguageModel for BudgetedModel {
                 return Ok(closed);
             }
             let scope = client.broker_scope();
+            prompt_layout::record(&request, &scope, model.provider(), model.model_id());
             if crate::model_broker::enabled() {
                 let bytes = request_bytes(&request, Some(&auth))?;
                 timing.dispatch("broker_dispatch");

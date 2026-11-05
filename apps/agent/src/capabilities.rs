@@ -329,6 +329,28 @@ pub async fn admit_root_turn(auth: &SessionAuthContext, session: &str) {
 /// Native shims provide their specialist's fixed group ceiling. Studio supplies
 /// current operation authority, and handlers re-fetch it before every dispatch.
 ///
+/// Mirrors Studio's `dreaming::confine` for the offline catalog. A dreaming run's own
+/// conversation (named by Studio's signed `studio_dream_run` attribute) lists only that
+/// run's tools; every other conversation lists no run tool and never the person's
+/// dreaming consent. Studio refuses the same calls server-side; listing them anyway costs
+/// every request their schemas and invites calls that can only fail.
+fn dream_admitted(capability: &str, auth: &SessionAuthContext) -> bool {
+    let run = match auth.attributes.get("studio_dream_run") {
+        Some(adam_protocol::AuthAttributeValue::One(run)) => Some(run.as_str()),
+        _ => None,
+    };
+    let memory = matches!(capability, "memory.dream_snapshot" | "memory.dream_propose");
+    let vocabulary = matches!(
+        capability,
+        "vocabulary.dream_snapshot" | "vocabulary.dream_propose"
+    );
+    match run {
+        Some("memory") => memory || capability == "context",
+        Some("vocabulary") => vocabulary || capability == "context",
+        _ => !memory && !vocabulary && capability != "memory.dreaming",
+    }
+}
+
 /// Chief's definitions come from its role (group ceiling and session identity),
 /// never live grants, so they stay byte-identical for a conversation and keep the
 /// prompt cache. A thread minion keeps Studio's live minion allowlist.
@@ -375,6 +397,7 @@ pub async fn native_tools(
                     .as_ref()
                     .is_none_or(|caps| caps.iter().any(|cap| cap == $cap))
                 && crate::delivery_tools::catalog_admitted($name, permitted.as_deref(), auth)
+                && dream_admitted($cap, auth)
             {
                 out.insert(
                     $name.into(),
@@ -416,7 +439,7 @@ pub async fn native_tools(
         "system_knowledge_files",
         "knowledge.read",
         Artifacts,
-        "Read the session's scoped OKF filesystem working copy, edit one concept, or checkpoint the full snapshot through System. Untouched files are retained. Checkpoint publishes, never accepts, and returns each changed document's studioUrl. Author decisions with supabuild.status proposed, rationale, applies_to and typed supabuild.links; replace accepted guidance with a proposal whose supabuild.supersedes names it. Cite exact base revisions; on conflict reconcile explicitly."
+        "Read the session's scoped OKF filesystem working copy, edit one concept, or checkpoint the full snapshot through System. List or search first, then read only the files you need by path or ID; a read without paths returns every file's content. Untouched files are retained. Checkpoint publishes, never accepts, and returns each changed document's studioUrl. Author decisions with supabuild.status proposed, rationale, applies_to and typed supabuild.links; replace accepted guidance with a proposal whose supabuild.supersedes names it. Cite exact base revisions; on conflict reconcile explicitly."
     );
     // Chief starts threads; delivery minions never fan out work (ADR 0006).
     if !crate::minion::thread_minion() {
@@ -877,5 +900,55 @@ mod schema_roots {
                 "all variants selectable"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod dream_tests {
+    use super::dream_admitted;
+    use adam_protocol::{AuthAttributeValue, SessionAuthContext};
+
+    fn auth(run: Option<&str>) -> SessionAuthContext {
+        SessionAuthContext {
+            authenticator: "studio-service".into(),
+            principal_type: "service".into(),
+            principal_id: "studio".into(),
+            subject: None,
+            issuer: None,
+            attributes: run
+                .map(|run| {
+                    (
+                        "studio_dream_run".to_owned(),
+                        AuthAttributeValue::One(run.into()),
+                    )
+                })
+                .into_iter()
+                .collect(),
+        }
+    }
+
+    /// Chief's offline catalog mirrors Studio's `dreaming::confine`: run tools only in
+    /// their own run, and nothing else in a run (#516 listed them everywhere).
+    #[test]
+    fn only_a_dreaming_run_lists_its_own_run_tools() {
+        let chat = auth(None);
+        for cap in [
+            "memory.dream_snapshot",
+            "memory.dream_propose",
+            "vocabulary.dream_snapshot",
+            "vocabulary.dream_propose",
+            "memory.dreaming",
+        ] {
+            assert!(!dream_admitted(cap, &chat), "{cap}");
+        }
+        assert!(dream_admitted("knowledge.read", &chat));
+        let memory = auth(Some("memory"));
+        assert!(dream_admitted("memory.dream_propose", &memory));
+        assert!(!dream_admitted("vocabulary.dream_propose", &memory));
+        assert!(!dream_admitted("knowledge.read", &memory));
+        let vocabulary = auth(Some("vocabulary"));
+        assert!(dream_admitted("vocabulary.dream_snapshot", &vocabulary));
+        assert!(!dream_admitted("memory.dream_snapshot", &vocabulary));
+        assert!(!dream_admitted("goals.list", &vocabulary));
     }
 }
