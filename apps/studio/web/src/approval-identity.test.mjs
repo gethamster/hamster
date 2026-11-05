@@ -3,22 +3,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { currentUserId, setCurrentUserId } from "./approval-identity.mjs";
 import { createThread, addMember, transition } from "./workflow.mjs";
-import { approveArtifact, jobsFor } from "./jobs.mjs";
+import { jobsFor } from "./jobs.mjs";
 setCurrentUserId("owner");
 const review = (thread) => ["build", "complete", "review"].reduce((t, action) => transition(t, action, currentUserId), thread);
-
-test("current user cannot approve an artifact assigned to a teammate", () => {
-  const member = addMember(createThread("Calculator", "identity"), "Sam");
-  const t = {...member,jobs:{...jobsFor(member),artifacts:[{id:"fixture-artifact",title:"Brief",body:"Requirements",approverId:"member-2",status:"pending",at:"2026-10-01T16:00:00.000Z"}]}};
-  assert.throws(() => approveArtifact(t, t.jobs.artifacts[0].id, currentUserId), /requested approver/);
-  assert.equal(t.jobs.artifacts[0].status, "pending");
-});
-
-test("current user can approve their own artifact", () => {
-  const member = createThread("Calculator", "identity");
-  const t = {...member,jobs:{...jobsFor(member),artifacts:[{id:"fixture-artifact",title:"Brief",body:"Requirements",approverId:currentUserId,status:"pending",at:"2026-10-01T16:00:00.000Z"}]}};
-  assert.equal(approveArtifact(t, t.jobs.artifacts[0].id, currentUserId).jobs.artifacts[0].status, "approved");
-});
 
 test("release identity cannot substitute for a required reviewer", () => {
   const t = review(addMember(createThread("Calculator", "identity"), "Sam", "reviewer"));

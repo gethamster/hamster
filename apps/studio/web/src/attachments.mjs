@@ -52,9 +52,9 @@ export function fitLongEdge(width, height) {
 export const limitCopy = {
   tooMany: `Attach up to ${MAX_FILES} files per message.`,
   tooLarge: (name, size) => `${name} is ${formatBytes(size)}; the limit is 1 MB per message.`,
-  gif: (name, size) => `${name} is ${formatBytes(size)}; GIFs can't be resized, and the limit is 1 MB per message.`,
+  gif: (name, size) => `${name} is ${formatBytes(size)}; GIFs can’t be resized, and the limit is 1 MB per message.`,
   stillLarge: (name, size) => `${name} is still ${formatBytes(size)} after resizing; the limit is 1 MB per message.`,
-  overTotal: (name, size, others) => `${name} is ${formatBytes(size)}, and with the other files (${formatBytes(others)}) that's over the 1 MB limit per message. Remove a file.`,
+  overTotal: (name, size, others) => `${name} is ${formatBytes(size)}, and with the other files (${formatBytes(others)}) that’s over the 1 MB limit per message. Remove a file.`,
 };
 
 /** Why `size` more bytes can't join `others`' files, or null when they fit. */
