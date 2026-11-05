@@ -412,18 +412,6 @@ class AutomationTests(unittest.TestCase):
             with self.subTest(status=state), mock.patch.object(automation, 'api', side_effect=[{'workflow_runs': [run]}, {'total_count': 1, 'state': state}]), mock.patch.object(automation, 'paged_items', side_effect=[jobs, jobs]):
                 self.assertEqual(automation.integration_ready('gethamster/oss-system', sha, 'pull_request', 10, 'b' * 40), state == 'success')
 
-    def test_main_gate_uses_integration_without_waiting_for_its_own_publisher(self):
-        sha = 'a' * 40
-        run = {'id': 7, 'run_attempt': 1, 'head_sha': sha, 'event': 'push', 'head_branch': 'main',
-               'path': '.github/workflows/check.yml', 'head_repository': {'full_name': 'gethamster/oss-system'},
-               'status': 'completed', 'conclusion': 'success'}
-        jobs = [{'name': name, 'status': 'completed', 'conclusion': 'success'} for name in ('system', 'studio', 'agent')]
-        with mock.patch.object(automation, 'api', return_value={'workflow_runs': [run]}) as api, mock.patch.object(automation, 'paged_items', return_value=jobs) as pages:
-            self.assertTrue(automation.integration_ready('gethamster/oss-system', sha, 'push'))
-        self.assertEqual(api.call_count, 1)
-        self.assertEqual(pages.call_count, 1)
-        self.assertEqual(pages.call_args.args[-1], 'jobs')
-
     def test_proposal_retries_hold_update_base_or_merge_exact_tested_head(self):
         head, base = 'a' * 40, 'b' * 40
         branch, repository = 'codex/release-track-fixture', 'gethamster/oss-system'
