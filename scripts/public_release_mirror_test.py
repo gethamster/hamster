@@ -29,7 +29,131 @@ def artifact(uri, value):
     return {"uri": uri, "sha256": hashlib.sha256(value).hexdigest(), "bytes": len(value)}
 
 
+OSS = "https://github.com/gethamster/oss-system/releases/download/"
+RETIRED = "https://github.com/gethamster/system/releases/download/"
+
+
+def update_envelope(release_id, catalog, artifacts):
+    """A native update envelope as portable-native-release.py writes it (signature unchecked here)."""
+    payload = {"schema_version": 1, "release_id": release_id, "platform": "darwin-arm64",
+               "catalog": catalog, "artifacts": artifacts}
+    return json.dumps({"schema_version": 1, "key_id": "system-release",
+                       "payload": base64.b64encode(json.dumps(payload).encode()).decode(),
+                       "signature": base64.b64encode(b"der").decode()}).encode()
+
+
+def mac_release(tag="v2.0.0-mac.1", release_id="system-abc"):
+    """A signed tracks catalog whose Mac target mixes new, older-tag and public-origin assets."""
+    catalog_uri = f"{OSS}{tag}/system-native-local-darwin-arm64.json"
+    helper = artifact(f"{OSS}{tag}/system-native-local-darwin-arm64-system-helper-1111.tar.gz", b"helper")
+    older = artifact(f"{RETIRED}v1.0.0/system-native-local-darwin-arm64-postgres-2222.tar.gz", b"postgres")
+    public = artifact(f"{mirror.PUBLIC_ORIGIN}/releases/v0.9/system-native-local-darwin-arm64-go-3333.tar.gz", b"go")
+    envelope = update_envelope(tag, artifact(catalog_uri, b"catalog"),
+                               {"system-helper": helper, "postgres": older, "go": public})
+    manifest = artifact(f"{OSS}{tag}/system-update-local-darwin-arm64.json", envelope)
+    catalog = {"tracks": {"developer-preview": {
+        "release_id": release_id,
+        "targets": {"local-darwin-arm64": {"components": ["go", "postgres", "system-helper"], "manifest": manifest}},
+        "components": {"system-helper": {"artifacts": {"local-darwin-arm64": helper}}},
+    }}}
+    return catalog, {manifest["uri"]: envelope}
+
+
 class MirrorPlanTests(unittest.TestCase):
+    def plan(self, catalog, manifests):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            key, install = root / "key.pem", root / "install.sh"
+            key.write_text("key")
+            install.write_text("#!/bin/sh\n")
+            return mirror.release_plan(catalog, b"catalog", b"signature", key, install, manifests)
+
+    def test_mac_target_publishes_everything_the_cli_reads_at_release_tag_paths(self):
+        tag = "v2.0.0-mac.1"
+        catalog, manifests = mac_release(tag)
+        plan = self.plan(catalog, manifests)
+        releases = {key: value for key, value in plan.items() if key.startswith("releases/")}
+        # The CLI relocates GitHub asset URIs to releases/{tag}/{name} (portable_source.rs public_asset).
+        self.assertEqual(sorted(releases), sorted([
+            f"releases/{tag}/system-update-local-darwin-arm64.json",
+            f"releases/{tag}/system-native-local-darwin-arm64.json",
+            f"releases/{tag}/system-native-local-darwin-arm64-system-helper-1111.tar.gz",
+            "releases/v1.0.0/system-native-local-darwin-arm64-postgres-2222.tar.gz",
+            # The installer keeps reading the track-release copies.
+            "releases/system-abc/system-update-local-darwin-arm64.json",
+            "releases/system-abc/system-native-local-darwin-arm64-system-helper-1111.tar.gz",
+        ]))
+        manifest = releases[f"releases/{tag}/system-update-local-darwin-arm64.json"]
+        self.assertEqual(manifest["body"], next(iter(manifests.values())))
+        self.assertEqual(manifest["content_type"], "application/json")
+        self.assertEqual(releases[f"releases/{tag}/system-native-local-darwin-arm64.json"]["source_uri"],
+                         f"{OSS}{tag}/system-native-local-darwin-arm64.json")
+        self.assertEqual(releases["releases/v1.0.0/system-native-local-darwin-arm64-postgres-2222.tar.gz"]["sha256"],
+                         hashlib.sha256(b"postgres").hexdigest())
+
+    def test_mac_target_manifest_must_be_present_pinned_and_self_consistent(self):
+        catalog, manifests = mac_release()
+        pin = catalog["tracks"]["developer-preview"]["targets"]["local-darwin-arm64"]["manifest"]
+        with self.assertRaisesRegex(ValueError, "manifest bytes are required"):
+            self.plan(catalog, {})
+        with self.assertRaisesRegex(ValueError, "differ from the signed tracks pin"):
+            self.plan(catalog, {pin["uri"]: manifests[pin["uri"]] + b" "})
+
+        def repinned(envelope):
+            changed = json.loads(json.dumps(catalog))
+            changed["tracks"]["developer-preview"]["targets"]["local-darwin-arm64"]["manifest"] = artifact(
+                pin["uri"], envelope)
+            return changed, {pin["uri"]: envelope}
+
+        payload = json.loads(base64.b64decode(json.loads(manifests[pin["uri"]])["payload"]))
+        cases = (
+            ("differs from its release tag", {**payload, "release_id": "v9"}),
+            ("must be an asset of release", {**payload, "catalog": artifact(f"{OSS}v9/catalog.json", b"c")}),
+            ("not a System release asset", {**payload, "artifacts": {
+                "x": artifact("gs://private/releases/v2/x.tar.gz", b"x")}}),
+            ("no catalog or artifacts", {key: value for key, value in payload.items() if key != "catalog"}),
+        )
+        for message, changed in cases:
+            envelope = json.dumps({"schema_version": 1, "key_id": "system-release", "signature": "ZGVy",
+                                   "payload": base64.b64encode(json.dumps(changed).encode()).decode()}).encode()
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                self.plan(*repinned(envelope))
+
+    def test_offline_plan_reads_staged_manifests_without_downloading(self):
+        catalog, manifests = mac_release()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            private, public, install = root / "private.pem", root / "public.pem", root / "install.sh"
+            install.write_text("#!/bin/sh\n")
+            subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", private],
+                           check=True, capture_output=True)
+            subprocess.run(["openssl", "pkey", "-in", private, "-pubout", "-out", public],
+                           check=True, capture_output=True)
+            payload = json.dumps(catalog).encode()
+            signature = subprocess.check_output(["openssl", "dgst", "-sha256", "-sign", private], input=payload)
+            envelope = root / "tracks.json"
+            envelope.write_text(json.dumps({"schema_version": 1, "key_id": "test",
+                                            "payload": base64.b64encode(payload).decode(),
+                                            "signature": base64.b64encode(signature).decode()}))
+            staged = root / "staged"
+            staged.mkdir()
+            (staged / "system-update-local-darwin-arm64.json").write_bytes(next(iter(manifests.values())))
+            output = io.StringIO()
+            with mock.patch.object(mirror, "download", side_effect=AssertionError("no network in a dry run")), \
+                 mock.patch.object(mirror, "s3_request", side_effect=AssertionError("no writes in a dry run")), \
+                 mock.patch.object(sys, "argv", ["mirror", "--envelope", str(envelope), "--public-key", str(public),
+                                                 "--install-script", str(install), "--manifest-dir", str(staged),
+                                                 "--plan"]), \
+                 contextlib.redirect_stdout(output):
+                mirror.main()
+            (staged / "system-update-local-darwin-arm64.json").unlink()
+            with mock.patch.object(sys, "argv", ["mirror", "--envelope", str(envelope), "--public-key", str(public),
+                                                 "--install-script", str(install), "--manifest-dir", str(staged),
+                                                 "--plan"]), \
+                 self.assertRaisesRegex(ValueError, "staged manifest .* is missing"):
+                mirror.main()
+        self.assertIn("releases/v2.0.0-mac.1/system-native-local-darwin-arm64.json", json.loads(output.getvalue()))
+
     def test_writer_secret_is_bound_to_the_public_bucket(self):
         valid = {
             "account_id": mirror.R2_ACCOUNT_ID,
@@ -66,7 +190,7 @@ class MirrorPlanTests(unittest.TestCase):
             key, install = root / "key.pem", root / "install.sh"
             key.write_text("public key")
             install.write_text("#!/bin/sh\n")
-            plan = mirror.release_plan(catalog, b"catalog", b"signature", key, install)
+            plan = mirror.release_plan(catalog, b"catalog", b"signature", key, install, {})
         self.assertEqual(plan["channels/tracks.json"]["cache_control"], mirror.SHORT_CACHE)
         self.assertEqual(plan["install.sh"]["cache_control"], mirror.INSTALL_CACHE)
         self.assertEqual(plan["releases/v1.2.3/system-v1.tar.gz"]["source_uri"], "gs://private/system-v1.tar.gz")
@@ -88,7 +212,7 @@ class MirrorPlanTests(unittest.TestCase):
             key.write_text("key")
             install.write_text("script")
             with self.assertRaisesRegex(ValueError, "share a public release path"):
-                mirror.release_plan(catalog, b"catalog", b"signature", key, install)
+                mirror.release_plan(catalog, b"catalog", b"signature", key, install, {})
 
     def test_real_catalog_shapes_plan_without_containers_or_collisions(self):
         import track_catalog
@@ -101,13 +225,24 @@ class MirrorPlanTests(unittest.TestCase):
                    + [artifact for component in entry["components"].values()
                       for artifact in component["artifacts"].values()]}
         self.assertEqual(schemes, {"gs", "https", "oci"})
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            key, install = root / "key.pem", root / "install.sh"
-            key.write_text("key")
-            install.write_text("script")
-            plan = mirror.release_plan(catalog, b"catalog", b"signature", key, install)
-        releases = {name: value for name, value in plan.items() if name.startswith("releases/")}
+        # The real Mac manifests live on GitHub; stand in a signed manifest with the same identity.
+        manifests = {}
+        for entry in catalog["tracks"].values():
+            for name, target in entry["targets"].items():
+                asset = mirror.approved_release_asset(target["manifest"]["uri"])
+                if mirror.PORTABLE_TARGET.fullmatch(name) and asset is not None:
+                    tag = asset[0]
+                    envelope = update_envelope(tag, artifact(
+                        f"{OSS}{tag}/system-native-local-darwin-arm64.json", b"catalog"), {})
+                    target["manifest"] = artifact(target["manifest"]["uri"], envelope)
+                    manifests[target["manifest"]["uri"]] = envelope
+        self.assertTrue(manifests)
+        plan = self.plan(catalog, manifests)
+        tags = {mirror.approved_release_asset(uri)[0] for uri in manifests}
+        self.assertTrue(all(f"releases/{tag}/system-native-local-darwin-arm64.json" in plan for tag in tags))
+        release_ids = {entry["release_id"] for entry in catalog["tracks"].values()}
+        releases = {name: value for name, value in plan.items()
+                    if name.startswith("releases/") and name.split("/")[1] in release_ids}
         expected = {(entry["release_id"], source["uri"])
                     for entry in catalog["tracks"].values()
                     for source in [target["manifest"] for target in entry["targets"].values()]
@@ -128,7 +263,7 @@ class MirrorPlanTests(unittest.TestCase):
             key.write_text("key")
             install.write_text("script")
             with self.assertRaisesRegex(ValueError, "not a downloadable object"):
-                mirror.release_plan(catalog, b"catalog", b"signature", key, install)
+                mirror.release_plan(catalog, b"catalog", b"signature", key, install, {})
 
     def test_gcs_commands_cannot_write(self):
         for command in (
@@ -295,7 +430,7 @@ class MirrorPlanTests(unittest.TestCase):
             key.write_text("key")
             install.write_text("#!/bin/sh\n")
             plan = mirror.release_plan({"tracks": {"general-release": {
-                "release_id": "v1", "targets": {}, "components": {}}}}, b"catalog", b"sig", key, install)
+                "release_id": "v1", "targets": {}, "components": {}}}}, b"catalog", b"sig", key, install, {})
         self.assertEqual(plan["install.sh"]["content_type"], "text/x-shellscript")
         captured = {}
 
@@ -329,7 +464,7 @@ class MirrorPlanTests(unittest.TestCase):
             plan = mirror.release_plan({"tracks": {"general-release": {
                 "release_id": "v1", "components": {}, "targets": {"linux-amd64": {"manifest": {
                     "uri": "https://example.test/target.json", "sha256": "0" * 64, "bytes": 1}}}}}},
-                b"catalog", b"sig", key, install)
+                b"catalog", b"sig", key, install, {})
         json_keys = [name for name in plan if name.endswith(".json")]
         self.assertEqual(sorted(json_keys), ["channels/tracks.json", "releases/v1/target.json"])
         for name in json_keys:
@@ -340,7 +475,7 @@ class MirrorPlanTests(unittest.TestCase):
     def test_channel_pointer_is_uploaded_after_every_release_object(self):
         plan = {key: {"body": b"x"} for key in (
             "channels/tracks.json", "channels/tracks.json.sig", "keys/key.pem", "install.sh",
-            "releases/v1/system.tar.gz", "releases/v1/target.json")}
+            "releases/v1/target.json", "releases/v1/system.tar.gz")}
         puts = []
 
         def s3_request(config, method, key, *args):
