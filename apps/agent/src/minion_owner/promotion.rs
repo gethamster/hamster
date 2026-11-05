@@ -1,9 +1,7 @@
 //! Durable replacement of a normal environment after a Docker capability request.
 use super::placement::{Authority, WORKSPACE_TEMPLATE};
 use super::state::Promotion;
-use super::{
-    Create, ENTRY, Owner, Record, compact, text, thread_providers, thread_template, workspace_key,
-};
+use super::{Create, ENTRY, Owner, Record, compact, text, thread_template, workspace_key};
 use crate::openshell::runtime::Runtime;
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
@@ -115,20 +113,7 @@ impl Owner {
             runtime: Runtime::Docker,
             ..source_authority.clone()
         };
-        let providers = if workspace {
-            self.installation_model_provider(work)
-                .into_iter()
-                .chain(self.selected_model_providers(work))
-                .collect::<Vec<_>>()
-        } else {
-            let member = format!("claude-sub-{}", compact(&source_authority.actor));
-            thread_providers(
-                self.installation_model_provider(work),
-                self.selected_model_providers(work),
-                (work["claudeSubscription"].as_bool() == Some(true)).then_some(member.as_str()),
-                work,
-            )
-        };
+        let providers = self.environment_providers(work, workspace, &source_authority.actor);
         let template = if workspace {
             WORKSPACE_TEMPLATE.to_owned()
         } else {
