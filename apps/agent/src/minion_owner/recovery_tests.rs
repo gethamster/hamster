@@ -1010,6 +1010,42 @@ async fn provider_revisions_do_not_mutate_a_nonserving_sandbox() {
 }
 
 #[tokio::test]
+async fn a_changed_execution_grant_reboots_the_workspace_in_place() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let key = workspace_key("project-1");
+    let mut old = h.owner.store.get(THREAD).unwrap().clone();
+    old.kind = Some("workspace".into());
+    old.name = "tw-project1".into();
+    old.execution_sha256 = Some("booted-under-the-previous-grant".into());
+    let prior = h.placement.sandboxes.lock().unwrap().remove(NAME).unwrap();
+    h.placement
+        .sandboxes
+        .lock()
+        .unwrap()
+        .insert(old.name.clone(), prior);
+    h.owner.store.remove(THREAD).unwrap();
+    h.owner.store.put(&key, old).unwrap();
+    std::fs::write(
+        h.owner.config.root.join("execution.json"),
+        b"{\"current\":true}",
+    )
+    .unwrap();
+    // Stop before activation; this test owns no real runtime or provider.
+    assert!(
+        h.owner
+            .provision_workspace(&json!({"projectId":"project-1",
+        "organizationId":"org-1","generation":3}))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        h.placement.calls(),
+        ["stop tw-project1", "start tw-project1"],
+        "the running agent stops, so the next generation boots in the same sandbox"
+    );
+}
+
+#[tokio::test]
 async fn changed_workspace_image_creates_successor_and_retains_old_storage() {
     let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
     let key = workspace_key("project-1");

@@ -1015,6 +1015,18 @@ impl Owner {
             // place, keeping its identity and drafts. Repeated losses reboot the
             // sandbox, then replace it; drafts restore from checkpoints.
             let mode = self.in_place(&key);
+            // An agent booted under another execution grant still runs and still holds
+            // its generation's key: starting the running sandbox would leave it serving
+            // and the new generation's boot unconsumed. Reboot so the entry boots anew.
+            let mode = if mode == InPlace::Restart
+                && prior
+                    .as_ref()
+                    .is_some_and(|record| self.booted_under_other_grant(record))
+            {
+                InPlace::Reboot
+            } else {
+                mode
+            };
             let woke = match mode {
                 InPlace::Replace => Err(anyhow::anyhow!("repeatedly unanswered; replacing")),
                 InPlace::Reboot => self.reboot_workspace_in_place(&key, &sandbox).await,
@@ -1099,6 +1111,11 @@ impl Owner {
             .record(json!({"event": "workspace_woke", "projectId": project,
             "sandboxId": sandbox, "generation": generation}));
         self.boot_workspace(project, &sandbox, generation).await
+    }
+
+    fn booted_under_other_grant(&self, record: &Record) -> bool {
+        boot::execution_sha256(&self.config.root)
+            .is_ok_and(|current| boot::grant_changed(record.execution_sha256.as_deref(), &current))
     }
 
     fn in_place(&self, key: &str) -> InPlace {
@@ -1463,9 +1480,7 @@ impl Owner {
                 }
                 // A changed execution grant needs a new workspace generation.
                 if record.kind.as_deref() == Some("workspace")
-                    && boot::execution_sha256(&self.config.root).is_ok_and(|current| {
-                        boot::grant_changed(record.execution_sha256.as_deref(), &current)
-                    })
+                    && self.booted_under_other_grant(&record)
                 {
                     self.report_lost(
                         key,
