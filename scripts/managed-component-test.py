@@ -49,6 +49,21 @@ class ManagedComponentTests(unittest.TestCase):
                     managed.import_component(plan, 'releases', path, managed.producer.sha(path),
                                              artifacts, 'releases', root / 'foreign')
 
+    def test_owning_adam_layout_preserves_dependency_licenses(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            package = root / 'adam-v0.1.30-aarch64-apple-darwin'
+            package.mkdir()
+            (package / 'adam').write_bytes(b'compiled once')
+            (package / 'LICENSE').write_text('owner license')
+            (package / 'licenses').mkdir()
+            (package / 'licenses/dependency').write_text('dependency license')
+            managed.normalize_adam(root, 'darwin/arm64')
+            self.assertEqual((root / 'bin/adam').read_bytes(), b'compiled once')
+            self.assertEqual((root / 'licenses/dependency').read_text(), 'dependency license')
+            with self.assertRaises(ValueError):
+                managed.normalize_adam(root, 'linux/arm64')
+
     def test_import_reuses_measured_binary_and_rejects_changed_bytes_or_receipts(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
