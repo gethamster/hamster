@@ -126,6 +126,23 @@ impl Rpc {
         B: Message + Default + Clone + Send + Sync + 'static,
         T: Message + Default + Send + Sync + 'static,
     {
+        Ok(self
+            .unary_response(method, body, operation)
+            .await?
+            .map(|response| response.into_inner()))
+    }
+    /// A unary call whose response headers the caller reads, such as the start
+    /// image access reports on a project-template `CreateSandbox`.
+    pub async fn unary_response<B, T>(
+        &self,
+        method: &'static str,
+        body: B,
+        operation: &str,
+    ) -> Result<std::result::Result<tonic::Response<T>, tonic::Status>>
+    where
+        B: Message + Default + Clone + Send + Sync + 'static,
+        T: Message + Default + Send + Sync + 'static,
+    {
         let deadline = tokio::time::Instant::now() + unary_timeout(method);
         for attempt in 0..3 {
             let mut client =
@@ -161,7 +178,7 @@ impl Rpc {
                 tokio::time::sleep(Duration::from_millis(100 * (attempt + 1))).await;
                 continue;
             }
-            return Ok(result.map(|response| response.into_inner()));
+            return Ok(result);
         }
         unreachable!("bounded read attempts always return")
     }

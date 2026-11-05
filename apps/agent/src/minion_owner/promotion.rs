@@ -191,9 +191,9 @@ impl Owner {
             anyhow::bail!("promotion target is absent; retrying a fresh physical allocation");
         }
         if intent.target_id.is_none() {
-            let target = self
+            let (target, report) = self
                 .placement
-                .create(
+                .create_with_start_image(
                     &target_authority,
                     &Create {
                         request_id: Some(&operation),
@@ -209,9 +209,14 @@ impl Owner {
                     },
                 )
                 .await?;
-            intent.target_id = Some(target.id);
+            intent.target_id = Some(target.id.clone());
             self.store.update(&key, |r| Record {
                 promotion: Some(intent.clone()),
+                start_image: report.map(|report| super::state::StartImage {
+                    sandbox_id: target.id,
+                    report,
+                    promoted: true,
+                }),
                 ..r
             })?;
         }
@@ -296,6 +301,8 @@ impl Owner {
             authority: Some(target_authority),
             promotion: None,
             replaced,
+            // Recorded with the target's creation, after `source` was read.
+            start_image: self.store.get(&key)?.start_image.clone(),
             ..source.clone()
         };
         target

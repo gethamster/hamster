@@ -60,6 +60,10 @@ pub struct Record {
     pub workspace_image_revision: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replaced: Vec<Value>,
+    /// Access's start image report for a sandbox, kept until Studio accepts
+    /// the activation that carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_image: Option<StartImage>,
     /// Fields written by earlier owners are kept, not discarded.
     #[serde(flatten)]
     pub retained: Map<String, Value>,
@@ -84,6 +88,18 @@ pub struct PendingDeletion {
     pub sandbox_id: String,
     pub request_id: String,
     pub acknowledged: bool,
+}
+
+/// The image one sandbox started from, as sandbox access reported it.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct StartImage {
+    pub sandbox_id: String,
+    /// Access's report, forwarded to Studio unchanged.
+    pub report: Value,
+    /// The sandbox replaced a normal one on the Docker runtime.
+    #[serde(default)]
+    pub promoted: bool,
 }
 
 /// A recoverable transfer intent; the source record remains authoritative until commit.
