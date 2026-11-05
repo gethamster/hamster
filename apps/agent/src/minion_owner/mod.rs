@@ -85,6 +85,13 @@ struct Owner {
 /// template, `snap-<first 14 hex of the project ID>`. Sandbox access alone decides what
 /// it is: the project's snapshot when one is configured, otherwise the thread-minion
 /// image. Off, every thread is placed from thread-minion.
+/// The gateway's answer to a replayed create whose first admission never succeeded.
+fn refused_replay(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<tonic::Status>()
+        .is_some_and(|status| status.code() == tonic::Code::FailedPrecondition)
+}
+
 fn thread_template(project_templates: bool, work: &Value) -> String {
     work["projectId"]
         .as_str()
@@ -681,6 +688,26 @@ impl Owner {
             .collect()
     }
 
+    /// The gateway refuses to replay a create whose earlier admission never succeeded
+    /// (`FailedPrecondition`), so retrying that request identity can never place the
+    /// sandbox. Give the next retry a fresh identity; the sandbox name is unchanged, so
+    /// the gateway still admits at most one sandbox and a late success reconciles by name.
+    fn renew_refused_creation<T>(&mut self, key: &str, created: Result<T>) -> Result<T> {
+        let error = match created {
+            Ok(value) => return Ok(value),
+            Err(error) => error,
+        };
+        if refused_replay(&error) {
+            self.store.update(key, |r| Record {
+                creation_request_id: Some(uuid::Uuid::new_v4().to_string()),
+                ..r
+            })?;
+            self.store
+                .record(json!({"event": "creation_request_renewed", "subject": key}));
+        }
+        Err(error)
+    }
+
     async fn create_thread_sandbox(
         &mut self,
         thread: &str,
@@ -702,7 +729,7 @@ impl Owner {
         let template = thread_template(self.config.project_templates, work);
         let command = promotion::command(&record.name, authority.runtime, &[ENTRY])?;
         let command = command.iter().map(String::as_str).collect::<Vec<_>>();
-        let sandbox = self
+        let created = self
             .placement
             .create(
                 &authority,
@@ -715,7 +742,8 @@ impl Owner {
                     command: &command,
                 },
             )
-            .await?;
+            .await;
+        let sandbox = self.renew_refused_creation(thread, created)?;
         self.store.update(thread, |r| Record {
             sandbox_id: Some(sandbox.id.clone()),
             claude_subscription: subscribed.then_some(member.clone()),
@@ -987,6 +1015,18 @@ impl Owner {
             // place, keeping its identity and drafts. Repeated losses reboot the
             // sandbox, then replace it; drafts restore from checkpoints.
             let mode = self.in_place(&key);
+            // An agent booted under another execution grant still runs and still holds
+            // its generation's key: starting the running sandbox would leave it serving
+            // and the new generation's boot unconsumed. Reboot so the entry boots anew.
+            let mode = if mode == InPlace::Restart
+                && prior
+                    .as_ref()
+                    .is_some_and(|record| self.booted_under_other_grant(record))
+            {
+                InPlace::Reboot
+            } else {
+                mode
+            };
             let woke = match mode {
                 InPlace::Replace => Err(anyhow::anyhow!("repeatedly unanswered; replacing")),
                 InPlace::Reboot => self.reboot_workspace_in_place(&key, &sandbox).await,
@@ -1071,6 +1111,11 @@ impl Owner {
             .record(json!({"event": "workspace_woke", "projectId": project,
             "sandboxId": sandbox, "generation": generation}));
         self.boot_workspace(project, &sandbox, generation).await
+    }
+
+    fn booted_under_other_grant(&self, record: &Record) -> bool {
+        boot::execution_sha256(&self.config.root)
+            .is_ok_and(|current| boot::grant_changed(record.execution_sha256.as_deref(), &current))
     }
 
     fn in_place(&self, key: &str) -> InPlace {
@@ -1202,7 +1247,8 @@ impl Owner {
                     &[ENTRY, "/usr/local/bin/system-agent"],
                 )?;
                 let command = command.iter().map(String::as_str).collect::<Vec<_>>();
-                self.placement
+                let created = self
+                    .placement
                     .create(
                         &authority,
                         &Create {
@@ -1214,7 +1260,8 @@ impl Owner {
                             command: &command,
                         },
                     )
-                    .await?
+                    .await;
+                self.renew_refused_creation(&key, created)?
             }
         };
         self.store.update(&key, |r| Record {
@@ -1433,9 +1480,7 @@ impl Owner {
                 }
                 // A changed execution grant needs a new workspace generation.
                 if record.kind.as_deref() == Some("workspace")
-                    && boot::execution_sha256(&self.config.root).is_ok_and(|current| {
-                        boot::grant_changed(record.execution_sha256.as_deref(), &current)
-                    })
+                    && self.booted_under_other_grant(&record)
                 {
                     self.report_lost(
                         key,

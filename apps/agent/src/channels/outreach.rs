@@ -86,6 +86,15 @@ pub async fn prepare(client: StudioClient, args: Value) -> anyhow::Result<Value>
         .as_str()
         .context("Missing owning outreach route")?;
     uuid::Uuid::parse_str(route_id)?;
+    // From a private Chief conversation, Studio verifies the route itself: the teammate reads
+    // the question from their own agent connection, so there is no Slack DM to prove.
+    if route["destination"] == "agent-connection" {
+        ensure!(
+            route["verified"] == true,
+            "Studio did not verify the owning teammate route"
+        );
+        return Ok(route);
+    }
     let connection = route["connectionId"]
         .as_str()
         .context("Missing outreach connection")?;

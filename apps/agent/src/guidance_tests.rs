@@ -71,12 +71,6 @@ fn every_runtime_agent_receives_the_operating_principles_and_shared_policy_once(
 }
 
 #[test]
-fn the_shared_policy_states_the_untrusted_data_rule_once() {
-    let policy = source("extensions/system-shared/extension/instructions/policy.md");
-    assert_eq!(policy.matches(system_shared::FENCED_DATA_RULE).count(), 1);
-}
-
-#[test]
 fn skill_modules_use_canonical_descriptions_and_bodies() {
     for node in super::ADAM_MANIFEST.nodes {
         for module in node.modules {

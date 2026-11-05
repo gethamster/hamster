@@ -1,0 +1,245 @@
+//! Questions a private Chief conversation routes to teammates' own agent connections: what the
+//! teammate sees and answers, and how answers in one `input.requested` batch reach the asker's
+//! session together. The agent runtime resolves a whole batch on its first response and marks
+//! the rest "ignored", so a batch that includes a teammate's question is sent once, complete.
+use super::*;
+use crate::intelligence::outreach;
+
+/// The respondent's context for a question routed from a private Chief conversation: the
+/// respondent's own membership and policy revision, with the conversation as the target but no
+/// read of it. Audience `[respondent]`, so only sources they may read stand behind it.
+pub(super) async fn private_respondent_context(
+    state: &AppState,
+    respondent: Uuid,
+    conversation: &conversations::Conversation,
+) -> AppResult<ExecutionContext> {
+    let mut context = browser_context(state, respondent, conversation.org, None).await?;
+    context.conversation_id = Some(conversation.id);
+    context.resource_id = Some(conversation.id);
+    context.project_id = conversation.project;
+    Ok(context)
+}
+
+/// The other questions still pending in `row`'s batch.
+async fn siblings(conn: &mut sqlx::PgConnection, row: &PgRow) -> AppResult<Vec<PgRow>> {
+    Ok(sqlx::query("SELECT * FROM intelligence_native_inputs WHERE conversation_id=$1 AND session_id=$2 AND input_event_id=$3 AND id<>$4 AND state='pending' FOR UPDATE")
+        .bind(row.get::<Uuid, _>("conversation_id")).bind(row.get::<String, _>("session_id")).bind(row.get::<String, _>("input_event_id")).bind(row.get::<Uuid, _>("id"))
+        .fetch_all(&mut *conn).await?)
+}
+
+/// Whether an unanswered question in `row`'s batch can still be answered: the asker's own, or
+/// a teammate's on a live route. Only batches that include a private teammate route wait;
+/// any other batch keeps the runtime's usual first-answer behaviour.
+async fn waiting_in(
+    state: &AppState,
+    conn: &mut sqlx::PgConnection,
+    row: &PgRow,
+) -> AppResult<bool> {
+    let siblings = siblings(conn, row).await?;
+    let mut routed = outreach::names_private_route(conn, &row.get("native_request")).await?;
+    let mut open = Vec::new();
+    for sibling in &siblings {
+        let request: Value = sibling.get("native_request");
+        let private = outreach::names_private_route(conn, &request).await?;
+        routed |= private;
+        if sibling
+            .get::<Option<String>, _>("reply_operation_id")
+            .is_none()
+        {
+            open.push((sibling.get::<Uuid, _>("id"), private));
+        }
+    }
+    if !routed {
+        return Ok(false);
+    }
+    for (id, private) in open {
+        if !private || outreach::private_route_live_in_tx(state, conn, id).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// While another question in the batch can still be answered, an answer is held.
+pub(super) async fn batch_waiting(state: &AppState, row: &PgRow) -> AppResult<bool> {
+    let mut tx = state.pool.begin().await?;
+    let waiting = waiting_in(state, &mut tx, row).await?;
+    tx.commit().await?;
+    Ok(waiting)
+}
+
+/// What one send carries for `row`'s batch: `row`'s own response plus every held answer in the
+/// batch that may still go (a teammate's needs their live route), and the asker's own
+/// connection when the batch has a private route.
+pub(super) struct Batch {
+    pub responses: Vec<Value>,
+    pub ids: Vec<Uuid>,
+    pub asker_grant: Option<Option<Uuid>>,
+}
+
+pub(super) async fn held_batch(
+    state: &AppState,
+    tx: &mut sqlx::PgConnection,
+    row: &PgRow,
+    response: &Value,
+) -> AppResult<Batch> {
+    let mut batch = Batch {
+        responses: vec![response.clone()],
+        ids: vec![row.get("id")],
+        asker_grant: outreach::private_asker_grant(tx, &row.get("native_request")).await?,
+    };
+    for sibling in siblings(tx, row).await? {
+        let request: Value = sibling.get("native_request");
+        let grant = outreach::private_asker_grant(tx, &request).await?;
+        batch.asker_grant = batch.asker_grant.or(grant);
+        let Some(value) = sibling.get::<Option<Value>, _>("reply_value") else {
+            continue;
+        };
+        let id: Uuid = sibling.get("id");
+        if grant.is_some() && !outreach::private_route_live_in_tx(state, tx, id).await? {
+            continue;
+        }
+        batch.responses.push(native_response(
+            &request,
+            &sibling.get::<String, _>("input_request_id"),
+            &value,
+        )?);
+        batch.ids.push(id);
+    }
+    Ok(batch)
+}
+
+/// Answers held behind a teammate route that lapsed unanswered: once nothing else in their
+/// batch can be answered, they are sent, each as its replier. Runs on reads, and only finds
+/// work when such a batch exists.
+pub(super) async fn flush_held(
+    state: &AppState,
+    conversation: &conversations::Conversation,
+) -> AppResult<()> {
+    // Held answers in a batch where a routed teammate question is still unanswered.
+    let rows = sqlx::query("SELECT i.* FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.session_id=$2 AND i.state='pending' AND i.reply_operation_id IS NOT NULL AND EXISTS(SELECT 1 FROM intelligence_native_inputs s WHERE s.conversation_id=i.conversation_id AND s.session_id=i.session_id AND s.input_event_id=i.input_event_id AND s.id<>i.id AND s.state='pending' AND s.reply_operation_id IS NULL AND s.native_request->'action'->'input' ? 'teammateRouteId') ORDER BY i.created_at LIMIT 20")
+        .bind(conversation.id).bind(&conversation.session).fetch_all(&state.pool).await?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let creator: Uuid =
+        sqlx::query_scalar("SELECT creator_id FROM agent_conversations WHERE id=$1")
+            .bind(conversation.id)
+            .fetch_one(&state.pool)
+            .await?;
+    for row in rows {
+        if batch_waiting(state, &row).await? {
+            continue;
+        }
+        let replier: Uuid = row.get("replied_by");
+        let mut context = if replier == creator {
+            browser_context(state, replier, conversation.org, Some(conversation.id)).await?
+        } else {
+            private_respondent_context(state, replier, conversation).await?
+        };
+        context.conversation_id = Some(conversation.id);
+        let response = native_response(
+            &row.get("native_request"),
+            &row.get::<String, _>("input_request_id"),
+            &row.get::<Value, _>("reply_value"),
+        )?;
+        let operation: String = row.get("reply_operation_id");
+        if let Err(error) =
+            dispatch_reply(state, &context, conversation, &row, &operation, &response).await
+        {
+            tracing::warn!(input = %row.get::<Uuid, _>("id"), %error, "held teammate answer not sent");
+        }
+    }
+    Ok(())
+}
+
+/// The asker's private conversation as the routed teammate `actor` sees it: the conversation
+/// record (loaded with the asker's authority, never shown) and `actor`'s own context. Questions
+/// are captured as the asker, whose conversation it is. `NotFound` without a live route.
+async fn private_routed(
+    state: &AppState,
+    actor: Uuid,
+    project: Uuid,
+    id: Uuid,
+) -> AppResult<(conversations::Conversation, ExecutionContext)> {
+    let asker = outreach::private_asker(state, id, actor, project)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let conversation = conversations::load(state, asker, id, "read").await?;
+    let mut owner = browser_context(state, asker, conversation.org, Some(id)).await?;
+    owner.conversation_id = Some(id);
+    capture_native_inputs(state, &owner).await?;
+    let context = private_respondent_context(state, actor, &conversation).await?;
+    Ok((conversation, context))
+}
+
+/// Questions routed to teammate `actor` from someone else's private Chief conversation that
+/// still wait for their answer: each native request alone, nothing else from the conversation.
+/// An answer already given (sent or held for its batch) is not offered again.
+pub(crate) async fn routed_requests(
+    state: &AppState,
+    actor: Uuid,
+    project: Uuid,
+    id: Uuid,
+) -> AppResult<Vec<Value>> {
+    let (conversation, context) = private_routed(state, actor, project, id).await?;
+    let rows = sqlx::query("SELECT * FROM intelligence_native_inputs WHERE org_id=$1 AND conversation_id=$2 AND session_id=$3 AND respondent_id=$4 AND state='pending' AND reply_operation_id IS NULL ORDER BY input_request_id")
+        .bind(conversation.org).bind(id).bind(&conversation.session).bind(actor).fetch_all(&state.pool).await?;
+    let mut requests = vec![];
+    for row in rows {
+        if input_reason(state, &context, &conversation, &row)
+            .await?
+            .is_none()
+        {
+            // The question alone, as a Slack teammate DM shows it: never its tool-call input.
+            let request: Value = row.get("native_request");
+            requests.push(json!({"requestId":request["requestId"],"kind":request["kind"],"prompt":request["prompt"],"options":request["options"],"allowFreeform":freeform_allowed(&request)}));
+        }
+    }
+    Ok(requests)
+}
+
+/// One answer a teammate gives: request ID, idempotent operation ID, and the answer text.
+pub(crate) struct RoutedAnswer<'a> {
+    pub request_id: &'a str,
+    pub operation: &'a str,
+    pub answer: &'a str,
+}
+
+/// Answer questions routed to teammate `actor` from someone else's private Chief conversation,
+/// resolving the conversation and capturing its questions once for all answers.
+pub(crate) async fn routed_replies(
+    state: &AppState,
+    actor: Uuid,
+    project: Uuid,
+    id: Uuid,
+    answers: &[RoutedAnswer<'_>],
+) -> AppResult<Vec<Value>> {
+    let (conversation, context) = private_routed(state, actor, project, id).await?;
+    let mut results = Vec::new();
+    for answer in answers {
+        let request:Value=sqlx::query_scalar("SELECT native_request FROM intelligence_native_inputs WHERE conversation_id=$1 AND org_id=$2 AND session_id=$3 AND input_request_id=$4 AND respondent_id=$5").bind(id).bind(conversation.org).bind(&conversation.session).bind(answer.request_id).bind(actor).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
+        let value = if request["options"]
+            .as_array()
+            .is_some_and(|options| options.iter().any(|o| o["id"] == answer.answer))
+        {
+            json!({"optionId":answer.answer})
+        } else {
+            json!({"text":answer.answer})
+        };
+        results.push(
+            reply_in(
+                state,
+                &context,
+                &conversation,
+                Reply {
+                    input_request_id: answer.request_id.into(),
+                    operation_id: answer.operation.into(),
+                    value,
+                },
+            )
+            .await?,
+        );
+    }
+    Ok(results)
+}

@@ -34,6 +34,7 @@ struct Scripted {
     provider_sync_fails: Mutex<bool>,
     /// A create leaves its sandbox failed, as when the workload never serves.
     create_fails: Mutex<bool>,
+    create_refused: Mutex<bool>,
     /// A create response is lost before the gateway reports a sandbox.
     ambiguous_create: Mutex<bool>,
     create_requests: Mutex<Vec<Option<String>>>,
@@ -146,6 +147,12 @@ impl Placement for Scripted {
             !*self.ambiguous_create.lock().unwrap(),
             "ambiguous create response"
         );
+        if *self.create_refused.lock().unwrap() {
+            return Err(tonic::Status::failed_precondition(
+                "request is admitted but has no confirmed replayable success",
+            )
+            .into());
+        }
         let id = format!("{}-id", spec.name);
         let mut sandboxes = self.sandboxes.lock().unwrap();
         ensure!(
@@ -767,6 +774,27 @@ async fn legacy_pending_workspace_without_creation_request_requires_recovery() {
     legacy_pending_creation_requires_original_request(true).await;
 }
 
+#[tokio::test]
+async fn a_refused_create_retries_with_a_fresh_request_under_its_name() {
+    let mut h = Harness::holding(Held::Nothing, None, vec![lifecycle("activate", 409)]).await;
+    let mut first = desired("run", "requested");
+    first["generation"] = json!(0);
+    *h.placement.create_refused.lock().unwrap() = true;
+    assert!(h.owner.converge(&first).await.is_err());
+    *h.placement.create_refused.lock().unwrap() = false;
+    let _ = h.owner.converge(&first).await;
+    let requests = h.placement.create_requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert_ne!(
+        requests[0], requests[1],
+        "the refused request identity is not replayed"
+    );
+    let record = &h.owner.store.records[THREAD];
+    assert_eq!(record.name, NAME, "the sandbox name is kept");
+    assert_eq!(record.creation_request_id, requests[1]);
+    assert_eq!(record.sandbox_id.as_deref(), Some("tm-thread1-id"));
+}
+
 /// A first launch whose sandbox failed readiness, then the paced retry.
 async fn retried_failed_first_launch(restarts: bool) -> Harness {
     let mut h = Harness::holding(Held::Nothing, None, vec![lifecycle("activate", 409)]).await;
@@ -979,6 +1007,42 @@ async fn provider_revisions_do_not_mutate_a_nonserving_sandbox() {
     h.owner.converge(&env).await.unwrap();
     assert!(h.placement.calls().is_empty());
     assert!(h.sent("providers_refreshed").await.is_empty());
+}
+
+#[tokio::test]
+async fn a_changed_execution_grant_reboots_the_workspace_in_place() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let key = workspace_key("project-1");
+    let mut old = h.owner.store.get(THREAD).unwrap().clone();
+    old.kind = Some("workspace".into());
+    old.name = "tw-project1".into();
+    old.execution_sha256 = Some("booted-under-the-previous-grant".into());
+    let prior = h.placement.sandboxes.lock().unwrap().remove(NAME).unwrap();
+    h.placement
+        .sandboxes
+        .lock()
+        .unwrap()
+        .insert(old.name.clone(), prior);
+    h.owner.store.remove(THREAD).unwrap();
+    h.owner.store.put(&key, old).unwrap();
+    std::fs::write(
+        h.owner.config.root.join("execution.json"),
+        b"{\"current\":true}",
+    )
+    .unwrap();
+    // Stop before activation; this test owns no real runtime or provider.
+    assert!(
+        h.owner
+            .provision_workspace(&json!({"projectId":"project-1",
+        "organizationId":"org-1","generation":3}))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        h.placement.calls(),
+        ["stop tw-project1", "start tw-project1"],
+        "the running agent stops, so the next generation boots in the same sandbox"
+    );
 }
 
 #[tokio::test]

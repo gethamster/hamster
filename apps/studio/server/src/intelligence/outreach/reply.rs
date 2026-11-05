@@ -7,6 +7,9 @@ pub struct ResumeIdentity {
     pub automation_grant_id: Option<Uuid>,
     pub invocation_id: Option<Uuid>,
     pub auth_attributes: Value,
+    /// When execution resumes as the asker, the asker's own agent connection (or none), which
+    /// replaces the caller's: a teammate's connection never acts in the asker's session.
+    pub asker_external_grant: Option<Option<Uuid>>,
 }
 pub async fn resume_identity_in_tx(
     state: &AppState,
@@ -20,24 +23,17 @@ pub async fn resume_identity_in_tx(
         .await?
         .ok_or(AppError::NotFound)?;
     let request: Value = row.get("native_request");
-    let Some(route_id) = request["action"]["input"].get("teammateRouteId") else {
+    let Some(id) = route_id(&request)? else {
         return Ok(None);
     };
-    let id = route_id
-        .as_str()
-        .and_then(|s| s.parse().ok())
-        .ok_or(AppError::Forbidden)?;
-    let route = load(conn, id).await?;
-    authorized(state, conn, id, &route).await?;
-    let binding = verified(conn, id, &route).await?;
-    source_valid(state, conn, &route, &binding).await?;
-    let link = attached(conn, id, &route).await?;
+    let route = routed(state, conn, id).await?;
+    let ctx = route.context();
+    let link = attached_in(conn, id, ctx.organization_id).await?;
     if link.input_id != input
-        || respondent != route.respondent_id
+        || respondent != route.respondent_id()
         || row.get::<Uuid, _>("respondent_id") != respondent
-        || row.get::<Uuid, _>("conversation_id")
-            != route.context.conversation_id.ok_or(AppError::Forbidden)?
-        || row.get::<String, _>("session_id") != route.session_id
+        || Some(row.get::<Uuid, _>("conversation_id")) != ctx.conversation_id
+        || row.get::<String, _>("session_id") != route.session_id()
         || c::digest(&request)? != link.question_digest
         || !["pending", "submitted", "resolved"].contains(&row.get::<String, _>("state").as_str())
     {
@@ -45,12 +41,25 @@ pub async fn resume_identity_in_tx(
     }
     let destination = ExecutionContext {
         audience: vec![respondent],
-        ..route.context.clone()
+        ..ctx.clone()
     };
     if !presentation::snapshot_valid(state, conn, &destination, &row.get("source_snapshot")).await?
     {
         return Err(AppError::Forbidden);
     }
+    let route = match route {
+        // The private conversation is the asker's: the answer resumes it as the asker.
+        Routed::Mcp(route) => {
+            return Ok(Some(ResumeIdentity {
+                actor_id: route.context.actor_id,
+                automation_grant_id: None,
+                invocation_id: None,
+                auth_attributes: json!({}),
+                asker_external_grant: Some(route.context.external_grant_id),
+            }));
+        }
+        Routed::Slack(route, _) => route,
+    };
     let actor = if route.context.automation_grant_id.is_some()
         || route.context.external_grant_id.is_some()
     {
@@ -68,6 +77,7 @@ pub async fn resume_identity_in_tx(
         automation_grant_id: route.context.automation_grant_id,
         invocation_id: route.invocation_id,
         auth_attributes: attributes,
+        asker_external_grant: None,
     }))
 }
 fn validate_answer(args: &Value, request: &str) -> AppResult<()> {
