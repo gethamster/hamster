@@ -5,7 +5,7 @@ import { PanelContentHeader } from './components/PanelContentHeader';
 import { PageTabs } from './components/PageTabs';
 import { PillPicker } from './components/PillPicker';
 import { DividedList } from './components/DividedList';
-import { SettingsRow, SettingsSection } from './components/SettingsSection';
+import { SettingsRow, SettingsSection, SettingsStatus } from './components/SettingsSection';
 import { loadModelCatalog, loadModelSettings, saveModelDefault, type AvailableModel, type ModelDefault, type ModelRole, type ModelSettings, type UnusableConnection } from './model-settings';
 import type { ProviderConnection, ProviderScope } from './provider-connections';
 
@@ -87,9 +87,9 @@ export function Models({onOpenProviders}: {onOpenProviders:()=>void}) {
         {value:'personal',label:'Personal',disabled:!!busy},
         {value:'instance',label:'Instance',disabled:!!busy},
       ]}>
-      {scope==='instance'&&!settings.canManageInstance&&<p className="text-sm text-muted-foreground">An instance administrator can change these defaults.</p>}
-      {scope==='instance'&&settings.canManageInstance&&!settings.connections.some(item=>item.scope==='instance'&&item.state==='active'&&item.selected)&&<div className="flex flex-wrap items-center gap-3 text-sm"><span>Connect a provider with Entire instance access.</span><Button variant="secondary" size="sm" onClick={onOpenProviders}>Open Providers</Button></div>}
-      {notice&&<div className="flex flex-wrap items-center gap-3 text-sm"><span>{notice}</span><Button variant="secondary" size="sm" onClick={onOpenProviders}>Open Providers</Button></div>}
+      {scope==='instance'&&!settings.canManageInstance&&<SettingsStatus label="Instance defaults" description="Only an instance administrator can change these defaults." />}
+      {scope==='instance'&&settings.canManageInstance&&!notice&&!settings.connections.some(item=>item.scope==='instance'&&item.state==='active'&&item.selected)&&<SettingsStatus label="No instance model providers" action={<Button variant="secondary" size="sm" onClick={onOpenProviders}>Open Providers</Button>} />}
+      {notice&&<SettingsStatus label="Model providers unavailable" description={notice} action={(scope==='personal'||settings.canManageInstance)?<Button variant="secondary" size="sm" onClick={onOpenProviders}>Open Providers</Button>:undefined} />}
       <div className="grid gap-6">
         {roles.map(role=>{
           const selected=drafts[key(scope,role.id)]??emptyChoice;

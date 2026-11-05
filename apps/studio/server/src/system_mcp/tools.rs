@@ -565,10 +565,23 @@ pub fn ontology(knowledge: Option<&Value>) -> Value {
     })
 }
 
-/// A refusal a client can act on: a stable code, whether retrying can help, and the next step
-/// for this route. `message` is Studio's own wording for the person.
-fn refusal(route: &Route, status: u16, message: &str) -> Value {
-    let code = match status {
+/// A Studio error as the status its endpoint returns and the message a client may see:
+/// internal failures are masked.
+pub(super) fn failure(error: AppError) -> (u16, String) {
+    let message = error.to_string();
+    // Converting logs internal failures and gives the same status as the endpoint.
+    let status = error.into_response().status().as_u16();
+    let message = match status {
+        503 => message,
+        500.. => "Studio could not complete this request.".into(),
+        _ => message,
+    };
+    (status, message)
+}
+
+/// The stable refusal code for a status.
+pub(super) fn code(status: u16) -> &'static str {
+    match status {
         400 => "invalid_input",
         401 => "unauthorized",
         403 => "forbidden",
@@ -578,7 +591,13 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         503 => "unavailable",
         _ if status >= 500 => "internal",
         _ => "refused",
-    };
+    }
+}
+
+/// A refusal a client can act on: a stable code, whether retrying can help, and the next step
+/// for this route. `message` is Studio's own wording for the person.
+fn refusal(route: &Route, status: u16, message: &str) -> Value {
+    let code = code(status);
     let label = route.label();
     let recovery: String = match (code, route.retry()) {
         ("unavailable" | "internal", Retry::Read) => {
@@ -639,7 +658,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
     match operation {
         "chief.start" | "chief.get" | "chief.update" | "chief.cancel" => &DISCOVERY_UNTRUSTED,
         "team.get" | "team.message" | "team.answer" | "team.retry" => &THREAD_UNTRUSTED,
-        "knowledge.get" => &["document"],
+        "knowledge.get" => &["document", "receipts", "proposedBy"],
         "knowledge.search" => &["results"],
         "knowledge.list" => &["documents"],
         "memory.recall" | "memory.search" => &["items"],
@@ -727,14 +746,7 @@ pub fn settle(call: &Call, outcome: Result<Value, AppError>) -> Result<Value, Va
             Ok(body)
         }
         Err(error) => {
-            let message = error.to_string();
-            // Converting logs internal failures and gives the same status as the endpoint.
-            let status = error.into_response().status().as_u16();
-            let message = match status {
-                503 => message,
-                500.. => "Studio could not complete this request.".into(),
-                _ => message,
-            };
+            let (status, message) = failure(error);
             Err(refusal(call.route, status, &message))
         }
     }

@@ -1,5 +1,8 @@
 use std::time::Duration;
-use system_sandbox_access::{fences::Fences, limits::Limits};
+use system_sandbox_access::{
+    fences::Fences,
+    limits::{Limits, budget},
+};
 
 #[tokio::test]
 async fn one_tenants_rate_limit_does_not_consume_anothers_budget() {
@@ -9,6 +12,27 @@ async fn one_tenants_rate_limit_does_not_consume_anothers_budget() {
     }
     assert!(limits.admit("tenant-a").await.is_err());
     assert!(limits.admit("tenant-b").await.is_ok());
+}
+#[tokio::test]
+async fn forwards_do_not_starve_a_tenants_lifecycle_calls() {
+    let limits = Limits::default();
+    for _ in 0..120 {
+        drop(
+            limits
+                .admit(&budget("tenant-a", "ForwardTcp"))
+                .await
+                .expect("allowed forward"),
+        );
+    }
+    assert!(
+        limits
+            .admit(&budget("tenant-a", "ForwardTcp"))
+            .await
+            .is_err()
+    );
+    for method in ["CreateSandbox", "ExecSandbox", "DeleteSandbox"] {
+        assert!(limits.admit(&budget("tenant-a", method)).await.is_ok());
+    }
 }
 #[tokio::test]
 async fn replacement_waits_for_live_calls_and_other_tenants_continue() {

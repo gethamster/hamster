@@ -38,8 +38,8 @@ export function takeGitHubCallbackResult(): { connected: boolean; error: string 
 }
 
 /** The settings page a pending callback returns to. */
-export const gitHubCallbackPage = (): 'github' | 'github-organization' =>
-  new URLSearchParams(window.location.search).get('githubScope') === 'organization' ? 'github-organization' : 'github';
+export const gitHubCallbackPage = (): 'github' | 'integrations' =>
+  new URLSearchParams(window.location.search).get('githubScope') === 'organization' ? 'integrations' : 'github';
 
 export const gitHubCallbackPending = () => {
   const params = new URLSearchParams(window.location.search);

@@ -116,6 +116,46 @@ fn lexical_search_ranks_and_filters_by_standing() {
     assert!(graph.search("zebra", None, &[], 5).is_empty());
 }
 
+/// A body that opens with an H1 repeating its title (as Tessera's decisions do) gives the
+/// next line as its snippet, listed or searched, by the rule the web's `omitRepeatedTitle`
+/// applies: a closed H1 is the same heading; an H2 of the title, another H1, `#Title` without
+/// a space and a title H1 further down all stay.
+#[test]
+fn snippets_skip_an_h1_that_repeats_the_title() {
+    let title = "Freeze ClickHouse events table DDL until the EU-Frankfurt cutover is signed off";
+    let doc = |body: &str| {
+        (
+            Uuid::new_v4(),
+            format!("decisions/{}.md", Uuid::new_v4()),
+            format!(
+                "---\ntype: Decision\ntitle: {title:?}\nsupabuild:\n  status: accepted\n---\n{body}"
+            ),
+        )
+    };
+    let files = vec![
+        doc(&format!(
+            "# {title}\n\nOwner: Marcus Rodriguez, Platform + Ingest.\n\nNo DDL on events.\n"
+        )),
+        doc(&format!("## {title}\n\nOwner: Jordan Kim.\n")),
+        doc(&format!("Intro line.\n\n# {title}\n")),
+        doc(&format!("# {title}\n")),
+        doc(&format!("#   {title} ##\nClosed heading.\n")),
+        doc(&format!("#{title}\nNo space.\n")),
+        doc("# Context\n\nOwner: Jordan Kim.\n"),
+    ];
+    let ids: Vec<Uuid> = files.iter().map(|f| f.0).collect();
+    let graph = graph::Graph::build(Uuid::new_v4(), files);
+    let snippet = |index: usize| graph.snippet(ids[index], "");
+    assert_eq!(snippet(0), "Owner: Marcus Rodriguez, Platform + Ingest.");
+    assert_eq!(graph.snippet(ids[0], "freeze ddl"), "No DDL on events.");
+    assert_eq!(snippet(1), format!("## {title}"));
+    assert_eq!(snippet(2), "Intro line.");
+    assert_eq!(snippet(3), "");
+    assert_eq!(snippet(4), "Closed heading.");
+    assert_eq!(snippet(5), format!("#{title}"));
+    assert_eq!(snippet(6), "# Context");
+}
+
 /// `proposed` lists every proposal whatever its type, beside the typed documents: a
 /// proposed Scope is listed, an accepted Scope is not, and decisions are listed at any standing.
 #[test]
@@ -272,6 +312,47 @@ fn agents_cannot_claim_or_alter_decided_records() {
         ),
     };
     lifecycle_guard(&base, &[same, proposal]).expect("replacement proposals are allowed");
+}
+
+#[test]
+fn an_agent_proposal_cannot_plant_a_decision() {
+    let planted = File {
+        id: Uuid::new_v4(),
+        path: "decisions/p.md".into(),
+        content: "---\ntype: Decision\ncustom: keep\nsupabuild:\n  status: proposed\n  decided_via: mcp-app\n  decided_by: forged\n  decision_note: forged\n---\nShip it.\n".into(),
+    };
+    let stripped = strip_decision(&[], planted.clone()).unwrap();
+    let parsed = okf::parse(&stripped.content).unwrap();
+    assert_eq!(parsed.status, Some(okf::Status::Proposed));
+    assert!(
+        stripped.content.contains("custom: keep")
+            && stripped.content.ends_with("---\nShip it.\n")
+            && !stripped.content.contains("decided_")
+            && !stripped.content.contains("decision_note"),
+        "{}",
+        stripped.content
+    );
+    lifecycle_guard(&[], &[stripped]).expect("it is still a proposal");
+    let plain = File {
+        content: "---\ntype: Decision\nsupabuild:\n  status: proposed\n---\nShip it.\n".into(),
+        ..planted.clone()
+    };
+    assert_eq!(
+        strip_decision(&[], plain.clone()).unwrap().content,
+        plain.content,
+        "a file with nothing to drop keeps its exact bytes"
+    );
+    let base = vec![(
+        planted.id,
+        planted.path.clone(),
+        planted.content.clone(),
+        object(),
+    )];
+    assert_eq!(
+        strip_decision(&base, planted.clone()).unwrap().content,
+        planted.content,
+        "an unchanged published file keeps its exact bytes"
+    );
 }
 
 fn chain_graph(length: usize) -> (Vec<Uuid>, graph::Graph) {

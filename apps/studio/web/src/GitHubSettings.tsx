@@ -4,7 +4,9 @@ import { Button, buttonVariants } from './components/ui/button';
 import { PanelContentHeader } from './components/PanelContentHeader';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
+import { SettingsStatus } from './components/SettingsSection';
 import { Input } from './components/ui/input';
+import { Field, formClass } from './admin/AdminControls';
 import {
   connectGitHubInstallations, disconnectGitHubInstallation, gitHubErrorMessage, linkGitHubAccount, loadGitHubAccount,
   loadGitHubOrganization, selectProjectRepositories, takeGitHubCallbackResult, unlinkGitHubAccount,
@@ -46,10 +48,10 @@ export function GitHubAccount() {
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
-    {data && !data.configured && <p className="text-sm text-muted-foreground">This installation has no GitHub App yet. An operator sets it up with <code>cargo dev github-app</code> or the installation's GitHub settings.</p>}
+    {data && !data.configured && <SettingsStatus label="GitHub" description="Not configured" />}
     {data?.configured && <>
-      <p className="text-sm text-muted-foreground">Branches and pull requests from threads you start are created as your GitHub account. Your token never enters a sandbox: the gateway adds it to requests to GitHub.</p>
-      <DividedList>
+      <p className="text-sm text-muted-foreground">Branches and pull requests from threads you start use your GitHub account.</p>
+      <DividedList card>
         <DetailRow icon={<GitBranch size={16} />} title="GitHub account"
           meta={data.account ? `Connected as ${data.account.login} · ${new Date(data.account.linkedAt).toLocaleString()}` : 'Not connected'}
           actions={<>
@@ -119,33 +121,33 @@ function GitHubSettings({ orgId, projectId, hideHeader }: { orgId: string; proje
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
-    {data && !data.configured && <p className="text-sm text-muted-foreground">This installation has no GitHub App yet. An operator sets it up with <code>cargo dev github-app</code> or the installation's GitHub settings.</p>}
+    {data && !data.configured && <SettingsStatus label="GitHub" description="Not configured" />}
     {data?.configured && <>
       {!projectId && <>
-      <p className="text-sm text-muted-foreground">Install the {data.appSlug} GitHub App on the accounts whose repositories your projects work on.</p>
+      <p className="text-sm text-muted-foreground">Install the {data.appSlug} GitHub App, then connect its installations.</p>
       <div className="grid gap-2">
         <h3 className="text-sm font-medium">Installations</h3>
-        {data.installations.length === 0 && <p className="text-sm text-muted-foreground">No GitHub accounts connected yet.</p>}
-        {data.installations.length > 0 && <DividedList>{data.installations.map(item => <DetailRow key={item.id} icon={<GitBranch size={16} />} title={item.account}
+        {data.installations.length === 0 && <SettingsStatus label="No GitHub accounts connected" />}
+        {data.installations.length > 0 && <DividedList card>{data.installations.map(item => <DetailRow key={item.id} icon={<GitBranch size={16} />} title={item.account}
           meta={item.accountType}
           actions={<Button variant="ghost" size="sm" disabled={busy} onClick={() => void act(async () => { await disconnectGitHubInstallation(orgId, item.id); await refresh(); }, `${item.account} disconnected.`)}>Disconnect</Button>} />)}</DividedList>}
         <div className="flex flex-wrap gap-2">
           {data.installUrl && <a className={buttonVariants({ size: 'sm', variant: 'ghost' })} href={data.installUrl} target="_blank" rel="noreferrer">Install on GitHub</a>}
           <Button size="sm" variant="secondary" disabled={busy} onClick={() => void act(async () => { window.location.assign((await connectGitHubInstallations(orgId)).redirectUrl); })}>Connect installations</Button>
         </div>
-        <p className="text-xs text-muted-foreground">Install the App on GitHub for the accounts and repositories you want, then connect: Studio adds every installation your GitHub account can access.</p>
         {data.repositoriesUnavailable && <p role="alert" className="text-sm text-destructive">Some installations' repositories couldn't be loaded from GitHub.</p>}
       </div>
       </>}
       {projectId && <>
+      {!data.projects.some(project => project.id === projectId) && <SettingsStatus label="Project unavailable" />}
       {data.repositoriesUnavailable && <p role="alert" className="text-sm text-destructive">Some installations' repositories couldn't be loaded from GitHub.</p>}
       <div className="grid gap-2">
-        <DividedList>{data.projects.filter(project => project.id === projectId).map(project => {
+        <DividedList card>{data.projects.filter(project => project.id === projectId && (!data.repositoriesUnavailable || selected(project.id).length > 0)).map(project => {
           const current = selected(project.id);
           return <DetailRow key={project.id} icon={<FolderGit2 size={16} />} title="Repositories"
-            meta={current.length ? current.map(r => `${r.fullName}: ${r.baseBranch ?? r.defaultBranch}`).join(', ') : 'No repositories'}
-            actions={editing !== project.id && <Button variant="ghost" size="sm" disabled={busy || data.repositories.length === 0} onClick={() => edit(project.id)}>Choose</Button>}>
-            {editing === project.id && <form className="grid gap-2" onSubmit={event => { event.preventDefault(); void act(() => save(project.id), 'Repositories saved.'); }}>
+            meta={current.length ? current.map(r => `${r.fullName}: ${r.baseBranch ?? r.defaultBranch}`).join(', ') : data.repositoriesUnavailable ? 'Repositories unavailable' : data.repositories.length ? 'No repositories selected' : 'No repositories available'}
+            actions={editing !== project.id && !data.repositoriesUnavailable && data.repositories.length > 0 && <Button variant="ghost" size="sm" disabled={busy || data.repositoriesUnavailable || data.repositories.length === 0} onClick={() => edit(project.id)}>Choose</Button>}>
+            {editing === project.id && <form className={formClass} onSubmit={event => { event.preventDefault(); void act(() => save(project.id), 'Repositories saved.'); }}>
               <fieldset className="grid gap-1 max-h-64 overflow-auto">
                 <legend className="sr-only">Repositories for {project.name}</legend>
                 {data.repositories.map(repository => <div key={repository.id} className="grid gap-2 py-1">
@@ -153,16 +155,16 @@ function GitHubSettings({ orgId, projectId, hideHeader }: { orgId: string; proje
                     <input type="checkbox" disabled={busy} checked={chosen.includes(repository.id)} onChange={() => toggle(repository.id)} />
                     <span>{repository.fullName}</span>
                   </label>
-                  {chosen.includes(repository.id) && <label className="grid gap-1 pl-6 text-sm">Base branch
+                  {chosen.includes(repository.id) && <Field label="Base branch">
                     <Input aria-label={`${repository.fullName} base branch`} required maxLength={255} disabled={busy}
                       value={branches[repository.id] ?? repository.defaultBranch}
                       onChange={event=>setBranches(current=>({...current,[repository.id]:event.target.value}))} />
-                  </label>}
+                  </Field>}
                 </div>)}
               </fieldset>
               <p className="text-xs text-muted-foreground">Repositories for one project come from one GitHub account.</p>
               <p className="text-xs text-muted-foreground">New threads use this selection. Existing threads keep the repositories and base branches they first started with.</p>
-              <div className="flex gap-2"><Button size="sm" type="submit" disabled={busy}>Save</Button><Button size="sm" variant="ghost" type="button" onClick={() => {setEditing(null);setError('');}}>Cancel</Button></div>
+              <div className="settings-form-actions"><Button size="sm" type="submit" disabled={busy}>Save</Button><Button size="sm" variant="ghost" type="button" onClick={() => {setEditing(null);setError('');}}>Cancel</Button></div>
             </form>}
           </DetailRow>;
         })}</DividedList>

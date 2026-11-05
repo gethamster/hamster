@@ -11,7 +11,7 @@ use crate::{
     evidence_support as support,
     knowledge_files::{
         self,
-        acceptance::{SYSTEM_VOCABULARY, system_accept_tx},
+        acceptance::{Channel, SYSTEM_VOCABULARY, system_accept_tx},
         okf::{self, Avoid, Origin, Status, TermSpec},
     },
 };
@@ -165,6 +165,7 @@ pub fn render(input: Render<'_>) -> AppResult<String> {
     } else {
         ext.insert(y("decided_by"), y("system:vocabulary"));
         ext.insert(y("decided_at"), y(now.clone()));
+        ext.insert(y("decided_via"), y(Channel::System.as_str()));
     }
     ext.insert(y("decision_note"), y(input.note));
     let spec = input.spec;
