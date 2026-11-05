@@ -575,6 +575,35 @@ impl Placement for SandboxAccess {
             .map(|_| ())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    async fn run(
+        &self,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        command: Vec<String>,
+        timeout: std::time::Duration,
+        sink: &mut (dyn std::io::Write + Send),
+        limit: u64,
+    ) -> Result<crate::minion_owner::placement::Run> {
+        let mut written = 0u64;
+        self.stream(
+            authority,
+            name,
+            id,
+            command,
+            Vec::new(),
+            i64::try_from(timeout.as_secs()).unwrap_or(i64::MAX),
+            &mut |bytes| {
+                written = written.saturating_add(bytes.len() as u64);
+                ensure!(written <= limit, "sandbox command output exceeds limit");
+                sink.write_all(bytes)?;
+                Ok(())
+            },
+        )
+        .await
+    }
+
     async fn forward(
         &self,
         authority: &Authority,
@@ -599,6 +628,42 @@ impl SandboxAccess {
         stdin: Vec<u8>,
         limit: usize,
     ) -> Result<Vec<u8>> {
+        let mut stdout = Vec::new();
+        let run = self
+            .stream(authority, name, id, command, stdin, 300, &mut |bytes| {
+                ensure!(
+                    stdout.len().saturating_add(bytes.len()) <= limit,
+                    "sandbox helper output exceeds limit"
+                );
+                stdout.extend_from_slice(bytes);
+                Ok(())
+            })
+            .await?;
+        ensure!(
+            run.exit_code == 0,
+            "sandbox command exited {}: {}",
+            run.exit_code,
+            String::from_utf8_lossy(&run.stderr)
+                .chars()
+                .take(300)
+                .collect::<String>()
+        );
+        Ok(stdout)
+    }
+
+    /// Runs one command, handing each stdout chunk to `stdout`, and returns how
+    /// it ended with the first 4 KiB of stderr.
+    #[allow(clippy::too_many_arguments)]
+    async fn stream(
+        &self,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        command: Vec<String>,
+        stdin: Vec<u8>,
+        timeout_seconds: i64,
+        stdout: &mut (dyn FnMut(&[u8]) -> Result<()> + Send),
+    ) -> Result<crate::minion_owner::placement::Run> {
         let operation = uuid::Uuid::new_v4().to_string();
         let rpc = self.rpc(authority, Some(id));
         let (sender, mut events) = rpc
@@ -611,7 +676,7 @@ impl SandboxAccess {
                 request_id: operation,
                 workspace_scope: self.rpc.scope(),
                 execution_timeout: Some(wire::Duration {
-                    seconds: 300,
+                    seconds: timeout_seconds,
                     nanos: 0,
                 }),
                 ..Default::default()
@@ -619,34 +684,21 @@ impl SandboxAccess {
             .await?;
         drop(sender);
         let mut stderr = Vec::new();
-        let mut stdout = Vec::new();
         while let Some(event) = events
             .message()
             .await
             .map_err(|status| anyhow::anyhow!("OpenShell exec stream returned {}", status.code()))?
         {
             match event.payload {
-                Some(wire::event::Payload::Stdout(bytes)) => {
-                    ensure!(
-                        stdout.len().saturating_add(bytes.data.len()) <= limit,
-                        "sandbox helper output exceeds limit"
-                    );
-                    stdout.extend(bytes.data);
-                }
+                Some(wire::event::Payload::Stdout(bytes)) => stdout(&bytes.data)?,
                 Some(wire::event::Payload::Stderr(bytes)) if stderr.len() < 4096 => {
                     stderr.extend(bytes.data);
                 }
                 Some(wire::event::Payload::Exit(exit)) => {
-                    ensure!(
-                        exit.exit_code == 0,
-                        "sandbox command exited {}: {}",
-                        exit.exit_code,
-                        String::from_utf8_lossy(&stderr)
-                            .chars()
-                            .take(300)
-                            .collect::<String>()
-                    );
-                    return Ok(stdout);
+                    return Ok(crate::minion_owner::placement::Run {
+                        exit_code: exit.exit_code,
+                        stderr,
+                    });
                 }
                 _ => {}
             }
