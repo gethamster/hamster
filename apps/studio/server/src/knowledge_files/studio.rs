@@ -414,30 +414,51 @@ async fn document(
     Ok(Json(found))
 }
 
+/// How many of the project's latest publications `history` reads.
+const HISTORY_WINDOW: usize = 100;
+
 /// Revisions at which this file's bytes changed, newest first. Each entry is the
 /// earliest publication of those bytes, so the first names who wrote the current content.
 pub(super) async fn history(state: &AppState, project: Uuid, id: Uuid) -> AppResult<Value> {
     let storage = Storage::configured()?;
-    let rows = sqlx::query("SELECT p.revision,p.actor_id,p.created_at,p.manifest_ref,u.name FROM knowledge_file_publications p JOIN users u ON u.id=p.actor_id WHERE p.project_id=$1 ORDER BY p.created_at DESC LIMIT 100")
+    // One row past the window says whether anything older exists, without reading it.
+    let mut rows = sqlx::query("SELECT p.revision,p.actor_id,p.created_at,p.manifest_ref,u.name FROM knowledge_file_publications p JOIN users u ON u.id=p.actor_id WHERE p.project_id=$1 ORDER BY p.created_at DESC LIMIT $2")
         .bind(project)
+        .bind(HISTORY_WINDOW as i64 + 1)
         .fetch_all(&state.pool)
         .await?;
-    let mut history: Vec<Value> = Vec::new();
+    let full = rows.len() > HISTORY_WINDOW;
+    rows.truncate(HISTORY_WINDOW);
+    let mut publications = Vec::with_capacity(rows.len());
     for row in rows {
         let reference: ObjectRef =
             serde_json::from_value(row.get("manifest_ref")).map_err(anyhow::Error::from)?;
         let manifest: Manifest = serde_json::from_slice(&storage.read(&reference).await?)
             .map_err(anyhow::Error::from)?;
-        let Some(file) = manifest.files.iter().find(|f| f.id == id) else {
-            continue;
-        };
-        let entry = json!({"revision":row.get::<Uuid,_>("revision"),"path":file.path,"contentSha256":file.object.sha256(),"actorId":row.get::<Uuid,_>("actor_id"),"actor":row.get::<String,_>("name"),"at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at")});
+        publications.push(manifest.files.iter().find(|f| f.id == id).map(|file| json!({"revision":row.get::<Uuid,_>("revision"),"path":file.path,"contentSha256":file.object.sha256(),"actorId":row.get::<Uuid,_>("actor_id"),"actor":row.get::<String,_>("name"),"at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at")})));
+    }
+    Ok(json!(changes(publications, full)))
+}
+
+/// Folds a file's entries in publications, newest first (`None` where a publication doesn't
+/// hold the file), into the publications at which its bytes changed. When older publications
+/// exist past the window (`full`) and its oldest publication holds the oldest bytes, an older
+/// one may hold them too, so who first wrote them is unknown and that entry is left out.
+fn changes(publications: Vec<Option<Value>>, full: bool) -> Vec<Value> {
+    let mut history: Vec<Value> = Vec::new();
+    let mut open = false;
+    for publication in publications {
+        open = publication.is_some();
+        let Some(entry) = publication else { continue };
         match history.last_mut() {
             Some(last) if last["contentSha256"] == entry["contentSha256"] => *last = entry,
             _ => history.push(entry),
         }
     }
-    Ok(json!(history))
+    if full && open {
+        history.pop();
+    }
+    history
 }
 
 #[derive(Deserialize)]
@@ -531,5 +552,34 @@ mod tests {
         assert!(document_file(&missing_title).is_err());
         missing_title.title = "x".repeat(201);
         assert!(document_file(&missing_title).is_err());
+    }
+
+    /// Each change names the earliest publication of its bytes. When the window is full and
+    /// its oldest publication still holds the oldest bytes, their first author may be older
+    /// than the window, so that change is left out rather than credited to someone else.
+    #[test]
+    fn history_never_credits_bytes_older_than_its_window() {
+        let at = |sha: &str, actor: &str| Some(json!({"contentSha256":sha,"actor":actor}));
+        let actors = |history: Vec<Value>| -> Vec<String> {
+            history
+                .iter()
+                .map(|e| e["actor"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let publications = || {
+            vec![
+                at("b", "Jordan"),
+                at("b", "Priya"),
+                None,
+                at("a", "Sarah"),
+                at("a", "Marcus"),
+            ]
+        };
+        assert_eq!(actors(changes(publications(), false)), ["Priya", "Marcus"]);
+        assert_eq!(actors(changes(publications(), true)), ["Priya"]);
+        let mut ended = publications();
+        ended.push(None);
+        assert_eq!(actors(changes(ended, true)), ["Priya", "Marcus"]);
+        assert!(changes(vec![at("a", "Sarah"), at("a", "Marcus")], true).is_empty());
     }
 }

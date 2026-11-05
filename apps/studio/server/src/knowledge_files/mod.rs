@@ -652,8 +652,12 @@ async fn execute_authorized(
             authorize(state, grant, "read").await?;
             empty_read(operation)
         }
-        "knowledge.search" | "knowledge.list" | "knowledge.get" | "knowledge.neighbors" => {
+        "knowledge.search" | "knowledge.list" | "knowledge.neighbors" => {
             retrieval::execute(state, grant, operation, args, storage).await
+        }
+        "knowledge.get" => {
+            let found = retrieval::execute(state, grant, operation, args, storage).await?;
+            retrieval::with_provenance(state, grant.project_id, found).await
         }
         "knowledge.context" => context::prepare(state, grant, args, storage).await,
         "vocabulary.glossary" | "vocabulary.terms" | "vocabulary.term" | "vocabulary.coverage" => {

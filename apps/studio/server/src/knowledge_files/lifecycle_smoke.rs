@@ -520,6 +520,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
 
     let finance_scope = graph_aware_context(&w, control).await?;
     learning_loop(&w, finance_scope).await?;
+    provenance(&w).await?;
     linked_document_permissions(&w, &conversations[0], &conversations[2]).await?;
 
     // Revocation: B loses project access; drafts and publication stop at once.
@@ -554,6 +555,117 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     println!(
         "LIFECYCLE_PROOF {}",
         json!({"decision":decision,"replacement":replacement,"control":control,"binding":binding})
+    );
+    Ok(())
+}
+
+/// A Tessera-shaped decision (its body opens with its title as an H1, and four documents are
+/// constrained by it) reads back with who decided it, by name and never by actor id; a
+/// proposal names who proposed it; and a superseded decision lists only its own decisions,
+/// not the acceptance of the document that replaced it.
+async fn provenance(w: &World) -> anyhow::Result<()> {
+    let title = "Freeze ClickHouse events table DDL until the EU-Frankfurt cutover is signed off";
+    let freeze = Uuid::new_v4();
+    let mut files = vec![
+        json!({"id":freeze,"path":"decisions/ingest-schema-freeze.md","content":okf("Decision",title,"  status: proposed\n  applies_to: [clickhouse-events-ddl, frankfurt-cutover]\n  rationale: One moving part at a time until Frankfurt is cut over.\n",&format!("# {title}\n\nOwner: Marcus Rodriguez, Platform + Ingest.\n\nNo DDL on the events table until Frankfurt signs off."))}),
+    ];
+    for (path, name) in [
+        (
+            "decisions/cohort-queries-read-replica.md",
+            "Cohort builder and dashboard reads run on the analytics read replica",
+        ),
+        (
+            "decisions/billing-meter-own-table.md",
+            "Billing meter counts events in its own table",
+        ),
+        (
+            "decisions/otlp-maps-to-existing-fields.md",
+            "OTLP maps into existing event fields",
+        ),
+        (
+            "features/nl-cohort-builder.md",
+            "Natural-language cohort builder",
+        ),
+    ] {
+        files.push(json!({"id":Uuid::new_v4(),"path":path,"content":okf("Feature",name,"  links:\n    - rel: constrained_by\n      target: ../decisions/ingest-schema-freeze.md\n","Works around the freeze.")}));
+    }
+    w.publish(&w.a, "tessera-freeze", files).await?;
+    w.decide("tessera-accept-freeze", freeze, w.head().await?, "accept")
+        .await?;
+    let listed = w
+        .agent(
+            &w.b,
+            "knowledge.list",
+            json!({"types":["decision"],"limit":500}),
+        )
+        .await?;
+    let row = listed["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"] == json!(freeze))
+        .unwrap_or_else(|| panic!("{listed}"));
+    assert_eq!(
+        row["snippet"],
+        "Owner: Marcus Rodriguez, Platform + Ingest."
+    );
+    let read = w.agent(&w.b, "knowledge.get", json!({"id":freeze})).await?;
+    assert_eq!(
+        read["links"]["backlinks"].as_array().unwrap().len(),
+        4,
+        "{read}"
+    );
+    assert_eq!(read["receipts"].as_array().unwrap().len(), 1, "{read}");
+    let receipt = &read["receipts"][0];
+    assert_eq!(receipt["action"], "accept");
+    assert_eq!(receipt["actor"], "Person A");
+    assert_eq!(receipt["rationale"], "accept after review");
+    assert!(receipt["at"].is_string(), "{receipt}");
+    assert!(receipt.get("actorId").is_none(), "{receipt}");
+    let provenance = json!([&read["receipts"], &read["proposedBy"]]).to_string();
+    assert!(
+        !provenance.contains(&w.owner.to_string()),
+        "no actor id in who decided: {read}"
+    );
+    assert!(
+        read["proposedBy"].is_null(),
+        "a decided record has no proposer: {read}"
+    );
+
+    // Person A's agent proposes a flat cap, which A accepts; B's agent proposes its
+    // replacement, which names B as its proposer and has no receipt until A accepts it.
+    let flat = Uuid::new_v4();
+    w.publish(&w.a, "tessera-flat", vec![json!({"id":flat,"path":"decisions/anomaly-explainer-cost-ceiling.md","content":okf("Decision","Flat $400 cap on explainer spend per customer","  status: proposed\n  applies_to: [anomaly-detection]\n","# Flat $400 cap on explainer spend per customer\n\nEach customer's explainer spend stops at $400 a month.")})]).await?;
+    w.decide("tessera-accept-flat", flat, w.head().await?, "accept")
+        .await?;
+    let tiered = Uuid::new_v4();
+    w.publish(&w.b, "tessera-tiered", vec![json!({"id":tiered,"path":"decisions/anomaly-explainer-cost-ceiling-by-tier.md","content":okf("Decision","Per-tier cap on explainer spend",&format!("  status: proposed\n  supersedes: {flat}\n  applies_to: [anomaly-detection, billing-meter]\n"),"# Per-tier cap on explainer spend\n\nReplaces the flat $400 per customer ceiling.")})]).await?;
+    let proposal = w.agent(&w.a, "knowledge.get", json!({"id":tiered})).await?;
+    assert_eq!(proposal["document"]["standing"], "proposed");
+    assert_eq!(proposal["proposedBy"]["actor"], "Person B", "{proposal}");
+    assert!(proposal["proposedBy"]["at"].is_string(), "{proposal}");
+    assert!(
+        proposal["proposedBy"].get("actorId").is_none(),
+        "{proposal}"
+    );
+    assert_eq!(proposal["receipts"], json!([]));
+    w.decide("tessera-accept-tiered", tiered, w.head().await?, "accept")
+        .await?;
+    let superseded = w.agent(&w.b, "knowledge.get", json!({"id":flat})).await?;
+    assert_eq!(
+        superseded["document"]["status"], "superseded",
+        "{superseded}"
+    );
+    assert_eq!(
+        superseded["receipts"].as_array().unwrap().len(),
+        1,
+        "only the flat cap's own acceptance: {superseded}"
+    );
+    let ledger = acceptance::receipts(&w.state, w.project, flat).await?;
+    assert_eq!(
+        ledger.as_array().unwrap().len(),
+        2,
+        "Studio's page keeps the replacement: {ledger}"
     );
     Ok(())
 }
