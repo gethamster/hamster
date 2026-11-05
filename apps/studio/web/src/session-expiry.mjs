@@ -1,0 +1,23 @@
+export const SESSION_EXPIRED_MESSAGE = "Your session expired. Sign in again; your message is kept.";
+
+/** A 401 from the Studio API means the session ended; every other failure keeps its own message. */
+export const isSessionExpired = error => error?.status === 401;
+
+export const expiredDraftKey = (userId, threadId) => `studio-expired-draft:${JSON.stringify([userId || "anonymous", threadId])}`;
+
+/** Keep an unsent message across the sign-in screen. Storage may be blocked, so failures are silent. */
+export function keepExpiredDraft(storage, userId, threadId, text) {
+  if (!text) return false;
+  try { storage.setItem(expiredDraftKey(userId, threadId), text); return true; }
+  catch { return false; }
+}
+
+/** Return the kept message once and forget it, so a later visit does not restore it again. */
+export function takeExpiredDraft(storage, userId, threadId) {
+  const key = expiredDraftKey(userId, threadId);
+  try {
+    const text = storage.getItem(key);
+    if (text !== null) storage.removeItem(key);
+    return text || "";
+  } catch { return ""; }
+}
