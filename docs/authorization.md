@@ -96,7 +96,13 @@ command and records its argv, exit code, git revisions, toolchain and output tai
 through `team.validation`; a missing toolchain is recorded without running.
 `snapshot_trial` (`team.snapshot_trial`) asks for a trial build of one of
 the thread's repositories at a commit the runtime resolved (committed, pushed and
-passing `system-agent recipe check`); it never changes the served snapshot. A
+passing `system-agent recipe check`); it never changes the served snapshot.
+`preview_open` (`team.preview`) records one app port that already listens on the
+sandbox loopback for the current generation. A member who can read the thread and
+its conversation opens `/api/v1/threads/{id}/previews/{port}/`; Studio relays only
+GET, signed for that member, over the thread's route, and the agent fetches only
+`127.0.0.1:<declared port>`. The response runs in an opaque-origin CSP sandbox
+without Studio cookies. A new generation ends earlier previews. A
 successful Delivery calls `team_complete` with its result and the
 operation IDs of passing runs on the current revision. System refuses unrecorded,
 failed or missing-toolchain runs, and publishes

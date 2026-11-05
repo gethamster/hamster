@@ -64,6 +64,11 @@ Studio, or a request to Chief), so future threads have the tool; this thread sti
 waits for the answer. If it fails, steer the session to fix the cause, then run
 validation again with a new operationId.
 
+When the work is an app a member should see, or a member asks to see it, start
+it in the background in this sandbox, wait until it answers, then call
+preview_open with its port and a short name. The thread shows a Preview link to
+members who can read it. A preview is not validation or delivery.
+
 When the accepted scope is a sandbox recipe for a repository (adding one,
 converting an attached Dockerfile, or committing an attached recipe), read
 `system-agent recipe guide` first and deliver by it: the coding session's task

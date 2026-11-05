@@ -1,0 +1,15 @@
+.preview-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: var(--space-4) 0;
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--surface-panel);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+}
+.preview-line > svg { flex-shrink: 0; color: var(--text-secondary); }
+.preview-line-label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.preview-line[data-active="false"] { color: var(--text-secondary); border-style: dashed; background: transparent; }

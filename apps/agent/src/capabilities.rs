@@ -154,6 +154,8 @@ where
                             .await
                         })
                         .await
+                    } else if name == "preview_open" {
+                        crate::preview::open(client, serde_json::from_value(args)?).await
                     } else if name == "snapshot_trial" {
                         crate::snapshot_trial::execute(client, serde_json::from_value(args)?).await
                     } else if name == "terminology_check" {
@@ -418,6 +420,13 @@ pub async fn native_tools(
             "team.snapshot_trial",
             Collaboration,
             "Trial-build one repository's sandbox recipe (.system/sandbox.Dockerfile) at its pushed HEAD: System builds it and runs its offline sandbox.verify without changing the snapshot threads use. The runtime resolves the commit; it must be committed, pushed and pass `system-agent recipe check`. Start with a stable operationId, then inspect with the returned trial id until it passed or failed. A recipe delivery completes only after a passing trial of its final commit."
+        );
+        tool!(
+            crate::preview::Open,
+            "preview_open",
+            "team.preview",
+            Collaboration,
+            "Show the app this thread runs as a Preview link in the thread, so permitted members can open it in their browser. Start the app first in the background inside this sandbox (for example `npm start` on port 3000) and wait until it answers; this tool refuses a port where nothing listens. Name it briefly (for example web). Only the declared port is reachable, only with GET, and only by members who can read the thread; it stops when this sandbox stops. Use a stable operationId; calling again for the same port returns the same preview."
         );
         tool!(
             crate::vocabulary::TerminologyCheck,
