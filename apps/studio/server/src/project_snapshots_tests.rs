@@ -359,6 +359,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "a project without a record has no snapshot"
     );
     claims(&app, &pool, &owner, &cookie, &csrf, org, other).await?;
+    runtimes_tests::exercise(&app, &pool, &owner, &cookie, &csrf, org, actor).await?;
 
     // Deleting a project deletes its records.
     sqlx::query(
@@ -373,6 +374,9 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[path = "project_snapshot_runtimes_tests.rs"]
+mod runtimes_tests;
 
 /// The builder's queue: atomic claims, the lease, coalesced triggers, base
 /// changes, no recipe, and the build sandbox's placement authorization.

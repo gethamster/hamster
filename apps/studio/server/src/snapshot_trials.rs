@@ -109,6 +109,7 @@ pub(crate) async fn start(state: &AppState, input: TrialRequest) -> AppResult<Va
     let project = input.project;
     let runtime = SnapshotRuntime::parse(&input.runtime)
         .ok_or_else(|| AppError::Invalid("runtime must be standard or docker.".into()))?;
+    crate::project_snapshots::require_reported(runtime)?;
     let recipe = match &input.recipe {
         Some(recipe) if recipe.trim().is_empty() || recipe.len() > MAX_RECIPE => {
             return Err(AppError::Invalid(
