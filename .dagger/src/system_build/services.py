@@ -49,3 +49,66 @@ async def publish_model_broker(platform, artifacts, execution, registry_token, s
     if not re.fullmatch(re.escape(destination) + r'(?::[a-f0-9]{40})?@sha256:[a-f0-9]{64}', reference):
         raise ValueError('Registry did not return an immutable digest')
     return json.dumps({'source_commit': commit, 'platform': platform, 'image': destination + '@' + reference.rsplit('@', 1)[1]}, sort_keys=True)
+
+
+TENANT_RECIPES = {
+    'studio': ('apps/studio/Dockerfile', '/usr/local/bin/studio', {}),
+    'sandbox-access': ('packages/sandbox-access/Dockerfile', '/usr/local/bin/system-sandbox-access',
+                       {'BUILD_IMAGE': BUILD, 'RUNTIME_IMAGE': RUNTIME}),
+    'sandbox-preview': ('packages/sandbox-preview/Dockerfile', '/usr/local/bin/system-sandbox-preview',
+                        {'BUILD_IMAGE': BUILD, 'RUNTIME_IMAGE': RUNTIME,
+                         'WEB_BUILD_IMAGE': 'node:24.13.1-bookworm-slim@sha256:a81a03dd965b4052269a57fac857004022b522a4bf06e7a739e25e18bce45af2'}),
+}
+
+
+def tenant_image(source, platform, variables):
+    values = json.loads(variables)
+    if platform not in {'linux/amd64', 'linux/arm64'} or set(values) != {'COMPONENT'}:
+        raise ValueError('Select one Linux tenant service')
+    component = values['COMPONENT']
+    if component not in TENANT_RECIPES:
+        raise ValueError('Unknown tenant service')
+    dockerfile, binary, arguments = TENANT_RECIPES[component]
+    image = source.docker_build(dockerfile=dockerfile, platform=dagger.Platform(platform),
+                                build_args=[dagger.BuildArg(name=key, value=value) for key, value in arguments.items()])
+    return component, binary, image
+
+
+async def test_tenant_image(source, platform, variables):
+    component, binary, image = tenant_image(source, platform, variables)
+    if await image.file(binary).size() <= 0 or await image.file('/usr/share/licenses/oss-system/LICENSE').size() <= 0:
+        raise ValueError('The built image lacks its executable or license')
+    if component == 'sandbox-access' and await image.file('/usr/local/bin/system-sandbox-credential-relay').size() <= 0:
+        raise ValueError('The access image lacks its credential relay')
+    return json.dumps({'component': component, 'image_build_verified': True}, sort_keys=True)
+
+
+def tenant_image_output(source, platform, variables):
+    component, binary, image = tenant_image(source, platform, variables)
+    output = (dag.directory().with_file(component + '.oci.tar', image.as_tarball())
+              .with_file(binary.rsplit('/', 1)[1], image.file(binary))
+              .with_file('LICENSE', source.file('LICENSE')))
+    if component == 'sandbox-access':
+        output = output.with_file('system-sandbox-credential-relay', image.file('/usr/local/bin/system-sandbox-credential-relay'))
+    return output
+
+
+async def publish_tenant_image(platform, artifacts, execution, registry_token, secret_versions, variables):
+    values, identity, versions = json.loads(variables), json.loads(execution), json.loads(secret_versions)
+    component, destination = values.get('COMPONENT'), values.get('REGISTRY_IMAGE', '')
+    if (platform not in {'linux/amd64', 'linux/arm64'} or component not in TENANT_RECIPES
+            or set(values) != {'COMPONENT', 'REGISTRY_IMAGE'} or set(versions) != {'REGISTRY_TOKEN'}
+            or not re.fullmatch(r'[a-z0-9-]+-docker\.pkg\.dev/[a-z][a-z0-9-]+/[a-z0-9._-]+/' + re.escape(component), destination)):
+        raise ValueError('Invalid tenant service publication binding')
+    commit = identity['source']['commit_sha']
+    archive = component + '.oci.tar'
+    if not re.fullmatch(r'[a-f0-9]{40}', commit) or not any(row['name'] == archive for row in identity['artifacts']):
+        raise ValueError('Publication requires the retained service image')
+    image = (dag.container(platform=dagger.Platform(platform)).import_(artifacts.file(archive))
+             .with_label('org.opencontainers.image.revision', commit)
+             .with_registry_auth(destination.split('/', 1)[0], 'oauth2accesstoken', registry_token))
+    reference = await image.publish(destination + ':' + commit + '-' + platform.split('/')[1])
+    if not re.fullmatch(re.escape(destination) + r'(?::[a-z0-9-]+)?@sha256:[a-f0-9]{64}', reference):
+        raise ValueError('Registry did not return an immutable service digest')
+    return json.dumps({'source_commit': commit, 'component': component, 'platform': platform,
+                       'image': destination + '@' + reference.rsplit('@', 1)[1]}, sort_keys=True)
