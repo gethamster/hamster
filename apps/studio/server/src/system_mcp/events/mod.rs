@@ -10,7 +10,7 @@ use crate::{
     agent_access::Grant,
     error::AppError,
     integrations::external_agents,
-    webhooks::{Outcome, Secret, Sender},
+    webhooks::{Failure, Outcome, Secret, Sender},
 };
 use rmcp::{
     ErrorData, RoleServer,
@@ -37,6 +37,14 @@ pub const SUBSCRIPTION_HEADER: &str = "x-mcp-subscription-id";
 const CALLBACK_ENDPOINT_ERROR: i32 = -32015;
 const DEFAULT_TTL_MS: i64 = 24 * 3600 * 1000;
 const MIN_TTL_MS: i64 = 60 * 1000;
+/// How long a callback's answered challenge stands for its grant and URL: the longest lifetime
+/// a subscription is granted, so its refresh or another event to the same URL is not challenged
+/// again, while a callback still proves control at least daily.
+pub(super) const VERIFIED_FOR: chrono::Duration = chrono::Duration::hours(24);
+/// How long a refreshed subscription's previous secret still signs beside the new one. A
+/// delivery's retries end within about 80 s; an hour also covers a receiver still switching
+/// over, and a replaced secret stops signing soon after.
+pub(super) const ROTATION: chrono::Duration = chrono::Duration::hours(1);
 
 /// One offered event: its argument, the read operation that scopes it, and the name that
 /// operation gives the argument.
@@ -197,10 +205,73 @@ fn internal(error: AppError) -> ErrorData {
     ErrorData::internal_error("Studio could not complete this request.", None)
 }
 
-fn callback_error(reason: &str, error: impl std::fmt::Display) -> ErrorData {
+/// The `-32015` `data.reason` categories OpenAI's MCP Events guide and the WG draft name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CallbackReason {
+    Timeout,
+    ConnectionRefused,
+    TlsError,
+    Http4xx,
+    Http5xx,
+    ChallengeFailed,
+}
+
+impl CallbackReason {
+    /// A challenge that never reached the callback is `connection_refused`, including one Studio
+    /// refuses to send because the host resolves to a non-public address: no category is
+    /// closer, and naming the rule would let a caller map which addresses are private.
+    fn of(failure: Failure) -> Self {
+        match failure {
+            Failure::Timeout => Self::Timeout,
+            Failure::Refused | Failure::Connect => Self::ConnectionRefused,
+            Failure::Tls => Self::TlsError,
+            Failure::Status(400..=499) => Self::Http4xx,
+            Failure::Status(500..=599) => Self::Http5xx,
+            // A 1xx or 3xx (redirects are not followed) never echoes the challenge.
+            Failure::Status(_) | Failure::Response => Self::ChallengeFailed,
+        }
+    }
+
+    /// The reason and its fixed message, never the callback's status line or Studio's
+    /// connection detail.
+    fn describe(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Timeout => (
+                "timeout",
+                "The callback did not answer the challenge in time.",
+            ),
+            Self::ConnectionRefused => (
+                "connection_refused",
+                "Studio could not connect to the callback.",
+            ),
+            Self::TlsError => ("tls_error", "The TLS handshake with the callback failed."),
+            Self::Http4xx => (
+                "http_4xx",
+                "The callback answered the challenge with a client error status.",
+            ),
+            Self::Http5xx => (
+                "http_5xx",
+                "The callback answered the challenge with a server error status.",
+            ),
+            Self::ChallengeFailed => (
+                "challenge_failed",
+                "The callback did not echo the challenge.",
+            ),
+        }
+    }
+}
+
+/// `-32015` for a failed challenge. The detail is only logged.
+fn callback_error(
+    subscription: &str,
+    reason: CallbackReason,
+    detail: impl std::fmt::Display,
+) -> ErrorData {
+    let (reason, message) = reason.describe();
+    tracing::warn!(subscription, reason, %detail, "MCP Events callback verification failed");
     ErrorData::new(
         ErrorCode(CALLBACK_ENDPOINT_ERROR),
-        format!("callback verification failed: {error}"),
+        message,
         Some(json!({"reason": reason})),
     )
 }
@@ -307,7 +378,13 @@ pub async fn subscribe(
         readable(state, grant, offer, id).await?;
     }
     let id = subscription_id(grant.id, url, offer.name, &arguments);
-    verify(sender, &id, url, &secret).await?;
+    let fingerprint = hex::encode(Sha256::digest(secret_text.as_bytes()));
+    if !verified(state, grant, url, &fingerprint).await {
+        verify(sender, &id, url, &secret).await?;
+        store::verified(&state.pool, grant.id, url, &fingerprint)
+            .await
+            .map_err(internal)?;
+    }
     // Read the proposals already waiting first; the transaction that creates the subscription
     // records them, so no sweep meets it without them and they never arrive as events.
     let seen = if offer.name == DECISION_REQUESTED {
@@ -340,9 +417,7 @@ pub async fn subscribe(
             store::PER_GRANT
         )));
     }
-    // Refresh at 90% of the lifetime so a slow refresh still lands before expiry.
-    let refresh = expires_at
-        .map(|at| (at - (at - now) / 10).to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+    let refresh = expires_at.map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
     Ok(json!({"id": id, "refreshBefore": refresh, "cursor": null, "truncated": false}))
 }
 
@@ -367,6 +442,18 @@ pub async fn unsubscribe(
     Ok(json!({}))
 }
 
+/// Whether this callback answered a challenge signed with this secret for the grant within
+/// `VERIFIED_FOR`. A cache that cannot be read is no proof: the callback is challenged.
+async fn verified(state: &AppState, grant: &Grant, url: &str, fingerprint: &str) -> bool {
+    match store::verification(&state.pool, grant.id, url).await {
+        Ok(stored) => stored.as_deref() == Some(fingerprint),
+        Err(error) => {
+            tracing::warn!(%error, "MCP Events verification cache unreadable; challenging");
+            false
+        }
+    }
+}
+
 /// Proves the subscriber controls the callback before any event is sent to it.
 async fn verify(sender: &Sender, id: &str, url: &str, secret: &Secret) -> Result<(), ErrorData> {
     let challenge = Uuid::new_v4().to_string();
@@ -384,17 +471,25 @@ async fn verify(sender: &Sender, id: &str, url: &str, secret: &Secret) -> Result
     {
         Ok(Outcome::Delivered(body)) => body,
         Ok(Outcome::Rejected(status)) => {
-            return Err(callback_error("rejected", format!("status {status}")));
+            return Err(callback_error(
+                id,
+                CallbackReason::Http4xx,
+                format!("status {status}"),
+            ));
         }
-        Err(error) => return Err(callback_error("unreachable", error)),
+        Err(error) => return Err(callback_error(id, CallbackReason::of(error.failure), error)),
     };
     let echoed: Value = serde_json::from_slice(&echoed)
-        .map_err(|error| callback_error("challenge_failed", error))?;
+        .map_err(|error| callback_error(id, CallbackReason::ChallengeFailed, error))?;
     let matches = echoed["challenge"]
         .as_str()
         .is_some_and(|c| bool::from(c.as_bytes().ct_eq(challenge.as_bytes())));
     if !matches {
-        return Err(callback_error("challenge_failed", "challenge not echoed"));
+        return Err(callback_error(
+            id,
+            CallbackReason::ChallengeFailed,
+            "challenge not echoed",
+        ));
     }
     Ok(())
 }
@@ -450,6 +545,8 @@ pub async fn handle(
     result.map(CustomResult::new)
 }
 
+#[cfg(test)]
+mod conformance_tests;
 #[cfg(test)]
 mod liveness_tests;
 #[cfg(test)]

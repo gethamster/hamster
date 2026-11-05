@@ -199,7 +199,10 @@ fn every_event_is_listed_for_webhook_delivery() {
 
 #[tokio::test]
 async fn subscribe_refuses_invalid_requests_before_any_state_changes() -> anyhow::Result<()> {
-    let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
+    // No database: the verification cache read fails fast and every callback is challenged.
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(std::time::Duration::from_millis(200))
+        .connect_lazy("postgres://localhost/unused")?;
     let state = state_for(pool).await?;
     let grant = some_grant();
     let production = Sender::default();
@@ -298,17 +301,19 @@ async fn subscribe_refuses_invalid_requests_before_any_state_changes() -> anyhow
         assert_eq!(error.code, ErrorCode(CALLBACK_ENDPOINT_ERROR), "{private}");
         assert_eq!(
             error.data,
-            Some(json!({"reason": "unreachable"})),
+            Some(json!({"reason": "connection_refused"})),
             "{private}"
         );
-        assert!(error.message.contains("non-public"), "{}", error.message);
+        assert!(!error.message.contains("non-public"), "{}", error.message);
     }
     Ok(())
 }
 
 #[tokio::test]
 async fn a_callback_that_does_not_echo_the_challenge_is_not_activated() -> anyhow::Result<()> {
-    let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(std::time::Duration::from_millis(200))
+        .connect_lazy("postgres://localhost/unused")?;
     let state = state_for(pool).await?;
     let (url, _) = listen(false).await;
     let error = subscribe(

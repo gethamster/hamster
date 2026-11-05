@@ -5,7 +5,7 @@
 //! delivery is retried with the same message ID, `410` means the receiver is gone and `413`
 //! that it refuses this event. MCP Events subscriptions use it today; other Studio-configured
 //! webhooks reuse it unchanged.
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
@@ -26,7 +26,11 @@ const MAX_RESPONSE: usize = 64 * 1024;
 
 /// A receiver's signing secret: `whsec_` + base64 of 24–64 bytes.
 #[derive(Clone)]
-pub struct Secret(Vec<u8>);
+pub struct Secret {
+    key: Vec<u8>,
+    /// The secret this one replaced, still signed with while a rotation settles.
+    previous: Option<Vec<u8>>,
+}
 
 impl Secret {
     pub fn parse(value: &str) -> Result<Self> {
@@ -37,16 +41,35 @@ impl Secret {
         if !(24..=64).contains(&bytes.len()) {
             bail!("secret must decode to 24-64 bytes");
         }
-        Ok(Self(bytes))
+        Ok(Self {
+            key: bytes,
+            previous: None,
+        })
     }
 
-    /// The `webhook-signature` value: `v1,` + base64 HMAC-SHA256 over `{id}.{timestamp}.{body}`.
-    pub fn sign(&self, id: &str, timestamp: i64, body: &[u8]) -> String {
-        let mut mac = Hmac::<Sha256>::new_from_slice(&self.0).expect("HMAC accepts any key length");
-        mac.update(format!("{id}.{timestamp}.").as_bytes());
-        mac.update(body);
-        format!("v1,{}", STANDARD.encode(mac.finalize().into_bytes()))
+    /// Also sign with `previous`, the secret this one replaced.
+    pub fn rotated_from(mut self, previous: Secret) -> Self {
+        self.previous = Some(previous.key);
+        self
     }
+
+    /// The `webhook-signature` value: `v1,` + base64 HMAC-SHA256 over `{id}.{timestamp}.{body}`,
+    /// then the previous secret's signature after a space while one is kept.
+    pub fn sign(&self, id: &str, timestamp: i64, body: &[u8]) -> String {
+        let mut header = signature(&self.key, id, timestamp, body);
+        if let Some(previous) = &self.previous {
+            header.push(' ');
+            header.push_str(&signature(previous, id, timestamp, body));
+        }
+        header
+    }
+}
+
+fn signature(key: &[u8], id: &str, timestamp: i64, body: &[u8]) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key length");
+    mac.update(format!("{id}.{timestamp}.").as_bytes());
+    mac.update(body);
+    format!("v1,{}", STANDARD.encode(mac.finalize().into_bytes()))
 }
 
 impl std::fmt::Debug for Secret {
@@ -63,6 +86,72 @@ pub enum Outcome {
     /// The receiver is gone (410) or refuses this event's size (413): never retried.
     Rejected(u16),
 }
+
+/// Why a signed request failed, in categories safe to report to the receiver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    /// Studio would not send it: the URL, an address its host resolves to or the body broke a
+    /// rule, or the host does not resolve.
+    Refused,
+    /// No connection, or it closed before an answer.
+    Connect,
+    Timeout,
+    /// The TLS handshake failed, for example on an untrusted certificate.
+    Tls,
+    /// A status other than 2xx, 410 or 413.
+    Status(u16),
+    /// A 2xx answer whose body could not be read within the bound.
+    Response,
+}
+
+/// A failed request: its category, and the detail that is only for Studio's logs and settings.
+#[derive(Debug)]
+pub struct PostError {
+    pub failure: Failure,
+    detail: anyhow::Error,
+}
+
+impl PostError {
+    fn new(failure: Failure, detail: impl Into<anyhow::Error>) -> Self {
+        Self {
+            failure,
+            detail: detail.into(),
+        }
+    }
+
+    /// Timeouts and TLS failures by their typed causes; any other transport error is a failed
+    /// connection.
+    fn transport(error: reqwest::Error) -> Self {
+        let mut failure = if error.is_timeout() {
+            Failure::Timeout
+        } else {
+            Failure::Connect
+        };
+        let mut cause = std::error::Error::source(&error);
+        while let Some(current) = cause {
+            // An I/O error hides its inner error from `source`.
+            let io = current.downcast_ref::<std::io::Error>();
+            let inner = io.and_then(std::io::Error::get_ref);
+            if current.is::<rustls::Error>() || inner.is_some_and(|e| e.is::<rustls::Error>()) {
+                failure = Failure::Tls;
+                break;
+            }
+            if io.is_some_and(|e| e.kind() == std::io::ErrorKind::TimedOut) {
+                failure = Failure::Timeout;
+            }
+            cause = current.source();
+        }
+        Self::new(failure, error)
+    }
+}
+
+impl std::fmt::Display for PostError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.detail.fmt(f)
+    }
+}
+
+impl std::error::Error for PostError {}
 
 /// What a delivery with retries came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,11 +227,64 @@ impl Sender {
         secret: &Secret,
         headers: &[(&str, &str)],
         body: &[u8],
-    ) -> Result<Outcome> {
+    ) -> Result<Outcome, PostError> {
         if body.len() > MAX_BODY {
-            bail!("event body exceeds 256 KiB");
+            return Err(PostError::new(
+                Failure::Refused,
+                anyhow!("event body exceeds 256 KiB"),
+            ));
         }
-        let url = self.check_url(url)?;
+        let url = self
+            .check_url(url)
+            .map_err(|error| PostError::new(Failure::Refused, error))?;
+        let client = self
+            .pinned(&url)
+            .await
+            .map_err(|error| PostError::new(Failure::Refused, error))?;
+        let timestamp = chrono::Utc::now().timestamp();
+        let mut request = client
+            .post(url)
+            .header("content-type", "application/json")
+            .header("webhook-id", id)
+            .header("webhook-timestamp", timestamp.to_string())
+            .header("webhook-signature", secret.sign(id, timestamp, body));
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let mut response = request
+            .body(body.to_vec())
+            .send()
+            .await
+            .map_err(PostError::transport)?;
+        let status = response.status().as_u16();
+        match status {
+            410 | 413 => Ok(Outcome::Rejected(status)),
+            200..=299 => {
+                let mut read = Vec::new();
+                while let Some(chunk) = response
+                    .chunk()
+                    .await
+                    .map_err(|error| PostError::new(Failure::Response, error))?
+                {
+                    if read.len() + chunk.len() > MAX_RESPONSE {
+                        return Err(PostError::new(
+                            Failure::Response,
+                            anyhow!("callback response is too large"),
+                        ));
+                    }
+                    read.extend_from_slice(&chunk);
+                }
+                Ok(Outcome::Delivered(read))
+            }
+            _ => Err(PostError::new(
+                Failure::Status(status),
+                anyhow!("callback answered {status}"),
+            )),
+        }
+    }
+
+    /// A client that connects only to a vetted address of the URL's host.
+    async fn pinned(&self, url: &url::Url) -> Result<reqwest::Client> {
         let port = url
             .port_or_known_default()
             .context("callback has no port")?;
@@ -159,33 +301,7 @@ impl Sender {
             url::Host::Ipv4(ip) => self.vet(&ip.to_string(), &[IpAddr::V4(ip)])?,
             url::Host::Ipv6(ip) => self.vet(&ip.to_string(), &[IpAddr::V6(ip)])?,
         }
-        let client = client.build()?;
-        let timestamp = chrono::Utc::now().timestamp();
-        let mut request = client
-            .post(url)
-            .header("content-type", "application/json")
-            .header("webhook-id", id)
-            .header("webhook-timestamp", timestamp.to_string())
-            .header("webhook-signature", secret.sign(id, timestamp, body));
-        for (name, value) in headers {
-            request = request.header(*name, *value);
-        }
-        let mut response = request.body(body.to_vec()).send().await?;
-        let status = response.status().as_u16();
-        match status {
-            410 | 413 => Ok(Outcome::Rejected(status)),
-            200..=299 => {
-                let mut read = Vec::new();
-                while let Some(chunk) = response.chunk().await? {
-                    if read.len() + chunk.len() > MAX_RESPONSE {
-                        bail!("callback response is too large");
-                    }
-                    read.extend_from_slice(&chunk);
-                }
-                Ok(Outcome::Delivered(read))
-            }
-            _ => bail!("callback answered {status}"),
-        }
+        Ok(client.build()?)
     }
 
     /// Up to three retries with the same message ID; 410 and 413 end the delivery at once.
