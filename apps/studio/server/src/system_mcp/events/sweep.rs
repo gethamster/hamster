@@ -23,7 +23,7 @@ use crate::{
 use chrono::{DateTime, Utc};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -133,25 +133,42 @@ async fn sweep_grant(
         Err(error) => return Err(error),
     };
     let scoped = scoped(state, &grant);
-    // Whether the member may decide proposals, on their own policy: once per sweep.
-    let decider = if subscriptions.iter().any(|s| s.event == DECISION_REQUESTED) {
-        acceptance::member_approval(state, &grant).await?.is_some()
-    } else {
-        false
-    };
+    let mut approval = Approval::Unknown;
     let mut outgoing = Vec::new();
     for subscription in subscriptions {
         let observed = match subscription.event.as_str() {
             DISCOVERY_UPDATED => {
-                observe::<InvocationKey>(&scoped, &grant, subscription, false, now, &mut outgoing)
-                    .await
+                observe::<InvocationKey>(
+                    &scoped,
+                    &grant,
+                    subscription,
+                    &mut approval,
+                    now,
+                    &mut outgoing,
+                )
+                .await
             }
             THREAD_UPDATED => {
-                observe::<ThreadKey>(&scoped, &grant, subscription, false, now, &mut outgoing).await
+                observe::<ThreadKey>(
+                    &scoped,
+                    &grant,
+                    subscription,
+                    &mut approval,
+                    now,
+                    &mut outgoing,
+                )
+                .await
             }
             DECISION_REQUESTED => {
-                observe::<DecisionKey>(&scoped, &grant, subscription, decider, now, &mut outgoing)
-                    .await
+                observe::<DecisionKey>(
+                    &scoped,
+                    &grant,
+                    subscription,
+                    &mut approval,
+                    now,
+                    &mut outgoing,
+                )
+                .await
             }
             _ => Ok(()),
         };
@@ -163,12 +180,39 @@ async fn sweep_grant(
     Ok(outgoing)
 }
 
-/// `decider`: whether the member may decide proposals (`decision.requested` only).
+/// Whether the grant's member may decide proposals, on their own policy: asked at most once
+/// per sweep, and only when a decision subscription needs it.
+enum Approval {
+    Unknown,
+    Known(bool),
+    /// The check failed this sweep: decision subscriptions wait for the next one.
+    Failed,
+}
+
+impl Approval {
+    async fn decider(&mut self, state: &AppState, grant: &Grant) -> Option<bool> {
+        if matches!(self, Approval::Unknown) {
+            *self = match acceptance::member_approval(state, grant).await {
+                Ok(member) => Approval::Known(member.is_some()),
+                Err(error) => {
+                    tracing::warn!(grant = %grant.id, %error, "MCP Events approval check pending; decision subscriptions wait");
+                    Approval::Failed
+                }
+            };
+        }
+        match self {
+            Approval::Known(decider) => Some(*decider),
+            _ => None,
+        }
+    }
+}
+
+/// `approval` is asked only for `decision.requested`.
 async fn observe<K: Observed>(
     state: &AppState,
     grant: &Grant,
     subscription: &Subscription,
-    decider: bool,
+    approval: &mut Approval,
     now: DateTime<Utc>,
     outgoing: &mut Vec<Outgoing>,
 ) -> AppResult<()> {
@@ -179,7 +223,8 @@ async fn observe<K: Observed>(
         .as_str()
         .and_then(|id| Uuid::parse_str(id).ok());
     let since = subscription.observed_through - OVERLAP;
-    let (changed, through) = match offer.name {
+    // Each changed resource, with its status when it is already read.
+    let (changed, through): (Vec<(Uuid, Option<Value>)>, _) = match offer.name {
         DISCOVERY_UPDATED => paged(
             store::changed_invocations(&state.pool, grant, only, since).await?,
             now,
@@ -188,45 +233,51 @@ async fn observe<K: Observed>(
             store::changed_threads(&state.pool, grant, only, since).await?,
             now,
         ),
-        _ => (
-            decision_candidates(state, grant, subscription, only, since).await?,
-            now,
-        ),
+        DECISION_REQUESTED => {
+            match decision_statuses(state, grant, subscription, only, since, approval).await? {
+                Some(statuses) => (
+                    statuses
+                        .into_iter()
+                        .map(|(id, status)| (id, Some(status)))
+                        .collect(),
+                    now,
+                ),
+                None => return Ok(()),
+            }
+        }
+        _ => return Ok(()),
     };
     let mut complete = true;
-    for resource in &changed {
-        let args = json!({ offer.args_key: resource });
-        // The read tool's own operation: its authorization and status reducer, every time.
-        let mut status = match external_agents::execute(state, grant, offer.operation, &args).await
-        {
-            Ok(status) => status,
-            // A proposal the member can no longer read is no longer waiting for them.
-            Err(AppError::NotFound | AppError::Forbidden) if offer.name == DECISION_REQUESTED => {
-                json!({"document": {"id": resource, "standing": GONE}})
-            }
-            Err(AppError::NotFound | AppError::Forbidden) => continue,
-            Err(error) => {
-                tracing::warn!(%resource, %error, "MCP Events status read pending");
-                complete = false;
-                continue;
+    for (resource, read) in changed {
+        let status = match read {
+            Some(status) => status,
+            // The read tool's own operation: its authorization and status reducer, every time.
+            None => {
+                let args = json!({ offer.args_key: resource });
+                match external_agents::execute(state, grant, offer.operation, &args).await {
+                    Ok(status) => status,
+                    Err(AppError::NotFound | AppError::Forbidden) => continue,
+                    Err(error) => {
+                        tracing::warn!(%resource, %error, "MCP Events status read pending");
+                        complete = false;
+                        continue;
+                    }
+                }
             }
         };
-        if offer.name == DECISION_REQUESTED {
-            status["decider"] = json!(decider);
-        }
         let observed = K::of(&status);
-        if progress_held(state, subscription, *resource, &observed, now).await? {
+        if progress_held(state, subscription, resource, &observed, now).await? {
             continue;
         }
         let key = serde_json::to_string(&observed).map_err(anyhow::Error::from)?;
         let Some((previous, revision)) =
-            store::swap(&state.pool, &subscription.id, *resource, &key).await?
+            store::swap(&state.pool, &subscription.id, resource, &key).await?
         else {
             continue;
         };
         let previous: Option<K> = previous.and_then(|p| serde_json::from_str(&p).ok());
         for change in K::changes(previous.as_ref(), &observed) {
-            let id = event_id(&subscription.id, *resource, revision, change);
+            let id = event_id(&subscription.id, resource, revision, change);
             let mut data = K::payload(change, &status);
             let (summary, next) = guide(&subscription.event, change, &data, grant.actor_id);
             data["summary"] = json!(summary);
@@ -265,52 +316,87 @@ async fn observe<K: Observed>(
     Ok(())
 }
 
-/// The changed resources, and where the next sweep continues: `now`, or after the last one
-/// read when a full page may leave later changes unread.
-fn paged(changed: Vec<(Uuid, DateTime<Utc>)>, now: DateTime<Utc>) -> (Vec<Uuid>, DateTime<Utc>) {
+/// The changed resources, each still to be read, and where the next sweep continues: `now`,
+/// or after the last one read when a full page may leave later changes unread.
+fn paged(
+    changed: Vec<(Uuid, DateTime<Utc>)>,
+    now: DateTime<Utc>,
+) -> (Vec<(Uuid, Option<Value>)>, DateTime<Utc>) {
     let through = match changed.last() {
         Some((_, at)) if changed.len() == store::CHANGED_LIMIT => *at + OVERLAP,
         _ => now,
     };
-    (changed.into_iter().map(|(id, _)| id).collect(), through)
+    (
+        changed.into_iter().map(|(id, _)| (id, None)).collect(),
+        through,
+    )
 }
 
-/// The proposals a `decision.requested` subscription re-reads: none while no knowledge in the
-/// project moved; otherwise every proposal the grant can list, and every document the
-/// subscription last recorded as proposed, so a decided or removed one is seen too.
-async fn decision_candidates(
+/// What a `decision.requested` subscription observes this sweep, by document, each status
+/// carrying the member's `decider`. Nothing while no knowledge in the project moved, or while
+/// a member who cannot decide has no proposal on record. Otherwise the grant's listed
+/// proposals (or its one document), and a read of each recorded proposal no longer listed, so
+/// a decided, removed or unreadable one is seen. `None`: the approval check failed, so this
+/// subscription waits for the next sweep.
+async fn decision_statuses(
     state: &AppState,
     grant: &Grant,
     subscription: &Subscription,
     only: Option<Uuid>,
     since: DateTime<Utc>,
-) -> AppResult<Vec<Uuid>> {
-    if !store::changed_decisions(&state.pool, grant, since).await? {
-        return Ok(Vec::new());
+    approval: &mut Approval,
+) -> AppResult<Option<BTreeMap<Uuid, Value>>> {
+    if !store::knowledge_moved(&state.pool, grant, since).await? {
+        return Ok(Some(BTreeMap::new()));
     }
-    let mut candidates: BTreeSet<Uuid> = proposals(state, grant)
+    let Some(decider) = approval.decider(state, grant).await else {
+        return Ok(None);
+    };
+    let recorded: BTreeSet<Uuid> = store::observations(&state.pool, &subscription.id)
         .await?
-        .iter()
-        .filter_map(document_id)
+        .into_iter()
+        .filter(|(_, key)| {
+            serde_json::from_str::<DecisionKey>(key).is_ok_and(|key| key.standing == "proposed")
+        })
+        .map(|(resource, _)| resource)
         .collect();
-    for (resource, key) in store::observations(&state.pool, &subscription.id).await? {
-        if serde_json::from_str::<DecisionKey>(&key).is_ok_and(|key| key.standing == "proposed") {
-            candidates.insert(resource);
+    if !decider && recorded.is_empty() {
+        return Ok(Some(BTreeMap::new()));
+    }
+    let mut statuses = current(state, grant, &subscription.id, only).await?;
+    for resource in recorded {
+        if let std::collections::btree_map::Entry::Vacant(entry) = statuses.entry(resource) {
+            entry.insert(document(state, grant, resource).await?);
         }
     }
-    Ok(candidates
-        .into_iter()
-        .filter(|id| only.is_none_or(|only| only == *id))
-        .collect())
+    for status in statuses.values_mut() {
+        status["decider"] = json!(decider);
+    }
+    Ok(Some(statuses))
 }
 
 /// Most proposals one listing returns (`knowledge.list`'s own ceiling).
 const PROPOSALS_LIMIT: usize = 500;
 
-/// The proposals the grant can read at the head: one `knowledge.list`, under its own view.
-/// Called straight on the knowledge owner, as `external_agents::execute` routes it: going
-/// through the router would loop back here, since `update webhook` seeds through this list.
-async fn proposals(state: &AppState, grant: &Grant) -> AppResult<Vec<Value>> {
+/// What the grant can read now, by document, each status shaped as `knowledge.get` returns
+/// it: the one document a subscription names, or every proposal at the head from one
+/// `knowledge.list`, which authorizes and filters as the read does.
+///
+/// Knowledge is called on its owner directly, as `external_agents::execute` routes it: going
+/// through the router would form an async call cycle, since `update webhook` seeds through
+/// this listing.
+async fn current(
+    state: &AppState,
+    grant: &Grant,
+    subscription: &str,
+    only: Option<Uuid>,
+) -> AppResult<BTreeMap<Uuid, Value>> {
+    if let Some(resource) = only {
+        return Ok(BTreeMap::from([(
+            resource,
+            document(state, grant, resource).await?,
+        )]));
+    }
     let mut listed = knowledge_files::execute(
         state,
         grant,
@@ -318,25 +404,54 @@ async fn proposals(state: &AppState, grant: &Grant) -> AppResult<Vec<Value>> {
         &json!({"standing": "proposed", "limit": PROPOSALS_LIMIT}),
     )
     .await?;
-    match listed["documents"].take() {
-        Value::Array(documents) => Ok(documents),
-        _ => Ok(Vec::new()),
+    let Value::Array(documents) = listed["documents"].take() else {
+        return Ok(BTreeMap::new());
+    };
+    if documents.len() >= PROPOSALS_LIMIT {
+        tracing::warn!(
+            %subscription,
+            limit = PROPOSALS_LIMIT,
+            "MCP Events decision listing is full; proposals past the limit are not observed"
+        );
+    }
+    let revision = listed["revision"].take();
+    Ok(documents
+        .into_iter()
+        .filter_map(|document| {
+            let resource = document["id"]
+                .as_str()
+                .and_then(|id| Uuid::parse_str(id).ok())?;
+            Some((
+                resource,
+                Value::Object(serde_json::Map::from_iter([
+                    ("revision".to_owned(), revision.clone()),
+                    ("document".to_owned(), document),
+                ])),
+            ))
+        })
+        .collect())
+}
+
+/// One document as `knowledge.get` reads it under the grant; standing `gone` once the grant
+/// can no longer read it, or it no longer exists.
+async fn document(state: &AppState, grant: &Grant, resource: Uuid) -> AppResult<Value> {
+    match knowledge_files::execute(state, grant, "knowledge.get", &json!({"id": resource})).await {
+        Ok(status) => Ok(status),
+        Err(AppError::NotFound | AppError::Forbidden) => {
+            Ok(json!({"document": {"id": resource, "standing": GONE}}))
+        }
+        Err(error) => Err(error),
     }
 }
 
-fn document_id(document: &Value) -> Option<Uuid> {
-    document["id"]
-        .as_str()
-        .and_then(|id| Uuid::parse_str(id).ok())
-}
-
 /// What a new `decision.requested` subscription starts from: a key for every proposal the
-/// grant can read now, recorded without delivery so proposals already waiting do not arrive
-/// as a burst. A listing carries no content: the first sweep that reads one records it, and
-/// a changed body alone is no change.
+/// grant can read now, recorded with the subscription and without delivery, so proposals
+/// already waiting do not arrive as a burst. A member who cannot decide starts from nothing:
+/// they are never asked.
 pub(super) async fn seen(
     state: &AppState,
     grant: &Grant,
+    subscription: &str,
     only: Option<Uuid>,
 ) -> AppResult<Vec<(Uuid, String)>> {
     // Nothing published yet: nothing to list, and no object storage to ask.
@@ -346,20 +461,14 @@ pub(super) async fn seen(
     {
         return Ok(Vec::new());
     }
-    let decider = acceptance::member_approval(state, grant).await?.is_some();
+    if acceptance::member_approval(state, grant).await?.is_none() {
+        return Ok(Vec::new());
+    }
     let mut seen = Vec::new();
-    for document in proposals(&scoped(state, grant), grant).await? {
-        let Some(resource) = document_id(&document) else {
-            continue;
-        };
-        if only.is_some_and(|only| only != resource) {
-            continue;
-        }
-        let key = DecisionKey::of(&json!({"document": document, "decider": decider}));
-        seen.push((
-            resource,
-            serde_json::to_string(&key).map_err(anyhow::Error::from)?,
-        ));
+    for (resource, mut status) in current(&scoped(state, grant), grant, subscription, only).await? {
+        status["decider"] = json!(true);
+        let key = serde_json::to_string(&DecisionKey::of(&status)).map_err(anyhow::Error::from)?;
+        seen.push((resource, key));
     }
     Ok(seen)
 }

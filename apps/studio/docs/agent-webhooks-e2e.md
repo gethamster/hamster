@@ -111,8 +111,8 @@ subscribed are not sent; only ones published afterwards are.
 1. From Grok or Dots, ask for a new proposal, for example:
    > Use `create knowledge/decisions/webhook-check.md` to propose: "Release notes name the
    > webhook check."
-2. Within a few seconds each client reports `decision.requested requested`: "A proposed
-   decision is waiting for you to accept or reject it." Dots follows `next`:
+2. Within a few seconds each client reports `decision.requested requested`: "A proposal
+   is waiting for you to accept or reject it." Dots follows `next`:
    `show_decision` with the `document_id`. Where no card appears, it reads
    `knowledge/<documentId>` and gives you `studioUrl`.
 3. Accept it on the card (or in Studio). Each client reports `accepted`. Propose another

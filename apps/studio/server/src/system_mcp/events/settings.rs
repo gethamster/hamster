@@ -214,9 +214,16 @@ pub(super) async fn configure(
     }
     let secret = new_secret()?;
     test(sender, grant, url, authorization, &secret).await?;
-    // The proposals already waiting, read before saving so no sweep sees them first.
+    // Read the proposals already waiting first; the transaction that saves the webhook
+    // records them for its decision subscription, so they never arrive as events.
     let seen = if events.contains(&DECISION_REQUESTED) {
-        sweep::seen(state, grant, None).await?
+        sweep::seen(
+            state,
+            grant,
+            &format!("studio webhook of connection {}", grant.id),
+            None,
+        )
+        .await?
     } else {
         Vec::new()
     };
@@ -228,6 +235,7 @@ pub(super) async fn configure(
             auth_header: authorization,
             secret: &secret,
             events: &events,
+            seen: &seen,
         }),
     )
     .await?;
@@ -235,15 +243,6 @@ pub(super) async fn configure(
         return Err(invalid(
             "This connection holds too many event subscriptions. Remove some first.",
         ));
-    }
-    // Saving recreates the webhook's subscriptions: its decisions start from what was read.
-    if !seen.is_empty() {
-        store::seed(
-            &state.pool,
-            &store::studio_id(grant.id, url, DECISION_REQUESTED),
-            &seen,
-        )
-        .await?;
     }
     Ok(())
 }
@@ -338,7 +337,7 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
             subscribed.join(", ")
         )],
         "openai" => {
-            let mut steps = vec!["ChatGPT subscribes to System events (events/subscribe) only when the person asks it to watch something, in Work chats and dots. Tell the person, for example: \"Ask me to tell you when a decision is waiting for you.\"".to_owned()];
+            let mut steps = vec!["This client (ChatGPT, or Codex through the ChatGPT connection) subscribes to System events itself (events/subscribe), but only when the person asks it to watch something. Tell the person, for example: \"Ask me to tell you when a decision is waiting for you.\"".to_owned()];
             if webhooks.is_empty() {
                 steps.push("Until then this connection hears no events.".into());
             }
@@ -396,7 +395,7 @@ fn suggestion(receiver: &str) -> Value {
 /// itself, so the person only chooses what to watch.
 fn watch_suggestion() -> Value {
     json!({
-        "ask": format!("Do you want me to watch {PRODUCT} for you? I can tell you here when a proposed decision is waiting for you to accept or reject it, and when a delivery thread or a Discovery ask needs your answer, makes progress, completes or fails. Tell me which of these to watch."),
+        "ask": format!("Do you want me to watch {PRODUCT} for you? I can tell you here when a proposal is waiting for you to accept or reject it, and when a delivery thread or a Discovery ask needs your answer, makes progress, completes or fails. Tell me which of these to watch."),
         "howToAsk": "Ask the person this one time. Let them choose what to watch with their yes.",
         "onYes": [
             "Subscribe with events/subscribe to the events the person chose: decision.requested for decisions, thread.updated for delivery threads, discovery.updated for Discovery asks.",

@@ -168,7 +168,7 @@ proposal is waiting for the person to decide.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `help` | none | Your client, the event webhooks this connection holds, and the steps that let it receive events. While the connection cannot hear events yet, also a `suggestion`: one yes-or-no question for the person and the steps after a yes. |
+| read | `help` | none | Your client, the event webhooks this connection holds, and the steps that let it receive events. While the connection cannot hear events yet, also a `suggestion`: one question for the person (`ask`, asked as `howToAsk` says) and the steps after a yes. |
 
 For a new connection that cannot hear events yet, `read /` (your first call) and `read help`
 both return a `suggestion`: ask the person its `ask` one time, then follow it. A client that

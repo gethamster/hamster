@@ -265,8 +265,6 @@ pub const GONE: &str = "gone";
 pub struct DecisionKey {
     /// `proposed`, `accepted`, `historical`, `reference`, or `gone`.
     pub standing: String,
-    /// A digest of the document's content.
-    pub content: String,
     /// Whether the member may accept or reject proposals.
     pub decider: bool,
 }
@@ -275,10 +273,11 @@ impl DecisionKey {
     /// `status` is the `knowledge.get` result (or a listed summary as its `document`), with
     /// Studio's `decider`.
     pub fn of(status: &Value) -> Self {
-        let document = &status["document"];
         Self {
-            standing: document["standing"].as_str().unwrap_or(GONE).to_owned(),
-            content: digest(&document["content"]),
+            standing: status["document"]["standing"]
+                .as_str()
+                .unwrap_or(GONE)
+                .to_owned(),
             decider: status["decider"] == true,
         }
     }
@@ -289,8 +288,7 @@ impl DecisionKey {
 
     /// `requested` when a proposal starts waiting for a member who may decide it; then, only
     /// for that member, `accepted`, `rejected` (a rejected proposal is historical) or
-    /// `withdrawn` (removed, unreadable, or no longer proposed). A revised body alone is no
-    /// change.
+    /// `withdrawn` (removed, unreadable, or no longer proposed).
     pub fn changes(previous: Option<&Self>, now: &Self) -> Vec<&'static str> {
         let was_waiting = previous.is_some_and(Self::waiting);
         if now.waiting() {
@@ -317,18 +315,16 @@ impl DecisionKey {
 pub fn decision_payload(change: &str, status: &Value) -> Value {
     let document = &status["document"];
     let standing = document["standing"].as_str().unwrap_or(GONE);
-    let mut data = json!({"documentId": document["id"], "change": change, "standing": standing});
+    let mut data = json!({"documentId": document["id"], "change": change, "standing": standing, "untrusted": []});
     if standing == GONE {
         return data;
     }
     data["canDecide"] = json!(status["decider"] == true && standing == "proposed");
-    let mut untrusted = Vec::new();
     if document["title"].is_string() {
         data["title"] = document["title"].clone();
         truncate_field(&mut data, "title");
-        untrusted.push("title");
+        data["untrusted"] = json!(["title"]);
     }
-    data["untrusted"] = json!(untrusted);
     data
 }
 
@@ -346,9 +342,10 @@ pub fn guide(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> (Str
         let read = format!("read knowledge/{document}");
         return match change {
             "requested" => (
-                "A proposed decision is waiting for you to accept or reject it.".into(),
+                "A proposal is waiting for you to accept or reject it.".into(),
                 format!(
-                    "show_decision with document_id {document} (if no card appears: {read} and give the person studioUrl)"
+                    "{} with document_id {document} (if no card appears: {read} and give the person studioUrl)",
+                    crate::system_mcp::mcp_apps::Card::ShowDecision.name()
                 ),
             ),
             "accepted" => ("The proposal was accepted.".into(), read),
@@ -625,30 +622,27 @@ mod tests {
         );
     }
 
-    fn decision(standing: &str, content: &str, decider: bool) -> DecisionKey {
-        DecisionKey::of(
-            &json!({"document":{"standing":standing,"content":content},"decider":decider}),
-        )
+    fn decision(standing: &str, decider: bool) -> DecisionKey {
+        DecisionKey::of(&json!({"document":{"standing":standing},"decider":decider}))
     }
 
     #[test]
     fn a_proposal_is_requested_once_and_then_settles_for_its_decider() {
-        let waiting = decision("proposed", "v1", true);
+        let waiting = decision("proposed", true);
         assert_eq!(DecisionKey::changes(None, &waiting), vec!["requested"]);
         assert!(DecisionKey::changes(Some(&waiting), &waiting).is_empty());
-        let revised = decision("proposed", "v2", true);
-        assert_ne!(revised, waiting, "a revision is recorded");
-        assert!(
-            DecisionKey::changes(Some(&waiting), &revised).is_empty(),
-            "a revision alone is no change"
+        // A listed summary and a full read of the same proposal are the same key.
+        let read = DecisionKey::of(
+            &json!({"document":{"standing":"proposed","content":"Body"},"decider":true}),
         );
+        assert_eq!(read, waiting, "a revised body alone is no change");
         for (standing, change) in [
             ("accepted", "accepted"),
             ("historical", "rejected"),
             ("reference", "withdrawn"),
             (GONE, "withdrawn"),
         ] {
-            let now = decision(standing, "v1", true);
+            let now = decision(standing, true);
             assert_eq!(DecisionKey::changes(Some(&waiting), &now), vec![change]);
             assert!(
                 DecisionKey::changes(None, &now).is_empty(),
@@ -664,21 +658,21 @@ mod tests {
 
     #[test]
     fn a_member_who_cannot_decide_is_never_asked() {
-        let theirs = decision("proposed", "v1", false);
+        let theirs = decision("proposed", false);
         assert!(DecisionKey::changes(None, &theirs).is_empty());
         for standing in ["accepted", "historical", GONE] {
-            let now = decision(standing, "v1", false);
+            let now = decision(standing, false);
             assert!(DecisionKey::changes(Some(&theirs), &now).is_empty());
         }
         // Gaining approve on a waiting proposal asks them; losing it stays quiet.
-        let granted = decision("proposed", "v1", true);
+        let granted = decision("proposed", true);
         assert_eq!(
             DecisionKey::changes(Some(&theirs), &granted),
             vec!["requested"]
         );
         assert!(DecisionKey::changes(Some(&granted), &theirs).is_empty());
         // A proposal brought back after a decision is asked again.
-        let accepted = decision("accepted", "v1", true);
+        let accepted = decision("accepted", true);
         assert_eq!(
             DecisionKey::changes(Some(&accepted), &granted),
             vec!["requested"]
@@ -712,13 +706,13 @@ mod tests {
         );
         assert_eq!(
             gone,
-            json!({"documentId":id,"change":"withdrawn","standing":GONE})
+            json!({"documentId":id,"change":"withdrawn","standing":GONE,"untrusted":[]})
         );
         let me = uuid::Uuid::new_v4();
         let (summary, next) = guide(super::super::DECISION_REQUESTED, "requested", &data, me);
         assert_eq!(
             summary,
-            "A proposed decision is waiting for you to accept or reject it."
+            "A proposal is waiting for you to accept or reject it."
         );
         assert_eq!(
             next,

@@ -29,11 +29,13 @@ pub struct New<'a> {
     pub url: &'a str,
     pub secret: &'a str,
     pub expires_at: Option<DateTime<Utc>>,
+    /// The states a new subscription starts from, as (resource, key), recorded without delivery.
+    pub seen: &'a [(Uuid, String)],
 }
 
-/// Create or refresh. A refresh keeps what the subscription already observed. `None` when the
-/// grant already holds `PER_GRANT`; otherwise whether the subscription is new.
-pub async fn upsert(pool: &PgPool, new: New<'_>) -> AppResult<Option<bool>> {
+/// Create or refresh. A new subscription records `seen` in the same transaction; a refresh
+/// keeps what the subscription already observed. `false` when the grant holds too many.
+pub async fn upsert(pool: &PgPool, new: New<'_>) -> AppResult<bool> {
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("mcp-event-subscriptions:{}", new.grant_id))
@@ -47,18 +49,39 @@ pub async fn upsert(pool: &PgPool, new: New<'_>) -> AppResult<Option<bool>> {
     .fetch_one(&mut *tx)
     .await?;
     if held >= PER_GRANT {
-        return Ok(None);
+        return Ok(false);
     }
-    let existed: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mcp_event_subscriptions WHERE id=$1)")
-            .bind(new.id)
-            .fetch_one(&mut *tx)
-            .await?;
-    sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO UPDATE SET secret=EXCLUDED.secret,expires_at=EXCLUDED.expires_at,updated_at=now()")
+    // `xmax = 0` only on a row this statement inserted, not on one it updated.
+    let created: bool = sqlx::query_scalar("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO UPDATE SET secret=EXCLUDED.secret,expires_at=EXCLUDED.expires_at,updated_at=now() RETURNING (xmax = 0)")
         .bind(new.id).bind(new.grant_id).bind(new.event).bind(new.arguments).bind(new.url).bind(new.secret).bind(new.expires_at)
-        .execute(&mut *tx).await?;
+        .fetch_one(&mut *tx).await?;
+    if created {
+        record_seen(&mut tx, new.id, new.seen).await?;
+    }
     tx.commit().await?;
-    Ok(Some(!existed))
+    Ok(true)
+}
+
+/// Record the states a new subscription starts from.
+async fn record_seen(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    subscription: &str,
+    seen: &[(Uuid, String)],
+) -> AppResult<()> {
+    if seen.is_empty() {
+        return Ok(());
+    }
+    let (resources, keys): (Vec<Uuid>, Vec<&str>) = seen
+        .iter()
+        .map(|(resource, key)| (*resource, key.as_str()))
+        .unzip();
+    sqlx::query("INSERT INTO mcp_event_observations(subscription_id,resource_id,state_key) SELECT $1,r,k FROM unnest($2::uuid[],$3::text[]) AS s(r,k)")
+        .bind(subscription)
+        .bind(resources)
+        .bind(keys)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 pub async fn remove(pool: &PgPool, id: &str, grant_id: Uuid) -> AppResult<()> {
@@ -117,10 +140,13 @@ pub struct StudioWebhook<'a> {
     pub auth_header: Option<&'a str>,
     pub secret: &'a str,
     pub events: &'a [&'a str],
+    /// The states its `decision.requested` subscription starts from, recorded without delivery.
+    pub seen: &'a [(Uuid, String)],
 }
 
 /// Replace the grant's Studio-configured webhook (`None` removes it). Durable: it ends with
-/// the connection, not on a timer. Client subscriptions are untouched.
+/// the connection, not on a timer. Client subscriptions are untouched. Its subscriptions are
+/// new each time, so its `decision.requested` one records `seen` in the same transaction.
 pub async fn replace_studio(
     pool: &PgPool,
     grant_id: Uuid,
@@ -144,24 +170,20 @@ pub async fn replace_studio(
         if held + webhook.events.len() as i64 > PER_GRANT {
             return Ok(false);
         }
+        // Hashing the origin in keeps a Studio subscription's ID apart from a client's.
+        let origin = serde_json::json!({"origin": "studio"});
         for event in webhook.events {
+            let id = super::subscription_id(grant_id, webhook.url, event, &origin);
             sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,auth_header,expires_at,last_delivery_at) VALUES($1,$2,$3,'{}',$4,$5,'studio',$6,NULL,now())")
-                .bind(studio_id(grant_id, webhook.url, event)).bind(grant_id).bind(event).bind(webhook.url).bind(webhook.secret).bind(webhook.auth_header)
+                .bind(&id).bind(grant_id).bind(event).bind(webhook.url).bind(webhook.secret).bind(webhook.auth_header)
                 .execute(&mut *tx).await?;
+            if *event == super::DECISION_REQUESTED {
+                record_seen(&mut tx, &id, webhook.seen).await?;
+            }
         }
     }
     tx.commit().await?;
     Ok(true)
-}
-
-/// A Studio-configured subscription's ID. Hashing the origin in keeps it apart from a client's.
-pub fn studio_id(grant_id: Uuid, url: &str, event: &str) -> String {
-    super::subscription_id(
-        grant_id,
-        url,
-        event,
-        &serde_json::json!({"origin": "studio"}),
-    )
 }
 
 /// The grant's Studio-configured webhook: its URL, whether it sends a header, and its events.
@@ -259,21 +281,6 @@ pub async fn swap(
     Ok(Some((previous.map(|(stored, _)| stored), revision)))
 }
 
-/// Record the states a new subscription starts from, keeping any it already observed.
-pub async fn seed(pool: &PgPool, subscription: &str, keys: &[(Uuid, String)]) -> AppResult<()> {
-    let (resources, keys): (Vec<Uuid>, Vec<&str>) = keys
-        .iter()
-        .map(|(resource, key)| (*resource, key.as_str()))
-        .unzip();
-    sqlx::query("INSERT INTO mcp_event_observations(subscription_id,resource_id,state_key) SELECT $1,r,k FROM unnest($2::uuid[],$3::text[]) AS s(r,k) ON CONFLICT(subscription_id,resource_id) DO NOTHING")
-        .bind(subscription)
-        .bind(resources)
-        .bind(keys)
-        .execute(pool)
-        .await?;
-    Ok(())
-}
-
 /// Every state one subscription recorded, by resource.
 pub async fn observations(pool: &PgPool, subscription: &str) -> AppResult<Vec<(Uuid, String)>> {
     Ok(sqlx::query_as(
@@ -328,7 +335,7 @@ pub async fn changed_threads(
 /// Whether knowledge in the grant's project moved since `since`: a publication (a new, changed
 /// or removed proposal) or a decision. Whether a file is proposed lives in the file, not in a
 /// column, so a project that moved is listed again rather than scanned here.
-pub async fn changed_decisions(
+pub async fn knowledge_moved(
     pool: &PgPool,
     grant: &crate::agent_access::Grant,
     since: DateTime<Utc>,

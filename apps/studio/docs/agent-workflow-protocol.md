@@ -229,18 +229,21 @@ the grant's member is the respondent; for a teammate's question, `read threads/<
   authorization, before every event. Revoking the connection ends its subscriptions.
 - **`decision.requested`** tells a member's agent that a proposed knowledge document is
   waiting for them to accept or reject it. `requested` goes only to members who may decide
-  (approve on the project, checked on their own policy once per sweep); an Editor's agent
-  gets nothing. Later changes go to the members who were asked: `accepted`, `rejected`, or
-  `withdrawn` when the document is removed, no longer a proposal, or no longer readable by
-  the grant (then the payload carries no title or link). A revised proposal is no change.
+  (approve on the project, checked on their own policy at most once per sweep, and only
+  when the project's knowledge moved); an Editor's agent gets nothing. Later changes,
+  `accepted`, `rejected`, or `withdrawn` (the document is removed, no longer a proposal, or
+  no longer readable by the grant; then the payload carries no title or link), go to
+  deciders who held the proposal as waiting: those sent `requested`, and those whose
+  subscription began while it was already waiting. A revised proposal is no change.
   Proposals already waiting when the subscription or Studio webhook is created are recorded
-  without an event, so subscribing never sends a backlog; any proposal published later is
-  sent. Studio re-lists the project's proposals only when its knowledge moved (a
-  publication or a decision), so a change of access alone shows at the next movement.
-  `next` is `show_decision` with the `document_id`, or
-  `read knowledge/<documentId>` and `studioUrl` where no card appears. A Dot can wake
-  without the event's data (openai/codex#50714), so the event's description tells it to
-  `read knowledge?standing=proposed` and tell the person about the newest one.
+  in the same transaction that creates it, without an event, so subscribing never sends a
+  backlog; any proposal published later is sent. Studio re-lists the project's proposals
+  only when its knowledge moved (a publication or a decision), so a change of access alone
+  shows at the next movement; one listing covers at most 500 proposals. `next` is
+  `show_decision` with the `document_id`, or `read knowledge/<documentId>` and `studioUrl`
+  where no card appears. A Dot can wake without the event's data (openai/codex#50714), so
+  the event's description tells it to `read knowledge?standing=proposed` and tell the
+  person which proposals are waiting for them.
 - **Subscribe** takes `delivery: {mode: "webhook", url, secret}`. The `whsec_` secret
   decodes to 24–64 bytes, and a signed `{"type":"verification","challenge"}` request must
   be answered with the same `challenge` before the subscription is active. IDs are
@@ -270,8 +273,9 @@ the grant's member is the respondent; for a teammate's question, `read threads/<
   `read help` reports a connection's webhooks and the steps its client needs. While a
   connection has no webhook and its client cannot subscribe itself, it also returns a
   `suggestion`: one yes-or-no question the agent asks the person once, and the steps after
-  a yes (create a webhook routine, then `update webhook`). ChatGPT subscribes itself, but
-  only when the person asks it to watch something (in Work chats and dots): until it holds
+  a yes (create a webhook routine, then `update webhook`). An `openai` connection (ChatGPT,
+  or Codex through the ChatGPT connection) subscribes itself, but only when the person asks
+  it to watch something: until it holds
   a subscription, `read help` says the connection hears no events and its `suggestion`
   offers to watch decisions, threads and Discovery asks, then `events/subscribe`.
 - Every subscription, client or Studio-configured, gets the same events and payloads,

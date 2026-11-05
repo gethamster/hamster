@@ -965,6 +965,62 @@ async fn decider_and_editor(state: &AppState) -> anyhow::Result<(Grant, Grant)> 
     Ok((grants.pop().expect("decider"), editor))
 }
 
+/// A member of the decider's organization invited to its project as Reviewer (read and
+/// approve), with an agent connection.
+async fn reviewer(state: &AppState, decider: &Grant) -> anyhow::Result<Grant> {
+    let user = Uuid::new_v4();
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Reviewer')")
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')")
+        .bind(decider.org_id)
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
+    state
+        .authz
+        .grant_participant_role_in_tx(
+            &mut tx,
+            decider.org_id,
+            decider.project_id,
+            decider.actor_id,
+            user,
+            "Reviewer",
+        )
+        .await?;
+    let grant = Grant {
+        id: Uuid::new_v4(),
+        actor_id: user,
+        org_id: decider.org_id,
+        project_id: decider.project_id,
+        client_id: "other".into(),
+    };
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Decisions',$5,now()+interval '1 hour')")
+        .bind(grant.id).bind(user).bind(grant.org_id).bind(grant.project_id).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(grant)
+}
+
+/// Link a document under a private thread only the owner holds, so project participants
+/// lose read on it (as `lifecycle_smoke`'s linked-document case does).
+async fn hide(state: &AppState, owner: &Grant, document: Uuid) -> anyhow::Result<()> {
+    let thread = Uuid::new_v4();
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$3,'thread',true,$4)")
+        .bind(thread).bind(owner.org_id).bind(owner.project_id).bind(owner.actor_id).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,data) VALUES($1,$2,$3,$4,'document',$5,$6)")
+        .bind(document).bind(owner.org_id).bind(owner.project_id).bind(thread).bind(owner.actor_id)
+        .bind(json!({"format":"okf","fileId":document,"projectId":owner.project_id})).execute(&mut *tx).await?;
+    state
+        .authz
+        .grant_owner_in_tx(&mut tx, owner.org_id, thread, owner.actor_id)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// One knowledge call as the grant's agent makes it.
 async fn knowledge(
     state: &AppState,
@@ -1034,6 +1090,16 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     let state = state_for(pool.clone()).await?;
     let sender = Sender::loopback();
     let (decider, editor) = decider_and_editor(&state).await?;
+    // A grant in another organization, subscribed to every proposal it can read.
+    let outsider = member(&state, "Outsider").await?;
+    let (outsider_url, outsider_callback) = listen(true).await;
+    subscribe(
+        &scoped(&state, &outsider),
+        &outsider,
+        &params(DECISION_REQUESTED, json!({}), &outsider_url, &secret()),
+        &sender,
+    )
+    .await?;
 
     // ChatGPT with no subscription yet hears nothing, and help says so and offers to watch.
     let help = settings::help(&state, &decider).await?;
@@ -1097,7 +1163,7 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(data["untrusted"], json!(["title"]));
     assert_eq!(
         data["summary"],
-        "A proposed decision is waiting for you to accept or reject it."
+        "A proposal is waiting for you to accept or reject it."
     );
     assert_eq!(
         data["next"],
@@ -1128,6 +1194,34 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     // Nothing changed: a second sweep repeats nothing.
     sweep_and_settle(&state).await?;
     assert_eq!(callback.seen.lock().unwrap().len(), 1);
+    // Another tenant cannot name the document; a subscription to it alone hears only it.
+    let error = subscribe(
+        &scoped(&state, &outsider),
+        &outsider,
+        &params(
+            DECISION_REQUESTED,
+            json!({"documentId": later}),
+            &outsider_url,
+            &secret(),
+        ),
+        &sender,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.message.contains("documentId"), "{}", error.message);
+    let (one_url, one) = listen(true).await;
+    subscribe(
+        &scoped(&state, &decider),
+        &decider,
+        &params(
+            DECISION_REQUESTED,
+            json!({"documentId": later}),
+            &one_url,
+            &secret(),
+        ),
+        &sender,
+    )
+    .await?;
 
     // A webhook set in Studio for decisions only starts from what is waiting, then hears the same.
     let (studio_url, studio) = listen(false).await;
@@ -1195,6 +1289,7 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
             "documentId": earlier.to_string(),
             "change": "withdrawn",
             "standing": "gone",
+            "untrusted": [],
             "summary": "The proposal is no longer waiting for a decision.",
             "next": "read knowledge?standing=proposed",
         }),
@@ -1204,6 +1299,70 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(accepted["standing"], "accepted");
     assert_eq!(accepted["canDecide"], false);
     assert_eq!(accepted["next"], format!("read knowledge/{later}"));
+    // The subscription to `later` alone heard only its decision (it began while it waited).
+    assert_eq!(
+        decisions_seen(&one, 1).await,
+        vec![(json!("accepted"), id(later))]
+    );
+
+    // A Reviewer may decide but not read everything: losing read on a waiting proposal
+    // withdraws it for them, with nothing of it in the event, once knowledge moves.
+    let reviewer = reviewer(&state, &decider).await?;
+    let (reviewer_url, reviewer_callback) = listen(true).await;
+    subscribe(
+        &scoped(&state, &reviewer),
+        &reviewer,
+        &params(DECISION_REQUESTED, json!({}), &reviewer_url, &secret()),
+        &sender,
+    )
+    .await?;
+    let private = propose(&state, &editor, "private", "Private proposal").await?;
+    sweep_and_settle(&state).await?;
+    assert_eq!(
+        decisions_seen(&reviewer_callback, 1).await,
+        vec![(json!("requested"), id(private))]
+    );
+    hide(&state, &decider, private).await?;
+    assert!(
+        state
+            .authz
+            .check(reviewer.actor_id, reviewer.org_id, private, "read")
+            .await
+            .is_err(),
+        "the Reviewer lost read"
+    );
+    let nudge = propose(&state, &editor, "nudge", "Nudge proposal").await?;
+    sweep_and_settle(&state).await?;
+    let heard = received(&reviewer_callback, 3).await;
+    assert_eq!(heard.len(), 3, "{heard:?}");
+    // One sweep reports both, in document order.
+    let changes: Vec<_> = heard[1..]
+        .iter()
+        .map(|(_, body, _)| {
+            (
+                body["data"]["change"].clone(),
+                body["data"]["documentId"].clone(),
+            )
+        })
+        .collect();
+    assert!(
+        changes.contains(&(json!("requested"), id(nudge)))
+            && changes.contains(&(json!("withdrawn"), id(private))),
+        "{changes:?}"
+    );
+    let withdrawn = heard
+        .iter()
+        .map(|(_, body, _)| &body["data"])
+        .find(|data| data["change"] == "withdrawn")
+        .expect("withdrawn");
+    assert_eq!(withdrawn["standing"], "gone");
+    assert!(withdrawn.get("title").is_none() && withdrawn.get("studioUrl").is_none());
+
+    // Another organization heard nothing of this project.
+    assert!(
+        outsider_callback.seen.lock().unwrap().is_empty(),
+        "no cross-tenant decisions"
+    );
 
     // The Editor's agent, who may not decide, heard none of it.
     sweep_and_settle(&state).await?;
