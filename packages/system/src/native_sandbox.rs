@@ -337,6 +337,8 @@ fn prepare(options: &Options) -> Result<Value> {
         .join("config/studio-identity/network-policy-identity.json");
     let policy = identity(&options.state, "network-policy-identity.json")?;
     let t = tls.display();
+    // The sandbox label includes the gateway port, so separate installations never
+    // adopt each other's sandboxes.
     let config = format!(
         r#"[openshell]
 version = 2
@@ -369,7 +371,7 @@ federation_registry_url = "http://127.0.0.1:{access}/v1/federation/issuers"
 dangerously_allow_insecure_http = true
 [openshell.drivers.docker]
 socket_path = {socket}
-sandbox_label = "{label}"
+sandbox_label = "{GATEWAY_NAME}-{port}"
 supervisor_network_mode = "bridge"
 grpc_endpoint = "https://host.docker.internal:{port}"
 default_image = "{DEFAULT_IMAGE}"
@@ -382,8 +384,6 @@ enable_bind_mounts = false
         issuer = serde_json::to_string(studio.principal().issuer())?,
         audience = serde_json::to_string(studio.audience())?,
         socket = serde_json::to_string(&socket.to_string_lossy())?,
-        // Distinct per installation so separate installs never adopt each other's sandboxes.
-        label = format!("{GATEWAY_NAME}-{}", options.gateway_port),
     );
     private_file(&root.join("gateway.toml"), config.as_bytes())?;
     private_dir(&root.join("gateway-state"))?;
