@@ -98,6 +98,23 @@ fi
 if [ -d "$state/current/code" ]; then
   "$agent" code-restore "$state/current/code" || echo "code checkpoint restore failed" >&2
 fi
+# A project snapshot keeps its dependency caches (CARGO_HOME, npm's cache) in the
+# image under /usr/local/share/system-minion/seed, mirroring /sandbox. On hosted Kata
+# /sandbox is an empty persistent volume mounted over the image, so nothing the image
+# holds there is visible; the sandbox filesystem policy also admits writes only to
+# /sandbox and /tmp. Each entry is copied into /sandbox once (a retained
+# environment keeps its own, possibly grown, cache) through a temporary name, so an
+# interrupted copy is never taken for a cache.
+if [ -d /usr/local/share/system-minion/seed ]; then
+  for seed in /usr/local/share/system-minion/seed/.[!.]* /usr/local/share/system-minion/seed/*; do
+    [ -e "$seed" ] || continue
+    target=/sandbox/${seed##*/}
+    [ -e "$target" ] && continue
+    rm -rf "$target.seeding"
+    cp -R --preserve=mode,timestamps "$seed" "$target.seeding" && mv "$target.seeding" "$target" \
+      || echo "seeding $target failed" >&2
+  done
+fi
 # The example application persists in the thread environment after first
 # preparation (or its restore). It is a local git repository, so a project without GitHub
 # repositories still delivers on a branch with reviewable commits.
