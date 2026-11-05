@@ -21,8 +21,10 @@ def model_broker(source, platform):
 
 
 def model_broker_output(source, platform):
-    compiled = model_broker(source, platform).with_exec(['cargo', 'build', '--locked', '--release', '--manifest-path', 'packages/model-broker/Cargo.toml'])
-    binary = compiled.file('/target/release/system-model-broker')
+    compiled = (model_broker(source, platform)
+                .with_exec(['cargo', 'build', '--locked', '--release', '--manifest-path', 'packages/model-broker/Cargo.toml'])
+                .with_exec(['sh', '-ec', 'mkdir -p /output && cp /target/release/system-model-broker /output/system-model-broker']))
+    binary = compiled.file('/output/system-model-broker')
     runtime = (dag.container(platform=dagger.Platform(platform)).from_(RUNTIME)
                .with_file('/usr/local/bin/system-model-broker', binary)
                .with_file('/usr/share/licenses/oss-system/LICENSE', source.file('LICENSE'))
