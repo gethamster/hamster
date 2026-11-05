@@ -313,23 +313,16 @@ pub async fn respondent_for_request(
                 return Err(AppError::Forbidden);
             }
         }
-        // Chief runs as a workspace minion and cannot deliver its committed-runtime
-        // proof (broker authority stays outside sandboxes). For a private Chief conversation,
-        // accept Studio's own authenticated read of the session stream instead: `event` is the
-        // committed `input.requested` that `capture_native_inputs` read from this session as
-        // its owner, and `mcp::authorized` has already checked that the route's asker owns this
-        // private conversation and session. What this gives up: the agent's attestation of
-        // which turn and author emitted the question. In a private conversation only its
-        // owner drives turns, so the owner stands in for that author.
-        (None, Routed::Mcp(_)) => {
-            if event["type"] != "input.requested"
-                || !event["data"]["requests"]
-                    .as_array()
-                    .is_some_and(|requests| requests.iter().any(|r| r["requestId"] == request_id))
-            {
-                return Err(AppError::Forbidden);
-            }
-        }
+        // Chief runs as a workspace minion and cannot deliver its committed-runtime proof
+        // (broker authority stays outside sandboxes). For a private Chief conversation's route,
+        // nothing else stands in for it: the only authority is the live route (`routed`
+        // above: the asker owns this private conversation and session, and the teammate may
+        // read the project and the question's sources) and the committed `input.requested`
+        // that `capture_native_inputs` read from this session as its owner. What this gives
+        // up is the agent's attestation of which turn and author emitted the question, so any
+        // turn in the asker's session that names a live route reaches the teammate, including
+        // one steered by injected tool output. Security review: see PR #625.
+        (None, Routed::Mcp(_)) => {}
         (None, Routed::Slack(..)) => return Err(AppError::Forbidden),
     }
     if let Some(old) = observation(&mut tx, conversation.org, id, "teammate.attached").await?
@@ -417,13 +410,25 @@ pub async fn attach_input_in_tx(
 }
 
 /// Whether a native request names a private Chief conversation's teammate route.
-pub async fn names_private_route(state: &AppState, request: &Value) -> AppResult<bool> {
+pub async fn names_private_route(conn: &mut PgConnection, request: &Value) -> AppResult<bool> {
+    Ok(private_asker_grant(conn, request).await?.is_some())
+}
+/// Whether a native request names any teammate route, without a query.
+pub fn names_route(request: &Value) -> bool {
+    request["action"]["input"].get("teammateRouteId").is_some()
+}
+/// For a request naming a private Chief route: the asker's own agent connection (or none),
+/// which every answer in its batch resumes the asker's session with.
+pub async fn private_asker_grant(
+    conn: &mut PgConnection,
+    request: &Value,
+) -> AppResult<Option<Option<Uuid>>> {
     let Some(id) = route_id(request)? else {
-        return Ok(false);
+        return Ok(None);
     };
-    Ok(mcp::load(&mut *state.pool.acquire().await?, id)
+    Ok(mcp::load(conn, id)
         .await?
-        .is_some())
+        .map(|route| route.context.external_grant_id))
 }
 /// Whether native input `input` is a question from a private Chief conversation, attached to
 /// its live teammate route. Such a route stands in for the respondent's access to the

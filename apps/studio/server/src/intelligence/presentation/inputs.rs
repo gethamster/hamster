@@ -39,7 +39,7 @@ pub async fn capture_native_inputs(state:&AppState,context:&ExecutionContext)->A
         let event=native_request_event(events,&request_id)?;
         let routed=match crate::intelligence::outreach::respondent_for_request(state,&conversation,&request,event).await {
             // A teammate's lapsed private route holds back only its own question, never the asker's conversation.
-            Err(AppError::Forbidden|AppError::NotFound|AppError::Unavailable(_)) if crate::intelligence::outreach::names_private_route(state,&request).await? => continue,
+            Err(AppError::Forbidden|AppError::NotFound|AppError::Unavailable(_)|AppError::Conflict(_)) if crate::intelligence::outreach::names_private_route(&mut *state.pool.acquire().await?,&request).await? => continue,
             routed=>routed?,
         };
         let respondent=match &routed {Some(routed)=>routed.actor_id,None=>native_respondent(state,&conversation,events,&request_id,&request).await?};
@@ -47,7 +47,7 @@ pub async fn capture_native_inputs(state:&AppState,context:&ExecutionContext)->A
         let deliveries:Vec<String>=event["meta"]["deliveryIds"].as_array().into_iter().flatten().filter_map(|value|value.as_str().map(str::to_owned)).collect();
         let target=conversation.thread.unwrap_or(id);
         let private=routed.as_ref().is_some_and(|routed|routed.private);
-        let mut scoped=if private {private_respondent_context(state,respondent,&conversation).await?} else {browser_context(state,respondent,conversation.org,Some(target)).await?};
+        let mut scoped=if private {routed::private_respondent_context(state,respondent,&conversation).await?} else {browser_context(state,respondent,conversation.org,Some(target)).await?};
         scoped.conversation_id=Some(id);
         if routed.is_some() {scoped.audience=vec![respondent];}
         sources::revalidate(state,&scoped).await?;
@@ -65,25 +65,10 @@ pub async fn capture_native_inputs(state:&AppState,context:&ExecutionContext)->A
         sqlx::query("UPDATE intelligence_native_inputs SET state='resolved' WHERE conversation_id=$1 AND session_id=$2 AND input_request_id=$3").bind(id).bind(session).bind(request_id).execute(&state.pool).await?;
     }
     // A read is when answers held behind a lapsed teammate route can go.
-    if let Err(error)=flush_held(state,&conversation).await {
+    if let Err(error)=routed::flush_held(state,&conversation).await {
         tracing::warn!(conversation=%id,%error,"held teammate answers not sent yet");
     }
     Ok(())
-}
-
-/// The respondent's context for a question routed from a private Chief conversation: the
-/// respondent's own membership and policy revision, with the conversation as the target but no
-/// read of it. Audience `[respondent]`, so only sources they may read stand behind it.
-async fn private_respondent_context(
-    state: &AppState,
-    respondent: Uuid,
-    conversation: &conversations::Conversation,
-) -> AppResult<ExecutionContext> {
-    let mut context = browser_context(state, respondent, conversation.org, None).await?;
-    context.conversation_id = Some(conversation.id);
-    context.resource_id = Some(conversation.id);
-    context.project_id = conversation.project;
-    Ok(context)
 }
 
 /// Eve's server-issued delivery ID binds exact native events to authenticated local
@@ -343,8 +328,11 @@ async fn input_reason_in_connection(
         return Ok(Some("The audience changed."));
     }
     // A live private teammate route stands in for its respondent's access to the conversation.
+    // Rows that name no route skip the lookup.
     let private =
-        crate::intelligence::outreach::private_route_live_in_tx(state, conn, row.get("id")).await?;
+        crate::intelligence::outreach::names_route(&row.get::<Value, _>("native_request"))
+            && crate::intelligence::outreach::private_route_live_in_tx(state, conn, row.get("id"))
+                .await?;
     for actor in audience.iter().filter(|_| !private) {
         match state
             .authz
@@ -613,7 +601,7 @@ async fn reply_in(
         .await?;
         return result;
     }
-    if batch_waiting(state, &row).await? {
+    if routed::batch_waiting(state, &row).await? {
         let result = Ok(
             json!({"id":row.get::<Uuid,_>("id"),"inputRequestId":row.get::<String,_>("input_request_id"),"operationId":input.operation_id,"state":"held"}),
         );
@@ -650,69 +638,6 @@ async fn reply_in(
         sqlx::query("UPDATE intelligence_native_inputs SET state=CASE WHEN state='resolved' THEN state ELSE 'submitted' END,replied_at=coalesce(replied_at,now()) WHERE id=$1").bind(row.get::<Uuid,_>("id")).execute(&state.pool).await?;
     }
     result
-}
-
-/// The agent runtime resolves a whole `input.requested` batch on its first response and
-/// ignores the rest. So while a question in `row`'s batch that is routed to a teammate is
-/// live and unanswered, an answer in that batch is held; the batch's last answer sends them
-/// all together (`dispatch_reply`).
-async fn batch_waiting(state: &AppState, row: &PgRow) -> AppResult<bool> {
-    let mut tx = state.pool.begin().await?;
-    let siblings: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM intelligence_native_inputs WHERE conversation_id=$1 AND session_id=$2 AND input_event_id=$3 AND id<>$4 AND state='pending' AND reply_operation_id IS NULL")
-        .bind(row.get::<Uuid, _>("conversation_id")).bind(row.get::<String, _>("session_id")).bind(row.get::<String, _>("input_event_id")).bind(row.get::<Uuid, _>("id"))
-        .fetch_all(&mut *tx).await?;
-    let mut waiting = false;
-    for sibling in siblings {
-        if crate::intelligence::outreach::private_route_live_in_tx(state, &mut tx, sibling).await? {
-            waiting = true;
-            break;
-        }
-    }
-    tx.commit().await?;
-    Ok(waiting)
-}
-
-/// Held answers in a batch that has a private teammate route, once nothing in it waits for a
-/// live route any more: a teammate's route lapsed after others answered. Sent as each replier,
-/// under their own current authority; a reply that no longer qualifies stays unsent.
-async fn flush_held(state: &AppState, conversation: &conversations::Conversation) -> AppResult<()> {
-    let rows = sqlx::query("SELECT i.* FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.session_id=$2 AND i.state='pending' AND i.reply_operation_id IS NOT NULL AND EXISTS(SELECT 1 FROM intelligence_native_inputs s WHERE s.conversation_id=i.conversation_id AND s.session_id=i.session_id AND s.input_event_id=i.input_event_id AND s.native_request->'action'->'input' ? 'teammateRouteId') ORDER BY i.created_at LIMIT 20")
-        .bind(conversation.id).bind(&conversation.session).fetch_all(&state.pool).await?;
-    let creator: Uuid =
-        sqlx::query_scalar("SELECT creator_id FROM agent_conversations WHERE id=$1")
-            .bind(conversation.id)
-            .fetch_one(&state.pool)
-            .await?;
-    for row in rows {
-        if batch_waiting(state, &row).await? {
-            continue;
-        }
-        let replier: Uuid = row.get("replied_by");
-        let mut context = if replier == creator {
-            browser_context(
-                state,
-                replier,
-                conversation.org,
-                conversation.thread.or(Some(conversation.id)),
-            )
-            .await?
-        } else {
-            private_respondent_context(state, replier, conversation).await?
-        };
-        context.conversation_id = Some(conversation.id);
-        let response = native_response(
-            &row.get("native_request"),
-            &row.get::<String, _>("input_request_id"),
-            &row.get::<Value, _>("reply_value"),
-        )?;
-        let operation: String = row.get("reply_operation_id");
-        if let Err(error) =
-            dispatch_reply(state, &context, conversation, &row, &operation, &response).await
-        {
-            tracing::warn!(input = %row.get::<Uuid, _>("id"), %error, "held teammate answer not sent");
-        }
-    }
-    Ok(())
 }
 
 async fn dispatch_reply(
@@ -820,32 +745,15 @@ async fn dispatch_reply(
     let execution_actor = continuation
         .as_ref()
         .map_or(context.actor_id, |identity| identity.actor_id);
+    let batch = routed::held_batch(state, &mut tx, row, response).await?;
+    // In a batch with a private teammate route, every answer resumes the asker's session with
+    // the asker's own connection, never the grant of whoever caused this send.
     let external_grant = continuation
         .as_ref()
         .and_then(|identity| identity.asker_external_grant)
+        .or(batch.asker_grant)
         .unwrap_or_else(|| state.authz.external_grant_id());
-    // Answers held in this batch go with it: the runtime ignores any it does not get now.
-    let mut responses = vec![response.clone()];
-    let mut sent = vec![row.get::<Uuid, _>("id")];
-    let held = sqlx::query("SELECT * FROM intelligence_native_inputs WHERE conversation_id=$1 AND session_id=$2 AND input_event_id=$3 AND id<>$4 AND state='pending' AND reply_value IS NOT NULL FOR UPDATE")
-        .bind(conversation.id).bind(session).bind(row.get::<String, _>("input_event_id")).bind(row.get::<Uuid, _>("id"))
-        .fetch_all(&mut *tx).await?;
-    for sibling in held {
-        let request: Value = sibling.get("native_request");
-        let id: Uuid = sibling.get("id");
-        // A teammate's held answer still needs their live route; the asker's own needs none.
-        if crate::intelligence::outreach::names_private_route(state, &request).await?
-            && !crate::intelligence::outreach::private_route_live_in_tx(state, &mut tx, id).await?
-        {
-            continue;
-        }
-        responses.push(native_response(
-            &request,
-            &sibling.get::<String, _>("input_request_id"),
-            &sibling.get::<Value, _>("reply_value"),
-        )?);
-        sent.push(id);
-    }
+    let (responses, sent) = (batch.responses, batch.ids);
     let receipt = json_response(
         clients
             .conversation_request_with_attributes(
@@ -877,6 +785,10 @@ async fn dispatch_reply(
         json!({"id":row.get::<Uuid,_>("id"),"inputRequestId":row.get::<String,_>("input_request_id"),"operationId":operation,"state":"submitted","receipt":receipt}),
     )
 }
+
+#[path = "routed.rs"]
+mod routed;
+pub(crate) use routed::{RoutedAnswer, routed_replies, routed_requests};
 
 #[cfg(test)]
 #[path = "runtime_limits_smoke.rs"]
@@ -961,84 +873,6 @@ pub(crate) async fn channel_requests(
     capture_native_inputs(state, &context).await?;
     Ok(sqlx::query_scalar("SELECT native_request FROM intelligence_native_inputs WHERE conversation_id=$1 AND session_id=$2 AND state!='resolved' ORDER BY input_request_id")
         .bind(id).bind(&conversation.session).fetch_all(&state.pool).await?)
-}
-
-/// The asker's private conversation as the routed teammate `actor` sees it: the conversation
-/// record (loaded with the asker's authority, never shown) and `actor`'s own context. Questions
-/// are captured as the asker, whose conversation it is. `NotFound` without a live route.
-async fn private_routed(
-    state: &AppState,
-    actor: Uuid,
-    project: Uuid,
-    id: Uuid,
-) -> AppResult<(conversations::Conversation, ExecutionContext)> {
-    let asker = crate::intelligence::outreach::private_asker(state, id, actor, project)
-        .await?
-        .ok_or(AppError::NotFound)?;
-    let conversation = conversations::load(state, asker, id, "read").await?;
-    let mut owner = browser_context(state, asker, conversation.org, Some(id)).await?;
-    owner.conversation_id = Some(id);
-    capture_native_inputs(state, &owner).await?;
-    let context = private_respondent_context(state, actor, &conversation).await?;
-    Ok((conversation, context))
-}
-
-/// Questions routed to teammate `actor` from someone else's private Chief conversation,
-/// pending and answerable now: each native request alone, nothing else from the conversation.
-pub(crate) async fn routed_requests(
-    state: &AppState,
-    actor: Uuid,
-    project: Uuid,
-    id: Uuid,
-) -> AppResult<Vec<Value>> {
-    let (conversation, context) = private_routed(state, actor, project, id).await?;
-    let rows=sqlx::query("SELECT * FROM intelligence_native_inputs WHERE org_id=$1 AND conversation_id=$2 AND session_id=$3 AND respondent_id=$4 AND state='pending' ORDER BY input_request_id")
-        .bind(conversation.org).bind(id).bind(&conversation.session).bind(actor).fetch_all(&state.pool).await?;
-    let mut requests = vec![];
-    for row in rows {
-        if input_reason(state, &context, &conversation, &row)
-            .await?
-            .is_none()
-        {
-            // The question alone, as a Slack teammate DM shows it: never its tool-call input.
-            let request: Value = row.get("native_request");
-            requests.push(json!({"requestId":request["requestId"],"kind":request["kind"],"prompt":request["prompt"],"options":request["options"],"allowFreeform":freeform_allowed(&request)}));
-        }
-    }
-    Ok(requests)
-}
-
-/// Answer a question routed to teammate `actor` from someone else's private Chief conversation.
-pub(crate) async fn routed_reply(
-    state: &AppState,
-    actor: Uuid,
-    project: Uuid,
-    id: Uuid,
-    request_id: &str,
-    operation: &str,
-    answer: &str,
-) -> AppResult<Value> {
-    let (conversation, context) = private_routed(state, actor, project, id).await?;
-    let request:Value=sqlx::query_scalar("SELECT native_request FROM intelligence_native_inputs WHERE conversation_id=$1 AND org_id=$2 AND session_id=$3 AND input_request_id=$4 AND respondent_id=$5").bind(id).bind(conversation.org).bind(&conversation.session).bind(request_id).bind(actor).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
-    let value = if request["options"]
-        .as_array()
-        .is_some_and(|options| options.iter().any(|o| o["id"] == answer))
-    {
-        json!({"optionId":answer})
-    } else {
-        json!({"text":answer})
-    };
-    reply_in(
-        state,
-        &context,
-        &conversation,
-        Reply {
-            input_request_id: request_id.into(),
-            operation_id: operation.into(),
-            value,
-        },
-    )
-    .await
 }
 
 #[cfg(test)]

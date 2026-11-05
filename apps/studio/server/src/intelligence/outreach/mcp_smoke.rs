@@ -195,7 +195,15 @@ async fn exercise(pool: sqlx::PgPool, hears: Hears, agent_proof: bool) -> anyhow
     // work, one routed question each, and accepts the answers.
     let question = json!({"requestId":"q-mcp","kind":"question","prompt":"Which messaging layer should this feature use?","allowFreeform":true,"action":{"kind":"tool-call","callId":"q-mcp","toolName":"ask_question","input":{"teammateRouteId":route,"privateNote":"never shown"}}});
     let bob_question = json!({"requestId":"q-bob","kind":"question","prompt":"Can this reuse the sync you are building?","allowFreeform":true,"action":{"kind":"tool-call","callId":"q-bob","toolName":"ask_question","input":{"teammateRouteId":bob_route}}});
-    let history = json!({"type":"input.requested","meta":{"id":"committed-mcp-question","deliveryIds":["fixture-delivery"]},"data":{"requests":[question,bob_question]}}).to_string() + "\n";
+    // With the agent's proof, Alice's own question shares the batch: the batch then waits for
+    // her answer too, so the runtime never ignores it.
+    let asker_question = agent_proof;
+    let alice_question = json!({"requestId":"q-alice","kind":"question","prompt":"When should saved carts launch?","allowFreeform":true,"action":{"kind":"tool-call","callId":"q-alice","toolName":"ask_question","input":{}}});
+    let mut batch = vec![question.clone(), bob_question];
+    if asker_question {
+        batch.push(alice_question);
+    }
+    let history = json!({"type":"input.requested","meta":{"id":"committed-mcp-question","deliveryIds":["fixture-delivery"]},"data":{"requests":batch}}).to_string() + "\n";
     let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
     let posts = seen.clone();
     let secret = Uuid::new_v4().to_string().repeat(2);
@@ -259,7 +267,7 @@ async fn exercise(pool: sqlx::PgPool, hears: Hears, agent_proof: bool) -> anyhow
             },
         )
         .await?;
-        sqlx::query("UPDATE intelligence_events SET context=$2 WHERE id=$1").bind(c::id(&observed,"id")?).bind(json!({"authority":"emitting-step","scope":scope,"eventId":"committed-mcp-question","inputRequestIds":["q-mcp","q-bob"]})).execute(&mut *tx).await?;
+        sqlx::query("UPDATE intelligence_events SET context=$2 WHERE id=$1").bind(c::id(&observed,"id")?).bind(json!({"authority":"emitting-step","scope":scope,"eventId":"committed-mcp-question","inputRequestIds":["q-mcp","q-bob","q-alice"],"respondentId":alice,"targetId":conversation.to_string(),"targetVersion":1,"audience":super::super::browser_context(&state, alice, org, Some(conversation)).await?.audience,"policyRevision":context.policy_revision})).execute(&mut *tx).await?;
         tx.commit().await?;
     }
 
@@ -281,14 +289,16 @@ async fn exercise(pool: sqlx::PgPool, hears: Hears, agent_proof: bool) -> anyhow
     assert_eq!(bobs.len(), 1, "{bobs:?}");
     assert_eq!(bobs[0]["requestId"], "q-bob");
     assert!(
-        presentation::routed_reply(
+        presentation::routed_replies(
             &state,
             bob,
             project,
             conversation,
-            "q-mcp",
-            "op-bob-1",
-            "No"
+            &[presentation::RoutedAnswer {
+                request_id: "q-mcp",
+                operation: "op-bob-1",
+                answer: "No"
+            }]
         )
         .await
         .is_err()
@@ -300,21 +310,30 @@ async fn exercise(pool: sqlx::PgPool, hears: Hears, agent_proof: bool) -> anyhow
         ),
         "a member Chief did not ask sees nothing"
     );
-    let held = presentation::routed_reply(
+    let held = presentation::routed_replies(
         &state,
         bob,
         project,
         conversation,
-        "q-bob",
-        "op-bob-2",
-        "Yes: reuse wishlist-sync.",
+        &[presentation::RoutedAnswer {
+            request_id: "q-bob",
+            operation: "op-bob-2",
+            answer: "Yes: reuse wishlist-sync.",
+        }],
     )
     .await
-    .context("Bob answers his own question")?;
+    .context("Bob answers his own question")?
+    .remove(0);
     // The runtime ignores the rest of a batch after its first response, so Bob's answer waits
     // for Charlie's instead of being sent alone.
     assert_eq!(held["state"], "held", "{held}");
     assert!(seen.lock().unwrap().is_empty(), "nothing sent yet");
+    assert!(
+        presentation::routed_requests(&state, bob, project, conversation)
+            .await?
+            .is_empty(),
+        "an answered question is not offered again"
+    );
 
     // Over the System MCP, through Charlie's own connection: the event sweep finds the ask,
     // `read discovery/<ask>` shows only the question, and `update` answers it.
@@ -350,18 +369,46 @@ async fn exercise(pool: sqlx::PgPool, hears: Hears, agent_proof: bool) -> anyhow
     .await
     .context("teammate answers over MCP")?;
     assert_eq!(answered["answered"], json!(["q-mcp"]));
-    assert_eq!(answered["held"], false, "the last answer sends the batch");
+    if asker_question {
+        // Alice's own question is still open, so Charlie's answer waits too; hers sends all.
+        assert_eq!(answered["held"], true, "{answered}");
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "nothing sent before Alice answers"
+        );
+        presentation::channel_reply(
+            &state,
+            alice,
+            conversation,
+            "q-alice",
+            "op-alice-1",
+            "Launch in May.",
+        )
+        .await
+        .context("Alice answers her own question")?;
+    } else {
+        assert_eq!(answered["held"], false, "the last answer sends the batch");
+    }
     // Charlie's answer completes the batch: both answers reach Alice's session in one call,
     // resumed as Alice, never as a teammate.
     let posted = seen.lock().unwrap().clone();
     assert_eq!(posted.len(), 1, "{posted:?}");
-    assert_eq!(
-        posted[0]["body"]["inputResponses"],
-        json!([
-            {"requestId":"q-mcp","text":"Use the event bus."},
-            {"requestId":"q-bob","text":"Yes: reuse wishlist-sync."}
-        ])
-    );
+    let mut sent: Vec<String> = posted[0]["body"]["inputResponses"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| r.to_string())
+        .collect();
+    sent.sort();
+    let mut expected = vec![
+        json!({"requestId":"q-mcp","text":"Use the event bus."}).to_string(),
+        json!({"requestId":"q-bob","text":"Yes: reuse wishlist-sync."}).to_string(),
+    ];
+    if asker_question {
+        expected.push(json!({"requestId":"q-alice","text":"Launch in May."}).to_string());
+    }
+    expected.sort();
+    assert_eq!(sent, expected, "the whole batch in one send");
     let unsent: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM intelligence_native_inputs WHERE conversation_id=$1 AND state='pending'",
     )

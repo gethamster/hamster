@@ -71,7 +71,9 @@ async fn owned(state: &AppState, grant: &Grant, args: &Value) -> AppResult<Uuid>
 }
 
 /// Each response as (request ID, answer, idempotent operation ID).
-fn answers(args: &Value) -> AppResult<Vec<(String, String, String)>> {
+/// `scope` keys a teammate's operations by the ask too: request IDs are unique only within one
+/// ask. The asker's own operations keep their existing keys.
+fn answers(args: &Value, scope: Option<Uuid>) -> AppResult<Vec<(String, String, String)>> {
     let responses = args["responses"]
         .as_array()
         .filter(|r| !r.is_empty())
@@ -86,14 +88,15 @@ fn answers(args: &Value) -> AppResult<Vec<(String, String, String)>> {
                 .as_str()
                 .or(response["text"].as_str())
                 .ok_or_else(|| AppError::Invalid("Answer with optionId or text.".into()))?;
-            let digest = format!(
-                "{:x}",
-                Sha256::digest(format!("{request}\n{answer}").as_bytes())
-            );
+            let (key, prefix) = match scope {
+                Some(ask) => (format!("{ask}\n{request}\n{answer}"), "mcp-teammate-answer"),
+                None => (format!("{request}\n{answer}"), "mcp-answer"),
+            };
+            let digest = format!("{:x}", Sha256::digest(key.as_bytes()));
             Ok((
                 request.to_owned(),
                 answer.to_owned(),
-                format!("mcp-answer-{}", &digest[..32]),
+                format!("{prefix}-{}", &digest[..32]),
             ))
         })
         .collect()
@@ -532,10 +535,10 @@ pub(super) async fn execute(
             Err(error) => Err(error),
         },
         "chief.update" => {
-            let answers = answers(args)?;
+            let owner_answers = answers(args, None)?;
             match owned(state, grant, args).await {
                 Ok(id) => {
-                    for (request, answer, operation) in &answers {
+                    for (request, answer, operation) in &owner_answers {
                         crate::intelligence::presentation::channel_reply(
                             state,
                             grant.actor_id,
@@ -550,25 +553,26 @@ pub(super) async fn execute(
                 }
                 Err(AppError::NotFound) => {
                     let id = routed(args)?;
-                    let mut held = false;
-                    for (request, answer, _) in &answers {
-                        // Keyed by the ask too: request IDs are only unique within one ask.
-                        let digest = format!(
-                            "{:x}",
-                            Sha256::digest(format!("{id}\n{request}\n{answer}").as_bytes())
-                        );
-                        let reply = crate::intelligence::presentation::routed_reply(
-                            state,
-                            grant.actor_id,
-                            grant.project_id,
-                            id,
-                            request,
-                            &format!("mcp-teammate-answer-{}", &digest[..32]),
-                            answer,
-                        )
-                        .await?;
-                        held |= reply["state"] == "held";
-                    }
+                    let answers = answers(args, Some(id))?;
+                    let given: Vec<crate::intelligence::presentation::RoutedAnswer> = answers
+                        .iter()
+                        .map(|(request, answer, operation)| {
+                            crate::intelligence::presentation::RoutedAnswer {
+                                request_id: request,
+                                operation,
+                                answer,
+                            }
+                        })
+                        .collect();
+                    let replies = crate::intelligence::presentation::routed_replies(
+                        state,
+                        grant.actor_id,
+                        grant.project_id,
+                        id,
+                        &given,
+                    )
+                    .await?;
+                    let held = replies.iter().any(|reply| reply["state"] == "held");
                     let answered: Vec<&String> = answers.iter().map(|(r, _, _)| r).collect();
                     // A held answer waits for the other teammates asked in the same batch.
                     let summary = if held {

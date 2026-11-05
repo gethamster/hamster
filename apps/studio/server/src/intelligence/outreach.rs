@@ -22,8 +22,8 @@ mod smoke;
 pub use mcp::asker as private_asker;
 pub use reply::resume_identity_in_tx;
 pub use routes::{
-    RoutedRespondent, attach_input_in_tx, names_private_route, private_route_live_in_tx,
-    respondent_for_request,
+    RoutedRespondent, attach_input_in_tx, names_private_route, names_route, private_asker_grant,
+    private_route_live_in_tx, respondent_for_request,
 };
 
 /// A live route of either kind: a Slack DM to the teammate, or the teammate's own agent
