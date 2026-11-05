@@ -79,6 +79,11 @@ and you continue with another call. The ask's `status` is one of:
   `read discovery/<invocationId>`. `progress` shows steps done, recent tools and
   `lastActivityAt`; `progress.stalled` explains a long silence.
 
+A teammate's Discovery agent can ask you one question from their own ask. The event and
+`read discovery/<invocationId>` then show `teammateAsk: true` and only the questions for
+you: never the teammate's messages, progress or result. Answer with `update` as usual. Once
+nothing waits for your answer, the read returns `not_found`.
+
 For structured output, say so in `body`, for example "Answer as JSON matching: …".
 
 ## threads

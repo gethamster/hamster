@@ -1,6 +1,6 @@
 import { OrganizationAdmin, type OrganizationPage } from "./admin/OrganizationAdmin";
 import { isOrganizationPage } from "./admin/admin-types";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
 import { Radio, BadgeCheck, Building2, Clock, CloudDownload, Package, Cpu, SlidersHorizontal, Fingerprint, Folder, GitBranch, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, UserRound, Users, X, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -52,6 +52,22 @@ const organizationPages: SettingsNavItem[] = [
 ];
 const installationPages: SettingsNavItem[] = [{ id: "updates", label: "Updates", icon: CloudDownload }];
 
+// Deep link: `#settings` or `#settings/<page>`. Returns null when the hash is not a settings link,
+// "" for the default page. Unknown or hidden pages fall back to Appearance in the panel.
+export function settingsPageFromHash(hash = window.location.hash): SettingsPage | "" | null {
+  const match = /^#settings(?:\/([\w-]+))?$/.exec(hash);
+  return match ? (match[1] ?? "") as SettingsPage | "" : null;
+}
+// replaceState fires no hashchange, so the page under the modal keeps its own hash route.
+const replaceHash = (hash: string) => history.replaceState(history.state, "", `${location.pathname}${location.search}${hash}`);
+// Hash of the page beneath the open panel. One panel per app, so module state is enough.
+let beneathHash = "";
+// True when a hashchange leaves Settings for the page beneath it (Back, or close in the UI):
+// that page already shows this hash, so the app should only close the modal, not re-route.
+export function leavesSettingsToPageBeneath(event: HashChangeEvent) {
+  return settingsPageFromHash(new URL(event.oldURL).hash) !== null && location.hash === beneathHash;
+}
+
 export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPage }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -66,6 +82,30 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   });
   const [error, setError] = useState("");
   useEffect(() => { if (open && initialPage) setPage(initialPage); }, [open, initialPage]);
+  // Settings always sits on its own history entry, so Back closes it and the page beneath keeps its hash.
+  const backOnClose = useRef(false);
+  const linkReturn = useRef<string | null>(null);
+  useEffect(() => {
+    // A settings link followed in this tab (paste, Forward) replaced this hash; remember it for close.
+    const remember = (event: HashChangeEvent) => {
+      const from = new URL(event.oldURL).hash;
+      if (settingsPageFromHash() !== null && settingsPageFromHash(from) === null) linkReturn.current = from;
+    };
+    window.addEventListener("hashchange", remember);
+    return () => window.removeEventListener("hashchange", remember);
+  }, []);
+  useEffect(() => {
+    if (!open) return;
+    const fromLink = settingsPageFromHash() !== null;
+    beneathHash = fromLink ? linkReturn.current ?? "" : location.hash;
+    // Only a page that loaded straight onto a settings link has no entry beneath to go back to.
+    backOnClose.current = !fromLink || linkReturn.current !== null;
+    linkReturn.current = null;
+    if (!fromLink) history.pushState(history.state, "", `${location.pathname}${location.search}#settings`);
+    // Closing goes Back and keeps this entry's settings hash, so Forward reopens the same page.
+    // Without an entry beneath (loaded on a link), close in place by restoring the hash.
+    return () => { if (!backOnClose.current && settingsPageFromHash() !== null) replaceHash(beneathHash); };
+  }, [open]);
   useEffect(() => {
     const change = (event: Event) => setMode((event as CustomEvent).detail);
     window.addEventListener(APPEARANCE_EVENT, change);
@@ -78,12 +118,15 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   const instPages = session.canManageInstance ? installationPages : [];
   const visible = ["providers", "models", ...[...personalPages, ...orgPages, ...instPages].map(item => item.id)];
   const page: SettingsPage = visible.includes(selected) ? selected : "appearance";
+  useEffect(() => { if (open) replaceHash(`#settings/${page}`); }, [open, page]);
   const navItem = ({ id, label, icon: Icon }: SettingsNavItem) => <Button key={id} variant="ghost" className="nav-row"
     aria-current={page === id ? "page" : undefined} onClick={() => setPage(id)}><Icon size={16} aria-hidden="true" /><span className="min-w-0 truncate" title={label}>{label}</span></Button>;
 
   // Esc that a control inside already handled (an inline edit, an open row panel) does not close Settings.
   return <Dialog.Root open={open} onOpenChange={(next, details) => {
     if (!next && details.reason === "escape-key" && details.event.defaultPrevented) { details.cancel(); return; }
+    // Closing in the UI drops the entry pushed on open, so Forward cannot reopen a stale panel.
+    if (!next && backOnClose.current) history.back();
     onOpenChange(next);
   }}>
     <Dialog.Portal>
