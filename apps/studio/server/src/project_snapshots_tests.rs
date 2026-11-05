@@ -441,7 +441,7 @@ async fn claims(
         1,
         "one build per project and runtime: {claimed:?}"
     );
-    // A request for a runtime the owner does not report ends instead of waiting.
+    // Once the owner reported its runtimes, a request for another is refused.
     let standard = http(
         app,
         &rebuild,
@@ -451,7 +451,15 @@ async fn claims(
         csrf,
     )
     .await;
-    assert_eq!(standard.status(), StatusCode::OK);
+    assert_eq!(standard.status(), StatusCode::CONFLICT);
+    // One queued before that (for example before Studio's first claim after a
+    // restart) ends at the next claim instead of waiting.
+    sqlx::query(
+        "INSERT INTO project_snapshots(project_id,runtime,build_status,build_trigger) VALUES($1,'standard','requested','manual')",
+    )
+    .bind(project)
+    .execute(pool)
+    .await?;
     http(app, claim, runtimes.clone(), Some(owner), "", "").await;
     let waiting: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM project_snapshots WHERE project_id=$1 AND runtime='standard'",
