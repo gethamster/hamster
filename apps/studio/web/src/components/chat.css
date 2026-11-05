@@ -182,3 +182,15 @@
 .new-thread-commands {
   width: min(20rem, 100%);
 }
+/* Your message is in the thread, but Chief did not receive it: say so under it, with a retry. */
+.message-undelivered {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-3);
+  color: var(--destructive);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+}

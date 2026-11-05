@@ -40,12 +40,18 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     .fetch_all(&state.pool)
     .await?;
     let links=links.into_iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"label":r.get::<String,_>("label"),"url":r.get::<String,_>("url")})).collect::<Vec<_>>();
-    let message_rows=sqlx::query("SELECT m.id,m.author_id,m.text,m.context_id,m.provenance,m.created_at,u.name FROM workspace_messages m JOIN users u ON u.id=m.author_id WHERE thread_id=$1 ORDER BY m.created_at,m.id LIMIT 1000").bind(id).fetch_all(&state.pool).await?;
+    let message_rows=sqlx::query("SELECT m.id,m.author_id,m.text,m.context_id,m.provenance,m.created_at,m.operation_id,u.name FROM workspace_messages m JOIN users u ON u.id=m.author_id WHERE thread_id=$1 ORDER BY m.created_at,m.id LIMIT 1000").bind(id).fetch_all(&state.pool).await?;
     let mut files = super::attachments::by_message(state, id).await?;
+    let mut undelivered = undelivered_messages(state, org, actor, id).await?;
     let mut messages = Vec::new();
     let mut context_messages = std::collections::HashMap::<Uuid, Vec<Value>>::new();
     for r in message_rows {
         let mut item = json!({"id":r.get::<Uuid,_>("id"),"authorId":r.get::<Uuid,_>("author_id"),"author":r.get::<String,_>("name"),"text":r.get::<String,_>("text"),"at":r.get::<chrono::DateTime<chrono::Utc>,_>("created_at")});
+        if r.get::<Uuid, _>("author_id") == actor
+            && let Some(retry) = undelivered.remove(&r.get::<String, _>("operation_id"))
+        {
+            item["undelivered"] = retry;
+        }
         let provenance = r.get::<Value, _>("provenance");
         if let Some(source) = provenance["sourceId"]
             .as_str()
@@ -263,6 +269,33 @@ async fn project_questions(state: &AppState, id: Uuid) -> AppResult<Value> {
         json!({"id":row.get::<Uuid,_>("id"),"versionId":row.get::<Option<String>,_>("version_id"),"text":row.get::<String,_>("text"),"assigneeId":row.get::<Option<Uuid>,_>("assignee_id"),"answer":row.get::<Option<String>,_>("answer"),"status":row.get::<String,_>("status"),"evidence":evidence["evidence"].as_str().or_else(||evidence["context"].as_str()).unwrap_or(""),"receipt":evidence,"at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at")})
     }).collect::<Vec<_>>();
     Ok(json!(questions))
+}
+
+/// The viewer's own thread messages that Chief did not receive, by operation ID. Each
+/// value is the original command, which the viewer resends unchanged to retry it.
+/// Only the author can resend: the command is keyed by its actor.
+async fn undelivered_messages(
+    state: &AppState,
+    org: Uuid,
+    actor: Uuid,
+    thread: Uuid,
+) -> AppResult<std::collections::HashMap<String, Value>> {
+    let rows = sqlx::query("SELECT operation_id,request FROM commands WHERE org_id=$1 AND actor_id=$2 AND state=$3 AND result IS NULL AND kind IN ('external:message','external:forward_message') AND request->>'threadId'=$4")
+        .bind(org)
+        .bind(actor)
+        .bind(super::commands::UNDELIVERED)
+        .bind(thread.to_string())
+        .fetch_all(&state.pool)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let operation: String = row.get("operation_id");
+            let request: Value = row.get("request");
+            let retry = json!({"operationId":operation,"expectedVersion":request["expectedVersion"],"action":request["action"],"payload":request["payload"]});
+            (operation, retry)
+        })
+        .collect())
 }
 
 fn merge_object(target: &mut Value, patch: &Value) {

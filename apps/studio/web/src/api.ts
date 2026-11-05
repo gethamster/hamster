@@ -78,6 +78,13 @@ export async function command(id: string, version: number | undefined, action: s
     throw error;
   }
 }
+/** A thread message stored in the thread that Chief did not receive: its original command. */
+export type UndeliveredMessage = { operationId: string; expectedVersion: number | null; action: string; payload: Record<string, unknown> };
+/** Resends the original command unchanged. Its operation ID makes the retry deliver the
+ * stored message once; it adds no second message to the thread. */
+export function resendCommand(id: string, message: UndeliveredMessage) {
+  return post(`/api/v1/threads/${encodeURIComponent(id)}/commands`, message);
+}
 export async function consumeNdjson(path: string, onEvent: (event: any) => void, signal: AbortSignal) {
   const response = await studioFetch(path, { credentials: 'same-origin', signal });
   if (!response.ok) throw new ApiError(`Agent stream unavailable (${response.status})`, response.status);

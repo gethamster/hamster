@@ -26,7 +26,7 @@ import { PageContent } from "./components/PageContent";
 import { ListDisplay } from "./components/ListDisplay";
 import { SearchInput } from "./components/SearchInput";
 import { filterThreads } from "./threads.mjs";
-import { request, post, command as apiCommand, operationId } from "./api";
+import { request, post, command as apiCommand, resendCommand, operationId } from "./api";
 import { useAuth } from "./auth/AuthBoundary";
 import { SharedDocument } from "./SharedDocument";
 import { SignalsPage } from "./SignalsPage";
@@ -423,6 +423,7 @@ function WorkspaceApp() {
                   if (discussion) openThread(discussion.id);
                 }}
                 onMessage={async (text, attachmentIds) => { await dispatch(thread.id,"message", {text,resourceId:conversationResource(conversation)!==thread.id?conversationResource(conversation):undefined,...(attachmentIds.length?{attachmentIds}:{})}); }}
+                onRetryMessage={async message => { const next=await resendCommand(thread.id,message); itemsRef.current=itemsRef.current.map(item=>item.id===next.id?next:item); setItems(itemsRef.current); }}
                 onSend={async (destinationId, text) => { await dispatch(conversations.find(node=>node.id===destinationId)?.ownerId||thread.id,"forward_message", {destinationId:conversationResource(conversations.find(node=>node.id===destinationId)),text,sourceId:conversationResource(conversation)}); }}
                 currentUserId={session!.user.id}
                 projects={session!.projects.filter(project=>project.orgId===orgId)}

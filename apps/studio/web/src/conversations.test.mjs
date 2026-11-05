@@ -307,3 +307,13 @@ test("server messages keep their identity, author id, time and forwarding addres
   assert.deepEqual(graph[0].messages, messages);
   assert.deepEqual(decodeConversations(JSON.stringify(graph))[0].messages, messages);
 });
+
+test("a message Chief did not receive keeps its original command for a retry", () => {
+  const undelivered = { operationId: "op-1", expectedVersion: 3, action: "message", payload: { text: "Add export" } };
+  const messages = [{ id: "m1", authorId: "u1", author: "Ada", text: "Add export", at: "2026-11-05T10:00:00Z", undelivered }];
+  const graph = reconcileConversations([], [{ ...item, messages }]);
+  assert.deepEqual(graph[0].messages[0].undelivered, undelivered);
+  assert.deepEqual(decodeConversations(JSON.stringify(graph))[0].messages[0].undelivered, undelivered);
+  const bad = [{ ...graph[0], messages: [{ ...messages[0], undelivered: { action: "message" } }] }];
+  assert.equal(decodeConversations(JSON.stringify(bad)), null);
+});
