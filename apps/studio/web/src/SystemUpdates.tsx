@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { request, post } from './api';
 import { DividedList } from './components/DividedList';
-import { SettingsRow } from './components/SettingsSection';
+import { SettingsRow, SettingsStatus } from './components/SettingsSection';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
@@ -119,13 +119,13 @@ export function SystemUpdates() {
     {loading && <p role="status">Loading update status…</p>}
     {(error || loadError) && <p role="alert" className="text-sm text-destructive">{error || loadError}</p>}
     {report && <>
-      <form className={formClass} onSubmit={event => { event.preventDefault(); void act({ action: 'track', track }); }}>
+      {supports('track') ? <form className={formClass} onSubmit={event => { event.preventDefault(); void act({ action: 'track', track }); }}>
         <Choice label="Release track" items={tracks} value={track} disabled={busy} onValueChange={value => {
           setTrack(value as Track); setTrackDirty(true);
         }} />
         <Button className="justify-self-start" variant="secondary" disabled={busy || !trackDirty} type="submit">Save track</Button>
-      </form>
-      <p className="text-sm">Installed release: {status?.installed?.release_id ?? 'Check for updates to read installed versions.'}</p>
+      </form> : <SettingsStatus label="Release track" description={tracks.find(item => item.id === track)?.name} />}
+      {status?.installed?.release_id ? <p className="text-sm">Installed release: {status.installed.release_id}</p> : <SettingsStatus label="Installed release" description="Not checked" />}
       {status?.installed_track && status.installed_track !== status.track && <p className="text-sm">Installed track: {tracks.find(item => item.id === status.installed_track)?.name}. Waiting for a compatible update on the selected track.</p>}
       {manifestDigest && <DividedList as="div" card aria-label="Installed configuration">
         <SettingsRow label="Manifest digest" description={<span className="break-all">{manifestDigest}</span>} />
@@ -137,14 +137,14 @@ export function SystemUpdates() {
         <tbody>{artifacts.map(name => <tr key={name}><th scope="row" className="py-1 font-medium">{name}</th><td className="break-all pr-3">{status?.installed?.artifacts[name] || '—'}</td><td className="break-all">{available?.versions[name] || '—'}</td></tr>)}</tbody>
       </table></div>}
       <div className="flex flex-wrap gap-2">
-        <Button variant="secondary" disabled={busy || status?.phase === 'recovery_required'} onClick={() => void act({ action: 'check' })}>Check for updates</Button>
+        {supports('check') && <Button variant="secondary" disabled={busy || status?.phase === 'recovery_required'} onClick={() => void act({ action: 'check' })}>Check for updates</Button>}
         {supports('install') && available && !available.no_change && <Button disabled={busy || status?.phase === 'recovery_required'} onClick={() => void act({ action: 'install', release_id: available.release_id, catalog_sha256: available.catalog_sha256 })}>Download and install</Button>}
       </div>
-      <div role="status" aria-live="polite" className="grid gap-1 text-sm">
+      {(status || busy) && <div role="status" aria-live="polite" className="grid gap-1 text-sm">
         <p>{busy ? status && ['checking','downloading','restarting','verifying'].includes(status.phase) ? phases[status.phase] : 'Waiting for the installation updater…' : status ? phases[status.phase] ?? status.phase : 'Updates have not been checked yet.'}</p>
         {busy && status?.services.length ? <p>Services: {status.services.join(', ')}</p> : null}
         {busy && <p>Studio may reconnect while its service updates. You can return to Settings to see the result.</p>}
-      </div>
+      </div>}
       {status?.error && <p role="alert" className="text-sm text-destructive">{status.error}</p>}
       {features?.flags['studio.release-details'] === true && <div className="grid gap-3">
         <Button className="justify-self-start" variant="ghost" disabled={loadingDetails} aria-expanded={!!details} onClick={() => details ? setDetails(null) : void loadDetails()}>{details ? 'Hide release details' : 'Show release details'}</Button>

@@ -35,7 +35,7 @@ export function AccountSecurity() {
     const value = new URLSearchParams(window.location.search).get('identityConnectionError');
     return value === 'conflict' ? 'This provider is already connected to another account.' : value === 'reauthenticate' ? 'Sign in again before connecting an account.' : value ? 'The account could not be connected. Try again.' : '';
   }), [notice, setNotice] = useState(() => new URLSearchParams(window.location.search).has('identityConnected') ? 'Account connected.' : '');
-  const [providers, setProviders] = useState<{id: string; name: string; connected: boolean}[]>([]);
+  const [providers, setProviders] = useState<{id: string; name: string; connected: boolean}[] | null>(null), [providersError, setProvidersError] = useState('');
   const [current, setCurrent] = useState(''), [next, setNext] = useState(''), [passwordError, setPasswordError] = useState(''), [passwordNotice, setPasswordNotice] = useState('');
   const [policy, setPolicy] = useState<PasswordPolicy | null>(null), [policyError, setPolicyError] = useState('');
   const [passwordConfigured, setPasswordConfigured] = useState<boolean | null>(null);
@@ -61,7 +61,7 @@ export function AccountSecurity() {
         const provider = value.providers.find(p => p.id === pending);
         if (provider && !provider.connected) void connectProvider(provider);
       }
-    }).catch(() => { if (alive.current) setError('Connected accounts are unavailable. Try reopening Security.'); });
+    }).catch(() => { if (alive.current) setProvidersError('Connected accounts are unavailable. Try reopening Security.'); });
     void request<PasswordPolicy>('/api/v1/identity/me/password-policy').then(value => { if (alive.current) setPolicy(value); }).catch(() => { if (alive.current) setPolicyError('Password requirements are currently unavailable.'); });
     void loadConfigured('/api/v1/identity/me/password').then(value => { if (alive.current) setPasswordConfigured(value); }).catch(() => { if (alive.current) setPasswordError('Password settings are unavailable. Try reopening Security.'); });
     void refreshPasskeys();
@@ -149,7 +149,9 @@ export function AccountSecurity() {
       { value: 'password', label: 'Password' }, { value: 'passkeys', label: 'Passkeys' },
       { value: 'authenticator', label: 'Authenticator' }, { value: 'accounts', label: 'Connected accounts' },
     ]}>
-    {tab === 'accounts' && providers.length > 0 && <DividedList as="div" card aria-label="Connected accounts">
+    {tab === 'accounts' && providers === null && <LoadStatus error={providersError}>Loading connected accounts…</LoadStatus>}
+    {tab === 'accounts' && providers?.length === 0 && <Empty>No sign-in providers configured.</Empty>}
+    {tab === 'accounts' && providers && providers.length > 0 && <DividedList as="div" card aria-label="Connected accounts">
       {providers.map(provider => <SettingsRow key={provider.id} label={provider.name} control={<Button variant="secondary" disabled={busy || provider.connected} onClick={() => void connectProvider(provider)}>{provider.connected ? `${provider.name} connected` : `Connect ${provider.name}`}</Button>} />)}
     </DividedList>}
     {tab === 'passkeys' && passkeys === null && <LoadStatus error={passkeysError}>Loading passkeys…</LoadStatus>}
@@ -157,7 +159,7 @@ export function AccountSecurity() {
     {tab === 'passkeys' && passkeys && <DividedList card aria-label="Passkeys">{passkeys.map(passkey => <DetailRow key={passkey.id} icon={<KeyRound size={16} aria-hidden="true" />} title={passkey.name || defaultPasskeyName} />)}</DividedList>}
     {tab === 'passkeys' && <section className="grid gap-3" aria-label="Add a passkey">
       <div className={formClass}><Field label="Name"><Input placeholder={defaultPasskeyName} value={passkeyName} onChange={e => setPasskeyName(e.target.value)} maxLength={100} disabled={busy} /></Field></div>
-      <Button variant="secondary" className="justify-self-start" disabled={busy} onClick={() => void addPasskey()}>Add a passkey</Button>
+      <Button variant="secondary" className="justify-self-start" disabled={busy || passkeys === null} onClick={() => void addPasskey()}>Add a passkey</Button>
       {passkeyPending && <><p role="status" className="text-sm">Complete the passkey prompt in your browser. Registration expires after five minutes.</p><Button variant="ghost" className="justify-self-start" onClick={() => passkeyAbort.current?.abort()}>Cancel passkey registration</Button></>}
     </section>}
     {tab === 'passkeys' && !!passkeys?.length && <p className="text-sm text-muted-foreground">To remove a passkey, contact your administrator.</p>}

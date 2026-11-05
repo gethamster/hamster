@@ -7,7 +7,7 @@ import { PanelContentHeader } from './components/PanelContentHeader';
 import { PanelAddAction } from './components/PanelAddAction';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
-import { SettingsRow } from './components/SettingsSection';
+import { SettingsRow, SettingsStatus } from './components/SettingsSection';
 import { ClaudeGlyph, GrokGlyph, OpenAIGlyph } from './components/brand-glyphs';
 import { Choice, Field, formClass } from './admin/AdminControls';
 import { AgentWebhook } from './AgentWebhook';
@@ -159,12 +159,12 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   }
 
   return <section aria-label="Agent connections" className="grid grid-cols-1 gap-5" aria-busy={busy}>
-    <PanelContentHeader title={adding ? 'Connect agent' : 'Agents'} actions={<PanelAddAction label="Connect agent" open={adding} disabled={busy || !data?.mcpUrl} onToggle={() => { if (adding) closeSetup(); else { setAdding(true); setOpen(null); setError(''); } }} />} />
+    <PanelContentHeader title={adding ? 'Connect agent' : 'Agents'} actions={<PanelAddAction label="Connect agent" open={adding} disabled={busy || !data?.mcpUrl || !projects.length} onToggle={() => { if (adding) closeSetup(); else { setAdding(true); setOpen(null); setError(''); } }} />} />
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading connections…</p>}
     {!data && error && <Button variant="secondary" size="sm" className="justify-self-start" onClick={() => void act(refresh)}>Try again</Button>}
     {data && <>
-      {!data.mcpUrl ? <p role="status" className="text-sm">Agent connections are not configured for this instance.</p> : <div className="grid grid-cols-1 gap-4 text-sm">
+      {!data.mcpUrl ? <SettingsStatus label="Agent connections" description="Not configured" /> : <div className="grid grid-cols-1 gap-4 text-sm">
         <DividedList as="div" card><SettingsRow label="MCP server" control={
           <Button variant="outline" size="sm" className="max-w-full gap-2 font-mono" aria-label={copiedUrl ? 'MCP server copied' : 'Copy MCP server'} title={copiedUrl ? 'Copied' : 'Copy MCP server'} onClick={async () => {
             try { await navigator.clipboard.writeText(data.mcpUrl!); if (mounted.current) { setCopiedUrl(true); setError(''); } }
@@ -199,7 +199,8 @@ export function AgentConnections({ orgId }: { orgId: string }) {
           </div>}
         </div>}
       </div>}
-      {!adding && !data.connections.some(connection => connection.orgId === orgId && connection.status !== 'revoked') && <p role="status" className="text-sm text-muted-foreground">No agents connected yet.</p>}
+      {!adding && data.mcpUrl && !projects.length && <SettingsStatus label="No projects available" />}
+      {!adding && data.mcpUrl && projects.length > 0 && !data.connections.some(connection => connection.orgId === orgId && connection.status !== 'revoked') && <SettingsStatus label="No agents connected" />}
       {!adding && <DividedList card>{data.connections.filter(connection => connection.orgId === orgId && connection.status !== 'revoked').map(connection => <DetailRow key={connection.id} icon={providers.find(item => item.value === data.oauthClients.find(client => client.clientId === connection.clientId)?.provider)?.glyph ?? <Plug size={16} />} title={title(connection)} meta={`${statuses[connection.status]} · ${connection.projectName}`} actions={rowActions(connection)} panel={open?.id === connection.id && rowPanel(connection, open.mode, open.webhook ?? null)}>
         {connection.lastUsedAt && <p className="text-sm text-muted-foreground">Last used {new Date(connection.lastUsedAt).toLocaleString()}</p>}
       </DetailRow>)}</DividedList>}
