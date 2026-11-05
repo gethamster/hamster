@@ -272,14 +272,23 @@ instructions a Studio-configured routine is given.
   `read knowledge?standing=proposed`.
 - **Subscribe** takes `delivery: {mode: "webhook", url, secret}`. The `whsec_` secret
   decodes to 24–64 bytes, and a signed `{"type":"verification","challenge"}` request must
-  be answered with the same `challenge` before the subscription is active. IDs are
+  be answered with the same `challenge` before the subscription is active. A successful
+  challenge is remembered per grant and URL for 24 hours: a refresh, or another event to
+  the same URL, with the same secret is not challenged again; a new secret is. A failed
+  challenge returns `-32015` with `data.reason` one of `timeout`, `connection_refused`,
+  `tls_error`, `http_4xx`, `http_5xx` or `challenge_failed`, and a fixed message. IDs are
   deterministic over grant, URL, event and canonical arguments, so subscribing again
-  refreshes. The default lifetime is 24 hours; `ttlMs: null` means no expiry. A grant
-  holds at most 50 subscriptions.
+  refreshes. The default lifetime is 24 hours; `ttlMs: null` means no expiry.
+  `refreshBefore` is the granted expiry itself (`null` without one). A grant holds at most
+  50 subscriptions.
 - **Delivery** follows Standard Webhooks (`webhook-id`, `webhook-timestamp`,
   `webhook-signature`) plus `X-MCP-Subscription-Id`: one event of at most 256 KiB per
   request, up to three retries with the same `eventId`. `410` drops the subscription,
-  `413` drops the event. Events are not replayable (`cursor: null`).
+  `413` drops the event. Events are not replayable (`cursor: null`). The body's
+  `timestamp` is when the change happened (for `decision.requested`, when the project's
+  knowledge last moved); `webhook-timestamp` is the signing time. For one hour after a
+  refresh replaces the secret, `webhook-signature` carries two space-separated signatures,
+  the new key's first, then the old key's.
 - **Callbacks** must be HTTPS and every resolved address public; the vetted address is
   pinned for the connection and redirects are refused.
 - Agent- or person-written text (`result`, `inputRequests`, `error`, `progress`,

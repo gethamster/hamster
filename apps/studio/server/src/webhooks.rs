@@ -122,27 +122,34 @@ impl PostError {
     /// Timeouts and TLS failures by their typed causes; any other transport error is a failed
     /// connection.
     fn transport(error: reqwest::Error) -> Self {
-        let mut failure = if error.is_timeout() {
+        let failure = caused(std::error::Error::source(&error)).unwrap_or(if error.is_timeout() {
             Failure::Timeout
         } else {
             Failure::Connect
-        };
-        let mut cause = std::error::Error::source(&error);
-        while let Some(current) = cause {
-            // An I/O error hides its inner error from `source`.
-            let io = current.downcast_ref::<std::io::Error>();
-            let inner = io.and_then(std::io::Error::get_ref);
-            if current.is::<rustls::Error>() || inner.is_some_and(|e| e.is::<rustls::Error>()) {
-                failure = Failure::Tls;
-                break;
-            }
-            if io.is_some_and(|e| e.kind() == std::io::ErrorKind::TimedOut) {
-                failure = Failure::Timeout;
-            }
-            cause = current.source();
-        }
+        });
         Self::new(failure, error)
     }
+}
+
+/// What a transport error's causes show: a TLS failure anywhere wins over a timeout.
+fn caused(mut cause: Option<&(dyn std::error::Error + 'static)>) -> Option<Failure> {
+    let mut found = None;
+    while let Some(current) = cause {
+        if current.is::<rustls::Error>() {
+            return Some(Failure::Tls);
+        }
+        // An I/O error hides its inner error from `source`, and hyper-rustls wraps a
+        // handshake error in more than one: step into the inner error instead.
+        let io = current.downcast_ref::<std::io::Error>();
+        if io.is_some_and(|e| e.kind() == std::io::ErrorKind::TimedOut) {
+            found = Some(Failure::Timeout);
+        }
+        cause = match io.and_then(std::io::Error::get_ref) {
+            Some(inner) => Some(inner as &(dyn std::error::Error + 'static)),
+            None => current.source(),
+        };
+    }
+    found
 }
 
 impl std::fmt::Display for PostError {
@@ -261,11 +268,14 @@ impl Sender {
             410 | 413 => Ok(Outcome::Rejected(status)),
             200..=299 => {
                 let mut read = Vec::new();
-                while let Some(chunk) = response
-                    .chunk()
-                    .await
-                    .map_err(|error| PostError::new(Failure::Response, error))?
-                {
+                while let Some(chunk) = response.chunk().await.map_err(|error| {
+                    let failure = if error.is_timeout() {
+                        Failure::Timeout
+                    } else {
+                        Failure::Response
+                    };
+                    PostError::new(failure, error)
+                })? {
                     if read.len() + chunk.len() > MAX_RESPONSE {
                         return Err(PostError::new(
                             Failure::Response,

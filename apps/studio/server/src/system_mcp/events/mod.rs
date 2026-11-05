@@ -343,7 +343,8 @@ async fn readable(
     }
 }
 
-/// `events/subscribe`: validate, prove the callback with a signed challenge, then activate.
+/// `events/subscribe`: validate, prove the callback with a signed challenge unless this grant
+/// proved it with this secret within `VERIFIED_FOR`, then activate.
 pub async fn subscribe(
     state: &AppState,
     grant: &Grant,
