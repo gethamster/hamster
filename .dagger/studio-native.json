@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "build_function": "build-studio",
+  "checks": {"test-studio": [["python3", "scripts/managed-studio.py"]]},
+  "build": [["python3", "scripts/managed-studio.py"]],
+  "artifacts": "dist-native-studio"
+}

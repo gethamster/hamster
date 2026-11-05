@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Plug } from "lucide-react";
 import { isTransientError, post, request } from "../api";
 import { DetailRow } from "../components/DetailRow";
+import { ConfirmInline } from "../components/ConfirmInline";
 import { DividedList } from "../components/DividedList";
 import { Button } from "../components/ui/button";
 
@@ -17,6 +18,7 @@ export function ConnectionRequests({ conversationId, active }: { conversationId?
   const [connections, setConnections] = useState<Connection[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string>();
+  const [revoking, setRevoking] = useState<string | null>(null);
   useEffect(() => {
     setConnections([]); setError("");
     if (!active || !conversationId) return;
@@ -41,14 +43,17 @@ export function ConnectionRequests({ conversationId, active }: { conversationId?
       let operationId = sessionStorage.getItem(key);
       if (!operationId) { operationId = crypto.randomUUID(); sessionStorage.setItem(key, operationId); }
       await post(`/api/v1/outbound-connections/${encodeURIComponent(connection.id)}/challenge`, { operationId, decision: "revoke" });
-      setConnections(values => values.filter(value => value.id !== connection.id));
+      setConnections(values => values.filter(value => value.id !== connection.id)); setRevoking(null);
       sessionStorage.removeItem(key);
     } catch (cause) { setError((cause as Error).message); }
     finally { setBusy(undefined); }
   };
   if (!connections.length && !error) return null;
   return <DividedList aria-label="Connection requests">
-    {connections.map(connection => <DetailRow key={connection.id} icon={<Plug size={17} />} title={connection.label} actions={connection.verified ? <Button size="sm" disabled={!!busy} onClick={() => void revoke(connection)}>Revoke</Button> : <Button size="sm" render={<a href={owningChallenge(connection)} target="_blank" rel="noopener noreferrer" />}>Connect {connection.label}</Button>} />)}
-    {error && <p role="alert">{error}</p>}
+    {connections.map(connection => <DetailRow key={connection.id} icon={<Plug size={17} />} title={connection.label}
+      actions={connection.verified ? <Button size="sm" disabled={!!busy} aria-expanded={revoking === connection.id} onClick={() => setRevoking(revoking === connection.id ? null : connection.id)}>Revoke</Button> : <Button size="sm" nativeButton={false} render={<a href={owningChallenge(connection)} target="_blank" rel="noopener noreferrer" />}>Connect {connection.label}</Button>}
+      panel={connection.verified && revoking === connection.id && <ConfirmInline label={`Revoke ${connection.label}`} message={`Revoke ${connection.label}? You cannot undo this.`} confirmLabel="Revoke" busy={busy === connection.id}
+        onConfirm={() => void revoke(connection)} onCancel={() => setRevoking(null)} />} />)}
+    {error && <li><p role="alert">{error}</p></li>}
   </DividedList>;
 }

@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { KeyRound, Shield, ShieldCheck } from 'lucide-react';
 import { ApiError, request } from './api';
 import { Reauthenticate } from './auth/Reauthenticate';
+import { useAuth } from './auth/AuthBoundary';
 import { Empty, Field, formClass } from './admin/AdminControls';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
@@ -10,6 +11,7 @@ import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { PageTabs } from './components/PageTabs';
 import { SettingsRow } from './components/SettingsSection';
+import { StatusRegion } from './components/StatusRegion';
 import { creationOptions, credentialJson, expiry, passwordRequirements, pendingProviderConnectionKey, type PasswordPolicy } from './auth/identity-client';
 
 type Enrollment = { flowId: string; secret: string; expiresAt: number };
@@ -20,11 +22,15 @@ const loadConfigured = (path: string) => request<{ configured: boolean }>(path).
   if (typeof value.configured !== 'boolean') throw new Error('Security settings are unavailable.');
   return value.configured;
 });
-/** A tab's loading line, or its load error as an alert. */
+/** A tab's loading line in a persistent status region; a load error is a separate alert. */
 function LoadStatus({ error, children }: { error: string; children: string }) {
-  return <p role={error ? 'alert' : 'status'} className="text-sm">{error || children}</p>;
+  return <>
+    <StatusRegion className={error ? 'sr-only' : 'text-sm'}>{!error && children}</StatusRegion>
+    {error && <p role="alert" className="text-sm">{error}</p>}
+  </>;
 }
 export function AccountSecurity() {
+  const { session } = useAuth();
   const [tab, setTab] = useState<'password' | 'passkeys' | 'authenticator' | 'accounts'>(() => {
     const params = new URLSearchParams(window.location.search);
     return params.has('identityConnected') || params.has('identityConnectionError') || sessionStorage.getItem(pendingProviderConnectionKey) ? 'accounts' : 'password';
@@ -191,6 +197,8 @@ export function AccountSecurity() {
     {tab === 'password' && passwordConfigured === null && <LoadStatus error={passwordError}>Loading password settings…</LoadStatus>}
     {tab === 'password' && passwordConfigured !== null && <form className={formClass} aria-label={passwordConfigured ? 'Change password' : 'Add password'} onSubmit={changePassword}>
       <fieldset disabled={busy} className="grid min-w-0 gap-3">
+        {/* Password managers tie the new password to the account through this username field. */}
+        {session.user.email && <input type="text" name="username" autoComplete="username" value={session.user.email} readOnly hidden />}
         {passwordConfigured && <Field label="Current password"><Input type="password" autoComplete="current-password" value={current} onChange={e => setCurrent(e.target.value)} maxLength={1024} aria-invalid={Boolean(passwordError)} aria-describedby={passwordError ? `${id}-password-error` : undefined} required /></Field>}
         <Field label={passwordConfigured ? 'New password' : 'Password'}><Input type="password" autoComplete="new-password" value={next} onChange={e => setNext(e.target.value)} minLength={policy?.minLength} maxLength={1024} aria-invalid={Boolean(passwordError)} aria-describedby={`${id}-password-policy${passwordError ? ` ${id}-password-error` : ''}`} required /></Field>
         <p id={`${id}-password-policy`} className="text-sm text-muted-foreground">{policyText}</p>

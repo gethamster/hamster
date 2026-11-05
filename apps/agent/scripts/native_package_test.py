@@ -16,6 +16,15 @@ import package_smoke
 FIXTURE = "evals/fixtures/synthetic_oauth_provider.py"
 
 
+class BuildEnvironmentTests(unittest.TestCase):
+    def test_compiler_cache_settings_survive_without_provider_credentials(self):
+        with patch.dict(os.environ, {"SCCACHE_DIR": "/private/cache", "SCCACHE_CACHE_SIZE": "4G", "OPENAI_API_KEY": "not-a-build-input"}):
+            env = package.clean_environment()
+        self.assertEqual(env["SCCACHE_DIR"], "/private/cache")
+        self.assertEqual(env["SCCACHE_CACHE_SIZE"], "4G")
+        self.assertNotIn("OPENAI_API_KEY", env)
+
+
 class VertexExecutionIdentityTests(unittest.TestCase):
     def execution(self, **changes):
         return {"sandboxBackend": "openshell", "profile": "studio",

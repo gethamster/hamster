@@ -8,6 +8,8 @@ import { ProjectSettings, type ProjectSettingsProps } from './components/Project
 import { SettingsRow, SettingsStatus } from './components/SettingsSection';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
+import { ConfirmInline } from './components/ConfirmInline';
+import { StatusRegion } from './components/StatusRegion';
 import { deleteSecret, saveSecret, deleteVariable, loadVariables, saveVariable, saveDeliveryVariableEnvironment, type DeliveryVariableEnvironment, type ProjectVariable, type VariableConsumer, type VariableInput } from './variables';
 
 const consumers: { value: VariableConsumer; label: string }[] = [
@@ -16,7 +18,7 @@ const consumers: { value: VariableConsumer; label: string }[] = [
 ];
 
 export function ProjectVariables(props: ProjectSettingsProps) {
-  return <ProjectSettings {...props} title="Variables and Secrets" empty="No project available">
+  return <ProjectSettings {...props} title="Variables and secrets" empty="No project available">
     {projectId => <Variables orgId={props.orgId} projectId={projectId} />}
   </ProjectSettings>;
 }
@@ -26,6 +28,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
   const [deliveryEnvironment, setDeliveryEnvironment] = useState<DeliveryVariableEnvironment | null>(null);
   const [environmentName, setEnvironmentName] = useState('');
   const [form, setForm] = useState<VariableInput | null>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
   const [secret, setSecret] = useState(false);
   const [secretsAvailable, setSecretsAvailable] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -77,13 +80,13 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
     <PanelAddAction label="Add variable" open={form !== null} disabled={busy || !records} onToggle={() => form ? setForm(null) : begin()} />
     {secretsAvailable && !form && <div><Button variant="outline" size="sm" onClick={() => begin(undefined, true)} disabled={busy}>Add secret</Button></div>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-    {notice && <p role="status" className="text-sm">{notice}</p>}
+    <StatusRegion className={notice ? 'text-sm' : 'sr-only'}>{notice}</StatusRegion>
     {form && <form className={formClass} onSubmit={event => { event.preventDefault(); void act(save, secret ? 'Secret saved. Save Releases settings to bind this version.' : 'Variable saved.'); }}>
       <Field label="Name"><Input required autoFocus maxLength={128} pattern="[A-Z_][A-Z0-9_]*" value={form.name}
         disabled={busy || form.expectedRevision !== undefined} onChange={event => setForm({ ...form, name: event.target.value })} /></Field>
       <Field label="Environment"><Input maxLength={128} placeholder="Project default" value={form.environment}
         disabled={busy || form.expectedRevision !== undefined} onChange={event => setForm({ ...form, environment: event.target.value })} /></Field>
-      {secret ? <Field label={form.expectedRevision ? 'Replacement secret' : 'Secret value'}><Input aria-label="Secret value" type="password" autoComplete="new-password" required maxLength={65536}
+      {secret ? <Field label={form.expectedRevision ? 'Replacement secret' : 'Secret value'}><Input type="password" autoComplete="new-password" required maxLength={65536}
         value={form.value} disabled={busy} onChange={event => setForm({ ...form, value: event.target.value })} /></Field>
         : <Field label="Value"><textarea aria-label="Value" rows={3} maxLength={65536} className="rounded-lg border border-input bg-[var(--surface-control)] p-2 text-sm"
         value={form.value} disabled={busy} onChange={event => setForm({ ...form, value: event.target.value })} /></Field>}
@@ -101,7 +104,9 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
       <DetailRow key={record.id} icon={record.kind === 'secret' ? <KeyRound size={16} /> : <Braces size={16} />} title={record.name}
         meta={`${record.environment || 'Project default'} · ${record.consumers.length ? record.consumers.map(value => consumers.find(consumer => consumer.value === value)?.label).join(', ') : 'No consumers'}`}
         actions={(record.kind === 'variable' || secretsAvailable) && <><Button variant="ghost" size="sm" disabled={busy} onClick={() => begin(record)}>{record.kind === 'secret' ? 'Replace' : 'Edit'}</Button>
-          <Button variant="ghost" size="sm" disabled={busy} onClick={() => void act(() => remove(record), record.kind === 'secret' ? 'Secret revoked.' : 'Variable deleted.')}>Delete</Button></>}>
+          <Button variant="ghost" size="sm" disabled={busy} aria-expanded={deleting === record.id} onClick={() => setDeleting(deleting === record.id ? null : record.id)}>Delete</Button></>}
+        panel={deleting === record.id && <ConfirmInline label={`Delete ${record.name}`} message={`Delete ${record.name}? You cannot undo this.`} confirmLabel="Delete" busy={busy}
+          onConfirm={() => void act(() => remove(record), record.kind === 'secret' ? 'Secret revoked.' : 'Variable deleted.')} onCancel={() => setDeleting(null)} />}>
         {record.kind === 'variable' && <code className="break-all whitespace-pre-wrap text-sm">{record.value}</code>}
       </DetailRow>)}</DividedList>}
   </div>;

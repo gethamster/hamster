@@ -1,23 +1,29 @@
 #!/bin/sh
-# Install the signed Supabuild bootstrap for this host's exact platform.
+# Install the signed Hamster OSS `system` CLI for this host's exact platform.
 set -eu
 
 ORIGIN=https://dl.tryhamster.dev
-TRACK=${SUPABUILD_TRACK:-general-release}
-PREFIX=${SUPABUILD_PREFIX:-"$HOME/.local"}
+TRACK=${SYSTEM_TRACK:-general-release}
+PREFIX=${SYSTEM_PREFIX:-"$HOME/.local"}
+TRACK_REQUESTED=${SYSTEM_TRACK:+1}
 
 usage() {
   cat <<'EOF'
 Usage: install.sh [--track TRACK] [--prefix PREFIX]
 
-Installs the signed Supabuild system bootstrap. TRACK defaults to
-general-release; SUPABUILD_TRACK supplies the same default.
+Installs the signed Hamster OSS `system` CLI, makes sure Docker is running, then
+installs and starts System and opens Studio. TRACK defaults to general-release;
+SYSTEM_TRACK supplies the same default, and SYSTEM_PREFIX supplies the PREFIX
+default.
+
+Set SYSTEM_SKIP_INSTALL=1 to install only the CLI, SYSTEM_SKIP_DOCKER_CHECK=1 to
+skip the Docker check, and SYSTEM_NO_OPEN=1 to keep Studio from opening.
 EOF
 }
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --track) [ "$#" -ge 2 ] || { echo "install: --track requires a value" >&2; exit 2; }; TRACK=$2; shift 2 ;;
+    --track) [ "$#" -ge 2 ] || { echo "install: --track requires a value" >&2; exit 2; }; TRACK=$2; TRACK_REQUESTED=1; shift 2 ;;
     --prefix) [ "$#" -ge 2 ] || { echo "install: --prefix requires a value" >&2; exit 2; }; PREFIX=$2; shift 2 ;;
     --help|-h) usage; exit 0 ;;
     *) echo "install: unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -36,7 +42,12 @@ command -v openssl >/dev/null 2>&1 || { echo "install: openssl is required" >&2;
 command -v python3 >/dev/null 2>&1 || { echo "install: python3 is required" >&2; exit 1; }
 command -v tar >/dev/null 2>&1 || { echo "install: tar is required" >&2; exit 1; }
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/supabuild-install.XXXXXX")
+say() { printf '%s\n' "$*"; }
+STEPS=3
+
+say "[1/$STEPS] Installing the system CLI…"
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/system-install.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT HUP INT TERM
 
 cat >"$WORK/release-public-key.pem" <<'EOF'
@@ -140,4 +151,146 @@ tar -xzf "$ARCHIVE" -C "$WORK/archive"
 mkdir -p "$PREFIX/bin"
 cp "$WORK/archive/bin/system" "$PREFIX/bin/system"
 chmod 755 "$PREFIX/bin/system"
-echo "Installed Supabuild bootstrap for $PLATFORM at $PREFIX/bin/system"
+say "      Installed the system CLI for $PLATFORM at $PREFIX/bin/system"
+
+# Make `system` reachable from new terminals.
+case ":$PATH:" in
+  *":$PREFIX/bin:"*) ;;
+  *)
+    case "${SHELL:-}" in
+      */zsh) PROFILE="$HOME/.zprofile" ;;
+      "") if [ "$(uname -s)" = Darwin ]; then PROFILE="$HOME/.zprofile"; else PROFILE="$HOME/.profile"; fi ;;
+      *) PROFILE="$HOME/.profile" ;;
+    esac
+    PATH_LINE="export PATH=\"$PREFIX/bin:\$PATH\""
+    if [ -d "$(dirname "$PROFILE")" ]; then
+      if ! grep -qsF "$PATH_LINE" "$PROFILE"; then
+        printf '\n# Added by the System installer\n%s\n' "$PATH_LINE" >>"$PROFILE"
+      fi
+      say "      Added $PREFIX/bin to your PATH in $PROFILE (open a new terminal to use \`system\`)."
+    else
+      say "      Add $PREFIX/bin to your PATH to use \`system\` from a new terminal."
+    fi
+    PATH="$PREFIX/bin:$PATH"
+    ;;
+esac
+
+# --- Docker -----------------------------------------------------------------
+APPS=${SYSTEM_APPLICATIONS_DIR:-/Applications}
+POLL=${SYSTEM_DOCKER_POLL_SECONDS:-3}
+DOCKER_URL=https://www.docker.com/products/docker-desktop/
+
+# SYSTEM_DOCKER names another Docker-compatible CLI.
+DOCKER=${SYSTEM_DOCKER:-docker}
+docker_ready() { command -v "$DOCKER" >/dev/null 2>&1 && "$DOCKER" info >/dev/null 2>&1; }
+
+# Docker Desktop and OrbStack keep their command line tools inside the app.
+add_docker_paths() {
+  for dir in "$APPS/Docker.app/Contents/Resources/bin" "$HOME/.orbstack/bin"; do
+    if [ -d "$dir" ]; then
+      case ":$PATH:" in *":$dir:"*) ;; *) PATH="$PATH:$dir" ;; esac
+    fi
+  done
+}
+
+# Name of an installed Docker app, if any.
+docker_app() {
+  if [ -d "$APPS/Docker.app" ]; then echo Docker
+  elif [ -d "$APPS/OrbStack.app" ]; then echo OrbStack
+  fi
+}
+
+wait_for_docker() {
+  limit=$1
+  waited=0
+  launched=
+  say "      Waiting for Docker…"
+  while :; do
+    add_docker_paths
+    docker_ready && return 0
+    [ "$waited" -lt "$limit" ] || return 1
+    if [ -z "$launched" ]; then
+      app=$(docker_app)
+      if [ -n "$app" ]; then launched=1; open -a "$app" >/dev/null 2>&1 || true; fi
+    fi
+    sleep "$POLL"
+    waited=$((waited + POLL))
+    if [ $((waited % 30)) -lt "$POLL" ]; then say "      Still waiting for Docker… (${waited}s)"; fi
+  done
+}
+
+tty_usable() { [ -r /dev/tty ] && ( : </dev/tty ) 2>/dev/null; }
+
+docker_missing_exit() {
+  echo "install: Docker is required. Install Docker Desktop from $DOCKER_URL, open it, then run this installer again." >&2
+  exit 1
+}
+
+ensure_docker() {
+  add_docker_paths
+  if docker_ready; then say "      Docker is running."; return 0; fi
+  app=$(docker_app)
+  if [ -n "$app" ]; then
+    say "      $app is installed but not running. Starting it…"
+    open -a "$app" >/dev/null 2>&1 || true
+    if wait_for_docker 120; then say "      Docker is running."; return 0; fi
+    echo "install: Docker did not start within two minutes. Open $app, wait until it is running, then run this installer again." >&2
+    exit 1
+  fi
+  if command -v "$DOCKER" >/dev/null 2>&1; then
+    echo "install: Docker is installed but not running. Start it, then run this installer again." >&2
+    exit 1
+  fi
+  tty_usable || docker_missing_exit
+  say "      System runs its sandboxes in Docker, and Docker is not installed yet."
+  while :; do
+    say "      How would you like to get it?"
+    say "        1) Docker Desktop (recommended)"
+    say "        2) Podman (coming soon)"
+    printf '      Choose 1 or 2 [1]: '
+    choice=
+    read -r choice </dev/tty || docker_missing_exit
+    case "$choice" in
+      2) say "      Podman support is coming soon, so we will use Docker for now."; break ;;
+      ""|1) break ;;
+      *) say "      Please type 1 or 2." ;;
+    esac
+  done
+  say "      Opening the Docker Desktop download page: $DOCKER_URL"
+  say "      Install it, open it, and finish its setup. This continues on its own."
+  if [ "$(uname -s)" = Darwin ]; then open "$DOCKER_URL" >/dev/null 2>&1 || true; fi
+  wait_for_docker 1800 || docker_missing_exit
+  say "      Docker is running."
+}
+
+if [ "${SYSTEM_SKIP_INSTALL:-}" = 1 ]; then
+  say "Installed only the CLI because SYSTEM_SKIP_INSTALL is set. Run \`system install\` when you are ready."
+  exit 0
+fi
+
+# The one-command install needs a CLI (0.1.12 or later) that downloads from the
+# public release origin and sets up local sandboxes. Older releases stop here.
+CLI_VERSION=$("$PREFIX/bin/system" --version 2>/dev/null | sed -n 's/^system \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')
+if ! printf '%s\n' "$CLI_VERSION" | awk -F. 'NF == 3 && ($1 > 0 || $2 > 1 || ($2 == 1 && $3 >= 12)) { ok = 1 } END { exit !ok }'; then
+  say "This release installs the system CLI only. The one-command install arrives with the next release."
+  exit 0
+fi
+
+if [ "${SYSTEM_SKIP_DOCKER_CHECK:-}" = 1 ]; then
+  say "[2/$STEPS] Skipping the Docker check."
+else
+  say "[2/$STEPS] Checking that Docker is running…"
+  ensure_docker
+fi
+
+say "[3/$STEPS] Installing System (about 1 GB, so this can take several minutes)…"
+status=0
+if [ -n "${TRACK_REQUESTED:-}" ]; then
+  "$PREFIX/bin/system" install --track "$TRACK" || status=$?
+else
+  "$PREFIX/bin/system" install || status=$?
+fi
+if [ "$status" -ne 0 ]; then
+  echo "install: System did not finish installing. Fix the problem above, then run \`system install\` to continue." >&2
+fi
+exit "$status"

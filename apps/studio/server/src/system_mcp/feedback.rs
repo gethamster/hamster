@@ -1,0 +1,345 @@
+//! `submit_feedback`: an agent's report of a problem with System's own tools, sent to the team that
+//! builds them. The agent calls it itself when a tool fails, misleads it or lacks what the
+//! task needs, or when the person asks to send feedback. Each report is a `mcp_feedback` row
+//! naming the grant that sent it; an optional screenshot goes to knowledge object storage. The
+//! image arrives as base64 with its MIME type, the shape of an MCP image content block, since
+//! tool arguments are JSON and hosts cannot attach files to them.
+use super::{mcp_apps, tools};
+use crate::{
+    AppState,
+    agent_access::Grant,
+    error::{AppError, AppResult},
+    knowledge_files::Storage,
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use rmcp::model::{Implementation, Tool, ToolAnnotations};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::sync::LazyLock;
+use uuid::Uuid;
+
+pub const NAME: &str = "submit_feedback";
+/// The `agent.operation` audit label of a report, outside the `external_agents` catalogue.
+pub const AUDIT: &str = "feedback.send";
+/// The largest screenshot, decoded. Its base64 stays well inside the request body limit.
+pub const IMAGE_MAX_BYTES: usize = 512 * 1024;
+/// Reports one person may send in an hour, across their connections.
+pub const PER_HOUR: i64 = 20;
+const TEXT_MAX: usize = 4000;
+const CLIENT_MAX: usize = 128;
+/// What kind of problem a report is, as Clerk's and Sentry's feedback tools classify them.
+const KINDS: [&str; 4] = ["broken", "confusing", "missing", "idea"];
+/// Accepted image types, each with its file extension.
+const IMAGE_TYPES: [(&str, &str); 4] = [
+    ("image/png", "png"),
+    ("image/jpeg", "jpg"),
+    ("image/webp", "webp"),
+    ("image/gif", "gif"),
+];
+
+const DESCRIPTION: &str = "Report a problem with System's own tools to the team that builds them. Call it yourself when a System tool returns an error you can't resolve, returns something wrong or confusing, lacks something the task needs, or its description misled you; also when the person asks to send feedback about System. Don't call it for routine success, and send one report per problem, not one per retry. Describe only the tool problem: leave out the person's private conversation, secrets and anything unrelated. A screenshot can go in image, as base64 with its mimeType.";
+
+fn input_schema() -> Value {
+    let text =
+        |description: &str| json!({"type":"string","maxLength":TEXT_MAX,"description":description});
+    let types: Vec<&str> = IMAGE_TYPES.iter().map(|(mime, _)| *mime).collect();
+    json!({
+        "type": "object",
+        "properties": {
+            "kind": {"type":"string","enum":KINDS,"description":"broken: a tool failed or returned something wrong. confusing: a result or a tool's description misled you. missing: System lacks something the task needs. idea: anything else the person or you would improve."},
+            "body": {"type":"string","minLength":1,"maxLength":TEXT_MAX,"pattern":"\\S","description":"What happened, in plain words: what you called it with, what it did, and why that blocked or misled you."},
+            "tool": {"type":"string","maxLength":200,"description":"The System tool the report is about, with its path if any, for example read threads/<threadId>. Omit it for a missing capability."},
+            "expected": text("What you expected the tool to do instead."),
+            "error": text("The error the tool returned, word for word, if any."),
+            "image": {
+                "type": "object",
+                "description": format!("An optional screenshot of the problem, at most {} KiB decoded.", IMAGE_MAX_BYTES / 1024),
+                "properties": {
+                    "data": {"type":"string","description":"The image's bytes as standard base64; a data: URL of the same type also works."},
+                    "mimeType": {"type":"string","enum":types},
+                },
+                "required": ["data", "mimeType"],
+                "additionalProperties": false,
+            },
+        },
+        "required": ["kind", "body"],
+        "additionalProperties": false,
+    })
+}
+
+/// The tool as `tools/list` returns it: every connection gets it.
+pub fn definition() -> Tool {
+    let Value::Object(schema) = input_schema() else {
+        unreachable!("the feedback input schema is an object")
+    };
+    let title = "Send feedback about System";
+    let mut tool = Tool::new(NAME, DESCRIPTION, schema)
+        .with_title(title)
+        // An identical report is recorded once, so a retry changes nothing.
+        .with_annotations(
+            ToolAnnotations::with_title(title)
+                .read_only(false)
+                .destructive(false)
+                .idempotent(true)
+                .open_world(false),
+        );
+    // Loaded with the session like the path tools: it is needed exactly when they misbehave.
+    tool.meta = serde_json::from_value(json!({"anthropic/alwaysLoad": true})).ok();
+    tool
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Input {
+    kind: String,
+    body: String,
+    tool: Option<String>,
+    expected: Option<String>,
+    error: Option<String>,
+    image: Option<ImageInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ImageInput {
+    data: String,
+    mime_type: String,
+}
+
+struct Image {
+    bytes: Vec<u8>,
+    mime_type: &'static str,
+    extension: &'static str,
+}
+
+/// One checked report, before it is recorded.
+pub struct Report {
+    kind: String,
+    body: String,
+    tool: Option<String>,
+    expected: Option<String>,
+    error: Option<String>,
+    image: Option<Image>,
+    digest: String,
+}
+
+/// The report the arguments describe, or the refusal: invalid fields, an image that isn't
+/// valid base64, over `IMAGE_MAX_BYTES`, or whose bytes aren't the type it names.
+pub fn request(arguments: &Value) -> Result<Report, Value> {
+    static INPUT: LazyLock<Option<jsonschema::Validator>> =
+        LazyLock::new(|| mcp_apps::compile(NAME, &input_schema()));
+    let refused = |issue: &str| mcp_apps::invalid(NAME, issue);
+    // The schema's own refusal of a blank body doesn't name the field.
+    if arguments["body"]
+        .as_str()
+        .is_some_and(|body| body.trim().is_empty())
+    {
+        return Err(refused("body is empty. Say what happened."));
+    }
+    let input: Input = mcp_apps::checked(NAME, INPUT.as_ref(), arguments)?;
+    let image = match input.image {
+        None => None,
+        Some(image) => {
+            let (mime_type, extension) = IMAGE_TYPES
+                .into_iter()
+                .find(|(mime, _)| *mime == image.mime_type)
+                .ok_or_else(|| {
+                    refused(
+                        "image.mimeType must be image/png, image/jpeg, image/webp or image/gif.",
+                    )
+                })?;
+            // Models often send a data URL; its prefix must name the same type.
+            let data = match image.data.trim().strip_prefix("data:") {
+                Some(url) => url
+                    .strip_prefix(mime_type)
+                    .and_then(|rest| rest.strip_prefix(";base64,"))
+                    .ok_or_else(|| refused(&format!("image.data's data: URL must be base64 of a {mime_type} image, as mimeType names.")))?,
+                None => image.data.trim(),
+            };
+            // Base64 is 4 characters per 3 bytes: refuse an oversized image before decoding it.
+            if data.len() / 4 * 3 > IMAGE_MAX_BYTES + 2 {
+                return Err(too_large());
+            }
+            let bytes = STANDARD.decode(data).map_err(|_| {
+                refused("image.data is not standard base64. Send the image's bytes as base64.")
+            })?;
+            if bytes.len() > IMAGE_MAX_BYTES {
+                return Err(too_large());
+            }
+            if !starts_as(mime_type, &bytes) {
+                return Err(refused(&format!(
+                    "image.data's bytes are not {mime_type}. Name the image's actual type in mimeType."
+                )));
+            }
+            Some(Image {
+                bytes,
+                mime_type,
+                extension,
+            })
+        }
+    };
+    // Postgres text can't hold NUL, so a report with one could never be recorded.
+    let texts = [
+        Some(&input.body),
+        input.tool.as_ref(),
+        input.expected.as_ref(),
+        input.error.as_ref(),
+    ];
+    if texts.into_iter().flatten().any(|text| text.contains('\0')) {
+        return Err(refused("Text fields can't contain NUL characters."));
+    }
+    let optional = |text: Option<String>| text.filter(|text| !text.trim().is_empty());
+    let mut report = Report {
+        kind: input.kind,
+        body: input.body,
+        tool: optional(input.tool),
+        expected: optional(input.expected),
+        error: optional(input.error),
+        image,
+        digest: String::new(),
+    };
+    report.digest = report.fingerprint();
+    Ok(report)
+}
+
+fn too_large() -> Value {
+    mcp_apps::invalid(
+        NAME,
+        &format!(
+            "image is over {} KiB. Send a smaller screenshot, or the report without one.",
+            IMAGE_MAX_BYTES / 1024
+        ),
+    )
+}
+
+/// Whether `bytes` start as a file of `mime_type` does.
+fn starts_as(mime_type: &str, bytes: &[u8]) -> bool {
+    match mime_type {
+        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        "image/webp" => bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        _ => false,
+    }
+}
+
+impl Report {
+    /// Every field the sender wrote, with the image's own digest: equal for a retried report.
+    fn fingerprint(&self) -> String {
+        let image = self
+            .image
+            .as_ref()
+            .map(|image| (image.mime_type, hex::encode(Sha256::digest(&image.bytes))));
+        let fields = json!([
+            self.kind,
+            self.tool,
+            self.body,
+            self.expected,
+            self.error,
+            image
+        ]);
+        hex::encode(Sha256::digest(fields.to_string().as_bytes()))
+    }
+}
+
+/// Record the report as the grant's: the earlier row for an identical report from the same
+/// person and project in the last day, a refusal past `PER_HOUR`, or a new row with its image
+/// stored first. The same problem reported again a day later is a new report.
+pub async fn record(
+    state: &AppState,
+    grant: &Grant,
+    client: Option<&Implementation>,
+    report: Report,
+) -> AppResult<Value> {
+    let existing: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM mcp_feedback WHERE actor_id=$1 AND project_id=$2 AND digest=$3 AND created_at > now() - interval '1 day' ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(grant.actor_id)
+    .bind(grant.project_id)
+    .bind(&report.digest)
+    .fetch_optional(&state.pool)
+    .await?;
+    if let Some(id) = existing {
+        return Ok(receipt(id, true));
+    }
+    let recent: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM mcp_feedback WHERE actor_id=$1 AND created_at > now() - interval '1 hour'",
+    )
+    .bind(grant.actor_id)
+    .fetch_one(&state.pool)
+    .await?;
+    if recent >= PER_HOUR {
+        return Err(AppError::TooMany(format!(
+            "You have sent {PER_HOUR} feedback reports in the last hour."
+        )));
+    }
+    let image_type = report.image.as_ref().map(|image| image.mime_type);
+    let image_ref = match &report.image {
+        None => None,
+        Some(image) => {
+            let key = format!(
+                "mcp-feedback/{}/{}.{}",
+                grant.org_id, report.digest, image.extension
+            );
+            let stored = Storage::configured()?
+                .put(&key, image.bytes.clone())
+                .await?;
+            Some(serde_json::to_value(stored).map_err(anyhow::Error::from)?)
+        }
+    };
+    let clipped = |text: &str| text.chars().take(CLIENT_MAX).collect::<String>();
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO mcp_feedback(org_id,project_id,actor_id,grant_id,client_id,client_name,client_version,kind,tool,body,expected,error,image_ref,image_type,digest)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id",
+    )
+    .bind(grant.org_id)
+    .bind(grant.project_id)
+    .bind(grant.actor_id)
+    .bind(grant.id)
+    .bind(&grant.client_id)
+    .bind(client.map(|client| clipped(&client.name)))
+    .bind(client.map(|client| clipped(&client.version)))
+    .bind(&report.kind)
+    .bind(&report.tool)
+    .bind(&report.body)
+    .bind(&report.expected)
+    .bind(&report.error)
+    .bind(&image_ref)
+    .bind(image_type)
+    .bind(&report.digest)
+    .fetch_one(&state.pool)
+    .await?;
+    tracing::info!(feedback_id = %id, kind = %report.kind, tool = ?report.tool, client_id = %grant.client_id, "System MCP feedback recorded");
+    Ok(receipt(id, false))
+}
+
+fn receipt(id: Uuid, replayed: bool) -> Value {
+    json!({
+        "feedbackId": id,
+        "replayed": replayed,
+        "message": "Recorded for the team that builds System's tools. Carry on with the task; don't report this problem again.",
+    })
+}
+
+/// A recorded report, or its refusal with the codes, statuses and masking the path tools use.
+pub fn outcome(outcome: AppResult<Value>) -> Value {
+    let error = match outcome {
+        Ok(receipt) => return tools::result(receipt, false),
+        Err(error) => error,
+    };
+    let (status, message) = tools::failure(error);
+    let code = tools::code(status);
+    let recovery = match code {
+        "rate_limited" => "Carry on with the task without sending more feedback for now.",
+        "unavailable" | "internal" => {
+            "The report may not have been recorded. Call submit_feedback again with the same input: an identical report is recorded once."
+        }
+        "unauthorized" => "Reconnect the System connector to sign in again.",
+        _ => "Correct the input as the message describes and call again.",
+    };
+    tools::result(tools::error(code, status, &message, recovery), true)
+}
+
+#[cfg(test)]
+pub(super) mod tests;

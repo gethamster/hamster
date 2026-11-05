@@ -178,7 +178,20 @@ async fn connection_era_handshake_names_system_and_its_tools() -> anyhow::Result
     let names: Vec<_> = listed.iter().map(|tool| tool["name"].clone()).collect();
     assert_eq!(
         names,
-        ["create", "read", "update", "delete", "search", "message"]
+        [
+            "create",
+            "read",
+            "update",
+            "delete",
+            "search",
+            "message",
+            "submit_feedback"
+        ]
+    );
+    assert_eq!(
+        listed[6],
+        serde_json::to_value(feedback::definition())?,
+        "every field of submit_feedback passes through"
     );
     for (listed, expected) in listed.iter().zip(tools::definitions()) {
         // The SDK passes every field through: name, title, description, schema and hints.
@@ -420,6 +433,195 @@ async fn tools_call_teaches_the_ontology_without_studio() -> anyhow::Result<()> 
         "{error}"
     );
     assert!(error["recovery"].as_str().unwrap().starts_with("Add ?key="));
+    Ok(())
+}
+
+/// `submit_feedback` refuses a report it can't record through the real MCP path, before Studio
+/// runs; a valid one reaches Studio, which needs the grant's guard.
+#[tokio::test]
+async fn submit_feedback_refuses_bad_reports_before_studio() -> anyhow::Result<()> {
+    use feedback::tests::{PNG, image};
+    let error = |response: &Value| response["result"]["structuredContent"]["error"].clone();
+    let empty = call_tool("submit_feedback", json!({"kind":"broken","body":""})).await?;
+    assert_eq!(empty["result"]["isError"], true, "{empty}");
+    assert_eq!(error(&empty)["code"], "invalid_input");
+    let mut big = PNG.to_vec();
+    big.resize(feedback::IMAGE_MAX_BYTES + 1, 0);
+    let large = call_tool(
+        "submit_feedback",
+        json!({"kind":"broken","body":"See this.","image":image(&big, "image/png")}),
+    )
+    .await?;
+    assert!(
+        error(&large)["message"]
+            .as_str()
+            .unwrap()
+            .contains("512 KiB"),
+        "{large}"
+    );
+    let mislabeled = call_tool(
+        "submit_feedback",
+        json!({"kind":"broken","body":"See this.","image":image(PNG, "image/gif")}),
+    )
+    .await?;
+    assert_eq!(error(&mislabeled)["code"], "invalid_input", "{mislabeled}");
+    let valid = call_tool(
+        "submit_feedback",
+        json!({"kind":"broken","body":"read threads returned 500."}),
+    )
+    .await?;
+    assert_eq!(valid["error"]["code"], -32603, "{valid}");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops an isolated schema"]
+async fn postgres_submit_feedback_records_reports_under_the_grant() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_feedback", feedback_reports).await
+}
+
+async fn feedback_reports(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use events::tests::{member, state_for};
+    use feedback::tests::{PNG, image};
+    let state = state_for(pool.clone()).await?;
+    let reporter = member(&state, "Reporter").await?;
+    // A 2026-07-28 request names its client, as a modern host sends each call.
+    let send = |arguments: Value| {
+        let (state, grant) = (state.clone(), reporter.clone());
+        async move {
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            let meta: Value = serde_json::from_str(&format!("{{{MODERN_META}}}"))?;
+            let body = json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"submit_feedback","arguments":arguments,"_meta":meta["_meta"]}});
+            let headers = [
+                ("mcp-protocol-version", "2026-07-28"),
+                ("mcp-method", "tools/call"),
+                ("mcp-name", "submit_feedback"),
+            ];
+            let response = request_as(state, grant, Some(guard), body, &headers).await?;
+            anyhow::Ok(response["result"].clone())
+        }
+    };
+
+    let text = json!({"kind":"broken","tool":"read threads","body":"read threads returned 500.","expected":"The thread list.","error":"Studio could not complete this request."});
+    let first = send(text.clone()).await?;
+    assert_eq!(first["isError"], false, "{first}");
+    let id: uuid::Uuid = serde_json::from_value(first["structuredContent"]["feedbackId"].clone())?;
+    assert_eq!(first["structuredContent"]["replayed"], false);
+    let row = sqlx::query_as::<_, (uuid::Uuid, uuid::Uuid, uuid::Uuid, String, Option<String>, Option<String>, String, Option<String>, String, Option<Value>)>(
+        "SELECT org_id,project_id,grant_id,client_id,client_name,client_version,kind,tool,body,image_ref FROM mcp_feedback WHERE id=$1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        row,
+        (
+            reporter.org_id,
+            reporter.project_id,
+            reporter.id,
+            "other".into(),
+            Some("claude-code".into()),
+            Some("2".into()),
+            "broken".into(),
+            Some("read threads".into()),
+            "read threads returned 500.".into(),
+            None
+        )
+    );
+    // A retried identical report is the same report.
+    let replay = send(text.clone()).await?;
+    assert_eq!(
+        replay["structuredContent"]["feedbackId"],
+        json!(id),
+        "{replay}"
+    );
+    assert_eq!(replay["structuredContent"]["replayed"], true);
+
+    let shot = send(
+        json!({"kind":"confusing","body":"The card is empty.","image":image(PNG, "image/png")}),
+    )
+    .await?;
+    assert_eq!(shot["isError"], false, "{shot}");
+    let (image_ref, image_type): (Value, String) =
+        sqlx::query_as("SELECT image_ref,image_type FROM mcp_feedback WHERE id=$1")
+            .bind(serde_json::from_value::<uuid::Uuid>(
+                shot["structuredContent"]["feedbackId"].clone(),
+            )?)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(image_type, "image/png");
+    let stored: crate::knowledge_files::storage::ObjectRef = serde_json::from_value(image_ref)?;
+    assert_eq!(
+        crate::knowledge_files::Storage::configured()?
+            .read(&stored)
+            .await?,
+        PNG,
+        "the screenshot reads back from object storage"
+    );
+
+    let refused = send(json!({"kind":"broken","body":" "})).await?;
+    assert_eq!(
+        refused["structuredContent"]["error"]["code"],
+        "invalid_input"
+    );
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'operation'='feedback.send' AND data->>'grantId'=$1 AND (data->>'succeeded')::boolean",
+    )
+    .bind(reporter.id.to_string())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(audited, 3, "each recorded or replayed report is audited");
+
+    // A connection-era call names no client per request, so none is recorded.
+    let guard = agent_access::operation_guard(&state, reporter.id).await?;
+    let era = call_as(
+        state.clone(),
+        reporter.clone(),
+        Some(guard),
+        "submit_feedback",
+        json!({"kind":"idea","body":"Let read threads filter by phase."}),
+    )
+    .await?;
+    let client: (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT client_name,client_version FROM mcp_feedback WHERE id=$1")
+            .bind(serde_json::from_value::<uuid::Uuid>(
+                era["result"]["structuredContent"]["feedbackId"].clone(),
+            )?)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(client, (None, None), "{era}");
+
+    // The same problem reported a day later is a new report.
+    sqlx::query("UPDATE mcp_feedback SET created_at=now()-interval '2 days' WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await?;
+    let later = send(text.clone()).await?;
+    assert_eq!(later["structuredContent"]["replayed"], false, "{later}");
+    assert_ne!(later["structuredContent"]["feedbackId"], json!(id));
+
+    // One person's reports are limited per hour: three in this hour so far, then the 20th
+    // is recorded and the 21st refused. A repeat is still answered.
+    for n in 4..feedback::PER_HOUR {
+        sqlx::query("INSERT INTO mcp_feedback(org_id,project_id,actor_id,grant_id,client_id,kind,body,digest) VALUES($1,$2,$3,$4,'other','idea','Earlier.',$5)")
+            .bind(reporter.org_id).bind(reporter.project_id).bind(reporter.actor_id).bind(reporter.id)
+            .bind(format!("{n:064x}"))
+            .execute(&pool).await?;
+    }
+    let last = send(json!({"kind":"missing","body":"No way to rename a thread."})).await?;
+    assert_eq!(
+        last["isError"], false,
+        "the 20th report is recorded: {last}"
+    );
+    let limited = send(json!({"kind":"missing","body":"No way to archive a thread."})).await?;
+    let error = &limited["structuredContent"]["error"];
+    assert_eq!(error["code"], "rate_limited", "{limited}");
+    assert_eq!(error["status"], 429);
+    let again = send(
+        json!({"kind":"confusing","body":"The card is empty.","image":image(PNG, "image/png")}),
+    )
+    .await?;
+    assert_eq!(again["structuredContent"]["replayed"], true, "{again}");
     Ok(())
 }
 

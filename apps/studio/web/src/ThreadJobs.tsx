@@ -169,14 +169,13 @@ function ArtifactDocument({
   const canRequestReview=record.permissions?.requestReview===true;
   const canApprove=record.permissions?.approve===true;
   const reviews = artifactReviews(historical || record).filter((review: { status: string }) => ["pending", "approved", "changes_requested"].includes(review.status));
+  const revision = String(historical?.revision || record.knowledgeRevision || "").slice(0, 8);
+  const source = [record.path, revision && `revision ${revision}`, record.deleted && "removed from published knowledge"].filter(Boolean).join(" · ");
   return (
     <PageContent className="artifact-document" spacing="responsive">
       <div className="artifact-document-scroll">
         <PanelContentHeader title={displayTitle({ title: displayed.title, path: record.path }, "Document")} />
-        <p className="artifact-source">
-          {record.path} · revision {String(historical?.revision || record.knowledgeRevision || "").slice(0, 8)}
-          {record.deleted ? " · removed from published knowledge" : ""}
-        </p>
+        {source && <p className="artifact-source">{source}</p>}
         <MarkdownView content={displayed.content || displayed.body || ""} omitTitle={displayed.title ?? undefined} />
       </div>
       {toolbar && createPortal(
@@ -304,7 +303,7 @@ export function ReleaseReview({
       <PanelContentHeader title={`Version ${lifecycle.versions.find((v: any) => v.id === lifecycle.currentVersionId)?.number || thread.revision}`} />
       {toolbar && createPortal(
         <div className="release-header-actions">
-        <div className="release-approval-pills" aria-label="Release approvals">{approvers.map((member: {id:string;name:string}) => {
+        <div role="group" className="release-approval-pills" aria-label="Release approvals">{approvers.map((member: {id:string;name:string}) => {
           const review = lifecycle.reviews.find((r: any) => r.versionId === lifecycle.currentVersionId && r.actorId === member.id);
           return <ArtifactReviewPill key={member.id} name={member.name} own={member.id === actor}
             draftIdentity={[thread.id,"release",lifecycle.currentVersionId,member.id,"review"]}
