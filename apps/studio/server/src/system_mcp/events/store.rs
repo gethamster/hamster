@@ -16,6 +16,8 @@ pub struct Subscription {
     pub arguments: Value,
     pub url: String,
     pub secret: String,
+    /// The secret a refresh replaced, while it still signs beside `secret` (`super::ROTATION`).
+    pub previous_secret: Option<String>,
     /// Sent as the `Authorization` header (Studio-configured webhooks only).
     pub auth_header: Option<String>,
     pub observed_through: DateTime<Utc>,
@@ -34,7 +36,8 @@ pub struct New<'a> {
 }
 
 /// Create or refresh. A new subscription records `seen` in the same transaction; a refresh
-/// keeps what the subscription already observed. `false` when the grant holds too many.
+/// keeps what the subscription already observed, and one that replaces the secret keeps the
+/// replaced one for `super::ROTATION`. `false` when the grant holds too many.
 pub async fn upsert(pool: &PgPool, new: New<'_>) -> AppResult<bool> {
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
@@ -51,8 +54,9 @@ pub async fn upsert(pool: &PgPool, new: New<'_>) -> AppResult<bool> {
     if held >= PER_GRANT {
         return Ok(false);
     }
-    // `xmax = 0` only on a row this statement inserted, not on one it updated.
-    let created: bool = sqlx::query_scalar("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO UPDATE SET secret=EXCLUDED.secret,expires_at=EXCLUDED.expires_at,updated_at=now() RETURNING (xmax = 0)")
+    // `xmax = 0` only on a row this statement inserted, not on one it updated. SET reads the
+    // row's values from before the update.
+    let created: bool = sqlx::query_scalar("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO UPDATE SET secret=EXCLUDED.secret,previous_secret=CASE WHEN mcp_event_subscriptions.secret<>EXCLUDED.secret THEN mcp_event_subscriptions.secret ELSE mcp_event_subscriptions.previous_secret END,rotated_at=CASE WHEN mcp_event_subscriptions.secret<>EXCLUDED.secret THEN now() ELSE mcp_event_subscriptions.rotated_at END,expires_at=EXCLUDED.expires_at,updated_at=now() RETURNING (xmax = 0)")
         .bind(new.id).bind(new.grant_id).bind(new.event).bind(new.arguments).bind(new.url).bind(new.secret).bind(new.expires_at)
         .fetch_one(&mut *tx).await?;
     if created {
@@ -102,20 +106,65 @@ pub async fn remove_by_id(pool: &PgPool, id: &str) -> AppResult<()> {
 }
 
 pub async fn remove_grant(pool: &PgPool, grant_id: Uuid) -> AppResult<()> {
+    let mut tx = pool.begin().await?;
     sqlx::query("DELETE FROM mcp_event_subscriptions WHERE grant_id=$1")
         .bind(grant_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM mcp_event_verifications WHERE grant_id=$1")
+        .bind(grant_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+fn minutes(window: chrono::Duration) -> i32 {
+    i32::try_from(window.num_minutes()).unwrap_or(i32::MAX)
+}
+
+/// The secret fingerprint the callback last answered a challenge with for this grant, while
+/// that answer is younger than `super::VERIFIED_FOR`.
+pub async fn verification(pool: &PgPool, grant_id: Uuid, url: &str) -> AppResult<Option<String>> {
+    Ok(sqlx::query_scalar("SELECT secret_sha256 FROM mcp_event_verifications WHERE grant_id=$1 AND url=$2 AND verified_at>now()-make_interval(mins=>$3)")
+        .bind(grant_id)
+        .bind(url)
+        .bind(minutes(super::VERIFIED_FOR))
+        .fetch_optional(pool)
+        .await?)
+}
+
+/// Record that the callback answered a challenge signed with this secret.
+pub async fn verified(
+    pool: &PgPool,
+    grant_id: Uuid,
+    url: &str,
+    fingerprint: &str,
+) -> AppResult<()> {
+    sqlx::query("INSERT INTO mcp_event_verifications(grant_id,url,secret_sha256) VALUES($1,$2,$3) ON CONFLICT(grant_id,url) DO UPDATE SET secret_sha256=EXCLUDED.secret_sha256,verified_at=now()")
+        .bind(grant_id)
+        .bind(url)
+        .bind(fingerprint)
         .execute(pool)
         .await?;
     Ok(())
 }
 
-/// Drop expired subscriptions and return the live ones with the sweep's start time.
+/// Drop expired subscriptions and verifications and return the live subscriptions with the
+/// sweep's start time.
 pub async fn live(pool: &PgPool) -> AppResult<(DateTime<Utc>, Vec<Subscription>)> {
     sqlx::query("DELETE FROM mcp_event_subscriptions WHERE expires_at<=now()")
         .execute(pool)
         .await?;
+    sqlx::query(
+        "DELETE FROM mcp_event_verifications WHERE verified_at<=now()-make_interval(mins=>$1)",
+    )
+    .bind(minutes(super::VERIFIED_FOR))
+    .execute(pool)
+    .await?;
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
-    let rows = sqlx::query("SELECT id,grant_id,event,arguments,url,secret,auth_header,observed_through FROM mcp_event_subscriptions ORDER BY grant_id,id")
+    let rows = sqlx::query("SELECT id,grant_id,event,arguments,url,secret,CASE WHEN rotated_at>now()-make_interval(mins=>$1) THEN previous_secret END AS previous_secret,auth_header,observed_through FROM mcp_event_subscriptions ORDER BY grant_id,id")
+        .bind(minutes(super::ROTATION))
         .fetch_all(pool)
         .await?;
     let subscriptions = rows
@@ -127,6 +176,7 @@ pub async fn live(pool: &PgPool) -> AppResult<(DateTime<Utc>, Vec<Subscription>)
             arguments: row.get("arguments"),
             url: row.get("url"),
             secret: row.get("secret"),
+            previous_secret: row.get("previous_secret"),
             auth_header: row.get("auth_header"),
             observed_through: row.get("observed_through"),
         })
@@ -332,15 +382,16 @@ pub async fn changed_threads(
         .fetch_all(pool).await?)
 }
 
-/// Whether knowledge in the grant's project moved since `since`: a publication (a new, changed
-/// or removed proposal) or a decision. Whether a file is proposed lives in the file, not in a
-/// column, so a project that moved is listed again rather than scanned here.
+/// When knowledge in the grant's project last moved after `since`: a publication (a new,
+/// changed or removed proposal) or a decision. `None` when it did not. Whether a file is
+/// proposed lives in the file, not in a column, so a project that moved is listed again
+/// rather than scanned here.
 pub async fn knowledge_moved(
     pool: &PgPool,
     grant: &crate::agent_access::Grant,
     since: DateTime<Utc>,
-) -> AppResult<bool> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM knowledge_file_publications WHERE project_id=$1 AND created_at>$2) OR EXISTS(SELECT 1 FROM knowledge_file_acceptances WHERE project_id=$1 AND accepted_at>$2)")
+) -> AppResult<Option<DateTime<Utc>>> {
+    Ok(sqlx::query_scalar("SELECT GREATEST((SELECT max(created_at) FROM knowledge_file_publications WHERE project_id=$1 AND created_at>$2),(SELECT max(accepted_at) FROM knowledge_file_acceptances WHERE project_id=$1 AND accepted_at>$2))")
         .bind(grant.project_id).bind(since)
         .fetch_one(pool).await?)
 }

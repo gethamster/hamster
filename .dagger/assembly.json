@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "module": ".",
+  "build": "assemble-components",
+  "checks": {"components": "test-components"},
+  "source_argument": "source-identity",
+  "inputs_argument": "source-inputs",
+  "artifact_inputs_argument": "artifact-inputs",
+  "variables_argument": "variables"
+}

@@ -146,6 +146,8 @@ export function rereadOutcome(outcome: ActionOutcome, card: Card): ActionOutcome
 export type DecideOperation = { action: "accept" | "reject"; id: string };
 export function operationFor(pending: DecideOperation | null, action: DecideOperation["action"], mint: () => string): DecideOperation;
 export function pendingOperation(operation: DecideOperation, outcome: ActionOutcome): DecideOperation | null;
+export const REREAD_ON_VIEW_MS: number;
+export function rereadOnView(state: { wasOut: boolean; settling: boolean; last: number; now: number }): boolean;
 export function refreshedRow(row: DecisionRow, card: Card | undefined): DecisionRow;
 export function followUpResult(previous: ToolResultLike | null | undefined, next: ToolResultLike): ToolResultLike;
 export function withStructuredContent(result: unknown): ToolResultLike | null;

@@ -13,15 +13,48 @@ fn signs_the_standard_webhooks_test_vector() {
     assert_eq!(signature, "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=");
 }
 
+/// hyper-rustls wraps a handshake error in two I/O errors; it is still a TLS failure.
+#[test]
+fn a_tls_error_nested_in_io_errors_is_tls() {
+    use std::io::{Error, ErrorKind};
+    let nested = Error::other(Error::other(rustls::Error::InvalidCertificate(
+        rustls::CertificateError::UnknownIssuer,
+    )));
+    assert_eq!(caused(Some(&nested)), Some(Failure::Tls));
+    let timed_out = Error::new(ErrorKind::TimedOut, "slow");
+    assert_eq!(caused(Some(&timed_out)), Some(Failure::Timeout));
+    assert_eq!(caused(Some(&Error::other("reset"))), None);
+}
+
+#[test]
+fn a_rotated_secret_signs_with_the_new_then_the_previous_key() {
+    let new = Secret::parse(&format!("whsec_{}", STANDARD.encode([2u8; 32]))).unwrap();
+    let old = Secret::parse(&format!("whsec_{}", STANDARD.encode([1u8; 32]))).unwrap();
+    let (id, timestamp, body) = ("msg_1", 1614265330, br#"{"a":1}"#.as_slice());
+    let both = new
+        .clone()
+        .rotated_from(old.clone())
+        .sign(id, timestamp, body);
+    assert_eq!(
+        both,
+        format!(
+            "{} {}",
+            new.sign(id, timestamp, body),
+            old.sign(id, timestamp, body)
+        )
+    );
+}
+
 #[test]
 fn secrets_need_the_prefix_and_24_to_64_bytes() {
     assert!(Secret::parse("MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw").is_err());
     assert!(Secret::parse("whsec_not base64!").is_err());
     assert!(Secret::parse(&format!("whsec_{}", STANDARD.encode([7u8; 23]))).is_err());
     assert!(Secret::parse(&format!("whsec_{}", STANDARD.encode([7u8; 65]))).is_err());
-    assert!(Secret::parse(&format!("whsec_{}", STANDARD.encode([7u8; 24]))).is_ok());
+    let shortest = Secret::parse(&format!("whsec_{}", STANDARD.encode([7u8; 24])));
+    assert!(shortest.is_ok());
     assert!(Secret::parse(&format!("whsec_{}", STANDARD.encode([7u8; 64]))).is_ok());
-    assert_eq!(format!("{:?}", Secret(vec![1])), "Secret(..)");
+    assert_eq!(format!("{:?}", shortest.unwrap()), "Secret(..)");
 }
 
 #[test]

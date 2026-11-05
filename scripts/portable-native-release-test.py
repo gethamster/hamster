@@ -88,6 +88,29 @@ class ProducerTests(unittest.TestCase):
                 producer.write_release(root/'wrong',value,payload,scope='local')
             self.assertFalse((root/'wrong').exists())
 
+    def test_r2_origin_rebinds_only_locations_and_preserves_signed_identities(self):
+        value = catalog()
+        for artifact in value['profile']['artifacts'].values():
+            artifact['platform'] = {'os': 'linux', 'architecture': 'x86_64'}
+        before = build(value, platform='linux-x86_64')
+        saved = copy.deepcopy(before)
+        after = build(value, platform='linux-x86_64', generation=3, native_baseline=before,
+                      release_origin='https://downloads.example.test')
+        self.assertEqual(before, saved)
+        self.assertTrue(after['catalog']['uri'].startswith('https://downloads.example.test/releases/'))
+        for name, pin in before['artifacts'].items():
+            self.assertEqual({k: v for k, v in after['artifacts'][name].items() if k != 'uri'},
+                             {k: v for k, v in pin.items() if k != 'uri'})
+            self.assertTrue(after['artifacts'][name]['uri'].startswith('https://downloads.example.test/releases/'))
+        mac_before = build()
+        mac_after = build(generation=2, native_baseline=mac_before,
+                          release_origin='https://downloads.example.test')
+        for name, pin in mac_before['artifacts'].items():
+            self.assertEqual(mac_after['artifacts'][name]['sha256'], pin['sha256'])
+            self.assertIn('/releases/v0.1.13/', mac_after['artifacts'][name]['uri'])
+        with self.assertRaisesRegex(ValueError, 'HTTPS origin'):
+            build(value, platform='linux-x86_64', release_origin='http://downloads.example.test')
+
     def test_linux_rejects_mixed_platform_missing_services_and_unknown_platform(self):
         value = catalog()
         for artifact in value['profile']['artifacts'].values():

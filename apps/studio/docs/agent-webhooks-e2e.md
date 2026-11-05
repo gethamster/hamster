@@ -73,10 +73,14 @@ key, or paste them in **Settings → Agents → Cursor → Webhook** and select 
    and approve Studio's consent page (**Connect ChatGPT** or the name ChatGPT registers).
 2. Use the connector from Dots and ask it to `read help`. Before it subscribes to anything,
    expect `client: openai`, no webhooks, the step "Until then this connection hears no
-   events." and a `suggestion` that offers to watch decisions, threads and Discovery asks.
+   events." and a `suggestion` that offers to watch decisions, threads and Discovery asks
+   and says how Dots will tell you: a waiting decision in text (title, who proposed it,
+   Studio link) with an offer to open it, the card only when you ask.
 3. Ask Dots: "Tell me when a decision is waiting for me, and when my threads and Discovery
-   asks need me." Dots subscribes to `decision.requested`, `thread.updated` and
-   `discovery.updated` itself; Studio checks its callback with a signed challenge first.
+   asks need me." (or say yes to its offer). Dots subscribes to `decision.requested`,
+   `thread.updated` and `discovery.updated` itself; Studio checks its callback with a
+   signed challenge first. How Dots answers each event comes from these instructions, not
+   from the event: payloads carry facts only.
 4. Ask Dots to `read help` again. Expect three `client` subscriptions, "Nothing to set up:
    this client subscribed itself" naming them, and no `suggestion`. If there are none, see
    Troubleshooting.
@@ -95,7 +99,7 @@ Each connected client should then report, in this order:
 | `discovery.updated progress` (repeated) | Chief is working on the ask | nothing |
 | `discovery.updated completed` | Chief started the thread | nothing |
 | `thread.updated started` | The thread started | nothing |
-| `thread.updated question` | "…asked you a question" and the question | Answer in Grok or Dots. The client makes the `next` call. |
+| `thread.updated question` | "…asked you a question" and the question | Answer in Grok or Dots. The client makes the event's `answerWith` call with your answer. |
 | `thread.updated started` / `progress` | Work continues; progress at most every 30 s | nothing |
 | `thread.updated completed` | The thread finished | Open `studioUrl` to review |
 
@@ -112,10 +116,14 @@ subscribed are not sent; only ones published afterwards are.
    > Use `create knowledge/decisions/webhook-check.md` to propose: "Release notes name the
    > webhook check."
 2. Within a few seconds each client reports `decision.requested requested`: "A proposal
-   is waiting for you to accept or reject it." Dots follows `next`:
-   `show_decision` with the `document_id`. Where no card appears, it reads
-   `knowledge/<documentId>` and gives you `studioUrl`.
-3. Accept it on the card (or in Studio). Each client reports `accepted`. Propose another
+   is waiting for you to accept or reject it." The payload carries facts only:
+   `documentId`, `title`, `proposedBy`, `canDecide`, `studioUrl` and `readWith`, and no
+   instruction. Dots tells you in text, as you approved: the title, who proposed it and the
+   Studio link, and offers to open it. It calls `show_decision` (the card) only when you
+   ask it to open the proposal. A Dot can wake without the event's data
+   (openai/codex#50714); the event's description names `read knowledge?standing=proposed`,
+   which lists what is waiting.
+3. Ask Dots to open it, then accept it on the card (or in Studio). Each client reports `accepted`. Propose another
    and reject it: `rejected`. A proposal that leaves the knowledge graph, or that the
    connection can no longer read, is reported as `withdrawn` with no title.
 4. A member who may not decide (an invited Editor) hears none of these.
@@ -137,14 +145,93 @@ Expect `studio` rows for Grok (authorization header, no expiry) and `client` row
 Dots (no header, a 24-hour expiry that Dots refreshes). In the `cargo dev` output,
 `event undeliverable after retries` names a receiver that kept failing.
 
+## 7. OpenAI's subscription test scenarios
+
+These are the cases [OpenAI's MCP Events guide](https://developers.openai.com/plugins/build/mcp-events)
+asks a server to test. Run them with Dots connected and subscribed (section 3) and a thread
+from section 4. The helpers below read the stack's database and send hand-signed events to
+Dots' callback, as Studio would:
+
+```sh
+sql() {
+  docker exec -i supabuild-dev-4-postgres sh -c 'psql -U "$POSTGRES_USER" -d supabuild -At -F" "' <<SQL
+\o /dev/null
+SELECT set_config('search_path', (SELECT schemaname FROM pg_tables
+  WHERE tablename = 'mcp_event_subscriptions' LIMIT 1), false);
+\o
+$1
+SQL
+}
+read -r SUB URL SECRET <<<"$(sql "SELECT id, url, secret FROM mcp_event_subscriptions
+  WHERE origin='client' AND event='thread.updated' LIMIT 1;")"
+THREAD=<the thread from section 4>
+body() { # body <event id> <progress text>
+  printf '{"eventId":"%s","name":"thread.updated","timestamp":"%s","data":{"threadId":"%s","change":"progress","state":"running","progress":"%s","untrusted":["progress"]},"cursor":null}' \
+    "$1" "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" "$THREAD" "$2"
+}
+send() { # send <event id> <body> [secret]: one POST signed with the subscription's secret
+  ts=$(date +%s)
+  sig=$(python3 -c 'import base64,hashlib,hmac,sys; s,i,t,b=sys.argv[1:]; k=base64.b64decode(s.removeprefix("whsec_")); print("v1,"+base64.b64encode(hmac.new(k,f"{i}.{t}.{b}".encode(),hashlib.sha256).digest()).decode())' "${3:-$SECRET}" "$1" "$ts" "$2")
+  curl -s -o /dev/null -w '%{http_code}\n' "$URL" -H 'content-type: application/json' \
+    -H "webhook-id: $1" -H "webhook-timestamp: $ts" -H "webhook-signature: $sig" \
+    -H "x-mcp-subscription-id: $SUB" --data-raw "$2"
+}
+```
+
+1. **Repeated subscription requests.** Note the proofs on record:
+   `sql "SELECT url, verified_at FROM mcp_event_verifications;"`. Ask Dots to subscribe to
+   the same events again. Expect the same subscription IDs, and `verified_at` unchanged:
+   Studio does not challenge a callback again for 24 hours while its secret is the same.
+   A subscription with a new secret is challenged, and `verified_at` moves. If the refresh
+   replaced the secret, `previous_secret` and `rotated_at` are set on the subscription and
+   for the next hour each delivery's `webhook-signature` carries two signatures, new then
+   old.
+2. **Expiration and refresh across a server restart.** Note `expires_at` and `updated_at`
+   of the `client` rows, stop `cargo dev` with Ctrl-C and start the same slot again. Expect
+   the rows unchanged and events for the thread still arriving. `refreshBefore` is the
+   expiry itself: when Dots refreshes, `expires_at` moves forward by up to 24 hours and
+   `updated_at` changes. A row whose `expires_at` passes without a refresh is deleted by
+   the next sweep and its events stop; record the Dots version if that happens.
+3. **Account disconnection.** Revoke the ChatGPT connection in **Settings → Agents**.
+   Within one sweep (5 seconds) expect no `mcp_event_subscriptions` or
+   `mcp_event_verifications` rows for that connection, and no further events. Reconnect
+   and subscribe again before the next steps.
+4. **Revoked access to a subscribed resource.** Ask Dots to watch one thread only. Remove
+   the member from the group that gives them the project (**Admin → Groups**), then move
+   the thread on (send it a message from Studio). Expect no event for it: each event is
+   read again under the connection first, and an unreadable thread is skipped, or the
+   connection no longer holds the project and its subscriptions are removed. A proposal
+   the connection can no longer read reports `withdrawn` with no title. Restore the
+   membership afterwards.
+5. **Invalid signatures.** `send evt_runbook_forged "$(body evt_runbook_forged 'Forged')" "whsec_$(head -c 32 /dev/urandom | base64)"`.
+   Expect a 4xx and nothing in Dots. Then change one byte of a correctly signed body:
+   the same result.
+6. **Duplicate deliveries.** Send one event twice with the same ID, as Studio's retries do:
+   `B=$(body evt_runbook_duplicate 'Duplicate check'); send evt_runbook_duplicate "$B"; send evt_runbook_duplicate "$B"`.
+   Expect 2xx both times and Dots reporting "Duplicate check" once.
+7. **Bursts, with batching enabled and disabled.** In the Dots task's settings, turn
+   batching on. Ask for three proposals in one request (as in section 5), so three
+   `decision.requested requested` events leave in one sweep, each as its own POST. Expect
+   one run that reports all three. Turn batching off and repeat with three new proposals:
+   expect one run per proposal. The hand-signed equivalent is three `send` calls with
+   different event IDs.
+8. **Feedback loops.** Let Dots answer a thread's question (section 4). Its answer resumes
+   the thread, which sends `thread.updated started` and then progress. Expect Dots to report
+   these without acting on them: no second answer, no new message to the thread.
+   `sql "SELECT count(*) FROM team_questions WHERE thread_id='$THREAD' AND answer IS NOT NULL;"`
+   stays at the number of questions asked. Likewise, accepting a proposal from Dots sends
+   `accepted`, and Dots must not accept or reject anything in reply.
+
 ## Pass criteria
 
 - [ ] Grok Bot: OAuth consent completes, Grok Bot offers Supabuild updates, and after one yes the routine exists, receives the `webhook.test` event, and shows in Settings → Agents.
 - [ ] Dots: OAuth consent completes, `read help` says it hears no events until asked, and after you ask it reports `openai` with three `client` subscriptions.
 - [ ] Both clients receive started, question, progress and completed for the same thread.
-- [ ] An answer from each client, made with the event's `next`, resumes the thread.
+- [ ] An answer from each client, made with the event's `answerWith`, resumes the thread.
+- [ ] Dots announces a waiting decision in text (title, proposer, link) and opens the card only when asked.
 - [ ] Both clients receive `decision.requested` requested, then accepted (and, for a second proposal, rejected); an Editor's connection receives none.
 - [ ] Revoking a connection in Settings → Agents stops its events.
+- [ ] OpenAI's scenarios in section 7 behave as described: no repeat challenge, refresh after a restart, nothing after disconnection or lost access, forged events refused, duplicates and bursts shown once per run as batching sets, and no feedback loop.
 
 ## Troubleshooting
 
