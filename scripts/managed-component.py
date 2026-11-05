@@ -174,7 +174,7 @@ def import_component(plan, name, receipt_path, receipt_sha256, artifact_director
             cli = {'sourceCommit': source['commit_sha'], 'sourceTree': source['tree_sha'],
                    'managedReceiptSha256': receipt_sha256,
                    'artifacts': {'system-helper': {
-                       'sourceCommit': source['commit_sha'], 'platform': plan['platform'],
+                       'sourceCommit': source['commit_sha'], 'platform': platform,
                        'archive': str(artifact.resolve()), 'sha256': row['sha256'], 'bytes': row['size'],
                        'members': {key: {field: value[field] for field in ('sha256', 'bytes')}
                                    for key, value in inventory.items()}}}}
