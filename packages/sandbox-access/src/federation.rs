@@ -5,26 +5,22 @@ use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) async fn registry(State(app): State<App>) -> Result<impl IntoResponse, ApiError> {
-    let _guard = app.store.mutation.lock().await;
+    // Gateway authentication calls this endpoint during enrollment/template RPCs,
+    // whose callers hold the mutation lock. Read the atomically published files
+    // instead, and include subjects only when the matching binding is published.
     let registrations = app.store.principals().map_err(|_| unavailable())?;
     let mut issuers: BTreeMap<String, (String, BTreeSet<String>)> = BTreeMap::new();
     let mut active = false;
     for (tenant, registration) in registrations {
-        if app
+        let Some((binding, _)) = app
             .store
             .caller(&registration.principal)
             .map_err(|_| unavailable())?
-            .is_none()
-        {
+        else {
             continue;
-        }
-        if app
-            .store
-            .binding(&tenant)
-            .map_err(|_| unavailable())?
-            .is_none()
-        {
-            continue;
+        };
+        if binding.tenant_id != tenant {
+            return Err(unavailable());
         }
         let (audience, subjects) = issuers
             .entry(registration.principal.issuer().to_owned())
@@ -33,8 +29,10 @@ pub(crate) async fn registry(State(app): State<App>) -> Result<impl IntoResponse
             return Err(unavailable());
         }
         subjects.insert(registration.principal.subject().to_owned());
-        if let Some(owner) = registration.owner_subject {
-            subjects.insert(owner);
+        if let Some(owner) = registration.owner().map_err(|_| unavailable())?
+            && binding.owner_principal.as_deref() == Some(owner.gateway_subject().as_str())
+        {
+            subjects.insert(owner.subject().to_owned());
         }
         active = true;
     }
@@ -66,6 +64,67 @@ mod tests {
         http::Request,
     };
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn registry_remains_available_during_gateway_mutations() {
+        let fixture = crate::test_fixture::fixture().await;
+        let _mutation = fixture.app.store.mutation.lock().await;
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            crate::router(fixture.app.clone()).oneshot(
+                Request::builder()
+                    .uri("/v1/federation/issuers")
+                    .body(Body::empty())
+                    .expect("valid request"),
+            ),
+        )
+        .await
+        .expect("gateway callbacks must not wait on the mutation they authenticate")
+        .expect("registry response");
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn registry_omits_an_owner_until_its_binding_is_published() {
+        let fixture = crate::test_fixture::fixture().await;
+        let mut registration = fixture
+            .app
+            .store
+            .registration("tenant-a")
+            .expect("registration read")
+            .expect("registered tenant");
+        registration.owner_subject = Some("unpublished-owner".into());
+        fixture
+            .app
+            .store
+            .register_identity("tenant-a", &registration)
+            .expect("registration update");
+        let response = crate::router(fixture.app.clone())
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/federation/issuers")
+                    .body(Body::empty())
+                    .expect("valid request"),
+            )
+            .await
+            .expect("registry response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), 65536)
+            .await
+            .expect("registry body");
+        let value: serde_json::Value = serde_json::from_slice(&bytes).expect("registry JSON");
+        assert!(
+            !value["issuers"]
+                .as_array()
+                .expect("issuers")
+                .iter()
+                .any(|issuer| issuer["subjects"]
+                    .as_array()
+                    .expect("subjects")
+                    .iter()
+                    .any(|subject| subject == "unpublished-owner"))
+        );
+    }
 
     #[tokio::test]
     async fn registry_publishes_only_enrolled_runtime_and_owner_subjects() {
