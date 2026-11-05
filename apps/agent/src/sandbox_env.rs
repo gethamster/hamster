@@ -15,7 +15,6 @@ use std::sync::OnceLock;
 /// Written by a project's `.system/sandbox.Dockerfile`; absent in older snapshots.
 pub const FILE: &str = "/etc/system/sandbox.env";
 const MAX_BYTES: u64 = 64 * 1024;
-const MAX_ENTRIES: usize = 128;
 const MAX_VALUE: usize = 4096;
 
 /// The only keys a snapshot may set: where caches and toolchains live. Everything
@@ -119,10 +118,8 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<(String, String)>, &'static str> {
         match entry {
             Ok((key, value)) => {
                 vars.retain(|(existing, _)| existing != key);
+                // ponytail: no entry cap; the allowlist plus dedup bounds the list.
                 vars.push((key.to_owned(), value.to_owned()));
-                if vars.len() > MAX_ENTRIES {
-                    return Err("more than 128 entries");
-                }
             }
             Err(reason) => {
                 tracing::warn!(
@@ -258,14 +255,11 @@ mod tests {
 
     #[test]
     fn rejects_bad_values_and_whole_bad_files() {
-        assert!(keys("A=a\0b").is_empty());
-        assert!(keys(&format!("A={}", "x".repeat(MAX_VALUE + 1))).is_empty());
-        assert_eq!(keys(&format!("A={}", "x".repeat(MAX_VALUE))).len(), 1);
+        assert!(keys("CARGO_HOME=/a\0b").is_empty());
+        let path = |n: usize| format!("CARGO_HOME=/{}", "x".repeat(n - 1));
+        assert!(keys(&path(MAX_VALUE + 1)).is_empty());
+        assert_eq!(keys(&path(MAX_VALUE)).len(), 1);
         assert!(parse(&[0xff, b'A', b'=', b'1']).is_err());
-        let many: String = (0..=MAX_ENTRIES).map(|i| format!("K{i}=v\n")).collect();
-        assert!(parse(many.as_bytes()).is_err());
-        let enough: String = (0..MAX_ENTRIES).map(|i| format!("K{i}=v\n")).collect();
-        assert_eq!(keys(&enough).len(), MAX_ENTRIES);
         let large = format!("# {}\n", "x".repeat(MAX_BYTES as usize));
         assert!(parse(large.as_bytes()).is_err());
     }
