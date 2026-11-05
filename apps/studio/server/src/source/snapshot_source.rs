@@ -1,12 +1,15 @@
 //! The sources a project snapshot is built from: each repository the project
-//! links, in link order, on its default branch; the provider that lets a build
-//! sandbox clone it; and the branch tip Studio observes to start a rebuild.
+//! links, in link order, on its default branch; the bundle Studio serves the
+//! snapshot builder for it; and the branch tip Studio observes to start a rebuild.
 //!
 //! Link order is the order the repositories were added
 //! (`project_repositories.added_at`, or `our_git_repositories.created_at` for the
 //! selected Our Git repositories, then name). The snapshot chains each repository's recipe in this
 //! order, so a later repository builds on an earlier one's toolchain.
-use super::{Provider, RepositoryBinding};
+use super::{
+    Provider, RepositoryBinding,
+    bundle::{self, Bundle, Want},
+};
 use crate::error::{AppError, AppResult};
 use uuid::Uuid;
 
@@ -16,7 +19,8 @@ pub(crate) const RECIPE: &str = ".system/sandbox.Dockerfile";
 #[derive(Clone, Debug)]
 pub(crate) struct SnapshotSource {
     pub binding: RepositoryBinding,
-    /// The provider a build sandbox attaches to clone the repository.
+    /// The project's sandbox provider for the repository (threads attach it; a
+    /// snapshot build sandbox attaches none).
     pub provider: String,
     /// The GitHub App installation of a GitHub repository.
     installation: Option<u64>,
@@ -149,11 +153,84 @@ impl SnapshotSource {
         }
     }
 
-    /// What the owner's build sandbox needs to clone this source: the binding
-    /// and the sandbox provider that clones it.
+    /// A bundle of `commit` (else the default branch tip), fetched with
+    /// Studio's credential: for GitHub a read-only token narrowed to this
+    /// repository, for Our Git the merge token.
+    pub(crate) async fn bundle(&self, commit: Option<&str>) -> AppResult<Bundle> {
+        let (remote, authorization) = match self.binding.provider {
+            Provider::Github => {
+                let (app, installation, repository) = self.github()?;
+                let token = app.contents_token(installation, &[repository]).await?;
+                (
+                    format!("https://github.com/{}.git", self.binding.full_name),
+                    basic(&token.token),
+                )
+            }
+            Provider::OurGit => (
+                self.binding
+                    .remote
+                    .clone()
+                    .ok_or_else(|| AppError::Unavailable("Our Git has no remote.".into()))?,
+                format!("Bearer {}", super::git::our_git_token()?),
+            ),
+        };
+        let commits = commit.map(|commit| [commit.to_owned()]);
+        let want = match &commits {
+            Some(commits) => Want::Commits(commits),
+            None => Want::Branch(&self.binding.base_branch),
+        };
+        bundle::create(&remote, Some(&authorization), want).await
+    }
+
+    /// The source in the owner's claim: the binding (and, for owners that
+    /// still read it, the sandbox provider).
     pub(crate) fn claim(&self) -> serde_json::Value {
         let mut value = serde_json::to_value(&self.binding).unwrap_or_default();
         value["sandboxProvider"] = serde_json::json!(self.provider);
         value
     }
+}
+
+/// `Authorization` for git over HTTPS with a GitHub installation token.
+fn basic(token: &str) -> String {
+    use base64::Engine;
+    format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{token}"))
+    )
+}
+
+/// A bundle of a GitHub git dependency (`owner/name`) at `commits`, fetched as
+/// the build sandbox fetched it before: with the project's GitHub access (here
+/// read-only, narrowed to the project's GitHub repositories of its first
+/// installation), so only those and public repositories can be fetched; or
+/// anonymously when the project has no GitHub repository.
+pub(crate) async fn dependency_bundle(
+    sources: &[SnapshotSource],
+    repository: &str,
+    commits: &[String],
+) -> AppResult<Bundle> {
+    let github: Vec<&SnapshotSource> = sources
+        .iter()
+        .filter(|source| source.binding.provider == Provider::Github)
+        .collect();
+    let authorization = match github.first() {
+        Some(first) => {
+            let (app, installation, _) = first.github()?;
+            let repositories: Vec<u64> = github
+                .iter()
+                .filter(|source| source.installation == Some(installation))
+                .filter_map(|source| source.binding.repository_id.parse().ok())
+                .collect();
+            let token = app.contents_token(installation, &repositories).await?;
+            Some(basic(&token.token))
+        }
+        None => None,
+    };
+    bundle::create(
+        &format!("https://github.com/{repository}.git"),
+        authorization.as_deref(),
+        Want::Commits(commits),
+    )
+    .await
 }
