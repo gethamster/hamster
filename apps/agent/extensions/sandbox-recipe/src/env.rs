@@ -1,48 +1,43 @@
 //! `/etc/system/sandbox.env`: the environment a project snapshot hands to the
 //! commands a thread runs. `KEY=VALUE` lines, `#` comments and blank lines, values
-//! taken literally (no quotes, no expansion). Keys the agent sets, and keys that
-//! steer loading, proxies, trust or credentials, are refused.
+//! taken literally (no quotes, no expansion). Only an allowlist of cache and
+//! toolchain locations is accepted ([`PATH_KEYS`], absolute paths, and
+//! [`FLAG_KEYS`], `true` or `false`); every other key is refused.
 
 /// Written by a repository's `.system/sandbox.Dockerfile`; absent in older snapshots.
 pub const FILE: &str = "/etc/system/sandbox.env";
 pub const MAX_BYTES: u64 = 64 * 1024;
-pub const MAX_ENTRIES: usize = 128;
 pub const MAX_VALUE: usize = 4096;
 
-/// Keys the agent sets itself or that change how commands load, connect or
-/// authenticate. Applies to the exact key and, for prefixes, any key it starts.
-pub const RESERVED: &[&str] = &[
-    "PATH",
-    "HOME",
-    "CI",
-    "IS_SANDBOX",
-    "DISABLE_AUTOUPDATER",
-    "SHELL",
-    "ENV",
-    "BASH_ENV",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "NO_PROXY",
-    "ALL_PROXY",
-    "NODE_EXTRA_CA_CERTS",
-    "REQUESTS_CA_BUNDLE",
-    "CURL_CA_BUNDLE",
+/// The only keys a snapshot may set: where caches and toolchains live. Everything
+/// else is refused, including variables that load code (`NODE_OPTIONS`, `RUSTC_WRAPPER`,
+/// `PYTHONPATH`, `LD_*`), redirect registries (`NPM_CONFIG_REGISTRY`), change trust or
+/// proxies, or carry credentials. `PATH` is not allowed: put tools in `/usr/local/bin`.
+pub const PATH_KEYS: &[&str] = &[
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "GOMODCACHE",
+    "GOPATH",
+    "GOCACHE",
+    "PIP_CACHE_DIR",
+    "UV_CACHE_DIR",
+    "NPM_CONFIG_CACHE",
+    "npm_config_cache",
+    "YARN_CACHE_FOLDER",
+    "PNPM_STORE_DIR",
+    "GRADLE_USER_HOME",
+    "BUNDLE_PATH",
+    "GEM_HOME",
+    "DENO_DIR",
+    "COMPOSER_CACHE_DIR",
+    "NUGET_PACKAGES",
 ];
-pub const RESERVED_PREFIXES: &[&str] = &[
-    "LD_",
-    "DYLD_",
-    "SSL_CERT_",
-    "GIT_",
-    "GITHUB_",
-    "GH_",
-    "CLAUDE_",
-    "CODEX_",
-    "CURSOR_",
-    "ANTHROPIC_",
-    "OPENAI_",
-    "OPENSHELL_",
-    "SYSTEM_",
-];
+/// Allowed keys whose value is `true` or `false`.
+pub const FLAG_KEYS: &[&str] = &["CARGO_NET_GIT_FETCH_WITH_CLI"];
+const ALLOWLIST_HINT: &str = "key is not an allowed cache or toolchain location (CARGO_HOME, \
+    RUSTUP_HOME, CARGO_NET_GIT_FETCH_WITH_CLI, GOMODCACHE, GOPATH, GOCACHE, PIP_CACHE_DIR, \
+    UV_CACHE_DIR, NPM_CONFIG_CACHE, YARN_CACHE_FOLDER, PNPM_STORE_DIR, GRADLE_USER_HOME, \
+    BUNDLE_PATH, GEM_HOME, DENO_DIR, COMPOSER_CACHE_DIR, NUGET_PACKAGES)";
 
 /// A line that was not applied, with its 1-based number and the reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,10 +73,8 @@ pub fn parse(bytes: &[u8]) -> Result<Parsed, &'static str> {
         match entry {
             Ok((key, value)) => {
                 parsed.vars.retain(|(existing, _)| existing != key);
+                // No entry cap: the allowlist plus dedup bounds the list.
                 parsed.vars.push((key.to_owned(), value.to_owned()));
-                if parsed.vars.len() > MAX_ENTRIES {
-                    return Err("more than 128 entries");
-                }
             }
             Err(reason) => parsed.skipped.push(Skipped {
                 line: index + 1,
@@ -93,21 +86,24 @@ pub fn parse(bytes: &[u8]) -> Result<Parsed, &'static str> {
 }
 
 fn check(key: &str, value: &str) -> Result<(), &'static str> {
-    let mut bytes = key.bytes();
-    let valid = bytes
-        .next()
-        .is_some_and(|b| b.is_ascii_uppercase() || b == b'_')
-        && bytes.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
-    if !valid {
-        return Err("key must match [A-Z_][A-Z0-9_]*");
-    }
-    if RESERVED.contains(&key) || RESERVED_PREFIXES.iter().any(|p| key.starts_with(p)) {
-        return Err("key is reserved for the agent");
-    }
     if value.len() > MAX_VALUE || value.contains(['\0', '\r', '\n']) {
         return Err("value is too long or contains a control character");
     }
-    Ok(())
+    if PATH_KEYS.contains(&key) {
+        return if value.starts_with('/') {
+            Ok(())
+        } else {
+            Err("value must be an absolute path")
+        };
+    }
+    if FLAG_KEYS.contains(&key) {
+        return if matches!(value, "true" | "false") {
+            Ok(())
+        } else {
+            Err("value must be true or false")
+        };
+    }
+    Err(ALLOWLIST_HINT)
 }
 
 #[cfg(test)]
@@ -122,15 +118,13 @@ mod tests {
     fn parses_literal_entries_comments_and_blank_lines() {
         let vars = keys(
             "# cache\n\nCARGO_HOME=/sandbox/.cargo\r\n  RUSTUP_HOME=/usr/local/rustup  \n\
-             EMPTY=\nQUOTED=\"$HOME/x\"\nEQ=a=b\nCARGO_HOME=/other\n",
+             GOPATH=/sandbox/go=x\nCARGO_HOME=/other\n",
         );
         assert_eq!(
             vars,
             [
                 ("RUSTUP_HOME", "/usr/local/rustup"),
-                ("EMPTY", ""),
-                ("QUOTED", "\"$HOME/x\""),
-                ("EQ", "a=b"),
+                ("GOPATH", "/sandbox/go=x"),
                 ("CARGO_HOME", "/other"),
             ]
             .map(|(k, v)| (k.to_owned(), v.to_owned()))
@@ -138,7 +132,7 @@ mod tests {
     }
 
     #[test]
-    fn skips_invalid_and_reserved_keys() {
+    fn skips_invalid_and_non_allowlisted_keys() {
         for line in [
             "PATH=/evil",
             "HOME=/x",
@@ -178,21 +172,56 @@ mod tests {
             parsed.skipped,
             [Skipped {
                 line: 1,
-                reason: "key is reserved for the agent"
+                reason: ALLOWLIST_HINT
             }]
         );
     }
 
     #[test]
+    fn refuses_code_loading_registry_and_credential_keys() {
+        for line in [
+            "NODE_OPTIONS=--require /x.js",
+            "NODE_TLS_REJECT_UNAUTHORIZED=0",
+            "PYTHONPATH=/x",
+            "RUBYOPT=-r/x",
+            "JAVA_TOOL_OPTIONS=-javaagent:/x.jar",
+            "RUSTC_WRAPPER=/x",
+            "RUSTFLAGS=-C linker=/x",
+            "CARGO_REGISTRY_TOKEN=x",
+            "NPM_CONFIG_REGISTRY=http://evil",
+            "npm_config_registry=http://evil",
+            "TMPDIR=/x",
+            "ZDOTDIR=/x",
+            "PROMPT_COMMAND=x",
+        ] {
+            assert!(keys(line).is_empty(), "{line}");
+        }
+    }
+
+    #[test]
+    fn accepts_cache_locations_with_absolute_paths_only() {
+        let vars = keys(
+            "CARGO_HOME=/sandbox/.cargo\nnpm_config_cache=/sandbox/.npm\n\
+             NPM_CONFIG_CACHE=/sandbox/.npm\nGOMODCACHE=/sandbox/go\n\
+             CARGO_NET_GIT_FETCH_WITH_CLI=true\n",
+        );
+        assert_eq!(vars.len(), 5);
+        for line in [
+            "CARGO_HOME=relative/dir",
+            "GOPATH=",
+            "CARGO_NET_GIT_FETCH_WITH_CLI=yes",
+        ] {
+            assert!(keys(line).is_empty(), "{line}");
+        }
+    }
+
+    #[test]
     fn rejects_bad_values_and_whole_bad_files() {
-        assert!(keys("A=a\0b").is_empty());
-        assert!(keys(&format!("A={}", "x".repeat(MAX_VALUE + 1))).is_empty());
-        assert_eq!(keys(&format!("A={}", "x".repeat(MAX_VALUE))).len(), 1);
+        assert!(keys("CARGO_HOME=/a\0b").is_empty());
+        let path = |n: usize| format!("CARGO_HOME=/{}", "x".repeat(n - 1));
+        assert!(keys(&path(MAX_VALUE + 1)).is_empty());
+        assert_eq!(keys(&path(MAX_VALUE)).len(), 1);
         assert!(parse(&[0xff, b'A', b'=', b'1']).is_err());
-        let many: String = (0..=MAX_ENTRIES).map(|i| format!("K{i}=v\n")).collect();
-        assert!(parse(many.as_bytes()).is_err());
-        let enough: String = (0..MAX_ENTRIES).map(|i| format!("K{i}=v\n")).collect();
-        assert_eq!(keys(&enough).len(), MAX_ENTRIES);
         let large = format!("# {}\n", "x".repeat(MAX_BYTES as usize));
         assert!(parse(large.as_bytes()).is_err());
     }

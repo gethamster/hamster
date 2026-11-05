@@ -638,7 +638,7 @@ pub async fn authorize(
         .binding(&binding.tenant_id)?
         .context("tenant no longer enrolled")?;
     ensure!(current == *binding, "tenant identity changed");
-    let body = authorize_body(&app.config, binding, context, operation, snapshot_runtime)?;
+    let mut body = authorize_body(&app.config, binding, context, operation, snapshot_runtime)?;
     let endpoint = studio_endpoint(&app.config, binding);
     let mut client = reqwest::Client::builder()
         .tls_built_in_root_certs(false)
@@ -658,17 +658,20 @@ pub async fn authorize(
         ),
     }
     let client = client.build()?;
-    let response = client
-        .post(endpoint)
-        .bearer_auth(token)
-        .json(&body)
-        .timeout(Duration::from_secs(5))
-        .send()
-        .await
-        .context("authorization unavailable")?;
-    ensure!(response.status().is_success(), "authorization denied");
-    let bytes = response.bytes().await?;
-    ensure!(bytes.len() <= 16384, "invalid authorization response");
+    let (status, bytes) = post_authorization(&client, &endpoint, token, &body).await?;
+    // A Studio older than project snapshots rejects the snapshot fields as unknown
+    // (axum's 422 for `deny_unknown_fields`). Ask again in its own protocol: Studio
+    // still decides the authorization, and the thread falls back to thread-minion.
+    let (status, bytes, snapshot_runtime) = if rejected_snapshot_fields(status, &bytes) {
+        let object = body.as_object_mut().context("invalid context")?;
+        object.remove("workload_template");
+        object.remove("runtime");
+        let (status, bytes) = post_authorization(&client, &endpoint, token, &body).await?;
+        (status, bytes, None)
+    } else {
+        (status, bytes, snapshot_runtime)
+    };
+    ensure!(status.is_success(), "authorization denied");
     let result: serde_json::Value = serde_json::from_slice(&bytes)?;
     ensure!(
         result.get("authorized") == Some(&json!(true)),
@@ -678,6 +681,37 @@ pub async fn authorize(
         Some(_) => crate::project_snapshot::from_authorization(&result),
         None => Ok(None),
     }
+}
+
+/// Send one authorization request and read its bounded response.
+async fn post_authorization(
+    client: &reqwest::Client,
+    endpoint: &str,
+    token: &str,
+    body: &serde_json::Value,
+) -> anyhow::Result<(reqwest::StatusCode, Bytes)> {
+    let response = client
+        .post(endpoint)
+        .bearer_auth(token)
+        .json(body)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .context("authorization unavailable")?;
+    let status = response.status();
+    let bytes = response.bytes().await?;
+    ensure!(bytes.len() <= 16384, "invalid authorization response");
+    Ok((status, bytes))
+}
+
+/// Whether Studio refused the request body only because it does not know the
+/// project snapshot fields.
+fn rejected_snapshot_fields(status: reqwest::StatusCode, body: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(body);
+    status == reqwest::StatusCode::UNPROCESSABLE_ENTITY
+        && ["`workload_template`", "`runtime`"]
+            .iter()
+            .any(|field| text.contains(&format!("unknown field {field}")))
 }
 
 struct Framed {

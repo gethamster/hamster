@@ -41,8 +41,14 @@ would be refused. Warnings do not refuse a recipe.
 - Do not set `USER`, `ENTRYPOINT`, `CMD`, `ENV` or `SHELL`, and end with
   `WORKDIR /sandbox`. Commands get `PATH=/usr/local/bin:/usr/bin:/bin`: link tools
   into `/usr/local/bin`.
-- Files under `/sandbox` belong to the sandbox user: `chown -R 1000:1000` every cache
-  you fill there.
+- Fill each cache at its `/sandbox` path (where a thread uses it, and where
+  `sandbox.env` points), then in the same `RUN` move it into
+  `/usr/local/share/system-minion/seed` and `chown -R 1000:1000` it there. In a thread
+  and in the builder's offline check, `/sandbox` is an empty volume that hides the
+  image's `/sandbox`; the thread entry copies each entry of the seed directory into it
+  on first boot. Use a top-level name of your own (`/sandbox/go`), or merge with
+  `cp -R /sandbox/.cache/. <seed>/.cache/ && rm -rf /sandbox/.cache` when another
+  recipe may share it. The check warns (`cache-not-seeded`) when nothing is moved.
 - Do not assume an architecture: the snapshot is built for the thread image's
   platform (`linux/arm64` locally, `linux/amd64` in release). Download tools for
   `uname -m`.
@@ -51,6 +57,13 @@ would be refused. Warnings do not refuse a recipe.
   sources: a private git dependency cannot be fetched there. (An operator build may
   forward a GitHub token as the BuildKit secret `github_token`; use it only through
   `RUN --mount=type=secret,id=github_token` and never write it to a file.)
+
+- Read nothing but the repository, the recipe and earlier stages of the recipe: no
+  `# syntax=` or `# escape=` parser directive, no `RUN --mount=type=cache` (the build
+  daemon is shared), no SSH mount, no secret but `github_token`, no `COPY --from` or
+  bind mount `from=` an image, and no `ADD` of a URL or git remote (download in a
+  `RUN` step and verify a sha256 sum). Write each heredoc marker as its own word
+  (`<<EOF`, `<<-EOF`, `<<'EOF'`) and close it.
 
 A production Dockerfile is not a recipe: it starts `FROM` its own base image, copies
 the whole repository and runs the application (`CMD`, `EXPOSE`). Keep only its
@@ -61,10 +74,13 @@ toolchain installation and dependency step, and rewrite them as above.
 Coding sessions and validation commands start with a cleared environment and their
 own `HOME`, so `ENV` never reaches them. Write the variables tools need to
 `/etc/system/sandbox.env`, appending (`>>`) only your own keys: `KEY=VALUE` lines,
-values taken literally, keys matching `[A-Z_][A-Z0-9_]*`. Keys the agent sets or that
-change loading, proxies, trust or credentials are skipped (`PATH`, `HOME`, `LD_*`,
-`*_PROXY`, `SSL_CERT_*`, `GIT_*`, `GITHUB_*`, `SYSTEM_*` and others), and the check
-refuses them. The builder merges every repository's keys; two recipes that set one
+values taken literally. Only cache and toolchain locations are accepted, as absolute
+paths: `CARGO_HOME`, `RUSTUP_HOME`, `GOMODCACHE`, `GOPATH`, `GOCACHE`, `PIP_CACHE_DIR`,
+`UV_CACHE_DIR`, `NPM_CONFIG_CACHE`, `npm_config_cache`, `YARN_CACHE_FOLDER`,
+`PNPM_STORE_DIR`, `GRADLE_USER_HOME`, `BUNDLE_PATH`, `GEM_HOME`, `DENO_DIR`,
+`COMPOSER_CACHE_DIR`, `NUGET_PACKAGES`, and `CARGO_NET_GIT_FETCH_WITH_CLI` (`true` or
+`false`). Every other key is skipped and the check refuses it: put other settings in
+the tool's own system configuration. The builder merges every repository's keys; two recipes that set one
 key to different values fail the build, so use cache directories other recipes can
 share (one `CARGO_HOME` per snapshot) or namespace your own. Write the file with
 `printf '%s\n' KEY=VALUE … >> /etc/system/sandbox.env` so the check can read it.
@@ -83,14 +99,14 @@ heredoc and `chmod 755` it.
 Detect ecosystems from the files in the repository; read version pins from the
 repository rather than guessing.
 
-| Ecosystem | Manifests and lockfiles | Version pin | Cache and sandbox.env | sandbox.verify |
+| Ecosystem | Manifests and lockfiles | Version pin | Cache (filled here, then moved to the seed directory) and sandbox.env | sandbox.verify |
 |---|---|---|---|---|
 | Rust | every `Cargo.toml`, `Cargo.lock` | `rust-toolchain.toml` (`channel`) | `CARGO_HOME=/sandbox/.cargo`, filled by `cargo fetch --locked` per workspace (stub `src/lib.rs` files stand in for the source); link the toolchain's own binaries into `/usr/local/bin` | `cargo test --no-run --locked --offline` |
 | Node (npm) | `package.json`, `package-lock.json` | `.nvmrc`, `.node-version`, `engines.node` | `npm ci --cache /sandbox/.npm`, then `cache=/sandbox/.npm`, `prefer-offline=true`, `audit=false` in npm's global config (`npm config get globalconfig`). The thread image has `node` but not `npm`: install the npm of that exact release | `npm ci --offline` |
 | Node (pnpm, yarn) | `package.json`, `pnpm-lock.yaml` / `yarn.lock`, `pnpm-workspace.yaml` | `packageManager` in `package.json` | pnpm store or yarn cache under `/sandbox`, pointed to by global config | `pnpm install --offline --frozen-lockfile` / `yarn install --offline --frozen-lockfile` |
-| Python (uv) | `pyproject.toml`, `uv.lock` | `.python-version` | `uv python install --default` into `/usr/local/share/uv/python` (with `UV_PYTHON_BIN_DIR=/usr/local/bin`); `uv sync --frozen --all-groups` with `UV_CACHE_DIR=/sandbox/.cache/uv`; `UV_PYTHON_DOWNLOADS=never`, `UV_LINK_MODE=copy`. A project with a build backend is installed once from an empty stand-in package so the backend is cached too | `uv sync --frozen --offline`, `python -m compileall`, an import of the package |
+| Python (uv) | `pyproject.toml`, `uv.lock` | `.python-version` | `uv python install --default` into `/usr/local/share/uv/python` (with `UV_PYTHON_BIN_DIR=/usr/local/bin`); `uv sync --frozen --all-groups` with `UV_CACHE_DIR=/sandbox/.cache/uv`; `python-install-dir`, `python-downloads = "never"` and `link-mode = "copy"` in `/etc/uv/uv.toml`. A project with a build backend is installed once from an empty stand-in package so the backend is cached too | `uv sync --frozen --offline`, `python -m compileall`, an import of the package |
 | Python (pip, poetry) | `pyproject.toml`, `requirements*.txt`, `poetry.lock` | `.python-version` | `PIP_CACHE_DIR=/sandbox/.cache/pip` filled by `pip download -r …` | `pip install --no-index --find-links …`, `python -m compileall` |
-| Go | `go.mod`, `go.sum` (`go.work`) | `toolchain`, else `go` in `go.mod` | `go mod download all` with `GOMODCACHE=/sandbox/go/pkg/mod`; `GOTOOLCHAIN=local` | `GOPROXY=off GOFLAGS=-mod=mod go test -run '^$' -count=1 ./...` |
+| Go | `go.mod`, `go.sum` (`go.work`) | `toolchain`, else `go` in `go.mod` | `go mod download all` with `GOMODCACHE=/sandbox/go/pkg/mod`; `GOTOOLCHAIN=local` in the toolchain's `go.env` | `GOPROXY=off GOFLAGS=-mod=mod go test -run '^$' -count=1 ./...` |
 | Gradle | `build.gradle(.kts)`, `settings.gradle(.kts)`, `gradle.lockfile`, `gradle/libs.versions.toml` | `gradle/wrapper/gradle-wrapper.properties` | `GRADLE_USER_HOME=/sandbox/.gradle`, filled by `./gradlew dependencies` | `./gradlew --offline testClasses` |
 | Maven | `pom.xml` | `.mvn/wrapper/maven-wrapper.properties` | `mvn dependency:go-offline -Dmaven.repo.local=/sandbox/.m2/repository`; point `settings.xml` at it | `mvn -o test-compile` |
 | .NET | `*.csproj`, `packages.lock.json`, `Directory.Packages.props` | `global.json` | `NUGET_PACKAGES=/sandbox/.nuget/packages`, filled by `dotnet restore --locked-mode` | `dotnet build --no-restore` |

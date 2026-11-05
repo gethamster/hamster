@@ -102,14 +102,25 @@ struct Repository {
 enum Work {
     Build {
         trigger: Option<String>,
+        /// The claim's `startedAt`, sent back so only this claim records.
+        claimed_at: Option<String>,
         current: Option<Value>,
     },
     Trial {
         id: Uuid,
+        /// The claim's `startedAt`, sent back so only this claim records.
+        claimed_at: Option<String>,
         repository: String,
         commit: String,
         recipe: Option<Vec<u8>>,
     },
+}
+
+/// The recipe check's findings when it refuses `recipe`. The build sandbox holds
+/// the checkout, so only the recipe itself is checked here.
+fn refused_recipe(recipe: &[u8]) -> Option<String> {
+    let report = system_sandbox_recipe::check(recipe, None);
+    (!report.ok).then(|| system_sandbox_recipe::human(&report))
 }
 
 /// One claimed build or trial.
@@ -218,6 +229,25 @@ impl Builder {
     }
 
     async fn studio(&self, path: &str, body: Value) -> Result<Value> {
+        let (status, text) = self.post(path, body).await?;
+        ensure!(
+            status.is_success(),
+            "Studio {path} returned {status}: {}",
+            text.chars().take(300).collect::<String>()
+        );
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    /// Records one build result. `false` when Studio refuses it with 409: a
+    /// newer claim (a lease takeover) or another build on that runtime
+    /// superseded it, so the result is dropped instead of retried.
+    async fn record_snapshot(&self, record: Value) -> Result<bool> {
+        let path = "/internal/project-snapshots/record";
+        let (status, text) = self.post(path, record).await?;
+        recorded(status, &text)
+    }
+
+    async fn post(&self, path: &str, body: Value) -> Result<(reqwest::StatusCode, String)> {
         let response = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(30))
@@ -228,13 +258,7 @@ impl Builder {
             .send()
             .await?;
         let status = response.status();
-        let text = response.text().await.unwrap_or_default();
-        ensure!(
-            status.is_success(),
-            "Studio {path} returned {status}: {}",
-            text.chars().take(300).collect::<String>()
-        );
-        Ok(serde_json::from_str(&text)?)
+        Ok((status, response.text().await.unwrap_or_default()))
     }
 
     /// Claims and runs builds and trials until the process stops.
@@ -305,23 +329,25 @@ impl Builder {
             Outcome::Failed(format!("The snapshot build could not run: {error:#}"))
         });
         match &job.work {
-            Work::Trial { id, .. } => self.record_trial(*id, outcome, sources).await?,
-            Work::Build { trigger, .. } => {
-                self.record_build(
-                    &job,
-                    trigger.as_deref(),
-                    &target,
-                    &targets,
-                    outcome,
-                    sources,
-                )
-                .await?
+            Work::Trial { id, claimed_at, .. } => {
+                self.record_trial(*id, claimed_at.as_deref(), outcome, sources)
+                    .await?
+            }
+            Work::Build { .. } => {
+                self.record_build(&job, &target, &targets, outcome, sources)
+                    .await?
             }
         }
         Ok(true)
     }
 
-    async fn record_trial(&self, id: Uuid, outcome: Outcome, sources: Sources) -> Result<()> {
+    async fn record_trial(
+        &self,
+        id: Uuid,
+        claimed_at: Option<&str>,
+        outcome: Outcome,
+        sources: Sources,
+    ) -> Result<()> {
         let (status, log) = match outcome {
             Outcome::Passed(log) => ("passed", log),
             Outcome::None(log) | Outcome::Failed(log) | Outcome::Ready { log, .. } => {
@@ -332,7 +358,7 @@ impl Builder {
         self.studio(
             &format!("/internal/project-snapshot-trials/{id}/record"),
             json!({"status": status, "logTail": log, "recipeSha256": sources.trial_recipe,
-                   "sources": sources.records}),
+                   "sources": sources.records, "claimedAt": claimed_at}),
         )
         .await?;
         Ok(())
@@ -341,12 +367,19 @@ impl Builder {
     async fn record_build(
         &self,
         job: &Job,
-        trigger: Option<&str>,
         target: &Target,
         targets: &Targets,
         outcome: Outcome,
         sources: Sources,
     ) -> Result<()> {
+        let (trigger, claimed_at) = match &job.work {
+            Work::Build {
+                trigger,
+                claimed_at,
+                ..
+            } => (trigger.as_deref(), claimed_at.as_deref()),
+            Work::Trial { .. } => (None, None),
+        };
         let fingerprint = sources.fingerprint.unwrap_or_else(|| "unknown".into());
         let commit = sources.commit.unwrap_or_else(|| "0".repeat(40));
         let mut record = match outcome {
@@ -365,11 +398,18 @@ impl Builder {
         if let Some(trigger) = trigger {
             record["trigger"] = json!(trigger);
         }
+        if let Some(claimed_at) = claimed_at {
+            record["claimedAt"] = json!(claimed_at);
+        }
+        if !self.record_snapshot(record.clone()).await? {
+            journal(
+                json!({"event": "superseded", "project": job.project, "runtime": runtime_name(job.runtime), "status": record["status"]}),
+            );
+            return Ok(());
+        }
         journal(
             json!({"event": "recorded", "project": job.project, "status": record["status"], "image": record["image"]}),
         );
-        self.studio("/internal/project-snapshots/record", record.clone())
-            .await?;
         // Another runtime with the same thread image and snapshot repository gets
         // the same snapshot instead of a second build.
         if record["status"] == "ready" {
@@ -379,12 +419,15 @@ impl Builder {
                     && other.snapshot_prefix.is_some()
                     && other.snapshot_prefix == target.snapshot_prefix
             }) {
-                let mut shared = record.clone();
-                shared["runtime"] = json!(runtime_name(other.runtime));
-                self.studio("/internal/project-snapshots/record", shared)
-                    .await?;
+                let shared = shared_record(&record, other.runtime);
+                let event = if self.record_snapshot(shared).await? {
+                    "recorded"
+                } else {
+                    // That runtime runs its own build; its result stands.
+                    "superseded"
+                };
                 journal(
-                    json!({"event": "recorded", "project": job.project, "runtime": runtime_name(other.runtime), "shared": true}),
+                    json!({"event": event, "project": job.project, "runtime": runtime_name(other.runtime), "shared": true}),
                 );
             }
         }
@@ -724,18 +767,6 @@ impl Session<'_> {
             if matches!(&job.work, Work::Trial { repository: id, .. } if *id == repository.repository_id)
             {
                 sources.trial_recipe = recipe_sha.clone();
-                // The trial's recipe meets the same check `system-agent recipe check`
-                // and Studio apply, before anything is built from it.
-                if let Some(recipe) = &cloned.recipe {
-                    let report = system_sandbox_recipe::check(recipe, None);
-                    if !report.ok {
-                        return Ok(Outcome::Failed(format!(
-                            "The recipe check refused the recipe of {}:\n{}",
-                            repository.full_name,
-                            system_sandbox_recipe::human(&report)
-                        )));
-                    }
-                }
             }
             sources.records.push(json!({
                 "repositoryId": repository.repository_id, "fullName": repository.full_name,
@@ -743,6 +774,15 @@ impl Session<'_> {
                 "recipeSha256": recipe_sha,
             }));
             sources.commit.get_or_insert(cloned.commit);
+            // Every recipe, of a build or a trial, meets the check `system-agent
+            // recipe check` and Studio apply before anything is built from it: a
+            // recipe merged without a trial is refused here, as a failed build.
+            if let Some(refused) = cloned.recipe.as_deref().and_then(refused_recipe) {
+                return Ok(Outcome::Failed(format!(
+                    "The recipe check refused the recipe of {}:\n{refused}",
+                    repository.full_name
+                )));
+            }
             dirs.push(dir.clone());
             if let Some(recipe) = cloned.recipe {
                 stage_dirs.push(dir);
@@ -1003,6 +1043,30 @@ impl Session<'_> {
 }
 
 /// A claim from either queue.
+/// Whether Studio recorded a build result: `false` on 409 (superseded).
+fn recorded(status: reqwest::StatusCode, text: &str) -> Result<bool> {
+    if status == reqwest::StatusCode::CONFLICT {
+        return Ok(false);
+    }
+    ensure!(
+        status.is_success(),
+        "Studio /internal/project-snapshots/record returned {status}: {}",
+        text.chars().take(300).collect::<String>()
+    );
+    Ok(true)
+}
+
+/// A ready record copied to another runtime. The other runtime's record has
+/// its own claim (or none), so the copy names no claim.
+fn shared_record(record: &Value, runtime: Runtime) -> Value {
+    let mut shared = record.clone();
+    shared["runtime"] = json!(runtime_name(runtime));
+    if let Some(fields) = shared.as_object_mut() {
+        fields.remove("claimedAt");
+    }
+    shared
+}
+
 fn parse_claim(claim: &Value) -> Result<Job> {
     let repositories: Vec<Repository> =
         serde_json::from_value(claim["repositories"].clone()).context("claim repositories")?;
@@ -1025,6 +1089,7 @@ fn parse_claim(claim: &Value) -> Result<Job> {
             repositories,
             work: Work::Trial {
                 id: trial["id"].as_str().context("trial id")?.parse()?,
+                claimed_at: trial["startedAt"].as_str().map(str::to_owned),
                 repository: trial["repositoryId"]
                     .as_str()
                     .context("trial repository")?
@@ -1049,6 +1114,7 @@ fn parse_claim(claim: &Value) -> Result<Job> {
         repositories,
         work: Work::Build {
             trigger: snapshot["build"]["trigger"].as_str().map(str::to_owned),
+            claimed_at: snapshot["build"]["startedAt"].as_str().map(str::to_owned),
             current: snapshot["current"]
                 .as_object()
                 .map(|_| snapshot["current"].clone()),
@@ -1076,10 +1142,12 @@ mod tests {
         assert_eq!(trial.repositories[0].sandbox_provider, "our-git-1");
         let build = parse_claim(
             &json!({"snapshot":{"projectId":Uuid::nil(),"runtime":"standard",
-            "build":{"trigger":"base"},"current":null},"organizationId":"org","repositories":[]}),
+            "build":{"trigger":"base","startedAt":"2026-01-01T00:00:00.123456+00:00"},"current":null},"organizationId":"org","repositories":[]}),
         )
         .unwrap();
-        assert!(matches!(build.work, Work::Build { current: None, .. }));
+        assert!(
+            matches!(&build.work, Work::Build { current: None, claimed_at: Some(at), .. } if at == "2026-01-01T00:00:00.123456+00:00")
+        );
         assert_eq!(
             refusal(
                 reqwest::StatusCode::UNPROCESSABLE_ENTITY,
@@ -1094,5 +1162,32 @@ mod tests {
             ),
             "409 Conflict no_snapshot_registry"
         );
+    }
+
+    #[test]
+    fn a_build_refuses_a_recipe_the_check_refuses() {
+        let refused =
+            refused_recipe(b"ARG BASE\nFROM ubuntu\nENV LD_PRELOAD=/x.so\nWORKDIR /sandbox\n")
+                .expect("refused");
+        assert!(refused.contains("not-from-base") && refused.contains("changes-runtime"));
+        let own = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../.system/sandbox.Dockerfile"
+        ))
+        .unwrap();
+        assert_eq!(refused_recipe(&own), None);
+    }
+
+    #[test]
+    fn superseded_records_are_dropped_and_copies_name_no_claim() {
+        assert!(!recorded(reqwest::StatusCode::CONFLICT, "").unwrap());
+        assert!(recorded(reqwest::StatusCode::OK, "{}").unwrap());
+        assert!(recorded(reqwest::StatusCode::BAD_GATEWAY, "down").is_err());
+        let record =
+            json!({"runtime":"docker","status":"ready","claimedAt":"2026-01-01T00:00:00Z"});
+        let shared = shared_record(&record, Runtime::Standard);
+        assert_eq!(shared["runtime"], "standard");
+        assert!(shared.get("claimedAt").is_none());
+        assert_eq!(record["claimedAt"], "2026-01-01T00:00:00Z");
     }
 }

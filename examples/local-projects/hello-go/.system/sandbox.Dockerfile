@@ -12,6 +12,8 @@ RUN apt-get update \
 
 # The toolchain go.mod names (`toolchain`, else `go`), in a versioned directory,
 # linked onto the default PATH. Skipped when an earlier recipe installed it.
+# The module cache is filled at /sandbox/go, where a thread uses it, then moved to
+# the seed directory, which the thread entry copies into the empty /sandbox volume.
 COPY go.mod go.sum /tmp/deps/
 RUN version=$(sed -n 's/^toolchain go\(.*\)/\1/p' /tmp/deps/go.mod) \
  && version=${version:-$(sed -n 's/^go \(.*\)/\1/p' /tmp/deps/go.mod)} \
@@ -21,15 +23,19 @@ RUN version=$(sed -n 's/^toolchain go\(.*\)/\1/p' /tmp/deps/go.mod) \
       && curl -sSfL "https://go.dev/dl/go$version.linux-$arch.tar.gz" \
          | tar -xz -C "/usr/local/go$version" --strip-components=1; \
     fi \
+ && sed -i 's/^GOTOOLCHAIN=.*/GOTOOLCHAIN=local/' "/usr/local/go$version/go.env" \
  && ln -sf "/usr/local/go$version/bin/go" "/usr/local/go$version/bin/gofmt" /usr/local/bin/ \
  && cd /tmp/deps \
  && GOMODCACHE=/sandbox/go/pkg/mod GOTOOLCHAIN=local go mod download all \
- && chown -R 1000:1000 /sandbox/go && rm -rf /tmp/deps
+ && mkdir -p /usr/local/share/system-minion/seed \
+ && mv /sandbox/go /usr/local/share/system-minion/seed/go \
+ && chown -R 1000:1000 /usr/local/share/system-minion/seed/go && rm -rf /tmp/deps
 
-# The environment coding sessions and validation commands receive. GOTOOLCHAIN
-# keeps go from downloading another toolchain.
+# The environment coding sessions and validation commands receive. sandbox.env
+# takes only cache and toolchain locations, so GOTOOLCHAIN=local (go never
+# downloads another toolchain) is set in the toolchain's own go.env above.
 RUN mkdir -p /etc/system \
- && printf '%s\n' GOMODCACHE=/sandbox/go/pkg/mod GOTOOLCHAIN=local >> /etc/system/sandbox.env
+ && printf '%s\n' GOMODCACHE=/sandbox/go/pkg/mod >> /etc/system/sandbox.env
 
 # Offline proof, run by the builder in this repository's checkout with the network
 # off: resolve every module from the cache and compile every test binary.

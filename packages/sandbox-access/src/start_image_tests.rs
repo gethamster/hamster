@@ -28,7 +28,7 @@ fn ready(config: &Config) -> StudioSnapshot {
     StudioSnapshot {
         project: PROJECT,
         image: format!(
-            "registry.example/snapshots/{TENANT}/{PROJECT}@sha256:{}",
+            "registry.example/team/snapshots/{TENANT}/{PROJECT}@sha256:{}",
             hex('1')
         ),
         base_image: thread_image(config),
@@ -88,7 +88,7 @@ async fn a_record_built_on_an_earlier_thread_image_is_stale() {
 async fn refused_records_name_the_failed_check() {
     let config = config().await;
     let snapshot = ready(&config);
-    let repository = format!("registry.example/snapshots/{TENANT}/{PROJECT}");
+    let repository = format!("registry.example/team/snapshots/{TENANT}/{PROJECT}");
     for (image, base, reason) in [
         (
             format!("{repository}:latest"),
@@ -102,7 +102,7 @@ async fn refused_records_name_the_failed_check() {
         ),
         (
             format!(
-                "registry.example/snapshots/tenant-b/{PROJECT}@sha256:{}",
+                "registry.example/team/snapshots/tenant-b/{PROJECT}@sha256:{}",
                 hex('1')
             ),
             snapshot.base_image.clone(),

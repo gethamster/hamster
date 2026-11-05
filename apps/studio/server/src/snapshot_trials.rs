@@ -37,10 +37,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-/// The largest uploaded recipe, in bytes.
-pub const MAX_RECIPE: usize = system_sandbox_recipe::MAX_RECIPE_BYTES;
 /// How many trials one project may request an hour.
 pub const TRIALS_PER_HOUR: i64 = 10;
+/// How many times a trial may be claimed (the first time and after expired leases).
+pub const MAX_ATTEMPTS: i32 = 3;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -116,7 +116,7 @@ pub(crate) async fn start(state: &AppState, input: TrialRequest) -> AppResult<Va
     crate::project_snapshots::require_reported(runtime)?;
     let recipe = match &input.recipe {
         Some(recipe) => {
-            valid_upload(recipe)?;
+            crate::project_recipes::validate_upload(recipe)?;
             if let Some(report) = refused_upload(recipe) {
                 return Err(AppError::Invalid(format!(
                     "The recipe check refused this recipe; fix it before a trial build.\n{}",
@@ -143,6 +143,7 @@ pub(crate) async fn start(state: &AppState, input: TrialRequest) -> AppResult<Va
             .find(|source| source.binding.repository_id == id),
     }
     .ok_or_else(|| AppError::Invalid("Choose one of the project's linked repositories.".into()))?;
+    expire_stale(pool, project).await?;
     let recent: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM project_snapshot_trials WHERE project_id=$1 AND requested_at > now() - interval '1 hour'",
     )
@@ -186,19 +187,9 @@ pub(crate) async fn start(state: &AppState, input: TrialRequest) -> AppResult<Va
     }
 }
 
-/// The size limit of an uploaded recipe, before it is checked.
-fn valid_upload(recipe: &str) -> AppResult<()> {
-    if recipe.trim().is_empty() || recipe.len() > MAX_RECIPE {
-        return Err(AppError::Invalid(
-            "An uploaded recipe is UTF-8 text of at most 64 KiB.".into(),
-        ));
-    }
-    Ok(())
-}
-
 /// The shared recipe check of an uploaded recipe. Studio has no checkout, so only
-/// the recipe itself is checked; the trial build checks it again against the
-/// repository's files. `Some(report)` when the check found errors.
+/// the recipe itself is checked (the trial build applies the same recipe-only
+/// check). `Some(report)` when the check found errors.
 pub(crate) fn refused_upload(recipe: &str) -> Option<system_sandbox_recipe::Report> {
     let report = system_sandbox_recipe::check(recipe.as_bytes(), None);
     (!report.ok).then_some(report)
@@ -232,6 +223,29 @@ pub(crate) async fn require_passed_upload(
     if passed { Ok(()) } else { Err(refused()) }
 }
 
+/// Fail this project's trials that no builder will finish, so they stop
+/// blocking new ones: requested for over an hour (no builder claimed them), or
+/// building past their lease with no attempts left or for many leases.
+async fn expire_stale(pool: &sqlx::PgPool, project: Uuid) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE project_snapshot_trials SET status='failed',finished_at=now(),
+           log_tail=CASE WHEN status='requested'
+             THEN 'Expired: no snapshot builder claimed this trial within an hour.'
+             ELSE 'Expired: the snapshot builder did not record a result before its lease ended.' END
+         WHERE project_id=$1 AND (
+           (status='requested' AND requested_at < now() - interval '1 hour')
+           OR (status='building' AND (
+             (attempts >= $3 AND started_at < now() - make_interval(mins => $2))
+             OR started_at < now() - make_interval(mins => $2 * $3))))",
+    )
+    .bind(project)
+    .bind(BUILD_LEASE_MINUTES)
+    .bind(MAX_ATTEMPTS)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// Read a trial of `project`; returns `{"trial": {...}}`.
 pub(crate) async fn get(state: &AppState, project: Uuid, id: Uuid) -> AppResult<Value> {
     let pool = &state.pool;
@@ -253,14 +267,15 @@ pub async fn claim(pool: &sqlx::PgPool, input: &ClaimRequest) -> AppResult<Value
     let row: Option<Value> = sqlx::query_scalar(
         "WITH c AS (SELECT id FROM project_snapshot_trials
                WHERE runtime = ANY($1) AND (status='requested'
-                 OR (status='building' AND started_at < now() - make_interval(mins => $2)))
+                 OR (status='building' AND attempts < $3 AND started_at < now() - make_interval(mins => $2)))
                ORDER BY requested_at LIMIT 1 FOR UPDATE SKIP LOCKED),
-         t AS (UPDATE project_snapshot_trials s SET status='building',started_at=now(),finished_at=NULL,log_tail=NULL
+         t AS (UPDATE project_snapshot_trials s SET status='building',started_at=now(),finished_at=NULL,log_tail=NULL,attempts=s.attempts+1
                FROM c WHERE s.id=c.id RETURNING s.*)
          SELECT to_jsonb(t) FROM t",
     )
     .bind(input.names())
     .bind(BUILD_LEASE_MINUTES)
+    .bind(MAX_ATTEMPTS)
     .fetch_optional(pool)
     .await?;
     let Some(row) = row else {
@@ -303,6 +318,10 @@ pub struct TrialRecord {
     pub recipe_sha256: Option<String>,
     #[serde(default)]
     pub sources: Option<Vec<SourceRecord>>,
+    /// The `startedAt` the claim returned. When given, only that claim may record,
+    /// so a slow first builder cannot overwrite a later claim's result.
+    #[serde(default)]
+    pub claimed_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -329,13 +348,19 @@ pub async fn record(pool: &sqlx::PgPool, id: Uuid, input: &TrialRecord) -> AppRe
     };
     let row: Option<Value> = sqlx::query_scalar(&format!(
         "WITH t AS (UPDATE project_snapshot_trials SET status=$2,log_tail=$3,recipe_sha256=COALESCE(recipe_sha256,$4),sources=$5,finished_at=now()
-         WHERE id=$1 AND status='building' RETURNING {COLUMNS}) SELECT to_jsonb(t) FROM t"
+         WHERE id=$1 AND status='building' AND ($6::timestamptz IS NULL OR started_at=$6) RETURNING {COLUMNS}) SELECT to_jsonb(t) FROM t"
     ))
     .bind(id)
     .bind(status)
-    .bind(input.log_tail.as_deref().map(tail))
+    .bind(
+        input
+            .log_tail
+            .as_deref()
+            .map(|log| tail(&crate::log_redact::redact(log)).to_owned()),
+    )
     .bind(&input.recipe_sha256)
     .bind(&sources)
+    .bind(input.claimed_at)
     .fetch_optional(pool)
     .await?;
     row.map(|row| view(&row))
@@ -355,7 +380,7 @@ async fn member_request(
     require_project(&state.pool, org, project).await?;
     if let Some(recipe) = body.recipe.as_deref()
         && let Some(report) = {
-            valid_upload(recipe)?;
+            crate::project_recipes::validate_upload(recipe)?;
             refused_upload(recipe)
         }
     {
@@ -469,6 +494,26 @@ pub(crate) fn thread_request(
     })
 }
 
+/// The thread's active trial of exactly `request` (repository, commit and
+/// runtime), as `start` returns it: Delivery retries a start whose result it did
+/// not see, and gets the trial that start queued instead of a conflict.
+async fn replayed(state: &AppState, request: &TrialRequest) -> AppResult<Option<Value>> {
+    let row: Option<Value> = sqlx::query_scalar(&format!(
+        "WITH t AS (SELECT {COLUMNS} FROM project_snapshot_trials
+         WHERE project_id=$1 AND thread_id=$2 AND repository_id=$3 AND source_commit=$4
+           AND runtime=$5 AND recipe_source='repo' AND status IN ('requested','building'))
+         SELECT to_jsonb(t) FROM t"
+    ))
+    .bind(request.project)
+    .bind(request.thread)
+    .bind(&request.repository_id)
+    .bind(&request.commit)
+    .bind(&request.runtime)
+    .fetch_optional(&state.pool)
+    .await?;
+    Ok(row.map(|row| json!({ "trial": view(&row) })))
+}
+
 /// `team.snapshot_trial` for the delivery minion of `thread`.
 pub(crate) async fn thread_operation(
     state: &AppState,
@@ -476,18 +521,26 @@ pub(crate) async fn thread_operation(
     actor: Uuid,
     args: &Value,
 ) -> AppResult<Value> {
-    let project: Uuid = sqlx::query_scalar("SELECT project_id FROM team_work WHERE thread_id=$1")
-        .bind(thread)
-        .fetch_one(&state.pool)
-        .await?;
+    let (project, org): (Uuid, Uuid) =
+        sqlx::query_as("SELECT project_id,org_id FROM team_work WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_one(&state.pool)
+            .await?;
     match args["operation"].as_str() {
         Some("start") => {
+            // The thread's member needs the same project permission as the member route.
+            state.authz.check(actor, org, project, "approve").await?;
             let mut tx = state.pool.begin().await?;
             let (repositories, _) =
                 crate::source::thread_repositories(&mut tx, thread, actor).await?;
             tx.commit().await?;
             let request = thread_request(project, thread, actor, &repositories, args)?;
-            start(state, request).await
+            match start(state, request.clone()).await {
+                Err(AppError::Conflict(message)) => replayed(state, &request)
+                    .await?
+                    .ok_or(AppError::Conflict(message)),
+                result => result,
+            }
         }
         Some("inspect") => {
             let id = args["trialId"]

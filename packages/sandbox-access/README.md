@@ -374,11 +374,15 @@ a tenant's own path, can supply an image Access serves.
 | thread-minion image | snapshot prefix | the one accepted repository |
 | --- | --- | --- |
 | `us-central1-docker.pkg.dev/oss-foundry/dashboard/thread-minion@sha256:…` | `us-central1-docker.pkg.dev/oss-foundry/snapshots` | `us-central1-docker.pkg.dev/oss-foundry/snapshots/<tenant>/<project>` |
-| `localhost:5000/thread-minion@sha256:…` | `localhost:5000/snapshots` | `localhost:5000/snapshots/<tenant>/<project>` |
+| `ghcr.io/org/thread-minion@sha256:…` | none | none (set `snapshot_registry`) |
+| `localhost:5000/thread-minion@sha256:…` | none | none (set `snapshot_registry`) |
 
-A thread image with fewer than two path segments derives `<host>/snapshots`. A
-thread image without a host (a local `sha256:` image ID, or a bare repository
-name) has no prefix, so that runtime serves no Studio records. An optional
+The derived prefix must keep a namespace below the host. A thread image with
+fewer than three path segments has no prefix, because `<host>/snapshots` is
+another owner's namespace on GHCR or Docker Hub. A thread image without a host
+(a local `sha256:` image ID, or a bare repository name) has no prefix either.
+Without a prefix that runtime serves no Studio records, and Access logs this at
+startup. An optional
 `snapshot_registry` (top-level for Docker, `standard_runtime.snapshot_registry`
 for the normal runtime) overrides the derived prefix, for example on a
 `cargo dev` stack whose thread image is a local image ID

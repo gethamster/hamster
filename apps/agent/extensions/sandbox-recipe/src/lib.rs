@@ -43,6 +43,22 @@ impl Tree for DirTree {
     }
 }
 
+/// Whether a `RUN` instruction's arguments bind-mount the build context. A mount
+/// without `type=` is a bind mount; a bind mount `from=` a stage or a named build
+/// context (the snapshot builder's `gitdeps`) reads no file of the repository.
+pub fn binds_context(args: &str) -> bool {
+    args.split_whitespace()
+        .filter_map(|word| word.strip_prefix("--mount="))
+        .any(|mount| {
+            let options: Vec<&str> = mount.split(',').collect();
+            let kind = options
+                .iter()
+                .find_map(|option| option.strip_prefix("type="))
+                .unwrap_or("bind");
+            kind == "bind" && !options.iter().any(|option| option.starts_with("from="))
+        })
+}
+
 /// The build-context paths the recipe reads: the sources of its `COPY` and `ADD`
 /// instructions, relative to the repository root. `None` means the whole repository:
 /// the recipe copies `.`, uses a wildcard or a path outside the root, or bind-mounts
@@ -51,7 +67,7 @@ impl Tree for DirTree {
 pub fn context_paths(recipe: &str) -> Option<Vec<String>> {
     let mut paths = Vec::new();
     for instruction in dockerfile::instructions(recipe) {
-        if instruction.args.contains("--mount") && instruction.args.contains("type=bind") {
+        if binds_context(&instruction.args) {
             return None;
         }
         if !matches!(instruction.keyword.as_str(), "COPY" | "ADD") {

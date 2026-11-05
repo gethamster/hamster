@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { canRebuild, describeSnapshot, describeSources, nextPollDelay, rebuildMessage, relativeTime, runtimeDescription, shortCommit, shortDigest, shownRuntimes, withRequested, POLL_MS } from "./snapshot-state.mjs";
+import { pendingSince, canRebuild, describeSnapshot, describeSources, nextPollDelay, rebuildMessage, relativeTime, runtimeDescription, shortCommit, shortDigest, shownRuntimes, withRequested, POLL_MS } from "./snapshot-state.mjs";
 
 const digest = "ab".repeat(32);
 const current = { image: `registry/snapshots@sha256:${digest}`, baseImage: `registry/thread@sha256:${"cd".repeat(32)}`, fingerprint: "f", sourceCommit: "995be55".padEnd(40, "0"), readyAt: "2026-11-05T00:00:00Z" };
@@ -96,4 +96,12 @@ test("sources list each repository's contribution, current and latest build", ()
   assert.deepEqual(queued.map(r => [r.repositoryId, r.latest, r.dropped]), [["api", null, false]]);
   const optimistic = withRequested([withSources("failed", [src("api", "a")], [src("api", "e")])], "standard", "p", "me");
   assert.equal(optimistic[0].build.sources, null);
+});
+
+test("a building state counts from its start, a requested one from its request", () => {
+  const times = { requestedAt: "2026-11-05T01:00:00Z", startedAt: "2026-11-05T02:00:00Z" };
+  const state = status => describeSnapshot({ ...record(status), build: { status, trigger: "manual", ...times } });
+  assert.equal(pendingSince(state("building")), times.startedAt);
+  assert.equal(pendingSince(state("requested")), times.requestedAt);
+  assert.equal(pendingSince(state("ready")), undefined);
 });
