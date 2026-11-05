@@ -12,6 +12,7 @@ import {
   RUNTIMES, RUNTIME_LABEL, TRIGGER_LABEL, canRebuild, describeSnapshot, nextPollDelay, rebuildMessage, relativeTime, shortCommit, shortDigest, withRequested,
   type SnapshotRecord, type SnapshotRuntime, type SnapshotState,
 } from "./snapshot-state.mjs";
+import { ProjectRecipes } from "./ProjectRecipes";
 import "./project-snapshots.css";
 
 type Listing = { snapshots: SnapshotRecord[]; permissions?: { rebuild?: boolean } };
@@ -88,11 +89,13 @@ function Snapshots({ orgId, projectId }: { orgId: string; projectId: string }) {
 
   if (!records) return error ? <p role="alert" className="text-sm text-destructive">{error}</p> : <p role="status" className="text-sm text-muted-foreground">Loading…</p>;
   const shown = RUNTIMES.filter(runtime => runtime === "standard" || records.some(record => record.runtime === runtime));
+  const failed = records.some(record => describeSnapshot(record).kind === "failed");
   return <div className="grid gap-5" aria-busy={asking !== null}>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {shown.map(runtime => <RuntimeSnapshot key={runtime} runtime={runtime} record={records.find(record => record.runtime === runtime)}
       canAsk={permitted} busy={asking !== null} onRebuild={() => void rebuild(runtime)} />)}
+    <ProjectRecipes orgId={orgId} projectId={projectId} records={records} permitted={permitted} failed={failed} />
   </div>;
 }
 
@@ -171,5 +174,5 @@ function Recipe() {
       <li>fetch dependencies from the project's lockfiles</li>
       <li>optionally write <code>/etc/system/sandbox.env</code> with variables such as <code>CARGO_HOME</code> for coding sessions</li>
     </ul>
-    <p>Add it as <code>.system/sandbox.Dockerfile</code>, then rebuild.</p></div>;
+    <p>Each repository adds its own <code>.system/sandbox.Dockerfile</code>: create one, upload a Dockerfile, or write it by hand under Recipes below.</p></div>;
 }
