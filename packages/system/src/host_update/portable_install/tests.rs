@@ -254,3 +254,41 @@ fn directory_rejects_symlinks_oversize_and_unsigned_metadata() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn public_release_directory_preserves_signed_scope_and_integrity() -> Result<()> {
+    let mut fixture = Fixture::new()?;
+    fixture.manifest["catalog"]["uri"] =
+        "https://dl.tryhamster.dev/releases/v1/system-native-local-darwin-arm64.json".into();
+    fixture.manifest["artifacts"]["studio"]["uri"] =
+        "https://dl.tryhamster.dev/releases/v1/studio.tar.gz".into();
+    let root = fixture.write_directory()?;
+    let result =
+        directory_with_key(&root, "local", &fixture.pem)?.context("signed R2 directory")?;
+    assert_eq!(result.envelope, fixture.envelope()?);
+    assert!(verified(&result.envelope, "standalone", None, &fixture.pem).is_err());
+    fs::write(root.join("studio.tar.gz"), b"retained archive")?;
+    let mut bytes = Vec::new();
+    assert!(DirectoryStorage::new(&root)?.fetch_uri(
+        "https://dl.tryhamster.dev/releases/v1/studio.tar.gz",
+        1024,
+        &mut bytes
+    )?);
+    assert_eq!(bytes, b"retained archive");
+    fs::write(result.catalog_path, b"tampered")?;
+    assert!(directory_with_key(&root, "local", &fixture.pem).is_err());
+    Ok(())
+}
+
+#[test]
+fn public_install_assets_reject_mutable_and_untrusted_locations() {
+    for uri in [
+        "https://dl.tryhamster.dev/channels/v1/catalog.json",
+        "https://dl.tryhamster.dev/releases/v1/nested/catalog.json",
+        "https://dl.tryhamster.dev/releases/../catalog.json",
+        "https://dl.tryhamster.dev/releases/v1/catalog.json?token=x",
+        "https://elsewhere.test/releases/v1/catalog.json",
+    ] {
+        assert!(release_asset(uri).is_err(), "reject {uri}");
+    }
+}
