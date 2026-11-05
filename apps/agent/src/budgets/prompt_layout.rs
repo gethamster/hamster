@@ -76,6 +76,33 @@ pub(crate) fn layout(request: &ModelRequest, scope: &Value) -> Value {
     })
 }
 
+/// Hashes of the Gemini wire body's cacheable prefix, as Vertex receives it. The request
+/// structs can hash equal while their wire conversion differs.
+fn vertex_wire(request: &ModelRequest, model: &str) -> Value {
+    let google = adam::model::providers::GoogleModel::new(model, "inspection-only")
+        .with_vertex_base_url("https://inspection.invalid");
+    let Ok(body) = google.build_body(request) else {
+        return Value::Null;
+    };
+    let hash = |key: &str| {
+        body.get(key)
+            .map(|value| short_hash(&serde_json::to_vec(value).unwrap_or_default()))
+    };
+    let first = body
+        .get("contents")
+        .and_then(Value::as_array)
+        .and_then(|contents| contents.first())
+        .map(|content| short_hash(&serde_json::to_vec(content).unwrap_or_default()));
+    json!({
+        "systemInstruction": hash("systemInstruction"),
+        "tools": hash("tools"),
+        "toolConfig": hash("toolConfig"),
+        "generationConfig": hash("generationConfig"),
+        "firstContent": first,
+        "keys": body.keys().collect::<Vec<_>>(),
+    })
+}
+
 /// Appends the request's layout when running under the local profile. Failures are ignored:
 /// the trace is a diagnostic and must never affect a model call.
 pub(crate) fn record(request: &ModelRequest, scope: &Value, provider: &str, model: &str) {
@@ -85,6 +112,9 @@ pub(crate) fn record(request: &ModelRequest, scope: &Value, provider: &str, mode
         return;
     }
     let mut line = layout(request, scope);
+    if provider == "google.vertex.chat" {
+        line["wire"] = vertex_wire(request, model);
+    }
     line["provider"] = json!(provider);
     line["model"] = json!(model);
     line["at"] = json!(super::now_ms());
