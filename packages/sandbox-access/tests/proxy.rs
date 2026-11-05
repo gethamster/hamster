@@ -321,6 +321,7 @@ pub(crate) async fn fixture() -> Fixture {
         owner_policies: system_sandbox_access::config::test_owner_placements().1,
         project_placements: Vec::new(),
         snapshot_registry: None,
+        snapshot_push: None,
         owner_installation_providers: Default::default(),
         studio_endpoint_template: format!("{base}/tenant/{{tenant}}/internal/sandbox/authorize"),
         google_audience: base,

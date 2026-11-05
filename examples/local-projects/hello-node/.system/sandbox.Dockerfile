@@ -41,5 +41,11 @@ COPY test ./test
 # Installed from the cache, so `npm test` works at once.
 RUN npm ci && rm -rf /sandbox/.npm/_logs && chown -R 1000:1000 ${APP}
 
+# The builder's offline check: it runs this with networking off, the environment of
+# /etc/system/sandbox.env, and a copy of the commit at /sandbox/repos/<repository>.
+RUN mkdir -p /etc/system \
+ && printf '#!/bin/sh\nset -eu\nnpm ci --offline --no-audit --no-fund\n' > /etc/system/sandbox.verify \
+ && chmod 755 /etc/system/sandbox.verify
+
 # The sandbox policy makes the image's working directory writable; keep the base's.
 WORKDIR /sandbox

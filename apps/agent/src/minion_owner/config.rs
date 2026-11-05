@@ -24,6 +24,12 @@ pub struct Config {
     /// or the thread-minion image. `--project-templates false` places every thread
     /// from thread-minion; the flag stays accepted for existing deployment arguments.
     pub project_templates: bool,
+    /// The pinned policy of the `snapshot-builder` placement. With it, the owner
+    /// builds its tenant's project snapshots (see `snapshot_builder`).
+    pub snapshot_builder_policy: Option<SandboxPolicy>,
+    /// Development only: the Docker daemon a build sandbox uses instead of the
+    /// one in its own guest (cargo dev's per-slot Docker sidecar).
+    pub snapshot_builder_docker_host: Option<String>,
     pub system_url: String,
     /// Private ingress Studio uses to reach each environment.
     pub ingress_listen: std::net::SocketAddr,
@@ -40,7 +46,7 @@ pub struct Config {
 const USAGE: &str = "system-agent minion-owner --runtime DIR --sandbox-access URL --workspace NAME \
 --policy PATH --workspace-policy PATH \
 --system-url URL --ingress-listen ADDR --ingress-url URL [--sandbox-access-ca PATH] [--model-provider NAME] \
-[--project-templates true|false] [--first-port N] [--relay-first-port N] [--interval-ms N]  \
+[--project-templates true|false] [--snapshot-builder-policy PATH] [--first-port N] [--relay-first-port N] [--interval-ms N]  \
 (SYSTEM_SERVICE_IDENTITY_FILE names the sandbox-owner principal's private OIDC configuration)";
 
 fn absolute(value: String, what: &str) -> Result<PathBuf> {
@@ -114,6 +120,11 @@ impl Config {
                 .map(|value| value.parse())
                 .transpose()?
                 .unwrap_or(true),
+            snapshot_builder_policy: values
+                .remove("snapshot-builder-policy")
+                .map(|p| SandboxPolicy::load(&absolute(p, "--snapshot-builder-policy")?))
+                .transpose()?,
+            snapshot_builder_docker_host: values.remove("snapshot-builder-docker-host"),
             first_port: values
                 .remove("first-port")
                 .map_or(Ok(18810), |v| v.parse())?,

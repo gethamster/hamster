@@ -12,6 +12,7 @@ pub mod provision;
 pub mod proxy;
 pub mod runtime;
 mod snapshot;
+pub mod snapshot_push;
 pub mod store;
 mod templates;
 
@@ -110,6 +111,11 @@ pub fn router(app: App) -> Router {
         .route(
             "/v1/tenants/{tenant}/workspace/deletion",
             get(provision::verify_removed),
+        )
+        .route("/v1/owner/snapshot-targets", get(project_snapshot::targets))
+        .route(
+            "/v1/owner/project-snapshots",
+            post(snapshot_push::upload).layer(axum::extract::DefaultBodyLimit::disable()),
         )
         .route("/openshell.v1.OpenShell/{method}", post(proxy::forward))
         .with_state(app)

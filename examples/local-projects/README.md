@@ -117,6 +117,18 @@ Rules:
   toolchain into `/usr/local/bin`) and other variables in
   `/etc/system/sandbox.env`. The builder refuses a snapshot that starts
   differently from its base.
+- Optionally ship an offline check as an executable `/etc/system/sandbox.verify`.
+  The snapshot builder runs it in the new image with networking off, the
+  variables of `/etc/system/sandbox.env`, and a copy of the commit as the working
+  directory `/sandbox/repos/<repository>`; a failure fails the build. Notes runs
+  `cargo fetch --locked --offline`, Hello Node `npm ci --offline`.
+- A recipe cannot read private sources: the snapshot builder holds no credential
+  for them, so the BuildKit secret `github_token` exists only for operator builds.
+
+Studio builds a project's snapshot itself (see "Project snapshots" in
+[sandbox access](../../packages/sandbox-access/README.md#project-snapshots)): on a
+member's rebuild, when the default branch moves (unchanged recipe inputs make that
+a check, not an image build), daily, and when a release changes the thread image.
 
 Build a snapshot for the running dev stack:
 
