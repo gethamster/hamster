@@ -333,6 +333,11 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         super::super::preview::open(&state, &delivery, &gen1, &declare(3004, "p-5")).await,
         Err(AppError::Conflict(_))
     ));
+    // A delivered thread's conversation carries its execution project.
+    sqlx::query("UPDATE agent_conversations SET execution_tenant='contract',execution_project='contract' WHERE id=$1")
+        .bind(conversation)
+        .execute(pool)
+        .await?;
     let owner = crate::auth::CurrentUser {
         user_id: actor,
         session_id: Uuid::new_v4(),
