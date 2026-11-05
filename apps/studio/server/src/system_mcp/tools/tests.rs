@@ -776,7 +776,7 @@ fn wrong_paths_and_verbs_return_the_ontology_section() {
         publish["recovery"]
             .as_str()
             .unwrap()
-            .contains("person's decision in Studio")
+            .contains(people_decide!())
     );
 
     let list_asks = refused(Verb::Read, "discovery", None);
@@ -1262,5 +1262,23 @@ fn instructions_carry_every_path_within_the_clients_budget() {
     }
     for path in ROUTES.iter().map(Route::label) {
         assert!(instructions.contains(&path), "instructions list {path}");
+    }
+}
+
+/// The handshake, the knowledge refusal and the ontology say who decides a proposal in the
+/// same words, and never promise a card's Accept on a host whose card has none.
+#[test]
+fn every_contract_says_who_decides_alike() {
+    let ontology = ONTOLOGY.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(ontology.contains(people_decide!()), "ontology");
+    assert!(
+        crate::system_mcp::server::INSTRUCTIONS.contains(people_decide!()),
+        "instructions"
+    );
+    for sentence in ontology.split(['.', ';']).filter(|s| s.contains("card")) {
+        assert!(
+            sentence.contains("where the host offers Accept"),
+            "{sentence}"
+        );
     }
 }

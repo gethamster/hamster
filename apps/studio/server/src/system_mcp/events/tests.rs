@@ -297,7 +297,7 @@ async fn initialize_advertises_events_and_lists_them() -> anyhow::Result<()> {
     let app = Router::new()
         .route_service("/mcp", super::super::service(state))
         .route_layer(axum::middleware::from_fn(
-            super::super::capabilities::advertise_events,
+            super::super::capabilities::rewrite_results,
         ));
     let request = |body: &str, version: Option<&str>| {
         let mut request = axum::http::Request::builder()
@@ -346,6 +346,11 @@ async fn initialize_advertises_events_and_lists_them() -> anyhow::Result<()> {
     assert_eq!(
         body["result"]["capabilities"]["events"],
         json!({}),
+        "{body}"
+    );
+    assert_eq!(
+        body["result"]["capabilities"]["extensions"]["io.modelcontextprotocol/ui"],
+        json!({"mimeTypes": ["text/html;profile=mcp-app"]}),
         "{body}"
     );
     let response = app
@@ -706,6 +711,22 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     // Without a way to hear events, help offers one to the person.
     let help = settings::help(&state, &owner).await?;
     assert!(help["suggestion"]["ask"].as_str().is_some(), "{help}");
+    // Grok Bot registers as Cursor with Cursor's web and loopback callbacks: Cursor's help, as
+    // before the host lookup. A registration that is gone reads as other, not its raw id.
+    let mut grok_bot = owner.clone();
+    grok_bot.client_id = format!("dcr_{}", "g".repeat(43));
+    sqlx::query("INSERT INTO agent_oauth_registrations(client_id,name,redirect_uris,expires_at) VALUES($1,'Cursor',$2,now()+interval '1 day')")
+        .bind(&grok_bot.client_id)
+        .bind(vec![
+            "http://localhost:8787/callback",
+            crate::agent_access::CURSOR_WEB_REDIRECT_URI,
+        ])
+        .execute(&pool)
+        .await?;
+    assert_eq!(settings::help(&state, &grok_bot).await?["client"], "cursor");
+    let mut gone = owner.clone();
+    gone.client_id = format!("dcr_{}", "z".repeat(43));
+    assert_eq!(settings::help(&state, &gone).await?["client"], "other");
     let refused = settings::configure(&state, &owner, webhook(&[]), &Sender::loopback()).await;
     assert!(refused.is_err(), "an event kind is required");
     settings::configure(

@@ -1,5 +1,5 @@
-import { App, type McpUiDisplayMode, type McpUiHostContext } from "@modelcontextprotocol/ext-apps";
-import { cardMeta, followUpResult, hostShowsTitle, isEntrypoint, isStudioUrl, type ToolResultLike } from "../mcp-apps-cards.mjs";
+import { App, applyDocumentTheme, applyHostFonts, applyHostStyleVariables, type McpUiDisplayMode, type McpUiHostContext, type McpUiStyleVariableKey } from "@modelcontextprotocol/ext-apps";
+import { cardMeta, followUpResult, hostRefused, hostShowsTitle, isEntrypoint, isStudioUrl, toolCancelled, withStructuredContent, type ToolResultLike } from "../mcp-apps-cards.mjs";
 
 /**
  * The only module that talks to the host, through the MCP Apps bridge. The view
@@ -61,11 +61,38 @@ function followDisplayMode(mode: McpUiDisplayMode | undefined) {
   }
 }
 
+/** Studio tokens the card uses and the host's MCP Apps style variable that replaces each, when the host sends it.
+ * A host that sends none keeps Studio's own look; `--font-sans` shares its name, so the host's font applies as is. */
+const HOST_TOKENS: [studio: string, host: McpUiStyleVariableKey][] = [
+  ["--foreground", "--color-text-primary"],
+  ["--secondary-foreground", "--color-text-primary"],
+  ["--muted-foreground", "--color-text-secondary"],
+  ["--border", "--color-border-primary"],
+  ["--input", "--color-border-primary"],
+  ["--muted", "--color-background-secondary"],
+  ["--secondary", "--color-background-secondary"],
+  ["--primary", "--color-background-inverse"],
+  ["--primary-foreground", "--color-text-inverse"],
+  ["--ring", "--color-ring-primary"],
+  ["--radius", "--border-radius-lg"],
+  ["--sb-button-radius", "--border-radius-md"],
+  ["--background", "--color-background-primary"],
+];
+
 function applyHostContext(patch: McpUiHostContext) {
   const hostContext = { ...state.hostContext, ...patch };
   const root = document.documentElement;
-  // Studio's own tokens restyle under .dark; host style variables would collide with them.
-  if (hostContext.theme) root.classList.toggle("dark", hostContext.theme === "dark");
+  // Studio's tokens restyle under .dark; the host's own variables, set inline, take precedence over both themes.
+  if (hostContext.theme) {
+    root.classList.toggle("dark", hostContext.theme === "dark");
+    applyDocumentTheme(hostContext.theme);
+  }
+  const variables = patch.styles?.variables;
+  if (variables) {
+    applyHostStyleVariables(variables, root);
+    for (const [studio, host] of HOST_TOKENS) if (variables[host]) root.style.setProperty(studio, `var(${host})`);
+  }
+  if (patch.styles?.css?.fonts) applyHostFonts(patch.styles.css.fonts);
   if (hostContext.locale) root.lang = hostContext.locale;
   const insets = hostContext.safeAreaInsets;
   if (insets) for (const side of ["top", "right", "bottom", "left"] as const) root.style.setProperty(`--sb-safe-${side}`, `${insets[side] ?? 0}px`);
@@ -77,7 +104,11 @@ function applyHostContext(patch: McpUiHostContext) {
 document.documentElement.classList.toggle("dark", window.matchMedia("(prefers-color-scheme: dark)").matches);
 
 app.ontoolinput = params => setState({ toolInput: params.arguments ?? null });
-app.ontoolresult = result => setState({ toolResult: result, failure: "" });
+// Every result the view reads comes through here or `callTool`, with its structuredContent restored from its JSON
+// text when the host dropped it.
+app.ontoolresult = result => setState({ toolResult: withStructuredContent(result) ?? result, failure: "" });
+// A cancelled call sends no result: the card leaves its skeleton for a cancelled state that opens Studio.
+app.ontoolcancelled = () => { if (!state.toolResult) setState({ toolResult: toolCancelled(studioOrigin), failure: "" }); };
 app.onhostcontextchanged = patch => applyHostContext(patch);
 /** Runs a host request; a rejection becomes the card's failure notice instead of an unhandled error. */
 function guard<T>(request: Promise<T>): Promise<T | undefined> {
@@ -133,10 +164,11 @@ export const bridge = {
   /** Calls a server tool through the host. Error results return as they are. */
   async callTool(name: string, args: Record<string, unknown>): Promise<ToolResultLike> {
     try {
-      return await app.callServerTool({ name, arguments: args });
+      const result = await app.callServerTool({ name, arguments: args });
+      return withStructuredContent(result) ?? result;
     } catch (error) {
       console.warn(`The host could not run ${name}.`, error);
-      return { isError: true, structuredContent: { error: { code: "unavailable" } } };
+      return hostRefused();
     }
   },
 
@@ -182,10 +214,14 @@ export const bridge = {
     return state.hostContext.toolInfo?.tool.name ?? (state.entrypoint ? "open_decisions" : "");
   },
 
-  /** The card's title as the server declares it, else the opening tool's title; empty when the host already shows it.
-   * ChatGPT is recognised by its `window.openai` extras. */
+  /** ChatGPT is recognised by its `window.openai` extras. */
+  isChatGPT(): boolean {
+    return !!window.openai;
+  },
+
+  /** The card's title as the server declares it, else the opening tool's title; empty when the host already shows it. */
   title(): string {
-    if (hostShowsTitle(state.hostContext, state.entrypoint, !!window.openai)) return "";
+    if (hostShowsTitle(state.hostContext, state.entrypoint, bridge.isChatGPT())) return "";
     return cardMeta(state.toolResult).title || (state.hostContext.toolInfo?.tool.title ?? "");
   },
 

@@ -6,6 +6,7 @@ use super::okf::{self, Status};
 use super::*;
 use serde_yaml::Value as Yaml;
 use sqlx::{Postgres, Transaction};
+use std::sync::Arc;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -26,6 +27,65 @@ fn text(value: String) -> Yaml {
     Yaml::String(value)
 }
 
+/// Where a decision was made: in Studio, on an MCP Apps card in the person's agent host, or by
+/// System vocabulary. Migration 0099's CHECK and the web `Receipt.channel` spell the same values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Channel {
+    Studio,
+    McpApp,
+    System,
+}
+
+impl Channel {
+    #[cfg(test)]
+    pub(crate) const ALL: [Channel; 3] = [Channel::Studio, Channel::McpApp, Channel::System];
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Channel::Studio => "studio",
+            Channel::McpApp => "mcp-app",
+            Channel::System => "system",
+        }
+    }
+}
+
+/// The frontmatter keys only a decision writes. Importing text strips all of them
+/// (`studio::document_file`), and an agent's publication all but `status`
+/// (`strip_decision`), so neither can carry an approval or its channel.
+pub(crate) const LIFECYCLE_KEYS: [&str; 11] = [
+    "status",
+    "decided_by",
+    "decided_at",
+    "decided_revision",
+    "decided_via",
+    "retired_by",
+    "retired_at",
+    "retired_revision",
+    "superseded_by",
+    "superseded_at",
+    "decision_note",
+];
+
+/// Drops what only a decision writes from a document's `supabuild` block. `keep_status`
+/// keeps `status` for a path that already lets only `proposed` through. Says whether
+/// anything was dropped.
+pub(crate) fn strip_lifecycle(metadata: &mut serde_yaml::Mapping, keep_status: bool) -> bool {
+    let Some(Yaml::Mapping(extension)) = metadata.get_mut(okf::EXTENSION) else {
+        return false;
+    };
+    let mut stripped = false;
+    for key in LIFECYCLE_KEYS
+        .iter()
+        .filter(|key| !keep_status || **key != "status")
+    {
+        stripped |= extension.remove(*key).is_some();
+    }
+    stripped
+}
+
+/// The longest decision rationale, in UTF-8 bytes.
+pub(crate) const RATIONALE_MAX_BYTES: usize = 4000;
+
 /// Accept or reject one proposal at the reviewed head, inside the caller's transaction.
 /// Accepting supersedes every accepted record the proposal names in `supersedes`.
 #[allow(clippy::too_many_arguments)]
@@ -38,6 +98,7 @@ pub(crate) async fn decide_tx(
     thread: Option<Uuid>,
     operation: &str,
     input: Decide,
+    channel: Channel,
 ) -> AppResult<Value> {
     if state.authz.external_grant_id().is_some() {
         return Err(AppError::Forbidden);
@@ -48,11 +109,12 @@ pub(crate) async fn decide_tx(
         "retire" => Status::Retired,
         _ => return Err(invalid("Decide with accept, reject or retire.")),
     };
-    if input.rationale.len() > 4000 || input.rationale.chars().any(|c| c.is_control() && c != '\n')
+    if input.rationale.len() > RATIONALE_MAX_BYTES
+        || input.rationale.chars().any(|c| c.is_control() && c != '\n')
     {
-        return Err(invalid(
-            "Keep the decision rationale under 4000 characters.",
-        ));
+        return Err(invalid(&format!(
+            "Keep the decision rationale under {RATIONALE_MAX_BYTES} bytes."
+        )));
     }
     state
         .authz
@@ -114,11 +176,16 @@ pub(crate) async fn decide_tx(
             ("decided_by", text(actor.to_string())),
             ("decided_at", text(decided_at.clone())),
             ("decided_revision", text(input.revision.to_string())),
+            ("decided_via", text(channel.as_str().into())),
         ]
     };
     if !input.rationale.trim().is_empty() {
         fields.push(("decision_note", text(input.rationale.trim().to_owned())));
     }
+    debug_assert!(
+        fields.iter().all(|(key, _)| LIFECYCLE_KEYS.contains(key)),
+        "an import must strip every key a decision writes"
+    );
     let content = okf::with_lifecycle(&node.content, status, &fields).map_err(invalid)?;
     let mut upserts = vec![(node.id, node.path.clone(), content)];
     let mut superseded = Vec::new();
@@ -159,10 +226,10 @@ pub(crate) async fn decide_tx(
     )
     .await?;
     let previous: Option<Uuid> = superseded.first().copied();
-    sqlx::query("INSERT INTO knowledge_file_acceptances(id,project_id,thread_id,file_id,revision,previous_revision,applicability,actor_id,operation_id,action,result_revision,rationale,superseded) VALUES($1,$2,$3,$4,$5,NULL,$6,$7,$8,$9,$10,$11,$12)")
+    sqlx::query("INSERT INTO knowledge_file_acceptances(id,project_id,thread_id,file_id,revision,previous_revision,applicability,actor_id,operation_id,action,result_revision,rationale,superseded,channel) VALUES($1,$2,$3,$4,$5,NULL,$6,$7,$8,$9,$10,$11,$12,$13)")
         .bind(Uuid::new_v4()).bind(project).bind(thread).bind(input.file_id).bind(input.revision)
         .bind(&applicability).bind(actor).bind(operation).bind(&input.action).bind(result)
-        .bind(input.rationale.trim()).bind(json!(superseded)).execute(&mut **tx).await?;
+        .bind(input.rationale.trim()).bind(json!(superseded)).bind(channel.as_str()).execute(&mut **tx).await?;
     if let Some(thread) = thread {
         sqlx::query("DELETE FROM knowledge_file_proposals WHERE thread_id=$1 AND file_id=$2")
             .bind(thread)
@@ -173,6 +240,67 @@ pub(crate) async fn decide_tx(
     Ok(
         json!({"fileId":input.file_id,"action":input.action,"reviewedRevision":input.revision,"revision":result,"superseded":superseded,"supersedes":previous,"replayed":false}),
     )
+}
+
+/// Acceptance is the member's own human authority, never the grant's: decide on their
+/// unscoped policy, and only when they hold approve and are present.
+pub(crate) async fn member_approval(
+    state: &AppState,
+    grant: &Grant,
+) -> AppResult<Option<AppState>> {
+    let member = AppState {
+        authz: Arc::new(crate::authz::Authorization::new(state.pool.clone()).await?),
+        ..state.clone()
+    };
+    match member
+        .authz
+        .check(grant.actor_id, grant.org_id, grant.project_id, "approve")
+        .await
+    {
+        Ok(()) => Ok(Some(member)),
+        Err(AppError::Forbidden | AppError::NotFound) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// A member decides one proposal from their agent host, with their own approve authority.
+pub(crate) async fn decide_as_member(
+    state: &AppState,
+    grant: &Grant,
+    operation: &str,
+    input: Decide,
+    channel: Channel,
+) -> AppResult<Value> {
+    let member = member_approval(state, grant)
+        .await?
+        .ok_or(AppError::Forbidden)?;
+    decide_approved(&member, grant, operation, input, channel).await
+}
+
+/// One decision in its own transaction by a member whose approve authority
+/// [`member_approval`] confirmed; `member` is the state it returned.
+pub(crate) async fn decide_approved(
+    member: &AppState,
+    grant: &Grant,
+    operation: &str,
+    input: Decide,
+    channel: Channel,
+) -> AppResult<Value> {
+    let mut tx = member.pool.begin().await?;
+    let result = decide_tx(
+        member,
+        &mut tx,
+        grant.actor_id,
+        grant.org_id,
+        grant.project_id,
+        None,
+        operation,
+        input,
+        channel,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(result)
 }
 
 /// The principal on automatic vocabulary receipts. It cannot sign in.
@@ -232,10 +360,10 @@ pub(crate) async fn system_accept_tx(
     }
     let reviewed = expected.unwrap_or(result);
     for (file, action, applicability) in receipts {
-        sqlx::query("INSERT INTO knowledge_file_acceptances(id,project_id,thread_id,file_id,revision,previous_revision,applicability,actor_id,operation_id,action,result_revision,rationale,superseded) VALUES($1,$2,NULL,$3,$4,$5,$6,$7,$8,$9,$10,$11,'[]')")
+        sqlx::query("INSERT INTO knowledge_file_acceptances(id,project_id,thread_id,file_id,revision,previous_revision,applicability,actor_id,operation_id,action,result_revision,rationale,superseded,channel) VALUES($1,$2,NULL,$3,$4,$5,$6,$7,$8,$9,$10,$11,'[]',$12)")
             .bind(Uuid::new_v4()).bind(project).bind(file).bind(reviewed).bind(expected)
             .bind(&applicability).bind(SYSTEM_VOCABULARY).bind(format!("{operation}:{file}"))
-            .bind(action).bind(result).bind(note).execute(&mut **tx).await?;
+            .bind(action).bind(result).bind(note).bind(Channel::System.as_str()).execute(&mut **tx).await?;
     }
     Ok(result)
 }
@@ -277,6 +405,7 @@ pub(crate) async fn accept(
         Some(thread),
         operation,
         input,
+        Channel::Studio,
     )
     .await?;
     Ok(())
@@ -323,9 +452,9 @@ pub(crate) async fn current(
 
 /// Authority receipts for one file, newest first.
 pub(crate) async fn receipts(state: &AppState, project: Uuid, file: Uuid) -> AppResult<Value> {
-    let rows = sqlx::query("SELECT a.id,a.action,a.revision,a.result_revision,a.rationale,a.superseded,a.accepted_at,a.actor_id,u.name FROM knowledge_file_acceptances a JOIN users u ON u.id=a.actor_id WHERE a.project_id=$1 AND (a.file_id=$2 OR a.superseded ? $2::text) ORDER BY a.accepted_at DESC LIMIT 50")
+    let rows = sqlx::query("SELECT a.id,a.action,a.revision,a.result_revision,a.rationale,a.superseded,a.accepted_at,a.actor_id,a.channel,u.name FROM knowledge_file_acceptances a JOIN users u ON u.id=a.actor_id WHERE a.project_id=$1 AND (a.file_id=$2 OR a.superseded ? $2::text) ORDER BY a.accepted_at DESC LIMIT 50")
         .bind(project).bind(file).fetch_all(&state.pool).await?;
-    Ok(json!(rows.iter().map(|r| json!({"id":r.get::<Uuid,_>("id"),"action":r.get::<String,_>("action"),"reviewedRevision":r.get::<Uuid,_>("revision"),"revision":r.get::<Option<Uuid>,_>("result_revision"),"rationale":r.get::<String,_>("rationale"),"superseded":r.get::<Value,_>("superseded"),"at":r.get::<chrono::DateTime<chrono::Utc>,_>("accepted_at"),"actorId":r.get::<Uuid,_>("actor_id"),"actor":r.get::<String,_>("name")})).collect::<Vec<_>>()))
+    Ok(json!(rows.iter().map(|r| json!({"id":r.get::<Uuid,_>("id"),"action":r.get::<String,_>("action"),"reviewedRevision":r.get::<Uuid,_>("revision"),"revision":r.get::<Option<Uuid>,_>("result_revision"),"rationale":r.get::<String,_>("rationale"),"superseded":r.get::<Value,_>("superseded"),"at":r.get::<chrono::DateTime<chrono::Utc>,_>("accepted_at"),"actorId":r.get::<Uuid,_>("actor_id"),"actor":r.get::<String,_>("name"),"channel":r.get::<Option<String>,_>("channel")})).collect::<Vec<_>>()))
 }
 
 #[derive(Deserialize)]

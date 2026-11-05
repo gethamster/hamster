@@ -311,6 +311,23 @@ fn lifecycle_guard(base: &[(Uuid, String, String, ObjectRef)], files: &[File]) -
     Ok(())
 }
 
+/// An agent's new or changed file never carries what only a decision writes: those keys
+/// are dropped, so a proposal can't claim who decided it or through which channel. Its
+/// `status` stays for `lifecycle_guard`, which lets only `proposed` through.
+fn strip_decision(base: &[(Uuid, String, String, ObjectRef)], mut file: File) -> AppResult<File> {
+    if base.iter().any(|b| b.0 == file.id && b.2 == file.content) {
+        return Ok(file);
+    }
+    // `validate` refuses a file without frontmatter.
+    let Ok((mut metadata, body)) = okf::split(&file.content) else {
+        return Ok(file);
+    };
+    if acceptance::strip_lifecycle(&mut metadata, true) {
+        file.content = okf::compose(&metadata, &body).map_err(invalid)?;
+    }
+    Ok(file)
+}
+
 /// Called only after the owning external-agent boundary admits and guards the grant.
 pub async fn execute(
     state: &AppState,
@@ -746,7 +763,10 @@ async fn publish(
         input.changed,
         input.removed,
         head.is_some(),
-    )?;
+    )?
+    .into_iter()
+    .map(|file| strip_decision(&base, file))
+    .collect::<AppResult<Vec<_>>>()?;
     validate(&proposed_set)?;
     authorize_changes(state, grant, &base, &proposed_set).await?;
     lifecycle_guard(&base, &proposed_set)?;

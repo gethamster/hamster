@@ -5,7 +5,7 @@ import { Capture } from "./cards/Capture";
 import { Decision } from "./cards/Decision";
 import { Decisions } from "./cards/Decisions";
 import { Guidance } from "./cards/Guidance";
-import { CardFrame, ErrorState, Skeleton } from "./cards/shared";
+import { Actions, CardFrame, Empty, ErrorState, Skeleton, studioAction } from "./cards/shared";
 import { Thread, Threads } from "./cards/Thread";
 
 function mainStudioUrl(card: Card): string {
@@ -22,6 +22,7 @@ function Content({ card, full }: { card: Card; full: boolean }) {
     case "threads": return <Threads card={card} full={full} />;
     case "guidance": return <Guidance card={card} full={full} />;
     case "error": return <CardFrame full={full}><ErrorState card={card} /></CardFrame>;
+    case "cancelled": return <CardFrame full={full} studioUrl={card.studioUrl}><Empty message={card.message} />{!full && <Actions actions={[studioAction(card.studioUrl)]} />}</CardFrame>;
     case "loading": return <CardFrame full={full}><Skeleton lines={full ? 4 : 2} /></CardFrame>;
   }
 }
@@ -41,5 +42,5 @@ export function View() {
   useEffect(() => { bridge.setOpenInAppUrl(studioUrl); }, [studioUrl]);
   useEffect(() => { if (context !== null) void bridge.updateModelContext(context); }, [context]);
 
-  return <Content card={card} full={isFullLayout(state.hostContext, state.entrypoint)} />;
+  return <Content card={card} full={isFullLayout(state.hostContext, state.entrypoint, bridge.isChatGPT())} />;
 }

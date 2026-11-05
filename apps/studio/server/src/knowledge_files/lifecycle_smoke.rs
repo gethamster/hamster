@@ -73,6 +73,7 @@ impl World {
                 action: action.into(),
                 rationale: format!("{action} after review"),
             },
+            acceptance::Channel::Studio,
         )
         .await?;
         tx.commit().await?;
@@ -230,12 +231,10 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .agent(&w.a, "knowledge.get", json!({"id":decision}))
         .await?;
     assert_eq!(decided["document"]["standing"], "accepted");
-    assert!(
-        decided["document"]["content"]
-            .as_str()
-            .unwrap()
-            .contains(&format!("decided_revision: {r1}"))
-    );
+    let content = decided["document"]["content"].as_str().unwrap();
+    assert!(content.contains(&format!("decided_revision: {r1}")));
+    let via = format!("decided_via: {}", acceptance::Channel::Studio.as_str());
+    assert!(content.contains(&via), "{content}");
 
     // Accepted bytes are immutable to agents, including removal.
     let (_, current) = w.files().await?;
@@ -356,6 +355,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             action: "accept".into(),
             rationale: String::new(),
         },
+        acceptance::Channel::Studio,
     )
     .await;
     tx.rollback().await?;
@@ -373,6 +373,14 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(old["document"]["status"], "superseded");
     let receipts = acceptance::receipts(&w.state, project, decision).await?;
     assert_eq!(receipts.as_array().unwrap().len(), 2, "{receipts}");
+    assert!(
+        receipts
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|receipt| receipt["channel"] == acceptance::Channel::Studio.as_str()),
+        "{receipts}"
+    );
     let after = w
         .agent(&w.b, "knowledge.context", json!({"request":request}))
         .await?;
@@ -552,6 +560,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             .is_err()
     );
     human_creation(&w).await?;
+    agents_cannot_plant_a_decision(&w).await?;
     println!(
         "LIFECYCLE_PROOF {}",
         json!({"decision":decision,"replacement":replacement,"control":control,"binding":binding})
@@ -619,6 +628,7 @@ async fn provenance(w: &World) -> anyhow::Result<()> {
     let receipt = &read["receipts"][0];
     assert_eq!(receipt["action"], "accept");
     assert_eq!(receipt["actor"], "Person A");
+    assert_eq!(receipt["channel"], acceptance::Channel::Studio.as_str());
     assert_eq!(receipt["rationale"], "accept after review");
     assert!(receipt["at"].is_string(), "{receipt}");
     assert!(receipt.get("actorId").is_none(), "{receipt}");
@@ -667,6 +677,28 @@ async fn provenance(w: &World) -> anyhow::Result<()> {
         2,
         "Studio's page keeps the replacement: {ledger}"
     );
+    Ok(())
+}
+
+/// An agent's publication can't carry what only a decision writes, on either agent path:
+/// the keys are dropped, the proposal stays a proposal, and a retry still finds its document.
+async fn agents_cannot_plant_a_decision(w: &World) -> anyhow::Result<()> {
+    let planted = "  status: proposed\n  decided_via: mcp-app\n  decided_by: forged\n  decision_note: forged\n";
+    let published = Uuid::new_v4();
+    w.publish(&w.a, "plant-publish", vec![json!({"id":published,"path":"decisions/planted.md","content":okf("Decision","Planted by publish",planted,"x")})]).await?;
+    let create = json!({"operationId":"plant-create","path":"decisions/planted-create.md","content":okf("Decision","Planted by create",planted,"y")});
+    let created = w.agent(&w.a, "knowledge.create", create.clone()).await?;
+    let retried = w.agent(&w.a, "knowledge.create", create).await?;
+    assert_eq!(retried, created, "a retry finds its own document");
+    for id in [json!(published), created["documentId"].clone()] {
+        let read = w.agent(&w.a, "knowledge.get", json!({"id":id})).await?;
+        assert_eq!(read["document"]["standing"], "proposed", "{read}");
+        let content = read["document"]["content"].as_str().unwrap();
+        assert!(
+            !content.contains("decided_") && !content.contains("decision_note"),
+            "{content}"
+        );
+    }
     Ok(())
 }
 
@@ -1049,6 +1081,7 @@ async fn linked_document_permissions(
             action: "accept".into(),
             rationale: String::new(),
         },
+        acceptance::Channel::Studio,
     )
     .await;
     assert!(matches!(decision, Err(AppError::Forbidden)), "{decision:?}");
@@ -1430,6 +1463,7 @@ async fn learning_loop(w: &World, relevant_scope: Uuid) -> anyhow::Result<()> {
             action: "retire".into(),
             rationale: String::new(),
         },
+        acceptance::Channel::Studio,
     )
     .await;
     tx.rollback().await?;
