@@ -4,11 +4,12 @@ import { markdownDocument } from "./markdown.mjs";
 import "./markdown-view.css";
 import "./artifact-view.css";
 
-function scrollToFragment(href: string) {
+// Every message renders GFM footnotes with the same ids, so look only inside this link's document.
+function scrollToFragment(link: HTMLAnchorElement, href: string) {
   const fragment = href.slice(1);
   let id = fragment;
   try { id = decodeURIComponent(fragment); } catch { /* a malformed escape is looked up as written */ }
-  document.getElementById(id)?.scrollIntoView();
+  link.closest(".markdown-view")?.querySelector(`#${CSS.escape(id)}`)?.scrollIntoView();
 }
 
 // Headings shift down one level: the surrounding panel owns the page's h1.
@@ -23,7 +24,7 @@ const components: Components = {
   a: ({ node: _, href, children, ...props }) => !href
     ? <span>{children}</span>
     : href.startsWith("#")
-      ? <a {...props} href={href} onClick={event => { event.preventDefault(); scrollToFragment(href); }}>{children}</a>
+      ? <a {...props} href={href} onClick={event => { event.preventDefault(); scrollToFragment(event.currentTarget, href); }}>{children}</a>
       : <a {...props} href={href} target="_blank" rel="noreferrer noopener">{children}</a>,
   table: ({ node: _, ...props }) => <div className="markdown-table"><table {...props} /></div>,
 };
