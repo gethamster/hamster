@@ -8,14 +8,35 @@ use std::sync::{Arc, Mutex};
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL; run alone, no live model"]
 async fn postgres_private_chief_asks_a_teammate_over_mcp() -> anyhow::Result<()> {
+    run(Hears::StudioWebhook).await
+}
+
+// The same flow when Charlie's bot is OpenAI's Dots (or ChatGPT): it subscribes itself with
+// `events/subscribe` instead of a webhook set in Studio, with that call's default 24-hour TTL.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone, no live model"]
+async fn postgres_private_chief_asks_a_self_subscribing_teammate() -> anyhow::Result<()> {
+    run(Hears::ClientSubscription).await
+}
+
+/// How Charlie's bot hears about System events.
+#[derive(Clone, Copy)]
+enum Hears {
+    /// A webhook set in Studio settings (a Grok routine, a Cursor automation).
+    StudioWebhook,
+    /// The client's own `events/subscribe` (Dots, ChatGPT).
+    ClientSubscription,
+}
+
+async fn run(hears: Hears) -> anyhow::Result<()> {
     let _identity = crate::identity_fixture::Fixture::start().await?;
     let scratch = studio_db::test_util::TestSchema::create("outreach_mcp", 8).await?;
-    let result = exercise(scratch.pool().clone()).await;
+    let result = exercise(scratch.pool().clone(), hears).await;
     scratch.drop().await?;
     result
 }
 
-async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
+async fn exercise(pool: sqlx::PgPool, hears: Hears) -> anyhow::Result<()> {
     use axum::{
         Json, Router,
         http::{HeaderMap, StatusCode},
@@ -124,11 +145,20 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .is_err()
     );
     // Bob connects Grok to the project; now Chief can ask him too.
+    let bob_connection = Uuid::new_v4();
     sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'fixture','Grok','fixture-hash-bob',now()+interval '1 hour')")
-        .bind(Uuid::new_v4()).bind(bob).bind(org).bind(project).execute(&pool).await?;
-    // Charlie's bot gets Studio updates for every ask; Bob's does not.
-    sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin) VALUES($1,$2,'discovery.updated','{}','https://example.com/hook','whsec_fixture','studio')")
-        .bind(format!("sub_{}", Uuid::new_v4().simple())).bind(charlie_connection).execute(&pool).await?;
+        .bind(bob_connection).bind(bob).bind(org).bind(project).execute(&pool).await?;
+    // Charlie's bot gets Studio updates for every ask, by Studio webhook or by its own
+    // subscription (as events/subscribe stores it). Bob's own subscription covers only one of
+    // his own asks, which alerts nobody about Alice's.
+    let (origin, expiry) = match hears {
+        Hears::StudioWebhook => ("studio", None),
+        Hears::ClientSubscription => ("client", Some(Utc::now() + chrono::Duration::hours(24))),
+    };
+    sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,expires_at) VALUES($1,$2,'discovery.updated','{}','https://example.com/hook','whsec_fixture',$3,$4)")
+        .bind(format!("sub_{}", Uuid::new_v4().simple())).bind(charlie_connection).bind(origin).bind(expiry).execute(&pool).await?;
+    sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,expires_at) VALUES($1,$2,'discovery.updated',$3,'https://example.com/bob','whsec_fixture','client',now()+interval '24 hours')")
+        .bind(format!("sub_{}", Uuid::new_v4().simple())).bind(bob_connection).bind(json!({"invocationId":Uuid::new_v4()})).execute(&pool).await?;
     let args = prepare(charlie);
     let prepared = execute(&state, &context, "outreach.prepare", args.clone())
         .await
