@@ -14,7 +14,7 @@ use axum::{
     Router,
     body::Body,
     extract::{Path, RawQuery, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -269,11 +269,29 @@ async fn root(
 async fn nested(
     State(state): State<AppState>,
     user: CurrentUser,
-    Path((id, port, rest)): Path<(Uuid, i64, String)>,
+    Path((id, port, _)): Path<(Uuid, i64, String)>,
+    uri: Uri,
     RawQuery(query): RawQuery,
     headers: HeaderMap,
 ) -> Response {
-    relay(&state, &user, id, port, &rest, query, &headers).await
+    relay(
+        &state,
+        &user,
+        id,
+        port,
+        raw_rest(uri.path()),
+        query,
+        &headers,
+    )
+    .await
+}
+
+/// The app part of a preview path as the browser sent it, still percent-encoded.
+/// The decoded route parameter would turn `%20` into a refused space and `%3F`
+/// into a query, so the app would not get the path it asked for.
+fn raw_rest(path: &str) -> &str {
+    // "", api, v1, threads, {id}, previews, {port}, rest
+    path.splitn(8, '/').nth(7).unwrap_or_default()
 }
 
 /// The app path the agent fetches: a path and query, never an authority.
@@ -291,9 +309,21 @@ pub(crate) fn target(rest: &str, query: Option<&str>) -> Option<String> {
 }
 
 /// Keeps an app redirect inside its preview; any other redirect target is dropped.
+/// The result is resolved the way a browser resolves it, so `..` or `%2e%2e`
+/// segments cannot climb out of the preview path into the rest of Studio.
 pub(crate) fn location(thread: Uuid, port: i64, value: &str) -> Option<String> {
-    (value.starts_with('/') && !value.starts_with("//") && !value.contains('\\'))
-        .then(|| format!("{}{}", path(thread, port).trim_end_matches('/'), value))
+    if !value.starts_with('/') || value.starts_with("//") || value.contains('\\') {
+        return None;
+    }
+    let preview = path(thread, port);
+    let base = url::Url::parse("http://studio.invalid/").ok()?;
+    let resolved = base
+        .join(&format!("{}{value}", preview.trim_end_matches('/')))
+        .ok()?;
+    let inside = resolved.host_str() == Some("studio.invalid")
+        && (resolved.path().starts_with(&preview)
+            || resolved.path() == preview.trim_end_matches('/'));
+    inside.then(|| resolved[url::Position::BeforePath..].to_string())
 }
 
 /// Who may open which preview. Errors read as "stopped" so a non-member learns nothing.
@@ -480,6 +510,26 @@ mod tests {
         );
         assert_eq!(location(thread, 3000, "https://evil.example/"), None);
         assert_eq!(location(thread, 3000, "//evil.example/"), None);
+        for climb in [
+            "/../../../../../../settings",
+            "/..",
+            "/%2e%2e/%2e%2e/4000/",
+            "/a/../../3001/",
+        ] {
+            assert_eq!(location(thread, 3000, climb), None, "{climb}");
+        }
+        assert_eq!(
+            location(thread, 3000, "/a/../b").as_deref(),
+            Some("/api/v1/threads/00000000-0000-0000-0000-000000000000/previews/3000/b")
+        );
+        let prefix = "/api/v1/threads/00000000-0000-0000-0000-000000000000/previews/3000/";
+        assert_eq!(raw_rest(prefix), "");
+        assert_eq!(raw_rest(&format!("{prefix}my%20file.png")), "my%20file.png");
+        assert_eq!(raw_rest(&format!("{prefix}a%3Fb/%2F%2Fc")), "a%3Fb/%2F%2Fc");
+        assert_eq!(
+            target(raw_rest(&format!("{prefix}caf%C3%A9")), None).as_deref(),
+            Some("/caf%C3%A9")
+        );
     }
 
     #[test]
