@@ -1492,7 +1492,10 @@ impl Owner {
                     return false;
                 }
                 // One probe: each opens a placement connection, which access rate-limits.
-                if boot::healthy(&self.http, record.port, Duration::ZERO).await.is_ok() {
+                if boot::healthy(&self.http, record.port, Duration::ZERO)
+                    .await
+                    .is_ok()
+                {
                     self.starting_since.remove(key);
                     self.unanswered.remove(key);
                     return true;
