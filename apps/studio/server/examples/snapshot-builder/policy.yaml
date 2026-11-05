@@ -41,6 +41,7 @@ network_policies:
       - { host: deb.debian.org, port: 443, protocol: tcp, tls: skip }
       - { host: archive.ubuntu.com, port: 80, protocol: tcp, tls: skip }
       - { host: security.ubuntu.com, port: 80, protocol: tcp, tls: skip }
+      - { host: ports.ubuntu.com, port: 80, protocol: tcp, tls: skip }
       - { host: dl-cdn.alpinelinux.org, port: 443, protocol: tcp, tls: skip }
       # Rust: rustup and cargo
       - { host: sh.rustup.rs, port: 443, protocol: tcp, tls: skip }
