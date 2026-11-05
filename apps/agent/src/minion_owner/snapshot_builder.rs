@@ -56,6 +56,10 @@ const POLL: Duration = Duration::from_secs(20);
 const BUILD_TIMEOUT: Duration = Duration::from_secs(45 * 60);
 /// The largest image archive the owner downloads; access refuses more.
 const MAX_ARCHIVE: u64 = 24 * 1024 * 1024 * 1024;
+/// Tries to download the image archive before the build fails.
+const DOWNLOAD_ATTEMPTS: u32 = 3;
+/// The pause between download tries.
+const DOWNLOAD_BACKOFF: Duration = Duration::from_secs(5);
 /// How often a failed build sandbox placement is retried.
 const PLACEMENT_RETRIES: u32 = 8;
 /// The build log tail recorded with a failed build.
@@ -1316,11 +1320,26 @@ impl Session<'_> {
     }
 
     /// Copies the build sandbox's image archive to the owner's scratch directory.
+    /// A broken exec stream restarts the copy from the start; the file never
+    /// outlives a failed download.
     async fn download(&self, project: Uuid) -> Result<PathBuf> {
         let scratch = &self.builder.scratch;
         tokio::fs::create_dir_all(scratch).await?;
         let path = scratch.join(format!("{}.tar", project.simple()));
-        let mut file = std::fs::File::create(&path)?;
+        download_with_retry(
+            &path,
+            DOWNLOAD_ATTEMPTS,
+            DOWNLOAD_BACKOFF,
+            || self.remaining(),
+            |path| self.fetch_archive(path),
+        )
+        .await?;
+        Ok(path)
+    }
+
+    /// One attempt: streams the image archive into a fresh `path`.
+    async fn fetch_archive(&self, path: PathBuf) -> Result<()> {
+        let mut file = std::fs::File::create(path)?;
         let run = self
             .builder
             .placement
@@ -1340,8 +1359,47 @@ impl Session<'_> {
             "reading the image archive failed: {}",
             String::from_utf8_lossy(&run.stderr)
         );
-        Ok(path)
+        Ok(())
     }
+}
+
+/// Runs `attempt` (which writes `path` from the start) up to `attempts` times,
+/// pausing `backoff` between tries while `remaining` still allows it. Removes
+/// `path` when the last attempt fails, so a partial archive never stays on disk.
+async fn download_with_retry<F, Fut>(
+    path: &std::path::Path,
+    attempts: u32,
+    backoff: Duration,
+    remaining: impl Fn() -> Result<Duration>,
+    mut attempt: F,
+) -> Result<()>
+where
+    F: FnMut(PathBuf) -> Fut,
+    Fut: std::future::Future<Output = Result<()>>,
+{
+    let mut tried = 0;
+    let result = loop {
+        tried += 1;
+        let error = match attempt(path.to_owned()).await {
+            Ok(()) => break Ok(()),
+            Err(error) => error,
+        };
+        let can_retry = tried < attempts && remaining().is_ok_and(|left| left > backoff);
+        journal(json!({
+            "event": "archive_download_failed",
+            "attempt": tried,
+            "retrying": can_retry,
+            "error": format!("{error:#}"),
+        }));
+        if !can_retry {
+            break Err(error);
+        }
+        tokio::time::sleep(backoff).await;
+    };
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(path).await;
+    }
+    result
 }
 
 #[path = "snapshot_bundles.rs"]
@@ -1574,5 +1632,87 @@ mod tests {
         assert_eq!(shared["runtime"], "standard");
         assert!(shared.get("claimedAt").is_none());
         assert_eq!(record["claimedAt"], "2026-01-01T00:00:00Z");
+    }
+
+    #[tokio::test]
+    async fn a_download_that_fails_once_is_retried_from_the_start() {
+        let dir = std::env::temp_dir().join(format!("sv-dl-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.tar");
+        let calls = Mutex::new(0);
+        download_with_retry(
+            &path,
+            3,
+            Duration::from_millis(1),
+            || Ok(Duration::from_secs(60)),
+            |path| {
+                let call = {
+                    let mut calls = calls.lock().unwrap();
+                    *calls += 1;
+                    *calls
+                };
+                async move {
+                    if call == 1 {
+                        std::fs::write(&path, b"partial-and-longer")?;
+                        bail!("stream broke");
+                    }
+                    std::fs::write(&path, b"whole")?;
+                    Ok(())
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(*calls.lock().unwrap(), 2);
+        assert_eq!(std::fs::read(&path).unwrap(), b"whole");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_download_that_always_fails_removes_the_partial_file() {
+        let dir = std::env::temp_dir().join(format!("sv-dl-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("b.tar");
+        let calls = Mutex::new(0);
+        let result = download_with_retry(
+            &path,
+            3,
+            Duration::from_millis(1),
+            || Ok(Duration::from_secs(60)),
+            |path| {
+                *calls.lock().unwrap() += 1;
+                async move {
+                    std::fs::write(&path, b"partial")?;
+                    bail!("stream broke")
+                }
+            },
+        )
+        .await;
+        assert!(format!("{:#}", result.unwrap_err()).contains("stream broke"));
+        assert_eq!(*calls.lock().unwrap(), 3);
+        assert!(!path.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_download_stops_retrying_when_the_deadline_is_near() {
+        let dir = std::env::temp_dir().join(format!("sv-dl-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("c.tar");
+        let calls = Mutex::new(0);
+        let result = download_with_retry(
+            &path,
+            3,
+            Duration::from_secs(5),
+            || Ok(Duration::from_secs(1)),
+            |_| {
+                *calls.lock().unwrap() += 1;
+                async { bail!("stream broke") }
+            },
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(*calls.lock().unwrap(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
