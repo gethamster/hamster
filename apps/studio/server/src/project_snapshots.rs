@@ -535,20 +535,15 @@ pub(crate) fn absent_runtime(runtime: &str) -> String {
 
 /// Builds requested for a runtime the owner does not report (the installation
 /// has no such runtime, or it serves no snapshots) would wait forever: they
-/// end like a project without a recipe. A record with no current snapshot is
-/// removed; one with a snapshot keeps it and shows why nothing was built.
+/// fail and show why nothing was built. A record is never removed here, so a
+/// member's request stays visible even when the owner's report briefly lacks
+/// a runtime; the member can request it again.
 async fn settle_absent(pool: &sqlx::PgPool, reported: &[&'static str]) -> AppResult<()> {
     let absent: Vec<&str> = ["standard", "docker"]
         .into_iter()
         .filter(|runtime| !reported.contains(runtime))
         .collect();
     for runtime in absent {
-        sqlx::query(
-            "DELETE FROM project_snapshots WHERE runtime=$1 AND build_status='requested' AND current_image IS NULL",
-        )
-        .bind(runtime)
-        .execute(pool)
-        .await?;
         sqlx::query(
             "UPDATE project_snapshots SET build_status='failed',build_log_tail=$2,build_finished_at=now(),updated_at=now()
              WHERE runtime=$1 AND build_status='requested'",

@@ -24,10 +24,16 @@ use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::path::Path;
 
 /// The largest thread image (the sum of its blobs) access serves.
 const MAX_IMAGE: u64 = 16 * 1024 * 1024 * 1024;
+/// The thread image archives access streams at once; each holds a registry
+/// download for minutes. Another request is refused as busy (the owner retries).
+const CONCURRENT: usize = 2;
+static SERVING: std::sync::LazyLock<tokio::sync::Semaphore> =
+    std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(CONCURRENT));
+/// The longest access waits for a registry response or the next chunk of a blob.
+const IDLE: std::time::Duration = std::time::Duration::from_secs(60);
 /// The largest manifest or index access reads.
 const MAX_DOCUMENT: usize = 4 * 1024 * 1024;
 const ACCEPT: &str = "application/vnd.oci.image.index.v1+json, \
@@ -95,6 +101,7 @@ impl Registry {
                 &format!("{}/v2/{}/manifests/{digest}", self.base, self.name),
             )
             .header(reqwest::header::ACCEPT, ACCEPT)
+            .timeout(IDLE)
             .send()
             .await?;
         ensure!(
@@ -127,38 +134,23 @@ impl Registry {
         })
     }
 
-    /// Downloads blob `digest` of `size` bytes to `path`, checked against both.
-    async fn download(&self, digest: &str, size: u64, path: &Path) -> Result<()> {
-        use tokio::io::AsyncWriteExt;
-        let response = self
+    /// The registry's response for blob `digest` (its body not yet read).
+    async fn blob_response(&self, digest: &str) -> Result<reqwest::Response> {
+        let request = self
             .request(
                 reqwest::Method::GET,
                 &format!("{}/v2/{}/blobs/{digest}", self.base, self.name),
             )
-            .send()
-            .await?;
+            .send();
+        let response = tokio::time::timeout(IDLE, request)
+            .await
+            .with_context(|| format!("the registry did not answer for {digest}"))??;
         ensure!(
             response.status().is_success(),
             "the registry returned {} for {digest}",
             response.status()
         );
-        let mut file = tokio::fs::File::create(path).await?;
-        let mut hasher = Sha256::new();
-        let mut read = 0u64;
-        let mut body = response.bytes_stream();
-        while let Some(chunk) = body.next().await {
-            let chunk = chunk?;
-            read += chunk.len() as u64;
-            ensure!(read <= size, "{digest} is larger than its descriptor");
-            hasher.update(&chunk);
-            file.write_all(&chunk).await?;
-        }
-        file.flush().await?;
-        ensure!(
-            read == size && format!("sha256:{:x}", hasher.finalize()) == digest,
-            "the registry's {digest} does not match its digest"
-        );
-        Ok(())
+        Ok(response)
     }
 
     /// The one image `pinned` names: a manifest, or an index of exactly one
@@ -203,48 +195,136 @@ pub(crate) async fn config_digest(auth: PushAuth, thread: &str) -> Option<String
     hex_of(&resolved.config.0).ok().map(str::to_owned)
 }
 
-/// Writes the archive: `oci-layout`, `index.json`, `manifest.json` and blobs.
-fn write_archive(path: &Path, blobs: &Path, resolved: &Resolved) -> Result<()> {
-    let mut builder = tar::Builder::new(std::fs::File::create(path)?);
-    let mut add = |name: &str, bytes: &[u8]| -> Result<()> {
-        let mut header = tar::Header::new_ustar();
-        header.set_size(bytes.len() as u64);
-        header.set_mode(0o644);
-        header.set_cksum();
-        builder.append_data(&mut header, name, bytes)?;
-        Ok(())
-    };
+/// One archive member: bytes access already holds, or a registry blob of a
+/// size its descriptor gives.
+enum Member {
+    Bytes(String, Vec<u8>),
+    Blob(String, u64),
+}
+
+impl Member {
+    fn size(&self) -> u64 {
+        match self {
+            Member::Bytes(_, bytes) => bytes.len() as u64,
+            Member::Blob(_, size) => *size,
+        }
+    }
+}
+
+fn blob_name(digest: &str) -> String {
+    format!("blobs/sha256/{}", &digest[7..])
+}
+
+/// The archive's members in order: `oci-layout`, `index.json`,
+/// `manifest.json`, the documents, then the config and layer blobs.
+fn members(resolved: &Resolved) -> Result<Vec<Member>> {
     let pinned = &resolved.documents[0];
-    add("oci-layout", br#"{"imageLayoutVersion":"1.0.0"}"#)?;
-    add(
-        "index.json",
-        &serde_json::to_vec(&json!({"schemaVersion": 2,
-            "mediaType": "application/vnd.oci.image.index.v1+json",
-            "manifests": [{"mediaType": pinned.media_type, "digest": pinned.digest,
-                           "size": pinned.bytes.len()}]}))?,
-    )?;
-    let blob = |digest: &str| format!("blobs/sha256/{}", &digest[7..]);
-    add(
-        "manifest.json",
-        &serde_json::to_vec(&json!([{
-            "Config": blob(&resolved.config.0),
-            "RepoTags": null,
-            "Layers": resolved.layers.iter().map(|(digest, _)| blob(digest)).collect::<Vec<_>>(),
-        }]))?,
-    )?;
+    let mut members = vec![
+        Member::Bytes(
+            "oci-layout".into(),
+            br#"{"imageLayoutVersion":"1.0.0"}"#.to_vec(),
+        ),
+        Member::Bytes(
+            "index.json".into(),
+            serde_json::to_vec(&json!({"schemaVersion": 2,
+                "mediaType": "application/vnd.oci.image.index.v1+json",
+                "manifests": [{"mediaType": pinned.media_type, "digest": pinned.digest,
+                               "size": pinned.bytes.len()}]}))?,
+        ),
+        Member::Bytes(
+            "manifest.json".into(),
+            serde_json::to_vec(&json!([{
+                "Config": blob_name(&resolved.config.0),
+                "RepoTags": null,
+                "Layers": resolved.layers.iter().map(|(digest, _)| blob_name(digest)).collect::<Vec<_>>(),
+            }]))?,
+        ),
+    ];
     for document in &resolved.documents {
-        add(&blob(&document.digest), &document.bytes)?;
+        members.push(Member::Bytes(
+            blob_name(&document.digest),
+            document.bytes.clone(),
+        ));
     }
-    for (digest, _) in std::iter::once(&resolved.config).chain(&resolved.layers) {
-        let file = std::fs::File::open(blobs.join(&digest[7..]))?;
-        let mut header = tar::Header::new_ustar();
-        header.set_size(file.metadata()?.len());
-        header.set_mode(0o644);
-        header.set_cksum();
-        builder.append_data(&mut header, blob(digest), file)?;
+    for (digest, size) in std::iter::once(&resolved.config).chain(&resolved.layers) {
+        members.push(Member::Blob(digest.clone(), *size));
     }
-    builder.into_inner()?.sync_all()?;
-    Ok(())
+    Ok(members)
+}
+
+/// The ustar header of a member.
+fn header(name: &str, size: u64) -> Result<bytes::Bytes> {
+    let mut header = tar::Header::new_ustar();
+    header.set_path(name)?;
+    header.set_size(size);
+    header.set_mode(0o644);
+    header.set_cksum();
+    Ok(bytes::Bytes::copy_from_slice(header.as_bytes()))
+}
+
+/// The zero bytes that end a member's data on a 512-byte block.
+fn padding(size: u64) -> bytes::Bytes {
+    bytes::Bytes::from(vec![0; ((512 - size % 512) % 512) as usize])
+}
+
+/// The archive's length: each member's header, data and padding, then the
+/// two zero blocks that end a tar archive.
+fn archive_length(members: &[Member]) -> u64 {
+    members
+        .iter()
+        .map(|member| 512 + member.size().div_ceil(512) * 512)
+        .sum::<u64>()
+        + 1024
+}
+
+/// The archive as a stream: documents from memory and each blob straight from
+/// the registry, checked against its descriptor's size and digest as it
+/// passes, so access writes nothing to disk. A blob that does not match, or a
+/// registry that stalls for [`IDLE`], ends the stream with an error (the
+/// owner then has a truncated archive, which it refuses).
+fn archive(
+    registry: Registry,
+    members: Vec<Member>,
+) -> impl futures::Stream<Item = std::io::Result<bytes::Bytes>> + Send + 'static {
+    fn io(error: impl std::fmt::Display) -> std::io::Error {
+        std::io::Error::other(error.to_string())
+    }
+    async_stream::try_stream! {
+        for member in members {
+            match member {
+                Member::Bytes(name, bytes) => {
+                    let size = bytes.len() as u64;
+                    yield header(&name, size).map_err(io)?;
+                    yield bytes::Bytes::from(bytes);
+                    yield padding(size);
+                }
+                Member::Blob(digest, size) => {
+                    yield header(&blob_name(&digest), size).map_err(io)?;
+                    let response = registry.blob_response(&digest).await.map_err(io)?;
+                    let mut hasher = Sha256::new();
+                    let mut read = 0u64;
+                    let mut body = response.bytes_stream();
+                    while let Some(chunk) = tokio::time::timeout(IDLE, body.next())
+                        .await
+                        .map_err(|_| io(format!("the registry stalled on {digest}")))?
+                    {
+                        let chunk = chunk.map_err(io)?;
+                        read += chunk.len() as u64;
+                        if read > size {
+                            Err(io(format!("{digest} is larger than its descriptor")))?;
+                        }
+                        hasher.update(&chunk);
+                        yield chunk;
+                    }
+                    if read != size || format!("sha256:{:x}", hasher.finalize()) != digest {
+                        Err(io(format!("the registry's {digest} does not match its digest")))?;
+                    }
+                    yield padding(size);
+                }
+            }
+        }
+        yield bytes::Bytes::from(vec![0; 1024]);
+    }
 }
 
 /// `GET /v1/owner/thread-image?runtime=<runtime>`: the runtime's thread image
@@ -284,12 +364,13 @@ pub async fn download(
         ));
     };
     let permit = app.limits.admit(&binding.tenant_id).await?;
+    let serving = SERVING
+        .try_acquire()
+        .map_err(|_| refused(StatusCode::TOO_MANY_REQUESTS, "thread_image_busy"))?;
     let unavailable = |error: anyhow::Error| {
         tracing::warn!(%error, %thread, "thread image unavailable");
         refused(StatusCode::BAD_GATEWAY, "thread_image_unavailable")
     };
-    let directory = tempfile::tempdir()
-        .map_err(|_| refused(StatusCode::SERVICE_UNAVAILABLE, "storage_unavailable"))?;
     let registry = Registry::new(auth, repository).await.map_err(unavailable)?;
     let resolved = registry
         .resolve(&format!("sha256:{hex}"))
@@ -305,53 +386,19 @@ pub async fn download(
             "thread_image_too_large",
         ));
     }
-    let blobs = directory.path().join("blobs");
-    std::fs::create_dir_all(&blobs)
-        .map_err(|_| refused(StatusCode::SERVICE_UNAVAILABLE, "storage_unavailable"))?;
-    for (digest, size) in std::iter::once(&resolved.config).chain(&resolved.layers) {
-        registry
-            .download(digest, *size, &blobs.join(&digest[7..]))
-            .await
-            .map_err(unavailable)?;
-    }
-    let archive = directory.path().join("thread-image.tar");
-    let written = archive.clone();
-    let manifest = resolved.manifest().digest.clone();
-    tokio::task::spawn_blocking(move || {
-        write_archive(&written, &blobs, &resolved)?;
-        std::fs::remove_dir_all(&blobs)?;
-        anyhow::Ok(())
-    })
-    .await
-    .map_err(|_| refused(StatusCode::INTERNAL_SERVER_ERROR, "archive_failed"))?
-    .map_err(unavailable)?;
-    let file = tokio::fs::File::open(&archive)
-        .await
-        .map_err(|_| refused(StatusCode::SERVICE_UNAVAILABLE, "storage_unavailable"))?;
-    let length = file
-        .metadata()
-        .await
-        .map_err(|_| refused(StatusCode::SERVICE_UNAVAILABLE, "storage_unavailable"))?
-        .len();
-    tracing::info!(%thread, %manifest, bytes = length, "thread image served");
-    // The temporary directory and the stream permit live until the body ends.
+    let members = members(&resolved).map_err(unavailable)?;
+    let length = archive_length(&members);
+    tracing::info!(%thread, manifest = %resolved.manifest().digest, bytes = length, "thread image served");
+    // The permits live until the body ends.
+    let stream = archive(registry, members);
     let body = async_stream::stream! {
-        let _keep = (directory, permit);
-        let mut reader = tokio::io::BufReader::with_capacity(1 << 20, file);
-        loop {
-            use tokio::io::AsyncReadExt;
-            let mut chunk = vec![0; 1 << 20];
-            match reader.read(&mut chunk).await {
-                Ok(0) => break,
-                Ok(read) => {
-                    chunk.truncate(read);
-                    yield Ok::<_, std::io::Error>(bytes::Bytes::from(chunk));
-                }
-                Err(error) => {
-                    yield Err(error);
-                    break;
-                }
+        let _keep = (permit, serving);
+        let mut stream = std::pin::pin!(stream);
+        while let Some(chunk) = stream.next().await {
+            if let Err(error) = &chunk {
+                tracing::warn!(%error, "thread image stream failed");
             }
+            yield chunk;
         }
     };
     Response::builder()
@@ -359,4 +406,74 @@ pub async fn download(
         .header(header::CONTENT_LENGTH, length)
         .body(Body::from_stream(body))
         .map_err(|_| refused(StatusCode::INTERNAL_SERVER_ERROR, "archive_failed"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A registry that serves `blob` for every blob request.
+    async fn registry(blob: &'static [u8]) -> Registry {
+        let app = axum::Router::new().route(
+            "/v2/{a}/{b}/blobs/{digest}",
+            axum::routing::get(move || async move { blob }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test fixture");
+        let port = listener.local_addr().expect("test fixture").port();
+        tokio::spawn(async move { axum::serve(listener, app).await.expect("test fixture") });
+        Registry::new(PushAuth::None, &format!("127.0.0.1:{port}/a/b"))
+            .await
+            .expect("test fixture")
+    }
+
+    async fn collect(registry: Registry, members: Vec<Member>) -> std::io::Result<Vec<u8>> {
+        let mut stream = std::pin::pin!(archive(registry, members));
+        let mut bytes = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            bytes.extend_from_slice(&chunk?);
+        }
+        Ok(bytes)
+    }
+
+    #[tokio::test]
+    async fn the_archive_streams_checked_blobs_at_its_announced_length() {
+        const LAYER: &[u8] = b"layer bytes that are not a multiple of 512";
+        let digest = format!("sha256:{:x}", Sha256::digest(LAYER));
+        let members = vec![
+            Member::Bytes("index.json".into(), b"{}".to_vec()),
+            Member::Blob(digest.clone(), LAYER.len() as u64),
+        ];
+        let length = archive_length(&members);
+        let bytes = collect(registry(LAYER).await, members)
+            .await
+            .expect("archive");
+        assert_eq!(bytes.len() as u64, length);
+        let mut archive = tar::Archive::new(bytes.as_slice());
+        let entries: Vec<(String, Vec<u8>)> = archive
+            .entries()
+            .expect("entries")
+            .map(|entry| {
+                let mut entry = entry.expect("entry");
+                let mut data = Vec::new();
+                std::io::Read::read_to_end(&mut entry, &mut data).expect("data");
+                (entry.path().expect("path").display().to_string(), data)
+            })
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                ("index.json".to_owned(), b"{}".to_vec()),
+                (blob_name(&digest), LAYER.to_vec())
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_blob_that_does_not_match_its_digest_ends_the_stream() {
+        let digest = format!("sha256:{:x}", Sha256::digest(b"expected"));
+        let members = vec![Member::Blob(digest, 8)];
+        assert!(collect(registry(b"tampered").await, members).await.is_err());
+    }
 }
