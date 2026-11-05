@@ -29,6 +29,46 @@ pub(super) struct Enrollment {
     pub(super) token: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct InstallationEnrollment {
+    operation_id: Uuid,
+    full_name: String,
+    base_branch: String,
+}
+
+pub(super) fn installation_access_available() -> bool {
+    studio_core::env::var("STUDIO_OUR_GIT_DELIVERY_TOKEN").is_ok_and(|token| !token.is_empty())
+}
+
+/// Enroll with the installation's delivery credential without sending it to a browser.
+pub(super) async fn enroll_installation(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+    Json(input): Json<InstallationEnrollment>,
+) -> AppResult<Json<Value>> {
+    state
+        .authz
+        .check(user.user_id, org, org, "manage_org")
+        .await?;
+    let token = studio_core::env::var("STUDIO_OUR_GIT_DELIVERY_TOKEN").map_err(|_| {
+        AppError::Unavailable("Installation source access is not configured.".into())
+    })?;
+    enroll(
+        State(state),
+        user,
+        Path((org, project)),
+        Json(Enrollment {
+            operation_id: input.operation_id,
+            full_name: input.full_name,
+            base_branch: input.base_branch,
+            token,
+        }),
+    )
+    .await
+}
+
 fn configuration(input: &Enrollment) -> AppResult<system_provider_library::Configuration> {
     if input.full_name.split('/').count() != 2
         || !valid_branch(&input.full_name)
@@ -83,6 +123,7 @@ async fn branch_tip(remote: &str, branch: &str, token: &str) -> AppResult<String
         )
     };
     let http = reqwest::Client::builder()
+        .user_agent(concat!("hamster-source/", env!("CARGO_PKG_VERSION")))
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(std::time::Duration::from_secs(5))
