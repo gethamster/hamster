@@ -1,0 +1,1163 @@
+//! The owner's project snapshot builder.
+//!
+//! The owner claims one queued build (or, when none is queued, one trial) at a
+//! time from Studio and runs it in a short-lived `sb-<project>` sandbox placed
+//! from the pinned `snapshot-builder` template on a runtime that can run Docker
+//! builds. The sandbox clones each repository the project links with the
+//! project's own source providers, builds the repositories' recipes as chained
+//! stages on the runtime's current thread-minion image, and runs the offline
+//! checks (see `snapshot_stages`).
+//!
+//! A build saves the snapshot and its base to an image archive. The owner
+//! downloads it and hands it to sandbox access, which verifies it, chooses the
+//! repository and pushes it with its own credential; the owner then records the
+//! pushed image in Studio. No registry credential is ever in the sandbox or the
+//! owner. A build whose stages are unchanged on the same base (the fingerprint)
+//! records the current snapshot again, without an image build.
+//!
+//! A trial builds one repository at an exact commit (optionally with an
+//! uploaded recipe) with the others at their default-branch heads, runs the
+//! checks and records only passed or failed: it is never uploaded or served.
+use super::placement::{Authority, Create, Placement, SYSTEM_PLACEMENT_ACTOR};
+use super::snapshot_stages::{
+    self as stages, CLONE, ENVIRONMENTS, EXIT_BUILD, EXIT_CHECK, EXIT_USER, FINISH,
+    MAX_REPOSITORIES, OBJECTS, RECIPE, STAGES, TARGET_CHECK,
+};
+use crate::openshell::runtime::Runtime;
+use anyhow::{Context, Result, bail, ensure};
+use base64::Engine;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use system_sandbox_placement_policy::SandboxPolicy;
+use uuid::Uuid;
+
+/// The placement template of a build sandbox (sandbox access pins its policy).
+pub const BUILDER_TEMPLATE: &str = "snapshot-builder";
+/// How often the owner asks Studio for a queued build.
+const POLL: Duration = Duration::from_secs(20);
+/// The longest a whole build (clones, stages, offline checks) may take. Studio's
+/// lease (60 minutes) is longer, so a live build is never claimed twice.
+const BUILD_TIMEOUT: Duration = Duration::from_secs(45 * 60);
+/// The largest image archive the owner downloads; access refuses more.
+const MAX_ARCHIVE: u64 = 24 * 1024 * 1024 * 1024;
+/// How often a failed build sandbox placement is retried.
+const PLACEMENT_RETRIES: u32 = 8;
+/// The build log tail recorded with a failed build.
+const LOG_TAIL: u64 = 16 * 1024;
+
+/// What the owner needs to build its tenant's snapshots.
+pub struct Builder {
+    pub placement: Arc<dyn Placement>,
+    pub identity: system_identity::ServiceClient,
+    pub system_url: String,
+    pub sandbox_access: String,
+    pub sandbox_access_ca: Option<PathBuf>,
+    pub policy: SandboxPolicy,
+    pub docker_host: Option<String>,
+    /// The thread policy of each runtime, for the check on the target runtime.
+    pub thread_policy: SandboxPolicy,
+    pub standard_thread_policy: Option<SandboxPolicy>,
+    pub scratch: PathBuf,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Targets {
+    runtimes: Vec<Target>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Target {
+    runtime: Runtime,
+    thread_image: String,
+    #[serde(default)]
+    snapshot_prefix: Option<String>,
+    #[serde(default)]
+    builder: bool,
+}
+
+/// One repository of the claimed project, in link order.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Repository {
+    provider: String,
+    repository_id: String,
+    full_name: String,
+    default_branch: String,
+    #[serde(default)]
+    remote: Option<String>,
+    /// The sandbox provider that clones it.
+    sandbox_provider: String,
+}
+
+/// What a claimed job asks for.
+#[derive(Debug)]
+enum Work {
+    Build {
+        trigger: Option<String>,
+        /// The claim's `startedAt`, sent back so only this claim records.
+        claimed_at: Option<String>,
+        current: Option<Value>,
+    },
+    Trial {
+        id: Uuid,
+        /// The claim's `startedAt`, sent back so only this claim records.
+        claimed_at: Option<String>,
+        repository: String,
+        commit: String,
+        recipe: Option<Vec<u8>>,
+    },
+}
+
+/// One claimed build or trial.
+#[derive(Debug)]
+struct Job {
+    project: Uuid,
+    organization: String,
+    runtime: Runtime,
+    repositories: Vec<Repository>,
+    work: Work,
+}
+
+/// How a job ended.
+enum Outcome {
+    /// No repository has a recipe (or the project has none).
+    None(String),
+    Failed(String),
+    /// A trial's checks passed.
+    Passed(String),
+    /// A build is ready: pushed (or unchanged) as `image`.
+    Ready {
+        image: String,
+        log: String,
+    },
+}
+
+/// What the build sandbox read from the sources, recorded with the outcome.
+#[derive(Default)]
+struct Sources {
+    records: Vec<Value>,
+    fingerprint: Option<String>,
+    commit: Option<String>,
+    /// The trial repository's recipe digest.
+    trial_recipe: Option<String>,
+}
+
+fn journal(event: Value) {
+    println!("{}", json!({"snapshot": event}));
+}
+
+fn runtime_name(runtime: Runtime) -> &'static str {
+    match runtime {
+        Runtime::Standard => "standard",
+        Runtime::Docker => "docker",
+    }
+}
+
+/// `sb-<first 12 hex of the project>-<3 random alphanumerics>`, within the
+/// provider's 19 characters. Access pins a name to its first creation, so each
+/// build sandbox gets a new name.
+fn sandbox_name(project: Uuid) -> String {
+    let random = Uuid::new_v4().simple().to_string();
+    format!(
+        "sb-{}-{}",
+        &project.simple().to_string()[..12],
+        &random[..3]
+    )
+}
+
+/// The build sandbox an earlier (interrupted) owner left for a project.
+#[derive(serde::Serialize, Deserialize)]
+struct Placed {
+    name: String,
+    id: String,
+}
+
+/// Access's refusal body, `{"error":{"code","message"}}`, as one line.
+fn refusal(status: reqwest::StatusCode, body: &Value) -> String {
+    let error = &body["error"];
+    let code = error["code"]
+        .as_str()
+        .or(error.as_str())
+        .unwrap_or("refused");
+    match error["message"].as_str().filter(|message| *message != code) {
+        Some(message) => format!("{status} {code}: {message}"),
+        None => format!("{status} {code}"),
+    }
+}
+
+impl Builder {
+    fn access_http(&self) -> Result<reqwest::Client> {
+        let mut client = reqwest::Client::builder()
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(10));
+        if let Some(ca) = &self.sandbox_access_ca {
+            client =
+                client.add_root_certificate(reqwest::Certificate::from_pem(&std::fs::read(ca)?)?);
+        }
+        Ok(client.build()?)
+    }
+
+    async fn targets(&self) -> Result<Targets> {
+        Ok(self
+            .access_http()?
+            .get(format!(
+                "{}/v1/owner/snapshot-targets",
+                self.sandbox_access.trim_end_matches('/')
+            ))
+            .timeout(Duration::from_secs(30))
+            .bearer_auth(self.identity.bearer().await?)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?)
+    }
+
+    async fn studio(&self, path: &str, body: Value) -> Result<Value> {
+        let (status, text) = self.post(path, body).await?;
+        ensure!(
+            status.is_success(),
+            "Studio {path} returned {status}: {}",
+            text.chars().take(300).collect::<String>()
+        );
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    /// Records one build result. `false` when Studio refuses it with 409: a
+    /// newer claim (a lease takeover) or another build on that runtime
+    /// superseded it, so the result is dropped instead of retried.
+    async fn record_snapshot(&self, record: Value) -> Result<bool> {
+        let path = "/internal/project-snapshots/record";
+        let (status, text) = self.post(path, record).await?;
+        recorded(status, &text)
+    }
+
+    async fn post(&self, path: &str, body: Value) -> Result<(reqwest::StatusCode, String)> {
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(30))
+            .build()?
+            .post(format!("{}{path}", self.system_url.trim_end_matches('/')))
+            .bearer_auth(self.identity.bearer().await?)
+            .json(&body)
+            .send()
+            .await?;
+        let status = response.status();
+        Ok((status, response.text().await.unwrap_or_default()))
+    }
+
+    /// Claims and runs builds and trials until the process stops.
+    pub async fn run(self) {
+        loop {
+            match self.next().await {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(error) => {
+                    journal(json!({"event": "unavailable", "error": format!("{error:#}")}))
+                }
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    /// Claims one build, else one trial, and runs it. `false` when nothing is queued.
+    async fn next(&self) -> Result<bool> {
+        let targets = self.targets().await?;
+        // A build runs on a runtime whose sandboxes can run Docker builds: one
+        // that sandbox access configures with the `snapshot-builder` placement.
+        let builder = targets
+            .runtimes
+            .iter()
+            .find(|target| target.builder)
+            .map(|target| target.runtime);
+        let runtimes: Vec<Value> = targets
+            .runtimes
+            .iter()
+            .filter(|target| target.snapshot_prefix.is_some())
+            .map(|target| {
+                json!({"runtime": runtime_name(target.runtime), "baseImage": target.thread_image})
+            })
+            .collect();
+        if runtimes.is_empty() {
+            return Ok(false);
+        }
+        let request = json!({"runtimes": runtimes});
+        let mut claimed = self
+            .studio("/internal/project-snapshots/claim", request.clone())
+            .await?;
+        if claimed["claim"].is_null() {
+            claimed = self
+                .studio("/internal/project-snapshot-trials/claim", request)
+                .await?;
+        }
+        let claim = &claimed["claim"];
+        if claim.is_null() {
+            return Ok(false);
+        }
+        let job = parse_claim(claim)?;
+        let target = targets
+            .runtimes
+            .iter()
+            .find(|target| target.runtime == job.runtime)
+            .context("claimed runtime has no target")?
+            .clone();
+        journal(json!({"event": "claimed", "project": job.project,
+            "runtime": runtime_name(job.runtime), "work": format!("{:?}", job.work).split([' ', '{']).next()}));
+        let mut sources = Sources::default();
+        let outcome = match builder {
+            Some(builder) => self.build(&job, &target, builder, &mut sources).await,
+            None => Ok(Outcome::Failed(
+                "No sandbox runtime on this installation can run Docker builds (sandbox access has no snapshot-builder placement).".into(),
+            )),
+        }
+        .unwrap_or_else(|error| {
+            Outcome::Failed(format!("The snapshot build could not run: {error:#}"))
+        });
+        match &job.work {
+            Work::Trial { id, claimed_at, .. } => {
+                self.record_trial(*id, claimed_at.as_deref(), outcome, sources)
+                    .await?
+            }
+            Work::Build { .. } => {
+                self.record_build(&job, &target, &targets, outcome, sources)
+                    .await?
+            }
+        }
+        Ok(true)
+    }
+
+    async fn record_trial(
+        &self,
+        id: Uuid,
+        claimed_at: Option<&str>,
+        outcome: Outcome,
+        sources: Sources,
+    ) -> Result<()> {
+        let (status, log) = match outcome {
+            Outcome::Passed(log) => ("passed", log),
+            Outcome::None(log) | Outcome::Failed(log) | Outcome::Ready { log, .. } => {
+                ("failed", log)
+            }
+        };
+        journal(json!({"event": "trial_recorded", "trial": id, "status": status}));
+        self.studio(
+            &format!("/internal/project-snapshot-trials/{id}/record"),
+            json!({"status": status, "logTail": log, "recipeSha256": sources.trial_recipe,
+                   "sources": sources.records, "claimedAt": claimed_at}),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn record_build(
+        &self,
+        job: &Job,
+        target: &Target,
+        targets: &Targets,
+        outcome: Outcome,
+        sources: Sources,
+    ) -> Result<()> {
+        let (trigger, claimed_at) = match &job.work {
+            Work::Build {
+                trigger,
+                claimed_at,
+                ..
+            } => (trigger.as_deref(), claimed_at.as_deref()),
+            Work::Trial { .. } => (None, None),
+        };
+        let fingerprint = sources.fingerprint.unwrap_or_else(|| "unknown".into());
+        let commit = sources.commit.unwrap_or_else(|| "0".repeat(40));
+        let mut record = match outcome {
+            Outcome::None(log) => json!({"status": "none", "logTail": log}),
+            Outcome::Failed(log) | Outcome::Passed(log) => {
+                json!({"status": "failed", "fingerprint": fingerprint, "sourceCommit": commit, "logTail": log})
+            }
+            Outcome::Ready { image, log } => json!({"status": "ready", "fingerprint": fingerprint,
+                "sourceCommit": commit, "image": image, "baseImage": target.thread_image, "logTail": log}),
+        };
+        record["projectId"] = json!(job.project);
+        record["runtime"] = json!(runtime_name(job.runtime));
+        if !sources.records.is_empty() {
+            record["sources"] = json!(sources.records);
+        }
+        if let Some(trigger) = trigger {
+            record["trigger"] = json!(trigger);
+        }
+        if let Some(claimed_at) = claimed_at {
+            record["claimedAt"] = json!(claimed_at);
+        }
+        if !self.record_snapshot(record.clone()).await? {
+            journal(
+                json!({"event": "superseded", "project": job.project, "runtime": runtime_name(job.runtime), "status": record["status"]}),
+            );
+            return Ok(());
+        }
+        journal(
+            json!({"event": "recorded", "project": job.project, "status": record["status"], "image": record["image"]}),
+        );
+        // Another runtime with the same thread image and snapshot repository gets
+        // the same snapshot instead of a second build.
+        if record["status"] == "ready" {
+            for other in targets.runtimes.iter().filter(|other| {
+                other.runtime != job.runtime
+                    && other.thread_image == target.thread_image
+                    && other.snapshot_prefix.is_some()
+                    && other.snapshot_prefix == target.snapshot_prefix
+            }) {
+                let shared = shared_record(&record, other.runtime);
+                let event = if self.record_snapshot(shared).await? {
+                    "recorded"
+                } else {
+                    // That runtime runs its own build; its result stands.
+                    "superseded"
+                };
+                journal(
+                    json!({"event": event, "project": job.project, "runtime": runtime_name(other.runtime), "shared": true}),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs `job` in a build sandbox.
+    async fn build(
+        &self,
+        job: &Job,
+        target: &Target,
+        builder: Runtime,
+        sources: &mut Sources,
+    ) -> Result<Outcome> {
+        if job.repositories.is_empty() {
+            return Ok(Outcome::None(
+                "The project has no repository, so there is no snapshot to build.".into(),
+            ));
+        }
+        if job.repositories.len() > MAX_REPOSITORIES {
+            return Ok(Outcome::Failed(format!(
+                "The project links {} repositories; a snapshot chains at most {MAX_REPOSITORIES}.",
+                job.repositories.len()
+            )));
+        }
+        let authority = Authority {
+            runtime: builder,
+            actor: SYSTEM_PLACEMENT_ACTOR.into(),
+            organization: job.organization.clone(),
+            conversation: job.project.to_string(),
+        };
+        // A build sandbox an interrupted owner left for this project is deleted first.
+        tokio::fs::create_dir_all(&self.scratch).await?;
+        let placed = self
+            .scratch
+            .join(format!("{}.sandbox.json", job.project.simple()));
+        if let Ok(bytes) = tokio::fs::read(&placed).await
+            && let Ok(stale) = serde_json::from_slice::<Placed>(&bytes)
+        {
+            self.placement
+                .delete(&authority, &stale.name, &stale.id)
+                .await?;
+            journal(
+                json!({"event": "stale_deleted", "project": job.project, "sandbox": stale.name}),
+            );
+        }
+        let mut providers: Vec<String> = job
+            .repositories
+            .iter()
+            .map(|repository| repository.sandbox_provider.clone())
+            .collect();
+        providers.sort_unstable();
+        providers.dedup();
+        // Placement can fail briefly (a gateway or access restart); retry, with a
+        // new name, before recording the build as failed.
+        let mut attempt = 0;
+        let (name, sandbox) = loop {
+            let name = sandbox_name(job.project);
+            let create = Create {
+                request_id: None,
+                name: &name,
+                template: BUILDER_TEMPLATE,
+                policy: &self.policy,
+                providers: &providers,
+                command: &["/bin/sleep", "infinity"],
+            };
+            match self.placement.create(&authority, &create).await {
+                Ok(sandbox) => break (name, sandbox),
+                Err(error) if attempt < PLACEMENT_RETRIES => {
+                    attempt += 1;
+                    journal(
+                        json!({"event": "placement_retry", "project": job.project, "error": format!("{error:#}")}),
+                    );
+                    tokio::time::sleep(Duration::from_secs(15)).await;
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        tokio::fs::write(
+            &placed,
+            serde_json::to_vec(&Placed {
+                name: name.clone(),
+                id: sandbox.id.clone(),
+            })?,
+        )
+        .await?;
+        journal(json!({"event": "placed", "project": job.project, "sandbox": name}));
+        let session = Session {
+            builder: self,
+            authority: &authority,
+            name: &name,
+            id: &sandbox.id,
+            deadline: Instant::now() + BUILD_TIMEOUT,
+            docker: true,
+        };
+        let result = session.run(job, target, sources).await;
+        match self.placement.delete(&authority, &name, &sandbox.id).await {
+            Ok(()) => {
+                let _ = tokio::fs::remove_file(&placed).await;
+            }
+            Err(error) => journal(
+                json!({"event": "delete_failed", "sandbox": name, "error": format!("{error:#}")}),
+            ),
+        }
+        result
+    }
+
+    /// Places `sv-<project>` from the candidate (template `sv-<14 hex>`) on the
+    /// target runtime with that runtime's thread policy and the project's
+    /// source providers, clones each repository at the built commit into
+    /// /sandbox/repos, and runs [`TARGET_CHECK`]. `Err(log)` when a check fails.
+    async fn check_on_target(
+        &self,
+        job: &Job,
+        dirs: &[String],
+        commits: &[String],
+        time: Duration,
+    ) -> Result<std::result::Result<String, String>> {
+        let deadline = Instant::now() + time;
+        let authority = Authority {
+            runtime: job.runtime,
+            actor: SYSTEM_PLACEMENT_ACTOR.into(),
+            organization: job.organization.clone(),
+            conversation: job.project.to_string(),
+        };
+        let policy = match job.runtime {
+            Runtime::Docker => &self.thread_policy,
+            Runtime::Standard => self
+                .standard_thread_policy
+                .as_ref()
+                .context("the standard runtime has no thread policy")?,
+        };
+        let mut providers: Vec<String> = job
+            .repositories
+            .iter()
+            .map(|repository| repository.sandbox_provider.clone())
+            .collect();
+        providers.sort_unstable();
+        providers.dedup();
+        let template = format!("sv-{}", &job.project.simple().to_string()[..14]);
+        let name = format!("sv{}", &sandbox_name(job.project)[2..]);
+        let sandbox = self
+            .placement
+            .create(
+                &authority,
+                &Create {
+                    request_id: None,
+                    name: &name,
+                    template: &template,
+                    policy,
+                    providers: &providers,
+                    command: &["/bin/sleep", "infinity"],
+                },
+            )
+            .await
+            .context("placing the check on the target runtime")?;
+        journal(json!({"event": "target_check", "project": job.project, "sandbox": name}));
+        let session = Session {
+            builder: self,
+            authority: &authority,
+            name: &name,
+            id: &sandbox.id,
+            deadline,
+            docker: false,
+        };
+        let result = session.target_check(job, dirs, commits).await;
+        if let Err(error) = self.placement.delete(&authority, &name, &sandbox.id).await {
+            journal(
+                json!({"event": "delete_failed", "sandbox": name, "error": format!("{error:#}")}),
+            );
+        }
+        result
+    }
+
+    /// Hands the archive to sandbox access, which verifies and pushes it.
+    async fn upload(
+        &self,
+        archive: &std::path::Path,
+        job: &Job,
+        candidate: bool,
+    ) -> Result<String> {
+        let file = tokio::fs::File::open(archive).await?;
+        let size = file.metadata().await?.len();
+        let response = self
+            .access_http()?
+            .post(format!(
+                "{}/v1/owner/project-snapshots",
+                self.sandbox_access.trim_end_matches('/')
+            ))
+            .query(&[
+                ("runtime", runtime_name(job.runtime)),
+                ("project", &job.project.to_string()),
+                ("candidate", &candidate.to_string()),
+            ])
+            .bearer_auth(self.identity.bearer().await?)
+            .header(reqwest::header::CONTENT_LENGTH, size)
+            .header(reqwest::header::CONTENT_TYPE, "application/x-tar")
+            .body(reqwest::Body::from(file))
+            .send()
+            .await?;
+        let status = response.status();
+        let body: Value = response.json().await.unwrap_or(Value::Null);
+        if !status.is_success() {
+            bail!("{}", refusal(status, &body));
+        }
+        body["image"]
+            .as_str()
+            .map(str::to_owned)
+            .context("access returned no image")
+    }
+}
+
+/// One placed build sandbox and the time left for the job.
+struct Session<'a> {
+    builder: &'a Builder,
+    authority: &'a Authority,
+    name: &'a str,
+    id: &'a str,
+    deadline: Instant,
+    /// Whether commands reach the build daemon (the build sandbox).
+    docker: bool,
+}
+
+impl Session<'_> {
+    fn remaining(&self) -> Result<Duration> {
+        self.deadline
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+            .context("the snapshot build ran out of time")
+    }
+
+    async fn output(&self, script: &str, args: &[&str]) -> Result<(i32, Vec<u8>, Vec<u8>)> {
+        let mut command: Vec<String> =
+            vec!["/bin/sh".into(), "-c".into(), script.into(), "sh".into()];
+        command.extend(args.iter().map(|arg| arg.to_string()));
+        if let Some(host) = self.builder.docker_host.as_ref().filter(|_| self.docker) {
+            command = [
+                vec!["/usr/bin/env".into(), format!("DOCKER_HOST={host}")],
+                command,
+            ]
+            .concat();
+        }
+        let mut stdout = Vec::new();
+        let run = self
+            .builder
+            .placement
+            .run(
+                self.authority,
+                self.name,
+                self.id,
+                command,
+                self.remaining()?,
+                &mut stdout,
+                1024 * 1024,
+            )
+            .await?;
+        Ok((run.exit_code, stdout, run.stderr))
+    }
+
+    async fn log(&self, what: &str, code: i32, stderr: &[u8]) -> Result<String> {
+        let (_, log, _) = self
+            .output(
+                &format!("tail -c {LOG_TAIL} /sandbox/build/out/build.log"),
+                &[],
+            )
+            .await?;
+        Ok(format!(
+            "{what} (exit {code}).\n{}{}",
+            String::from_utf8_lossy(&log),
+            String::from_utf8_lossy(stderr)
+        ))
+    }
+
+    async fn run(&self, job: &Job, target: &Target, sources: &mut Sources) -> Result<Outcome> {
+        let base = &target.thread_image;
+        ensure!(stages::safe(base), "the thread image reference is invalid");
+        // Clone every repository (the trial's at its commit, with its recipe).
+        let mut stage_dirs = Vec::new();
+        let mut dirs = Vec::new();
+        let mut recipes = Vec::new();
+        for repository in &job.repositories {
+            let dir = stages::directory(&repository.full_name);
+            let kind = if repository.provider == "github" {
+                "github"
+            } else {
+                "our_git"
+            };
+            let remote = repository.remote.clone().unwrap_or_else(|| "-".into());
+            ensure!(
+                stages::safe(&repository.full_name)
+                    && stages::safe(&repository.default_branch)
+                    && stages::safe(&dir)
+                    && (kind == "github" || stages::safe(&remote)),
+                "the project repository {} has an unsupported name",
+                repository.full_name
+            );
+            if dirs.contains(&dir) {
+                return Ok(Outcome::Failed(format!(
+                    "Two linked repositories are named {dir}; each needs its own directory."
+                )));
+            }
+            let (commit, recipe) = match &job.work {
+                Work::Trial {
+                    repository: id,
+                    commit,
+                    recipe,
+                    ..
+                } if *id == repository.repository_id => (
+                    commit.clone(),
+                    recipe
+                        .as_ref()
+                        .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
+                        .unwrap_or_else(|| "-".into()),
+                ),
+                _ => ("-".into(), "-".into()),
+            };
+            let (code, stdout, stderr) = self
+                .output(
+                    CLONE,
+                    &[
+                        kind,
+                        &repository.full_name,
+                        &repository.default_branch,
+                        &remote,
+                        &dir,
+                        &commit,
+                        &recipe,
+                    ],
+                )
+                .await?;
+            let cloned = stages::parse_clone(code, &stdout, &stderr)
+                .with_context(|| format!("cloning {}", repository.full_name))?;
+            let recipe_sha = cloned
+                .recipe
+                .as_ref()
+                .map(|bytes| format!("{:x}", Sha256::digest(bytes)));
+            if matches!(&job.work, Work::Trial { repository: id, .. } if *id == repository.repository_id)
+            {
+                sources.trial_recipe = recipe_sha.clone();
+            }
+            sources.records.push(json!({
+                "repositoryId": repository.repository_id, "fullName": repository.full_name,
+                "provider": kind, "commit": cloned.commit, "recipe": cloned.recipe.is_some(),
+                "recipeSha256": recipe_sha,
+            }));
+            sources.commit.get_or_insert(cloned.commit);
+            dirs.push(dir.clone());
+            if let Some(recipe) = cloned.recipe {
+                stage_dirs.push(dir);
+                recipes.push(recipe);
+            }
+        }
+        if stage_dirs.is_empty() {
+            let message = "No linked repository has a .system/sandbox.Dockerfile at the built commit, so there is no snapshot to build.";
+            return Ok(match job.work {
+                Work::Trial { .. } => Outcome::Failed(message.into()),
+                Work::Build { .. } => Outcome::None(message.into()),
+            });
+        }
+        if let Work::Trial { .. } = job.work
+            && sources.trial_recipe.is_none()
+        {
+            return Ok(Outcome::Failed(
+                "The trial's repository has no .system/sandbox.Dockerfile at that commit.".into(),
+            ));
+        }
+        // Each stage's fingerprint chains the previous one (the first the base).
+        let mut fingerprint = base.clone();
+        for (dir, recipe) in stage_dirs.iter().zip(&recipes) {
+            let paths = stages::context_paths(&String::from_utf8_lossy(recipe)).map(|mut paths| {
+                paths.push(RECIPE.to_owned());
+                paths
+            });
+            let whole = [String::new()];
+            let paths = paths.as_deref().unwrap_or(&whole);
+            ensure!(
+                paths
+                    .iter()
+                    .all(|path| path.is_empty() || stages::safe(path)),
+                "the recipe of {dir} copies a path with unsupported characters"
+            );
+            let mut args = vec![dir.as_str()];
+            args.extend(paths.iter().map(String::as_str));
+            let (code, stdout, stderr) = self.output(OBJECTS, &args).await?;
+            ensure!(
+                code == 0,
+                "reading the source of {dir} failed: {}",
+                String::from_utf8_lossy(&stderr)
+            );
+            fingerprint =
+                stages::fingerprint(&fingerprint, recipe, &String::from_utf8_lossy(&stdout));
+        }
+        sources.fingerprint = Some(fingerprint.clone());
+        if let Work::Build {
+            current: Some(current),
+            ..
+        } = &job.work
+            && current["fingerprint"] == fingerprint.as_str()
+            && current["baseImage"] == base.as_str()
+            && current["image"].is_string()
+        {
+            journal(
+                json!({"event": "unchanged", "project": job.project, "fingerprint": fingerprint}),
+            );
+            return Ok(Outcome::Ready {
+                image: current["image"].as_str().unwrap_or_default().to_owned(),
+                log: "The recipes and the files they copy are unchanged on this base: no image build.".into(),
+            });
+        }
+        journal(json!({"event": "building", "project": job.project, "stages": stage_dirs}));
+        let mut args = vec![base.as_str()];
+        args.extend(stage_dirs.iter().map(String::as_str));
+        let (code, _, stderr) = self.output(STAGES, &args).await?;
+        if code != 0 {
+            let what = match code {
+                EXIT_BUILD => "The image build failed",
+                EXIT_USER => "A recipe changed the image's user",
+                _ => "The build sandbox failed",
+            };
+            return Ok(Outcome::Failed(self.log(what, code, &stderr).await?));
+        }
+        let stage_args: Vec<&str> = stage_dirs.iter().map(String::as_str).collect();
+        let (code, stdout, stderr) = self.output(ENVIRONMENTS, &stage_args).await?;
+        ensure!(
+            code == 0,
+            "reading the stages' sandbox.env failed: {}",
+            String::from_utf8_lossy(&stderr)
+        );
+        let merged = match stages::merge_env(&stages::parse_environments(&stdout)?) {
+            Ok(merged) => merged,
+            Err(error) => return Ok(Outcome::Failed(format!("{error:#}"))),
+        };
+        let merged = if merged.is_empty() {
+            "-".to_owned()
+        } else {
+            base64::engine::general_purpose::STANDARD.encode(merged)
+        };
+        let save = matches!(job.work, Work::Build { .. });
+        let mut args = vec![merged.as_str(), if save { "save" } else { "check" }];
+        args.extend(dirs.iter().map(String::as_str));
+        let (code, _, stderr) = self.output(FINISH, &args).await?;
+        if code != 0 {
+            let what = match code {
+                EXIT_CHECK => "An offline check (/etc/system/sandbox.verify.d, network off) failed",
+                EXIT_BUILD => "The image build failed",
+                _ => "The build sandbox failed",
+            };
+            return Ok(Outcome::Failed(self.log(what, code, &stderr).await?));
+        }
+        let (_, log, _) = self
+            .output(
+                &format!("tail -c {LOG_TAIL} /sandbox/build/out/build.log"),
+                &[],
+            )
+            .await?;
+        let log = String::from_utf8_lossy(&log).into_owned();
+        let warnings: String = log
+            .lines()
+            .filter(|line| line.starts_with("WARNING:"))
+            .map(|line| format!("\n{line}"))
+            .collect();
+        if !save {
+            return Ok(Outcome::Passed(format!(
+                "Built and checked offline; a trial is not pushed.\n{log}"
+            )));
+        }
+        let archive = self.download(job.project).await?;
+        let outcome = self
+            .promote(job, target, &archive, &dirs, sources, &warnings)
+            .await;
+        let _ = tokio::fs::remove_file(&archive).await;
+        outcome
+    }
+
+    /// Pushes the archive as the project's candidate, checks the candidate on
+    /// the target runtime, and only then pushes it to the served repository.
+    async fn promote(
+        &self,
+        job: &Job,
+        target: &Target,
+        archive: &std::path::Path,
+        dirs: &[String],
+        sources: &Sources,
+        warnings: &str,
+    ) -> Result<Outcome> {
+        let refused = |error: anyhow::Error| {
+            Outcome::Failed(format!("Sandbox access refused the snapshot: {error:#}"))
+        };
+        let candidate = match self.builder.upload(archive, job, true).await {
+            Ok(candidate) => candidate,
+            Err(error) => return Ok(refused(error)),
+        };
+        self.builder
+            .studio(
+                "/internal/project-snapshots/candidate",
+                json!({"projectId": job.project, "runtime": runtime_name(job.runtime),
+                       "image": candidate, "baseImage": target.thread_image}),
+            )
+            .await?;
+        journal(json!({"event": "candidate", "project": job.project, "image": candidate}));
+        let commits: Vec<String> = sources
+            .records
+            .iter()
+            .map(|record| record["commit"].as_str().unwrap_or("-").to_owned())
+            .collect();
+        let checked = self
+            .builder
+            .check_on_target(job, dirs, &commits, self.remaining()?)
+            .await?;
+        if let Err(log) = checked {
+            return Ok(Outcome::Failed(format!(
+                "The check on the target runtime ({}) failed; the candidate {candidate} is not served.\n{log}",
+                runtime_name(job.runtime)
+            )));
+        }
+        let image = match self.builder.upload(archive, job, false).await {
+            Ok(image) => image,
+            Err(error) => return Ok(refused(error)),
+        };
+        ensure!(
+            image.rsplit_once('@').map(|(_, digest)| digest)
+                == candidate.rsplit_once('@').map(|(_, digest)| digest),
+            "the pushed snapshot {image} is not the checked candidate {candidate}"
+        );
+        Ok(Outcome::Ready {
+            image,
+            log: format!(
+                "Built, checked offline, checked on the {} runtime as a thread, and pushed.{warnings}\n{}",
+                runtime_name(job.runtime),
+                checked.unwrap_or_default()
+            ),
+        })
+    }
+
+    /// Fresh clones at the built commits, then [`TARGET_CHECK`].
+    async fn target_check(
+        &self,
+        job: &Job,
+        dirs: &[String],
+        commits: &[String],
+    ) -> Result<std::result::Result<String, String>> {
+        for ((repository, dir), commit) in job.repositories.iter().zip(dirs).zip(commits) {
+            let kind = if repository.provider == "github" {
+                "github"
+            } else {
+                "our_git"
+            };
+            let remote = repository.remote.clone().unwrap_or_else(|| "-".into());
+            let (code, stdout, stderr) = self
+                .output(
+                    CLONE,
+                    &[
+                        kind,
+                        &repository.full_name,
+                        &repository.default_branch,
+                        &remote,
+                        dir,
+                        commit,
+                        "-",
+                        "/sandbox/repos",
+                    ],
+                )
+                .await?;
+            if let Err(error) = stages::parse_clone(code, &stdout, &stderr) {
+                return Ok(Err(format!("cloning {}: {error:#}", repository.full_name)));
+            }
+        }
+        let (code, stdout, stderr) = self.output(TARGET_CHECK, &[]).await?;
+        let log = format!(
+            "{}{}",
+            String::from_utf8_lossy(&stdout),
+            String::from_utf8_lossy(&stderr)
+        );
+        Ok(if code == 0 { Ok(log) } else { Err(log) })
+    }
+
+    /// Copies the build sandbox's image archive to the owner's scratch directory.
+    async fn download(&self, project: Uuid) -> Result<PathBuf> {
+        let scratch = &self.builder.scratch;
+        tokio::fs::create_dir_all(scratch).await?;
+        let path = scratch.join(format!("{}.tar", project.simple()));
+        let mut file = std::fs::File::create(&path)?;
+        let run = self
+            .builder
+            .placement
+            .run(
+                self.authority,
+                self.name,
+                self.id,
+                vec!["/bin/cat".into(), "/sandbox/build/out/image.tar".into()],
+                self.remaining()?,
+                &mut file,
+                MAX_ARCHIVE,
+            )
+            .await?;
+        file.sync_all()?;
+        ensure!(
+            run.exit_code == 0,
+            "reading the image archive failed: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        Ok(path)
+    }
+}
+
+/// A claim from either queue.
+/// Whether Studio recorded a build result: `false` on 409 (superseded).
+fn recorded(status: reqwest::StatusCode, text: &str) -> Result<bool> {
+    if status == reqwest::StatusCode::CONFLICT {
+        return Ok(false);
+    }
+    ensure!(
+        status.is_success(),
+        "Studio /internal/project-snapshots/record returned {status}: {}",
+        text.chars().take(300).collect::<String>()
+    );
+    Ok(true)
+}
+
+/// A ready record copied to another runtime. The other runtime's record has
+/// its own claim (or none), so the copy names no claim.
+fn shared_record(record: &Value, runtime: Runtime) -> Value {
+    let mut shared = record.clone();
+    shared["runtime"] = json!(runtime_name(runtime));
+    if let Some(fields) = shared.as_object_mut() {
+        fields.remove("claimedAt");
+    }
+    shared
+}
+
+fn parse_claim(claim: &Value) -> Result<Job> {
+    let repositories: Vec<Repository> =
+        serde_json::from_value(claim["repositories"].clone()).context("claim repositories")?;
+    let organization = claim["organizationId"]
+        .as_str()
+        .context("claim organization")?
+        .to_owned();
+    if let Some(trial) = claim.get("trial") {
+        let recipe = claim["recipe"]
+            .as_str()
+            .map(|encoded| base64::engine::general_purpose::STANDARD.decode(encoded))
+            .transpose()?;
+        return Ok(Job {
+            project: claim["projectId"]
+                .as_str()
+                .context("claim project")?
+                .parse()?,
+            organization,
+            runtime: serde_json::from_value(trial["runtime"].clone())?,
+            repositories,
+            work: Work::Trial {
+                id: trial["id"].as_str().context("trial id")?.parse()?,
+                claimed_at: trial["startedAt"].as_str().map(str::to_owned),
+                repository: trial["repositoryId"]
+                    .as_str()
+                    .context("trial repository")?
+                    .to_owned(),
+                commit: trial["commit"]
+                    .as_str()
+                    .filter(|commit| stages::safe(commit))
+                    .context("trial commit")?
+                    .to_owned(),
+                recipe,
+            },
+        });
+    }
+    let snapshot = &claim["snapshot"];
+    Ok(Job {
+        project: snapshot["projectId"]
+            .as_str()
+            .context("claim project")?
+            .parse()?,
+        organization,
+        runtime: serde_json::from_value(snapshot["runtime"].clone())?,
+        repositories,
+        work: Work::Build {
+            trigger: snapshot["build"]["trigger"].as_str().map(str::to_owned),
+            claimed_at: snapshot["build"]["startedAt"].as_str().map(str::to_owned),
+            current: snapshot["current"]
+                .as_object()
+                .map(|_| snapshot["current"].clone()),
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claims_and_refusals_are_read() {
+        let repositories = json!([{"provider":"our_git","repositoryId":"r","fullName":"o/notes",
+            "defaultBranch":"main","remote":"http://git.example/o/notes","sandboxProvider":"our-git-1"}]);
+        let trial = parse_claim(
+            &json!({"trial":{"id":Uuid::nil(),"runtime":"docker","repositoryId":"r",
+            "commit":"a".repeat(40)},"projectId":Uuid::nil(),"organizationId":"org",
+            "repositories":repositories,"recipe":"QVJHIEJBU0UK"}),
+        )
+        .unwrap();
+        assert!(
+            matches!(&trial.work, Work::Trial { recipe: Some(recipe), .. } if recipe == b"ARG BASE\n")
+        );
+        assert_eq!(trial.repositories[0].sandbox_provider, "our-git-1");
+        let build = parse_claim(
+            &json!({"snapshot":{"projectId":Uuid::nil(),"runtime":"standard",
+            "build":{"trigger":"base","startedAt":"2026-01-01T00:00:00.123456+00:00"},"current":null},"organizationId":"org","repositories":[]}),
+        )
+        .unwrap();
+        assert!(
+            matches!(&build.work, Work::Build { current: None, claimed_at: Some(at), .. } if at == "2026-01-01T00:00:00.123456+00:00")
+        );
+        assert_eq!(
+            refusal(
+                reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+                &json!({"error":{"code":"invalid_snapshot","message":"the snapshot changes how the sandbox starts"}})
+            ),
+            "422 Unprocessable Entity invalid_snapshot: the snapshot changes how the sandbox starts"
+        );
+        assert_eq!(
+            refusal(
+                reqwest::StatusCode::CONFLICT,
+                &json!({"error":{"code":"no_snapshot_registry","message":"no_snapshot_registry"}})
+            ),
+            "409 Conflict no_snapshot_registry"
+        );
+    }
+
+    #[test]
+    fn superseded_records_are_dropped_and_copies_name_no_claim() {
+        assert!(!recorded(reqwest::StatusCode::CONFLICT, "").unwrap());
+        assert!(recorded(reqwest::StatusCode::OK, "{}").unwrap());
+        assert!(recorded(reqwest::StatusCode::BAD_GATEWAY, "down").is_err());
+        let record =
+            json!({"runtime":"docker","status":"ready","claimedAt":"2026-01-01T00:00:00Z"});
+        let shared = shared_record(&record, Runtime::Standard);
+        assert_eq!(shared["runtime"], "standard");
+        assert!(shared.get("claimedAt").is_none());
+        assert_eq!(record["claimedAt"], "2026-01-01T00:00:00Z");
+    }
+}

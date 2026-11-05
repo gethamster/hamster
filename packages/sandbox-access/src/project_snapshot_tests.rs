@@ -612,3 +612,45 @@ async fn authorization_carries_the_project_template_and_returns_its_record() {
     *fixture.state.studio_reply.lock().expect("studio") = Some(json!({"authorized":false}));
     assert!(authorize(Some(Runtime::Docker)).await.is_err());
 }
+
+#[tokio::test]
+async fn a_candidate_is_placed_only_for_verification_and_never_served() {
+    let config = config().await;
+    let candidate = StudioSnapshot {
+        image: format!("{}/candidate@sha256:{}", own_repository(), hex('2')),
+        ..ready(&config)
+    };
+    // Served templates refuse the candidate and fall back to the thread image.
+    assert!(!config.accepts_snapshot(TENANT, &candidate));
+    let template = own_template();
+    let served = config
+        .placement_with(&template, TENANT, Some(&candidate))
+        .expect("project placement");
+    assert_eq!(served.image, thread_image(&config));
+    // The verification template places exactly the candidate...
+    let verify = ProjectPlacement::verify_template_for(PROJECT);
+    assert!(crate::config::is_verify_template(&verify));
+    let placed = config
+        .placement_with(&verify, TENANT, Some(&candidate))
+        .expect("verification placement");
+    assert_eq!(placed.image, candidate.image);
+    // ...and nothing else: no record, a served snapshot, another tenant, or
+    // another project's template is no placement at all.
+    assert!(config.placement_with(&verify, TENANT, None).is_none());
+    assert!(
+        config
+            .placement_with(&verify, TENANT, Some(&ready(&config)))
+            .is_none()
+    );
+    assert!(
+        config
+            .placement_with(&verify, "tenant-b", Some(&candidate))
+            .is_none()
+    );
+    let other = ProjectPlacement::verify_template_for(Uuid::new_v4());
+    assert!(
+        config
+            .placement_with(&other, TENANT, Some(&candidate))
+            .is_none()
+    );
+}

@@ -8,7 +8,9 @@
 //! operator override), and was built on that runtime's current thread-minion
 //! image. Otherwise the template is the thread-minion placement, exactly as for
 //! a project without a snapshot.
-use crate::config::{Config, Placement, ProjectPlacement, THREAD_TEMPLATE, is_project_template};
+use crate::config::{
+    Config, Placement, ProjectPlacement, THREAD_TEMPLATE, is_project_template, is_verify_template,
+};
 use anyhow::{Context, ensure};
 use serde::Deserialize;
 use uuid::Uuid;
@@ -111,8 +113,17 @@ pub fn snapshot_repository(prefix: &str, tenant_id: &str, project: Uuid) -> Stri
     format!("{prefix}/{tenant_id}/{}", project.hyphenated())
 }
 
+/// Where a project's snapshot candidate waits for its check on the target
+/// runtime: `<snapshot repository>/candidate`. Access never serves it to a thread.
+pub fn candidate_repository(prefix: &str, tenant_id: &str, project: Uuid) -> String {
+    format!(
+        "{}/candidate",
+        snapshot_repository(prefix, tenant_id, project)
+    )
+}
+
 impl Config {
-    fn thread_image(&self) -> Option<&str> {
+    pub(crate) fn thread_image(&self) -> Option<&str> {
         self.owner_placements
             .iter()
             .find(|placement| placement.template == THREAD_TEMPLATE)
@@ -146,6 +157,23 @@ impl Config {
             && digest(&snapshot.base_image) == digest(thread)
     }
 
+    /// Whether `snapshot` is a candidate access may place for verification: as
+    /// [`Config::accepts_snapshot`], but in `<repository>/candidate`, which is
+    /// never served to threads.
+    pub fn accepts_candidate(&self, tenant_id: &str, snapshot: &StudioSnapshot) -> bool {
+        let (Some(prefix), Some(thread)) = (self.snapshot_prefix(), self.thread_image()) else {
+            return false;
+        };
+        let expected = candidate_repository(&prefix, tenant_id, snapshot.project);
+        crate::config::validate_image(&snapshot.image, false).is_ok()
+            && snapshot
+                .image
+                .rsplit_once("@sha256:")
+                .is_some_and(|(repository, _)| repository == expected)
+            && digest(&snapshot.base_image).is_some()
+            && digest(&snapshot.base_image) == digest(thread)
+    }
+
     /// The placement the owner creates from `template`, given Studio's record for
     /// the thread's project. Operator configuration wins; then an accepted record,
     /// with the thread-minion resources; otherwise the configured placement or the
@@ -172,9 +200,70 @@ impl Config {
                     resources: thread.resources,
                 })
             }
+            // A verification template places only an accepted candidate; it never
+            // falls back to another image.
+            Some(snapshot)
+                if is_verify_template(template)
+                    && template == ProjectPlacement::verify_template_for(snapshot.project)
+                    && self.accepts_candidate(tenant_id, snapshot) =>
+            {
+                self.placement(THREAD_TEMPLATE).map(|thread| Placement {
+                    template,
+                    image: &snapshot.image,
+                    resources: thread.resources,
+                })
+            }
+            _ if is_verify_template(template) => None,
             _ => self.placement(template),
         }
     }
+}
+
+/// What the lifecycle owner needs to build its tenant's project snapshots, per
+/// runtime: the current thread-minion image (the base a snapshot must be built
+/// on, and what a record's `base_image` must name), the snapshot prefix, and
+/// whether the runtime has a `snapshot-builder` placement. The owner builds the
+/// push repository itself with [`snapshot_repository`] for this tenant.
+pub async fn targets(
+    axum::extract::State(app): axum::extract::State<crate::App>,
+    headers: axum::http::HeaderMap,
+) -> Result<axum::Json<serde_json::Value>, crate::ApiError> {
+    use axum::http::StatusCode;
+    let principal = app.identity.authenticate(&app.store, &headers).await?;
+    let (binding, caller) = app
+        .store
+        .caller(&principal)
+        .map_err(|_| crate::ApiError(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable"))?
+        .ok_or(crate::ApiError(
+            StatusCode::UNAUTHORIZED,
+            "invalid_identity",
+        ))?;
+    if caller != crate::store::Caller::Owner {
+        return Err(crate::ApiError(StatusCode::FORBIDDEN, "owner_required"));
+    }
+    let mut runtimes = Vec::new();
+    for runtime in app.config.runtimes() {
+        let config = app
+            .config
+            .for_runtime(runtime)
+            .map_err(|_| crate::ApiError(StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable"))?;
+        let Some(thread) = config.thread_image() else {
+            continue;
+        };
+        runtimes.push(serde_json::json!({
+            "runtime": runtime,
+            "threadImage": thread,
+            "snapshotPrefix": config.snapshot_prefix(),
+            "builder": config
+                .owner_placements
+                .iter()
+                .any(|placement| placement.template == crate::config::BUILDER_TEMPLATE),
+        }));
+    }
+    Ok(axum::Json(serde_json::json!({
+        "tenantId": binding.tenant_id,
+        "runtimes": runtimes,
+    })))
 }
 
 #[cfg(test)]

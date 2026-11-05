@@ -342,6 +342,36 @@ impl GitHubApp {
         }
     }
 
+    /// Whether `path` is a file in the repository at commit `commit`.
+    pub async fn file_exists(
+        &self,
+        installation: u64,
+        repository: u64,
+        full_name: &str,
+        path: &str,
+        commit: &str,
+    ) -> AppResult<bool> {
+        let token = self
+            .installation_token(installation, Some(&[repository]))
+            .await?;
+        let value = self
+            .send(
+                self.http
+                    .get(format!(
+                        "{}/repos/{full_name}/contents/{path}?ref={}",
+                        self.api,
+                        urlencode(commit)
+                    ))
+                    .bearer_auth(&token.token),
+            )
+            .await;
+        match value {
+            Ok(value) => Ok(value.get("type").and_then(Value::as_str) == Some("file")),
+            Err(AppError::NotFound) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Exchange an authorization code for the member's user token.
     pub async fn exchange(&self, code: &str, redirect: &str) -> AppResult<UserToken> {
         let response = self

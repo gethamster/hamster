@@ -2021,6 +2021,40 @@ CREATE TABLE public.project_repositories (
 );
 
 --
+-- Name: project_snapshot_trials; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.project_snapshot_trials (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    project_id uuid NOT NULL,
+    runtime text NOT NULL,
+    repository_id text,
+    source_commit text NOT NULL,
+    recipe_source text NOT NULL,
+    recipe_sha256 text,
+    recipe bytea,
+    status text DEFAULT 'requested'::text NOT NULL,
+    log_tail text,
+    sources jsonb,
+    requested_by uuid,
+    thread_id uuid,
+    requested_at timestamp with time zone DEFAULT now() NOT NULL,
+    started_at timestamp with time zone,
+    attempts bigint DEFAULT 0 NOT NULL,
+    finished_at timestamp with time zone,
+    CONSTRAINT project_snapshot_trials_log_tail_check CHECK ((length(log_tail) <= 16384)),
+    CONSTRAINT project_snapshot_trials_recipe CHECK ((((recipe_source = 'upload'::text) = (recipe IS NOT NULL)) AND ((recipe IS NULL) OR (recipe_sha256 IS NOT NULL)))),
+    CONSTRAINT project_snapshot_trials_recipe_check CHECK ((octet_length(recipe) <= 65536)),
+    CONSTRAINT project_snapshot_trials_recipe_sha256_check CHECK ((recipe_sha256 ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT project_snapshot_trials_recipe_source_check CHECK ((recipe_source = ANY (ARRAY['repo'::text, 'upload'::text]))),
+    CONSTRAINT project_snapshot_trials_repository_id_check CHECK (((length(repository_id) >= 1) AND (length(repository_id) <= 64))),
+    CONSTRAINT project_snapshot_trials_runtime_check CHECK ((runtime = ANY (ARRAY['standard'::text, 'docker'::text]))),
+    CONSTRAINT project_snapshot_trials_source_commit_check CHECK ((source_commit ~ '^([0-9a-f]{40}|[0-9a-f]{64})$'::text)),
+    CONSTRAINT project_snapshot_trials_sources_check CHECK ((jsonb_typeof(sources) = 'array'::text)),
+    CONSTRAINT project_snapshot_trials_status_check CHECK ((status = ANY (ARRAY['requested'::text, 'building'::text, 'passed'::text, 'failed'::text])))
+);
+
+--
 -- Name: project_snapshots; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2042,12 +2076,20 @@ CREATE TABLE public.project_snapshots (
     build_started_at timestamp with time zone,
     build_finished_at timestamp with time zone,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    build_sources jsonb,
+    current_sources jsonb,
+    build_image text,
+    build_base_image text,
+    CONSTRAINT project_snapshots_build_base_image_check CHECK ((length(build_base_image) <= 512)),
+    CONSTRAINT project_snapshots_build_image_check CHECK ((length(build_image) <= 512)),
     CONSTRAINT project_snapshots_build_log_tail_check CHECK ((length(build_log_tail) <= 16384)),
+    CONSTRAINT project_snapshots_build_sources_check CHECK ((jsonb_typeof(build_sources) = 'array'::text)),
     CONSTRAINT project_snapshots_build_status_check CHECK ((build_status = ANY (ARRAY['requested'::text, 'building'::text, 'ready'::text, 'failed'::text]))),
     CONSTRAINT project_snapshots_build_trigger_check CHECK ((build_trigger = ANY (ARRAY['manual'::text, 'source'::text, 'base'::text]))),
     CONSTRAINT project_snapshots_current_base_image_check CHECK ((length(current_base_image) <= 512)),
     CONSTRAINT project_snapshots_current_complete CHECK ((((current_image IS NULL) = (current_base_image IS NULL)) AND ((current_image IS NULL) = (current_fingerprint IS NULL)) AND ((current_image IS NULL) = (current_source_commit IS NULL)) AND ((current_image IS NULL) = (current_ready_at IS NULL)))),
     CONSTRAINT project_snapshots_current_image_check CHECK ((length(current_image) <= 512)),
+    CONSTRAINT project_snapshots_current_sources_check CHECK ((jsonb_typeof(current_sources) = 'array'::text)),
     CONSTRAINT project_snapshots_runtime_check CHECK ((runtime = ANY (ARRAY['standard'::text, 'docker'::text])))
 );
 
@@ -3938,6 +3980,13 @@ ALTER TABLE ONLY public.project_repositories
     ADD CONSTRAINT project_repositories_pkey PRIMARY KEY (project_id, repository_id);
 
 --
+-- Name: project_snapshot_trials project_snapshot_trials_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_snapshot_trials
+    ADD CONSTRAINT project_snapshot_trials_pkey PRIMARY KEY (id);
+
+--
 -- Name: project_snapshots project_snapshots_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4664,6 +4713,18 @@ CREATE UNIQUE INDEX our_git_project_selection ON public.our_git_repositories USI
 --
 
 CREATE INDEX project_repositories_installation ON public.project_repositories USING btree (org_id, installation_id);
+
+--
+-- Name: project_snapshot_trials_active; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX project_snapshot_trials_active ON public.project_snapshot_trials USING btree (project_id) WHERE (status = ANY (ARRAY['requested'::text, 'building'::text]));
+
+--
+-- Name: project_snapshot_trials_project; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX project_snapshot_trials_project ON public.project_snapshot_trials USING btree (project_id, requested_at);
 
 --
 -- Name: project_snapshots_requested; Type: INDEX; Schema: public; Owner: -
@@ -6277,6 +6338,27 @@ ALTER TABLE ONLY public.project_repositories
 
 ALTER TABLE ONLY public.project_repositories
     ADD CONSTRAINT project_repositories_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: project_snapshot_trials project_snapshot_trials_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_snapshot_trials
+    ADD CONSTRAINT project_snapshot_trials_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: project_snapshot_trials project_snapshot_trials_requested_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_snapshot_trials
+    ADD CONSTRAINT project_snapshot_trials_requested_by_fkey FOREIGN KEY (requested_by) REFERENCES public.users(id) ON DELETE SET NULL;
+
+--
+-- Name: project_snapshot_trials project_snapshot_trials_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_snapshot_trials
+    ADD CONSTRAINT project_snapshot_trials_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.team_work(thread_id) ON DELETE SET NULL;
 
 --
 -- Name: project_snapshots project_snapshots_build_requested_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

@@ -33,6 +33,9 @@ impl DeploymentProfile {
 
 /// The environments the lifecycle owner places: one per thread, one per project.
 pub const OWNER_TEMPLATES: [&str; 2] = [THREAD_TEMPLATE, "team-workspace"];
+/// The optional short-lived sandbox that builds a project snapshot from its recipe.
+/// It runs only on the Docker runtime and has its own pinned policy.
+pub const BUILDER_TEMPLATE: &str = "snapshot-builder";
 /// The per-thread placement whose resources and policy project placements inherit.
 pub const THREAD_TEMPLATE: &str = "thread-minion";
 
@@ -66,6 +69,27 @@ impl ProjectPlacement {
     pub fn template_for(project: uuid::Uuid) -> String {
         format!("snap-{}", &project.simple().to_string()[..14])
     }
+    /// The template of a project's snapshot candidate under verification
+    /// (`sv-<first 14 hex>`): the candidate image with the thread placement.
+    pub fn verify_template_for(project: uuid::Uuid) -> String {
+        format!("sv-{}", &project.simple().to_string()[..14])
+    }
+}
+
+/// Whether `name` has the shape of a candidate verification template, `sv-<14 lowercase hex>`.
+pub fn is_verify_template(name: &str) -> bool {
+    name.strip_prefix("sv-").is_some_and(|hex| {
+        hex.len() == 14
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+/// A template whose image Studio's record decides: a project's snapshot or its
+/// candidate under verification. Both use the thread-minion policy.
+pub fn is_snapshot_template(name: &str) -> bool {
+    is_project_template(name) || is_verify_template(name)
 }
 
 /// Whether `name` has the shape of a project template, `snap-<14 lowercase hex>`.
@@ -164,6 +188,10 @@ pub struct Config {
     /// serves a Studio record.
     #[serde(default)]
     pub snapshot_registry: Option<String>,
+    /// How access authenticates its pushes of owner-built project snapshots to
+    /// the snapshot repository. Absent, access accepts no snapshot uploads.
+    #[serde(default)]
+    pub snapshot_push: Option<crate::snapshot_push::PushAuth>,
     /// Canonical policy bytes per template name, loaded once at startup.
     /// Project templates carry a copy of the thread-minion policy.
     #[serde(skip)]
@@ -390,11 +418,17 @@ impl Config {
             .map(|placement| placement.template.as_str())
             .collect();
         templates.sort_unstable();
+        let builders = templates.len();
+        templates.retain(|template| *template != BUILDER_TEMPLATE);
+        ensure!(
+            builders - templates.len() <= 1,
+            "owner_placements define snapshot-builder at most once"
+        );
         let mut required = OWNER_TEMPLATES.to_vec();
         required.sort_unstable();
         ensure!(
             templates == required,
-            "owner_placements must define exactly the thread-minion and team-workspace templates"
+            "owner_placements must define exactly the thread-minion and team-workspace templates, and optionally snapshot-builder"
         );
         ensure!(
             self.owner_placements.len() + self.project_placements.len()

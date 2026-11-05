@@ -7,6 +7,9 @@ use axum::{
 };
 use tower::ServiceExt;
 
+/// The sandbox access tenant the Postgres test runs as.
+const TENANT: &str = "snapshot-test";
+
 fn digest(digit: char) -> String {
     digit.to_string().repeat(64)
 }
@@ -15,7 +18,7 @@ fn ready(project: Uuid, runtime: &str, image: char) -> Value {
     json!({
         "projectId": project, "runtime": runtime, "status": "ready",
         "fingerprint": format!("sha256:{}", digest('f')), "sourceCommit": "a".repeat(40),
-        "image": format!("registry.example/snapshots@sha256:{}", digest(image)),
+        "image": format!("registry.example/snapshots/{TENANT}/{}@sha256:{}", project.hyphenated(), digest(image)),
         "baseImage": format!("registry.example/thread-minion@sha256:{}", digest('c')),
         "trigger": "source", "logTail": "built",
     })
@@ -84,6 +87,8 @@ async fn postgres_project_snapshot_record_authority() -> anyhow::Result<()> {
 }
 
 async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    // SAFETY: this ignored Postgres test runs alone (--exact --test-threads=1).
+    unsafe { std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", TENANT) };
     let identity = crate::identity_fixture::Fixture::start().await?;
     let (state, _, cookie, session) = seed(pool.clone()).await?;
     let app = Router::new()
@@ -128,6 +133,31 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     // Records are validated and bound to an existing project.
     for (field, value) in [
         ("image", json!("registry.example/snapshots:latest")),
+        // Another tenant's or another project's repository.
+        (
+            "image",
+            json!(format!(
+                "registry.example/snapshots/other-tenant/{}@sha256:{}",
+                project.hyphenated(),
+                digest('1')
+            )),
+        ),
+        (
+            "image",
+            json!(format!(
+                "registry.example/snapshots/{TENANT}/{}@sha256:{}",
+                other.hyphenated(),
+                digest('1')
+            )),
+        ),
+        (
+            "image",
+            json!(format!(
+                "{TENANT}/{}@sha256:{}",
+                project.hyphenated(),
+                digest('1')
+            )),
+        ),
         ("image", Value::Null),
         ("baseImage", json!("thread-minion")),
         ("sourceCommit", json!("main")),
@@ -369,6 +399,9 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         None,
         "a project without a record has no snapshot"
     );
+    claims(&app, &pool, &owner, &cookie, &csrf, org, other).await?;
+    runtimes_tests::exercise(&app, &pool, &owner, &cookie, &csrf, org, actor).await?;
+
     // Deleting a project deletes its records.
     sqlx::query(
         "WITH r AS (DELETE FROM resources WHERE project_id=$1) DELETE FROM projects WHERE id=$1",
@@ -381,6 +414,367 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         None
     );
     Ok(())
+}
+
+#[path = "project_snapshot_runtimes_tests.rs"]
+mod runtimes_tests;
+
+/// The builder's queue: atomic claims, the lease, coalesced triggers, base
+/// changes, no recipe, and the build sandbox's placement authorization.
+async fn claims(
+    app: &Router,
+    pool: &sqlx::PgPool,
+    owner: &str,
+    cookie: &str,
+    csrf: &str,
+    org: Uuid,
+    project: Uuid,
+) -> anyhow::Result<()> {
+    let claim = "/internal/project-snapshots/claim";
+    let base = format!("registry.example/thread-minion@sha256:{}", digest('c'));
+    let runtimes = json!({"runtimes":[{"runtime":"docker","baseImage":base}]});
+    assert_eq!(
+        http(app, claim, runtimes.clone(), None, cookie, csrf)
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED,
+        "only the lifecycle owner claims builds"
+    );
+    // Nothing queued for this project yet (the first project's request is earlier work).
+    let rebuild = format!("/api/v1/organizations/{org}/projects/{project}/snapshots/rebuild");
+    let clicks = futures::future::join_all((0..4).map(|_| {
+        http(
+            app,
+            &rebuild,
+            json!({"runtime":"docker"}),
+            None,
+            cookie,
+            csrf,
+        )
+    }))
+    .await;
+    assert!(
+        clicks.iter().all(|r| r.status() == StatusCode::OK),
+        "concurrent clicks queue once"
+    );
+    // Concurrent claims: exactly one owner gets each queued build.
+    let mut claimed = Vec::new();
+    loop {
+        let round = futures::future::join_all(
+            (0..3).map(|_| http(app, claim, runtimes.clone(), Some(owner), "", "")),
+        )
+        .await;
+        let mut got = Vec::new();
+        for response in round {
+            assert_eq!(response.status(), StatusCode::OK);
+            let value = body(response).await;
+            if !value["claim"].is_null() {
+                got.push(value["claim"]["snapshot"]["projectId"].clone());
+            }
+        }
+        if got.is_empty() {
+            break;
+        }
+        claimed.extend(got);
+    }
+    assert_eq!(
+        claimed.iter().filter(|id| **id == json!(project)).count(),
+        1,
+        "one build per project and runtime: {claimed:?}"
+    );
+    // A building record is not claimed again until its lease expires.
+    sqlx::query("UPDATE project_snapshots SET build_started_at=now() - interval '61 minutes' WHERE project_id=$1")
+        .bind(project)
+        .execute(pool)
+        .await?;
+    let reclaimed = body(http(app, claim, runtimes.clone(), Some(owner), "", "").await).await;
+    assert_eq!(reclaimed["claim"]["snapshot"]["projectId"], json!(project));
+    assert_eq!(
+        reclaimed["claim"]["snapshot"]["build"]["status"],
+        "building"
+    );
+    assert_eq!(
+        reclaimed["claim"]["repositories"],
+        json!([]),
+        "the project has no repository"
+    );
+    // A running build's candidate waits in <repository>/candidate: only that
+    // path is accepted, only the verification template places it, and it is
+    // never a ready snapshot.
+    let served = format!(
+        "registry.example/snapshots/{TENANT}/{}",
+        project.hyphenated()
+    );
+    let candidate = format!("{served}/candidate@sha256:{}", digest('5'));
+    let candidate_body = |image: &str| json!({"projectId": project, "runtime": "docker", "image": image, "baseImage": base});
+    for image in [
+        format!("{served}@sha256:{}", digest('5')),
+        format!("{served}/other@sha256:{}", digest('5')),
+    ] {
+        assert_eq!(
+            http(
+                app,
+                "/internal/project-snapshots/candidate",
+                candidate_body(&image),
+                Some(owner),
+                "",
+                ""
+            )
+            .await
+            .status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(
+        http(
+            app,
+            "/internal/project-snapshots/candidate",
+            candidate_body(&candidate),
+            Some(owner),
+            "",
+            ""
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let placed = candidate_for_placement(
+        pool,
+        project,
+        Some(&verify_template_for(project)),
+        Some("docker"),
+    )
+    .await?;
+    assert_eq!(placed.map(|c| c.image), Some(candidate.clone()));
+    assert!(
+        candidate_for_placement(pool, project, Some(&template_for(project)), Some("docker"))
+            .await
+            .is_err()
+    );
+    let mut as_ready = ready(project, "docker", '5');
+    as_ready["image"] = json!(candidate);
+    assert_eq!(
+        http(
+            app,
+            "/internal/project-snapshots/record",
+            as_ready,
+            Some(owner),
+            "",
+            ""
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST,
+        "a candidate is never recorded as the served snapshot"
+    );
+    // A result that names an earlier claim (its lease was taken over) is refused,
+    // whatever its status; the current claim records even though the claimed
+    // record has no fingerprint yet.
+    let claimed_at = reclaimed["claim"]["snapshot"]["build"]["startedAt"].clone();
+    let mut stale = ready(project, "docker", '6');
+    stale["claimedAt"] = json!("2000-01-01T00:00:00Z");
+    let stale_none = json!({"projectId": project, "runtime": "docker", "status": "none",
+        "claimedAt": "2000-01-01T00:00:00Z"});
+    for stale in [stale, stale_none] {
+        assert_eq!(
+            http(
+                app,
+                "/internal/project-snapshots/record",
+                stale,
+                Some(owner),
+                "",
+                ""
+            )
+            .await
+            .status(),
+            StatusCode::CONFLICT,
+            "a superseded claim never records"
+        );
+    }
+    // No recipe (here: no repository) leaves no record.
+    let none = body(
+        http(
+            app,
+            "/internal/project-snapshots/record",
+            json!({"projectId": project, "runtime": "docker", "status": "none",
+                "claimedAt": claimed_at}),
+            Some(owner),
+            "",
+            "",
+        )
+        .await,
+    )
+    .await;
+    assert!(none["snapshot"].is_null());
+    assert!(snapshots(pool, project).await?.is_empty());
+    // A ready snapshot on an earlier thread image is rebuilt once per base change,
+    // on every runtime the owner reports.
+    http(
+        app,
+        "/internal/project-snapshots/record",
+        ready(project, "docker", '7'),
+        Some(owner),
+        "",
+        "",
+    )
+    .await;
+    let newer = format!("registry.example/thread-minion@sha256:{}", digest('d'));
+    let both = json!({"runtimes":[{"runtime":"docker","baseImage":newer},{"runtime":"standard","baseImage":newer}]});
+    let mut ours = Vec::new();
+    let mut docker_claimed_at = Value::Null;
+    loop {
+        let next = body(http(app, claim, both.clone(), Some(owner), "", "").await).await;
+        let snapshot = &next["claim"]["snapshot"];
+        if snapshot.is_null() {
+            break;
+        }
+        if snapshot["projectId"] == json!(project) {
+            if snapshot["runtime"] == "docker" {
+                docker_claimed_at = snapshot["build"]["startedAt"].clone();
+            }
+            ours.push((
+                snapshot["runtime"].clone(),
+                snapshot["build"]["trigger"].clone(),
+            ));
+        }
+    }
+    ours.sort_by_key(|r| r.0.to_string());
+    assert_eq!(
+        ours,
+        [
+            (json!("docker"), json!("base")),
+            (json!("standard"), json!("base"))
+        ]
+    );
+    // A failed base build is not requeued by the next claim (no loop).
+    let mut failed = ready(project, "docker", '8');
+    failed["status"] = json!("failed");
+    failed["image"] = Value::Null;
+    failed["baseImage"] = Value::Null;
+    failed["claimedAt"] = docker_claimed_at;
+    assert_eq!(
+        http(
+            app,
+            "/internal/project-snapshots/record",
+            failed,
+            Some(owner),
+            "",
+            "",
+        )
+        .await
+        .status(),
+        StatusCode::OK,
+        "the claim records its result"
+    );
+    let after = body(http(app, claim, both, Some(owner), "", "").await).await;
+    assert!(after["claim"].is_null(), "{after}");
+    // A new default-branch commit requeues a source build; the same commit does not.
+    sqlx::query("UPDATE project_snapshots SET build_status='ready' WHERE project_id=$1")
+        .bind(project)
+        .execute(pool)
+        .await?;
+    // docker last built commit a; standard never finished a build.
+    assert_eq!(
+        source_changed(pool, project, "r1", &"a".repeat(40), false).await?,
+        1
+    );
+    assert_eq!(
+        source_changed(pool, project, "r1", &"b".repeat(40), false).await?,
+        1
+    );
+    assert_eq!(
+        source_changed(pool, project, "r1", &"b".repeat(40), false).await?,
+        0,
+        "coalesced"
+    );
+    // A snapshot of two repositories records both; only a new head of either
+    // requeues it, and the read API returns them in stage order.
+    let source = |id: &str, commit: char, recipe: bool| {
+        json!({"repositoryId": id, "fullName": format!("o/{id}"), "provider": "github",
+               "commit": commit.to_string().repeat(40), "recipe": recipe,
+               "recipeSha256": recipe.then(|| digest('e'))})
+    };
+    sqlx::query("DELETE FROM project_snapshots WHERE project_id=$1 AND runtime='standard'")
+        .bind(project)
+        .execute(pool)
+        .await?;
+    let mut chained = ready(project, "docker", '9');
+    chained["sources"] = json!([source("r1", 'c', true), source("r2", 'd', false)]);
+    let recorded = body(
+        http(
+            app,
+            "/internal/project-snapshots/record",
+            chained.clone(),
+            Some(owner),
+            "",
+            "",
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        recorded["snapshot"]["current"]["sources"],
+        chained["sources"]
+    );
+    assert_eq!(recorded["snapshot"]["build"]["sources"], chained["sources"]);
+    sqlx::query("UPDATE project_snapshots SET build_status='ready' WHERE project_id=$1")
+        .bind(project)
+        .execute(pool)
+        .await?;
+    assert_eq!(
+        source_changed(pool, project, "r1", &"c".repeat(40), false).await?,
+        0
+    );
+    assert_eq!(
+        source_changed(pool, project, "r2", &"d".repeat(40), false).await?,
+        0
+    );
+    assert_eq!(
+        source_changed(pool, project, "r2", &"e".repeat(40), false).await?,
+        1,
+        "the second repository moved"
+    );
+    let mut eleven = ready(project, "docker", '9');
+    eleven["sources"] = json!(
+        (0..11)
+            .map(|i| source(&format!("r{i}"), 'c', true))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        http(
+            app,
+            "/internal/project-snapshots/record",
+            eleven,
+            Some(owner),
+            "",
+            ""
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST,
+        "at most ten repositories"
+    );
+    Ok(())
+}
+
+#[test]
+fn snapshot_images_are_bound_to_tenant_and_project() {
+    let project = Uuid::new_v4();
+    let image = |repository: String| format!("{repository}@sha256:{}", digest('1'));
+    let ours = format!("host/p/snapshots/t/{}", project.hyphenated());
+    assert!(bound(&image(ours), "t", project));
+    for repository in [
+        format!("host/p/snapshots/u/{}", project.hyphenated()),
+        format!("host/p/snapshots/t/{}", Uuid::new_v4().hyphenated()),
+        format!("t/{}", project.hyphenated()),
+        format!("host/p/snapshots/t/{}/x", project.hyphenated()),
+        format!("host/p/snapshots/t/{}", project.simple()),
+    ] {
+        assert!(
+            !bound(&image(repository.clone()), "t", project),
+            "{repository}"
+        );
+    }
 }
 
 #[test]

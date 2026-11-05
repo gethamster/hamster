@@ -58,6 +58,14 @@ pub struct Create<'a> {
     pub command: &'a [&'a str],
 }
 
+/// How a [`Placement::run`] command ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub exit_code: i32,
+    /// The last bytes the command wrote to stderr.
+    pub stderr: Vec<u8>,
+}
+
 /// Byte stream from a forwarded sandbox port.
 pub type Inbound = adam::BoxStream<'static, Result<bytes::Bytes, adam::BoxError>>;
 
@@ -163,6 +171,22 @@ pub trait Placement: Send + Sync {
         command: Vec<String>,
         stdin: Vec<u8>,
     ) -> Result<()>;
+    /// Runs a command for up to `timeout`, appending its stdout (at most
+    /// `limit` bytes) to `stdout`. Unlike [`Placement::exec`], a nonzero exit is
+    /// an outcome, not an error.
+    #[allow(clippy::too_many_arguments)]
+    async fn run(
+        &self,
+        _authority: &Authority,
+        _name: &str,
+        _id: &str,
+        _command: Vec<String>,
+        _timeout: std::time::Duration,
+        _stdout: &mut (dyn std::io::Write + Send),
+        _limit: u64,
+    ) -> Result<Run> {
+        anyhow::bail!("placement does not support long commands")
+    }
     /// Opens one TCP connection to a port inside the environment.
     async fn forward(
         &self,

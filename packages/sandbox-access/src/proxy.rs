@@ -210,7 +210,7 @@ pub async fn forward(
     let snapshot_runtime = operation
         .workload_template
         .as_deref()
-        .filter(|template| crate::config::is_project_template(template))
+        .filter(|template| crate::config::is_snapshot_template(template))
         .and_then(|_| resolve_runtime(&app, &binding, &operation, requested_runtime).ok());
     let snapshot = authorize(
         &app,

@@ -22,6 +22,8 @@ mod recovery_tests;
 mod relay;
 mod route;
 mod sandbox_access;
+mod snapshot_builder;
+mod snapshot_stages;
 mod state;
 #[cfg(test)]
 mod transfer_tests;
@@ -323,6 +325,23 @@ impl Owner {
     }
 
     async fn run(mut self) -> Result<()> {
+        if let Some(policy) = self.config.snapshot_builder_policy.clone() {
+            tokio::spawn(
+                snapshot_builder::Builder {
+                    placement: self.placement.clone(),
+                    identity: self.config.identity.clone(),
+                    system_url: self.config.system_url.clone(),
+                    sandbox_access: self.config.sandbox_access.clone(),
+                    sandbox_access_ca: self.config.sandbox_access_ca.clone(),
+                    policy,
+                    docker_host: self.config.snapshot_builder_docker_host.clone(),
+                    thread_policy: self.config.policy.clone(),
+                    standard_thread_policy: self.config.standard_policy.clone(),
+                    scratch: self.config.root.join("snapshots"),
+                }
+                .run(),
+            );
+        }
         // Convergence must not start while the issuer is starting.
         while let Err(error) = self.config.identity.access_token().await {
             self.store

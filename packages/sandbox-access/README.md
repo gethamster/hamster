@@ -398,6 +398,40 @@ promotion successor, which asks for the Docker runtime's record) uses the
 current snapshot. Removing a tenant deletes all of its project templates.
 Other templates and other actions send none of these fields.
 
+### Building project snapshots
+
+The lifecycle owner builds its tenant's snapshots; no operator is involved.
+
+1. `GET /v1/owner/snapshot-targets` (owner token) returns the tenant ID and, per
+   runtime, the current `thread-minion` image, the snapshot prefix and whether
+   the runtime has the optional `snapshot-builder` owner placement.
+2. The owner claims a queued build from Studio
+   (`POST /internal/project-snapshots/claim`, reporting each runtime's thread
+   image; Studio queues a `base` build for every ready snapshot built on another
+   image). Claims are atomic and leased for 60 minutes.
+3. It places `sb-<12 hex of the project>` from `snapshot-builder` on the Docker
+   runtime, with the project's source provider only (Studio authorizes the name
+   for System's placement actor while the project has a claimed build). The
+   template's pinned policy admits `git` to GitHub and BuildKit's client to
+   Docker Hub's token service; Our Git brings its own provider endpoint. The
+   sandbox clones the default branch, builds the recipe on the thread image with
+   the runtime's Docker daemon, runs `/etc/system/sandbox.verify` with networking
+   off, and saves the snapshot and its base with `docker save`.
+4. The owner downloads the archive and uploads it to
+   `POST /v1/owner/project-snapshots?runtime=<runtime>&project=<uuid>` (owner
+   token, at most 24 GiB). Access accepts it only if it holds the runtime's
+   current thread image (matched by manifest or config digest) and exactly one
+   other image whose layers extend it and which keeps its working directory,
+   user, entrypoint, command, environment and platform. Access pushes only that
+   image, as an OCI manifest, to `<prefix>/<tenant ID>/<project UUID>` (it never
+   takes a repository from the request) with its own credential
+   (`snapshot_push`: `google_metadata` for its Workload Identity or VM service
+   account, `none` for a local registry) and answers
+   `<repository>@sha256:<digest>`. Without `snapshot_push`, access accepts no
+   uploads.
+5. The owner records the image as ready in Studio, which refuses an image
+   outside `<…>/<tenant>/<project>`.
+
 ### Member credentials
 
 Studio may write member subscriptions: type `claude-subscription`, name
