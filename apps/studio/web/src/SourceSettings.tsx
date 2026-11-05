@@ -21,7 +21,7 @@ export function SourceSettings(props:ProjectSettingsProps) {
 function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
  const [provider,setProvider]=useState('github');
  return <div className="grid gap-5">
-  <div className={formClass}><Field label="Provider"><PillPicker ariaLabel="Source provider settings" value={provider} onChange={setProvider} options={[{value:'github',label:'GitHub'},{value:'our_git',label:'Our Git'}]} /></Field></div>
+  <div className={formClass}><Field label="Provider"><PillPicker variant="field" ariaLabel="Source provider settings" value={provider} onChange={setProvider} options={[{value:'github',label:'GitHub'},{value:'our_git',label:'Our Git'}]} /></Field></div>
   {provider==='github'?<GitHubProject orgId={orgId} projectId={projectId}/>:<OurGit org={orgId} project={projectId}/>}
  </div>;
 }
