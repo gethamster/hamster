@@ -190,7 +190,7 @@ pub(crate) async fn accept_authored(
     if status != Some(Status::Proposed) {
         return Ok(());
     }
-    let history = super::studio::history(state, grant.project_id, scope).await?;
+    let history = super::studio::history(state, grant.project_id, scope, &storage).await?;
     let author = history
         .get(0)
         .and_then(|entry| entry["actorId"].as_str())

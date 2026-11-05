@@ -8,6 +8,7 @@ use axum::{
     extract::{Path, Query, State},
     routing::{get, post},
 };
+use futures::{StreamExt, TryStreamExt};
 use std::collections::HashMap;
 
 pub fn router() -> Router<AppState> {
@@ -373,7 +374,7 @@ async fn document(
     )
     .await?;
     let org = authority(&state, &user, project).await?;
-    found["history"] = history(&state, project, id).await?;
+    found["history"] = history(&state, project, id, &Storage::configured()?).await?;
     found["receipts"] = acceptance::receipts(&state, project, id).await?;
     found["head"] = json!(head(&state, project).await?);
     found["canDecide"] = json!(
@@ -416,11 +417,18 @@ async fn document(
 
 /// How many of the project's latest publications `history` reads.
 const HISTORY_WINDOW: usize = 100;
+/// How many of those publications' manifests `history` reads from storage at once.
+const MANIFEST_READS: usize = 16;
 
 /// Revisions at which this file's bytes changed, newest first. Each entry is the
 /// earliest publication of those bytes, so the first names who wrote the current content.
-pub(super) async fn history(state: &AppState, project: Uuid, id: Uuid) -> AppResult<Value> {
-    let storage = Storage::configured()?;
+/// Takes the caller's storage: configuring one is a large share of the read.
+pub(super) async fn history(
+    state: &AppState,
+    project: Uuid,
+    id: Uuid,
+    storage: &Storage,
+) -> AppResult<Value> {
     // One row past the window says whether anything older exists, without reading it.
     let mut rows = sqlx::query("SELECT p.revision,p.actor_id,p.created_at,p.manifest_ref,u.name FROM knowledge_file_publications p JOIN users u ON u.id=p.actor_id WHERE p.project_id=$1 ORDER BY p.created_at DESC LIMIT $2")
         .bind(project)
@@ -429,12 +437,24 @@ pub(super) async fn history(state: &AppState, project: Uuid, id: Uuid) -> AppRes
         .await?;
     let full = rows.len() > HISTORY_WINDOW;
     rows.truncate(HISTORY_WINDOW);
+    let references = rows
+        .iter()
+        .map(|row| serde_json::from_value::<ObjectRef>(row.get("manifest_ref")))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(anyhow::Error::from)?;
+    // Manifests are immutable, so reading them at once and keeping their order changes
+    // nothing but the wait: one storage round trip per batch, not per publication.
+    let manifests: Vec<Vec<u8>> = futures::stream::iter(references)
+        .map(|reference| {
+            let storage = storage.clone();
+            async move { storage.read(&reference).await }
+        })
+        .buffered(MANIFEST_READS)
+        .try_collect()
+        .await?;
     let mut publications = Vec::with_capacity(rows.len());
-    for row in rows {
-        let reference: ObjectRef =
-            serde_json::from_value(row.get("manifest_ref")).map_err(anyhow::Error::from)?;
-        let manifest: Manifest = serde_json::from_slice(&storage.read(&reference).await?)
-            .map_err(anyhow::Error::from)?;
+    for (row, manifest) in rows.iter().zip(manifests) {
+        let manifest: Manifest = serde_json::from_slice(&manifest).map_err(anyhow::Error::from)?;
         publications.push(manifest.files.iter().find(|f| f.id == id).map(|file| json!({"revision":row.get::<Uuid,_>("revision"),"path":file.path,"contentSha256":file.object.sha256(),"actorId":row.get::<Uuid,_>("actor_id"),"actor":row.get::<String,_>("name"),"at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at")})));
     }
     Ok(json!(changes(publications, full)))

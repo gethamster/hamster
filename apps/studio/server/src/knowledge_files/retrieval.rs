@@ -210,6 +210,7 @@ pub(super) async fn with_provenance(
     state: &AppState,
     project: Uuid,
     mut found: Value,
+    storage: &Storage,
 ) -> AppResult<Value> {
     let id = found["document"]["id"]
         .as_str()
@@ -236,7 +237,7 @@ pub(super) async fn with_provenance(
                 .unwrap_or_default()
                 .as_bytes(),
         );
-        let history = super::studio::history(state, project, file).await?;
+        let history = super::studio::history(state, project, file, storage).await?;
         if let Some(entry) = history
             .as_array()
             .into_iter()

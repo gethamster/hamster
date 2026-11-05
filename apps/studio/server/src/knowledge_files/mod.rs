@@ -657,7 +657,7 @@ async fn execute_authorized(
         }
         "knowledge.get" => {
             let found = retrieval::execute(state, grant, operation, args, storage).await?;
-            retrieval::with_provenance(state, grant.project_id, found).await
+            retrieval::with_provenance(state, grant.project_id, found, storage).await
         }
         "knowledge.context" => context::prepare(state, grant, args, storage).await,
         "vocabulary.glossary" | "vocabulary.terms" | "vocabulary.term" | "vocabulary.coverage" => {
