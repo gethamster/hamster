@@ -165,6 +165,12 @@ pub(super) async fn approve(
         .bind(project).bind(&reference).fetch_optional(&state.pool).await? {
         return prior_response(row);
     }
+    // Approving an already retained tuple is a read, even when this review used
+    // a new operation ID. Do not turn a lost response into a stale-head failure.
+    if let Some(row) = sqlx::query("SELECT id,repository_id,branch_ref,commit_sha,tree_sha FROM source_merged_revisions WHERE project_id=$1 AND provider='our_git' AND repository_id=$2 AND branch_ref=$3 AND commit_sha=$4")
+        .bind(project).bind(&binding.repository_id).bind(&branch).bind(&input.commit_sha).fetch_optional(&state.pool).await? {
+        return prior_response(row);
+    }
     let (_, head, commit, tree) = inspect(&binding, &input.commit_sha).await?;
     if head != input.base_sha || tree != input.tree_sha {
         return Err(AppError::Conflict(

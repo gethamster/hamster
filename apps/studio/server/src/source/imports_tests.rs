@@ -170,6 +170,18 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             State(state.clone()),
             user,
             Path((org, project)),
+            Json(input(Uuid::new_v4(), &moved, &pinned, tree)),
+        )
+        .await?
+        .0,
+        "an already approved tuple needs no new write after the head advances"
+    );
+    assert_eq!(
+        first,
+        approve(
+            State(state.clone()),
+            user,
+            Path((org, project)),
             Json(input(operation, &moved, &pinned, tree))
         )
         .await?
