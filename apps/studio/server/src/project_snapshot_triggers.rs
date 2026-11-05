@@ -8,9 +8,9 @@ use uuid::Uuid;
 /// The default branch of the project's repository `repository` is at `commit`.
 /// Each record whose last build (or current snapshot) used another commit of
 /// that repository gets a `source` build; the builder skips the image build when
-/// no stage's inputs changed. A project without a record gets one (on the
-/// docker runtime, which every installation has; the owner adds its other
-/// runtimes) when `has_recipe`.
+/// no stage's inputs changed. A project without a record gets one on every
+/// runtime the owner reports (docker, which every installation has, before its
+/// first report) when `has_recipe`.
 pub async fn source_changed(
     pool: &sqlx::PgPool,
     project: Uuid,
@@ -37,11 +37,12 @@ pub async fn source_changed(
     if has_recipe {
         let inserted = sqlx::query(
             "INSERT INTO project_snapshots(project_id,runtime,build_status,build_trigger)
-             SELECT id,'docker','requested','source' FROM projects WHERE id=$1
+             SELECT p.id,r.runtime,'requested','source' FROM projects p, unnest($2::text[]) r(runtime) WHERE p.id=$1
                AND NOT EXISTS(SELECT 1 FROM project_snapshots WHERE project_id=$1)
              ON CONFLICT DO NOTHING",
         )
         .bind(project)
+        .bind(super::runtimes::for_new_records())
         .execute(pool)
         .await?;
         queued += inserted.rows_affected() as usize;
