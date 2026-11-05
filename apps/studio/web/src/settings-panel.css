@@ -5,8 +5,7 @@
 /* Nav rows are the shared .nav-row (components/nav-row.css), the same as the sidebar. */
 .settings-page-links, .settings-navigation-group { display: grid; gap: var(--space-0_5); }
 .settings-navigation-group + .settings-navigation-group { margin-top: var(--space-6); }
-.settings-navigation-group :is(h3, h4) { margin: 0 var(--space-2) var(--space-2); color: var(--text-muted); font-size: var(--text-label); line-height: var(--text-label--line-height); letter-spacing: var(--text-label--letter-spacing); text-transform: uppercase; font-weight: var(--weight-medium); }
-.settings-project-groups { display: grid; margin-top: var(--space-4); padding-left: var(--space-2); }
+.settings-navigation-group h3 { margin: 0 var(--space-2) var(--space-2); color: var(--text-muted); font-size: var(--text-label); line-height: var(--text-label--line-height); letter-spacing: var(--text-label--letter-spacing); text-transform: uppercase; font-weight: var(--weight-medium); }
 /* Release ids, flag names, URLs and other unbroken strings wrap instead of widening the page (inherited by every Settings page). */
 .settings-content { overflow: auto; min-width: 0; min-height: 0; overflow-wrap: anywhere; }
 /* The close button (Button size="icon", 32px) centres on the page title's line: both start at --space-6.

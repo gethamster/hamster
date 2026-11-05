@@ -168,11 +168,11 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
             {instPages.length > 0 && <section aria-label="Instance settings" className="settings-navigation-group">
               <h3>Instance</h3>
               {instPages.map(item => navItem(item))}
-              {projPages.length > 0 && <div className="settings-project-groups">{projects.map(project => <section key={project.id} aria-label={`Project: ${project.name}`} className="settings-navigation-group">
-                <h4 className="truncate" title={project.name}>{project.name}</h4>
-                {projPages.map(item => navItem(item, project.id))}
-              </section>)}</div>}
             </section>}
+            {projPages.length > 0 && projects.map(project => <section key={project.id} aria-label={`Project: ${project.name}`} className="settings-navigation-group">
+              <h3 className="truncate" title={project.name}>{project.name}</h3>
+              {projPages.map(item => navItem(item, project.id))}
+            </section>)}
             {orgPages.length > 0 && <section aria-labelledby="organization-settings-label" className="settings-navigation-group">
               <h3 id="organization-settings-label">Organization</h3>
               {orgPages.map(item => navItem(item))}
