@@ -116,10 +116,10 @@ pub(super) async fn record(
         .await?;
         // A snapshot is built from the project's first repository.
         let repository = match commit {
-            Some(_) => crate::source::project_source(&state.pool, activated.project)
+            Some(_) => crate::source::project_sources(&state.pool, activated.project)
                 .await
                 .ok()
-                .flatten()
+                .and_then(|sources| sources.into_iter().next())
                 .map(|source| source.binding.full_name),
             None => None,
         };
