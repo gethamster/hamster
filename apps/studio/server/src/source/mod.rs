@@ -30,6 +30,7 @@ use axum::{
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/installation", post(our_git::enroll_installation))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/create", post(create::create))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/submissions/{id}", get(submissions::detail))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/submissions", get(submissions::list).post(submissions::submit))

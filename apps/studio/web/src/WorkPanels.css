@@ -283,7 +283,7 @@
 /* Option rows are overlay-item buttons (components/overlay.css); select-like rounding, as on pill picker options. */
 .artifact-approver-option { border-radius: var(--radius-control); }
 
-.artifact-approval-toolbar { flex-wrap: wrap; justify-content: flex-end; }
+.artifact-approval-toolbar { flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
 .artifact-reviewer-badge {
   display: inline-flex;
   align-items: center;
@@ -293,6 +293,8 @@
   border-radius: var(--radius-pill);
   background: var(--secondary);
   white-space: nowrap;
+  max-width: 100%;
+  min-width: 0;
 }
 
 /* Shared surface from components/overlay.css; this one holds a form, so it keeps v1 p-3. */

@@ -267,7 +267,7 @@ export function RecordsView({
                       item.customArtifact ? member.id === item.approverId
                         : jobsFor(thread).secondApprover ? member.id === jobsFor(thread).secondApprover
                         : member.role === "reviewer"
-                    ).map((member: { name: string }) => member.name).join(" or ")}</p>
+                    ).map((member: { name: string }) => member.name).join(" or ") || "an authorized teammate"}</p>
                   )}
                 </>
               )}
@@ -344,10 +344,8 @@ export function RecordsView({
                 </span>
               </span>
               <span className="resource-meta">
-                <span>{r.revision ? `v${r.revision}` : ""}</span>
-                <span>
-                  {r.status || (section === "Releases" ? "Released" : "")}
-                </span>
+                {!!r.revision && <span>v{r.revision}</span>}
+                {(r.status || section === "Releases") && <span>{r.status || "Released"}</span>}
               </span>
             </button>
           );

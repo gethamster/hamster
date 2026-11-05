@@ -31,14 +31,14 @@ export function ArtifactReviewPill({ draftIdentity, review, name, own, editable,
   }
   const decision = review.status === "approved" ? "Approved" : review.status === "changes_requested" ? "Changes requested" : "Awaiting review";
   const hasActions = editable && (own || (cancellable && review.status === "pending"));
-  const content = <>{review.status === "approved" && <Check size={13} aria-hidden="true"/>}{review.status === "changes_requested" && <X size={13} aria-hidden="true"/>}{name}</>;
-  if (!hasActions && !review.comment?.trim()) return <span className="artifact-reviewer-badge artifact-reviewer-static" aria-label={`${name}: ${decision}`}>{content}</span>;
+  const content = <>{review.status === "approved" && <Check size={13} aria-hidden="true"/>}{review.status === "changes_requested" && <X size={13} aria-hidden="true"/>}<span className="min-w-0 truncate" title={name}>{name}</span></>;
+  if (!hasActions && !review.comment?.trim()) return <span className="artifact-reviewer-badge artifact-reviewer-static">{content}<span className="sr-only">: {decision}</span></span>;
   return <Popover.Root open={open} onOpenChange={setOpen}>
     <Popover.Trigger render={<Button variant="ghost" size="sm" className="artifact-reviewer-badge" />}
       aria-label={`${name}: ${decision}`}>
       {review.status === "approved" && <Check size={13} />}
       {review.status === "changes_requested" && <X size={13} />}
-      {name}
+      <span className="min-w-0 truncate" title={name}>{name}</span>
     </Popover.Trigger>
     <Popover.Portal>
       <Popover.Positioner {...overlayPositioning} align="end" className="artifact-approver-positioner">

@@ -35,7 +35,7 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
   const [draft,setDraft,clearDraft,copyDraftTo]=useLocalDraft([orgId,"chief",conversationId||"new","composer"]);
   const [pending,setPending]=useState(false);
   const [responding,setResponding]=useState(false);
-  const [responseStage,setResponseStage]=useState('Working on it...');
+  const [responseStage,setResponseStage]=useState('Working on it…');
   const [outbox,setOutbox]=useState<PendingMessage|null>(null);
   const [sessionEnded,setSessionEnded]=useState(false);
   const [error,setError]=useState("");const [loadError,setLoadError]=useState("");const [deliveryError,setDeliveryError]=useState("");
@@ -180,7 +180,7 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
           {messages.length===0&&!outbox&&<p className="conversation-empty">What’s on your mind?</p>}
           {messages.map((message,index)=><MessageBubble key={message.id||index} author={message.role==="user"?"You":message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<MarkdownView compact frontmatter={false} content={message.text||message.content||""}/>:message.text||message.content}</MessageBubble>)}
           {outbox&&<MessageBubble author="You" outgoing>{outbox.text}</MessageBubble>}
-          {responding&&(pending||responseStage)&&<div role="status" className="text-sm text-muted-foreground">{pending?'Working on it...':responseStage}</div>}
+          {responding&&(pending||responseStage)&&<div role="status" className="text-sm text-muted-foreground">{pending?'Working on it…':responseStage}</div>}
           <IntelligenceInbox conversationId={conversationId||undefined} inputs={intelligence.inputs} onReplied={intelligence.refresh}/>
           {intelligence.error&&intelligence.error!==(error||catalogError||loadError)&&<p role="alert">{intelligence.error}</p>}
         </PageContent></div>

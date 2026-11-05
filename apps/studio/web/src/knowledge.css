@@ -3,6 +3,8 @@
 .knowledge-panels:not(.is-split) > [data-panel-id="library"] > .pane-content { padding: 0; }
 .knowledge-editor { display: grid; gap: var(--space-4); }
 .knowledge-links { list-style: none; padding: 0; margin: var(--space-2) 0 var(--space-4); display: grid; gap: var(--space-1); }
+.knowledge-links li { min-width: 0; }
+.knowledge-links li > button { height: auto; min-height: var(--height-control); white-space: normal; overflow-wrap: anywhere; text-align: start; }
 .knowledge-meta { color: var(--muted-foreground); font-size: var(--text-meta); line-height: var(--text-meta--line-height); overflow-wrap: anywhere; }
 .knowledge-document h3 { margin: var(--space-5) 0 var(--space-1); font-size: var(--text-body); line-height: var(--text-body--line-height); font-weight: var(--weight-semibold); }
 
@@ -18,20 +20,22 @@
 .document-review-prompt { margin: var(--space-6) 0 var(--space-4); font-size: var(--text-body); line-height: var(--text-body--line-height); }
 .document-review-note { display: grid; gap: var(--space-2); font-size: var(--text-body); }
 .document-review-note textarea { min-height: 100px; padding: var(--space-3); border: 1px solid var(--stroke-default); border-radius: var(--radius-control); background: var(--surface-control); font: inherit; }
+.document-review-note textarea:focus { border-color: var(--stroke-hover); }
 .document-review-actions { display: flex; gap: var(--space-2); margin-top: var(--space-4); }
 
 .term-facts {
   display: grid;
-  grid-template-columns: max-content 1fr;
+  grid-template-columns: max-content minmax(0, 1fr);
   gap: var(--space-2) var(--space-4);
   margin: 0 0 var(--space-4);
 }
 .term-facts dt { color: var(--text-muted); }
-.term-facts dd { margin: 0; }
+.term-facts dd { margin: 0; overflow-wrap: anywhere; }
 .term-facts ul { margin: 0; padding-left: 1rem; }
 .term-anchors { margin: 0 0 var(--space-4); }
 .term-anchors h3 { font-size: var(--text-body); margin: 0 0 var(--space-2); }
 .term-anchors ul { margin: 0; padding-left: 1rem; }
+.term-anchors code { overflow-wrap: anywhere; }
 .term-anchors li[data-resolution="dangling"] code { text-decoration: line-through; }
 .vocabulary-changes { display: grid; gap: var(--space-3); }
 .vocabulary-feed { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-3); }
@@ -42,3 +46,4 @@
 .vocabulary-correct { display: grid; gap: var(--space-2); }
 .vocabulary-correct label { display: grid; gap: var(--space-1); font-size: var(--text-meta); }
 .link-button { background: none; border: 0; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; text-decoration: underline; }
+.link-button:hover, .link-button:focus-visible { background: var(--hover); border-radius: var(--radius-sm); }

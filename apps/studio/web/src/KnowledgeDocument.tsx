@@ -45,6 +45,7 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
         { label: "Activity", icon: History, active: section === "activity", onClick: () => setSection("activity") },
         { label: "People", icon: Users, active: section === "people", onClick: () => setSection("people") },
       ]} />
+    <span role="status" className="sr-only">{copied ? "Document ID copied" : ""}</span>
     {section === "document" && <>
       <PanelContentHeader title={<InlineDocumentField title value={draft.title} onChange={draft.setTitle} onCommit={() => void draft.save()}
         label="Document title" placeholder="Untitled" readOnly={draft.locked} />} />

@@ -147,7 +147,7 @@ export function ComposerAttachments({ items, onRemove }: { items: ComposerAttach
         const image = item.status === "ready" && item.preview;
         const status = item.status === "uploading" ? "Uploading…" : item.status === "error" ? "Can't attach" : typeLabel(item.mediaType);
         return <li key={item.key} className={`composer-attachment${image ? " composer-attachment-image" : ""}`}
-          data-status={item.status} aria-invalid={item.status === "error" || undefined} aria-busy={item.status === "uploading" || undefined}
+          data-status={item.status} aria-busy={item.status === "uploading" || undefined}
           title={item.name}>
           {image ? <img src={item.preview} alt={item.name} /> : <>
             <span className="composer-attachment-icon" aria-hidden="true"><FileText size={16} /></span>
