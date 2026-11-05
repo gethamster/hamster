@@ -64,6 +64,10 @@ pub async fn capture_native_inputs(state:&AppState,context:&ExecutionContext)->A
     for request_id in resolved {
         sqlx::query("UPDATE intelligence_native_inputs SET state='resolved' WHERE conversation_id=$1 AND session_id=$2 AND input_request_id=$3").bind(id).bind(session).bind(request_id).execute(&state.pool).await?;
     }
+    // A read is when answers held behind a lapsed teammate route can go.
+    if let Err(error)=flush_held(state,&conversation).await {
+        tracing::warn!(conversation=%id,%error,"held teammate answers not sent yet");
+    }
     Ok(())
 }
 
@@ -609,6 +613,21 @@ async fn reply_in(
         .await?;
         return result;
     }
+    if batch_waiting(state, &row).await? {
+        let result = Ok(
+            json!({"id":row.get::<Uuid,_>("id"),"inputRequestId":row.get::<String,_>("input_request_id"),"operationId":input.operation_id,"state":"held"}),
+        );
+        operations::finish(
+            state,
+            conversation.org,
+            actor,
+            &input.operation_id,
+            &lease,
+            &result,
+        )
+        .await?;
+        return result;
+    }
     let result = dispatch_reply(
         state,
         context,
@@ -633,6 +652,69 @@ async fn reply_in(
     result
 }
 
+/// The agent runtime resolves a whole `input.requested` batch on its first response and
+/// ignores the rest. So while a question in `row`'s batch that is routed to a teammate is
+/// live and unanswered, an answer in that batch is held; the batch's last answer sends them
+/// all together (`dispatch_reply`).
+async fn batch_waiting(state: &AppState, row: &PgRow) -> AppResult<bool> {
+    let mut tx = state.pool.begin().await?;
+    let siblings: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM intelligence_native_inputs WHERE conversation_id=$1 AND session_id=$2 AND input_event_id=$3 AND id<>$4 AND state='pending' AND reply_operation_id IS NULL")
+        .bind(row.get::<Uuid, _>("conversation_id")).bind(row.get::<String, _>("session_id")).bind(row.get::<String, _>("input_event_id")).bind(row.get::<Uuid, _>("id"))
+        .fetch_all(&mut *tx).await?;
+    let mut waiting = false;
+    for sibling in siblings {
+        if crate::intelligence::outreach::private_route_live_in_tx(state, &mut tx, sibling).await? {
+            waiting = true;
+            break;
+        }
+    }
+    tx.commit().await?;
+    Ok(waiting)
+}
+
+/// Held answers in a batch that has a private teammate route, once nothing in it waits for a
+/// live route any more: a teammate's route lapsed after others answered. Sent as each replier,
+/// under their own current authority; a reply that no longer qualifies stays unsent.
+async fn flush_held(state: &AppState, conversation: &conversations::Conversation) -> AppResult<()> {
+    let rows = sqlx::query("SELECT i.* FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.session_id=$2 AND i.state='pending' AND i.reply_operation_id IS NOT NULL AND EXISTS(SELECT 1 FROM intelligence_native_inputs s WHERE s.conversation_id=i.conversation_id AND s.session_id=i.session_id AND s.input_event_id=i.input_event_id AND s.native_request->'action'->'input' ? 'teammateRouteId') ORDER BY i.created_at LIMIT 20")
+        .bind(conversation.id).bind(&conversation.session).fetch_all(&state.pool).await?;
+    let creator: Uuid =
+        sqlx::query_scalar("SELECT creator_id FROM agent_conversations WHERE id=$1")
+            .bind(conversation.id)
+            .fetch_one(&state.pool)
+            .await?;
+    for row in rows {
+        if batch_waiting(state, &row).await? {
+            continue;
+        }
+        let replier: Uuid = row.get("replied_by");
+        let mut context = if replier == creator {
+            browser_context(
+                state,
+                replier,
+                conversation.org,
+                conversation.thread.or(Some(conversation.id)),
+            )
+            .await?
+        } else {
+            private_respondent_context(state, replier, conversation).await?
+        };
+        context.conversation_id = Some(conversation.id);
+        let response = native_response(
+            &row.get("native_request"),
+            &row.get::<String, _>("input_request_id"),
+            &row.get::<Value, _>("reply_value"),
+        )?;
+        let operation: String = row.get("reply_operation_id");
+        if let Err(error) =
+            dispatch_reply(state, &context, conversation, &row, &operation, &response).await
+        {
+            tracing::warn!(input = %row.get::<Uuid, _>("id"), %error, "held teammate answer not sent");
+        }
+    }
+    Ok(())
+}
+
 async fn dispatch_reply(
     state: &AppState,
     context: &ExecutionContext,
@@ -642,6 +724,15 @@ async fn dispatch_reply(
     response: &Value,
 ) -> AppResult<Value> {
     let mut tx = state.pool.begin().await?;
+    // One sender per batch: concurrent last answers must not both send it.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!(
+            "native-batch:{}:{}",
+            conversation.id,
+            row.get::<String, _>("input_event_id")
+        ))
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("native-input:{}", row.get::<Uuid, _>("id")))
         .execute(&mut *tx)
@@ -675,6 +766,12 @@ async fn dispatch_reply(
         || current.get::<Option<Uuid>, _>("replied_by") != Some(context.actor_id)
     {
         return Err(AppError::Conflict("Native reply identity changed.".into()));
+    }
+    // Already sent with its batch by the batch's last answer.
+    if current.get::<String, _>("state") != "pending" {
+        return Ok(
+            json!({"id":row.get::<Uuid,_>("id"),"inputRequestId":row.get::<String,_>("input_request_id"),"operationId":operation,"state":"submitted"}),
+        );
     }
     let version: i64 =
         sqlx::query_scalar("SELECT version FROM resources WHERE org_id=$1 AND id=$2 FOR SHARE")
@@ -727,6 +824,28 @@ async fn dispatch_reply(
         .as_ref()
         .and_then(|identity| identity.asker_external_grant)
         .unwrap_or_else(|| state.authz.external_grant_id());
+    // Answers held in this batch go with it: the runtime ignores any it does not get now.
+    let mut responses = vec![response.clone()];
+    let mut sent = vec![row.get::<Uuid, _>("id")];
+    let held = sqlx::query("SELECT * FROM intelligence_native_inputs WHERE conversation_id=$1 AND session_id=$2 AND input_event_id=$3 AND id<>$4 AND state='pending' AND reply_value IS NOT NULL FOR UPDATE")
+        .bind(conversation.id).bind(session).bind(row.get::<String, _>("input_event_id")).bind(row.get::<Uuid, _>("id"))
+        .fetch_all(&mut *tx).await?;
+    for sibling in held {
+        let request: Value = sibling.get("native_request");
+        let id: Uuid = sibling.get("id");
+        // A teammate's held answer still needs their live route; the asker's own needs none.
+        if crate::intelligence::outreach::names_private_route(state, &request).await?
+            && !crate::intelligence::outreach::private_route_live_in_tx(state, &mut tx, id).await?
+        {
+            continue;
+        }
+        responses.push(native_response(
+            &request,
+            &sibling.get::<String, _>("input_request_id"),
+            &sibling.get::<Value, _>("reply_value"),
+        )?);
+        sent.push(id);
+    }
     let receipt = json_response(
         clients
             .conversation_request_with_attributes(
@@ -739,7 +858,7 @@ async fn dispatch_reply(
                     .as_ref()
                     .map(|identity| &identity.auth_attributes),
             )?
-            .json(&json!({"deliveryId":delivery,"inputResponses":[response]}))
+            .json(&json!({"deliveryId":delivery,"inputResponses":responses}))
             .send()
             .await,
     )
@@ -749,6 +868,10 @@ async fn dispatch_reply(
             "The harness did not confirm the owning input session.".into(),
         ));
     }
+    sqlx::query("UPDATE intelligence_native_inputs SET state=CASE WHEN state='resolved' THEN state ELSE 'submitted' END,replied_at=coalesce(replied_at,now()) WHERE id=ANY($1)")
+        .bind(&sent)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(
         json!({"id":row.get::<Uuid,_>("id"),"inputRequestId":row.get::<String,_>("input_request_id"),"operationId":operation,"state":"submitted","receipt":receipt}),

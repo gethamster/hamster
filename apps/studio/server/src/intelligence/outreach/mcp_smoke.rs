@@ -259,7 +259,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         ),
         "a member Chief did not ask sees nothing"
     );
-    presentation::routed_reply(
+    let held = presentation::routed_reply(
         &state,
         bob,
         project,
@@ -270,6 +270,10 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     )
     .await
     .context("Bob answers his own question")?;
+    // The runtime ignores the rest of a batch after its first response, so Bob's answer waits
+    // for Charlie's instead of being sent alone.
+    assert_eq!(held["state"], "held", "{held}");
+    assert!(seen.lock().unwrap().is_empty(), "nothing sent yet");
 
     // Over the System MCP, through Charlie's own connection: the event sweep finds the ask,
     // `read discovery/<ask>` shows only the question, and `update` answers it.
@@ -305,17 +309,24 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .await
     .context("teammate answers over MCP")?;
     assert_eq!(answered["answered"], json!(["q-mcp"]));
-    // Both answers reach Alice's session, each resumed as Alice, never as the teammate.
+    // Charlie's answer completes the batch: both answers reach Alice's session in one call,
+    // resumed as Alice, never as a teammate.
     let posted = seen.lock().unwrap().clone();
-    assert_eq!(posted.len(), 2);
+    assert_eq!(posted.len(), 1, "{posted:?}");
     assert_eq!(
         posted[0]["body"]["inputResponses"],
-        json!([{"requestId":"q-bob","text":"Yes: reuse wishlist-sync."}])
+        json!([
+            {"requestId":"q-mcp","text":"Use the event bus."},
+            {"requestId":"q-bob","text":"Yes: reuse wishlist-sync."}
+        ])
     );
-    assert_eq!(
-        posted[1]["body"]["inputResponses"],
-        json!([{"requestId":"q-mcp","text":"Use the event bus."}])
-    );
+    let unsent: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM intelligence_native_inputs WHERE conversation_id=$1 AND state='pending'",
+    )
+    .bind(conversation)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(unsent, 0, "both answers are marked sent");
     for post in &posted {
         let claims = post["claims"].to_string();
         assert!(
