@@ -110,6 +110,49 @@ def normalize_adam(root, platform):
     (root / 'adam').rename(root / 'bin/adam')
 
 
+
+def agent_payload(plan, root, source, inputs):
+    producer.require(source is not None and source.resolve() == source and source.is_dir(),
+                     'Agent assembly requires the accepted System source')
+    def git(*args):
+        return subprocess.check_output(['git', '-C', str(source), *args], text=True).strip()
+    commit = plan['components']['agent']['sourceCommit']
+    producer.require(git('rev-parse', 'HEAD') == commit
+                     and not git('status', '--porcelain', '--untracked-files=all'),
+                     'Agent verifier must come from the accepted clean System source')
+    triples = {'linux/amd64': ('Linux', 'x86_64', 'x86_64-unknown-linux-gnu'),
+               'linux/arm64': ('Linux', 'aarch64', 'aarch64-unknown-linux-gnu'),
+               'darwin/arm64': ('Darwin', 'arm64', 'aarch64-apple-darwin')}
+    platform = PLATFORMS[(plan['platform']['os'], plan['platform']['architecture'])]
+    os_name, architecture, target = triples[platform]
+    entries = list(root.iterdir())
+    producer.require(len(entries) == 1 and entries[0].is_dir()
+                     and re.fullmatch(r'system-agent-[0-9]+\.[0-9]+\.[0-9]+-' + re.escape(target), entries[0].name),
+                     'Expected the owning Agent package directory')
+    verifier = source / 'apps/agent/scripts/native_package.py'
+    specification = importlib.util.spec_from_file_location('trusted_native_package', verifier)
+    owner = importlib.util.module_from_spec(specification)
+    # Loading the verifier must not create generated files in the accepted tree.
+    import sys
+    before = sys.dont_write_bytecode
+    try:
+        sys.dont_write_bytecode = True
+        specification.loader.exec_module(owner)
+    finally:
+        sys.dont_write_bytecode = before
+    manifest = owner.verify(entries[0])
+    producer.require(manifest['source']['gitCommit'] == commit and manifest['source']['dirty'] is False
+                     and manifest['source']['files'] == owner.source_files(source / 'apps/agent')
+                     and manifest['platform'] == {'os': os_name, 'architecture': architecture, 'rustTarget': target},
+                     'Agent package source or platform differs from its retained build')
+    expected = plan['components']['agent'].get('execution')
+    producer.require(expected is None or manifest['build']['execution'] == expected,
+                     'Agent execution differs from the frozen assembly plan')
+    shutil.copyfile(entries[0] / 'app/LICENSE', root / 'LICENSE')
+    inputs.append({'path': str(verifier), 'sha256': producer.sha(verifier), 'bytes': verifier.stat().st_size,
+                   'sourceCommit': commit, 'sourceTree': git('rev-parse', 'HEAD^{tree}')})
+
+
 def identity_runtime(plan, root, metadata, archive, source, version, inputs):
     producer.require(metadata.get('schema_version') == 1 and metadata.get('component') == 'zitadel'
                      and metadata.get('loopbackOnly') is True
@@ -196,6 +239,8 @@ def import_component(plan, name, receipt_path, receipt_sha256, artifact_director
             shutil.copyfile(artifact, root / 'bin/releases')
             (root / 'bin/releases').chmod(0o755)
             shutil.copyfile(measured('LICENSE'), root / 'LICENSE')
+        if name == 'agent':
+            agent_payload(plan, root, system_source, inputs)
         producer.require((root / 'LICENSE').is_file(), 'Component license is missing')
         if name == 'zitadel':
             metadata = json.loads(measured('component.json').read_bytes())
@@ -225,7 +270,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('plan', 'component', 'receipt', 'receipt-sha256', 'artifacts', 'artifact-name', 'output'):
         parser.add_argument('--' + name, required=True)
-    parser.add_argument('--system-source', type=Path, help='Accepted clean System checkout for identity runtime helpers')
+    parser.add_argument('--system-source', type=Path, help='Accepted clean System checkout for Agent verification or identity runtime helpers')
     parser.add_argument('--identity-version', help='Selected identity component version; does not rebuild the binary')
     args = parser.parse_args()
     import_component(producer.load(args.plan), args.component, Path(args.receipt), args.receipt_sha256,
