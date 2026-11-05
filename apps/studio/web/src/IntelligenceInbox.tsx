@@ -41,4 +41,3 @@ function Input({conversationId,input:i,onReplied}:{conversationId:string;input:N
     {i.unavailableReason&&<p role="status">{i.unavailableReason}</p>}{error&&<p role="alert">{error}</p>}
   </DetailRow>;
 }
-
