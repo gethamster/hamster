@@ -3,6 +3,7 @@ import json
 from typing import Annotated
 import dagger
 from dagger import DefaultPath, dag, function, object_type
+from . import services
 
 RUST = "rust@sha256:620dbcd124499c59e2406d3741574b5c5838cf9eb9656f0c3a03948f79b02959"
 UBUNTU = "ubuntu@sha256:076e7bf82319619f28dd0aa9c02ab34b055ad37100395b4f49a2ffba04fb5e11"
@@ -46,3 +47,16 @@ class SystemBuild:
                 .with_exec(["cargo", "build", "--locked", "--release", "--bin", "system"])
                 .with_exec(["python3", "scripts/package-helper.py", "--binary", "/target/release/system", "--platform", PLATFORMS[platform], "--output", "/output"])
                 .directory("/output"))
+
+    @function
+    async def test_model_broker(self, platform: str, source: Annotated[dagger.Directory, DefaultPath("/")], variables: str = "{}") -> str:
+        return await services.model_broker(source, platform).with_exec(["cargo", "test", "--locked", "--release", "--manifest-path", "packages/model-broker/Cargo.toml"]).stdout()
+
+    @function
+    def build_model_broker(self, platform: str, source: Annotated[dagger.Directory, DefaultPath("/")], variables: str = "{}") -> dagger.Directory:
+        return services.model_broker_output(source, platform)
+
+    @function
+    async def publish_model_broker(self, platform: str, artifacts: dagger.Directory, execution: str,
+                                   registry_token: dagger.Secret, secret_versions: str, variables: str = "{}") -> str:
+        return await services.publish_model_broker(platform, artifacts, execution, registry_token, secret_versions, variables)
