@@ -99,11 +99,9 @@ impl Owner {
             .sandbox_id
             .as_deref()
             .context("missing provider placement")?;
-        let desired = self
-            .installation_model_provider(work)
-            .into_iter()
-            .chain(self.selected_model_providers(work))
-            .collect::<Vec<_>>();
+        // The same set the environment was created with: a narrower one detaches the
+        // member's subscription and the source providers (a later git push is denied).
+        let desired = self.environment_providers(work, workspace, &authority.actor);
         self.placement
             .sync_providers(
                 authority,

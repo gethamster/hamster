@@ -1,5 +1,7 @@
 //! Adam's framework `grep`, enabled for Chief's on-disk OKF knowledge (ADR 0007).
 //! Chief has no shell; its file tools cover the workspace knowledge tree.
 pub fn __adam_default() -> adam::Export {
-    adam::Export::Tool(std::sync::Arc::new(adam::tools::grep()))
+    adam::Export::Tool(std::sync::Arc::new(
+        system_agent::redaction::model_output(adam::tools::grep()),
+    ))
 }

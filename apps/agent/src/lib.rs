@@ -51,3 +51,4 @@ pub mod vocabulary;
 pub mod telemetry;
 
 pub mod command_journal;
+pub mod redaction;

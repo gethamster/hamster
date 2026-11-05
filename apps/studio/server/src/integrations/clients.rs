@@ -368,6 +368,14 @@ pub async fn json_response(
                 "Agent rejected authenticated request"
             );
         }
+        // The lifecycle owner has not (re)published this environment's route, for
+        // example just after it restarted: it forwarded nothing to the agent.
+        if status.as_u16() == 503
+            && serde_json::from_slice::<Value>(&bytes).unwrap_or_default()["code"]
+                == "environment_not_ready"
+        {
+            return Err(AppError::AgentSessionStarting);
+        }
         if status.as_u16() == 409 {
             let body = serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
             match body["code"].as_str() {
