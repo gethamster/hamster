@@ -112,23 +112,23 @@ export function decisionCard(data) {
 
 // Discovery's tool steps, in words. Steps without a mapping only count toward the total.
 const STEP_LABELS = {
-  system_orient: "Getting oriented",
-  system_context: "Checking existing decisions",
-  system_knowledge_context: "Checking existing decisions",
-  system_read_document: "Reading related decisions",
-  system_knowledge_files: "Drafting the proposal",
-  system_memory_search: "Checking team memory",
-  system_research_search: "Researching",
-  system_research_fetch: "Researching",
-  system_research_read: "Researching",
-  system_team_question: "Preparing a question",
+  orient: "Getting oriented",
+  context: "Checking existing decisions",
+  knowledge_context: "Checking existing decisions",
+  knowledge_files: "Drafting the proposal",
+  memory_search: "Checking team memory",
+  research_search: "Researching",
+  research_fetch: "Researching",
+  research_read: "Researching",
+  team_question: "Preparing a question",
 };
 
 /** A working capture's progress in plain words: the latest known step and a step count. */
 export function captureActivity(progress) {
   const data = object(progress);
   const steps = typeof data.stepsCompleted === "number" ? data.stepsCompleted : 0;
-  const label = STEP_LABELS[list(data.recentTools).at(-1)];
+  // Transcripts recorded before tools dropped their `system_` prefix keep their labels.
+  const label = STEP_LABELS[String(list(data.recentTools).at(-1) ?? "").replace(/^system_/, "")];
   const count = steps ? `${steps} ${steps === 1 ? "step" : "steps"}` : "";
   if (label) return count ? `${label} · ${count}` : label;
   if (count) return `Working · ${count}`;

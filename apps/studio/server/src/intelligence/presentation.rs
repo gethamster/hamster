@@ -18,7 +18,10 @@ use chrono::{DateTime, Utc};
 pub use inputs::capture_native_inputs;
 #[cfg(test)]
 pub(crate) use inputs::runtime_limit_smoke;
-pub(crate) use inputs::{channel_pending, channel_reply, channel_requests, eve_delivery};
+pub(crate) use inputs::{
+    RoutedAnswer, channel_pending, channel_reply, channel_requests, eve_delivery, routed_replies,
+    routed_requests,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 pub(crate) use snapshots::{capture_source_snapshot, snapshot_readable, snapshot_valid};

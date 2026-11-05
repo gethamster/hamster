@@ -87,6 +87,10 @@ pub struct Conversation {
     pub runtime_url: String,
     pub application_revision: Option<String>,
     pub native_external_grant: Option<Uuid>,
+    /// The kind of dreaming run this isolated conversation exists for, if any. Signed into
+    /// the agent assertion so the agent lists only that run's tools, and no other
+    /// conversation lists any run tool (`dreaming::confine` enforces the same calls).
+    pub dream_run: Option<&'static str>,
     /// Present for minion-placed work: route and sign for its current generation.
     pub minion: Option<crate::team_work::minion::Route>,
 }
@@ -121,7 +125,7 @@ async fn authorized(
     id: Uuid,
     action: &str,
 ) -> AppResult<Conversation> {
-    let row=sqlx::query("SELECT c.id,c.org_id,c.creator_id,c.thread_id,c.project_id,c.harness_session_id,c.application_id,c.runtime_url,c.application_revision,c.execution_tenant,c.execution_project,p.backend_tenant_id,p.backend_project_id,b.external_grant_id AS native_external_grant,b.root_session_id AS native_external_root,b.actor_id AS native_external_actor FROM agent_conversations c LEFT JOIN projects p ON p.id=c.project_id AND p.org_id=c.org_id LEFT JOIN intelligence_external_native_sessions b ON b.conversation_id=c.id WHERE c.id=$1").bind(id).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
+    let row=sqlx::query("SELECT c.id,c.org_id,c.creator_id,c.thread_id,c.project_id,c.harness_session_id,c.isolated,c.creation_operation,c.application_id,c.runtime_url,c.application_revision,c.execution_tenant,c.execution_project,p.backend_tenant_id,p.backend_project_id,b.external_grant_id AS native_external_grant,b.root_session_id AS native_external_root,b.actor_id AS native_external_actor FROM agent_conversations c LEFT JOIN projects p ON p.id=c.project_id AND p.org_id=c.org_id LEFT JOIN intelligence_external_native_sessions b ON b.conversation_id=c.id WHERE c.id=$1").bind(id).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
     let org = row.get("org_id");
     let creator: Uuid = row.get("creator_id");
     let thread: Option<Uuid> = row.get("thread_id");
@@ -210,8 +214,26 @@ async fn authorized(
         runtime_url,
         application_revision: row.get("application_revision"),
         native_external_grant,
+        dream_run: dream_run(
+            row.get("isolated"),
+            row.get::<Option<String>, _>("creation_operation")
+                .as_deref(),
+        ),
         minion: None,
     })
+}
+
+/// The dreaming run an isolated conversation was created for, named by its creation
+/// operation. Only Studio's background dreaming creates these conversations.
+pub(crate) fn dream_run(isolated: bool, operation: Option<&str>) -> Option<&'static str> {
+    let operation = operation.filter(|_| isolated)?;
+    if operation.starts_with("memory-dream:") {
+        Some("memory")
+    } else if operation.starts_with(crate::vocabulary::dreaming::RUN_PREFIX) {
+        Some("vocabulary")
+    } else {
+        None
+    }
 }
 /// Convert the former organization-level Chief chat on first authorized use. Its
 /// transcript and runtime identity stay intact; the normal owner grants retain
@@ -1280,5 +1302,21 @@ mod delivery_tests {
             Err(AppError::AgentSessionStarting)
         ));
         server.abort();
+    }
+}
+
+#[cfg(test)]
+mod dream_run_tests {
+    #[test]
+    fn only_isolated_dreaming_conversations_name_a_run() {
+        use super::dream_run;
+        assert_eq!(dream_run(true, Some("memory-dream:p:r")), Some("memory"));
+        assert_eq!(
+            dream_run(true, Some("vocabulary-dream:p:r")),
+            Some("vocabulary")
+        );
+        assert_eq!(dream_run(false, Some("memory-dream:p:r")), None);
+        assert_eq!(dream_run(true, Some("wl-chat")), None);
+        assert_eq!(dream_run(true, None), None);
     }
 }

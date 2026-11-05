@@ -114,7 +114,9 @@ test("capture follows each Discovery status", () => {
 });
 
 test("capture progress reads as plain words, never tool ids", () => {
-  assert.equal(captureActivity({ summary: "The Discovery agent is working: 2 step(s) done, most recently system_context.", stepsCompleted: 2, recentTools: ["system_orient", "system_context"] }), "Checking existing decisions · 2 steps");
+  assert.equal(captureActivity({ summary: "The Discovery agent is working: 2 step(s) done, most recently context.", stepsCompleted: 2, recentTools: ["orient", "context"] }), "Checking existing decisions · 2 steps");
+  assert.equal(captureActivity({ stepsCompleted: 1, recentTools: ["orient"] }), "Getting oriented · 1 step");
+  // Transcripts recorded before the rename still read as words.
   assert.equal(captureActivity({ stepsCompleted: 1, recentTools: ["system_orient"] }), "Getting oriented · 1 step");
   assert.equal(captureActivity({ stepsCompleted: 3, recentTools: ["system_unlisted_tool"] }), "Working · 3 steps");
   assert.equal(captureActivity({ summary: "The Discovery agent has the ask and is starting.", stepsCompleted: 0, recentTools: [] }), "Starting");

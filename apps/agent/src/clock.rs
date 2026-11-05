@@ -93,7 +93,7 @@ mod tests {
                 adam::context::build_base_tool_context(BuildBaseToolContextInput {
                     abort: None,
                     tool_call_id: "clock-call".into(),
-                    tool_name: "system_clock".into(),
+                    tool_name: "clock".into(),
                 })
                 .unwrap(),
             );

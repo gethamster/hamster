@@ -36,12 +36,7 @@ pub mod agent_access;
 
 pub mod budgets;
 
-pub mod research;
-
-pub mod organization;
-
 pub mod external_native;
-pub mod outbound_connections;
 
 pub mod code_checkpoint;
 pub mod coding;
