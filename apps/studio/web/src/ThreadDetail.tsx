@@ -3,7 +3,7 @@ import { recoveryDividerIndex, recoveryDividerText } from "./recovery-notice.mjs
 import { startImagePlacements } from "./start-image.mjs";
 import { StartImageLine } from "./StartImageLine";
 import { useAgentConversation } from "./useAgentConversation";
-import type { ThreadCommand, Session } from "./api";
+import { apiSession, type ThreadCommand, type Session } from "./api";
 import { useActionFeedback } from "./components/ActionFeedback";
 import { LifecycleQuestions } from "./LifecyclePanel";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -49,6 +49,7 @@ import {
 } from "./ThreadJobs";
 import { jobsFor, handoffContext } from "./jobs.mjs";
 import { normalizeThreadView } from "./thread-view.mjs";
+import { isSessionExpired, keepExpiredDraft, takeExpiredDraft, SESSION_EXPIRED_MESSAGE } from "./session-expiry.mjs";
 import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { createThread } from "./workflow.mjs";
@@ -184,6 +185,12 @@ export function Detail({
   }, [navigationKey]);
   const actor = currentUserId;
   const [pending,setPending] = useState(false);
+  const [sessionExpired,setSessionExpired] = useState(false);
+  useEffect(() => {
+    setSessionExpired(false);
+    const kept = takeExpiredDraft(sessionStorage, apiSession()?.user.id, conversation.id);
+    if (kept) setDraft(kept);
+  }, [conversation.id]);
   const composer = useRef<HTMLTextAreaElement>(null);
   const [cursor, setCursor] = useState(0);
   const [mentionIndex, setMentionIndex] = useState(0);
@@ -267,7 +274,7 @@ export function Detail({
   }
   async function act(action: string, next?: View) {
     if(pending)return;
-    setPending(true);
+    setPending(true);setSessionExpired(false);
     try {
       if(action === "message") await onMessage(draft, files.ids);
       else {
@@ -276,7 +283,13 @@ export function Detail({
       }
       if(action === "message"){setDraft("");files.clear();}
       setError("");if(next)setView(next);
-    } catch(error){setError((error as Error).message);}finally{setPending(false);}
+    } catch(error){
+      if(isSessionExpired(error)){
+        // The sign-in screen replaces this page; keep the message so it is restored after sign-in.
+        if(action==="message")keepExpiredDraft(sessionStorage,apiSession()?.user.id,conversation.id,draft);
+        setSessionExpired(true);setError("");
+      }else setError((error as Error).message);
+    }finally{setPending(false);}
   }
   const transcript = displayedConversation.messages
     .map((m) => {
@@ -477,6 +490,7 @@ export function Detail({
                 },
               ]}
               value={draft}
+              error={sessionExpired ? SESSION_EXPIRED_MESSAGE : undefined}
               label="Message the thread"
               textareaRef={composer}
               onSubmit={() => void act("message")}

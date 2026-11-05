@@ -7,6 +7,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
   Library,
   Activity,
+  Package,
   X,
   MessagesSquare,
   MessageCircle,
@@ -43,6 +44,8 @@ export function WorkspaceNavigation({
   onKnowledge,
   onSignals,
   signalsActive,
+  onReleases,
+  releasesActive,
   orgId,
   onOrganizationChange,
   projects,
@@ -63,6 +66,8 @@ export function WorkspaceNavigation({
   onKnowledge?: () => void;
   onSignals?: () => void;
   signalsActive?: boolean;
+  onReleases?: () => void;
+  releasesActive?: boolean;
   orgId: string;
   onOrganizationChange: (id: string) => void;
   projects: { id: string; name: string }[];
@@ -192,6 +197,7 @@ export function WorkspaceNavigation({
         </Button>
       </nav>}
       {onSignals && <nav aria-label="Signals"><Button aria-label="Signals" title={compact ? "Signals" : undefined} className="nav-row" variant="ghost" aria-current={signalsActive ? "page" : undefined} onClick={() => navigate(onSignals)}><Activity size={16} aria-hidden="true" />{!compact && "Signals"}</Button></nav>}
+      {onReleases && <nav aria-label="Releases"><Button aria-label="Releases" title={compact ? "Releases" : undefined} className="nav-row" variant="ghost" aria-current={releasesActive ? "page" : undefined} onClick={() => navigate(onReleases)}><Package size={16} aria-hidden="true" />{!compact && "Releases"}</Button></nav>}
       {!compact && pins.length > 0 && <nav aria-label="Pinned">
         <div className="nav-section-label" aria-hidden="true">Pinned</div>
         {pins.map(({ target, title, description, active }) => (

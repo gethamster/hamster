@@ -30,6 +30,8 @@ import { request, post, command as apiCommand, operationId } from "./api";
 import { useAuth } from "./auth/AuthBoundary";
 import { SharedDocument } from "./SharedDocument";
 import { SignalsPage } from "./SignalsPage";
+import { ManagedReleases } from "./ManagedReleases";
+import { releasesRoute } from "./managed-releases";
 import { isSignalsHash } from "./signals.mjs";
 import { KnowledgePage } from "./KnowledgePage";
 import { isKnowledgeHash } from "./knowledge.mjs";
@@ -72,12 +74,12 @@ export default function App() {
 
 function WorkspaceApp() {
   const { session } = useAuth();
-  const [settingsOpen, setSettingsOpen] = useState(() => gitHubCallbackPending() || new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || Boolean(sessionStorage.getItem(pendingProviderConnectionKey)) || settingsPageFromHash() !== null);
+  const [settingsOpen, setSettingsOpen] = useState(() => !releasesRoute(window.location.hash) && (gitHubCallbackPending() || new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || Boolean(sessionStorage.getItem(pendingProviderConnectionKey)) || settingsPageFromHash() !== null));
   const [settingsInitialPage, setSettingsInitialPage] = useState<SettingsPage | undefined>(() => gitHubCallbackPending() ? gitHubCallbackPage() : new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || sessionStorage.getItem(pendingProviderConnectionKey) ? 'security' : settingsPageFromHash() || undefined);
   const [settingsInitialProjectId, setSettingsInitialProjectId] = useState<string | undefined>(() => settingsProjectFromHash() ?? undefined);
-  const [section,setSection] = useState<Section | "System" | "Knowledge" | "Signals">(isSignalsHash(window.location.hash) ? "Signals" : window.location.hash === "#system" ? "System" : isKnowledgeHash(window.location.hash) ? "Knowledge" : "Threads");
+  const [section,setSection] = useState<Section | "System" | "Knowledge" | "Signals">(releasesRoute(window.location.hash) ? "Releases" : isSignalsHash(window.location.hash) ? "Signals" : window.location.hash === "#system" ? "System" : isKnowledgeHash(window.location.hash) ? "Knowledge" : "Threads");
 
-  const [orgId,setOrgId] = useState(() => session.projects.find(project => project.id === settingsProjectFromHash())?.orgId || session.organizations[0]?.id || "");
+  const [orgId,setOrgId] = useState(() => session.projects.find(project => project.id === (releasesRoute(window.location.hash)?.projectId || settingsProjectFromHash()))?.orgId || session.organizations[0]?.id || "");
   const organizationGeneration = useRef(0);
   const [items,setItems] = useState<Thread[]>([]);
   const itemsRef = useRef(items); itemsRef.current = items;
@@ -99,6 +101,20 @@ function WorkspaceApp() {
   const [createError,setCreateError] = useState("");
   const availableProjects = useMemo(() => session.projects.filter(project => project.orgId === orgId), [session.projects, orgId]);
   const [projectId, setProjectId] = useProjectSelection(orgId, availableProjects);
+  useEffect(() => {
+    const select = () => {
+      const route = releasesRoute(window.location.hash);
+      if (!route) return;
+      if (route.projectId && availableProjects.some(project => project.id === route.projectId)) setProjectId(route.projectId);
+      if (window.location.hash.startsWith('#settings')) {
+        const hash = route.projectId ? `#releases?project=${encodeURIComponent(route.projectId)}` : '#releases';
+        history.replaceState(history.state, '', `${location.pathname}${location.search}${hash}`);
+      }
+    };
+    select();
+    window.addEventListener('hashchange', select);
+    return () => window.removeEventListener('hashchange', select);
+  }, [availableProjects, setProjectId]);
   const [newParent,setNewParent] = useState<string|null>(null);
   const [recordTarget,setRecordTarget] = useState<PinTarget|null>(null);
   const hierarchyFeedback = useActionFeedback();
@@ -126,6 +142,13 @@ function WorkspaceApp() {
   },[orgId]);
   useEffect(()=>{
     const route=(event:HashChangeEvent)=>{
+      const releases = releasesRoute(window.location.hash);
+      if (releases) {
+        const target = session.projects.find(project => project.id === releases.projectId);
+        if (target) setOrgId(target.orgId);
+        setSettingsOpen(false); setSection("Releases"); setCreating(false); setSelected(null); setNativeRecordId(null);
+        return;
+      }
       // Settings links open the modal; leaving one closes it. Returning to the page beneath skips re-routing, so its state (e.g. a draft) survives.
       const settings=settingsPageFromHash();
       if(settings!==null){
@@ -231,7 +254,7 @@ function WorkspaceApp() {
         orgId={orgId}
         projects={availableProjects}
         projectId={projectId}
-        onProjectChange={id => { setProjectId(id); if (section === "Knowledge") window.location.hash = `knowledge&project=${encodeURIComponent(id)}`; }}
+        onProjectChange={id => { setProjectId(id); if (section === "Knowledge") window.location.hash = `knowledge&project=${encodeURIComponent(id)}`; if (section === "Releases") window.location.hash = `releases?project=${encodeURIComponent(id)}`; }}
         onOrganizationChange={id => {
           if (!session.organizations.some(org => org.id === id) || id === orgId) return;
           organizationGeneration.current += 1;
@@ -255,6 +278,8 @@ function WorkspaceApp() {
         creating={creating}
         onSignals={() => { setSection("Signals"); setCreating(false); setSelected(null); setNativeRecordId(null); window.location.hash="signals"; }}
         signalsActive={section === "Signals"}
+        onReleases={session.organizations.find(org => org.id === orgId)?.canManageOrganization ? () => { window.location.hash = "releases"; } : undefined}
+        releasesActive={section === "Releases"}
         systemActive={section === "System"}
         threadsActive={section === "Threads" && !availablePins.some(target => !creating && selected === target.id)}
         knowledgeActive={section === "Knowledge"}
@@ -302,6 +327,7 @@ function WorkspaceApp() {
         screenKey={`${section}:${creating ? "new" : nativeRecordId || selected || "list"}:${recordTarget?.id || ""}`}
       >
         {section === "Signals" && <SignalsPage key={`signals:${orgId}`} orgId={orgId} />}
+        {section === "Releases" && <PageContent><ManagedReleases key={`${orgId}:${projectId}`} orgId={orgId} projectId={projectId} /></PageContent>}
 
         {projectId ? <SystemConversation key={`${orgId}:${projectId}`} active={section === "System"} orgId={orgId} projectId={projectId} threads={items} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} /> : section === "System" && <div className="empty-detail">Chief works in a project. Create a project to start a session.</div>}
         {section === "Knowledge" && <KnowledgePage key={`knowledge:${orgId}`} orgId={orgId} />}
