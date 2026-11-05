@@ -41,7 +41,10 @@ const DECISIVE: [&str; 9] = [
 /// the same key sent to another project starts that project's own ask.
 fn operations(project: Uuid, key: &str) -> AppResult<(String, String)> {
     crate::integrations::operations::validate_operation(key)?;
-    let digest = format!("{:x}", Sha256::digest(format!("{project}:{key}").as_bytes()));
+    let digest = format!(
+        "{:x}",
+        Sha256::digest(format!("{project}:{key}").as_bytes())
+    );
     let base = format!("mcp-invocation-{}", &digest[..32]);
     Ok((base.clone(), format!("{base}-start")))
 }
@@ -982,7 +985,10 @@ mod tests {
     fn keys_map_to_stable_bounded_operations() {
         let project = Uuid::new_v4();
         let (a, b) = operations(project, "task-123").unwrap();
-        assert_eq!(operations(project, "task-123").unwrap(), (a.clone(), b.clone()));
+        assert_eq!(
+            operations(project, "task-123").unwrap(),
+            (a.clone(), b.clone())
+        );
         assert_ne!(operations(Uuid::new_v4(), "task-123").unwrap().0, a);
         assert!(a.starts_with("mcp-invocation-") && b.ends_with("-start"));
         assert!(operations(project, "").is_err() && operations(project, &"x".repeat(129)).is_err());

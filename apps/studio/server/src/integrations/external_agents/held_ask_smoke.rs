@@ -245,7 +245,13 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     // A key belongs to its connection, and a connection reaches one project: the same key
     // from the member's connection to another project starts that project's own ask.
     let elsewhere = second_project(&state, &grant).await?;
-    let (result, _, _) = ask(&state, &elsewhere, "held-answer", Duration::from_millis(300)).await?;
+    let (result, _, _) = ask(
+        &state,
+        &elsewhere,
+        "held-answer",
+        Duration::from_millis(300),
+    )
+    .await?;
     assert_eq!(result["status"], "working", "{result}");
     assert_ne!(result["invocationId"], json!(invocation.to_string()));
     server.abort();
