@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "module": ".",
+  "build": "build-model-broker",
+  "checks": {
+    "test": "test-model-broker"
+  },
+  "variables_argument": "variables",
+  "publication": {
+    "function": "publish-model-broker",
+    "variables_argument": "variables",
+    "secret_arguments": {
+      "REGISTRY_TOKEN": "registry-token"
+    },
+    "secret_versions_argument": "secret-versions"
+  }
+}
