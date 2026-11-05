@@ -106,6 +106,8 @@ enum Work {
     },
     Trial {
         id: Uuid,
+        /// The claim's `startedAt`, sent back so only this claim records.
+        claimed_at: Option<String>,
         repository: String,
         commit: String,
         recipe: Option<Vec<u8>>,
@@ -305,7 +307,10 @@ impl Builder {
             Outcome::Failed(format!("The snapshot build could not run: {error:#}"))
         });
         match &job.work {
-            Work::Trial { id, .. } => self.record_trial(*id, outcome, sources).await?,
+            Work::Trial { id, claimed_at, .. } => {
+                self.record_trial(*id, claimed_at.as_deref(), outcome, sources)
+                    .await?
+            }
             Work::Build { trigger, .. } => {
                 self.record_build(
                     &job,
@@ -321,7 +326,13 @@ impl Builder {
         Ok(true)
     }
 
-    async fn record_trial(&self, id: Uuid, outcome: Outcome, sources: Sources) -> Result<()> {
+    async fn record_trial(
+        &self,
+        id: Uuid,
+        claimed_at: Option<&str>,
+        outcome: Outcome,
+        sources: Sources,
+    ) -> Result<()> {
         let (status, log) = match outcome {
             Outcome::Passed(log) => ("passed", log),
             Outcome::None(log) | Outcome::Failed(log) | Outcome::Ready { log, .. } => {
@@ -332,7 +343,7 @@ impl Builder {
         self.studio(
             &format!("/internal/project-snapshot-trials/{id}/record"),
             json!({"status": status, "logTail": log, "recipeSha256": sources.trial_recipe,
-                   "sources": sources.records}),
+                   "sources": sources.records, "claimedAt": claimed_at}),
         )
         .await?;
         Ok(())
@@ -1013,6 +1024,7 @@ fn parse_claim(claim: &Value) -> Result<Job> {
             repositories,
             work: Work::Trial {
                 id: trial["id"].as_str().context("trial id")?.parse()?,
+                claimed_at: trial["startedAt"].as_str().map(str::to_owned),
                 repository: trial["repositoryId"]
                     .as_str()
                     .context("trial repository")?

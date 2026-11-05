@@ -148,8 +148,42 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(failed["trial"]["status"], "failed");
     assert_eq!(failed["trial"]["logTail"], "The image build failed");
 
+    // A trial nobody claimed for over an hour is failed, so it no longer blocks
+    // the project; only the claim that holds the lease may record.
+    let stale: Uuid = sqlx::query_scalar("INSERT INTO project_snapshot_trials(project_id,runtime,repository_id,source_commit,recipe_source,requested_at) VALUES($1,'docker','10',$2,'repo',now() - interval '2 hours') RETURNING id")
+        .bind(project).bind(&commit).fetch_one(&pool).await?;
+    let fresh = body(http(&app, &trials, request.clone(), None, &cookie, &csrf).await).await;
+    let expired: (String, Option<String>) =
+        sqlx::query_as("SELECT status,log_tail FROM project_snapshot_trials WHERE id=$1")
+            .bind(stale)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(expired.0, "failed");
+    assert!(expired.1.unwrap_or_default().starts_with("Expired"));
+    let claimed = body(http(&app, claim, runtimes.clone(), Some(&owner), "", "").await).await;
+    let id = claimed["claim"]["trial"]["id"].as_str().unwrap();
+    assert_eq!(id, fresh["trial"]["id"].as_str().unwrap());
+    let record = format!("/internal/project-snapshot-trials/{id}/record");
+    let secret = format!("ghp_{}", "a".repeat(36));
+    let stale_claim = json!({"status":"passed","claimedAt":"2000-01-01T00:00:00Z"});
+    assert_eq!(
+        http(&app, &record, stale_claim, Some(&owner), "", "")
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let own = json!({"status":"failed","logTail":format!("token {secret} end"),
+        "claimedAt":claimed["claim"]["trial"]["startedAt"]});
+    let done = body(http(&app, &record, own, Some(&owner), "", "").await).await;
+    assert_eq!(done["trial"]["status"], "failed");
+    let log = done["trial"]["logTail"].as_str().unwrap();
+    assert!(
+        !log.contains(&secret) && log.contains("[redacted]"),
+        "{log}"
+    );
+
     // Ten trials an hour per project.
-    sqlx::query("INSERT INTO project_snapshot_trials(project_id,runtime,repository_id,source_commit,recipe_source,status) SELECT $1,'docker','10',$2,'repo','failed' FROM generate_series(1,8)")
+    sqlx::query("INSERT INTO project_snapshot_trials(project_id,runtime,repository_id,source_commit,recipe_source,status) SELECT $1,'docker','10',$2,'repo','failed' FROM generate_series(1,7)")
         .bind(project).bind(&commit).execute(&pool).await?;
     let limited = http(&app, &trials, request, None, &cookie, &csrf).await;
     assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
