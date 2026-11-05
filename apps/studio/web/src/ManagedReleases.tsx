@@ -1,12 +1,14 @@
 import { Field, formClass } from './admin/AdminControls';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Package } from 'lucide-react';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
-import { ProjectSettings, type ProjectSettingsProps } from './components/ProjectSettings';
+import type { ProjectSettingsProps } from './components/ProjectSettings';
+import { useAuth } from './auth/AuthBoundary';
+import { PageHeader } from './components/PageHeader';
+import { EmptyList } from './components/EmptyList';
 import { PillPicker } from './components/PillPicker';
 import { DividedList } from './components/DividedList';
-import { SettingsStatus } from './components/SettingsSection';
 import { DetailRow } from './components/DetailRow';
 import { loadReleases, saveReleaseSettings, loadBuildDetails, artifactDownload, type ReleaseOverview, type ReleaseConfiguration, type BuildSettings, type BuildDetails } from './managed-releases';
 
@@ -19,9 +21,13 @@ function editable(config: ReleaseConfiguration | null, canCreate = false): Build
 }
 
 export function ManagedReleases(props: ProjectSettingsProps) {
-  return <ProjectSettings {...props} title="Releases" empty="No project available">
-    {projectId => <ProjectReleases orgId={props.orgId} projectId={projectId} />}
-  </ProjectSettings>;
+  const { session } = useAuth();
+  const project = session.projects.find(project => project.orgId === props.orgId && project.id === props.projectId);
+  const allowed = session.organizations.find(org => org.id === props.orgId)?.canManageOrganization;
+  return <section aria-label="Releases">
+    {project && allowed ? <ProjectReleases key={`${props.orgId}:${project.id}`} orgId={props.orgId} projectId={project.id} />
+      : <><PageHeader title="Releases" /><EmptyList message={project ? 'You don’t have access to this project’s releases.' : 'Select a project to view releases.'} /></>}
+  </section>;
 }
 
 function ProjectReleases({ orgId, projectId }: { orgId: string; projectId: string }) {
@@ -32,6 +38,8 @@ function ProjectReleases({ orgId, projectId }: { orgId: string; projectId: strin
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsId = useId();
   const alive = useRef(true);
   function accept(value: ReleaseOverview) {
     const next = editable(value.available ? value.configuration : null, value.available && !!value.source);
@@ -71,16 +79,19 @@ function ProjectReleases({ orgId, projectId }: { orgId: string; projectId: strin
     catch (failure) { if (alive.current) setError((failure as Error).message); }
   }
   return <div className="grid gap-4" aria-busy={busy}>
-    <div className="flex justify-end"><Button variant="ghost" size="sm" disabled={busy} onClick={() => void refresh()}>Refresh</Button></div>
+    <PageHeader title="Releases" actions={<>
+      <Button variant="ghost" size="sm" disabled={busy} onClick={() => void refresh()}>Refresh</Button>
+      {form && <Button variant="outline" size="sm" aria-expanded={settingsOpen} aria-controls={settingsId} onClick={() => setSettingsOpen(open => !open)}>Build settings</Button>}
+    </>} />
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
-    {data && !data.available && <SettingsStatus label="Managed Releases" description="Not configured" />}
-    {data?.available && !data.configuration && !data.source && <SettingsStatus label="No source repository selected" description="Select one GitHub repository in Source to configure releases." />}
-    {data?.available && data.source && !data.configuration && <p className="text-sm text-muted-foreground">{data.source.name} · {data.source.branch}</p>}
-    {data?.available && data.configuration && <p className="text-sm text-muted-foreground">{data.configuration.source.repositoryId} · {data.configuration.source.branch}</p>}
-    {form && <form className={formClass} onSubmit={event => { event.preventDefault(); void save(); }}>
-      <Field label="Managed Releases"><PillPicker ariaLabel="Managed Releases" variant="field" disabled={busy} value={form.mode} onChange={mode => setForm({ ...form, mode: mode as BuildSettings['mode'], publicationMethod: data?.publicationAvailable ? (form.publicationMethod ?? 'destination') : 'recipe' })} options={[{ value: 'disabled', label: 'Off' }, { value: 'build_only', label: 'Build only' }, ...((data?.publicationAvailable || data?.postBuildAvailable) ? [{ value: 'publish', label: 'Build and publish' }] : []), ...(data?.postBuildAvailable ? [{ value: 'deploy', label: 'Build, publish and deploy' }] : [])]} /></Field>
+    {data && !data.available && <EmptyList message="Releases aren’t configured for this project." />}
+    {data?.available && !data.configuration && !data.source && <EmptyList message="Select a source repository to set up releases." action={{ label: 'Open Source', onClick: () => { window.location.hash = `settings/projects/${encodeURIComponent(projectId)}/source`; } }} />}
+    {data?.available && data.source && <p className="text-sm text-muted-foreground">{data.source.name} · {data.source.branch}</p>}
+    {data?.variablesChanged && !settingsOpen && <p role="status" className="text-sm">Build settings have changed. Open Build settings to apply them.</p>}
+    {form && settingsOpen && <form id={settingsId} aria-label="Build settings" className={formClass} onSubmit={event => { event.preventDefault(); void save(); }}>
+      <Field label="Release mode"><PillPicker ariaLabel="Release mode" variant="field" disabled={busy} value={form.mode} onChange={mode => setForm({ ...form, mode: mode as BuildSettings['mode'], publicationMethod: data?.publicationAvailable ? (form.publicationMethod ?? 'destination') : 'recipe' })} options={[{ value: 'disabled', label: 'Off' }, { value: 'build_only', label: 'Build only' }, ...((data?.publicationAvailable || data?.postBuildAvailable) ? [{ value: 'publish', label: 'Build and publish' }] : []), ...(data?.postBuildAvailable ? [{ value: 'deploy', label: 'Build, publish and deploy' }] : [])]} /></Field>
       {data?.postBuildAvailable && (form.mode === 'publish' || form.mode === 'deploy') && <Field label="Publication"><PillPicker ariaLabel="Publication" variant="field" disabled={busy} value={form.publicationMethod ?? 'destination'} onChange={value => setForm({...form,publicationMethod:value as 'destination'|'recipe'})} options={[...(data.publicationAvailable ? [{value:'destination',label:'Configured destination'}] : []),{value:'recipe',label:'Recipe function'}]} /></Field>}
       <Field label="Build environment"><Input value={form.environment ?? ''} placeholder="Project default" maxLength={128} pattern="[a-zA-Z0-9_.-]*" disabled={busy} onChange={event => setForm({ ...form, environment: event.target.value })} /></Field>
       <p className="text-sm text-muted-foreground">Release variables and secret versions are captured when these settings are saved. Environment values override project defaults by name.</p>
@@ -111,6 +122,6 @@ function ProjectReleases({ orgId, projectId }: { orgId: string; projectId: strin
         </details>
       </DetailRow>)}</DividedList>
     </>}
-    {data?.available && data.configuration && data.builds.length === 0 && <SettingsStatus label="No builds yet" />}
+    {data?.available && (data.configuration || data.source) && data.builds.length === 0 && !settingsOpen && <EmptyList message={configuration?.mode === 'disabled' ? 'Builds are off.' : 'No builds yet.'} />}
   </div>;
 }
