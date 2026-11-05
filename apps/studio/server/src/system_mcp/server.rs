@@ -53,7 +53,7 @@ pub const INSTRUCTIONS: &str = concat!(
     "memory (your own private facts; only you see them):\n",
     "- read memory; search memory?q=<words>\n",
     "- create memory?key=<key>, body = a fact the person told you; update memory/<factId>?key=<key>&version=<n>, body = the correction; delete memory/<factId>?key=<key>&version=<n> forgets it\n\n",
-    "help (how the person hears about questions and progress while work runs):\n",
+    "help (how the person hears about questions, progress and proposals waiting for them while work runs):\n",
     "- read help: how this connection receives events; when read / or read help returns a suggestion, ask the person its question one time\n",
     "- read webhook; update webhook?url=<url>, body = the receiver's Authorization value (Studio sends a test event first); delete webhook\n\n",
     people_decide!(),

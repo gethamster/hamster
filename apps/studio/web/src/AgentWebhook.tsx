@@ -9,6 +9,7 @@ import { removeAgentWebhook, saveAgentWebhook, type AgentWebhook as Webhook, typ
 const kinds: { value: WebhookEvent; label: string }[] = [
   { value: 'thread.updated', label: 'Delivery threads: questions, progress, results' },
   { value: 'discovery.updated', label: 'Discovery asks: input needed, progress, answers' },
+  { value: 'decision.requested', label: 'Decisions: a proposal waiting for you to accept or reject' },
 ];
 
 /** One connection's event webhook, for clients that receive webhooks but never subscribe themselves (a Grok routine). */
@@ -33,7 +34,7 @@ export function AgentWebhook({ connectionId, initial, onClose }: { connectionId:
     void act(async () => { const next = (await saveAgentWebhook(connectionId, url.trim(), authorization.trim(), events)).webhook; setCurrent(next); if (next) setSaved(testAccepted(next)); setUrl(''); setAuthorization(''); });
   }}>
     <p className="text-muted-foreground">Studio sends an event here when work needs you or makes progress. Use this for agents that cannot subscribe, such as a Grok routine.</p>
-    {current && <p role="status">Sending {current.events.join(' and ')} to <code>{current.host}</code>{current.authorization ? ' with an Authorization header' : ''}.</p>}
+    {current && <p role="status">Sending {current.events.join(', ')} to <code>{current.host}</code>{current.authorization ? ' with an Authorization header' : ''}.</p>}
     {saved && <p role="status">{saved}</p>}
     {!saved && current && (() => { const status = deliveryStatus(current); return status && <p role={status.ok ? 'status' : 'alert'} className={status.ok ? 'text-muted-foreground' : 'text-destructive'}>{status.text}</p>; })()}
     <Field label={current ? 'New webhook URL' : 'Webhook URL'}><Input type="url" required autoFocus value={url} placeholder="https://" autoComplete="off" disabled={busy} onChange={event => setUrl(event.target.value)} /></Field>

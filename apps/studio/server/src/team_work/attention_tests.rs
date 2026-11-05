@@ -136,5 +136,29 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     );
     assert_eq!(other["state"], "Working");
     assert_eq!(other["stage"], "Waiting for an answer");
+
+    // Once answered, the proposals brought to the thread wait for anyone who may decide, by ID.
+    sqlx::query(
+        "UPDATE team_questions SET answer='EU',answered_by=$2,answered_at=now() WHERE thread_id=$1",
+    )
+    .bind(thread)
+    .bind(actor)
+    .execute(&pool)
+    .await?;
+    let revision = Uuid::new_v4();
+    sqlx::query("INSERT INTO knowledge_file_publications(project_id,revision,actor_id,operation_id,request_sha256,manifest_ref) VALUES($1,$2,$3,'attention-proposals','fixture','{}')")
+        .bind(project).bind(revision).bind(actor).execute(&pool).await?;
+    let mut documents = [Uuid::new_v4(), Uuid::new_v4()];
+    for document in documents {
+        sqlx::query("INSERT INTO knowledge_file_proposals(thread_id,file_id,revision,project_id) VALUES($1,$2,$3,$4)")
+            .bind(thread).bind(document).bind(revision).bind(project).execute(&pool).await?;
+    }
+    documents.sort();
+    let status = super::status(&state, actor, org, thread).await?;
+    let waiting = &status["attention"]["waitingFor"];
+    assert_eq!(waiting["kind"], "knowledge_acceptance", "{status}");
+    assert_eq!(waiting["count"], 2);
+    assert_eq!(waiting["documentIds"], json!(documents));
+    assert_eq!(status["attention"]["state"], "Needs you");
     Ok(())
 }

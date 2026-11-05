@@ -1,7 +1,8 @@
 //! What a subscriber observes. Each event reduces the same stored status its read
-//! returns (`read discovery/<invocationId>`, `read threads/<threadId>`) to a comparable key, derives the changes
-//! between two keys, and shapes the delivered payload. Agent-written text is untrusted
-//! content: it is marked as such and truncated.
+//! returns (`read discovery/<invocationId>`, `read threads/<threadId>`,
+//! `read knowledge/<documentId>`) to a comparable key, derives the changes between two keys,
+//! and shapes the delivered payload. Agent-written text is untrusted content: it is marked as
+//! such and truncated.
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -256,6 +257,77 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
     data
 }
 
+/// The standing of a document the member can no longer read, or that no longer exists.
+pub const GONE: &str = "gone";
+
+/// A knowledge document as `read knowledge/<documentId>` reports it to one member.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionKey {
+    /// `proposed`, `accepted`, `historical`, `reference`, or `gone`.
+    pub standing: String,
+    /// Whether the member may accept or reject proposals.
+    pub decider: bool,
+}
+
+impl DecisionKey {
+    /// `status` is the `knowledge.get` result (or a listed summary as its `document`), with
+    /// Studio's `decider`.
+    pub fn of(status: &Value) -> Self {
+        Self {
+            standing: status["document"]["standing"]
+                .as_str()
+                .unwrap_or(GONE)
+                .to_owned(),
+            decider: status["decider"] == true,
+        }
+    }
+
+    fn waiting(&self) -> bool {
+        self.standing == "proposed" && self.decider
+    }
+
+    /// `requested` when a proposal starts waiting for a member who may decide it; then, only
+    /// for that member, `accepted`, `rejected` (a rejected proposal is historical) or
+    /// `withdrawn` (removed, unreadable, or no longer proposed).
+    pub fn changes(previous: Option<&Self>, now: &Self) -> Vec<&'static str> {
+        let was_waiting = previous.is_some_and(Self::waiting);
+        if now.waiting() {
+            return if was_waiting {
+                Vec::new()
+            } else {
+                vec!["requested"]
+            };
+        }
+        if !was_waiting {
+            return Vec::new();
+        }
+        match now.standing.as_str() {
+            "accepted" => vec!["accepted"],
+            "historical" => vec!["rejected"],
+            GONE | "reference" => vec!["withdrawn"],
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// The `decision.requested` payload: the change, the document's standing and whether this
+/// member can decide it now. A document the member can no longer read carries nothing of it.
+pub fn decision_payload(change: &str, status: &Value) -> Value {
+    let document = &status["document"];
+    let standing = document["standing"].as_str().unwrap_or(GONE);
+    let mut data = json!({"documentId": document["id"], "change": change, "standing": standing, "untrusted": []});
+    if standing == GONE {
+        return data;
+    }
+    data["canDecide"] = json!(status["decider"] == true && standing == "proposed");
+    if document["title"].is_string() {
+        data["title"] = document["title"].clone();
+        truncate_field(&mut data, "title");
+        data["untrusted"] = json!(["title"]);
+    }
+    data
+}
+
 /// A plain-language line for the person and the System call that acts on the change, for
 /// receivers that hand events to an agent (a Grok routine, a Cursor automation). Built only
 /// from the change and IDs, never from agent-written text.
@@ -265,6 +337,27 @@ pub fn guide(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> (Str
             .as_object()
             .and_then(|map| map.keys().next().cloned())
     };
+    if event == super::DECISION_REQUESTED {
+        let document = data["documentId"].as_str().unwrap_or_default();
+        let read = format!("read knowledge/{document}");
+        return match change {
+            // Text only: some hosts (OpenAI dots) end the run silently on a card result, so
+            // the card waits for the person to ask for it.
+            "requested" => (
+                "A proposal is waiting for you to accept or reject it.".into(),
+                format!(
+                    "Tell the person there is a new decision waiting for them: its title, who proposed it (proposedBy in {read}) and studioUrl, and offer to open it. Only when they ask, call {} with document_id {document}.",
+                    crate::system_mcp::mcp_apps::Card::ShowDecision.name()
+                ),
+            ),
+            "accepted" => ("The proposal was accepted.".into(), read),
+            "rejected" => ("The proposal was rejected.".into(), read),
+            _ => (
+                "The proposal is no longer waiting for a decision.".into(),
+                "read knowledge?standing=proposed".into(),
+            ),
+        };
+    }
     if event == super::DISCOVERY_UPDATED {
         let ask = data["invocationId"].as_str().unwrap_or_default();
         return match change {
@@ -529,5 +622,112 @@ mod tests {
             data["untrusted"],
             json!(["results", "progress", "questions"])
         );
+    }
+
+    fn decision(standing: &str, decider: bool) -> DecisionKey {
+        DecisionKey::of(&json!({"document":{"standing":standing},"decider":decider}))
+    }
+
+    #[test]
+    fn a_proposal_is_requested_once_and_then_settles_for_its_decider() {
+        let waiting = decision("proposed", true);
+        assert_eq!(DecisionKey::changes(None, &waiting), vec!["requested"]);
+        assert!(DecisionKey::changes(Some(&waiting), &waiting).is_empty());
+        // A listed summary and a full read of the same proposal are the same key.
+        let read = DecisionKey::of(
+            &json!({"document":{"standing":"proposed","content":"Body"},"decider":true}),
+        );
+        assert_eq!(read, waiting, "a revised body alone is no change");
+        for (standing, change) in [
+            ("accepted", "accepted"),
+            ("historical", "rejected"),
+            ("reference", "withdrawn"),
+            (GONE, "withdrawn"),
+        ] {
+            let now = decision(standing, true);
+            assert_eq!(DecisionKey::changes(Some(&waiting), &now), vec![change]);
+            assert!(
+                DecisionKey::changes(None, &now).is_empty(),
+                "{standing} never waited"
+            );
+        }
+        let gone = DecisionKey::of(&json!({"document":{"id":"d","standing":GONE}}));
+        assert_eq!(gone.standing, GONE);
+        let stored: DecisionKey =
+            serde_json::from_str(&serde_json::to_string(&waiting).unwrap()).unwrap();
+        assert_eq!(stored, waiting);
+    }
+
+    #[test]
+    fn a_member_who_cannot_decide_is_never_asked() {
+        let theirs = decision("proposed", false);
+        assert!(DecisionKey::changes(None, &theirs).is_empty());
+        for standing in ["accepted", "historical", GONE] {
+            let now = decision(standing, false);
+            assert!(DecisionKey::changes(Some(&theirs), &now).is_empty());
+        }
+        // Gaining approve on a waiting proposal asks them; losing it stays quiet.
+        let granted = decision("proposed", true);
+        assert_eq!(
+            DecisionKey::changes(Some(&theirs), &granted),
+            vec!["requested"]
+        );
+        assert!(DecisionKey::changes(Some(&granted), &theirs).is_empty());
+        // A proposal brought back after a decision is asked again.
+        let accepted = decision("accepted", true);
+        assert_eq!(
+            DecisionKey::changes(Some(&accepted), &granted),
+            vec!["requested"]
+        );
+    }
+
+    #[test]
+    fn decision_payloads_mark_the_title_and_say_nothing_once_gone() {
+        let id = "6c1b1f2e-0000-4000-8000-000000000001";
+        let long = "t".repeat(TEXT_LIMIT + 1);
+        let data = decision_payload(
+            "requested",
+            &json!({"revision":"r","document":{"id":id,"standing":"proposed","title":long,"content":"Body"},"decider":true}),
+        );
+        assert_eq!(data["documentId"], id);
+        assert_eq!(data["change"], "requested");
+        assert_eq!(data["standing"], "proposed");
+        assert_eq!(data["canDecide"], true);
+        assert_eq!(data["title"].as_str().unwrap().chars().count(), TEXT_LIMIT);
+        assert_eq!(data["truncated"], true);
+        assert_eq!(data["untrusted"], json!(["title"]));
+        assert!(data.get("content").is_none(), "the body stays in the read");
+        let decided = decision_payload(
+            "accepted",
+            &json!({"document":{"id":id,"standing":"accepted","title":"T"},"decider":true}),
+        );
+        assert_eq!(decided["canDecide"], false);
+        let gone = decision_payload(
+            "withdrawn",
+            &json!({"document":{"id":id,"standing":GONE},"decider":true}),
+        );
+        assert_eq!(
+            gone,
+            json!({"documentId":id,"change":"withdrawn","standing":GONE,"untrusted":[]})
+        );
+        let me = uuid::Uuid::new_v4();
+        let (summary, next) = guide(super::super::DECISION_REQUESTED, "requested", &data, me);
+        assert_eq!(
+            summary,
+            "A proposal is waiting for you to accept or reject it."
+        );
+        assert_eq!(
+            next,
+            format!(
+                "Tell the person there is a new decision waiting for them: its title, who proposed it (proposedBy in read knowledge/{id}) and studioUrl, and offer to open it. Only when they ask, call show_decision with document_id {id}."
+            )
+        );
+        let (summary, next) = guide(super::super::DECISION_REQUESTED, "rejected", &data, me);
+        assert_eq!(
+            (summary.as_str(), next),
+            ("The proposal was rejected.", format!("read knowledge/{id}"))
+        );
+        let (_, next) = guide(super::super::DECISION_REQUESTED, "withdrawn", &gone, me);
+        assert_eq!(next, "read knowledge?standing=proposed");
     }
 }
