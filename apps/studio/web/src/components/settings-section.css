@@ -17,11 +17,25 @@
 .settings-row-body { display: grid; gap: var(--space-3); min-width: 0; }
 .settings-row-body p { margin: 0; }
 
-/* Inline forms (add, edit) on Settings pages share the card surface. */
-.settings-form-card { padding: var(--card-inset); min-width: 0; }
+/* Editable settings use the same divided, label/control rows as read-only settings. */
+.settings-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: var(--space-4); min-width: 0; padding: var(--space-3) var(--card-inset); min-height: var(--card-row-min); font-size: var(--text-body); line-height: var(--text-body--line-height); }
+.settings-field-label { min-width: 0; overflow-wrap: anywhere; }
+.settings-field-control { display: grid; gap: var(--space-2); min-width: 0; width: 100%; }
+.settings-field-control > :is(input, textarea, select, .pill-picker) { width: 100%; min-width: 0; }
+.settings-field-control .page-tabs { margin: 0; }
+.settings-form-card { display: grid; gap: 0; padding: 0; min-width: 0; overflow: hidden; }
+.settings-form-card > fieldset { display: grid; gap: 0; border: 0; padding: 0; margin: 0; min-width: 0; }
+.settings-form-card > :is(.settings-field, .settings-row) + :is(.settings-field, .settings-row),
+.settings-form-card > fieldset > :is(.settings-field, .settings-row) + :is(.settings-field, .settings-row) { border-top: 1px solid var(--stroke-default); }
+.settings-form-card > :not(fieldset):not(.settings-field):not(.settings-row):not(button),
+.settings-form-card > fieldset > :not(.settings-field):not(.settings-row):not(button) { margin: 0; padding: var(--space-3) var(--card-inset); min-width: 0; }
+.settings-form-card > button,
+.settings-form-card > fieldset > button { justify-self: end; margin: var(--space-3) var(--card-inset); }
+.settings-form-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); }
 
 /* Narrow: the control drops under its label and starts at the label's edge. */
 @media (max-width: 600px) {
   .settings-row-control { flex-basis: 100%; justify-content: flex-start; margin-left: 0; }
   .settings-section-header, .settings-section-description { padding-inline: var(--space-1); }
+ .settings-field { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
 }

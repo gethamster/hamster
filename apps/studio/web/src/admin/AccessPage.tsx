@@ -7,6 +7,7 @@ import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { PanelAddAction } from '@/components/PanelAddAction';
 import { DividedList } from '@/components/DividedList';
 import { DetailRow } from '@/components/DetailRow';
+import { SettingsRow } from '@/components/SettingsSection';
 import { Choice, Empty, Field, FormActions, formClass, formValue } from './AdminControls';
 import { kindLabels, personLabel, permissions, type Access, type PageProps, type Resource } from './admin-types';
 
@@ -105,7 +106,7 @@ export function AccessPage({ data, base, busy, mutate, projectId }: PageProps & 
           <span>Parent: {resources.find(resource => resource.id === current.resource.parentId)?.name || 'Parent resource'}</span>
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => setMoving(!moving)}>{moving ? 'Cancel' : 'Change parent'}</Button>
         </div>}
-        {moving && <form className="grid gap-3 border-l-2 border-border pl-4" onSubmit={async event => {
+        {moving && <form className={formClass} onSubmit={async event => {
           event.preventDefault(); const values = new FormData(event.currentTarget);
           if (await mutate(`${base}/resources/${selected}/parent`, { parentId: formValue(values, 'parent') }) && alive.current) { setMoving(false); await reload(); }
         }}><fieldset disabled={busy} className="grid gap-3"><Choice label="New parent" name="parent" items={parentChoices.map(resource => ({ id: resource.id, name: resourceLabel(resource) }))} defaultValue={current.resource.parentId || ''} disabled={busy} />
@@ -119,7 +120,7 @@ export function AccessPage({ data, base, busy, mutate, projectId }: PageProps & 
           {role && <p className="text-sm text-muted-foreground">{permissions(role.actions)}</p>}
           <Choice label="Permissions" items={[{ id: 'allow', name: 'Allow this role' }, { id: 'deny', name: 'Deny this role' }]} value={effect} onValueChange={value => setEffect(value)} disabled={busy} />
           {effect === 'deny' && <p className="text-sm text-muted-foreground">Denials override other allowed permissions, including on child resources.</p>}
-          <label className="flex items-center gap-2 text-sm"><input name="delegable" type="checkbox" />Allow further sharing of these permissions</label>
+          <SettingsRow label="Allow further sharing of these permissions" control={<input name="delegable" type="checkbox" aria-label="Allow further sharing of these permissions" />} />
           <Field label="Expires (optional)"><Input name="expiry" type="datetime-local" /></Field>
           <FormActions busy={busy} label="Save access" />
         </fieldset>
