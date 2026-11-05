@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 import subprocess
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('managed_component', Path(__file__).with_name('managed-component.py'))
 managed = importlib.util.module_from_spec(spec)
@@ -14,6 +15,46 @@ spec.loader.exec_module(managed)
 
 
 class ManagedComponentTests(unittest.TestCase):
+    def test_assembly_reuses_earlier_agent_and_current_identity_helpers(self):
+        spec = importlib.util.spec_from_file_location('managed_assembly', Path(__file__).with_name('managed-assembly.py'))
+        assembly = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(assembly)
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary).resolve()
+            source = directory / 'source'
+            source.mkdir()
+            def git(*args):
+                return subprocess.check_output(['git', '-C', str(source), *args], text=True).strip()
+            git('init', '-q')
+            (source / 'version').write_text('accepted Agent')
+            git('add', '.')
+            git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'agent')
+            agent = git('rev-parse', 'HEAD')
+            (source / 'version').write_text('current runtime helpers')
+            git('add', '.')
+            git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'runtime')
+            current = git('rev-parse', 'HEAD')
+            sources = directory / 'sources'
+            sources.mkdir()
+            git('bundle', 'create', str(sources / 'source.bundle'), 'HEAD')
+            inputs = directory / 'inputs'
+            for name in ('agent', 'zitadel'):
+                (inputs / name).mkdir(parents=True)
+                (inputs / name / 'receipt.json').write_text('{}')
+            selection = {'platform': 'darwin/arm64', 'system_commit': current, 'components': {
+                'agent': {'input': 'agent', 'artifact': 'agent.tar.gz', 'source_commit': agent},
+                'zitadel': {'input': 'zitadel', 'artifact': 'identity.tar.gz', 'source_commit': 'a' * 40}}}
+            selected = []
+            def import_component(plan, name, _receipt, _sha, _artifacts, _artifact, output, *, system_source, identity_version):
+                revision = subprocess.check_output(['git', '-C', str(system_source), 'rev-parse', 'HEAD'], text=True).strip()
+                selected.append((name, revision))
+                output.mkdir()
+                output.with_suffix('.provenance.json').write_text('{}')
+            identity = {'commit_sha': current, 'tree_sha': git('rev-parse', 'HEAD^{tree}')}
+            with patch.object(assembly.managed, 'import_component', side_effect=import_component):
+                assembly.prepare(inputs, sources, identity, selection, directory / 'output')
+            self.assertEqual(selected, [('agent', agent), ('zitadel', current)])
+
     def test_identity_reuses_binary_and_binds_runtime_helpers_to_system_source(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary).resolve()
