@@ -31,6 +31,7 @@ macro_rules! people_decide {
 
 mod capabilities;
 pub mod events;
+mod feedback;
 pub(crate) mod links;
 mod mcp_apps;
 mod server;

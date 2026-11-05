@@ -2,6 +2,11 @@ import { Button as ButtonPrimitive } from "@base-ui/react/button"
 import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "cn"
 
+// Touch screens reach --target-min (44px on pointer: coarse) through a centered
+// overlay, so icon buttons keep their visual size (as mcp-apps/view.css does for links).
+const touchTarget =
+  "pointer-coarse:relative pointer-coarse:after:absolute pointer-coarse:after:top-1/2 pointer-coarse:after:left-1/2 pointer-coarse:after:size-(--target-min) pointer-coarse:after:-translate-1/2"
+
 const buttonVariants = cva(
   "group/button inline-flex shrink-0 items-center justify-center rounded-full border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-colors outline-none select-none disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive dark:aria-invalid:border-destructive/50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
@@ -26,12 +31,12 @@ const buttonVariants = cva(
         xs: "h-(--height-control-xs) gap-1 px-2 text-xs has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3",
         sm: "h-(--height-control) gap-1 px-2.5 text-xs leading-[18px] has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3.5",
         lg: "h-(--height-control-lg) gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2",
-        icon: "size-(--height-control)",
+        icon: `size-(--height-control) ${touchTarget}`,
         "icon-xs":
-          "size-(--height-control-xs) [&_svg:not([class*='size-'])]:size-3",
+          `size-(--height-control-xs) [&_svg:not([class*='size-'])]:size-3 ${touchTarget}`,
         "icon-sm":
-          "size-(--height-control-sm)",
-        "icon-lg": "size-(--height-control-lg)",
+          `size-(--height-control-sm) ${touchTarget}`,
+        "icon-lg": `size-(--height-control-lg) ${touchTarget}`,
       },
     },
     defaultVariants: {

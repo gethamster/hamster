@@ -1,6 +1,7 @@
+mod finish;
 mod local;
 use anyhow::{Result, bail};
-use std::{env, fs, path::Path};
+use std::{env, fs, io::IsTerminal, path::Path};
 use system_setup::{Client, Manifest};
 
 fn require_promotion_success(report: &serde_json::Value) -> Result<()> {
@@ -69,6 +70,11 @@ fn run() -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
+    if args.first().map(String::as_str) == Some("sandbox") {
+        let report = system_setup::native_sandbox::run(&args[1..])?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
     if args.first().map(String::as_str) == Some("native") {
         let report = system_setup::native_profile::run(&args[1..])?;
         println!("{}", serde_json::to_string_pretty(&report)?);
@@ -82,10 +88,20 @@ fn run() -> Result<()> {
             Some(report) => report,
             None => system_setup::install::run(&args)?,
         };
-        if let Some(url) = report.get("studioUrl").and_then(serde_json::Value::as_str) {
+        // A person at a terminal gets the summary; scripts still get the JSON report.
+        let summary_only = args[0] == "install"
+            && report
+                .get("studioUrl")
+                .is_some_and(serde_json::Value::is_string)
+            && std::io::stdout().is_terminal();
+        if !summary_only {
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        if args[0] == "install" {
+            finish::installed(&report);
+        } else if let Some(url) = report.get("studioUrl").and_then(serde_json::Value::as_str) {
             eprintln!("Studio: {url}");
         }
-        println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
     if args.len() == 3 && args[0] == "resources" && args[1] == "export" {

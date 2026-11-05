@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useId, useState, type FormEvent } from 'react';
 import { request } from '@/api';
 import { Reauthenticate } from '@/auth/Reauthenticate';
 import { useAuth } from '@/auth/AuthBoundary';
@@ -9,6 +9,7 @@ import { PageTabs } from '@/components/PageTabs';
 import { SettingsRow, SettingsStatus } from '@/components/SettingsSection';
 import { DividedList } from '@/components/DividedList';
 import { DetailRow } from '@/components/DetailRow';
+import { ConfirmInline } from '@/components/ConfirmInline';
 import { UserRound } from 'lucide-react';
 import { Choice, Field, FormSection, formClass } from './AdminControls';
 import { useIdentitySettings } from './useIdentitySettings';
@@ -23,6 +24,7 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
   const [confirmSuspend, setConfirmSuspend] = useState<string | null>(null);
   const [privateLink, setPrivateLink] = useState<{ label: string; url: string } | null>(null);
   const [invitationKind, setInvitationKind] = useState<'existing' | 'new'>('existing');
+  const recoveryId = useId();
   function createAccount(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); const form = event.currentTarget; const values = new FormData(form);
     setPrivateLink(null); void act(async () => {
@@ -66,18 +68,13 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
                 if (alive.current) setPrivateLink({ label: `Recovery link for ${person.name}`, url: result.recoveryUrl });
               });
             }}>Issue recovery link</Button>}
-            {person.id !== session.user.id && <Button variant="secondary" size="sm" disabled={busy} aria-label={`${person.active ? 'Suspend' : 'Restore'} ${person.name}`} onClick={() => {
+            {person.id !== session.user.id && <Button variant="secondary" size="sm" disabled={busy} aria-label={`${person.active ? 'Suspend' : 'Restore'} ${person.name}`} aria-expanded={person.active ? confirmSuspend === person.id : undefined} onClick={() => {
               if (person.active) { setConfirmSuspend(confirmSuspend === person.id ? null : person.id); return; }
               void mutate(`${organizationBase}/members/${person.id}`, { active: true });
             }}>{person.active ? 'Suspend' : 'Restore'}</Button>}
-          </>}>
-          {confirmSuspend === person.id && <div className="grid gap-3">
-            <p className="text-sm">Suspend {person.name}’s access to this organization?</p>
-            <div className="flex gap-2"><Button variant="destructive" size="sm" disabled={busy} onClick={async () => {
-              if (await mutate(`${organizationBase}/members/${person.id}`, { active: false })) setConfirmSuspend(null);
-            }}>Suspend access</Button><Button variant="ghost" size="sm" disabled={busy} onClick={() => setConfirmSuspend(null)}>Cancel</Button></div>
-          </div>}
-        </DetailRow>;
+          </>}
+          panel={confirmSuspend === person.id && <ConfirmInline label={`Suspend ${person.name}`} message={`Suspend ${person.name}’s access to this organization?`} confirmLabel="Suspend access" busy={busy}
+            onConfirm={async () => { if (await mutate(`${organizationBase}/members/${person.id}`, { active: false })) setConfirmSuspend(null); }} onCancel={() => setConfirmSuspend(null)} />} />;
       })}</DividedList>
     </section>}
     {tab !== 'members' && !data && !error && <p role="status" className="text-sm text-muted-foreground">Loading account settings…</p>}
@@ -101,7 +98,7 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
           <Field label="Name"><Input name="name" maxLength={200} autoComplete="off" required /></Field>
           <Field label="Email"><Input name="email" type="email" autoComplete="off" required /></Field>
           <Field label="Initial password"><Input name="password" type="password" autoComplete="new-password" maxLength={1024} required /></Field>
-          {data.mode === 'hosted' ? <><input type="hidden" name="recovery" value="on" /><p className="text-sm text-muted-foreground">Regular members sign in with single sign-on. This account provides recovery access.</p></> : <SettingsRow label="Designated recovery account" control={<input type="checkbox" name="recovery" aria-label="Designated recovery account" />} />}
+          {data.mode === 'hosted' ? <><input type="hidden" name="recovery" value="on" /><p className="text-sm text-muted-foreground">Regular members sign in with single sign-on. This account provides recovery access.</p></> : <SettingsRow label="Designated recovery account" htmlFor={recoveryId} control={<input id={recoveryId} type="checkbox" name="recovery" />} />}
           <Button type="submit" className="justify-self-start">Create</Button>
         </fieldset>
       </FormSection>}

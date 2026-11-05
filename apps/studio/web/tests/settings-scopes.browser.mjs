@@ -55,13 +55,13 @@ try {
   await page.getByRole('heading', { name: 'Releases', exact: true }).waitFor();
   await page.getByRole('status').filter({hasText:'Managed Releases'}).getByText('Not configured', { exact: true }).waitFor();
   assert.ok(reads.includes('/api/v1/admin/organizations/org-1/projects/project-2/releases'));
-  await second.getByRole('button', { name: 'Variables and Secrets', exact: true }).click();
+  await second.getByRole('button', { name: 'Variables and secrets', exact: true }).click();
   await page.getByText('No variables configured', { exact: true }).waitFor();
   assert.match(page.url(), /#settings\/projects\/project-2\/variables$/);
   assert.ok(reads.includes('/api/v1/admin/organizations/org-1/projects/project-2/variables'));
   await page.reload();
   await page.getByText('No variables configured', { exact: true }).waitFor();
-  assert.equal(await second.getByRole('button', { name: 'Variables and Secrets', exact: true }).getAttribute('aria-current'), 'page');
+  assert.equal(await second.getByRole('button', { name: 'Variables and secrets', exact: true }).getAttribute('aria-current'), 'page');
   await first.getByRole('button', { name: 'Releases', exact: true }).click();
   await page.getByRole('status').filter({hasText:'Managed Releases'}).getByText('Not configured', { exact: true }).waitFor();
   assert.ok(reads.includes('/api/v1/admin/organizations/org-1/projects/project-1/releases'));

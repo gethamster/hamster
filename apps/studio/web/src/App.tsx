@@ -2,7 +2,6 @@ import { useProjectSelection } from "./components/useProjectSelection";
 import { compareTypeGroups, hierarchyNavigation, recordTypeGroup, threadTypeGroup } from "./thread-hierarchy-navigation.mjs";
 import { gitHubCallbackPage, gitHubCallbackPending } from './github';
 import { useActionFeedback } from "./components/ActionFeedback";
-import { threadKind, threadParents, threadChildren, hierarchyChildCandidates } from "./thread-hierarchy.mjs";
 import { parseThreadCommand } from "./thread-command.mjs";
 import { projectThreadList, readThreadListPreference, saveThreadListPreference } from "./thread-list-view.mjs";
 import { SettingsPanel, leavesSettingsToPageBeneath, settingsPageFromHash, settingsProjectFromHash, type SettingsPage } from "./SettingsPanel";
@@ -15,9 +14,7 @@ import { ListRow } from "./components/ListRow";
 import { EmptyList } from "./components/EmptyList";
 import { ListPanel } from "./components/ListPanel";
 import { NewThreadPage } from "./NewThreadPage";
-import { type Section } from "./RecordsView";
-import { type PinTarget } from "./PinButton";
-import "./records.css";
+import { type PinTarget, type Section } from "./PinButton";
 import { SystemConversation } from "./SystemConversation";
 import { Detail } from "./ThreadDetail";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -205,7 +202,6 @@ function WorkspaceApp() {
       throw error;
     }
   }
-  async function changeMembership(action:string,payload:Record<string,unknown>){try{await dispatch(thread.id,action,payload);hierarchyFeedback("");}catch(error){hierarchyFeedback((error as Error).message);}}
   const listItems:any[]=conversationRows(conversations,items,session.user.id).map((row:any)=>({...row,pinned:pins.some(pin=>pin.id===row.id),...threadListPresentation(row,conversations.find(node=>node.id===row.id)!,items.find(item=>item.id===row.ownerId)!)}));
   const matchingIds=new Set<string>(filterThreads(listItems,filter,query).map((row:any)=>row.id));
   const visible:any[]=projectThreadList(listItems,listPreference.type,matchingIds).map((entry:any)=>entry.row);
@@ -391,15 +387,6 @@ function WorkspaceApp() {
                 conversation={conversation!}
                 conversations={conversations}
                 navigationNodes={navigationNodes}
-                hierarchy={conversation!.id === thread.id ? {
-                  kind: threadKind(thread), parents: threadParents(items, thread.id), children: threadChildren(items, thread.id),
-                  availableChildren: hierarchyChildCandidates(items, thread.id),
-                  moveTargets: items.filter(item => item.id !== thread.id && threadKind(item) === threadKind(thread)),
-                  onAdd: id => void changeMembership("membership_add", {childId:id}),
-                  onRemove: id => void changeMembership("membership_remove", {childId:id}),
-                  onMove: (id, parent) => void changeMembership("membership_move", {childId:id,parentId:parent}),
-                  onCreate: threadKind(thread) === "work" ? null : () => startThread(threadKind(thread) === "goal" ? "initiative" : "work", thread.id),
-                } : undefined}
                 onOpenThread={openThread}
                 onOpenRecord={(kind, id, updated) =>
                   openRecord(thread.id, kind, id, updated)

@@ -16,7 +16,7 @@ export function IntelligenceRecordView({orgId,record,onBack,onOpen}:{orgId:strin
     {error?<p role="alert">{error}</p>:<>
       {data.state&&<p>{data.state}</p>}
       {current.parentId&&<Button variant="ghost" size="sm" onClick={()=>onOpen(current.parentId!)}>Open parent</Button>}
-      {current.body&&<p className="whitespace-pre-wrap">{current.body}</p>}
+      {current.body&&<p className="whitespace-pre-wrap break-words">{current.body}</p>}
       {current.kind==="measure"&&<p>{data.measureValue??"—"}{data.measureTarget!=null?` / ${data.measureTarget}`:""} {data.unit}</p>}
       {!!current.evidence?.length&&<EvidenceDisclosure><DividedList>{current.evidence.map(item=><DetailRow key={item.id} icon={<FileText size={16}/>} title={item.body} meta={`v${item.sourceVersion}${item.stale?" · Source changed":""}`} actions={<Button variant="ghost" size="sm" onClick={()=>onOpen(item.sourceId)}>Open source</Button>}/>)}</DividedList></EvidenceDisclosure>}
     </>}

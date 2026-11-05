@@ -45,6 +45,7 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
         { label: "Activity", icon: History, active: section === "activity", onClick: () => setSection("activity") },
         { label: "People", icon: Users, active: section === "people", onClick: () => setSection("people") },
       ]} />
+    <span role="status" className="sr-only">{copied ? "Document ID copied" : ""}</span>
     {section === "document" && <>
       <PanelContentHeader title={<InlineDocumentField title value={draft.title} onChange={draft.setTitle} onCommit={() => void draft.save()}
         label="Document title" placeholder="Untitled" readOnly={draft.locked} />} />
@@ -58,13 +59,13 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
     {section === "people" && <><PanelContentHeader title="People" /><PeopleList people={contributors.map(person => ({ ...person, detail: "Contributor" }))} /></>}
     {section === "activity" && <>
       <PanelContentHeader title="Activity" />
-      <ol className="document-activity">{view.history.map(entry => <li key={entry.revision}>
+      <ol role="list" className="document-activity">{view.history.map(entry => <li key={entry.revision}>
         <History size={16} aria-hidden="true" /><div><strong>{entry.actor}</strong><span>Updated this document</span><time dateTime={entry.at}>{new Date(entry.at).toLocaleString()}</time></div>
         <Button size="sm" variant="ghost" disabled={entry.revision === view.revision} onClick={() => open(view.document.id, entry.revision)}>View</Button>
       </li>)}</ol>
-      {view.receipts.length > 0 && <ol className="document-activity">{view.receipts.map(receipt => <li key={receipt.id}><FileCheck2 size={16} aria-hidden="true" /><div><strong>{receipt.actor}</strong><span>{receipt.action === "accept" ? "Approved this version as project guidance" : receipt.action === "retire" ? "Stopped using this version as project guidance" : "Rejected this proposal"}{receipt.channel === "mcp-app" && " from a card in chat"}</span><time dateTime={receipt.at}>{new Date(receipt.at).toLocaleString()}</time>{receipt.rationale && <p>{receipt.rationale}</p>}</div></li>)}</ol>}
+      {view.receipts.length > 0 && <ol role="list" className="document-activity">{view.receipts.map(receipt => <li key={receipt.id}><FileCheck2 size={16} aria-hidden="true" /><div><strong>{receipt.actor}</strong><span>{receipt.action === "accept" ? "Approved this version as project guidance" : receipt.action === "retire" ? "Stopped using this version as project guidance" : "Rejected this proposal"}{receipt.channel === "mcp-app" && " from a card in chat"}</span><time dateTime={receipt.at}>{new Date(receipt.at).toLocaleString()}</time>{receipt.rationale && <p>{receipt.rationale}</p>}</div></li>)}</ol>}
     </>}
-    {section === "links" && <><PanelContentHeader title="Links" /><ul className="knowledge-links">
+    {section === "links" && <><PanelContentHeader title="Links" /><ul role="list" className="knowledge-links">
       {view.links.outgoing.map(link => <li key={`out-${link.rel}-${link.document.id}`}><Button variant="ghost" onClick={() => open(link.document.id)}>{link.document.title || link.document.path}</Button><span>{link.rel}</span></li>)}
       {view.links.backlinks.map(link => <li key={`in-${link.rel}-${link.document.id}`}><Button variant="ghost" onClick={() => open(link.document.id)}>{link.document.title || link.document.path}</Button><span>Links here</span></li>)}
       {view.links.unresolved.map(link => <li key={`missing-${link.rel}-${link.target}`}>{link.target}</li>)}

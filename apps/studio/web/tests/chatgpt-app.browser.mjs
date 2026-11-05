@@ -28,7 +28,8 @@ const password = process.env.STUDIO_LOGIN_PASSWORD;
 assert.ok(origin && email && password,
   'Set STUDIO_PUBLIC_ORIGIN and STUDIO_LOGIN_EMAIL/STUDIO_LOGIN_PASSWORD.');
 const seedOnly = process.argv.includes('--seed-only');
-// `--only=decision,thread` runs just those card variants of the grid; `accept` runs the accept-from-card steps and
+// `--only=decision,thread` runs just those card variants of the grid; `accept` runs the card-action steps (decide, stale,
+// host refusal, outage and scroll-back re-read) and
 // `touch` the touch-target check. `--hosts=claude,desktop` runs the grid in just those host shapes.
 const only = process.argv.find(arg => arg.startsWith('--only='))?.slice(7).split(',');
 const hosts = process.argv.find(arg => arg.startsWith('--hosts='))?.slice(8).split(',') ?? ['chatgpt', 'claude', 'desktop'];
@@ -197,28 +198,29 @@ const callTool = (token, name, args) => rpc(token, 'tools/call', { name, argumen
 const tesseraRoot = fileURLToPath(new URL('./tessera/', import.meta.url));
 const TESSERA = JSON.parse(await readFile(join(tesseraRoot, 'plan.json'), 'utf8'));
 const doc = key => TESSERA.files[key].id;
-const okf = (type, title, extension, body) => `---\ntype: ${type}\ntitle: ${JSON.stringify(title)}\nsupabuild:\n  status: proposed\n${extension}---\n${body}\n`;
+
+/** One agent knowledge operation (`read`, `publish`) with the connection's bearer, as an agent publishes. */
+async function agentKnowledge(token, operation, args) {
+  const response = await fetch(`${origin}/api/v1/knowledge/${operation}`, {
+    method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(args),
+  });
+  // An agent grant reads a project that has never published as not found.
+  if (operation === 'read' && response.status === 404) return { revision: null, files: [] };
+  if (response.status !== 200) assert.fail(`knowledge.${operation}: ${response.status} ${await response.text()}`);
+  return response.json();
+}
 
 async function seed(context, project, token) {
-  const knowledge = async (operation, args) => {
-    const response = await fetch(`${origin}/api/v1/knowledge/${operation}`, {
-      method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(args),
-    });
-    // An agent grant reads a project that has never published as not found.
-    if (operation === 'read' && response.status === 404) return { revision: null, files: [] };
-    if (response.status !== 200) assert.fail(`knowledge.${operation}: ${response.status} ${await response.text()}`);
-    return response.json();
-  };
   const { csrfToken, projects } = await session(context);
   const scope = projects.find(item => item.id === project.id);
   for (const [index, step] of TESSERA.steps.entries()) {
-    const head = await knowledge('read', {});
+    const head = await agentKnowledge(token, 'read', {});
     if (step.op === 'publish') {
       const missing = step.add.filter(key => !head.files.some(existing => existing.id === doc(key)));
       if (!missing.length) continue;
       const added = await Promise.all(missing.map(async key => ({ id: doc(key), path: TESSERA.files[key].path, content: await readFile(join(tesseraRoot, TESSERA.files[key].path), 'utf8') })));
       const files = [...head.files.map(({ id, path, content }) => ({ id, path, content })), ...added];
-      await knowledge('publish', { operationId: `tessera-seed-${index}`, expectedRevision: head.revision, files });
+      await agentKnowledge(token, 'publish', { operationId: `tessera-seed-${index}`, expectedRevision: head.revision, files });
       continue;
     }
     // A decision applies once: accept and reject decide a proposal, retire an accepted record.
@@ -311,11 +313,9 @@ async function startHost(tokens, project) {
       if (!file) return void res.writeHead(404).end();
       const result = JSON.parse((await readFile(file, 'utf8')).replaceAll('{origin}', origin).replaceAll('{project}', project.id));
       // A recorded capture started long ago; date it 12 s before this load so its elapsed time reads as live.
-      // The text item is the same JSON (a Desktop-shaped host reads it instead), so it changes with it.
-      if (result.structuredContent?.status === 'working') {
-        result.structuredContent.createdAt = new Date(Date.now() - 12_000).toISOString();
-        result.content[0].text = JSON.stringify(result.structuredContent);
-      }
+      if (result.structuredContent?.status === 'working') result.structuredContent.createdAt = new Date(Date.now() - 12_000).toISOString();
+      // The text item is the same JSON (a Desktop-shaped host reads it instead), written here so it can't drift.
+      result.content = [{ type: 'text', text: JSON.stringify(result.structuredContent) }];
       return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
     }
     await sendFile(res, hostDist, path === '/' ? '/index.html' : path);
@@ -554,7 +554,11 @@ async function runCell(browser, cell) {
       const context = await page.locator('#model-context').textContent();
       check(cell.modelContext.test(context), `model context ${JSON.stringify(context)} doesn't match ${cell.modelContext}`);
     }
-    await frame.evaluate(() => window.scrollTo(0, 0));
+    // The measure step scrolled the page and a fullscreen record's own column to their ends; shoot from the top.
+    await frame.evaluate(() => {
+      window.scrollTo(0, 0);
+      for (const column of document.querySelectorAll('.mcp-apps-detail-body')) column.scrollTop = 0;
+    });
     if (mode === 'inline') await page.locator('#app-frame').screenshot({ path: join(shots, `${name}.png`) });
     else await page.screenshot({ path: join(shots, `${name}.png`) });
     // Links open only on Studio's origin, through the host.
@@ -657,8 +661,7 @@ async function createProposal(token, title) {
   const run = randomUUID();
   const created = await callTool(token, 'create', {
     path: `knowledge/decisions/card-accept-${run}.md?key=card-accept-${run}`,
-    body: okf('Decision', `${title} (${run.slice(0, 8)})`, '  rationale: People decide where they read the proposal.\n',
-      'A person with approve may accept or reject a proposal on its card in chat.'),
+    body: `---\ntype: Decision\ntitle: ${JSON.stringify(`${title} (${run.slice(0, 8)})`)}\nsupabuild:\n  status: proposed\n  rationale: People decide where they read the proposal.\n---\nA person with approve may accept or reject a proposal on its card in chat.\n`,
   });
   assert.ok(!created.isError, `create the proposal: ${JSON.stringify(created.structuredContent)}`);
   return created.structuredContent.documentId;
@@ -757,6 +760,83 @@ async function outageThenRetry(browser, token) {
   return id;
 }
 
+/** Publishes a new version of a proposal's content as an agent: its rationale becomes `rationale`. */
+async function updateProposal(token, id, rationale) {
+  const head = await agentKnowledge(token, 'read', {});
+  const files = head.files.map(({ id: fileId, path, content }) => ({ id: fileId, path,
+    content: fileId === id ? content.replace(/^(\s+rationale:).*$/m, `$1 ${JSON.stringify(rationale)}`) : content }));
+  assert.ok(files.some(file => file.id === id && file.content.includes(rationale)), 'the update rewrites the proposal');
+  await agentKnowledge(token, 'publish', { operationId: `card-update-${randomUUID()}`, expectedRevision: head.revision, files });
+}
+
+/** A proposal's card scrolls out of the host's view, an agent publishes new content for it, and the card scrolls back:
+ * it re-reads itself and shows the new content with no click, without moving focus or scroll. */
+async function rereadOnScrollBack(browser, token) {
+  const id = await createProposal(token, 'Re-read when scrolled back');
+  const rationale = `Updated while the card was out of view (${randomUUID().slice(0, 8)}).`;
+  await withPages(browser, 1, 'reread-on-scroll-back', async page => {
+    const frame = await openDecision(page, id);
+    await acceptButton(frame).waitFor({ timeout: 10_000 });
+    // A long conversation below the card, so the host can scroll it out of view.
+    await page.evaluate(() => {
+      const spacer = document.createElement('div');
+      spacer.style.height = '3000px';
+      document.body.append(spacer);
+      window.scrollTo(0, document.body.scrollHeight);
+    });
+    await page.waitForTimeout(500);
+    await updateProposal(token, id, rationale);
+    assert.equal(await frame.getByText(rationale).count(), 0, 'Out of view, the card has not re-read yet.');
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await frame.getByText(rationale).waitFor({ timeout: 30_000 });
+    assert.ok(await frame.evaluate(() => document.activeElement === document.body || document.activeElement === null), 'The re-read moves no focus.');
+    assert.equal(await page.evaluate(() => window.scrollY), 0, 'The re-read moves no scroll.');
+    assert.ok(await frame.getByText('Proposal', { exact: true }).count() > 0, 'The card still shows the proposal.');
+  });
+  return id;
+}
+
+/** A card scrolls back into view and its re-read reads the proposal, but the host is slow to hand it back. The person
+ * accepts meanwhile and the decide lands; then the old re-read arrives. The card stays accepted: a re-read older than
+ * a decide never brings Accept and Reject back. */
+async function staleRereadAfterAccept(browser, token) {
+  const id = await createProposal(token, 'A slow re-read after an accept');
+  await withPages(browser, 1, 'stale-reread-after-accept', async page => {
+    const frame = await openDecision(page, id);
+    const accept = acceptButton(frame);
+    await accept.waitFor({ timeout: 10_000 });
+    await page.evaluate(() => {
+      const spacer = document.createElement('div');
+      spacer.style.height = '3000px';
+      document.body.append(spacer);
+      window.scrollTo(0, document.body.scrollHeight);
+    });
+    await page.waitForTimeout(500);
+    // Hold the next show_decision answer: Studio reads the proposal now, and the host hands it back on `release`.
+    const read = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    let armed = true;
+    await page.route('**/mcp', async route => {
+      if (!armed || route.request().method() !== 'POST' || !route.request().postData()?.includes('"show_decision"')) return route.fallback();
+      armed = false;
+      const response = await route.fetch();
+      read.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await read.promise;
+    await accept.click({ timeout: 10_000 });
+    await frame.getByText('Accepted guidance', { exact: true }).first().waitFor({ timeout: 30_000 });
+    release.resolve();
+    await page.waitForTimeout(1_000);
+    assert.equal(await frame.getByText('Proposal', { exact: true }).count(), 0, 'The stale re-read does not bring the proposal back.');
+    assert.equal(await frame.locator('[data-actions]').getByRole('button', { name: /^(Accept|Reject)$/ }).count(), 0, 'An accepted card offers no Accept or Reject.');
+  });
+  await assertAccepted(token, id);
+  return id;
+}
+
 /** A decidable proposal's inline card on a touch screen: its buttons are at least 44 px tall, and its title link
  * keeps the heading at the height it has under a mouse. */
 async function touchTargets(browser) {
@@ -833,6 +913,8 @@ try {
       console.log(JSON.stringify({ step: 'accept a second card after the first moved the revision', documentIds: stale }));
       console.log(JSON.stringify({ step: 'the host rejects the decide call; the card re-reads and offers it again', documentId: await hostRejectsDecide(browser, token) }));
       console.log(JSON.stringify({ step: 'the decide call and the re-read both fail; the retry accepts', documentId: await outageThenRetry(browser, token) }));
+      console.log(JSON.stringify({ step: 'a card scrolled back into view re-reads its proposal and shows the new content', documentId: await rereadOnScrollBack(browser, token) }));
+      console.log(JSON.stringify({ step: 'a re-read that returns after an accept leaves the card accepted', documentId: await staleRereadAfterAccept(browser, token) }));
     }
   }
 } finally {
