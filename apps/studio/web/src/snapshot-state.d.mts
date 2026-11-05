@@ -1,0 +1,28 @@
+export type SnapshotRuntime = "standard" | "docker";
+export type SnapshotSource = { repositoryId: string; fullName: string; provider: "github" | "our_git"; commit: string; recipe: boolean; recipeSha256?: string | null };
+export type SnapshotRecord = {
+  projectId: string; runtime: SnapshotRuntime;
+  current: { image: string; baseImage: string; fingerprint: string; sourceCommit: string; readyAt: string; sources?: SnapshotSource[] | null } | null;
+  build: { status: "requested" | "building" | "ready" | "failed" | null; trigger: "manual" | "source" | "base" | null; requestedBy?: string | null; requestedAt?: string | null; fingerprint?: string | null; sourceCommit?: string | null; startedAt?: string | null; finishedAt?: string | null; logTail?: string | null; sources?: SnapshotSource[] | null };
+  updatedAt?: string;
+};
+export type SnapshotState = { kind: "none" | "ready" | "building" | "requested" | "behind" | "failed"; pending: boolean; current: SnapshotRecord["current"]; build: SnapshotRecord["build"] | null };
+export const RUNTIMES: SnapshotRuntime[];
+export const RUNTIME_LABEL: Record<SnapshotRuntime, string>;
+export const TRIGGER_LABEL: Record<string, string>;
+export const POLL_MS: number;
+export const PROVIDER_LABEL: Record<string, string>;
+export type SourceContribution = { commit: string; recipe: boolean; recipeSha256: string | null };
+export type SourceRow = { repositoryId: string; fullName: string; provider: SnapshotSource["provider"]; current: SourceContribution | null; latest: SourceContribution | null; changed: boolean; dropped: boolean };
+export function describeSources(state?: SnapshotState): SourceRow[];
+export function shortCommit(commit?: string | null): string;
+export function shortDigest(reference?: string | null): string;
+export function relativeTime(iso?: string | null, now?: number): string;
+export function pendingSince(state?: SnapshotState): string | undefined;
+export function describeSnapshot(record?: SnapshotRecord): SnapshotState;
+export function shownRuntimes(records: SnapshotRecord[] | null, reported?: SnapshotRuntime[] | null): SnapshotRuntime[];
+export function runtimeDescription(runtime: SnapshotRuntime, shown: SnapshotRuntime[]): string;
+export function canRebuild(permitted: boolean | undefined, state: SnapshotState): boolean;
+export function nextPollDelay(records: SnapshotRecord[] | null, visible?: boolean): number | null;
+export function withRequested(records: SnapshotRecord[], runtime: SnapshotRuntime, projectId: string, memberId: string, now?: Date): SnapshotRecord[];
+export function rebuildMessage(error: { status?: number; message?: string } | undefined): string;
