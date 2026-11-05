@@ -174,7 +174,7 @@ async fn receive(body: Body, path: &Path) -> Result<(), ApiError> {
         let chunk = chunk.map_err(|_| refused(StatusCode::BAD_REQUEST, "upload_interrupted"))?;
         size += chunk.len() as u64;
         if size > MAX_UPLOAD_BYTES {
-            return Err(refused(StatusCode::PAYLOAD_TOO_LARGE, "snapshot_too_large").into());
+            return Err(refused(StatusCode::PAYLOAD_TOO_LARGE, "snapshot_too_large"));
         }
         file.write_all(&chunk).await.map_err(|_| unavailable())?;
     }
