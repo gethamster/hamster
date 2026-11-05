@@ -23,6 +23,7 @@ mod relay;
 mod route;
 mod sandbox_access;
 mod snapshot_builder;
+mod snapshot_stages;
 mod state;
 #[cfg(test)]
 mod transfer_tests;
@@ -327,6 +328,8 @@ impl Owner {
                     sandbox_access_ca: self.config.sandbox_access_ca.clone(),
                     policy,
                     docker_host: self.config.snapshot_builder_docker_host.clone(),
+                    thread_policy: self.config.policy.clone(),
+                    standard_thread_policy: self.config.standard_policy.clone(),
                     scratch: self.config.root.join("snapshots"),
                 }
                 .run(),
