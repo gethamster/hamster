@@ -38,6 +38,7 @@ const organizationPages: SettingsNavItem[] = [
   { id: "people", label: "People", icon: UserRound },
   { id: "sign-in", label: "Sign-in", icon: Fingerprint },
   { id: "units", label: "Business units", icon: Building2 },
+  { id: "projects", label: "Projects", icon: Folder },
   { id: "groups", label: "Groups", icon: Users },
   { id: "roles", label: "Roles", icon: BadgeCheck },
   { id: "access", label: "Access", icon: LockKeyhole },
@@ -49,7 +50,6 @@ const projectPages: SettingsNavItem[] = [
   { id: "variables", label: "Variables and Secrets", icon: LockKeyhole },
 ];
 const instancePages: SettingsNavItem[] = [
-  { id: "projects", label: "Projects", icon: Folder },
   { id: "providers", label: "Providers", icon: Cpu },
   { id: "models", label: "Models", icon: SlidersHorizontal },
   { id: "integrations", label: "Integrations", icon: Plug },
@@ -137,7 +137,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   const hasProject = projects.length > 0;
   const orgPages = orgId && managesOrg ? organizationPages : [];
   const projPages = orgId && managesOrg && hasProject ? projectPages : [];
-  const instPages = instancePages.filter(p => p.id === "updates" ? session.canManageInstance : (p.id === "integrations" || p.id === "projects") ? !!orgId && managesOrg : p.id === "telemetry" ? !!orgId && (managesOrg || hasProject) : true);
+  const instPages = instancePages.filter(p => p.id === "updates" ? session.canManageInstance : p.id === "integrations" ? !!orgId && managesOrg : p.id === "telemetry" ? !!orgId && (managesOrg || hasProject) : true);
   const visible = [...personalPages, ...orgPages, ...projPages, ...instPages].map(item => item.id);
   const activeProjectId = settingsProjectId || projects[0]?.id || "";
   const isProjectPage = projectPages.some(item => item.id === selected);

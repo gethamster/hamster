@@ -38,8 +38,8 @@ try {
   await instance.getByRole('button', { name: 'Telemetry', exact: true }).waitFor();
   await instance.getByRole('button', { name: 'Providers', exact: true }).waitFor();
   await instance.getByRole('button', { name: 'Models', exact: true }).waitFor();
-  await instance.getByRole('button', { name: 'Projects', exact: true }).waitFor();
-  assert.equal(await organization.getByRole('button', { name: 'Projects', exact: true }).count(), 0);
+  await organization.getByRole('button', { name: 'Projects', exact: true }).waitFor();
+  assert.equal(await instance.getByRole('button', { name: 'Projects', exact: true }).count(), 0);
   assert.deepEqual(await page.locator('.settings-navigation-group :is(h3, h4)').allTextContents(), ['Personal', 'Instance', 'First project', 'Second project', 'Organization']);
   assert.equal(await organization.getByRole('button', { name: 'Integrations', exact: true }).count(), 0);
   assert.equal(await organization.getByRole('button', { name: 'Telemetry', exact: true }).count(), 0);
