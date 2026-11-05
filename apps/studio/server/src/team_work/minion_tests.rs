@@ -378,6 +378,27 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .map(|shot| shot["label"].as_str().unwrap())
         .collect();
     assert_eq!(labels, ["before", "after"]);
+    let events = crate::workspace::events(
+        axum::extract::State(state.clone()),
+        owner,
+        axum::extract::Path(thread),
+        axum::extract::Query(serde_json::from_value(json!({}))?),
+    )
+    .await?
+    .0;
+    let shots: Vec<&Value> = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["action"] == "thread.screenshot")
+        .collect();
+    assert_eq!(shots.len(), 2);
+    assert!(
+        shots
+            .iter()
+            .all(|event| event["data"].get("object").is_none()),
+        "the thread's events never carry the storage reference"
+    );
     let fetch = |user: crate::auth::CurrentUser, shot: Uuid| {
         let state = state.clone();
         async move {
