@@ -51,7 +51,7 @@ def main():
                                cache / 'studio-target', attempt / 'package', jobs=2, runner=execute)
                 package = attempt / 'package'
                 # The controller retains the downloadable archive, not another copy of its expanded payload.
-                files = ['studio-darwin-arm64.tar.gz', 'provenance.json', 'build.json']
+                files = ['studio-darwin-arm64.tar.gz']
                 retained = attempt / 'retained'
                 retained.mkdir()
                 for name in files:
