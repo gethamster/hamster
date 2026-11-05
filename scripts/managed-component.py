@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import struct
+import subprocess
 import tarfile
 import tempfile
 
@@ -109,7 +110,39 @@ def normalize_adam(root, platform):
     (root / 'adam').rename(root / 'bin/adam')
 
 
-def import_component(plan, name, receipt_path, receipt_sha256, artifact_directory, artifact_name, output):
+def identity_runtime(plan, root, metadata, archive, source, version, inputs):
+    producer.require(metadata.get('schema_version') == 1 and metadata.get('component') == 'zitadel'
+                     and metadata.get('loopbackOnly') is True
+                     and metadata.get('platform') == PLATFORMS[(plan['platform']['os'], plan['platform']['architecture'])]
+                     and metadata.get('archive') == archive.name
+                     and metadata.get('sha256') == producer.sha(archive)
+                     and metadata.get('bytes') == archive.stat().st_size,
+                     'Identity archive does not match its owning build metadata')
+    producer.require(source is not None and source.resolve() == source and source.is_dir()
+                     and isinstance(version, str) and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?', version),
+                     'Identity assembly requires the accepted System source and explicit version')
+    def git(*args):
+        return subprocess.check_output(['git', '-C', str(source), *args], text=True).strip()
+    producer.require(git('rev-parse', 'HEAD') == plan['systemCommit']
+                     and not git('status', '--porcelain', '--untracked-files=all'),
+                     'Identity runtime helpers must come from the accepted clean System source')
+    tree = git('rev-parse', 'HEAD^{tree}')
+    producer.require(set(producer.inventory(root)) == {'bin/zitadel', 'LICENSE'},
+                     'Identity archive must contain only its binary and license')
+    for name in ('run.py', 'authorization.py'):
+        helper = source / 'apps/studio/deploy/identity' / name
+        regular(helper, 1024**2)
+        shutil.copyfile(helper, root / 'bin' / name)
+        inputs.append({'path': str(helper), 'sha256': producer.sha(helper), 'bytes': helper.stat().st_size,
+                       'sourceCommit': plan['systemCommit'], 'sourceTree': tree})
+    producer.put(root / 'identity-build.json', {
+        'version': version, 'upstreamCommit': plan['components']['zitadel']['sourceCommit'],
+        'loopbackOnly': True, 'platform': plan['platform'],
+        'binarySha256': producer.sha(root / 'bin/zitadel')})
+
+
+def import_component(plan, name, receipt_path, receipt_sha256, artifact_directory, artifact_name, output,
+                     *, system_source=None, identity_version=None):
     regular(receipt_path, 8 * 1024**2)
     producer.require(re.fullmatch('[a-f0-9]{64}', receipt_sha256) is not None
                      and producer.sha(receipt_path) == receipt_sha256, 'Controller receipt SHA256 differs')
@@ -164,6 +197,9 @@ def import_component(plan, name, receipt_path, receipt_sha256, artifact_director
             (root / 'bin/releases').chmod(0o755)
             shutil.copyfile(measured('LICENSE'), root / 'LICENSE')
         producer.require((root / 'LICENSE').is_file(), 'Component license is missing')
+        if name == 'zitadel':
+            metadata = json.loads(measured('component.json').read_bytes())
+            identity_runtime(plan, root, metadata, artifact, system_source, identity_version, inputs)
         provenance = Path(temporary) / 'provenance.json'
         record_payload(plan, name, root, provenance, inputs)
         if name == 'system-helper':
@@ -189,9 +225,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('plan', 'component', 'receipt', 'receipt-sha256', 'artifacts', 'artifact-name', 'output'):
         parser.add_argument('--' + name, required=True)
+    parser.add_argument('--system-source', type=Path, help='Accepted clean System checkout for identity runtime helpers')
+    parser.add_argument('--identity-version', help='Selected identity component version; does not rebuild the binary')
     args = parser.parse_args()
     import_component(producer.load(args.plan), args.component, Path(args.receipt), args.receipt_sha256,
-                     Path(args.artifacts), args.artifact_name, Path(args.output))
+                     Path(args.artifacts), args.artifact_name, Path(args.output),
+                     system_source=args.system_source, identity_version=args.identity_version)
 
 
 if __name__ == '__main__':

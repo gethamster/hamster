@@ -5,6 +5,7 @@ import importlib.util
 import json
 from pathlib import Path
 import tempfile
+import subprocess
 import unittest
 
 spec = importlib.util.spec_from_file_location('managed_component', Path(__file__).with_name('managed-component.py'))
@@ -13,6 +14,48 @@ spec.loader.exec_module(managed)
 
 
 class ManagedComponentTests(unittest.TestCase):
+    def test_identity_reuses_binary_and_binds_runtime_helpers_to_system_source(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary).resolve()
+            source = directory / 'system'
+            helpers = source / 'apps/studio/deploy/identity'
+            helpers.mkdir(parents=True)
+            for name in ('run.py', 'authorization.py'):
+                (helpers / name).write_text('# reviewed ' + name)
+            def git(*args):
+                return subprocess.check_output(['git', '-C', str(source), *args], text=True).strip()
+            git('init', '-q')
+            git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'add', '.')
+            git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'runtime')
+            root = directory / 'payload'
+            (root / 'bin').mkdir(parents=True)
+            binary = b'compiled identity'
+            (root / 'bin/zitadel').write_bytes(binary)
+            (root / 'LICENSE').write_text('license')
+            archive = directory / 'zitadel.tar.gz'
+            archive.write_bytes(b'retained archive')
+            plan = {'systemCommit': git('rev-parse', 'HEAD'),
+                    'platform': {'os': 'darwin', 'architecture': 'arm64'},
+                    'components': {'zitadel': {'sourceCommit': 'a' * 40}}}
+            metadata = {'schema_version': 1, 'component': 'zitadel', 'loopbackOnly': True,
+                        'platform': 'darwin/arm64', 'archive': archive.name,
+                        'sha256': managed.producer.sha(archive), 'bytes': archive.stat().st_size}
+            inputs = []
+            managed.identity_runtime(plan, root, metadata, archive, source, '4.20.0-system.3', inputs)
+            self.assertEqual((root / 'bin/zitadel').read_bytes(), binary)
+            identity = json.loads((root / 'identity-build.json').read_text())
+            self.assertEqual(identity['binarySha256'], managed.producer.sha(root / 'bin/zitadel'))
+            self.assertEqual(identity['upstreamCommit'], 'a' * 40)
+            self.assertEqual({row['sourceCommit'] for row in inputs}, {plan['systemCommit']})
+            self.assertEqual((root / 'bin/run.py').read_bytes(), (helpers / 'run.py').read_bytes())
+            metadata['loopbackOnly'] = False
+            with self.assertRaisesRegex(ValueError, 'owning build metadata'):
+                managed.identity_runtime(plan, root, metadata, archive, source, '4.20.0-system.3', [])
+            metadata['loopbackOnly'] = True
+            (helpers / 'run.py').write_text('changed after review')
+            with self.assertRaisesRegex(ValueError, 'accepted clean System source'):
+                managed.identity_runtime(plan, root, metadata, archive, source, '4.20.0-system.3', [])
+
     def test_arm_receipts_check_actual_executable_architecture(self):
         headers = {
             'linux': b'\x7fELF\x02\x01' + b'\0' * 12 + b'\xb7\0',
