@@ -220,6 +220,26 @@ impl GitHubApp {
         serde_json::from_value(value).map_err(|_| unavailable())
     }
 
+    /// Read-only contents access to some repositories of an installation.
+    pub async fn contents_token(
+        &self,
+        installation: u64,
+        repositories: &[u64],
+    ) -> AppResult<InstallationToken> {
+        let value = self
+            .send(
+                self.http
+                    .post(format!(
+                        "{}/app/installations/{installation}/access_tokens",
+                        self.api
+                    ))
+                    .bearer_auth(self.jwt()?)
+                    .json(&json!({"repository_ids": repositories, "permissions": {"contents": "read"}})),
+            )
+            .await?;
+        serde_json::from_value(value).map_err(|_| unavailable())
+    }
+
     /// The commit a branch points at, read with a token narrowed to that repository.
     pub async fn branch_head(
         &self,
