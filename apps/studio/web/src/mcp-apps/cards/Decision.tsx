@@ -5,52 +5,59 @@ import { PersonAvatar } from "@/components/PersonAvatar";
 import { MarkdownView } from "../../MarkdownView";
 import { receiptSentence } from "../../knowledge.mjs";
 import "../../knowledge.css";
-import { CARD_WORDS, cardModel, decideOutcome, decisionContext, decisionFacts, decisionLabel, decisionNote, fence, inlineChips, operationFor, pendingOperation, relationGroups, replacedBy, rereadOnView, rereadOutcome, shortDate, type DecideOperation, type DecisionCard, type PersonChip as Person, type ToolResultLike } from "../../mcp-apps-cards.mjs";
+import { CARD_WORDS, cardModel, decideOutcome, decisionContext, decisionFacts, decisionLabel, decisionNote, fence, inlineChips, operationFor, pendingOperation, relationGroups, replacedBy, rereadApplies, rereadOnView, rereadOutcome, shortDate, type DecideOperation, type DecisionCard, type PersonChip as Person, type ToolResultLike } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 import { Actions, CardFrame, Chip, ExpandButton, Heading, Rows, Section, standingIcon, studioAction, studioLabel, useCardAction, type Action } from "./shared";
+
+/** Reads a decision again with `show_decision`: the result, and the card model it makes. */
+async function readDecision(id: string) {
+  const result = await bridge.callTool("show_decision", { document_id: id });
+  return { result, model: cardModel("decision", result) };
+}
 
 /** Accept and Reject for a proposal the card may decide. A retry of the same click sends the same operation_id. A
  * decision, a conflict or a host refusal re-reads the decision and hands a readable result to `onDecided`; the
  * re-read card says what happens next. A decision also tells the model, so it stops pointing the person to Studio.
  * While a click runs, its button and a screen reader say so and the other one is locked; once it lands a screen
  * reader hears the outcome. A refusal that retrying can't help leaves `exit`, the Studio page to decide on instead.
- * `settling` is true while a decide runs or keeps an operation to retry. */
+ * `pending` holds the operation while a decide runs or keeps it to retry, and `decides` counts the decides started,
+ * so an on-view re-read can tell that one began after it did. */
 function useDecide(card: DecisionCard, onDecided?: (result: ToolResultLike) => void) {
   const { run, busy, locked, exit, notice } = useCardAction(key => CARD_WORDS.deciding[key as DecideOperation["action"]], key => CARD_WORDS.decided[key as DecideOperation["action"]]);
   const pending = useRef<DecideOperation | null>(null);
-  const settling = useRef(false);
+  const decides = useRef(0);
   const decide = (action: DecideOperation["action"]) => run(action, async () => {
-    settling.current = true;
+    decides.current += 1;
     const { id, title, studioUrl } = card.document;
     const operation = operationFor(pending.current, action, () => crypto.randomUUID());
+    pending.current = operation;
     const outcome = decideOutcome(await bridge.callTool("decide_proposal", { document_id: id, revision: card.revision, action, operation_id: operation.id }), studioUrl);
     if (outcome.done) void bridge.updateModelContext(`The person ${action === "accept" ? "accepted" : "rejected"} ${fence(title)} from the card.`);
     let settled = outcome;
     if (outcome.done || outcome.refresh) {
-      const reread = await bridge.callTool("show_decision", { document_id: id });
-      const model = cardModel("decision", reread);
-      if (model.kind === "decision") onDecided?.(reread);
+      const { result, model } = await readDecision(id);
+      if (model.kind === "decision") onDecided?.(result);
       if (!outcome.done) settled = rereadOutcome(outcome, model);
     }
     pending.current = pendingOperation(operation, settled);
-    settling.current = pending.current !== null;
     return settled;
   });
   const actions: Action[] = card.canDecide && !exit ? [
     { label: busy === "accept" ? CARD_WORDS.deciding.accept : "Accept", primary: true, busy: busy === "accept", disabled: locked, onClick: () => void decide("accept") },
     { label: busy === "reject" ? CARD_WORDS.deciding.reject : "Reject", busy: busy === "reject", disabled: locked, onClick: () => void decide("reject") },
   ] : [];
-  return { actions, exit, notice, settling };
+  return { actions, exit, notice, pending, decides };
 }
 
 /** An inline card re-reads its decision with `show_decision` when it scrolls back into view after being out of it
- * (not on first mount), at most once per REREAD_ON_VIEW_MS and never while a decide is settling, then shows what it
- * read in place: new content, or the decided state. It moves neither focus nor scroll, and a failed re-read keeps
- * the card as it is. */
-function useRereadOnView(root: RefObject<HTMLDivElement | null>, id: string, settling: RefObject<boolean>) {
+ * (not on first mount), at most once per REREAD_ON_VIEW_MS and never while a decide runs or is held, then shows what
+ * it read in place: new content, or the decided state. A decide that starts before the re-read returns drops it, so
+ * an older read never undoes a newer decision. It moves neither focus nor scroll, and a failed re-read keeps the card
+ * as it is. */
+function useRereadOnView(root: RefObject<HTMLDivElement | null>, id: string, pending: RefObject<DecideOperation | null>, decides: RefObject<number>) {
   useEffect(() => {
     const element = root.current;
-    if (!element || !id || typeof IntersectionObserver === "undefined") return;
+    if (!element || !id) return;
     let wasOut = false;
     let last = 0;
     let live = true;
@@ -58,16 +65,17 @@ function useRereadOnView(root: RefObject<HTMLDivElement | null>, id: string, set
       const visible = entries.some(entry => entry.isIntersecting);
       if (!visible) { wasOut = true; return; }
       const now = Date.now();
-      if (!rereadOnView({ wasOut, settling: settling.current, last, now })) return;
+      if (!rereadOnView({ wasOut, settling: pending.current !== null, last, now })) return;
       wasOut = false;
       last = now;
-      void bridge.callTool("show_decision", { document_id: id }).then(result => {
-        if (live && !settling.current && cardModel("decision", result).kind === "decision") bridge.showFollowUp(result);
+      const started = decides.current;
+      void readDecision(id).then(({ result, model }) => {
+        if (live && rereadApplies({ started, decides: decides.current, settling: pending.current !== null }) && model.kind === "decision") bridge.showFollowUp(result);
       });
     });
     observer.observe(element);
     return () => { live = false; observer.disconnect(); };
-  }, [root, id, settling]);
+  }, [root, id, pending, decides]);
 }
 
 /** Whether fullscreen should open at Relations: an inline relation chip that folds in more relations asked for it.
@@ -203,9 +211,9 @@ export function DecisionDetail({ card, onDecided, landing }: { card: DecisionCar
  * title opens Studio), else Open in Studio. */
 function Compact({ card, landing }: { card: DecisionCard; landing: Landing }) {
   const { document } = card;
-  const { actions, exit, notice, settling } = useDecide(card, bridge.showFollowUp);
+  const { actions, exit, notice, pending, decides } = useDecide(card, bridge.showFollowUp);
   const root = useRef<HTMLDivElement>(null);
-  useRereadOnView(root, document.id, settling);
+  useRereadOnView(root, document.id, pending, decides);
   const row = exit ? [studioAction(exit)] : actions.length ? actions : [studioAction(document.studioUrl, studioLabel(document.standing))];
   const context = () => void bridge.updateModelContext(decisionContext(document));
   const note = decisionNote(card);

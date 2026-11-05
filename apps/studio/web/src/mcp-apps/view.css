@@ -209,7 +209,7 @@ html:has(.mcp-apps-card) {
   display: grid;
   gap: var(--space-3);
 }
-.mcp-apps-footer:not(:has(button, [role="alert"], p:not(.sr-only))) {
+.mcp-apps-footer:not(:has(button, p:not(.sr-only))) {
   display: none;
 }
 /* Fullscreen keeps the decision in reach without painting a surface of its own, which could never match the

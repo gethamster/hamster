@@ -109,7 +109,7 @@ document.documentElement.classList.toggle("dark", window.matchMedia("(prefers-co
 app.ontoolinput = params => setState({ toolInput: params.arguments ?? null });
 // Every result the view reads comes through here or `callTool`, with its structuredContent restored from its JSON
 // text when the host dropped it.
-app.ontoolresult = result => setState({ toolResult: withStructuredContent(result) ?? result, failure: "" });
+app.ontoolresult = result => setState({ toolResult: withStructuredContent(result), failure: "" });
 // A cancelled call sends no result: the card leaves its skeleton for a cancelled state that opens Studio.
 app.ontoolcancelled = () => { if (!state.toolResult) setState({ toolResult: toolCancelled(studioOrigin), failure: "" }); };
 app.onhostcontextchanged = patch => applyHostContext(patch);
@@ -168,7 +168,7 @@ export const bridge = {
   async callTool(name: string, args: Record<string, unknown>): Promise<ToolResultLike> {
     try {
       const result = await app.callServerTool({ name, arguments: args });
-      return withStructuredContent(result) ?? result;
+      return withStructuredContent(result);
     } catch (error) {
       console.warn(`The host could not run ${name}.`, error);
       return hostRefused();
