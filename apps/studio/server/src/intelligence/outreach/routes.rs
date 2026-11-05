@@ -299,16 +299,38 @@ pub async fn respondent_for_request(
     {
         return Err(AppError::Forbidden);
     }
-    let proof:Value=sqlx::query_scalar("SELECT context FROM intelligence_events WHERE org_id=$1 AND resource_id=$2 AND producer='system-agent:committed-runtime' AND direction='observe' AND kind='input.requested' AND operation_id=$3 AND state='complete'")
-        .bind(conversation.org).bind(conversation.id).bind(event_id).fetch_optional(&mut *tx).await?.ok_or(AppError::Forbidden)?;
-    if proof["authority"] != "emitting-step"
-        || proof["scope"]["actorId"] != ctx.actor_id.to_string()
-        || proof["scope"]["sessionId"] != route.session_id()
-        || !proof["inputRequestIds"]
-            .as_array()
-            .is_some_and(|ids| ids.iter().any(|v| v == request_id))
-    {
-        return Err(AppError::Forbidden);
+    let proof:Option<Value>=sqlx::query_scalar("SELECT context FROM intelligence_events WHERE org_id=$1 AND resource_id=$2 AND producer='system-agent:committed-runtime' AND direction='observe' AND kind='input.requested' AND operation_id=$3 AND state='complete'")
+        .bind(conversation.org).bind(conversation.id).bind(event_id).fetch_optional(&mut *tx).await?;
+    match (proof, &route) {
+        (Some(proof), _) => {
+            if proof["authority"] != "emitting-step"
+                || proof["scope"]["actorId"] != ctx.actor_id.to_string()
+                || proof["scope"]["sessionId"] != route.session_id()
+                || !proof["inputRequestIds"]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().any(|v| v == request_id))
+            {
+                return Err(AppError::Forbidden);
+            }
+        }
+        // Chief runs as a workspace minion and cannot deliver its committed-runtime
+        // proof (broker authority stays outside sandboxes). For a private Chief conversation,
+        // accept Studio's own authenticated read of the session stream instead: `event` is the
+        // committed `input.requested` that `capture_native_inputs` read from this session as
+        // its owner, and `mcp::authorized` has already checked that the route's asker owns this
+        // private conversation and session. What this gives up: the agent's attestation of
+        // which turn and author emitted the question. In a private conversation only its
+        // owner drives turns, so the owner stands in for that author.
+        (None, Routed::Mcp(_)) => {
+            if event["type"] != "input.requested"
+                || !event["data"]["requests"]
+                    .as_array()
+                    .is_some_and(|requests| requests.iter().any(|r| r["requestId"] == request_id))
+            {
+                return Err(AppError::Forbidden);
+            }
+        }
+        (None, Routed::Slack(..)) => return Err(AppError::Forbidden),
     }
     if let Some(old) = observation(&mut tx, conversation.org, id, "teammate.attached").await?
         && (old["inputRequestId"] != request_id

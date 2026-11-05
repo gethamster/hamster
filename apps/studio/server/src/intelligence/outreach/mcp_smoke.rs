@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL; run alone, no live model"]
 async fn postgres_private_chief_asks_a_teammate_over_mcp() -> anyhow::Result<()> {
-    run(Hears::StudioWebhook).await
+    run(Hears::StudioWebhook, true).await
 }
 
 // The same flow when Charlie's bot is OpenAI's Dots (or ChatGPT): it subscribes itself with
@@ -16,7 +16,15 @@ async fn postgres_private_chief_asks_a_teammate_over_mcp() -> anyhow::Result<()>
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL; run alone, no live model"]
 async fn postgres_private_chief_asks_a_self_subscribing_teammate() -> anyhow::Result<()> {
-    run(Hears::ClientSubscription).await
+    run(Hears::ClientSubscription, true).await
+}
+
+// The same flow when the Chief workspace cannot deliver its committed-runtime proof,
+// as in a live stack, where Studio's own read of the session stream stands in for it.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone, no live model"]
+async fn postgres_private_chief_asks_a_teammate_without_the_agent_proof() -> anyhow::Result<()> {
+    run(Hears::StudioWebhook, false).await
 }
 
 /// How Charlie's bot hears about System events.
@@ -28,15 +36,15 @@ enum Hears {
     ClientSubscription,
 }
 
-async fn run(hears: Hears) -> anyhow::Result<()> {
+async fn run(hears: Hears, agent_proof: bool) -> anyhow::Result<()> {
     let _identity = crate::identity_fixture::Fixture::start().await?;
     let scratch = studio_db::test_util::TestSchema::create("outreach_mcp", 8).await?;
-    let result = exercise(scratch.pool().clone(), hears).await;
+    let result = exercise(scratch.pool().clone(), hears, agent_proof).await;
     scratch.drop().await?;
     result
 }
 
-async fn exercise(pool: sqlx::PgPool, hears: Hears) -> anyhow::Result<()> {
+async fn exercise(pool: sqlx::PgPool, hears: Hears, agent_proof: bool) -> anyhow::Result<()> {
     use axum::{
         Json, Router,
         http::{HeaderMap, StatusCode},
@@ -231,26 +239,29 @@ async fn exercise(pool: sqlx::PgPool, hears: Hears) -> anyhow::Result<()> {
         .execute(&pool)
         .await?;
     let scope = json!({"organizationId":org,"actorId":alice,"conversationId":conversation,"sessionId":session});
-    let mut tx = pool.begin().await?;
-    let observed = events::enqueue_in_tx(
-        &mut tx,
-        org,
-        &events::Envelope {
-            resource_id: conversation,
-            producer: "system-agent:committed-runtime".into(),
-            operation_id: "committed-mcp-question".into(),
-            direction: "observe".into(),
-            kind: "input.requested".into(),
-            payload: json!({"eventId":"committed-mcp-question"}),
-            connection_id: None,
-            provider_message_id: None,
-            thread_key: None,
-            body_digest: None,
-        },
-    )
-    .await?;
-    sqlx::query("UPDATE intelligence_events SET context=$2 WHERE id=$1").bind(c::id(&observed,"id")?).bind(json!({"authority":"emitting-step","scope":scope,"eventId":"committed-mcp-question","inputRequestIds":["q-mcp","q-bob"]})).execute(&mut *tx).await?;
-    tx.commit().await?;
+    // The committed-runtime proof the Chief agent sends, when it can.
+    if agent_proof {
+        let mut tx = pool.begin().await?;
+        let observed = events::enqueue_in_tx(
+            &mut tx,
+            org,
+            &events::Envelope {
+                resource_id: conversation,
+                producer: "system-agent:committed-runtime".into(),
+                operation_id: "committed-mcp-question".into(),
+                direction: "observe".into(),
+                kind: "input.requested".into(),
+                payload: json!({"eventId":"committed-mcp-question"}),
+                connection_id: None,
+                provider_message_id: None,
+                thread_key: None,
+                body_digest: None,
+            },
+        )
+        .await?;
+        sqlx::query("UPDATE intelligence_events SET context=$2 WHERE id=$1").bind(c::id(&observed,"id")?).bind(json!({"authority":"emitting-step","scope":scope,"eventId":"committed-mcp-question","inputRequestIds":["q-mcp","q-bob"]})).execute(&mut *tx).await?;
+        tx.commit().await?;
+    }
 
     // Charlie never reads the conversation, only the routed question.
     assert!(
