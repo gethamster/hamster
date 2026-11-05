@@ -24,6 +24,27 @@ pub const EXIT_BUILD: i32 = 10;
 pub const EXIT_CHECK: i32 = 11;
 pub const EXIT_USER: i32 = 12;
 
+/// Starts a script in its own session, detached from the exec stream that
+/// launched it, so a broken stream (the gateway relay drops long streams) does
+/// not end a build step. Writes the script's stdout, stderr and, last, its exit
+/// code to `/sandbox/build/jobs/<job>.{out,err,code}`. Arguments: the job name,
+/// the script, then the script's arguments.
+pub const DETACH: &str = r#"set -eu
+dir=/sandbox/build/jobs job=$1 script=$2; shift 2
+mkdir -p "$dir" && rm -f "$dir/$job".*
+printf '%s' "$script" > "$dir/$job.sh"
+setsid -f /bin/sh -c 'd=$1 j=$2; shift 2; /bin/sh "$d/$j.sh" "$@" >"$d/$j.out" 2>"$d/$j.err"; echo $? >"$d/$j.tmp"; mv "$d/$j.tmp" "$d/$j.code"' \
+  detach "$dir" "$job" "$@" </dev/null >/dev/null 2>&1
+"#;
+
+/// Exits 0 once the detached job (the argument) has finished, else 1.
+pub const DETACHED_DONE: &str = r#"[ -f "/sandbox/build/jobs/$1.code" ]"#;
+
+/// Replays a finished detached job: its stdout, its stderr and its exit code.
+pub const DETACHED_RESULT: &str = r#"d=/sandbox/build/jobs
+cat "$d/$1.out"; cat "$d/$1.err" >&2; exit "$(cat "$d/$1.code")"
+"#;
+
 /// The build-context paths the recipe reads, from the shared recipe crate that
 /// `system snapshot build` also uses; `None` means the whole repository.
 pub use system_sandbox_recipe::context_paths;
@@ -219,7 +240,8 @@ for dir in "$@"; do
     exit 12
   fi
   stage=$(docker create "system-snapshot:stage-$dir") || exit 10
-  docker cp "$stage:/etc/system/sandbox.env" - 2>/dev/null | tar -xO > "out/env/$dir" || rm -f "out/env/$dir"
+  # Most recipes write no sandbox.env: keep tar's "not a tar archive" out of the log.
+  docker cp "$stage:/etc/system/sandbox.env" - 2>/dev/null | tar -xO 2>/dev/null > "out/env/$dir" || rm -f "out/env/$dir"
   docker rm "$stage" >/dev/null
   printf 'ARG BASE\nFROM ${BASE}\nRUN mkdir -p /etc/system/sandbox.verify.d && if [ -e /etc/system/sandbox.verify ]; then mv /etc/system/sandbox.verify /etc/system/sandbox.verify.d/%s; fi\n' "$dir" \
     | docker build --progress=plain --platform "$platform" --build-arg BASE="system-snapshot:stage-$dir" -t "system-snapshot:moved-$dir" - || exit 10
@@ -271,7 +293,7 @@ docker run --rm --network none --entrypoint /bin/sh system-snapshot-base:build -
 docker run --rm --network none --entrypoint /bin/sh system-snapshot:build -c "$list" > out/sandbox.after 2>/dev/null
 hidden=$(comm -13 out/sandbox.base out/sandbox.after | head -5 | tr '\n' ' ')
 if [ -n "$hidden" ]; then
-  echo "WARNING: a recipe writes under /sandbox ($hidden). Threads on hosted Kata mount an empty volume there and never see it; keep caches outside /sandbox (for example /var/cache/system/<ecosystem>)."
+  echo "WARNING: a recipe leaves files under /sandbox ($hidden). Threads mount an empty volume there and never see them. In the same RUN, move each cache to /usr/local/share/system-minion/seed; threads copy it into /sandbox on first boot."
 fi
 checks=$(docker run --rm --network none --entrypoint /bin/sh system-snapshot:build -c 'ls /etc/system/sandbox.verify.d 2>/dev/null') || exit 11
 if [ -n "$checks" ]; then
