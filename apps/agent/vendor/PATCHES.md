@@ -53,13 +53,9 @@ metadata replacement removes the previously active openidconnect dependency,
 but this record does not falsify Cargo.lock, suppress the advisory, or claim a
 clean lock-only cargo-audit result.
 
-`audit.json` preserves raw cargo-audit output. `active-dependencies.json` records
-Cargo-tree selection from this application's actual normal/build/dev graph for
-both `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`, bound to the
-manifest and lockfile SHA-256. Cargo metadata also contains optional SQLx edges
-that are not compiled; the record preserves those separately rather than
-mistaking their transitive closure for a build graph. A test rejects any future
-selected RSA dependency. Independent security review classified the remaining
+`audit.json` preserves raw cargo-audit output. `dependency_security_test.py`
+checks the current normal/build/dev graph with Cargo for both hosted targets and
+rejects any selected RSA dependency. Independent security review classified the remaining
 RSA advisory as not applicable to these selected hosted build units; it is not
 a globally remediated dependency. MySQL must not be enabled without a new review.
 
