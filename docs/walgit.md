@@ -42,3 +42,39 @@ Recheck on every new repository and policy change. This chart does not create
 per-repo policies or prove principal mapping, so WALGIT promotion is held until
 that canary passes. WALGIT's `history` and `size` policy effects are specified
 but not enforced at the pinned revision; do not rely on them for this gate.
+
+
+## Team access
+
+Use the installation's existing identity provider for human Git access. Register
+an OIDC web client with the exact callback
+`<walgit-public-url>/_auth/callback`. Configure `server.auth.mode = "oidc"`,
+`issuer`, `oauth_client_id`, and the admitted `allowed_domains` or
+`allowed_emails`. Keep `anonymous_read = false`. Supply the client secret and
+session secret through the private environment. Existing static service tokens
+can remain in `server.auth.tokens` for Source synchronization and approved merges.
+
+The client must return the verified email in its ID token. WALGIT uses that email
+as the human principal, so review branch policies against those identities.
+A human writer does not need repository administration rights.
+
+Each developer signs in at `<walgit-public-url>/_auth/tokens` and creates their
+own access token. Install the server's credential helper once per machine,
+using Git 2.46 or later and curl. The installer prompts for the token and stores
+it in a private file. With the installation's public URL assigned to
+`WALGIT_URL`, run:
+
+```sh
+sh -c "$(curl -fsSL "$WALGIT_URL/services/public/install.sh")"
+git clone "$WALGIT_URL/example/project.git"
+```
+
+For a reverse proxy that mounts WALGIT below a path, also forward `/_auth/`
+to WALGIT. The upstream token page uses origin-relative authentication routes;
+forwarding only the mounted path leaves browser sign-in incomplete. Keep the
+registered callback aligned with `server.public_url`.
+
+Before handing access to the team, verify a human clone, a permitted review
+branch push, a rejected direct `main` update, and an approved Source merge.
+Read back the accepted commit from both WALGIT and the public GitHub remote.
+Keep service credentials out of developer setup instructions.
