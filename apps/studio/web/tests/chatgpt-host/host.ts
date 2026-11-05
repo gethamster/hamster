@@ -116,17 +116,11 @@ const CLAUDE_SHAPES: Record<string, string> = {
   "--border-width-regular": "0.5px",
 };
 
-/** The host's style variables for a theme: Claude's for claude and desktop, none for chatgpt. */
-function styles(forTheme: McpUiTheme): McpUiHostContext["styles"] {
-  if (hostShape === "chatgpt") return undefined;
-  const colors = Object.fromEntries(Object.entries(CLAUDE_COLORS).map(([name, pair]) => [name, pair[forTheme === "dark" ? 1 : 0]]));
-  return { variables: { ...colors, ...CLAUDE_SHAPES } as NonNullable<McpUiHostContext["styles"]>["variables"] };
-}
-
-/** The host context's `styles` for a theme, when the host sends any. */
+/** The host context's `styles` for a theme: Claude's variables for claude and desktop, none for chatgpt. */
 function withStyles(forTheme: McpUiTheme): Pick<McpUiHostContext, "styles"> {
-  const sent = styles(forTheme);
-  return sent ? { styles: sent } : {};
+  if (hostShape === "chatgpt") return {};
+  const colors = Object.fromEntries(Object.entries(CLAUDE_COLORS).map(([name, pair]) => [name, pair[forTheme === "dark" ? 1 : 0]]));
+  return { styles: { variables: { ...colors, ...CLAUDE_SHAPES } as NonNullable<McpUiHostContext["styles"]>["variables"] } };
 }
 
 /** Claude Desktop hands the view a tool result without structuredContent; the view reads the JSON text instead. */

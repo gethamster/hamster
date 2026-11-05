@@ -1,5 +1,4 @@
 {
-  "content": [{ "type": "text", "text": "{\"error\":{\"code\":\"unavailable\",\"status\":503,\"message\":\"The knowledge store is restarting.\",\"retryable\":true,\"recovery\":\"Nothing changed. Retry this read shortly.\"}}" }],
   "structuredContent": {
     "error": { "code": "unavailable", "status": 503, "message": "The knowledge store is restarting.", "retryable": true, "recovery": "Nothing changed. Retry this read shortly." }
   },
