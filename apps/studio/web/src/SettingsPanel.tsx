@@ -43,15 +43,19 @@ const organizationPages: SettingsNavItem[] = [
   { id: "roles", label: "Roles", icon: BadgeCheck },
   { id: "access", label: "Access", icon: LockKeyhole },
   { id: "activity", label: "Activity", icon: History },
-  { id: "integrations", label: "Integrations", icon: Plug },
-  { id: "telemetry", label: "Telemetry", icon: Radio },
 ];
 const projectPages: SettingsNavItem[] = [
   { id: "source", label: "Source", icon: GitBranch },
   { id: "releases", label: "Releases", icon: Package },
   { id: "variables", label: "Variables and Secrets", icon: LockKeyhole },
 ];
-const instancePages: SettingsNavItem[] = [{ id: "updates", label: "Updates", icon: CloudDownload }];
+const instancePages: SettingsNavItem[] = [
+  { id: "providers", label: "Providers", icon: Cpu },
+  { id: "models", label: "Models", icon: SlidersHorizontal },
+  { id: "integrations", label: "Integrations", icon: Plug },
+  { id: "telemetry", label: "Telemetry", icon: Radio },
+  { id: "updates", label: "Updates", icon: CloudDownload },
+];
 
 // Keep existing bookmarks/callbacks resolving to the page that now owns their work.
 export function canonicalSettingsPage(page: SettingsPage): SettingsPage {
@@ -131,10 +135,10 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   const managesOrg = !!session.organizations.find(o => o.id === orgId)?.canManageOrganization;
   const projects = session.projects.filter(p => p.orgId === orgId);
   const hasProject = projects.length > 0;
-  const orgPages = !orgId ? [] : managesOrg ? organizationPages : organizationPages.filter(p => p.id === "telemetry" && hasProject);
+  const orgPages = orgId && managesOrg ? organizationPages : [];
   const projPages = orgId && managesOrg && hasProject ? projectPages : [];
-  const instPages = session.canManageInstance ? instancePages : [];
-  const visible = ["providers", "models", ...[...personalPages, ...orgPages, ...projPages, ...instPages].map(item => item.id)];
+  const instPages = instancePages.filter(p => p.id === "updates" ? session.canManageInstance : p.id === "integrations" ? !!orgId && managesOrg : p.id === "telemetry" ? !!orgId && (managesOrg || hasProject) : true);
+  const visible = [...personalPages, ...orgPages, ...projPages, ...instPages].map(item => item.id);
   const activeProjectId = settingsProjectId || projects[0]?.id || "";
   const isProjectPage = projectPages.some(item => item.id === selected);
   const page: SettingsPage = visible.includes(selected) && (!isProjectPage || projects.some(project => project.id === activeProjectId)) ? selected : "appearance";
@@ -157,22 +161,21 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
         <aside className="settings-navigation">
           <Dialog.Title>Settings</Dialog.Title>
           <nav aria-label="Settings pages" className="settings-page-links">
-            <section className="settings-navigation-group">{navItem({id:"providers",label:"Providers",icon:Cpu})}{navItem({id:"models",label:"Models",icon:SlidersHorizontal})}</section>
             <section aria-labelledby="personal-settings-label" className="settings-navigation-group">
               <h3 id="personal-settings-label">Personal</h3>
               {personalPages.map(item => navItem(item))}
             </section>
-            {orgPages.length > 0 && <section aria-labelledby="organization-settings-label" className="settings-navigation-group">
-              <h3 id="organization-settings-label">Organization</h3>
-              {orgPages.map(item => navItem(item))}
+            {instPages.length > 0 && <section aria-label="Instance settings" className="settings-navigation-group">
+              <h3>Instance</h3>
+              {instPages.map(item => navItem(item))}
             </section>}
             {projPages.length > 0 && projects.map(project => <section key={project.id} aria-label={`Project: ${project.name}`} className="settings-navigation-group">
               <h3 className="truncate" title={project.name}>{project.name}</h3>
               {projPages.map(item => navItem(item, project.id))}
             </section>)}
-            {instPages.length > 0 && <section aria-label="Instance settings" className="settings-navigation-group">
-              <h3>Instance</h3>
-              {instPages.map(item => navItem(item))}
+            {orgPages.length > 0 && <section aria-labelledby="organization-settings-label" className="settings-navigation-group">
+              <h3 id="organization-settings-label">Organization</h3>
+              {orgPages.map(item => navItem(item))}
             </section>}
           </nav>
           <div className="settings-mobile-pages">
@@ -181,10 +184,10 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
               if (selectedProject) setSettingsProjectId(selectedProject);
               setPage(settingsPageFromHash(`#settings/${value}`) || 'appearance');
             }} options={[
-              {value:'providers',label:'Providers'}, {value:'models',label:'Models'}, ...personalPages.map(item=>({value:item.id,label:item.label})),
-              ...orgPages.map(item=>({value:item.id,label:item.label})),
-              ...projects.flatMap(project=>projPages.map(item=>({value:`projects/${encodeURIComponent(project.id)}/${item.id}`,label:`${project.name} · ${item.label}`}))),
+              ...personalPages.map(item=>({value:item.id,label:item.label})),
               ...instPages.map(item=>({value:item.id,label:item.label})),
+              ...projects.flatMap(project=>projPages.map(item=>({value:`projects/${encodeURIComponent(project.id)}/${item.id}`,label:`${project.name} · ${item.label}`}))),
+              ...orgPages.map(item=>({value:item.id,label:item.label})),
             ]}/>
           </div>
         </aside>
