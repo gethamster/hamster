@@ -169,7 +169,6 @@ async fn serve() -> anyhow::Result<()> {
     let source_merges = tokio::spawn(studio::source::run(state.clone()));
     // Product vocabulary: scan project code when it moves, for term anchors.
     let vocabulary_watch = tokio::spawn(studio::vocabulary::watch(state.clone()));
-    let diagnosis = studio::telemetry_scheduler::start(state.clone());
     let update_poller = studio::system_updates::start_poller();
     let shutdown = shutdown()?;
     let listener = tokio::net::TcpListener::bind(config.bind).await?;
@@ -180,9 +179,6 @@ async fn serve() -> anyhow::Result<()> {
     )
     .with_graceful_shutdown(shutdown)
     .await?;
-    if let Some(worker) = diagnosis {
-        worker.abort();
-    }
     team_dispatch.abort();
     transcript_sync.abort();
     dreaming.abort();

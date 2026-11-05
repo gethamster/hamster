@@ -3,17 +3,14 @@ use super::*;
 use std::collections::{BTreeSet, HashSet};
 
 pub(super) async fn ordinary(state: &AppState, ctx: &ExecutionContext) -> AppResult<bool> {
-    if ctx.automation_grant_id.is_some()
-        || ctx.external_grant_id.is_some()
-        || state.authz.external_grant_id().is_some()
-    {
+    if ctx.external_grant_id.is_some() || state.authz.external_grant_id().is_some() {
         return Ok(false);
     }
     let Some(conversation) = ctx.conversation_id else {
         return Ok(false);
     };
     // Browser contexts do not carry execution grants: derive this boundary from the owner.
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations c WHERE c.id=$1 AND c.org_id=$2 AND c.application_id='system-agent' AND c.automation_grant_id IS NULL AND NOT EXISTS(SELECT 1 FROM intelligence_external_native_sessions b WHERE b.conversation_id=c.id))")
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations c WHERE c.id=$1 AND c.org_id=$2 AND c.application_id='system-agent' AND NOT EXISTS(SELECT 1 FROM intelligence_external_native_sessions b WHERE b.conversation_id=c.id))")
         .bind(conversation).bind(ctx.organization_id).fetch_one(&state.pool).await?)
 }
 

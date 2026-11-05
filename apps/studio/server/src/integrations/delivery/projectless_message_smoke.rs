@@ -182,14 +182,13 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "projectless shared-thread browser message must reach the configured organization Chief"
     );
     let conversation = view["conversationId"].as_str().unwrap().parse::<Uuid>()?;
-    let affinity:(Uuid,Option<Uuid>,Uuid,Option<Uuid>,String,String,String)=sqlx::query_as("SELECT org_id,project_id,thread_id,automation_grant_id,execution_tenant,execution_project,application_revision FROM agent_conversations WHERE id=$1").bind(conversation).fetch_one(&pool).await?;
+    let affinity:(Uuid,Option<Uuid>,Uuid,String,String,String)=sqlx::query_as("SELECT org_id,project_id,thread_id,execution_tenant,execution_project,application_revision FROM agent_conversations WHERE id=$1").bind(conversation).fetch_one(&pool).await?;
     assert_eq!(
         affinity,
         (
             org,
             None,
             thread,
-            None,
             "organization-namespace".into(),
             "organization-profile".into(),
             "synthetic-native-revision".into()

@@ -36,11 +36,11 @@ output, 64000 requested output tokens and 30 minutes. These are bounded call/byt
 limits, with no currency or exact total-token promise.
 
 The aggregate key is the trusted tenant plus a fixed UTC window, across every
-organization and conversation, including automation. A transaction serializes
+organization and conversation. A transaction serializes
 window admission; overlapping existing windows retain their immutable original
 limits after configuration changes. Opening a conversation or organization never
 resets the tenant allowance. Conversation limits/deadline are also immutable.
-Omitting every setting preserves standalone legacy behavior. Partial/invalid
+Omitting every setting leaves standalone calls unmetered. Partial/invalid
 hosted configuration fails startup; hosted admission never grants unmetered calls.
 
 ## Connections
@@ -82,15 +82,14 @@ to its operator-owned target. Browser/runtime requests cannot supply that target
 The native signed `budget.reserve` capability with `hostedBroker:true` obtains a
 finite reservation and a random one-use call permit. PostgreSQL stores only its
 SHA256. The permit binds tenant, organization, actor, conversation, session,
-automation invocation if present, call, provider/model, selected connection
-revision, limits and deadline. Its unclaimed lifetime is at most 60 seconds.
+call, provider/model, selected connection revision, limits and deadline. Its unclaimed lifetime is at most 60 seconds.
 
 Broker-only `POST /internal/models/claim` consumes it atomically, binds the actual
 provider wire SHA256 and wire byte count and returns a unique lease. The native
 abstract request digest remains a separate audit field; it is never compared to
 provider JSON. Concurrent/replayed claims cannot grant another send, including
-when the first response is lost. Live Casbin, external-grant, conversation,
-automation lifecycle and connection selection are checked at claim and through
+when the first response is lost. Live Casbin, external-grant, conversation
+and connection selection are checked at claim and through
 `/internal/models/authorize`. The broker must recheck at least every 30 seconds and
 stop on any denial, timeout or authorization outage.
 
@@ -101,12 +100,8 @@ reservation. Completion is idempotent for the exact receipt and may record usage
 after revocation. It creates no new resource access. Existing native
 `budget.settle` cannot settle/refund hosted broker calls.
 
-Automation first reserves through the existing immutable invocation/grant budget
-and then issues the model permit. If permit issuance is interrupted, the original
-reservation remains charged and no send permission was issued. Operators must
-reconcile the original operation; replay never grants another send. Existing
-standalone automation semantics remain unchanged. Hosted `strict_tokens` is
-rejected until an authorized provider counting flow exists.
+Hosted `strict_tokens` is rejected until an authorized provider counting flow
+exists.
 
 Migration 0032 is additive. A rollout must deploy the migration before enabling
 native broker mode, separately inject Studio-only authority and native ingress,

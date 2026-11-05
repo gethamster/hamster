@@ -207,7 +207,6 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(studio::github::tokens::run(state.clone()));
     // Product vocabulary: scan project code when it moves, as the Studio server does.
     tokio::spawn(studio::vocabulary::watch(state.clone()));
-    let diagnosis = studio::telemetry_scheduler::start(state.clone());
     let listener = tokio::net::TcpListener::bind(state.config.bind).await?;
     println!("Local team fixture ready on {bind}; client grants retained privately.");
     axum::serve(listener, studio::router(state))
@@ -215,9 +214,6 @@ async fn main() -> anyhow::Result<()> {
             let _ = tokio::signal::ctrl_c().await;
         })
         .await?;
-    if let Some(diagnosis) = diagnosis {
-        diagnosis.abort();
-    }
     worker.abort();
     dreaming.abort();
     workspace_sweep.abort();

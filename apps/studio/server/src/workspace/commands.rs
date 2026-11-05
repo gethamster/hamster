@@ -20,15 +20,7 @@ pub(crate) async fn command(
     Json(input): Json<Command>,
 ) -> AppResult<Json<Value>> {
     Ok(Json(
-        execute_as(
-            &state,
-            user.user_id,
-            id,
-            input,
-            CommandOrigin::BrowserHuman,
-            None,
-        )
-        .await?,
+        execute_as(&state, user.user_id, id, input, CommandOrigin::BrowserHuman).await?,
     ))
 }
 
@@ -47,16 +39,7 @@ pub(crate) async fn execute_agent(
     id: Uuid,
     input: Command,
 ) -> AppResult<Value> {
-    execute_as(state, actor, id, input, CommandOrigin::Agent, None).await
-}
-pub(crate) async fn execute_agent_with_maintenance(
-    state: &AppState,
-    actor: Uuid,
-    id: Uuid,
-    input: Command,
-    maintenance: Option<crate::intelligence::upstream_maintenance::Binding>,
-) -> AppResult<Value> {
-    execute_as(state, actor, id, input, CommandOrigin::Agent, maintenance).await
+    execute_as(state, actor, id, input, CommandOrigin::Agent).await
 }
 /// Retired Build requests may only read an already completed operation.
 /// This read-only check must precede both command reservation and upstream I/O.
@@ -88,7 +71,6 @@ async fn execute_as(
     id: Uuid,
     input: Command,
     origin: CommandOrigin,
-    maintenance: Option<crate::intelligence::upstream_maintenance::Binding>,
 ) -> AppResult<Value> {
     if (origin == CommandOrigin::Agent || state.authz.external_grant_id().is_some())
         && protected_human_action(&input.action)
@@ -124,10 +106,6 @@ async fn execute_as(
     .await?
     .ok_or(AppError::NotFound)?;
     let mut request = json!({"threadId":id,"action":input.action,"payload":input.payload,"expectedVersion":input.expected_version});
-    if let Some(binding) = maintenance.as_ref() {
-        request["upstreamMaintenance"] =
-            serde_json::to_value(binding).map_err(|e| AppError::Internal(e.into()))?;
-    }
     if input.action == "answer_question" {
         request["answerOrigin"] = json!(if origin == CommandOrigin::BrowserHuman {
             "browser_human"
@@ -223,14 +201,13 @@ async fn execute_as(
             )
             .await?
         } else {
-            crate::integrations::delivery::dispatch_with_maintenance(
+            crate::integrations::delivery::dispatch(
                 state,
                 actor,
                 &thread,
                 dispatched_action,
                 &dispatched_payload,
                 &input.operation_id,
-                maintenance.as_ref(),
             )
             .await?
         };
@@ -753,23 +730,6 @@ async fn store_message(
             .await?;
     }
     sqlx::query("INSERT INTO workspace_messages(id,thread_id,author_id,text,operation_id,context_id,provenance) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(thread_id,author_id,operation_id) DO NOTHING").bind(Uuid::new_v4()).bind(thread).bind(actor).bind(content).bind(&c.operation_id).bind(context).bind(c.payload.get("provenance").cloned().unwrap_or_else(||json!({}))).execute(&mut **tx).await?;
-    // The one check that files never go to an automation run: that route takes text only
-    // (and caps bodies at 64 KB). Refusing here, before commit, also rolls the message back.
-    // A root message also carries the thread's undelivered opening files; that lookup only
-    // runs for an automation conversation, so ordinary messages skip it.
-    let automated: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations WHERE org_id=$1 AND thread_id=$2 AND NOT isolated AND automation_grant_id IS NOT NULL)")
-        .bind(org).bind(context.unwrap_or(thread)).fetch_one(&mut **tx).await?;
-    if automated
-        && (!attachment_ids.is_empty()
-            || (context.is_none()
-                && !super::attachments::opening_ids(tx, org, thread)
-                    .await?
-                    .is_empty()))
-    {
-        return Err(AppError::Invalid(
-            "Attachments can't be sent to an automation run.".into(),
-        ));
-    }
     if !attachment_ids.is_empty() {
         let message: Uuid = sqlx::query_scalar("SELECT id FROM workspace_messages WHERE thread_id=$1 AND author_id=$2 AND operation_id=$3")
             .bind(thread).bind(actor).bind(&c.operation_id).fetch_one(&mut **tx).await?;

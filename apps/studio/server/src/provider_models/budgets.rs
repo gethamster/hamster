@@ -1,6 +1,6 @@
-//! Existing invocation limits and bounded interactive admission for direct OpenShell calls.
+//! Bounded interactive admission for direct OpenShell calls.
 use super::*;
-use crate::intelligence::budgets as legacy;
+use crate::intelligence::budgets as native;
 use chrono::{DateTime, Utc};
 
 fn id(value: &Value, key: &str) -> AppResult<Uuid> {
@@ -50,19 +50,13 @@ pub(crate) async fn try_execute(
                 .bind(call)
                 .fetch_one(&state.pool)
                 .await?;
-        if direct {
-            return settle(state, args).await.map(Some);
-        }
-        let legacy_direct:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intelligence_model_calls c WHERE c.id=$1 AND NOT EXISTS(SELECT 1 FROM model_call_permits p WHERE p.call_id=c.id))").bind(call).fetch_one(&state.pool).await?;
-        return if legacy_direct {
-            legacy::execute_legacy(state, capability, args.clone(), false)
-                .await
-                .map(Some)
+        return if direct {
+            settle(state, args).await.map(Some)
         } else {
             Ok(None)
         };
     }
-    let (state, context) = legacy::scoped(state, &args["scope"]).await?;
+    let (state, context) = native::scoped(state, &args["scope"]).await?;
     let Some(selection) = selected(&state, &context, args["scope"]["specialist"].as_str()).await?
     else {
         return Ok(None);
@@ -71,11 +65,6 @@ pub(crate) async fn try_execute(
         return Err(AppError::Unavailable(
             "The model selection changed. Retry this turn.".into(),
         ));
-    }
-    if legacy::active(&state, &context).await?.is_some() {
-        return legacy::execute_legacy(&state, capability, args.clone(), false)
-            .await
-            .map(Some);
     }
     match capability {
         "budget.policy" => policy(&state, &context, &selection).await.map(Some),
@@ -111,7 +100,7 @@ fn projection(
         return Err(exhausted());
     }
     Ok(
-        json!({"kind":"bounded_calls","invocationId":null,"budgetId":row.get::<Uuid,_>("id"),"connectionId":selection.connection_id,"connectionRevision":selection.connection_revision,
+        json!({"kind":"bounded_calls","budgetId":row.get::<Uuid,_>("id"),"connectionId":selection.connection_id,"connectionRevision":selection.connection_revision,
         "maxModelCalls":row.get::<i32,_>("max_calls"),"maxInputBytes":row.get::<i64,_>("max_input_bytes").min(cfg.policy.max_input_bytes),"maxOutputBytes":row.get::<i64,_>("max_output_bytes").min(cfg.policy.max_output_bytes),"maxTokens":row.get::<i64,_>("max_output_tokens").min(cfg.policy.max_output_tokens),"deadlineUnixMs":deadline.timestamp_millis()}),
     )
 }

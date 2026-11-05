@@ -74,7 +74,7 @@ The native wrapper validates text-only bounded inputs and calls existing authent
 }
 ```
 
-Existing trusted lineage/external-grant scope fields remain supported. Studio checks current Casbin authority, tenant placement, active grants, connection, and finite tenant/org aggregate and conversation/invocation budgets. An unset hosted policy denies; interactive `unmetered` never authorizes paid use. `strict_tokens` is rejected until separately authorized exact counting is implemented.
+Existing trusted lineage/external-grant scope fields remain supported. Studio checks current Casbin authority, tenant placement, active grants, connection, and finite tenant/org aggregate and conversation budgets. An unset hosted policy denies; interactive `unmetered` never authorizes paid use. `strict_tokens` is rejected until separately authorized exact counting is implemented.
 
 Successful reservation retains the existing response shape and adds a real opaque permit:
 
@@ -83,7 +83,7 @@ Successful reservation retains the existing response shape and adds a real opaqu
   "callId":"uuid", "callPermit":"<opaque secret>",
   "connectionId":"uuid", "connectionRevision":1,
   "outputTokens":4096, "outputBytes":65536,
-  "policy":{"kind":"bounded_calls","invocationId":null,"deadlineUnixMs":123,"maxInputBytes":65536,"maxOutputBytes":65536}
+  "policy":{"kind":"bounded_calls","deadlineUnixMs":123,"maxInputBytes":65536,"maxOutputBytes":65536}
 }
 ```
 
