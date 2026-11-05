@@ -319,9 +319,10 @@ instructions a Studio-configured routine is given.
   `read help` reports a connection's webhooks and the steps its client needs. While a
   connection has no webhook and its client cannot subscribe itself, it also returns a
   `suggestion`: one yes-or-no question the agent asks the person once, and the steps after
-  a yes (create a webhook routine, then `update webhook`). An `openai` connection (ChatGPT,
-  or Codex through the ChatGPT connection) subscribes itself, but only when the person asks
-  it to watch something: until it holds
+  a yes (create a webhook routine, then `update webhook`). An `openai` connection (ChatGPT)
+  subscribes itself in a ChatGPT Work chat or a dot, and only when the person asks it to
+  watch something; in any other ChatGPT chat it cannot, and `read help` tells the person to
+  ask from a Work chat or a dot. Until it holds
   a subscription, `read help` says the connection hears no events and its `suggestion`
   offers to watch decisions, threads and Discovery asks and says how the agent will tell the
   person about each (a decision in text first, its card only on request). After a yes the
