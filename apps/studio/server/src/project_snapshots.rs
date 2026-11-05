@@ -29,6 +29,9 @@ const LOG_TAIL_BYTES: usize = 16 * 1024;
 const MAX_REFERENCE: usize = 512;
 /// The most queued build requests one owner read returns.
 const REQUEST_PAGE: i64 = 50;
+/// How long a `building` record may stay open before a member may request a new
+/// build. Longer than any build the owner runs, so a live build is never replaced.
+const STALE_BUILD_MINUTES: i32 = 120;
 
 /// A sandbox runtime with its own thread-minion image and snapshots.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -195,10 +198,16 @@ impl BuildRecord {
 }
 
 /// Record one build result. `ready` makes the image current; `building` and
-/// `failed` leave the current snapshot in place.
+/// `failed` leave the current snapshot in place. While another build attempt
+/// (other fingerprint or commit) is `building`, a late result of an earlier
+/// attempt is refused, so it never replaces the newer build. The log tail is
+/// stored without credentials, because every project reader sees it.
 pub async fn record(pool: &sqlx::PgPool, input: &BuildRecord) -> AppResult<Value> {
     input.validate()?;
-    let log = input.log_tail.as_deref().map(tail);
+    let log = input
+        .log_tail
+        .as_deref()
+        .map(|log| tail(&crate::log_redact::redact(log)).to_owned());
     let trigger = input.trigger.map(BuildTrigger::as_str);
     let status = match input.status {
         RecordedStatus::Building => "building",
@@ -224,6 +233,8 @@ pub async fn record(pool: &sqlx::PgPool, input: &BuildRecord) -> AppResult<Value
           current_source_commit=CASE WHEN $3='ready' THEN $6 ELSE s.current_source_commit END,
           current_ready_at=CASE WHEN $3='ready' THEN now() ELSE s.current_ready_at END,
           updated_at=now()
+         WHERE $3='building' OR s.build_status<>'building'
+            OR (s.build_fingerprint,s.build_source_commit) IS NOT DISTINCT FROM ($5,$6)
          RETURNING to_jsonb(s)",
     )
     .bind(input.project_id)
@@ -237,10 +248,23 @@ pub async fn record(pool: &sqlx::PgPool, input: &BuildRecord) -> AppResult<Value
     .bind(&input.base_image)
     .fetch_optional(pool)
     .await?;
-    row.map(view).ok_or(AppError::NotFound)
+    if let Some(row) = row {
+        return Ok(view(row));
+    }
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1)")
+        .bind(input.project_id)
+        .fetch_one(pool)
+        .await?;
+    Err(if exists {
+        AppError::Conflict("A newer snapshot build is running for this project.".into())
+    } else {
+        AppError::NotFound
+    })
 }
 
-/// Queue a member's rebuild. A queued request is kept; a running build refuses.
+/// Queue a member's rebuild. A queued request is kept; a running build refuses,
+/// unless its `building` record is older than [`STALE_BUILD_MINUTES`] (its owner
+/// stopped without a result).
 pub async fn request_rebuild(
     pool: &sqlx::PgPool,
     project: Uuid,
@@ -254,11 +278,13 @@ pub async fn request_rebuild(
           build_status='requested',build_trigger='manual',build_requested_by=$3,build_requested_at=now(),
           build_fingerprint=NULL,build_source_commit=NULL,build_log_tail=NULL,build_started_at=NULL,build_finished_at=NULL,updated_at=now()
          WHERE s.build_status IN ('ready','failed')
+            OR (s.build_status='building' AND s.build_started_at < now() - make_interval(mins => $4))
          RETURNING to_jsonb(s)",
     )
     .bind(project)
     .bind(runtime.as_str())
     .bind(member)
+    .bind(STALE_BUILD_MINUTES)
     .fetch_optional(pool)
     .await?;
     if let Some(row) = row {

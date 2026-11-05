@@ -5,8 +5,8 @@ use crate::{
 };
 use serde_json::json;
 
-/// Derived from the fixture's `registry.example/thread-minion@sha256:…`.
-const REGISTRY: &str = "registry.example/snapshots";
+/// Derived from the fixture's `registry.example/team/dashboard/thread-minion@sha256:…`.
+const REGISTRY: &str = "registry.example/team/snapshots";
 
 const TENANT: &str = "tenant-a";
 const PROJECT: Uuid = Uuid::from_u128(0x0123_4567_89ab_4def_8123_4567_89ab_cdef);
@@ -146,15 +146,17 @@ fn the_snapshot_repository_is_the_sibling_of_the_thread_images_parent() {
             format!("host.example/a/b/dashboard/thread-minion:v1@sha256:{digest}"),
             Some("host.example/a/b/snapshots"),
         ),
-        // Fewer than two path segments: no parent to replace.
+        // The sibling would leave the operator's namespace (`host/snapshots` is
+        // another owner's on GHCR or Docker Hub), or there is no parent: none.
         (
             format!("localhost:5000/thread-minion:v1@sha256:{digest}"),
-            Some("localhost:5000/snapshots"),
+            None,
         ),
         (
             format!("host.example/dashboard/thread-minion@sha256:{digest}"),
-            Some("host.example/snapshots"),
+            None,
         ),
+        (format!("ghcr.io/org/thread-minion@sha256:{digest}"), None),
         (format!("thread-minion@sha256:{digest}"), None),
         (format!("sha256:{digest}"), None),
         ("registry.example/thread-minion:latest".to_owned(), None),
@@ -177,7 +179,7 @@ async fn only_the_exact_tenant_and_project_repository_is_served() {
     let other_project = Uuid::from_u128(7);
     let upper = own_repository()
         .to_uppercase()
-        .replace("REGISTRY.EXAMPLE/SNAPSHOTS", REGISTRY);
+        .replace("REGISTRY.EXAMPLE/TEAM/SNAPSHOTS", REGISTRY);
     let refused = [
         (
             "another tenant",
@@ -348,7 +350,10 @@ async fn records_never_change_owner_templates_or_unknown_templates() {
 async fn each_runtime_verifies_records_against_its_own_profile() {
     let mut config = config().await;
     let normal_thread = OwnerPlacement {
-        image: format!("normal.example/system/thread-minion@sha256:{}", hex('7')),
+        image: format!(
+            "normal.example/team/system/thread-minion@sha256:{}",
+            hex('7')
+        ),
         ..config.owner_placements[0].clone()
     };
     config.standard_runtime = Some(StandardRuntime {
@@ -368,14 +373,14 @@ async fn each_runtime_verifies_records_against_its_own_profile() {
     let normal_record = StudioSnapshot {
         project: PROJECT,
         image: format!(
-            "normal.example/snapshots/{TENANT}/{PROJECT}@sha256:{}",
+            "normal.example/team/snapshots/{TENANT}/{PROJECT}@sha256:{}",
             hex('2')
         ),
         base_image: normal_thread.image.clone(),
     };
     assert_eq!(
         normal.snapshot_prefix().as_deref(),
-        Some("normal.example/snapshots")
+        Some("normal.example/team/snapshots")
     );
     assert!(docker.accepts_snapshot(TENANT, &docker_record));
     assert!(normal.accepts_snapshot(TENANT, &normal_record));
@@ -584,5 +589,26 @@ async fn authorization_carries_the_project_template_and_returns_its_record() {
     assert!(authorize(Some(Runtime::Docker)).await.is_err());
     *fixture.state.studio_reply.lock().expect("studio") =
         Some(json!({"authorized":false,"snapshot":record}));
+    assert!(authorize(Some(Runtime::Docker)).await.is_err());
+
+    // A Studio release before project snapshots refuses the new fields (422). Access
+    // asks again without them; Studio still decides, and the thread gets no record.
+    fixture
+        .state
+        .studio_legacy
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    fixture.state.studio_bodies.lock().expect("studio").clear();
+    *fixture.state.studio_reply.lock().expect("studio") =
+        Some(json!({"authorized":true,"snapshot":record}));
+    assert_eq!(
+        authorize(Some(Runtime::Docker)).await.expect("authorized"),
+        None
+    );
+    let bodies = fixture.state.studio_bodies.lock().expect("studio").clone();
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[0]["workload_template"], template);
+    assert!(bodies[1].get("workload_template").is_none() && bodies[1].get("runtime").is_none());
+    // The retry is still Studio's decision: a denial stays a denial.
+    *fixture.state.studio_reply.lock().expect("studio") = Some(json!({"authorized":false}));
     assert!(authorize(Some(Runtime::Docker)).await.is_err());
 }

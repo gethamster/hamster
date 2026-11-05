@@ -9,6 +9,7 @@ pub mod github;
 pub mod integrations;
 pub mod intelligence;
 pub mod knowledge_files;
+mod log_redact;
 pub mod managed_releases;
 pub mod model_access;
 pub mod project_snapshots;
