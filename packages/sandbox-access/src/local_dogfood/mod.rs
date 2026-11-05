@@ -138,6 +138,7 @@ impl FixtureConfig {
             owner_policies: crate::config::test_owner_placements().1,
             project_placements: Vec::new(),
             snapshot_registry: None,
+            snapshot_push: None,
             owner_installation_providers: Default::default(),
             studio_endpoint_template: format!(
                 "{access_origin}/dogfood/tenant/{{tenant}}/internal/sandbox/authorize"

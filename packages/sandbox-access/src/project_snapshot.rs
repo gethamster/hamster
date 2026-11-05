@@ -109,7 +109,7 @@ pub fn snapshot_repository(prefix: &str, tenant_id: &str, project: Uuid) -> Stri
 }
 
 impl Config {
-    fn thread_image(&self) -> Option<&str> {
+    pub(crate) fn thread_image(&self) -> Option<&str> {
         self.owner_placements
             .iter()
             .find(|placement| placement.template == THREAD_TEMPLATE)
@@ -172,6 +172,53 @@ impl Config {
             _ => self.placement(template),
         }
     }
+}
+
+/// What the lifecycle owner needs to build its tenant's project snapshots, per
+/// runtime: the current thread-minion image (the base a snapshot must be built
+/// on, and what a record's `base_image` must name), the snapshot prefix, and
+/// whether the runtime has a `snapshot-builder` placement. The owner builds the
+/// push repository itself with [`snapshot_repository`] for this tenant.
+pub async fn targets(
+    axum::extract::State(app): axum::extract::State<crate::App>,
+    headers: axum::http::HeaderMap,
+) -> Result<axum::Json<serde_json::Value>, crate::ApiError> {
+    use axum::http::StatusCode;
+    let principal = app.identity.authenticate(&app.store, &headers).await?;
+    let (binding, caller) = app
+        .store
+        .caller(&principal)
+        .map_err(|_| crate::ApiError(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable"))?
+        .ok_or(crate::ApiError(
+            StatusCode::UNAUTHORIZED,
+            "invalid_identity",
+        ))?;
+    if caller != crate::store::Caller::Owner {
+        return Err(crate::ApiError(StatusCode::FORBIDDEN, "owner_required"));
+    }
+    let mut runtimes = Vec::new();
+    for runtime in app.config.runtimes() {
+        let config = app
+            .config
+            .for_runtime(runtime)
+            .map_err(|_| crate::ApiError(StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable"))?;
+        let Some(thread) = config.thread_image() else {
+            continue;
+        };
+        runtimes.push(serde_json::json!({
+            "runtime": runtime,
+            "threadImage": thread,
+            "snapshotPrefix": config.snapshot_prefix(),
+            "builder": config
+                .owner_placements
+                .iter()
+                .any(|placement| placement.template == crate::config::BUILDER_TEMPLATE),
+        }));
+    }
+    Ok(axum::Json(serde_json::json!({
+        "tenantId": binding.tenant_id,
+        "runtimes": runtimes,
+    })))
 }
 
 #[cfg(test)]

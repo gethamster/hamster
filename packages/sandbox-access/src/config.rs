@@ -33,6 +33,9 @@ impl DeploymentProfile {
 
 /// The environments the lifecycle owner places: one per thread, one per project.
 pub const OWNER_TEMPLATES: [&str; 2] = [THREAD_TEMPLATE, "team-workspace"];
+/// The optional short-lived sandbox that builds a project snapshot from its recipe.
+/// It runs only on the Docker runtime and has its own pinned policy.
+pub const BUILDER_TEMPLATE: &str = "snapshot-builder";
 /// The per-thread placement whose resources and policy project placements inherit.
 pub const THREAD_TEMPLATE: &str = "thread-minion";
 
@@ -164,6 +167,10 @@ pub struct Config {
     /// serves a Studio record.
     #[serde(default)]
     pub snapshot_registry: Option<String>,
+    /// How access authenticates its pushes of owner-built project snapshots to
+    /// the snapshot repository. Absent, access accepts no snapshot uploads.
+    #[serde(default)]
+    pub snapshot_push: Option<crate::snapshot_push::PushAuth>,
     /// Canonical policy bytes per template name, loaded once at startup.
     /// Project templates carry a copy of the thread-minion policy.
     #[serde(skip)]
@@ -386,11 +393,17 @@ impl Config {
             .map(|placement| placement.template.as_str())
             .collect();
         templates.sort_unstable();
+        let builders = templates.len();
+        templates.retain(|template| *template != BUILDER_TEMPLATE);
+        ensure!(
+            builders - templates.len() <= 1,
+            "owner_placements define snapshot-builder at most once"
+        );
         let mut required = OWNER_TEMPLATES.to_vec();
         required.sort_unstable();
         ensure!(
             templates == required,
-            "owner_placements must define exactly the thread-minion and team-workspace templates"
+            "owner_placements must define exactly the thread-minion and team-workspace templates, and optionally snapshot-builder"
         );
         ensure!(
             self.owner_placements.len() + self.project_placements.len()
