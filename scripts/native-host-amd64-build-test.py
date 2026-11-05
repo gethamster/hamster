@@ -14,6 +14,14 @@ spec.loader.exec_module(build)
 
 
 class SourceBuildTests(unittest.TestCase):
+    def test_walgit_rejects_git_without_multi_pack_reuse_before_copying(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            for version in ("git version 2.43.0", "unexpected version"):
+                with self.subTest(version=version), patch.object(build, "capture", return_value=version), \
+                        patch.object(build, "copy_binary") as copy, self.assertRaisesRegex(ValueError, "Git 2.47"):
+                    build.stage_walgit_tools(Path(temporary))
+                copy.assert_not_called()
+
     def test_agent_build_uses_selected_model_and_context(self):
         execution = {'profile':'local','sandboxBackend':'process','modelProvider':'openai',
                      'modelId':'qualified-model','contextWindowTokens':65536}
