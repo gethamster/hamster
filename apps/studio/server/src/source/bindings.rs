@@ -84,6 +84,16 @@ async fn selected(
     let project:Option<(Uuid,Uuid)>=sqlx::query_as("SELECT p.id,p.org_id FROM projects p JOIN resources r ON r.project_id=p.id WHERE r.id=$1 AND r.kind='thread' FOR SHARE OF p")
         .bind(thread).fetch_optional(&mut **tx).await?;
     let (project, org) = project.ok_or(AppError::NotFound)?;
+    project_selection(tx, project, org).await
+}
+
+/// The repositories a project's environments use now: its selected Our Git
+/// repository, else its linked GitHub repositories ordered by name.
+pub(crate) async fn project_selection(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project: Uuid,
+    org: Uuid,
+) -> AppResult<Vec<RepositoryBinding>> {
     let selected = sqlx::query_as::<_, SelectedOurGit>("SELECT s.id,s.full_name,s.base_branch,p.public_config,p.state,p.org_id,p.tenant_id,p.library_id FROM our_git_repositories s JOIN provider_connections p ON p.id=s.id WHERE s.project_id=$1 AND s.selected")
         .bind(project).fetch_optional(&mut **tx).await?;
     if let Some(selected) = selected {

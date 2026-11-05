@@ -85,7 +85,7 @@ pub(super) async fn reconcile(state: &AppState) -> AppResult<()> {
                 provider: Provider::OurGit,
                 repository_id: binding.repository_id,
                 branch_ref: format!("refs/heads/{}", binding.base_branch),
-                commit_sha: merge,
+                commit_sha: merge.clone(),
                 tree_sha: tree,
                 approval_reference: format!("our_git:{id}"),
                 merged_at: date,
@@ -96,6 +96,21 @@ pub(super) async fn reconcile(state: &AppState) -> AppResult<()> {
             .bind(id)
             .execute(&mut *tx)
             .await?;
+        // The merged commit is the new default branch: rebuild the project's
+        // snapshot (or start one when the merge holds a recipe).
+        let has_recipe = checkout
+            .run(
+                &["cat-file", "-e", &format!("{merge}:{}", super::RECIPE)],
+                None,
+                None,
+            )
+            .await
+            .is_ok();
+        if let Err(error) =
+            crate::project_snapshots::source_changed(&state.pool, project, &merge, has_recipe).await
+        {
+            tracing::warn!(%error, %project, "snapshot rebuild was not queued after a merge");
+        }
     } else {
         if actual != base {
             hold(&mut tx, id).await?;

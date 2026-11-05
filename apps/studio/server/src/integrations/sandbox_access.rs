@@ -90,6 +90,58 @@ fn environment_name(rest: &str, id: Uuid) -> bool {
     })
 }
 
+/// `<compact project>-<3 lowercase letters or digits>`: each build gets a new name.
+fn builder_name(rest: &str, project: Uuid) -> bool {
+    rest.strip_prefix(&compact(project))
+        .and_then(|suffix| suffix.strip_prefix('-'))
+        .is_some_and(|suffix| {
+            suffix.len() == 3
+                && suffix
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+}
+
+/// A project's snapshot build sandbox (`sb-<compact project>-<3 alphanumerics>`), placed by System's
+/// own actor. It is created only while the project has a claimed build, and it
+/// attaches only the provider that clones the project's source.
+async fn authorize_builder(
+    pool: &sqlx::PgPool,
+    rest: &str,
+    input: AuthorizationRequest,
+) -> AppResult<Value> {
+    let project = input.conversation_id;
+    let building: Option<bool> = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM project_snapshots WHERE project_id=p.id AND build_status='building') FROM projects p WHERE p.id=$1 AND p.org_id=$2",
+    )
+    .bind(project)
+    .bind(input.organization_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some(building) = building else {
+        return Err(AppError::Forbidden);
+    };
+    let source = crate::source::project_source(pool, project)
+        .await
+        .ok()
+        .flatten();
+    if input.actor_id != SYSTEM_PLACEMENT_ACTOR
+        || !builder_name(rest, project)
+        || (input.action == "create" && !building)
+        || (input.action != "detach_provider"
+            && input.providers.iter().any(|provider| {
+                source
+                    .as_ref()
+                    .is_none_or(|source| &source.provider != provider)
+            }))
+        || input.template_project.is_some()
+        || input.workload_template.is_some()
+    {
+        return Err(AppError::Forbidden);
+    }
+    Ok(json!({"authorized":true,"project_id":project}))
+}
+
 /// The lifecycle owner places, runs and deletes exactly the environments System
 /// recorded: a thread's `tm-` sandbox for its starter's conversation, or a
 /// project's `tw-` team workspace under System's own placement actor.
@@ -159,6 +211,10 @@ async fn authorize_placement(
             return Err(AppError::Forbidden);
         }
         return Ok(json!({"authorized":true,"thread_id":thread,"snapshot":snapshot}));
+    }
+    if let Some(rest) = input.sandbox_ref.strip_prefix("sb-") {
+        let rest = rest.to_owned();
+        return authorize_builder(pool, &rest, input).await;
     }
     if let Some(rest) = input.sandbox_ref.strip_prefix("tw-") {
         let project = input.conversation_id;
