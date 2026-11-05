@@ -1,11 +1,15 @@
-import type { ReactNode } from 'react';
+import type { ComponentPropsWithoutRef, ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PillPicker, type PillPickerProps } from '@/components/PillPicker';
 import type { Named } from './admin-types';
+import { SettingsSection, SettingsStatus } from '@/components/SettingsSection';
 
 export function Field({ label, children }: { label: string; children: ReactNode }) {
-  return <label className="grid gap-1.5 text-sm">{label}{children}</label>;
+  return <label className="settings-field">
+    <span className="settings-field-label">{label}</span>
+    <span className="settings-field-control compact-controls">{children}</span>
+  </label>;
 }
 export function NameField({ value }: { value?: string }) {
   return <Field label="Name"><Input name="name" defaultValue={value} maxLength={200} required autoFocus /></Field>;
@@ -20,8 +24,11 @@ export function Choice({ label, items, empty, onValueChange, ...props }: Omit<Pi
 export function FormActions({ busy, label = 'Save' }: { busy: boolean; label?: string }) {
   return <Button type="submit" disabled={busy} className="justify-self-start">{busy ? 'Saving…' : label}</Button>;
 }
-export function Empty({ children }: { children: ReactNode }) {
-  return <p className="py-5 text-sm text-muted-foreground">{children}</p>;
+export function FormSection({ label, children, ...props }: ComponentPropsWithoutRef<'form'> & { label: string }) {
+  return <SettingsSection label={label}><form {...props} className={formClass}>{children}</form></SettingsSection>;
 }
-export const formClass = 'card-surface settings-form-card grid gap-4';
+export function Empty({ children }: { children: ReactNode }) {
+  return <SettingsStatus label={children} />;
+}
+export const formClass = 'card-surface settings-form-card';
 export const formValue = (form: FormData, key: string) => String(form.get(key) || '').trim();

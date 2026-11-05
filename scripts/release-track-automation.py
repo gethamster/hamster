@@ -112,7 +112,7 @@ def pending_component(root, tools):
     """Consume the durable publisher outbox without granting it source writes."""
     import operator_config
     project = operator_config.project()
-    prefix = 'gs://' + operator_config.bucket('SYSTEM_ARTIFACT_BUCKET')
+    prefix = operator_config.release_prefix()
     uri = prefix + '/channels/component-events.json'
     # Exact object reads work with the release principal's narrow object grant.
     # `gcloud storage cat` may enumerate a missing URL and require bucket listing.
@@ -122,7 +122,8 @@ def pending_component(root, tools):
         if arguments[0] == 'gcloud':
             arguments = [arguments[0], '--project=' + operator_config.project(), *arguments[1:]]
         return release.run(arguments, **kwargs)
-    stored = release.Storage(storage_command).get(uri)
+    storage = release.Storage(storage_command)
+    stored = storage.get(uri)
     if stored is None:
         return None
     index = json.loads(stored[0])
@@ -135,11 +136,11 @@ def pending_component(root, tools):
                 or len(artifact['sha256']) != 64 or any(c not in '0123456789abcdef' for c in artifact['sha256'])):
             raise ValueError('invalid immutable component event reference')
         event = root / f'event-{offset}.json'
-        metadata = json.loads(run('gcloud', 'storage', 'objects', 'describe', artifact['uri'], '--project', project, '--format=json(size,generation)'))
-        if int(metadata['size']) != artifact['bytes'] or not str(metadata['generation']).isdigit():
-            raise ValueError('component event storage identity differs from the outbox')
-        run('gcloud', 'storage', 'cp', artifact['uri'] + '#' + str(metadata['generation']), str(event), '--project', project)
-        raw = event.read_bytes()
+        stored_event = storage.get(artifact['uri'])
+        if stored_event is None:
+            raise ValueError('component event is unavailable')
+        raw = stored_event[0]
+        event.write_bytes(raw)
         if len(raw) != artifact['bytes'] or hashlib.sha256(raw).hexdigest() != artifact['sha256']:
             raise ValueError('component event bytes do not match the outbox')
         proposed = root / f'proposal-{offset}.json'
@@ -520,7 +521,7 @@ def main():
             # private GCS channel. Repository visibility is unrelated to promotion.
             result['published'] = published
             if published:
-                result['publication_uri'] = 'gs://' + operator_config.bucket('SYSTEM_ARTIFACT_BUCKET') + '/channels/tracks.json'
+                result['publication_uri'] = operator_config.release_prefix() + '/channels/tracks.json'
                 result['private_mirror'] = publish_private_mirror(envelope, commit, repository, tools, key)
                 publish_public_mirror(envelope, key)
                 result['public_mirror'] = 'https://dl.tryhamster.dev'

@@ -328,10 +328,27 @@ impl Graph {
         let Some(node) = self.nodes.get(&id) else {
             return String::new();
         };
-        let body = node
-            .concept
-            .as_ref()
-            .map_or(node.content.as_str(), |c| &c.body);
+        let (body, title) = match node.concept.as_ref() {
+            Some(c) => (c.body.as_str(), Some(c.title.as_str())),
+            None => (node.content.as_str(), None),
+        };
+        // A body that opens with an H1 repeating its title says nothing a reader doesn't
+        // already see beside the snippet: the rule the web's `omitRepeatedTitle` applies.
+        let repeats = |line: &str| {
+            let heading = line
+                .trim()
+                .strip_prefix('#')
+                .filter(|rest| rest.starts_with([' ', '\t']))
+                .map(|rest| rest.trim_end_matches([' ', '\t', '#']).trim());
+            title
+                .map(str::trim)
+                .is_some_and(|t| !t.is_empty() && heading == Some(t))
+        };
+        let body = match body.trim_start().split_once('\n') {
+            Some((first, rest)) if repeats(first) => rest,
+            None if repeats(body) => "",
+            _ => body,
+        };
         let wanted: BTreeSet<String> = tokens(query).into_iter().collect();
         let line = body
             .lines()

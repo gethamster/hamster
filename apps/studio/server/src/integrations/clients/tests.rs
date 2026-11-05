@@ -63,6 +63,27 @@ async fn unconfirmed_agent_errors_preserve_the_original_operation() {
     }
 }
 
+#[tokio::test]
+async fn an_unpublished_environment_route_is_a_definite_non_delivery() {
+    // A restarted lifecycle owner answers this before it republishes the route.
+    let (status, body) = upstream_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        json!({"code":"environment_not_ready"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        body["error"],
+        "The agent session is starting. Retry with the same operation ID."
+    );
+    // Any other unavailable answer stays uncertain and must be reconciled.
+    let (_, body) = upstream_error(StatusCode::SERVICE_UNAVAILABLE, json!({})).await;
+    assert_eq!(
+        body["error"],
+        "Backend operation may be incomplete; reconcile with the same operation ID."
+    );
+}
+
 #[test]
 fn legacy_dns_transport_retains_original_signed_conversation_identity() {
     use super::*;

@@ -123,6 +123,51 @@ class ProducerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 build(value,platform='linux-x86_64',native_baseline=before,**arguments)
 
+    def test_mac_baseline_keeps_unchanged_pins_exactly(self):
+        value = catalog()
+        before = build(value, release_id='v-old')
+        before['catalog']['uri'] = 'https://github.com/gethamster/oss-system/releases/download/v-old/system-native-local-darwin-arm64.json'
+        # Signed pins carry their own history: legacy repository, release tag, version and kind.
+        before['artifacts']['agent'].update(uri='https://github.com/gethamster/system/releases/download/v-agent/agent-renamed.tar.gz', version='a' * 40)
+        before['artifacts']['legacy'] = {'kind': 'dependency', 'version': '1.0', 'source_commit': 'a' * 40,
+            'uri': 'https://github.com/gethamster/system/releases/download/v-dep/legacy.tar.gz',
+            'sha256': hashlib.sha256(b'legacy').hexdigest(), 'bytes': 6}
+        value['profile']['artifacts']['legacy'] = {'archive': 'legacy.tar.gz', 'sha256': hashlib.sha256(b'legacy').hexdigest(),
+            'bytes': 6, 'sourceCommit': 'a' * 40, 'platform': {'os': 'darwin', 'architecture': 'arm64'}}
+        value['profile']['artifacts']['studio'].update(archive='studio-new.tar.gz', sha256='b' * 64, sourceCommit='b' * 40)
+        after = build(value, release_id='v-next', generation=2, native_baseline=before, artifact_overrides={'studio': {'version': 'b' * 40}})
+        for name, pin in before['artifacts'].items():
+            if name != 'studio':
+                self.assertEqual(after['artifacts'][name], pin)
+        self.assertEqual(after['artifacts']['studio']['uri'], 'https://github.com/gethamster/oss-system/releases/download/v-next/studio-new.tar.gz')
+        self.assertEqual(after['catalog']['uri'], 'https://github.com/gethamster/oss-system/releases/download/v-next/system-native-local-darwin-arm64.json')
+        self.assertNotIn('image', after)
+        for arguments in ({'generation': 1}, {'asset_release': 'manual'}, {'artifact_overrides': {'agent': {'version': 'other'}}},
+                          {'artifact_overrides': {'studio': {'release': 'manual'}}}):
+            with self.assertRaises(ValueError):
+                build(value, **{'release_id': 'v-next', 'generation': 2, 'native_baseline': before, **arguments})
+        with self.assertRaisesRegex(ValueError, 'baseline platform'):
+            build(value, release_id='v-next', generation=2, native_baseline={**before, 'image': {'self_link': 'x'}})
+
+    def test_mac_baseline_requires_a_verified_canonical_signature(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            key, pub = root / 'key.pem', root / 'public.pem'
+            subprocess.run(['openssl', 'ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', str(key)], check=True, capture_output=True)
+            subprocess.run(['openssl', 'pkey', '-in', str(key), '-pubout', '-out', str(pub)], check=True, capture_output=True)
+            payload = build()
+            source, signature = root / 'payload.json', root / 'signature.der'
+            source.write_bytes(producer.encode(payload))
+            subprocess.run(['openssl', 'dgst', '-sha256', '-sign', str(key), '-out', str(signature), str(source)], check=True, capture_output=True)
+            envelope = root / 'envelope.json'
+            envelope.write_bytes(producer.encode(producer.signed_envelope(payload, signature, pub, 'system-release')))
+            self.assertEqual(producer.verified_darwin_baseline(envelope, pub), payload)
+            tampered = json.loads(envelope.read_text())
+            tampered['payload'] = producer.base64.b64encode(producer.encode(dict(payload, generation=9))).decode()
+            envelope.write_text(json.dumps(tampered))
+            with self.assertRaisesRegex(ValueError, 'signature'):
+                producer.verified_darwin_baseline(envelope, pub)
+
     def test_cli_linux_option_generates_platform_specific_filenames(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

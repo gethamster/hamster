@@ -224,14 +224,15 @@ pub fn bash() -> adam::Export {
         }.await;
                 execute
                     .map(adam::ToolOutcome::Value)
-                    .map_err(|e: anyhow::Error| adam::ToolError::message(e.to_string()))
+                    .map_err(|e: anyhow::Error| crate::redaction::error(e))
             })
         }),
     );
     definition.output_schema = base.output_schema;
     definition.label = base.label;
     definition.available_in_subagents = base.available_in_subagents;
-    adam::Export::Tool(Arc::new(definition))
+    // The receipt and the .stdout/.stderr files keep the raw output.
+    adam::Export::Tool(Arc::new(crate::redaction::model_output(definition)))
 }
 
 #[cfg(test)]

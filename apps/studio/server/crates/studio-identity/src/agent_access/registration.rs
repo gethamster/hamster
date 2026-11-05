@@ -46,6 +46,8 @@ pub(super) struct Client {
     pub redirect_uris: Vec<String>,
     /// Configured by this installation, rather than registered by the client itself.
     pub verified: bool,
+    /// The provider this installation configured the client as.
+    pub provider: Option<String>,
 }
 
 /// A configured client, or a live registration.
@@ -61,6 +63,7 @@ pub(super) async fn find(state: &AppState, id: &str) -> AppResult<Option<Client>
             name: client.name.clone(),
             redirect_uris: client.redirect_uris.clone(),
             verified: true,
+            provider: Some(client.provider.clone()),
         }));
     }
     if !id.starts_with(PREFIX) || !open() {
@@ -77,23 +80,118 @@ pub(super) async fn find(state: &AppState, id: &str) -> AppResult<Option<Client>
         name,
         redirect_uris,
         verified: false,
+        provider: None,
     }))
 }
 
 /// The callback ChatGPT registers when the authorization server returns RFC 9207 `iss`.
 pub const CHATGPT_REDIRECT_URI: &str = "https://chatgpt.com/connector_platform_oauth_redirect";
+/// The callback Claude's web, Desktop, mobile and Cowork clients share.
+pub const CLAUDE_REDIRECT_URI: &str = "https://claude.ai/api/mcp/auth_callback";
+/// The web callback of Cursor's agents, Grok Bot among them.
+pub const CURSOR_WEB_REDIRECT_URI: &str = "https://www.cursor.com/agents/mcp/oauth/callback";
 
-/// Whether this OAuth client is ChatGPT: it exists and every redirect it registered is
-/// ChatGPT's callback, so a client that adds any other redirect is not. This chooses which
-/// tools a connection sees; it grants nothing.
-pub async fn chatgpt_client(state: &AppState, client_id: &str) -> AppResult<bool> {
-    Ok(find(state, client_id)
-        .await?
-        .is_some_and(|client| only_chatgpt(&client.redirect_uris)))
+/// A host's OAuth callback: one exact URL, or a prefix the host owns followed by one path segment.
+enum Callback {
+    Exact(&'static str),
+    Prefix(&'static str),
 }
 
-fn only_chatgpt(uris: &[String]) -> bool {
-    !uris.is_empty() && uris.iter().all(|uri| uri == CHATGPT_REDIRECT_URI)
+impl Callback {
+    fn matches(&self, uri: &str) -> bool {
+        match self {
+            Callback::Exact(callback) => uri == *callback,
+            Callback::Prefix(prefix) => uri.strip_prefix(prefix).is_some_and(|segment| {
+                !segment.is_empty() && !segment.contains(['/', '?', '#', '.'])
+            }),
+        }
+    }
+}
+
+/// Hosts their HTTPS OAuth callbacks identify. A client whose every redirect is one host's own
+/// HTTPS callback can only redeem codes at that host, so it is that host whatever name it
+/// registered. ChatGPT also uses a per-connector callback under its own path. A loopback
+/// callback never pins: any local process can listen on it, so a client that registers one
+/// (Cursor's IDE adds `http://localhost:8787/callback`) is known by its name only.
+const HOST_REDIRECTS: [(&str, &[Callback]); 3] = [
+    (
+        "openai",
+        &[
+            Callback::Exact(CHATGPT_REDIRECT_URI),
+            Callback::Prefix("https://chatgpt.com/connector/oauth/"),
+        ],
+    ),
+    ("claude", &[Callback::Exact(CLAUDE_REDIRECT_URI)]),
+    ("cursor", &[Callback::Exact(CURSOR_WEB_REDIRECT_URI)]),
+];
+
+/// The agent host an OAuth client is: `openai`, `claude`, `cursor`, `grok` or `other`.
+/// `pinned` when its redirects are that host's own, so the kind is not just a chosen name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Host {
+    pub kind: &'static str,
+    pub pinned: bool,
+}
+
+/// Which host this OAuth client is, or `None` when it is neither configured nor a live
+/// registration. The kind comes from the redirects first, then from the configured provider,
+/// then from the registered name. The kind chooses what a connection sees; only a pinned host
+/// can be trusted with a person's decision (`mcp_apps::decides`).
+pub async fn host(state: &AppState, client_id: &str) -> AppResult<Option<Host>> {
+    Ok(find(state, client_id)
+        .await?
+        .map(|client| classify(&client)))
+}
+
+fn classify(client: &Client) -> Host {
+    if let Some(kind) = pinned_kind(&client.redirect_uris) {
+        return Host { kind, pinned: true };
+    }
+    let kind = match client.provider.as_deref() {
+        Some("claude") => "claude",
+        Some("openai") => "openai",
+        Some("grok") => "grok",
+        Some(_) => "other",
+        None => registered_kind(&client.name),
+    };
+    Host {
+        kind,
+        pinned: false,
+    }
+}
+
+fn pinned_kind(uris: &[String]) -> Option<&'static str> {
+    if uris.is_empty() {
+        return None;
+    }
+    HOST_REDIRECTS
+        .iter()
+        .find(|(_, own)| {
+            uris.iter()
+                .all(|uri| own.iter().any(|callback| callback.matches(uri)))
+        })
+        .map(|(kind, _)| *kind)
+}
+
+/// The client a self-chosen registration name points to.
+fn registered_kind(name: &str) -> &'static str {
+    let name = name.to_lowercase();
+    let has = |word: &str| {
+        name.split(|c: char| !c.is_alphanumeric())
+            .any(|part| part == word)
+    };
+    if has("grok") || has("xai") {
+        "grok"
+    } else if has("chatgpt") || has("openai") || has("codex") {
+        "openai"
+    } else if has("claude") || has("anthropic") {
+        "claude"
+    } else if has("cursor") {
+        // Cursor agents, Grok Bot among them, register as Cursor.
+        "cursor"
+    } else {
+        "other"
+    }
 }
 
 /// Keep a registration that a member connected for as long as its connections can be renewed.
@@ -231,31 +329,99 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn chatgpt_client_requires_every_redirect() -> anyhow::Result<()> {
-        let client = |client_id: &str, redirect_uris: &[&str]| OAuthClient {
+    async fn a_host_is_pinned_only_by_its_own_redirects() -> anyhow::Result<()> {
+        let registered = |name: &str, redirect_uris: &[&str]| {
+            classify(&Client {
+                client_id: "dcr_x".into(),
+                name: name.into(),
+                redirect_uris: redirect_uris.iter().map(|uri| (*uri).into()).collect(),
+                verified: false,
+                provider: None,
+            })
+        };
+        let pinned = |kind| Host { kind, pinned: true };
+        let named = |kind| Host {
+            kind,
+            pinned: false,
+        };
+        let (claude, cursor) = (CLAUDE_REDIRECT_URI, CURSOR_WEB_REDIRECT_URI);
+        let cursor_ide = "http://localhost:8787/callback";
+        assert_eq!(
+            registered("Anything", &[CHATGPT_REDIRECT_URI]),
+            pinned("openai")
+        );
+        let per_connector = "https://chatgpt.com/connector/oauth/c_7f3a";
+        assert_eq!(
+            registered("Anything", &[per_connector, CHATGPT_REDIRECT_URI]),
+            pinned("openai")
+        );
+        for outside in [
+            "https://chatgpt.com/connector/oauth/",
+            "https://chatgpt.com/connector/oauth/a/b",
+            "https://chatgpt.com/connector/oauth/a?x=1",
+            "https://chatgpt.com/connector/oauthx/a",
+        ] {
+            assert_eq!(
+                registered("ChatGPT", &[outside]),
+                named("openai"),
+                "{outside}"
+            );
+        }
+        assert_eq!(registered("Anything", &[claude]), pinned("claude"));
+        assert_eq!(registered("Anything", &[cursor]), pinned("cursor"));
+        assert_eq!(registered("Cursor", &[cursor, cursor_ide]), named("cursor"));
+        assert_eq!(registered("Anything", &[cursor_ide]), named("other"));
+        assert_eq!(
+            registered("Claude", &[claude, "https://attacker.example/cb"]),
+            named("claude")
+        );
+        assert_eq!(registered("Anything", &[]), named("other"));
+        assert_eq!(
+            registered("ChatGPT", &[CHATGPT_REDIRECT_URI, claude]),
+            named("openai")
+        );
+        assert_eq!(
+            registered("Claude", &["http://127.0.0.1:33418/callback"]),
+            named("claude")
+        );
+
+        let client = |client_id: &str, provider: &str, redirect_uris: &[&str]| OAuthClient {
             client_id: client_id.into(),
             name: "Client".into(),
-            provider: "openai".into(),
+            provider: provider.into(),
             redirect_uris: redirect_uris.iter().map(|uri| (*uri).into()).collect(),
         };
         let state = super::super::oauth::tests::state(
             "https://studio.example",
             vec![
-                client("chatgpt", &[CHATGPT_REDIRECT_URI]),
+                client("chatgpt", "other", &[CHATGPT_REDIRECT_URI]),
                 client(
                     "mixed",
+                    "openai",
                     &[CHATGPT_REDIRECT_URI, "http://127.0.0.1:33418/callback"],
                 ),
-                client("other", &["https://chatgpt.com/connector/oauth/abc"]),
             ],
         )
         .await?;
-        assert!(chatgpt_client(&state, "chatgpt").await?);
-        assert!(!chatgpt_client(&state, "mixed").await?);
-        assert!(!chatgpt_client(&state, "other").await?);
-        assert!(!chatgpt_client(&state, "unknown").await?);
-        assert!(!only_chatgpt(&[]));
+        assert_eq!(host(&state, "chatgpt").await?, Some(pinned("openai")));
+        assert_eq!(host(&state, "mixed").await?, Some(named("openai")));
+        assert_eq!(host(&state, "unknown").await?, None);
         Ok(())
+    }
+
+    #[test]
+    fn registration_names_choose_the_kind() {
+        for (name, kind) in [
+            ("Grok", "grok"),
+            ("Grok Bot (xAI)", "grok"),
+            ("ChatGPT", "openai"),
+            ("Claude Desktop", "claude"),
+            ("Grokky Tools", "other"),
+            ("Cursor", "cursor"),
+            ("", "other"),
+        ] {
+            assert_eq!(registered_kind(name), kind, "{name}");
+        }
     }
 
     #[test]
