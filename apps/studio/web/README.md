@@ -18,8 +18,7 @@ npm --prefix apps/studio/web run build
 
 Vite binds loopback port 8765. Configure the backend and private environment as
 shown in [local setup](../docs/local.md). The build checks TypeScript before
-producing the web assets served by Studio. The optional `test:browser` script
-uses the configured isolated browser fixture; it is not production qualification.
+producing the web assets served by Studio.
 
 ## State and operations
 

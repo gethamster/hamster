@@ -12,12 +12,76 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 mod delivery;
+mod mcp;
+#[cfg(test)]
+mod mcp_smoke;
 mod reply;
 mod routes;
 #[cfg(test)]
 mod smoke;
+pub use mcp::asker as private_asker;
 pub use reply::resume_identity_in_tx;
-pub use routes::{attach_input_in_tx, respondent_for_request};
+pub use routes::{
+    RoutedRespondent, attach_input_in_tx, names_private_route, names_route, private_asker_grant,
+    private_route_live_in_tx, respondent_for_request,
+};
+
+/// A live route of either kind: a Slack DM to the teammate, or the teammate's own agent
+/// connection for a question from a private Chief conversation.
+enum Routed {
+    Slack(Route, Verified),
+    Mcp(mcp::McpRoute),
+}
+impl Routed {
+    fn context(&self) -> &ExecutionContext {
+        match self {
+            Self::Slack(route, _) => &route.context,
+            Self::Mcp(route) => &route.context,
+        }
+    }
+    fn session_id(&self) -> &str {
+        match self {
+            Self::Slack(route, _) => &route.session_id,
+            Self::Mcp(route) => &route.session_id,
+        }
+    }
+    fn respondent_id(&self) -> Uuid {
+        match self {
+            Self::Slack(route, _) => route.respondent_id,
+            Self::Mcp(route) => route.respondent_id,
+        }
+    }
+    /// The resource the route's observations are recorded on.
+    fn target_id(&self) -> Uuid {
+        match self {
+            Self::Slack(route, _) => route.target_id,
+            Self::Mcp(route) => route.conversation_id,
+        }
+    }
+}
+/// Load a route and check its live authority and source ceiling.
+async fn routed(state: &AppState, conn: &mut PgConnection, id: Uuid) -> AppResult<Routed> {
+    if let Some(route) = mcp::load(conn, id).await? {
+        mcp::authorized(state, conn, id, &route).await?;
+        return Ok(Routed::Mcp(route));
+    }
+    let route = load(conn, id).await?;
+    authorized(state, conn, id, &route).await?;
+    let binding = verified(conn, id, &route).await?;
+    source_valid(state, conn, &route, &binding).await?;
+    Ok(Routed::Slack(route, binding))
+}
+/// The native question's teammate route ID, when it has one.
+fn route_id(request: &Value) -> AppResult<Option<Uuid>> {
+    request["action"]["input"]
+        .get("teammateRouteId")
+        .map(|id| {
+            id.as_str()
+                .and_then(|s| s.parse().ok())
+                .ok_or(AppError::Forbidden)
+        })
+        .transpose()
+}
 const PRODUCER: &str = "studio:teammate-outreach";
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -224,7 +288,10 @@ async fn verified(conn: &mut PgConnection, id: Uuid, route: &Route) -> AppResult
     serde_json::from_value(value).map_err(|_| AppError::Forbidden)
 }
 async fn attached(conn: &mut PgConnection, id: Uuid, route: &Route) -> AppResult<Attached> {
-    let value = observation(conn, route.context.organization_id, id, "teammate.attached")
+    attached_in(conn, id, route.context.organization_id).await
+}
+async fn attached_in(conn: &mut PgConnection, id: Uuid, org: Uuid) -> AppResult<Attached> {
+    let value = observation(conn, org, id, "teammate.attached")
         .await?
         .ok_or(AppError::Forbidden)?;
     serde_json::from_value(value).map_err(|_| AppError::Forbidden)

@@ -175,12 +175,70 @@ pub async fn rotate_due(state: &AppState) -> AppResult<()> {
     Ok(())
 }
 
-/// Background rotation, every minute.
+/// Providers written before this installation ran normal sandboxes exist only in the
+/// primary gateway. Give each member's GitHub user token and legacy Claude subscription
+/// its normal-gateway reference; installation tokens gain theirs at the next rotation.
+pub async fn mirror_member_providers(state: &AppState) -> AppResult<()> {
+    let Some(access) = SandboxAccess::from_env() else {
+        return Ok(());
+    };
+    let members: Vec<(Uuid, Uuid, bool, bool)> = sqlx::query_as(
+        "SELECT m.user_id, (SELECT org_id FROM memberships o WHERE o.user_id=m.user_id AND o.active ORDER BY org_id LIMIT 1), \
+         EXISTS(SELECT 1 FROM member_github_accounts g WHERE g.user_id=m.user_id), \
+         EXISTS(SELECT 1 FROM member_coding_subscriptions c WHERE c.user_id=m.user_id AND c.claude_saved_at IS NOT NULL) \
+         FROM (SELECT user_id FROM member_github_accounts UNION SELECT user_id FROM member_coding_subscriptions WHERE claude_saved_at IS NOT NULL) m \
+         WHERE EXISTS(SELECT 1 FROM memberships o WHERE o.user_id=m.user_id AND o.active)",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    for (member, organization, github, claude) in members {
+        let mut mirrored = Vec::new();
+        if github {
+            mirrored.push(
+                access
+                    .mirror_shared(
+                        &user_provider(member),
+                        USER_TYPE,
+                        USER_CREDENTIAL,
+                        member,
+                        organization,
+                    )
+                    .await,
+            );
+        }
+        if claude {
+            mirrored.push(
+                access
+                    .mirror_claude(
+                        &crate::coding_subscriptions::claude_provider(member),
+                        member,
+                        organization,
+                    )
+                    .await,
+            );
+        }
+        for result in mirrored {
+            if let Err(error) = result {
+                tracing::warn!(%member, %error, "member provider reference pending");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Background rotation, every minute; member references are reconciled hourly.
 pub async fn run(state: AppState) {
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut ticks: u64 = 0;
     loop {
         interval.tick().await;
+        if ticks.is_multiple_of(60)
+            && let Err(error) = mirror_member_providers(&state).await
+        {
+            tracing::warn!(%error, "member provider references pending");
+        }
+        ticks = ticks.wrapping_add(1);
         if let Err(error) = rotate_due(&state).await {
             tracing::warn!(%error, "GitHub installation token rotation pending");
         }

@@ -13,7 +13,7 @@ use tonic::{
 use tonic_prost::ProstCodec;
 
 /// The status code and its bounded, non-secret explanation for logs and errors.
-fn describe(status: &tonic::Status) -> String {
+pub(crate) fn describe(status: &tonic::Status) -> String {
     let message: String = status.message().chars().take(300).collect();
     if message.is_empty() {
         status.code().to_string()
