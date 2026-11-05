@@ -21,6 +21,10 @@ def output(source, source_inputs, source_identity, platform, variables):
                  .with_mounted_cache('/target', dag.cache_volume('system-agent-' + platform.replace('/', '-')))
                  .with_directory('/recipe', source, exclude=['.git', 'target', 'dist-native'])
                  .with_directory('/inputs', source_inputs).with_workdir('/recipe'))
+    if platform == 'linux/arm64':
+        # GCC crashes under the managed worker's ARM emulator. The packaging
+        # subprocesses preserve PATH while intentionally clearing compiler env.
+        container = container.with_exec(['ln', '-s', '/usr/bin/clang', '/usr/local/bin/cc'])
     for name, value in values.items():
         container = container.with_env_variable(name, value)
     return container.with_exec(['python3', 'scripts/managed-agent.py', '--inputs', '/inputs',
