@@ -101,6 +101,9 @@ impl GithubStorage {
 
     /// Select the newest published Mac release without changing GitHub's global Latest.
     pub(super) fn latest_portable_release(&self) -> Result<Option<String>> {
+        if self.transport == AssetTransport::PublicOrigin {
+            return self.latest_public_release();
+        }
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Latest {
@@ -127,6 +130,32 @@ impl GithubStorage {
         select_stable_release(&self.scope, &bytes)
     }
 }
+impl GithubStorage {
+    /// The general-release Mac target's immutable release, read from the signed
+    /// public track channel instead of the private repository's release list.
+    fn latest_public_release(&self) -> Result<Option<String>> {
+        let mut envelope = Vec::new();
+        if !super::source::public_tracks(
+            self,
+            super::model::PUBLIC_TRACKS_URI,
+            super::model::MAX_MANIFEST_BYTES as u64,
+            &mut envelope,
+        )? {
+            return Ok(None);
+        }
+        let payload = super::verify::verify_payload(&envelope, super::portable::PUBLIC_KEY)?;
+        let tracks: serde_json::Value = serde_json::from_slice(&payload)?;
+        let target = format!("{}-darwin-arm64", self.scope);
+        let Some(uri) =
+            tracks["tracks"]["general-release"]["targets"][&target]["manifest"]["uri"].as_str()
+        else {
+            return Ok(None);
+        };
+        let (tag, _) = github_asset(uri)?;
+        Ok(Some(tag.to_owned()))
+    }
+}
+
 /// Relocate an immutable GitHub release asset to its public-origin copy.
 fn public_asset(uri: &str) -> Result<String> {
     let (tag, asset) = github_asset(uri)?;

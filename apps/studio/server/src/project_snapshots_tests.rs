@@ -37,6 +37,20 @@ async fn project(pool: &sqlx::PgPool, org: Uuid, actor: Uuid, slug: &str) -> any
     Ok(id)
 }
 
+/// Links a GitHub repository: the snapshot is built from a linked repository's recipe.
+async fn link(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    project: Uuid,
+    repository: i64,
+) -> anyhow::Result<()> {
+    sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,7,'fixture','Organization') ON CONFLICT DO NOTHING")
+        .bind(org).execute(pool).await?;
+    sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch) VALUES($1,$2,7,$3,'o/app','main')")
+        .bind(project).bind(org).bind(repository).execute(pool).await?;
+    Ok(())
+}
+
 /// A second signed-in user, demoted to a guest of the organization: guests have
 /// no project-level read or approve.
 async fn outsider(app: &Router, pool: &sqlx::PgPool) -> anyhow::Result<(String, String)> {
@@ -228,6 +242,20 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .status()
             .is_client_error()
     );
+
+    // A project without a linked repository has nothing to build.
+    let unlinked = http(
+        &app,
+        &rebuild,
+        json!({"runtime":"docker"}),
+        None,
+        &cookie,
+        &csrf,
+    )
+    .await;
+    assert_eq!(unlinked.status(), StatusCode::CONFLICT);
+    link(&pool, org, project, 41).await?;
+    link(&pool, org, other, 42).await?;
 
     // A rebuild request keeps the current snapshot and is queued for the builder.
     let requested = http(
@@ -526,6 +554,11 @@ async fn claims(
         clicks.iter().all(|r| r.status() == StatusCode::OK),
         "concurrent clicks queue once"
     );
+    // The repository is unlinked after the request: the claim carries none.
+    sqlx::query("DELETE FROM project_repositories WHERE project_id=$1")
+        .bind(project)
+        .execute(pool)
+        .await?;
     // Concurrent claims: exactly one owner gets each queued build.
     let mut claimed = Vec::new();
     loop {

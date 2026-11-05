@@ -83,7 +83,8 @@ try{
   await page.goto(`${server.resolvedUrls.local[0]}tests/project-snapshots.html`);
   // None: each repository without a recipe offers Create and Upload; the guide is linked.
   await recipes().getByText('acme/web').waitFor();
-  assert.equal(await recipes().getByText('No recipe').count(),2);
+  // No build has read either repository yet: whether it has a recipe is unknown.
+  assert.equal(await recipes().getByText(/^Not checked yet/).count(),2);
   assert.ok((await recipes().getByRole('link',{name:/recipe guide/}).getAttribute('href')).endsWith('recipe-guide.md'));
   await shot('none');
   // Create recipe: a project recipe thread; the page shows who started it, from Studio.
@@ -111,7 +112,9 @@ try{
   const refusal=panel().getByRole('alert',{name:'Recipe check'});
   await refusal.getByText("This isn't a sandbox recipe yet.").waitFor();
   assert.match(await refusal.innerText(),/builds and runs your application/);
-  assert.match(await refusal.innerText(),/Line 3: Do not copy the whole repository/);
+  // The findings fold under the advice, in line order.
+  await refusal.getByText(/^Line by line/).click();
+  assert.match(await refusal.innerText(),/Line 1: Start the recipe[^]*Line 3: Do not copy the whole repository/);
   await panel().getByText('Add /etc/system/sandbox.verify.').waitFor();
   assert.equal(trialPosts.length,0,'no trial for a refused recipe');
   await shot('check-failed');
@@ -119,6 +122,9 @@ try{
   await recipes().getByRole('link',{name:'Open the recipe thread for acme/web'}).waitFor();
   assert.deepEqual({kind:starts.at(-1).kind,repositoryId:starts.at(-1).repositoryId,recipe:starts.at(-1).recipe},{kind:'convert',repositoryId:'11',recipe:production});
   assert.equal(await panel().count(),0);
+  // While a recipe thread works on a repository, no second one can start (it would open a second pull request).
+  assert.equal(await page.getByRole('button',{name:'Upload or paste a Dockerfile for acme/web'}).count(),0);
+  for(const thread of Object.values(fixtures['p-none'].threads))thread.state='completed';
   // A long paste in a short window: the textarea scrolls inside, and the button stays inside Settings and clickable.
   await page.setViewportSize({width:1280,height:420});
   await page.getByRole('button',{name:'Upload or paste a Dockerfile for acme/web'}).click();
@@ -193,7 +199,8 @@ try{
   assert.equal(await recipes().getByRole('button').count(),0);
   await recipes().getByRole('link',{name:'Open the recipe thread for acme/api'}).waitFor();
   await shot('guest-sees-thread');
-  // Dark and narrow.
+  // Dark and narrow, once the recipe threads above have finished.
+  for(const thread of Object.values(fixtures['p-none'].threads))thread.state='completed';
   await choose('None');
   await page.evaluate(()=>document.documentElement.classList.add('dark'));
   await page.getByRole('button',{name:'Upload or paste a Dockerfile for acme/web'}).click();

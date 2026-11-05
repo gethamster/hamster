@@ -43,6 +43,9 @@ await page.route('**/api/v1/organizations/org-1/projects/*/snapshots**',route=>{
   const parts=new URL(route.request().url()).pathname.split('/');
   const project=parts[parts.indexOf('projects')+1];
   const fixture=fixtures[project];
+  // The page reads the linked repositories with the listing; every fixture links one.
+  if(route.request().method()==='GET'&&parts.at(-1)==='repositories')
+    return reply(route,{repositories:[{provider:'github',repositoryId:'11',fullName:'acme/api',defaultBranch:'main',thread:null}]});
   if(route.request().method()==='GET'){gets[project]=(gets[project]||0)+1;
     return reply(route,{snapshots:fixture.records.map(r=>({projectId:project,...r})),runtimes:'runtimes' in fixture?fixture.runtimes:['standard'],permissions:{rebuild:fixture.rebuild}});}
   const input=route.request().postDataJSON();posts.push({project,...input});
@@ -82,7 +85,7 @@ try{
   // Failed: last good snapshot, scrollable log inside the block, no page-level horizontal scroll.
   await choose('Failed');
   await standard().getByText('Failed',{exact:true}).waitFor();
-  await standard().getByText('Threads use the last good snapshot. Fix the recipe on main or try again.').waitFor();
+  await standard().getByText('Threads use the last good snapshot. Fix the recipe on main, or rebuild to try again.').waitFor();
   const logBlock=page.getByRole('region',{name:'Build log, last lines'});
   assert.match(await logBlock.innerText(),/lockfile out of date/);
   assert.equal(await logBlock.evaluate(el=>el.scrollHeight>el.clientHeight&&getComputedStyle(el).overflowY==='auto'),true);
