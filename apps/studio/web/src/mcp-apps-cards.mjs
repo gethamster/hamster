@@ -435,6 +435,16 @@ export function pendingOperation(operation, outcome) {
   return outcome.retry && !outcome.calm ? operation : null;
 }
 
+/** An inline decision card re-reads itself at most this often when it scrolls back into view. */
+export const REREAD_ON_VIEW_MS = 30_000;
+
+/** Whether an inline card that just came into view re-reads itself: only after it was out of view (never on first
+ * mount), never while a decide is running or awaiting its retry (`settling`), and at most once per REREAD_ON_VIEW_MS
+ * since the last re-read (`last`, 0 before the first). */
+export function rereadOnView({ wasOut, settling, last, now }) {
+  return wasOut && !settling && now - last >= REREAD_ON_VIEW_MS;
+}
+
 /** An open_decisions row brought up to date with the decision the card re-read, so the list shows its new standing. */
 export function refreshedRow(row, card) {
   return card?.kind === "decision" && card.document.id === row.id ? { ...row, title: card.document.title, standing: card.document.standing } : row;

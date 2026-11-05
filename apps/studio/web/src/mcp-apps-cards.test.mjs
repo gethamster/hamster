@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import {
   captureActivity, captureContext, distinctStage, cardModel, decisionContext, documentUrl, elapsed, fence, isStudioUrl, keepPolling,
   cardMeta, captureStoppedContext, followUpResult, hostShowsTitle, isFullLayout, nextPollDelay, whyText, cardKind, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
-  rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard,
+  rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, REREAD_ON_VIEW_MS, rereadOnView,
 } from "./mcp-apps-cards.mjs";
 
 // decide_proposal's results as the server's `decided()` writes them; a server test keeps this file current.
@@ -293,6 +293,16 @@ test("a host error without Studio's JSON never reached Studio and can be retried
   const transient = { done: false, message: "Couldn't reach Studio. Try again.", retry: true, refresh: false };
   assert.deepEqual(decideOutcome({ isError: true, content: [{ type: "text", text: "Network error" }] }), transient);
   assert.deepEqual(decideOutcome({ isError: true }), transient);
+});
+
+test("an inline card re-reads on coming back into view only after leaving it, never mid-decide, at most every 30 s", () => {
+  const at = 1_000_000;
+  assert.equal(REREAD_ON_VIEW_MS, 30_000);
+  assert.equal(rereadOnView({ wasOut: false, settling: false, last: 0, now: at }), false, "first mount, in view: no re-read");
+  assert.equal(rereadOnView({ wasOut: true, settling: false, last: 0, now: at }), true, "back in view for the first time");
+  assert.equal(rereadOnView({ wasOut: true, settling: true, last: 0, now: at }), false, "a decide is running or awaits its retry");
+  assert.equal(rereadOnView({ wasOut: true, settling: false, last: at, now: at + REREAD_ON_VIEW_MS - 1 }), false, "throttled");
+  assert.equal(rereadOnView({ wasOut: true, settling: false, last: at, now: at + REREAD_ON_VIEW_MS }), true, "30 s after the last re-read");
 });
 
 test("a re-read lets the person decide again, or shows the decision someone already made", () => {
