@@ -53,15 +53,25 @@ would be refused. Warnings do not refuse a recipe.
   platform (`linux/arm64` locally, `linux/amd64` in release). Download tools for
   `uname -m`.
 - Never copy secrets (`.env*`, `.npmrc` with a token, keys, credentials) and never
-  pass one as `ARG` or `ENV`. The hosted builder holds no credential for private
-  sources: a private git dependency cannot be fetched there. (An operator build may
-  forward a GitHub token as the BuildKit secret `github_token`; use it only through
-  `RUN --mount=type=secret,id=github_token` and never write it to a file.)
+  pass one as `ARG` or `ENV`. The builder holds no credential for private sources.
+  Private GitHub git dependencies that `Cargo.lock` or `package-lock.json` pin
+  reach the build as the named build context `gitdeps`: Studio fetches each pinned
+  commit with the project's GitHub access and the builder mirrors it as a bare
+  repository at `gitdeps/github.com/<owner>/<name>`. Declare `FROM scratch AS gitdeps`
+  right after `ARG BASE` (it stays empty when nothing is mirrored), mount it only
+  in the step that fetches (`RUN --mount=type=bind,from=gitdeps,target=/gitdeps`)
+  and point git at it there (`git config --global
+  url.file:///gitdeps/github.com/.insteadOf https://github.com/`, with
+  `CARGO_NET_GIT_FETCH_WITH_CLI=true` for Cargo). The build log reports each
+  dependency as mirrored or not fetched. System's own recipe does this for Adam.
+  (An operator build may instead forward a GitHub token as the BuildKit secret
+  `github_token`; use it only through `RUN --mount=type=secret,id=github_token` and
+  never write it to a file.)
 
 - Read nothing but the repository, the recipe and earlier stages of the recipe: no
   `# syntax=` or `# escape=` parser directive, no `RUN --mount=type=cache` (the build
   daemon is shared), no SSH mount, no secret but `github_token`, no `COPY --from` or
-  bind mount `from=` an image, and no `ADD` of a URL or git remote (download in a
+  bind mount `from=` an image (an earlier stage, `gitdeps` included, is fine), and no `ADD` of a URL or git remote (download in a
   `RUN` step and verify a sha256 sum). Write each heredoc marker as its own word
   (`<<EOF`, `<<-EOF`, `<<'EOF'`) and close it.
 
