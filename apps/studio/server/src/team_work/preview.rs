@@ -312,8 +312,8 @@ pub(super) async fn authorized(
         .check(user.user_id, org, thread, "read")
         .await
         .map_err(|_| AppError::NotFound)?;
-    let conversation: Uuid = sqlx::query_scalar(
-        "SELECT conversation_id FROM team_work WHERE thread_id=$1 AND org_id=$2",
+    let (conversation, starter): (Uuid, Uuid) = sqlx::query_as(
+        "SELECT conversation_id,actor_id FROM team_work WHERE thread_id=$1 AND org_id=$2",
     )
     .bind(thread)
     .bind(org)
@@ -336,9 +336,10 @@ pub(super) async fn authorized(
     if !declared {
         return Err(AppError::NotFound);
     }
-    let conversation = conversations::load(state, user.user_id, conversation, "read")
-        .await
-        .map_err(|_| AppError::NotFound)?;
+    // The thread's transcript stays its starter's. The route to the thread's agent is
+    // loaded with the starter's still-current authority; the relayed request is signed
+    // for the member who opens the preview.
+    let conversation = conversations::load(state, starter, conversation, "read").await?;
     if conversation.minion.is_none() {
         return Err(AppError::NotFound);
     }

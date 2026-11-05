@@ -288,7 +288,9 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(routed.url, "http://127.0.0.1:18810/sandboxes/tm-contract/");
 
     // Previews: the current generation's agent declares a port; only thread readers open it.
-    let (gen1, _) = active(&state, b1).await?;
+    let (gen1, _) = active(&state, b1)
+        .await
+        .map_err(|error| anyhow::anyhow!("active binding: {error:?}"))?;
     let delivery = crate::intelligence::ExecutionContext {
         organization_id: org,
         actor_id: actor,
@@ -303,8 +305,9 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     };
     let declare =
         |port: i64, operation: &str| json!({"operationId":operation,"port":port,"name":"web"});
-    let opened =
-        super::super::preview::open(&state, &delivery, &gen1, &declare(3000, "p-1")).await?;
+    let opened = super::super::preview::open(&state, &delivery, &gen1, &declare(3000, "p-1"))
+        .await
+        .map_err(|error| anyhow::anyhow!("the agent declares a preview: {error:?}"))?;
     assert_eq!(opened["preview"]["active"], true);
     assert_eq!(
         opened["preview"]["path"],
@@ -334,7 +337,11 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         user_id: actor,
         session_id: Uuid::new_v4(),
     };
-    let opened = super::super::preview::authorized(&state, &owner, thread, 3000).await?;
+    let opened = super::super::preview::authorized(&state, &owner, thread, 3000)
+        .await
+        .map_err(|error| {
+            anyhow::anyhow!("the thread starter opens a declared preview: {error:?}")
+        })?;
     assert_eq!(opened.minion.as_ref().map(|route| route.binding), Some(b1));
     assert!(
         matches!(
