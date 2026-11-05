@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import {
   captureActivity, captureContext, distinctStage, cardModel, decisionContext, documentUrl, elapsed, fence, isStudioUrl, keepPolling,
   cardMeta, captureStoppedContext, followUpResult, hostShowsTitle, isFullLayout, nextPollDelay, whyText, cardKind, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
-  rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, briefing, decisionFacts, leadText, meaningLink, relationGroups, rowMeta,
+  rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
+  CARD_WORDS, decisionNote, inlineChips, inlineDataPoints, personChip, replacedBy,
 } from "./mcp-apps-cards.mjs";
 
 // decide_proposal's results as the server's `decided()` writes them; a server test keeps this file current.
@@ -88,7 +89,7 @@ test("show_decision drops frontmatter and turns links into chips with Studio URL
   assert.equal(card.document.rationale, "Teams asked.");
   assert.deepEqual(card.document.appliesTo, []);
   assert.deepEqual(cardModel("decision", ok({ document: { ...summary(DOC, "A", "accepted"), appliesTo: ["reports", " ", "exports"] } })).document.appliesTo, ["reports", "exports"]);
-  assert.deepEqual(card.links.map(link => [link.label, link.title]), [["Replaces", "Keep org checks"], ["Replaced by", "Newer rule"], ["References", "Notes"]]);
+  assert.deepEqual(card.links.map(link => [link.label, link.title]), [["Supersedes", "Keep org checks"], ["Superseded by", "Newer rule"], ["References", "Notes"]]);
   assert.equal(card.links[0].studioUrl, docUrl(OTHER));
   assert.deepEqual(card.links.map(link => [link.standing, decisionLabel(link)]), [["accepted", "Accepted guidance"], ["proposed", "Proposal"], ["reference", "Reference"]]);
 });
@@ -115,123 +116,103 @@ test("scope links show Depends on chips", () => {
 });
 
 const NOW = new Date("2026-11-05T12:00:00Z");
-const decided = (standing, extra = {}, appliesTo = ["clickhouse-events-ddl", "frankfurt-cutover"]) => cardModel("decision", ok({
-  document: { ...summary(DOC, "Freeze DDL", standing, { appliesTo }), content: "" },
+const AT = "2026-11-05T09:00:00Z";
+const decided = (standing, extra = {}, doc = {}) => cardModel("decision", ok({
+  document: { ...summary(DOC, "Freeze DDL", standing, { appliesTo: ["clickhouse-events-ddl", "frankfurt-cutover"] }), content: "", rationale: "One moving part at a time.", ...doc },
   ...extra,
 }));
-const said = parts => parts.map(part => part.text).join("");
-const receipt = (action, channel, rationale) => ({ receipts: [{ id: "r", action, actor: "Sarah Chen", at: "2026-11-05T09:00:00Z", channel, rationale }] });
+const receipt = (action, channel, rationale) => ({ receipts: [{ id: "r", action, actor: "Sarah Chen", at: AT, channel, rationale }] });
+const constrained = { outgoing: [{ rel: "constrained_by", document: summary(OTHER, "Rollback bar", "accepted") }, { rel: "references", document: summary(PROJECT, "Notes", "reference") }] };
 
-test("the briefing says who decided, when and where, in the receipt words, and quotes a rejecting or retiring person's note", () => {
-  const accepted = briefing(decided("accepted", receipt("accept", "studio", "Agreed.")), "en-US", NOW);
-  assert.equal(said(accepted), "Sarah Chen accepted this on Nov 5 in Studio. Applies to clickhouse-events-ddl and frankfurt-cutover.");
-  assert.deepEqual(accepted.filter(part => part.kind !== "text"), [
-    { kind: "actor", text: "Sarah Chen accepted this" }, { kind: "slug", text: "clickhouse-events-ddl" }, { kind: "slug", text: "frankfurt-cutover" },
-  ]);
-  assert.equal(said(briefing(decided("accepted", receipt("accept", "mcp-app", ""), []), "en-US", NOW)), "Sarah Chen accepted this on Nov 5 from a card in chat.");
-  assert.equal(said(briefing(decided("historical", receipt("reject", "studio", "Shard reads are what caused the July timeouts."), []), "en-US", NOW)),
-    "Sarah Chen rejected this on Nov 5 in Studio: “Shard reads are what caused the July timeouts.”");
-  assert.equal(said(briefing(decided("historical", receipt("retire", "system", "Office devices are gone."), []), "en-US", NOW)), "Sarah Chen retired this on Nov 5: “Office devices are gone.”");
-  assert.equal(said(briefing(decided("reference"), "en-US", NOW)), "Applies to clickhouse-events-ddl and frankfurt-cutover.");
+test("the person chip names who stands behind the document: the proposer, else the newest decision; none when superseded", () => {
+  assert.deepEqual(personChip(decided("proposed", { proposedBy: { actor: "Jordan Kim", at: AT } }), "en-US", NOW), { verb: "Proposed", actor: "Jordan Kim", date: "Nov 5", channel: "" });
+  assert.deepEqual(personChip(decided("accepted", receipt("accept", "mcp-app", "")), "en-US", NOW), { verb: "Accepted", actor: "Sarah Chen", date: "Nov 5", channel: "from a card in chat" });
+  assert.equal(personChip(decided("historical", receipt("reject", "studio", "")), "en-US", NOW).verb, "Rejected");
+  assert.equal(personChip(decided("historical", receipt("retire", "system", "")), "en-US", NOW).verb, "Retired");
+  assert.equal(personChip(decided("proposed")), null, "no proposer known");
+  const superseded = decided("historical", { ...receipt("accept", "studio", ""), links: { backlinks: [{ rel: "supersedes", document: summary(OTHER, "Per-tier cap", "accepted") }] } });
+  assert.equal(personChip(superseded), null);
+  assert.equal(CARD_WORDS.personName("Proposed", "Jordan Kim", "Nov 5"), "Proposed by Jordan Kim, Nov 5");
 });
 
-test("the briefing names two Applies to slugs, then how many more", () => {
-  const tags = count => said(briefing(decided("reference", {}, ["a", "b", "c", "d", "e"].slice(0, count))));
-  assert.equal(tags(1), "Applies to a.");
-  assert.equal(tags(2), "Applies to a and b.");
-  assert.equal(tags(3), "Applies to a, b and 1 more.");
-  assert.equal(tags(5), "Applies to a, b and 3 more.");
-  assert.equal(briefing(decided("reference", {}, ["a", "b", "c", "d", "e"])).filter(part => part.kind === "slug").length, 2);
+test("the one relation chip carries the meaning and folds in the rest as +N", () => {
+  const proposal = inlineChips(decided("proposed", { links: constrained }));
+  assert.deepEqual([proposal.link.label, proposal.link.title, proposal.more], ["Constrained by", "Rollback bar", 1]);
+  const supersedes = { outgoing: [...constrained.outgoing, { rel: "supersedes", document: summary(PROJECT, "Flat cap", "accepted") }] };
+  assert.equal(meaningLink(decided("proposed", { links: supersedes })).label, "Supersedes");
+  const superseded = decided("historical", { links: { backlinks: [{ rel: "constrained_by", document: summary(OTHER, "B", "accepted") }, { rel: "supersedes", document: summary(PROJECT, "Newer", "accepted") }] } });
+  assert.deepEqual([replacedBy(superseded).label, meaningLink(superseded).title], ["Superseded by", "Newer"]);
+  assert.equal(meaningLink(decided("accepted", { links: constrained })).label, "Constrained by", "else the first in link order");
+  // A newer document still awaiting a decision doesn't yet supersede anything.
+  assert.equal(replacedBy(decided("accepted", { links: { backlinks: [{ rel: "supersedes", document: summary(PROJECT, "Newer", "proposed") }] } })), null);
+  assert.deepEqual(inlineChips(decided("accepted")), { person: null, link: null, more: 0 });
+  assert.equal(CARD_WORDS.more(2), "+2");
+  assert.equal(CARD_WORDS.moreName(1), "1 more relation");
+  assert.equal(CARD_WORDS.moreName(3), "3 more relations");
 });
 
-test("a proposal's briefing says first who decides it, then who proposed it", () => {
-  const proposedBy = { actor: "Sarah Chen", at: "2026-11-05T09:00:00Z" };
-  const decidable = briefing(decided("proposed", { canDecide: true, proposedBy }, []), "en-US", NOW);
-  assert.deepEqual(decidable.slice(0, 1), [{ kind: "lead", text: "You decide this." }]);
-  assert.equal(said(decidable), "You decide this. Sarah Chen proposed it on Nov 5.");
-  assert.equal(said(briefing(decided("proposed", { proposedBy }, []), "en-US", NOW)), "Waiting for someone who can accept it. Sarah Chen proposed it on Nov 5.");
-  assert.equal(said(briefing(decided("proposed", { canDecide: true, proposedBy: { actor: "Sarah Chen" } }, ["a"]), "en-US", NOW)), "You decide this. Sarah Chen proposed it. Applies to a.");
+test("an inline card shows at most five data points in every state", () => {
+  const many = { outgoing: constrained.outgoing, backlinks: [{ rel: "constrained_by", document: summary(PROJECT, "C", "proposed") }] };
+  const states = {
+    proposal: decided("proposed", { canDecide: true, proposedBy: { actor: "Jordan Kim", at: AT }, links: many }),
+    accepted: decided("accepted", { ...receipt("accept", "studio", ""), links: many }),
+    rejected: decided("historical", { ...receipt("reject", "studio", "Shard reads caused the timeouts."), links: many }, { status: "rejected" }),
+    retired: decided("historical", { ...receipt("retire", "studio", ""), links: many }, { status: "retired" }),
+    superseded: decided("historical", { ...receipt("accept", "studio", ""), links: { backlinks: [...many.backlinks, { rel: "supersedes", document: summary(OTHER, "Newer", "accepted") }] } }, { status: "superseded" }),
+    bare: decided("reference", {}, { rationale: "" }),
+  };
+  assert.deepEqual(Object.fromEntries(Object.entries(states).map(([state, card]) => [state, inlineDataPoints(card)])),
+    { proposal: 5, accepted: 5, rejected: 5, retired: 5, superseded: 4, bare: 2 });
 });
 
-const related = (standing, links, extra = {}) => decided(standing, { links, ...extra });
-
-test("the inline card names what replaced the document once that holds, else what it replaces, else a proposal's constraint", () => {
-  const card = related("historical", {
-    outgoing: [{ rel: "references", document: summary(PROJECT, "Notes", "reference") }, { rel: "supersedes", document: summary(OTHER, "Older", "historical", { status: "superseded" }) }],
-    backlinks: [{ rel: "constrained_by", document: summary(OTHER, "B", "accepted") }, { rel: "constrained_by", document: summary(PROJECT, "C", "proposed") }, { rel: "supersedes", document: summary(PROJECT, "Newer", "accepted") }],
-  });
-  const named = meaningLink(card);
-  assert.deepEqual([named.label, named.title], ["Replaced by", "Newer"]);
-  assert.deepEqual(relationGroups(card.links, named).map(group => [group.key, group.label, group.links.map(link => link.title)]),
-    [["supersedes:outgoing", "Replaces", ["Older"]], ["constrained_by:backlink", "Constrains", ["B", "C"]], ["references:outgoing", "References", ["Notes"]]]);
-  assert.equal(relationGroups(card.links).length, 4);
-  assert.equal(decisionLabel(card.links.find(link => link.title === "Older")), "Superseded");
-  // A replacement still awaiting a decision doesn't yet replace anything.
-  assert.equal(meaningLink(related("accepted", { backlinks: [{ rel: "supersedes", document: summary(PROJECT, "Newer", "proposed") }] })), null);
-  const proposal = links => meaningLink(related("proposed", links))?.label ?? null;
-  assert.equal(proposal({ outgoing: [{ rel: "constrained_by", document: summary(OTHER, "Rollback bar", "accepted") }, { rel: "references", document: summary(PROJECT, "Notes", "reference") }] }), "Constrained by");
-  assert.equal(proposal({ outgoing: [{ rel: "constrained_by", document: summary(OTHER, "Rollback bar", "accepted") }, { rel: "supersedes", document: summary(PROJECT, "Flat cap", "accepted") }] }), "Replaces");
-  assert.equal(meaningLink(related("accepted", { outgoing: [{ rel: "constrained_by", document: summary(OTHER, "Rollback bar", "accepted") }] })), null);
+test("a rejecting or retiring person's note takes the reason line's place", () => {
+  assert.equal(decisionNote(decided("historical", receipt("reject", "studio", "Shard reads caused the timeouts."))), "Shard reads caused the timeouts.");
+  assert.equal(decisionNote(decided("historical", receipt("retire", "studio", "Office Wi-Fi hid it."))), "Office Wi-Fi hid it.");
+  assert.equal(decisionNote(decided("accepted", receipt("accept", "studio", "Agreed."))), "");
+  assert.equal(decisionNote(decided("historical", receipt("reject", "studio", ""))), "");
 });
 
 test("each link says which relation it is and from which side; its label is only its words", () => {
-  const card = related("accepted", {
+  const card = decided("accepted", { links: {
     outgoing: [{ rel: "constrained_by", document: summary(OTHER, "Rollback bar", "accepted") }, { rel: "has", document: summary(PROJECT, "Part", "reference") }],
     backlinks: [{ rel: "constrained_by", document: summary(PROJECT, "Cohort reads", "accepted") }],
-  });
+  } });
   assert.deepEqual(card.links.map(link => [link.rel, link.direction, link.label]),
     [["constrained_by", "outgoing", "Constrained by"], ["constrained_by", "backlink", "Constrains"]]);
+  assert.deepEqual(relationGroups(card.links).map(group => [group.key, group.label, group.links.length]),
+    [["constrained_by:outgoing", "Constrained by", 1], ["constrained_by:backlink", "Constrains", 1]]);
 });
 
-test("fullscreen facts: who stands behind it (or what replaced it), Applies to, and the related count", () => {
-  const card = related("accepted", { outgoing: [{ rel: "references", document: summary(OTHER, "Notes", "reference") }], backlinks: [{ rel: "references", document: summary(OTHER, "Notes", "reference") }] }, receipt("accept", "studio", ""));
-  // Notes both references and is referenced by this document: one related document, two relations.
-  assert.deepEqual(decisionFacts(card, "en-US", NOW), [
-    { kind: "who", label: "Accepted", text: "Sarah Chen · Nov 5 · in Studio" },
-    { kind: "tags", label: "Applies to", tags: ["clickhouse-events-ddl", "frankfurt-cutover"] },
-    { kind: "count", label: "Related", count: 1 },
-  ]);
-  const proposed = decisionFacts(decided("proposed", { proposedBy: { actor: "Jordan Kim", at: "2026-11-05T09:00:00Z" } }, []), "en-US", NOW);
-  assert.deepEqual(proposed, [{ kind: "who", label: "Proposed", text: "Jordan Kim · Nov 5" }]);
-  assert.equal(decisionFacts(decided("historical", receipt("retire", "mcp-app", "Gone."), []), "en-US", NOW)[0].text, "Sarah Chen · Nov 5 · from a card in chat");
-  const superseded = decisionFacts(related("historical", { backlinks: [{ rel: "supersedes", document: summary(OTHER, "Per-tier cap", "accepted") }] }, receipt("accept", "studio", "")), "en-US", NOW);
-  assert.deepEqual([superseded[0].kind, superseded[0].label, superseded[0].link.title], ["link", "Replaced by", "Per-tier cap"]);
+test("fullscreen facts: who stands behind it (or what superseded it), Applies to, and how many documents it relates to", () => {
+  const card = decided("accepted", { ...receipt("accept", "mcp-app", ""), links: { outgoing: [{ rel: "references", document: summary(OTHER, "Notes", "reference") }], backlinks: [{ rel: "references", document: summary(OTHER, "Notes", "reference") }] } });
+  const facts = decisionFacts(card, "en-US", NOW);
+  assert.deepEqual(facts.map(fact => [fact.kind, fact.label]), [["person", "Accepted"], ["tags", "Applies to"], ["count", "Related"]]);
+  assert.equal(facts[2].count, 1, "one document, two relations");
+  assert.equal(CARD_WORDS.relatedCount(1), "1 document");
+  assert.equal(CARD_WORDS.relatedCount(3), "3 documents");
+  const superseded = decisionFacts(decided("historical", { ...receipt("accept", "studio", ""), links: { backlinks: [{ rel: "supersedes", document: summary(OTHER, "Per-tier cap", "accepted") }] } }), "en-US", NOW);
+  assert.deepEqual([superseded[0].kind, superseded[0].label, superseded[0].link.title], ["link", "Superseded by", "Per-tier cap"]);
+  assert.deepEqual(decisionFacts(decided("proposed", { proposedBy: { actor: "Jordan Kim", at: AT } }, { appliesTo: [] }), "en-US", NOW).map(fact => fact.label), ["Proposed"]);
 });
 
-test("a proposal's list row is flagged for the person's decision only when they can decide here, else names its proposer", () => {
+test("a list row names who proposed it, or that it needs the person's decision where they can decide; others say why they hold", () => {
   const rows = [
-    summary(DOC, "Hold at 25%", "proposed", { rationale: "Clean since Sep 22.", proposedBy: { actor: "Jordan Kim", at: "2026-11-05T09:00:00Z" } }),
+    summary(DOC, "Hold at 25%", "proposed", { rationale: "Clean since Sep 22.", proposedBy: { actor: "Jordan Kim", at: AT } }),
     summary(OTHER, "Slack alerts", "proposed", { type: "Scope" }),
-    summary(PROJECT, "Freeze DDL", "accepted", { rationale: "Pending ALTERs re-ran.\nMore." }),
+    summary(PROJECT, "Freeze DDL", "accepted", { type: "Scope", rationale: "Pending ALTERs re-ran.\nMore." }),
   ];
   const decider = decisionsCard({ decisions: rows, canDecide: true });
-  assert.equal(decider.canDecide, true);
-  assert.deepEqual(decider.decisions.map(row => rowMeta(row, decider.canDecide)), [
-    { forYou: true, text: "Jordan Kim · for your decision" },
-    { forYou: true, text: "For your decision" },
-    { forYou: false, text: "Pending ALTERs re-ran." },
+  assert.deepEqual(decider.decisions.map(row => rowMeta(row, true, "en-US", NOW)), [
+    { text: "Needs your decision · Jordan Kim", name: "Needs your decision, proposed by Jordan Kim", person: null },
+    { text: "Needs your decision", name: "Needs your decision", person: null },
+    { text: "Scope · Pending ALTERs re-ran.", name: "Scope · Pending ALTERs re-ran.", person: null },
   ]);
-  const reader = decisionsCard({ decisions: rows });
-  assert.equal(reader.canDecide, false);
-  assert.deepEqual(reader.decisions.map(row => rowMeta(row, reader.canDecide)), [
-    { forYou: false, text: "Proposed by Jordan Kim" },
-    { forYou: false, text: "Proposal" },
-    { forYou: false, text: "Pending ALTERs re-ran." },
+  assert.deepEqual(decider.decisions.slice(0, 2).map(row => rowMeta(row, false, "en-US", NOW)), [
+    { text: "Jordan Kim · Nov 5", name: "Proposed by Jordan Kim, Nov 5", person: { actor: "Jordan Kim", at: AT } },
+    { text: "", name: "", person: null },
   ]);
-  assert.equal(decider.decisions[2].proposedBy, null);
-  const accepted = decided("accepted", { revision: "r2" });
-  assert.equal(refreshedRow({ ...decider.decisions[0], id: DOC }, accepted).proposedBy, null);
-});
-
-test("a card leads with the rationale, else a scope's first requirement, else the first paragraph", () => {
-  const lead = (rationale, content) => leadText(cardModel("decision", ok({ document: { ...summary(DOC, "Slack alerts", "proposed"), rationale, content } })).document);
-  const scope = "---\ntype: Scope\n---\n# Slack alerts\n\nOwner: Sarah Chen.\n\n## Requirements\n\n1. An admin picks one channel.\n2. One message per insight.\n";
-  assert.equal(lead("Customers asked.", scope), "Customers asked.");
-  assert.equal(lead("", scope), "An admin picks one channel.");
-  assert.equal(lead("", "# Slack alerts\n\nOwner: Sarah Chen.\n"), "Owner: Sarah Chen.");
-  assert.equal(lead("", ""), "");
-  // An empty Requirements section leads with the document's first paragraph, not the next section's line.
-  assert.equal(lead("", "# Slack alerts\n\nOwner: Sarah Chen.\n\n## Requirements\n\n## Acceptance criteria\n\n- Tests cover it.\n"), "Owner: Sarah Chen.");
+  assert.equal(decisionsCard({ decisions: rows }).canDecide, false);
+  assert.equal(refreshedRow({ ...decider.decisions[0], id: DOC }, decided("accepted")).proposedBy, null);
 });
 
 test("refusals become the error card, with the decision and unavailable copy", () => {
@@ -401,13 +382,13 @@ test("decideOutcome says what happened in the card's own words, retries what Stu
   for (const refused of [forbidden, conflict, not_found, invalid_input]) assert.equal(refused.isError, false, "Studio returns a refusal as an outcome");
   assert.equal(unavailable.isError, true, "a server fault stays an error");
   assert.deepEqual(decideOutcome(accepted, studio), { done: true, message: "", retry: false, refresh: false });
-  assert.deepEqual(decideOutcome(forbidden, studio), { done: false, message: "You need approve permission on this project to decide.", retry: false, refresh: false, studioUrl: studio });
-  assert.deepEqual(decideOutcome(conflict, studio), { done: false, message: "It was already decided or changed.", retry: false, refresh: true, studioUrl: studio });
-  assert.deepEqual(decideOutcome(not_found, studio), { done: false, message: "It was already decided or changed.", retry: false, refresh: true, studioUrl: studio });
+  assert.deepEqual(decideOutcome(forbidden, studio), { done: false, message: "You need approve permission to decide.", retry: false, refresh: false, studioUrl: studio });
+  assert.deepEqual(decideOutcome(conflict, studio), { done: false, message: "Already decided or changed.", retry: false, refresh: true, studioUrl: studio });
+  assert.deepEqual(decideOutcome(not_found, studio), { done: false, message: "Already decided or changed.", retry: false, refresh: true, studioUrl: studio });
   assert.deepEqual(decideOutcome(unavailable, studio), { done: false, message: "Nothing was decided. Try again.", retry: true, refresh: false });
   assert.deepEqual(decideOutcome(invalid_input, studio), { done: false, message: "Studio couldn't record that. Decide in Studio.", retry: false, refresh: false, studioUrl: studio });
   for (const refused of [forbidden, conflict, not_found, unavailable, invalid_input]) assert.ok(!decideOutcome(refused, studio).message.includes("https://"), "the card shows no raw URL");
-  assert.deepEqual(decideOutcome(hostRefused(), studio), { done: false, message: "This host couldn't run that here. Decide in Studio.", retry: false, refresh: true, studioUrl: studio, host: true });
+  assert.deepEqual(decideOutcome(hostRefused(), studio), { done: false, message: "This chat couldn't run that. Decide in Studio.", retry: false, refresh: true, studioUrl: studio, host: true });
 });
 
 test("a host error without Studio's JSON never reached Studio and can be retried", () => {
@@ -420,7 +401,7 @@ test("a re-read lets the person decide again, or shows the decision someone alre
   const { conflict, not_found } = DECIDED;
   const reread = (standing, canDecide) => cardModel("decision", ok({ document: summary(DOC, "Retry once", standing), revision: "r2", canDecide }));
   const refused = decideOutcome(conflict);
-  assert.deepEqual(rereadOutcome(refused, reread("proposed", true)), { done: false, message: "This changed since the card loaded. Review it and decide again.", retry: true, refresh: false, calm: true });
+  assert.deepEqual(rereadOutcome(refused, reread("proposed", true)), { done: false, message: "This proposal changed. Review it and decide again.", retry: true, refresh: false, calm: true });
   assert.equal(pendingOperation({ action: "accept", id: "op" }, rereadOutcome(refused, reread("proposed", true))), null, "deciding again at the new revision is a new operation");
   for (const standing of ["accepted", "rejected", "historical"]) assert.deepEqual(rereadOutcome(refused, reread(standing, false)), { done: true, message: "", retry: false, refresh: false });
   assert.equal(rereadOutcome(refused, reread("proposed", false)), refused, "a proposal this person can no longer decide keeps the refusal");
@@ -443,7 +424,7 @@ test("a host that rejects the call is no verdict: the re-read decides what the c
   const reread = (standing, canDecide) => cardModel("decision", ok({ document: summary(DOC, "Retry once", standing), revision: "r1", canDecide }));
   const refused = decideOutcome(hostRefused(), studio);
   assert.deepEqual(rereadOutcome(refused, reread("accepted", false)), { done: true, message: "", retry: false, refresh: false }, "it landed after all");
-  assert.deepEqual(rereadOutcome(refused, reread("proposed", true)), { done: false, message: "Couldn't complete that. Try again.", retry: true, refresh: false });
+  assert.deepEqual(rereadOutcome(refused, reread("proposed", true)), { done: false, message: "Nothing was decided. Try again.", retry: true, refresh: false });
   assert.equal(rereadOutcome(refused, reread("proposed", false)), refused, "no longer decidable here: decide in Studio");
   assert.deepEqual(rereadOutcome(refused, cardModel("decision", hostRefused())), { done: false, message: "Couldn't reach Studio. Try again, or decide in Studio.", retry: true, refresh: false, studioUrl: studio }, "the re-read failed too: retry, with Studio linked");
   assert.equal(pendingOperation({ action: "accept", id: "op" }, rereadOutcome(refused, cardModel("decision", hostRefused()))).id, "op", "the retry replays the same operation");

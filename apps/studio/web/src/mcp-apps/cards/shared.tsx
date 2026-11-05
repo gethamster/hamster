@@ -5,6 +5,7 @@ import { EmptyList } from "@/components/EmptyList";
 import { ListRow } from "@/components/ListRow";
 import { StatusPill } from "@/components/StatusPill";
 import { standingLabel } from "../../knowledge.mjs";
+import { PersonAvatar } from "@/components/PersonAvatar";
 import { INLINE_ROWS, MORE_ROWS, rowMeta, type ActionOutcome, type DecisionRow, type ErrorCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 
@@ -35,26 +36,32 @@ export function studioLabel(standing: string, decidable = false) {
 }
 
 /** One card action at a time, such as answering a question or deciding a proposal. `run(key, send)` marks the action
- * `key` busy and locks the others; a failure says why on its own row (`notice`), linking Studio when it may be retried
- * and names it; when retrying can't help the actions stay locked and `exit` is the Studio page to act on instead. A calm outcome is a notice, not an error. */
-export function useCardAction(progress: string) {
+ * `key` busy and locks the others; a screen reader hears `progress` while it runs (one word for every action, or one
+ * per `key`) and `done(key)` once it landed. A failure says why on its own row (`notice`), linking Studio when it may
+ * be retried and names it; when retrying can't help the actions stay locked and `exit` is the Studio page to act on
+ * instead. A calm outcome is a notice, not an error. */
+export function useCardAction(progress: string | ((key: string) => string), done?: (key: string) => string) {
   const [busy, setBusy] = useState<string | null>(null);
   const [failure, setFailure] = useState<ActionOutcome | null>(null);
+  const [landed, setLanded] = useState("");
   const run = async (key: string, send: () => Promise<ActionOutcome>) => {
     if (busy) return;
     setBusy(key);
     setFailure(null);
+    setLanded("");
     const outcome = await send();
     setBusy(null);
     if (!outcome.done) setFailure(outcome);
+    else if (done) setLanded(done(key));
   };
   const locked = busy !== null || (failure !== null && !failure.retry);
   const exit = failure && !failure.retry ? failure.studioUrl ?? "" : "";
+  const status = busy ? typeof progress === "string" ? progress : progress(busy) : landed;
   const notice = <>
     {failure && <p className="mcp-apps-prose" role={failure.calm ? "status" : "alert"}>
       {failure.retry && failure.studioUrl ? <a href={failure.studioUrl} className="mcp-apps-title-link" onClick={event => { event.preventDefault(); void bridge.open(failure.studioUrl!); }}>{failure.message}</a> : failure.message}
     </p>}
-    <p className="sr-only" role="status">{busy ? progress : ""}</p>
+    <p className="sr-only" role="status">{status}</p>
   </>;
   return { run, busy, locked, exit, notice };
 }
@@ -83,9 +90,16 @@ export function Heading({ title, pill, as: Tag = "h2", href, trailing }: { title
   return <div className="mcp-apps-heading-row">{heading}<div className="mcp-apps-heading-end">{trailing}</div></div>;
 }
 
-/** A labelled reference to another document: a link to it in Studio when it has a page there, else plain text. */
-export function Chip({ label, title, href }: { label: string; title: string; href?: string }) {
-  const content = <><span className="mcp-apps-chip-label">{label}</span><span className="mcp-apps-chip-title" dir="auto">{title}</span></>;
+/** A labelled reference to another document: a link to it in Studio when it has a page there (`href`), a button
+ * (`onClick`, spoken as `name`) when it opens something else, else plain text. `more` is a trailing count of the
+ * other relations it folds in ("+2"). */
+export function Chip({ label, title, href, onClick, more, name }: { label: string; title: string; href?: string; onClick?: () => void; more?: string; name?: string }) {
+  const content = <>
+    <span className="mcp-apps-chip-label">{label}</span>
+    <span className="mcp-apps-chip-title" dir="auto">{title}</span>
+    {more && <span className="mcp-apps-chip-more">{more}</span>}
+  </>;
+  if (onClick) return <button type="button" className="mcp-apps-chip" aria-label={name} onClick={onClick}>{content}</button>;
   return href
     ? <a href={href} className="mcp-apps-chip" onClick={event => { event.preventDefault(); void bridge.open(href); }}>{content}</a>
     : <span className="mcp-apps-chip">{content}</span>;
@@ -114,16 +128,17 @@ export function standingIcon(standing: string) {
   return STANDING_ICONS[standing] ?? <FileText size={16} />;
 }
 
-/** A list row: the title, then for a proposal "● For your decision" when the person decides here (`canDecide`, the
- * list's) or who proposed it, and for any other row why it holds in up to two lines; its standing on the right. */
+/** A list row: the title, then a proposal's "Needs your decision · Jordan Kim" when the person can decide here
+ * (`canDecide`, the list's) or its proposer and date, and for any other row its type and why it holds; its standing
+ * on the right. */
 export function DecisionListRow({ decision, canDecide, onOpen }: { decision: DecisionRow; canDecide: boolean; onOpen?: (decision: DecisionRow) => void }) {
-  const meta = rowMeta(decision, canDecide);
+  const meta = rowMeta(decision, canDecide, bridge.locale());
   return <ListRow
     icon={standingIcon(decision.standing)}
     title={decision.title}
-    subtitle={meta.forYou ? <span className="mcp-apps-for-you">{meta.text}</span> : meta.text}
-    subtitleTitle={meta.text || undefined}
-    subtitleLines={decision.standing === "proposed" ? 1 : 2}
+    subtitle={meta.text || undefined}
+    subtitleName={meta.name !== meta.text ? meta.name : undefined}
+    subtitleLead={meta.person && <PersonAvatar name={meta.person.actor} className="mcp-apps-avatar" />}
     trailing={<StatusPill>{standingLabel(decision.standing)}</StatusPill>}
     onClick={() => onOpen ? onOpen(decision) : void bridge.open(decision.studioUrl)}
   />;
@@ -162,7 +177,12 @@ export function useRowLimit(count: number, showAll = false) {
   return { limit, action };
 }
 
-export function Skeleton({ lines = 2 }: { lines?: number }) {
+/** A loading card's placeholder, shaped like what loads: `lines` bars, or a decision card's title bar, pill, two
+ * reason lines and chip row (`shape="decision"`). */
+export function Skeleton({ lines = 2, shape }: { lines?: number; shape?: "decision" }) {
+  if (shape === "decision") return <div className="mcp-apps-skeleton" data-shape="decision" aria-hidden>
+    <span data-part="title" /><span data-part="pill" /><span /><span data-part="short" /><span data-part="chips"><span /><span /></span>
+  </div>;
   return <div className="mcp-apps-skeleton" aria-hidden>
     {Array.from({ length: lines }, (_, index) => <span key={index} />)}
   </div>;

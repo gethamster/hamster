@@ -21,6 +21,7 @@ import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { build } from 'vite';
+import { CARD_WORDS } from '../src/mcp-apps-cards.mjs';
 
 const origin = process.env.STUDIO_PUBLIC_ORIGIN?.replace(/\/+$/, '');
 const email = process.env.STUDIO_LOGIN_EMAIL;
@@ -436,6 +437,25 @@ async function openView(page, query) {
   return frame;
 }
 
+/** At a text zoom: the card's pieces (title, pill, Expand, lines, chips and what's inside them, buttons) that overlap
+ * each other; the ones whose text is cut off sideways (a line clamped on purpose ends in an ellipsis and isn't clipped
+ * sideways); and text squeezed narrower than two of its letters, which then breaks letter by letter. */
+function collisions() {
+  const label = element => `${element.tagName.toLowerCase()} "${(element.textContent ?? '').trim().slice(0, 30)}"`;
+  const pieces = [...document.querySelectorAll('.mcp-apps-title, .status-pill, .mcp-apps-heading-end button, .mcp-apps-card > p, .mcp-apps-chip, .mcp-apps-chip > :not(.sr-only), [data-actions] button')]
+    .filter(element => element.getClientRects().length);
+  const overlaps = [];
+  for (const [index, a] of pieces.entries()) for (const b of pieces.slice(index + 1)) {
+    if (a.contains(b) || b.contains(a)) continue;
+    const r = a.getBoundingClientRect(), q = b.getBoundingClientRect();
+    if (Math.min(r.right, q.right) - Math.max(r.left, q.left) > 1 && Math.min(r.bottom, q.bottom) - Math.max(r.top, q.top) > 1) overlaps.push(`${label(a)} × ${label(b)}`);
+  }
+  const clipped = pieces.filter(element => element.scrollWidth > element.clientWidth + 1 && getComputedStyle(element).overflowX !== 'visible').map(label);
+  const squeezed = pieces.filter(element => (element.textContent ?? '').trim().length > 2
+    && element.getBoundingClientRect().width < 2 * parseFloat(getComputedStyle(element).fontSize)).map(label);
+  return { overlaps, clipped, squeezed };
+}
+
 /** Layout facts measured inside the view document. The host's fullscreen control sits in the heading, apart from the actions. */
 function measure({ clearance }) {
   const visible = element => {
@@ -522,8 +542,16 @@ async function runCell(browser, cell) {
     if (cell.result) query.set('result', cell.result);
     const frame = await openView(page, query);
     if (cell.waitFor) await frame.getByText(cell.waitFor, { exact: false }).first().waitFor({ timeout: 120_000 });
+    // Text zoom (OpenAI's 200% check): every size is in rem, so doubling the root font size doubles all text.
+    if (cell.zoom) await frame.evaluate(zoom => { document.documentElement.style.fontSize = `${zoom * 100}%`; }, cell.zoom);
     await page.waitForTimeout(400);
     const facts = await frame.evaluate(measure, { clearance: FULLSCREEN_CLEARANCE });
+    if (cell.zoom) {
+      const zoomed = await frame.evaluate(collisions);
+      check(!zoomed.overlaps.length, `overlap at ${cell.zoom * 100}% text: ${zoomed.overlaps.join(', ')}`);
+      check(!zoomed.clipped.length, `clipped at ${cell.zoom * 100}% text: ${zoomed.clipped.join(', ')}`);
+      check(!zoomed.squeezed.length, `squeezed at ${cell.zoom * 100}% text: ${zoomed.squeezed.join(', ')}`);
+    }
     check(!facts.overflowX, 'horizontal overflow');
     check(!facts.smallText.length, `text under 12px: ${facts.smallText.join(', ')}`);
     check(!facts.smallTargets.length, `tap targets under 24px: ${facts.smallTargets.join(', ')}`);
@@ -600,13 +628,16 @@ function cells({ threadId, haveWorking, live }) {
     ] },
     // The longest title, an accepted decision four documents are constrained by.
     { variant: 'decision', kind: 'decision', tool: 'show_decision', args: { document_id: doc('01') }, states: [
-      { state: 'inline', expectText: /Freeze ClickHouse events table DDL/, expand: 'Expand' },
+      { state: 'inline', expectText: /Freeze ClickHouse events table DDL[\s\S]*Accepted by/, expand: 'Expand' },
+      // OpenAI's text-resize check: at 200% text nothing overlaps, clips or scrolls sideways.
+      { state: 'zoom-200', zoom: 2, widths: ['desktop', 'narrow'], expectText: /Freeze ClickHouse events table DDL/ },
       { state: 'fullscreen', mode: 'fullscreen', expectText: /Owner: Marcus Rodriguez/ },
       { state: 'error', args: { document_id: random }, expectText: /isn't in this project/ },
     ] },
     // ≤ 2 primary actions: a decidable proposal spends them on Accept and Reject; Expand is apart.
     { variant: 'proposal', kind: 'decision', tool: 'show_decision', args: { document_id: doc('21') }, states: [
-      { state: 'inline', expectText: /Hold EU-Frankfurt at the 25% step/, expand: 'Expand', actions: ['Accept', 'Reject'] },
+      { state: 'inline', expectText: /Hold EU-Frankfurt at the 25% step[\s\S]*Proposed by\s+\S[\s\S]*?,\s*\w{3} \d/, expand: 'Expand', actions: ['Accept', 'Reject'] },
+      { state: 'zoom-200', zoom: 2, widths: ['desktop', 'narrow'], expectText: /Hold EU-Frankfurt at the 25% step/ },
       { state: 'fullscreen', mode: 'fullscreen', expectText: /What it costs/, actions: ['Accept', 'Reject'] },
     ] },
     // A proposed scope through the decision card's layout.
@@ -616,18 +647,18 @@ function cells({ threadId, haveWorking, live }) {
       // A panel taller than the record: the rows keep their spacing, and the free space stays below them.
       { state: 'fullscreen-tall', mode: 'fullscreen', widths: ['tall'], expectText: /Acceptance criteria/ },
     ] },
-    // A decision the per-tier cap superseded: its pill says so, and its "Replaced by" chip names what holds now.
+    // A decision the per-tier cap superseded: its pill says so, and its "Superseded by" chip names what holds now.
     { variant: 'superseded', kind: 'decision', tool: 'show_decision', args: { document_id: doc('15') }, states: [
-      { state: 'inline', expectText: /Superseded[\s\S]*Replaced by/ },
+      { state: 'inline', expectText: /Superseded[\s\S]*Superseded by/ },
       { state: 'fullscreen', mode: 'fullscreen', expectText: /Per-tier cap on explainer spend/ },
     ] },
     // A proposal the team rejected, and a method it stopped using: each pill, then the sentence naming who did it.
     { variant: 'rejected', kind: 'decision', tool: 'show_decision', args: { document_id: doc('14') }, states: [
-      { state: 'inline', expectText: /Rejected[\s\S]*rejected this on/ },
+      { state: 'inline', expectText: /Rejected[\s\S]*Note:\s*Shard reads are what caused the July timeouts[\s\S]*Rejected by/ },
       { state: 'fullscreen', mode: 'fullscreen', expectText: /Shard reads are what caused the July timeouts/ },
     ] },
     { variant: 'retired', kind: 'decision', tool: 'show_decision', args: { document_id: doc('24') }, states: [
-      { state: 'inline', expectText: /Retired[\s\S]*retired this on/ },
+      { state: 'inline', expectText: /Retired[\s\S]*Retired by/ },
     ] },
     { variant: 'capture', kind: 'capture', tool: 'capture', args: {}, states: [
       ...(haveWorking ? [{ state: 'working', result: 'capture-working', expectText: /drafting/i }] : []),
@@ -709,7 +740,7 @@ async function acceptFromCard(browser, token) {
   return id;
 }
 
-const CHANGED = 'This changed since the card loaded. Review it and decide again.';
+const CHANGED = CARD_WORDS.changed;
 
 /** Two proposals' cards are open in one chat. Accepting the first moves the project's revision, so the second card's
  * first Accept is refused as stale: it says so calmly, keeps Accept and Reject usable, and accepts on the next click. */
@@ -740,7 +771,7 @@ async function hostRejectsDecide(browser, token) {
     const frame = await openDecision(page, id, { reject: 'decide_proposal' });
     const accept = acceptButton(frame);
     await accept.click({ timeout: 10_000 });
-    await frame.getByText("Couldn't complete that. Try again.", { exact: true }).waitFor({ timeout: 30_000 });
+    await frame.getByText(CARD_WORDS.nothingDecided, { exact: true }).waitFor({ timeout: 30_000 });
     assert.equal(await accept.getAttribute('aria-disabled'), null, 'Accept stays usable: the host refusal was no verdict.');
     assert.equal(await frame.getByText('Decide in Studio', { exact: false }).count(), 0, 'A retryable host refusal does not send the person to Studio.');
   });
@@ -757,7 +788,7 @@ async function outageThenRetry(browser, token) {
     const frame = await openDecision(page, id, { rejectOnce: 'decide_proposal,show_decision' });
     const accept = acceptButton(frame);
     await accept.click({ timeout: 10_000 });
-    await frame.getByText("Couldn't reach Studio. Try again, or decide in Studio.", { exact: true }).waitFor({ timeout: 30_000 });
+    await frame.getByText(CARD_WORDS.unreachableOrStudio, { exact: true }).waitFor({ timeout: 30_000 });
     assert.equal(await accept.getAttribute('aria-disabled'), null, 'Accept stays usable after a transient fault.');
     await accept.click({ timeout: 10_000 });
     await frame.getByText('Accepted guidance', { exact: true }).first().waitFor({ timeout: 30_000 });
@@ -766,9 +797,9 @@ async function outageThenRetry(browser, token) {
   return id;
 }
 
-/** A decidable proposal's inline card on a touch screen: its buttons (Accept, Reject and one per relation kind) are at
- * least 44 px tall, its relation chip's tap area is at least 44 px tall, its Applies to slugs are text rather than
- * targets, and its title link keeps the heading at the height it has under a mouse. */
+/** A decidable proposal's inline card on a touch screen: its buttons (Accept, Reject, Expand and a relation chip that
+ * folds in "+N") are at least 44 px tall, every relation chip's tap area is at least 44 px tall, the person chip is no
+ * target, and its title link keeps the heading at the height it has under a mouse. */
 async function touchTargets(browser) {
   const measureCard = async options => {
     let facts;
@@ -792,11 +823,9 @@ async function touchTargets(browser) {
           titleLink: Boolean(document.querySelector('.mcp-apps-heading a[href]')),
           buttons: [...document.querySelectorAll('button')].filter(button => button.getClientRects().length)
             .map(button => ({ label: (button.textContent ?? '').trim(), height: button.getBoundingClientRect().height })),
-          relations: [...document.querySelectorAll('.mcp-apps-relations button')]
-            .map(button => ({ label: (button.textContent ?? '').trim(), height: button.getBoundingClientRect().height })),
-          chips: [...document.querySelectorAll('a.mcp-apps-chip')].map(chip => ({ label: (chip.textContent ?? '').trim(), height: tapHeight(chip) })),
-          slugs: document.querySelectorAll('.mcp-apps-briefing-slug').length,
-          slugTargets: document.querySelectorAll(':is(a, button) .mcp-apps-briefing-slug').length,
+          chips: [...document.querySelectorAll(':is(a, button).mcp-apps-chip')].map(chip => ({ label: (chip.textContent ?? '').trim(), height: tapHeight(chip) })),
+          people: document.querySelectorAll('.mcp-apps-person').length,
+          personTargets: document.querySelectorAll(':is(a, button).mcp-apps-person, .mcp-apps-person :is(a, button)').length,
         };
       });
     }, { viewport: VIEWPORTS.inline.phone, ...options });
@@ -810,13 +839,11 @@ async function touchTargets(browser) {
   assert.ok(coarse.titleLink, 'A decidable card links its title to Studio.');
   const small = coarse.buttons.filter(button => button.height < 44);
   assert.deepEqual(small, [], 'Touch buttons are at least 44 px tall.');
-  assert.ok(coarse.relations.length > 0, 'The proposal shows a relation count button.');
-  assert.deepEqual(coarse.relations.filter(button => button.height < 44), [], 'Relation count buttons are at least 44 px tall on touch.');
   assert.ok(coarse.chips.length > 0, 'The proposal names what constrains it as a chip.');
-  assert.deepEqual(coarse.chips.filter(chip => chip.height < 44), [], "The relation chip's tap area is at least 44 px tall on touch.");
-  assert.ok(coarse.slugs > 0 && coarse.slugTargets === 0, 'Applies to slugs are text in the sentence, not tap targets.');
+  assert.deepEqual(coarse.chips.filter(chip => chip.height < 44), [], "Every relation chip's tap area is at least 44 px tall on touch.");
+  assert.ok(coarse.people === 1 && coarse.personTargets === 0, 'The person chip is shown, and is no tap target.');
   assert.equal(coarse.heading, fine.heading, 'The title link leaves the heading height unchanged on touch.');
-  return { heading: coarse.heading, buttons: coarse.buttons.length, relations: coarse.relations, chips: coarse.chips };
+  return { heading: coarse.heading, buttons: coarse.buttons, chips: coarse.chips };
 }
 
 // ---------- Run ----------

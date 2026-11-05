@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Check, createLucideIcon, FileCheck2, History, Link, Users } from "lucide-react";
 import { MarkdownView } from "./MarkdownView";
 import { splitFrontmatter } from "./markdown.mjs";
-import { receiptSentence, relationLabel } from "./knowledge.mjs";
+import { receiptSentence } from "./knowledge.mjs";
 import { DocumentToolbar } from "./components/DocumentToolbar";
 import { InlineDocumentField } from "./components/InlineDocumentField";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -66,8 +66,8 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
       {view.receipts.length > 0 && <ol className="document-activity">{view.receipts.map(receipt => <li key={receipt.id}><FileCheck2 size={16} aria-hidden="true" /><div><strong>{receipt.actor}</strong><span>{receiptSentence(receipt)}</span><time dateTime={receipt.at}>{new Date(receipt.at).toLocaleString()}</time>{receipt.rationale && <p>{receipt.rationale}</p>}</div></li>)}</ol>}
     </>}
     {section === "links" && <><PanelContentHeader title="Links" /><ul className="knowledge-links">
-      {view.links.outgoing.map(link => <li key={`out-${link.rel}-${link.document.id}`}><Button variant="ghost" onClick={() => open(link.document.id)}>{link.document.title || link.document.path}</Button><span>{relationLabel(link.rel, "outgoing") || link.rel}</span></li>)}
-      {view.links.backlinks.map(link => <li key={`in-${link.rel}-${link.document.id}`}><Button variant="ghost" onClick={() => open(link.document.id)}>{link.document.title || link.document.path}</Button><span>{relationLabel(link.rel, "backlink") || "Links here"}</span></li>)}
+      {view.links.outgoing.map(link => <li key={`out-${link.rel}-${link.document.id}`}><Button variant="ghost" onClick={() => open(link.document.id)}>{link.document.title || link.document.path}</Button><span>{link.rel}</span></li>)}
+      {view.links.backlinks.map(link => <li key={`in-${link.rel}-${link.document.id}`}><Button variant="ghost" onClick={() => open(link.document.id)}>{link.document.title || link.document.path}</Button><span>Links here</span></li>)}
       {view.links.unresolved.map(link => <li key={`missing-${link.rel}-${link.target}`}>{link.target}</li>)}
     </ul></>}
     {section === "review" && <>

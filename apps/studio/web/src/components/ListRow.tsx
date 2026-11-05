@@ -2,14 +2,14 @@ import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import "./list-row.css";
 
-/** `subtitleLines` lets the subtitle wrap to two lines before it ends in an ellipsis (one by default). A subtitle that
- * isn't plain text names its hover title in `subtitleTitle`. */
-export function ListRow({ icon, title, subtitle, subtitleTitle, subtitleLines = 1, trailing, onClick, href, singleLine = false }: {
+/** `subtitleLead` sits before the subtitle's text, such as a person's avatar; `subtitleName` is what a screen reader
+ * says for the subtitle when it differs from the text. */
+export function ListRow({ icon, title, subtitle, subtitleLead, subtitleName, trailing, onClick, href, singleLine = false }: {
   icon: ReactNode;
   title: string;
-  subtitle?: ReactNode;
-  subtitleTitle?: string;
-  subtitleLines?: 1 | 2;
+  subtitle?: string;
+  subtitleLead?: ReactNode;
+  subtitleName?: string;
   trailing?: ReactNode;
   onClick?: () => void;
   href?: string;
@@ -21,8 +21,11 @@ export function ListRow({ icon, title, subtitle, subtitleTitle, subtitleLines = 
       <span className="list-row-icon">{icon}</span>
       <span className="list-row-content">
         <span className="list-row-title" dir="auto">{title}</span>
-        {subtitle && <span className={`list-row-subtitle${subtitleLines === 2 ? " list-row-subtitle-2" : ""}`} dir="auto"
-          title={subtitleTitle ?? (typeof subtitle === "string" ? subtitle : undefined)}>{subtitle}</span>}
+        {subtitle && <span className={`list-row-subtitle${subtitleLead ? " list-row-subtitle-lead" : ""}`} dir="auto" title={subtitle}>
+          {subtitleLead}
+          {subtitleLead || subtitleName ? <span className="list-row-subtitle-text" aria-hidden={subtitleName ? true : undefined}>{subtitle}</span> : subtitle}
+          {subtitleName && <span className="sr-only">{subtitleName}</span>}
+        </span>}
       </span>
       {trailing && <span className="list-row-trailing">{trailing}</span>}
     </Button>
