@@ -741,3 +741,10 @@ Private qualification evidence and mutation locks keep their configured GCS
 locations. Enable this origin only after the signed public readers and retained
 objects have passed cutover verification; the setting does not select or promote
 a release track.
+
+For a retained managed Zitadel build, `scripts/managed-component.py` imports the
+verified archive with `--component zitadel --system-source /path/to/system
+--identity-version VERSION` and the usual plan, receipt, artifact, and output
+arguments. The System checkout must be clean at the plan's `systemCommit`.
+Assembly adds its identity runtime helpers and provenance to the measured
+loopback-only binary; it does not compile Zitadel again.
