@@ -14,6 +14,10 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
 
+#[cfg(test)]
+#[path = "imports_tests.rs"]
+mod tests;
+
 fn oid(value: &str) -> bool {
     matches!(value.len(), 40 | 64)
         && value
