@@ -73,7 +73,7 @@ pub(crate) fn validate_registry(registry: &str) -> anyhow::Result<()> {
 
 /// The 64 lowercase hex digits of a `sha256:<hex>` image ID or a
 /// `<repository>@sha256:<hex>` reference.
-fn digest(reference: &str) -> Option<&str> {
+pub(crate) fn digest(reference: &str) -> Option<&str> {
     let hex = match reference.rsplit_once("@sha256:") {
         Some((repository, hex)) if !repository.is_empty() => hex,
         Some(_) => return None,

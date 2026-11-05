@@ -775,7 +775,7 @@ impl Owner {
         let command = command.iter().map(String::as_str).collect::<Vec<_>>();
         let created = self
             .placement
-            .create(
+            .create_with_start_image(
                 &authority,
                 &Create {
                     request_id: Some(record.creation_request_id()?),
@@ -787,10 +787,20 @@ impl Owner {
                 },
             )
             .await;
+        // The start image access reported, kept only for a created sandbox.
+        let (created, report) = match created {
+            Ok((sandbox, report)) => (Ok(sandbox), report),
+            Err(error) => (Err(error), None),
+        };
         let sandbox = self.renew_refused_creation(thread, created)?;
         self.store.update(thread, |r| Record {
             sandbox_id: Some(sandbox.id.clone()),
             claude_subscription: subscribed.then_some(member.clone()),
+            start_image: report.map(|report| state::StartImage {
+                sandbox_id: sandbox.id.clone(),
+                report,
+                promoted: false,
+            }),
             ..r
         })?;
         self.store
@@ -804,13 +814,25 @@ impl Owner {
         let started = std::time::Instant::now();
         let record = self.store.get(thread)?.clone();
         self.forward(thread).await?;
-        let activation = self
-            .api(
-                json!({"action": "activate", "threadId": thread, "generation": generation,
-                "sandboxId": sandbox, "sandboxName": record.name,
-                "routeUrl": route::url(&self.config.ingress_url, &record.name)}),
-            )
-            .await?;
+        let mut activate = json!({"action": "activate", "threadId": thread, "generation": generation,
+            "sandboxId": sandbox, "sandboxName": record.name,
+            "routeUrl": route::url(&self.config.ingress_url, &record.name)});
+        // Studio records the image this sandbox started from with the activation
+        // that makes it the thread's sandbox; a later generation sends none.
+        let start_image = record
+            .start_image
+            .as_ref()
+            .filter(|start| start.sandbox_id == sandbox);
+        if let Some(start) = start_image {
+            activate["startImage"] = json!({"report": start.report, "promoted": start.promoted});
+        }
+        let activation = self.api(activate).await?;
+        if record.start_image.is_some() {
+            self.store.update(thread, |r| Record {
+                start_image: None,
+                ..r
+            })?;
+        }
         let binding = boot::Binding::thread(&activation, sandbox, &record.name, generation)?;
         let (verify_key, principal) = boot::verifier(&activation)?;
         // Recorded before booting for the same reason as a workspace generation.

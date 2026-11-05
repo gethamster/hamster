@@ -52,6 +52,8 @@ struct Scripted {
     uploads: Mutex<Vec<(String, Vec<u8>)>>,
     docker_requests: Mutex<Vec<String>>,
     transfer_fails: Mutex<bool>,
+    /// Access's start image report on each create.
+    start_image: Mutex<Option<Value>>,
 }
 
 impl Scripted {
@@ -169,6 +171,14 @@ impl Placement for Scripted {
             id,
             phase: Phase::Ready,
         })
+    }
+    async fn create_with_start_image(
+        &self,
+        authority: &Authority,
+        spec: &Create<'_>,
+    ) -> Result<(Sandbox, Option<Value>)> {
+        let sandbox = self.create(authority, spec).await?;
+        Ok((sandbox, self.start_image.lock().unwrap().clone()))
     }
     async fn start(&self, _: &Authority, name: &str, id: &str) -> Result<()> {
         self.log(format!("start {name}"));
@@ -1374,6 +1384,89 @@ async fn promotion_places_the_docker_successor_from_the_projects_template() {
             h.placement.created_templates.lock().unwrap()
         );
     }
+}
+
+fn stale_base_report() -> Value {
+    json!({"source": "thread-image", "reason": "stale-base",
+        "image": format!("registry.example/thread-minion@sha256:{}", "c".repeat(64))})
+}
+
+#[tokio::test]
+async fn a_new_sandbox_activates_with_the_start_image_access_reported() {
+    let mut h = Harness::thread(None, vec![lifecycle("activate", 409)]).await;
+    *h.placement.start_image.lock().unwrap() = Some(stale_base_report());
+    let _ = h.owner.converge(&desired("run", "lost")).await;
+    let activate = h.sent("activate").await;
+    assert_eq!(activate[0]["sandboxId"], "tm-thread1-4-id");
+    assert_eq!(
+        activate[0]["startImage"],
+        json!({"report": stale_base_report(), "promoted": false})
+    );
+    // Studio refused this activation, so the report waits for the next one.
+    assert_eq!(
+        h.owner.store.get(THREAD).unwrap().start_image,
+        Some(state::StartImage {
+            sandbox_id: "tm-thread1-4-id".into(),
+            report: stale_base_report(),
+            promoted: false,
+        })
+    );
+}
+
+#[tokio::test]
+async fn an_accepted_activation_clears_the_report_and_a_reused_sandbox_sends_none() {
+    let mut h = Harness::thread(Some(Phase::Stopped), vec![lifecycle("activate", 409)]).await;
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.start_image = Some(state::StartImage {
+                sandbox_id: "an-earlier-sandbox".into(),
+                report: stale_base_report(),
+                promoted: false,
+            });
+            record
+        })
+        .unwrap();
+    let _ = h.owner.converge(&desired("run", "suspended")).await;
+    let activate = h.sent("activate").await;
+    assert_eq!(activate[0]["sandboxId"], SANDBOX);
+    assert!(activate[0].get("startImage").is_none(), "{activate:?}");
+    // Without a report, a new sandbox activates without one: never a guess.
+    let mut h = Harness::thread(None, vec![lifecycle("activate", 409)]).await;
+    let _ = h.owner.converge(&desired("run", "lost")).await;
+    assert!(h.sent("activate").await[0].get("startImage").is_none());
+}
+
+#[tokio::test]
+async fn a_docker_promotion_activates_with_the_successors_start_image() {
+    use crate::openshell::runtime::Runtime;
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    h.owner.config.project_templates = true;
+    let served = json!({"source": "snapshot",
+        "image": format!("registry.example/snapshots/t/p@sha256:{}", "1".repeat(64))});
+    *h.placement.start_image.lock().unwrap() = Some(served.clone());
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.authority.as_mut().unwrap().runtime = Runtime::Standard;
+            record.promotion = Some(state::Promotion {
+                target_name: "tm-thread1-4".into(),
+                target_id: None,
+                generation: 4,
+                requests: vec![uuid::Uuid::new_v4().to_string()],
+            });
+            record
+        })
+        .unwrap();
+    let mut work = desired("run", "lost");
+    work["projectId"] = "8aa4ead3-395c-4c4c-b8cc-c7e132df1dcf".into();
+    let _ = h.owner.converge(&work).await;
+    let activate = h.sent("activate").await;
+    assert_eq!(activate[0]["sandboxId"], "tm-thread1-4-id");
+    assert_eq!(
+        activate[0]["startImage"],
+        json!({"report": served, "promoted": true})
+    );
 }
 
 fn promotion_target(h: &mut Harness) -> (String, String) {

@@ -569,6 +569,18 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                 }
                 binding
             };
+            super::start_image::record(
+                &mut tx,
+                &super::start_image::Activated {
+                    org: env.get("org_id"),
+                    project: env.get("project_id"),
+                    thread,
+                    sandbox,
+                    generation,
+                },
+                input.get("startImage"),
+            )
+            .await?;
             let mut activation = json!({"bindingId":binding,"key":binding_key(&service_secret()?, binding)?,
                 "threadId":thread,"workspaceId":env.get::<Uuid,_>("workspace_id"),
                 "conversationId":env.get::<Uuid,_>("conversation_id"),"generation":generation});

@@ -398,6 +398,26 @@ promotion successor, which asks for the Docker runtime's record) uses the
 current snapshot. Removing a tenant deletes all of its project templates.
 Other templates and other actions send none of these fields.
 
+A `CreateSandbox` from a project template returns the decision in the response
+header `x-system-start-image`, as compact JSON, because OpenShell's response
+has no field for it. Admission holds the store mutation lock until the gateway
+answers, so the header names the image the new sandbox was created from:
+
+```json
+{"source": "snapshot", "image": "<the served record's image>"}
+{"source": "operator", "image": "<the configured project placement's image>"}
+{"source": "thread-image", "image": "<the thread-minion image>", "reason": "stale-base"}
+```
+
+`reason` is `no-snapshot` (Studio returned none), `stale-base` (built on an
+earlier thread image), or a refusal: `other-project`, `no-snapshot-repository`,
+`not-digest-pinned`, `outside-repository`, `base-not-pinned`,
+`thread-image-not-pinned` or `unverified`. The header is absent for other
+templates, and when the runtime changed between authorization and placement.
+The lifecycle owner forwards it, as `startImage`, with the activation that makes
+the sandbox the thread's; Studio keeps one `thread.start_image` event per
+sandbox on the thread and shows it as a line in the thread timeline.
+
 ### Building project snapshots
 
 The lifecycle owner builds its tenant's snapshots; no operator is involved.
