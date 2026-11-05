@@ -83,8 +83,8 @@ export function rowMeta(row, canDecide, locale = undefined, now = new Date()) {
   const by = row.proposedBy;
   if (row.standing === "proposed" && canDecide) {
     return by
-      ? { text: `${CARD_WORDS.needsYourDecision} · ${by.actor}`, name: CARD_WORDS.needsYourDecisionBy(by.actor), person: null }
-      : { text: CARD_WORDS.needsYourDecision, name: CARD_WORDS.needsYourDecision, person: null };
+      ? { text: `${CARD_WORDS.awaitingYourDecision} · ${by.actor}`, name: CARD_WORDS.awaitingYourDecisionBy(by.actor), person: null }
+      : { text: CARD_WORDS.awaitingYourDecision, name: CARD_WORDS.awaitingYourDecision, person: null };
   }
   if (row.standing === "proposed") {
     if (!by) return { text: "", name: "", person: null };
@@ -191,13 +191,13 @@ export const CARD_WORDS = {
   more: count => `+${count}`,
   moreName: count => `${count} more ${count === 1 ? "relation" : "relations"}`,
   /** A decisions-list proposal the person can decide. */
-  needsYourDecision: "Needs your decision",
-  needsYourDecisionBy: actor => `Needs your decision, proposed by ${actor}`,
+  awaitingYourDecision: "Awaiting your decision",
+  awaitingYourDecisionBy: actor => `Awaiting your decision, proposed by ${actor}`,
   appliesTo: "Applies to",
-  related: "Related",
-  relatedCount: count => `${count} ${count === 1 ? "document" : "documents"}`,
+  /** The fullscreen list's way back from a decision it opened. */
+  allDecisions: "All decisions",
   why: "Why",
-  relations: "Relations",
+  relations: "Links",
   activity: "Activity",
   loading: "Loading…",
   /** Accept and Reject while they run (the button and the screen reader say it), and once they landed. */
@@ -285,8 +285,8 @@ export function relationGroups(links) {
   return [...groups.values()];
 }
 
-/** Fullscreen's fact block, one labelled row each: what superseded it, or who stands behind it (the person chip);
- * where it applies; and how many documents it relates to (each counted once, whatever the number of relations). */
+/** Fullscreen's fact block, one labelled row each: what superseded it, or who stands behind it (the person chip), and
+ * where it applies. */
 export function decisionFacts(card, locale = undefined, now = new Date()) {
   const facts = [];
   const replacement = replacedBy(card);
@@ -294,8 +294,6 @@ export function decisionFacts(card, locale = undefined, now = new Date()) {
   if (replacement) facts.push({ kind: "link", label: replacement.label, link: replacement });
   else if (person) facts.push({ kind: "person", label: person.verb, person });
   if (card.document.appliesTo.length) facts.push({ kind: "tags", label: CARD_WORDS.appliesTo, tags: card.document.appliesTo });
-  const documents = new Set(card.links.map(link => link.id)).size;
-  if (documents) facts.push({ kind: "count", label: CARD_WORDS.related, count: documents });
   return facts;
 }
 

@@ -8,6 +8,7 @@ import { useActionFeedback } from "./ActionFeedback";
 import "./thread-navigation.css";
 import { PillPicker } from "./PillPicker";
 import { ListRow } from "./ListRow";
+import { BackButton } from "./BackButton";
 import { overlayPositioning } from "./overlay";
 
 type HierarchyChoice = { id: string; title: string };
@@ -37,19 +38,7 @@ export function ThreadBackButton({
 }) {
   const parent = nodes.find((node) => node.id === current.parentId);
   if (!parent) return null;
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon-sm"
-      className={flush ? "thread-back-flush" : undefined}
-      title={`Back to ${parent.title}`}
-      aria-label={`Back to ${parent.title}`}
-      onClick={() => onOpen(parent.id)}
-    >
-      <ArrowLeft aria-hidden="true" />
-    </Button>
-  );
+  return <BackButton label={`Back to ${parent.title}`} onClick={() => onOpen(parent.id)} flush={flush} />;
 }
 
 export function ThreadNavigation({

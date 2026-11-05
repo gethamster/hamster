@@ -12,7 +12,7 @@
 // `--seed-only` stops after signing in, connecting and seeding.
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -35,7 +35,9 @@ const only = process.argv.find(arg => arg.startsWith('--only='))?.slice(7).split
 const hosts = process.argv.find(arg => arg.startsWith('--hosts='))?.slice(8).split(',') ?? ['chatgpt', 'claude', 'desktop'];
 // `--capture=fixtures` skips recording a live capture (it needs the stack's model access): capture's completed state is
 // left out, and its other states draw from fixtures and a refused call.
-const liveCapture = !process.argv.includes('--capture=fixtures');
+// `--capture=audit` renders the audit grid instead (see auditGrid) and records no live capture either.
+const audit = process.argv.includes('--capture=audit');
+const liveCapture = !process.argv.includes('--capture=fixtures') && !audit;
 const work = join(tmpdir(), 'supabuild-chatgpt');
 const shots = process.env.SUPABUILD_HARNESS_SHOTS || join(work, 'harness-shots');
 const recorded = join(work, 'recorded');
@@ -53,10 +55,13 @@ const ASSETS = `${origin}/chatgpt/${VIEW_VERSION}`;
 const PATH_TOOLS = ['read', 'search', 'create', 'update', 'message', 'delete'];
 const DECIDE_TOOL = 'decide_proposal';
 const CARD_META = 'supabuild/card';
-const PORTS = { seeded: 4171, host: 4172, sandbox: 4173, empty: 4174, claude: 4175 };
+const PORTS = { seeded: 4171, host: 4172, sandbox: 4173, empty: 4174, claude: 4175, scratch: 4176 };
 const ORIGINS = Object.fromEntries(Object.entries(PORTS).map(([name, port]) => [name, `http://localhost:${port}`]));
 const DEMO_PROJECT = 'Tessera cards';
 const EMPTY_PROJECT = 'Tessera cards (empty)';
+/** The audit's mutating flows (fresh proposals, decided and cleaned up) run here, seeded like the demo project, so the
+ * demo project's history keeps its seeded proposers within Studio's 100-publication history window. */
+const SCRATCH_PROJECT = 'Tessera cards (scratch)';
 const FULLSCREEN_CLEARANCE = 184;
 
 // ---------- Studio session, projects and the ChatGPT- and Claude-shaped OAuth connections ----------
@@ -306,6 +311,7 @@ async function startHost(tokens, project) {
     build: { outDir: hostDist, emptyOutDir: true, rolldownOptions: { input: { index: join(hostRoot, 'index.html'), sandbox: join(hostRoot, 'sandbox.html') } } },
   });
   const servers = [mcpProxy(PORTS.seeded, tokens.seeded), mcpProxy(PORTS.empty, tokens.empty), mcpProxy(PORTS.claude, tokens.claude)];
+  if (tokens.scratch) servers.push(mcpProxy(PORTS.scratch, tokens.scratch));
   servers.push(createServer(async (req, res) => {
     const path = new URL(req.url, ORIGINS.host).pathname;
     if (path === '/sandbox.html') return void res.writeHead(404).end('The sandbox has its own origin.');
@@ -420,7 +426,7 @@ async function checkClaudeSurface(token) {
 // `narrow` is the 320 px floor Claude asks cards to work at: inline, the host page's 16 px margins leave the frame's
 // content box, the card's viewport, exactly 320 px; fullscreen, the card is the whole 320 px viewport.
 const VIEWPORTS = {
-  inline: { desktop: { width: 800, height: 900 }, phone: { width: 390, height: 844 }, narrow: { width: 352, height: 844 } },
+  inline: { desktop: { width: 800, height: 900 }, phone: { width: 390, height: 844 }, narrow: { width: 352, height: 844 }, w680: { width: 680, height: 900 }, w320: { width: 320, height: 844 } },
   fullscreen: { desktop: { width: 1220, height: 900 }, phone: { width: 390, height: 844 }, narrow: { width: 320, height: 844 }, tall: { width: 1220, height: 1600 } },
 };
 
@@ -446,7 +452,7 @@ async function openView(page, query) {
 function collisions() {
   const label = element => `${element.tagName.toLowerCase()} "${(element.textContent ?? '').trim().slice(0, 30)}"`;
   const pieces = [...document.querySelectorAll('.mcp-apps-title, .status-pill, .mcp-apps-heading-end button, .mcp-apps-card > p, .mcp-apps-chip, .mcp-apps-chip > :not(.sr-only), [data-actions] button')]
-    .filter(element => element.getClientRects().length);
+    .filter(element => element.getClientRects().length && !element.closest('.sr-only'));
   const overlaps = [];
   for (const [index, a] of pieces.entries()) for (const b of pieces.slice(index + 1)) {
     if (a.contains(b) || b.contains(a)) continue;
@@ -454,9 +460,114 @@ function collisions() {
     if (Math.min(r.right, q.right) - Math.max(r.left, q.left) > 1 && Math.min(r.bottom, q.bottom) - Math.max(r.top, q.top) > 1) overlaps.push(`${label(a)} × ${label(b)}`);
   }
   const clipped = pieces.filter(element => element.scrollWidth > element.clientWidth + 1 && getComputedStyle(element).overflowX !== 'visible').map(label);
-  const squeezed = pieces.filter(element => (element.textContent ?? '').trim().length > 2
-    && element.getBoundingClientRect().width < 2 * parseFloat(getComputedStyle(element).fontSize)).map(label);
+  // Text squeezed so narrow it breaks inside its words: more lines than words. Only shown text counts (not a
+  // button's hidden busy label, which only sizes it).
+  const shown = element => {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.textContent.trim() && !node.parentElement.closest('.sr-only') && getComputedStyle(node.parentElement).visibility !== 'hidden') nodes.push(node);
+    }
+    return nodes;
+  };
+  const lines = nodes => new Set(nodes.flatMap(node => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    return [...range.getClientRects()].filter(rect => rect.width > 0).map(rect => Math.round(rect.top));
+  })).size;
+  const squeezed = pieces.filter(element => {
+    const nodes = shown(element);
+    const words = nodes.map(node => node.textContent).join(' ').trim().split(/\s+/).filter(Boolean).length;
+    return words > 0 && lines(nodes) > words;
+  }).map(label);
   return { overlaps, clipped, squeezed };
+}
+
+/** An inline decision card's layout, in CSS px: where the title's first line, the pill's text and the Expand icon are
+ * centred (y); whether the title's text runs into the pill; the gaps between its stacked blocks; whether each initials
+ * avatar holds its letters with room to spare; and where the byline sits beside the buttons (on their line at the
+ * end, or under them at the start) while the buttons keep their natural width. */
+function inlineLayout() {
+  const card = document.querySelector('.mcp-apps-card');
+  if (!card) return null;
+  // The glyph boxes of an element's own text (its text nodes), not of the inline boxes around it.
+  const textRects = element => {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const rects = [];
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.textContent.trim() || node.parentElement.closest('.sr-only') || getComputedStyle(node.parentElement).visibility === 'hidden') continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      rects.push(...[...range.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0));
+    }
+    return rects.sort((a, b) => a.top - b.top || a.left - b.left);
+  };
+  const centre = rect => rect && Math.round((rect.top + rect.height / 2) * 10) / 10;
+  const meets = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5;
+  const title = card.querySelector('.mcp-apps-heading .mcp-apps-title');
+  if (!title) return null;
+  const pill = card.querySelector('.mcp-apps-heading .status-pill');
+  const expand = card.querySelector('.mcp-apps-heading-end svg');
+  const titleLines = title ? textRects(title) : [];
+  const firstLine = titleLines[0];
+  const pillBox = pill?.getBoundingClientRect();
+  const pillText = pill ? textRects(pill)[0] : undefined;
+  const blocks = [...card.children].filter(element => !element.matches('.sr-only') && element.getBoundingClientRect().height > 1);
+  const gaps = blocks.slice(1).map((element, index) => Math.round((element.getBoundingClientRect().top - blocks[index].getBoundingClientRect().bottom) * 10) / 10);
+  // What a block visibly paints: text by its glyph boxes, and chips, pills, buttons, icons and avatars by their boxes.
+  const ink = element => {
+    const painted = element.querySelectorAll('.status-pill, .mcp-apps-chip, button:not(.mcp-apps-heading-end button), svg, .person-avatar');
+    const boxes = painted.length ? [...painted].map(item => item.getBoundingClientRect()) : [];
+    const texts = [...element.querySelectorAll('.mcp-apps-title, .mcp-apps-byline')].flatMap(textRects);
+    // Lines a clamp hides lie outside the block's own box, so they don't count.
+    const own = element.getBoundingClientRect();
+    const rects = [...boxes, ...texts, ...(painted.length || texts.length ? [] : textRects(element))]
+      .filter(rect => rect.height > 0 && rect.top < own.bottom - 0.5 && rect.bottom > own.top + 0.5);
+    return { top: Math.min(...rects.map(rect => rect.top)), bottom: Math.max(...rects.map(rect => rect.bottom)) };
+  };
+  const inkGaps = blocks.slice(1).map((element, index) => Math.round((ink(element).top - ink(blocks[index]).bottom) * 10) / 10);
+  const avatars = [...card.querySelectorAll('.person-avatar')].map(avatar => {
+    const text = textRects(avatar)[0];
+    return { initials: avatar.textContent, box: Math.round(avatar.getBoundingClientRect().width), text: text ? Math.round(text.width * 10) / 10 : 0 };
+  });
+  const row = card.querySelector('[data-actions]');
+  const buttons = row ? [...row.querySelectorAll('button')] : [];
+  const byline = row?.querySelector('.mcp-apps-byline');
+  let bylinePlace = null;
+  if (byline && buttons.length) {
+    const b = byline.getBoundingClientRect(), rowBox = row.getBoundingClientRect();
+    const last = buttons.at(-1).getBoundingClientRect(), first = buttons[0].getBoundingClientRect();
+    const overlaps = buttons.some(button => meets(button.getBoundingClientRect(), b));
+    bylinePlace = overlaps ? 'overlaps'
+      : b.top < last.bottom && b.left >= last.right && Math.abs(b.right - rowBox.right) <= 1 ? 'beside, at the end'
+      : b.top >= first.bottom && Math.abs(b.left - rowBox.left) <= 1 ? 'under, at the start' : 'misplaced';
+  }
+  return {
+    titleLine: centre(firstLine), pillText: pillBox && firstLine && pillBox.top < firstLine.bottom ? centre(pillText) : null, expand: centre(expand?.getBoundingClientRect()),
+    titlePillOverlap: Boolean(pillBox && titleLines.some(rect => meets(rect, pillBox))),
+    pillHeight: pillBox && Math.round(pillBox.height * 10) / 10, titleLineHeight: parseFloat(getComputedStyle(title).lineHeight),
+    gaps, inkGaps, avatars, bylinePlace,
+    squeezedButtons: buttons.filter(button => button.scrollWidth > button.clientWidth + 1 || textRects(button).length > 1).map(button => button.textContent),
+  };
+}
+
+/** The fullscreen list's back control: its arrow's left edge, the opened decision's title's left edge, its width, and
+ * the widest it may be (its arrow plus padding and border, or its minimum target when that is larger). */
+function backLayout() {
+  const button = document.querySelector('.mcp-apps-back button');
+  const arrow = button?.querySelector('svg')?.getBoundingClientRect();
+  const title = document.querySelector('.mcp-apps-detail .mcp-apps-title');
+  const range = document.createRange();
+  range.selectNodeContents(title);
+  const style = button && getComputedStyle(button);
+  const sides = style ? ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth'].reduce((sum, key) => sum + parseFloat(style[key]), 0) : 0;
+  const target = matchMedia('(pointer: coarse)').matches ? 44 : 28;
+  return {
+    arrowLeft: arrow ? Math.round(arrow.left * 10) / 10 : null,
+    titleLeft: Math.round(range.getClientRects()[0].left * 10) / 10,
+    width: button ? Math.round(button.getBoundingClientRect().width * 10) / 10 : 0,
+    natural: Math.max((arrow?.width ?? 0) + sides, target),
+  };
 }
 
 /** Layout facts measured inside the view document. The host's fullscreen control sits in the heading, apart from the actions. */
@@ -539,16 +650,45 @@ async function runCell(browser, cell) {
   });
   page.on('pageerror', error => consoleErrors.push(error.message));
   const problems = [];
+  let layout = null;
   const check = (ok, message) => { if (!ok) problems.push(message); };
   try {
     const query = new URLSearchParams({ tool: cell.tool, args: JSON.stringify(cell.args ?? {}), theme: cell.theme, mode, mcp: cell.mcp, host: cell.host });
     if (cell.result) query.set('result', cell.result);
     const frame = await openView(page, query);
     if (cell.waitFor) await frame.getByText(cell.waitFor, { exact: false }).first().waitFor({ timeout: 120_000 });
+    // List to detail: open a row of the fullscreen Decisions list, then wait for its decision.
+    if (cell.openRow) {
+      await frame.getByRole('button', { name: cell.openRow }).first().click({ timeout: 10_000 });
+      await frame.locator('.mcp-apps-back').waitFor({ timeout: 10_000 });
+      await frame.locator('.mcp-apps-detail .mcp-apps-title').waitFor({ timeout: 30_000 });
+    }
     // Text zoom (OpenAI's 200% check): every size is in rem, so doubling the root font size doubles all text.
     if (cell.zoom) await frame.evaluate(zoom => { document.documentElement.style.fontSize = `${zoom * 100}%`; }, cell.zoom);
     await page.waitForTimeout(400);
     const facts = await frame.evaluate(measure, { clearance: FULLSCREEN_CLEARANCE });
+    // A decision card's title row lines up on one y, its title never runs into its pill, its blocks are evenly spaced,
+    // its avatars hold their initials, and its byline sits beside or under the buttons, which keep their width.
+    if (cell.kind === 'decision' && mode === 'inline' && !cell.zoom) {
+      layout = await frame.evaluate(inlineLayout);
+      if (layout) {
+        if (layout.pillText !== null) check(Math.abs(layout.titleLine - layout.pillText) <= 1, `title line at y=${layout.titleLine}, pill text at y=${layout.pillText}`);
+        if (layout.expand !== null) check(Math.abs(layout.titleLine - layout.expand) <= 1, `title line at y=${layout.titleLine}, Expand at y=${layout.expand}`);
+        check(layout.pillHeight === null || layout.pillHeight <= layout.titleLineHeight + 0.5, `pill ${layout.pillHeight}px is taller than the title's ${layout.titleLineHeight}px line`);
+        check(!layout.titlePillOverlap, 'the title runs into the pill');
+        check(!layout.gaps.length || Math.max(...layout.gaps) - Math.min(...layout.gaps) <= 1, `uneven block gaps: ${layout.gaps.join(', ')}`);
+        check(!layout.inkGaps.length || Math.max(...layout.inkGaps) - Math.min(...layout.inkGaps) <= 1, `uneven visible gaps: ${layout.inkGaps.join(', ')}`);
+        for (const avatar of layout.avatars) check(avatar.text + 4 <= avatar.box, `avatar ${avatar.initials}: ${avatar.text}px of text in a ${avatar.box}px circle`);
+        check(!layout.squeezedButtons.length, `squeezed buttons: ${layout.squeezedButtons.join(', ')}`);
+        check(layout.bylinePlace === null || layout.bylinePlace.startsWith('beside') || layout.bylinePlace.startsWith('under'), `byline ${layout.bylinePlace}`);
+      }
+    }
+    // The way back from a decision the list opened: its arrow on the title's start edge, and the control never stretched.
+    if (cell.openRow) {
+      const back = await frame.evaluate(backLayout);
+      check(back.arrowLeft !== null && Math.abs(back.arrowLeft - back.titleLeft) <= 1, `back arrow at x=${back.arrowLeft}, title at x=${back.titleLeft}`);
+      check(back.width <= back.natural + 1, `back control ${back.width}px wide for ${back.natural}px of content, padding and target`);
+    }
     if (cell.zoom) {
       const zoomed = await frame.evaluate(collisions);
       check(!zoomed.overlaps.length, `overlap at ${cell.zoom * 100}% text: ${zoomed.overlaps.join(', ')}`);
@@ -611,7 +751,7 @@ async function runCell(browser, cell) {
   } finally {
     await page.close();
   }
-  return { name, ok: !problems.length, problems };
+  return { name, ok: !problems.length, problems, ...(layout && { layout }) };
 }
 
 function cells({ threadId, haveWorking, live }) {
@@ -621,6 +761,8 @@ function cells({ threadId, haveWorking, live }) {
     { variant: 'decisions', kind: 'decisions', tool: 'open_decisions', args: {}, states: [
       { state: 'inline', expectText: /Hold EU-Frankfurt at the 25% step through Resolve week/ },
       { state: 'fullscreen', mode: 'fullscreen', expectText: /Freeze ClickHouse events table DDL until the EU-Frankfurt cutover is signed off/ },
+      // List to detail: a row opens its decision in place, and the way back sits on the title's edge, never stretched.
+      { state: 'detail', mode: 'fullscreen', widths: ['desktop', 'phone'], openRow: /Hold EU-Frankfurt at the 25% step through Resolve week/, expectText: /What it costs/ },
       { state: 'empty', mcp: 'empty', expectText: /No decisions yet/ },
       { state: 'error', result: 'refusal-unavailable.shaped', expectText: /Try again in a moment/ },
     ] },
@@ -634,6 +776,8 @@ function cells({ threadId, haveWorking, live }) {
       { state: 'inline', expectText: /Freeze ClickHouse events table DDL[\s\S]*Accepted by/, expand: 'Expand' },
       // OpenAI's text-resize check: at 200% text nothing overlaps, clips or scrolls sideways.
       { state: 'zoom-200', zoom: 2, widths: ['desktop', 'narrow'], expectText: /Freeze ClickHouse events table DDL/ },
+      // The longest title beside a long pill ("Accepted guidance"): it wraps and never runs into the pill.
+      { state: 'long-title', widths: ['w680', 'phone', 'w320'], expectText: /is signed off/ },
       { state: 'fullscreen', mode: 'fullscreen', expectText: /Owner: Marcus Rodriguez/ },
       { state: 'error', args: { document_id: random }, expectText: /isn't in this project/ },
     ] },
@@ -696,12 +840,11 @@ function cells({ threadId, haveWorking, live }) {
 }
 
 /** Publishes a new proposed decision as an agent and returns its id. */
-async function createProposal(token, title) {
+async function createProposal(token, title, { extension = '  rationale: People decide where they read the proposal.\n', body = 'A person with approve may accept or reject a proposal on its card in chat.' } = {}) {
   const run = randomUUID();
   const created = await callTool(token, 'create', {
     path: `knowledge/decisions/card-accept-${run}.md?key=card-accept-${run}`,
-    body: okf('Decision', `${title} (${run.slice(0, 8)})`, '  rationale: People decide where they read the proposal.\n',
-      'A person with approve may accept or reject a proposal on its card in chat.'),
+    body: okf('Decision', `${title} (${run.slice(0, 8)})`, extension, body),
   });
   assert.ok(!created.isError, `create the proposal: ${JSON.stringify(created.structuredContent)}`);
   return created.structuredContent.documentId;
@@ -744,6 +887,9 @@ async function acceptFromCard(browser, token) {
 }
 
 const CHANGED = CARD_WORDS.changed;
+// decide_proposal's results as the server writes them (a server test keeps the file current); the audit's permission
+// refusal answers with the forbidden one.
+const DECIDED = JSON.parse(await readFile(new URL('../src/mcp-apps-decide-fixtures.json', import.meta.url), 'utf8'));
 
 /** Two proposals' cards are open in one chat. Accepting the first moves the project's revision, so the second card's
  * first Accept is refused as stale: it says so calmly, keeps Accept and Reject usable, and accepts on the next click. */
@@ -878,7 +1024,7 @@ async function staleRereadAfterAccept(browser, token) {
 }
 
 /** A decidable proposal's inline card on a touch screen: its buttons (Accept, Reject, Expand and a relation chip that
- * folds in "+N") are at least 44 px tall, every relation chip's tap area is at least 44 px tall, the person chip is no
+ * folds in "+N") are at least 44 px tall, every relation chip's tap area is at least 44 px tall, the byline is no
  * target, and its title link keeps the heading at the height it has under a mouse. */
 async function touchTargets(browser) {
   const measureCard = async options => {
@@ -904,8 +1050,8 @@ async function touchTargets(browser) {
           buttons: [...document.querySelectorAll('button')].filter(button => button.getClientRects().length)
             .map(button => ({ label: (button.textContent ?? '').trim(), height: button.getBoundingClientRect().height })),
           chips: [...document.querySelectorAll(':is(a, button).mcp-apps-chip')].map(chip => ({ label: (chip.textContent ?? '').trim(), height: tapHeight(chip) })),
-          people: document.querySelectorAll('.mcp-apps-person').length,
-          personTargets: document.querySelectorAll(':is(a, button).mcp-apps-person, .mcp-apps-person :is(a, button)').length,
+          people: document.querySelectorAll('.mcp-apps-byline').length,
+          personTargets: document.querySelectorAll('.mcp-apps-byline :is(a, button)').length,
         };
       });
     }, { viewport: VIEWPORTS.inline.phone, ...options });
@@ -921,9 +1067,262 @@ async function touchTargets(browser) {
   assert.deepEqual(small, [], 'Touch buttons are at least 44 px tall.');
   assert.ok(coarse.chips.length > 0, 'The proposal names what constrains it as a chip.');
   assert.deepEqual(coarse.chips.filter(chip => chip.height < 44), [], "Every relation chip's tap area is at least 44 px tall on touch.");
-  assert.ok(coarse.people === 1 && coarse.personTargets === 0, 'The person chip is shown, and is no tap target.');
+  assert.ok(coarse.people === 1 && coarse.personTargets === 0, 'The byline is shown, and is no tap target.');
   assert.equal(coarse.heading, fine.heading, 'The title link leaves the heading height unchanged on touch.');
   return { heading: coarse.heading, buttons: coarse.buttons, chips: coarse.chips };
+}
+
+// ---------- Audit grid (`--capture=audit`) ----------
+
+/** An audit cell's boxes (x, y, width, height in CSS px, rounded to 0.1) and checks, measured inside the view. */
+function auditFacts() {
+  const round = value => Math.round(value * 10) / 10;
+  const box = element => {
+    if (!element) return null;
+    const rect = element.getBoundingClientRect ? element.getBoundingClientRect() : element;
+    return { x: round(rect.x), y: round(rect.y), width: round(rect.width), height: round(rect.height) };
+  };
+  // A link's tap area may reach past its box: on touch, an overlay (its ::after) adds to it above and below.
+  const tapHeight = element => element.getBoundingClientRect().height
+    + (element.matches('a[href]') ? Math.max(0, -parseFloat(getComputedStyle(element, '::after').top) || 0) * 2 : 0);
+  const visible = element => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden';
+  const root = document.querySelector('.mcp-apps-detail') ?? document.querySelector('.mcp-apps-card') ?? document.querySelector('.mcp-apps-full');
+  const title = root?.querySelector('.mcp-apps-heading .mcp-apps-title');
+  let firstLine = null;
+  if (title) {
+    const walker = document.createTreeWalker(title, NodeFilter.SHOW_TEXT);
+    const node = walker.nextNode();
+    if (node) { const range = document.createRange(); range.selectNodeContents(node); firstLine = range.getClientRects()[0] ?? null; }
+  }
+  const byline = root?.querySelector('.mcp-apps-byline');
+  const coarse = matchMedia('(pointer: coarse)').matches;
+  const minTarget = coarse ? 44 : 24;
+  const targets = [...document.querySelectorAll('button, a[href]')].filter(visible)
+    .filter(element => !(element.matches('a[href]') && getComputedStyle(element).display === 'inline' && element.closest('p, li, td, blockquote')));
+  const label = element => (element.getAttribute('aria-label') || element.textContent || '').trim().slice(0, 60);
+  return {
+    title: box(title), titleFirstLine: box(firstLine), pill: box(root?.querySelector('.mcp-apps-heading .status-pill')),
+    expand: box(document.querySelector('.mcp-apps-heading-end button')),
+    byline: byline && { box: box(byline), avatar: box(byline.querySelector('.person-avatar')), text: box(byline.querySelector('.person-avatar + span')) },
+    chips: [...(root?.querySelectorAll('.mcp-apps-chip') ?? [])].filter(visible).map(chip => ({ label: label(chip), ...box(chip) })),
+    buttons: [...document.querySelectorAll('button')].filter(visible).map(button => ({ label: label(button), ...box(button) })),
+    back: box(document.querySelector('.mcp-apps-back button')),
+    smallTargets: targets.filter(element => element.getBoundingClientRect().width < minTarget - 0.01 || tapHeight(element) < minTarget - 0.01)
+      .map(element => `${label(element)} ${round(element.getBoundingClientRect().width)}×${round(tapHeight(element))}`),
+    minTarget,
+    overflowX: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
+  };
+}
+
+/** `--capture=audit`: a fresh grid of the decision card for an independent design audit, one screenshot per cell
+ * (`<state>-<host>-<theme>-<width>.png`) and one results.json record per cell with its boxes and checks (overlap,
+ * alignment within 1px, equal gaps, touch sizes). Inline cells run at 680 under a mouse and at 390 and 320 under touch,
+ * fullscreen cells at 1220 and at 390 under touch, each in Claude's and ChatGPT's tokens, light and dark. Decide flows
+ * run only on proposals the audit creates, in the scratch project (`scratch`: its project and connection), and every
+ * document a harness flow made there is decided away at the end; the demo project is only read. */
+async function auditGrid(browser, context, token, scratch) {
+  // Each audit is its own record: a run never writes into a folder an earlier run filled.
+  assert.ok(!existsSync(shots) || !readdirSync(shots).length, `${shots} already holds an audit; give this run a fresh folder`);
+  await mkdir(shots, { recursive: true });
+  const { csrfToken } = await session(context);
+  const make = (title, options) => createProposal(scratch.token, title, options);
+  const decideInStudio = async (id, action, rationale) => {
+    const head = await agentKnowledge(scratch.token, 'read', {});
+    const response = await context.request.post(`/api/v1/projects/${scratch.project.id}/knowledge/decisions`, {
+      headers: { 'X-Studio-CSRF': csrfToken, Origin: origin },
+      data: { operationId: `audit-${action}-${randomUUID()}`, fileId: id, revision: head.revision, action, rationale },
+    });
+    assert.equal(response.status(), 200, `${action} ${id}: ${await response.text()}`);
+  };
+  // The scratch project's harness documents decided away (rejecting a proposal, retiring an accepted one), this
+  // audit's and any an earlier run left: before the grid, and again after it.
+  const sweep = async () => {
+    for (const file of (await agentKnowledge(scratch.token, 'read', {})).files.filter(item => item.path.startsWith('decisions/card-accept-'))) {
+      const status = file.content.match(/^\s+status:\s*(\w+)\s*$/m)?.[1];
+      if (status === 'proposed') await decideInStudio(file.id, 'reject', 'Harness fixture.');
+      else if (status === 'accepted') await decideInStudio(file.id, 'retire', 'Harness fixture.');
+    }
+  };
+  await sweep();
+  // A host-fixture result: the live show_decision result for `id`, with its structuredContent changed by `edit`.
+  const fixture = async (name, id, edit) => {
+    const result = await callTool(token, 'show_decision', { document_id: id });
+    edit(result.structuredContent);
+    result.content = [{ type: 'text', text: JSON.stringify(result.structuredContent) }];
+    await mkdir(recorded, { recursive: true });
+    await writeFile(join(recorded, `${name}.json`), JSON.stringify(result));
+    return name;
+  };
+
+  const inlineWidths = { 680: { viewport: { width: 680, height: 900 }, touch: false }, 390: { viewport: { width: 390, height: 844 }, touch: true }, 320: { viewport: { width: 320, height: 844 }, touch: true } };
+  const fullWidths = { 1220: { viewport: { width: 1220, height: 900 }, touch: false }, 390: { viewport: { width: 390, height: 844 }, touch: true } };
+  // A cell on the scratch project (`scratch`) reads through its connection whatever the host.
+  const opened = (page, { tool = 'show_decision', id, args = { document_id: id }, host, theme, mode = 'inline', scratch: onScratch = false, extra = {} }) =>
+    openView(page, new URLSearchParams({ tool, args: JSON.stringify(args), theme, mode, mcp: onScratch ? 'scratch' : host === 'chatgpt' ? 'seeded' : 'claude', host, ...extra }));
+  const decideHeld = (page, tool) => {
+    const reached = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    let armed = true;
+    return {
+      reached: reached.promise, release: release.resolve,
+      install: () => page.route('**/mcp', async route => {
+        if (!armed || route.request().method() !== 'POST' || !route.request().postData()?.includes(`"${tool}"`)) return route.fallback();
+        armed = false;
+        const response = await route.fetch();
+        reached.resolve();
+        await release.promise;
+        await route.fulfill({ response });
+      }),
+    };
+  };
+  const refuseDecide = page => page.route('**/mcp', async route => {
+    const body = route.request().method() === 'POST' && route.request().postData();
+    if (!body?.includes('"decide_proposal"')) return route.fallback();
+    const { id } = JSON.parse(body);
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ jsonrpc: '2.0', id, result: DECIDED.forbidden }) });
+  });
+  const accepted = frame => frame.getByText('Accepted guidance', { exact: true }).first().waitFor({ timeout: 30_000 });
+
+  // Inline states (built once the stress fixtures exist): `id` or `tool` names what to show; `act` (optional) drives the card and calls `shoot(state)` for each
+  // state it reaches.
+  const inline = ids => [
+    { state: 'proposal', id: doc('21') },
+    { state: 'accepted', id: doc('01') },
+    { state: 'rejected', id: doc('14') },
+    { state: 'retired', id: doc('24') },
+    { state: 'superseded', id: doc('15') },
+    { state: 'long-title', id: ids.longTitle, scratch: true },
+    { state: 'long-name', id: doc('21'), extra: { result: ids.longName } },
+    { state: 'no-name', id: doc('21'), extra: { result: ids.noName } },
+    { state: 'relations-8', id: ids.eightRelations, scratch: true },
+    { state: 'long-note', id: ids.longNote, scratch: true },
+    { state: 'zoom-proposal', id: doc('21'), zoom: 2 },
+    { state: 'zoom-accepted', id: doc('01'), zoom: 2 },
+    { state: 'accepting', fresh: 'Accepting from the card', act: async ({ page, frame, shoot }) => {
+      const held = decideHeld(page, 'decide_proposal');
+      await held.install();
+      await acceptButton(frame).click({ timeout: 10_000 });
+      await held.reached;
+      await frame.getByText(CARD_WORDS.deciding.accept, { exact: true }).first().waitFor({ timeout: 10_000 });
+      await shoot('accepting');
+      held.release();
+      await accepted(frame);
+    } },
+    { state: 'stale', fresh: 'Stale after another decision', act: async ({ page, frame, shoot }) => {
+      await shoot('stale-before');
+      const other = await browser.newPage({ viewport: { width: 680, height: 900 } });
+      try {
+        const otherFrame = await openDecision(other, await make('Decided first, elsewhere'), { mcp: 'scratch' });
+        await acceptButton(otherFrame).click({ timeout: 10_000 });
+        await accepted(otherFrame);
+      } finally { await other.close(); }
+      const reread = decideHeld(page, 'show_decision');
+      await reread.install();
+      await acceptButton(frame).click({ timeout: 10_000 });
+      await reread.reached;
+      await shoot('stale-refused');
+      reread.release();
+      await frame.getByRole('status').filter({ hasText: CARD_WORDS.changed }).waitFor({ timeout: 30_000 });
+      await shoot('stale-reloaded');
+    } },
+    { state: 'permission', fresh: 'Refused for want of approve', act: async ({ page, frame, shoot }) => {
+      await refuseDecide(page);
+      await acceptButton(frame).click({ timeout: 10_000 });
+      await frame.getByText(CARD_WORDS.refusals.forbidden, { exact: true }).waitFor({ timeout: 30_000 });
+      await shoot('permission');
+    } },
+    { state: 'transient', fresh: 'A brief outage, then a retry', extra: { rejectOnce: 'decide_proposal,show_decision' }, act: async ({ frame, shoot }) => {
+      await acceptButton(frame).click({ timeout: 10_000 });
+      await frame.getByText(CARD_WORDS.unreachableOrStudio, { exact: true }).waitFor({ timeout: 30_000 });
+      await shoot('transient');
+      await acceptButton(frame).click({ timeout: 10_000 });
+      await accepted(frame);
+      await shoot('retry');
+    } },
+  ];
+  const full = [
+    { state: 'full-proposal', id: doc('21') },
+    { state: 'full-accepted', id: doc('01') },
+  ];
+
+  const results = [];
+  const run = async (spec, mode, widths) => {
+    for (const host of ['claude', 'chatgpt']) for (const theme of ['light', 'dark']) for (const [width, { viewport, touch }] of Object.entries(widths)) {
+      const page = await browser.newPage({ viewport, deviceScaleFactor: 2, colorScheme: theme, hasTouch: touch });
+      try {
+        const id = spec.fresh ? await make(spec.fresh) : spec.id;
+        const frame = await opened(page, { tool: spec.tool, id, args: spec.args ?? { document_id: id }, host, theme, mode, scratch: spec.scratch || !!spec.fresh, extra: spec.extra });
+        if (spec.zoom) await frame.evaluate(zoom => { document.documentElement.style.fontSize = `${zoom * 100}%`; }, spec.zoom);
+        const shoot = async state => {
+          await page.waitForTimeout(300);
+          const name = `${state}-${host}-${theme}-${width}`;
+          const facts = await frame.evaluate(auditFacts);
+          const layout = mode === 'inline' ? await frame.evaluate(inlineLayout) : null;
+          const pieces = await frame.evaluate(collisions);
+          const back = state === 'full-detail' ? await frame.evaluate(backLayout) : null;
+          const failed = [];
+          const check = (ok, message) => { if (!ok) failed.push(message); };
+          check(!pieces.overlaps.length, `overlap: ${pieces.overlaps.join(', ')}`);
+          check(!pieces.squeezed.length, `squeezed: ${pieces.squeezed.join(', ')}`);
+          check(!facts.overflowX, 'horizontal overflow');
+          check(!facts.smallTargets.length, `targets under ${facts.minTarget}px: ${facts.smallTargets.join(', ')}`);
+          if (layout) {
+            if (layout.pillText !== null) check(Math.abs(layout.titleLine - layout.pillText) <= 1, `title line y=${layout.titleLine}, pill text y=${layout.pillText}`);
+            if (layout.expand !== null) check(Math.abs(layout.titleLine - layout.expand) <= 1, `title line y=${layout.titleLine}, Expand y=${layout.expand}`);
+            check(!layout.titlePillOverlap, 'the title runs into the pill');
+            check(!layout.gaps.length || Math.max(...layout.gaps) - Math.min(...layout.gaps) <= 1, `uneven block gaps: ${layout.gaps.join(', ')}`);
+            check(!layout.inkGaps.length || Math.max(...layout.inkGaps) - Math.min(...layout.inkGaps) <= 1, `uneven visible gaps: ${layout.inkGaps.join(', ')}`);
+            for (const avatar of layout.avatars) check(avatar.text + 4 <= avatar.box, `avatar ${avatar.initials}: ${avatar.text}px of text in ${avatar.box}px`);
+            check(!layout.squeezedButtons.length, `squeezed buttons: ${layout.squeezedButtons.join(', ')}`);
+            check(layout.bylinePlace === null || /^(beside|under)/.test(layout.bylinePlace), `byline ${layout.bylinePlace}`);
+          }
+          if (back) {
+            check(back.arrowLeft !== null && Math.abs(back.arrowLeft - back.titleLeft) <= 1, `back arrow x=${back.arrowLeft}, title x=${back.titleLeft}`);
+            check(back.width <= back.natural + 1, `back ${back.width}px wide for ${back.natural}px`);
+          }
+          if (mode === 'inline') await page.locator('#app-frame').screenshot({ path: join(shots, `${name}.png`) });
+          else await page.screenshot({ path: join(shots, `${name}.png`) });
+          results.push({ name, state, host, theme, width: Number(width), mode, touch, zoom: spec.zoom ?? 1, ok: !failed.length, failed,
+            boxes: facts, gaps: layout?.gaps ?? null, visibleGaps: layout?.inkGaps ?? null,
+            alignment: layout && { titleLine: layout.titleLine, pillText: layout.pillText, expand: layout.expand }, byline: layout?.bylinePlace ?? null, back });
+          console.log(`${failed.length ? 'FAIL' : 'ok  '} ${name}${failed.length ? `\n     ${failed.join('\n     ')}` : ''}`);
+        };
+        if (spec.act) await spec.act({ page, frame, shoot });
+        else await shoot(spec.state);
+      } finally {
+        await page.close();
+      }
+    }
+  };
+  // The lists and every demo-project state read only seeded documents; the stress fixtures and flows are scratch's.
+  const lists = [
+    [{ state: 'decisions', tool: 'open_decisions', args: {} }, 'inline', inlineWidths],
+    [{ state: 'full-decisions', tool: 'open_decisions', args: {} }, 'fullscreen', fullWidths],
+    [{ state: 'full-detail', tool: 'open_decisions', args: {}, act: async ({ frame, shoot }) => {
+      await frame.getByRole('button', { name: /Hold EU-Frankfurt at the 25% step through Resolve week/ }).first().click({ timeout: 10_000 });
+      await frame.locator('.mcp-apps-detail .mcp-apps-title').waitFor({ timeout: 30_000 });
+      await shoot('full-detail');
+    } }, 'fullscreen', fullWidths],
+  ];
+  for (const [spec, mode, widths] of lists) await run(spec, mode, widths);
+  // Stress fixtures, made once in the scratch project and shared by every cell.
+  const longTitle = await make('Hold EU-Frankfurt at the 25% step through Resolve week, then step to 100% only after the on-call rotation confirms rollback');
+  const links = ['cutover-rollback-bar.md', 'ingest-schema-freeze.md', 'cohort-queries-read-replica.md', 'anomaly-rollout-gates.md', 'billing-meter-own-table.md', 'otlp-maps-to-existing-fields.md', 'android-sdk-metric-flush.md', 'proguard-mapping-upload-in-ci.md'];
+  const eightRelations = await make('Eight relations on one proposal', {
+    extension: `  rationale: One proposal that relates to eight documents.\n  links:\n${links.map((target, index) => `    - rel: ${index < 3 ? 'constrained_by' : index < 5 ? 'depends_on' : 'references'}\n      target: ${target}\n`).join('')}`,
+  });
+  const longNote = await make('Read cohorts from the ingest shards during the keynote');
+  await decideInStudio(longNote, 'reject', 'Shard reads are what caused the July timeouts and the replica decision moved cohort reads off the shards for that reason, so I am rejecting this. I will set a replica lag alert at ten minutes instead, page the on-call when it fires, and we can look at the numbers together after the keynote, once the traffic is back to normal and Marcus is back from leave.');
+  const longName = await fixture('audit-long-name', doc('21'), content => { content.proposedBy = { ...content.proposedBy, actor: 'Maximiliana Alexandrova-Wolfenstein Harrington' }; });
+  const noName = await fixture('audit-no-name', doc('21'), content => { content.proposedBy = null; });
+  for (const spec of inline({ longTitle, eightRelations, longNote, longName, noName })) await run(spec, 'inline', inlineWidths);
+  for (const spec of full) await run(spec, 'fullscreen', fullWidths);
+  await writeFile(join(shots, 'results.json'), JSON.stringify(results, null, 2));
+
+  await sweep();
+  const failed = results.filter(result => !result.ok);
+  console.log(JSON.stringify({ step: 'audit', cells: results.length, failed: failed.length, shots }));
+  return results;
 }
 
 // ---------- Run ----------
@@ -946,34 +1345,43 @@ try {
     console.log(JSON.stringify({ step: 'surface', cards: Object.keys(titles) }));
     const capture = liveCapture && (!only || only.includes('capture')) ? await recordCapture(token) : { haveWorking: false };
     console.log(JSON.stringify({ step: 'capture', recordedWorking: capture.haveWorking }));
-    await mkdir(shots, { recursive: true });
-    stopHost = await startHost({ seeded: token, empty: emptyToken, claude: claudeToken }, project);
-    const grid = cells({ threadId: seeded.threadId, haveWorking: capture.haveWorking, live: liveCapture })
-      .filter(cell => (!only || only.includes(cell.variant)) && hosts.includes(cell.host))
-      .map(cell => ({ ...cell, title: titles[cell.tool] }))
-      .map(cell => (cell.variant === 'capture' && cell.state !== 'error' ? { ...cell, args: capture.args } : cell));
-    const results = [];
-    for (const cell of grid) {
-      const result = await runCell(browser, cell);
-      results.push(result);
-      console.log(`${result.ok ? 'ok  ' : 'FAIL'} ${result.name}${result.ok ? '' : `\n     ${result.problems.join('\n     ')}`}`);
-    }
-    await writeFile(join(shots, 'results.json'), JSON.stringify(results, null, 2));
-    const failed = results.filter(result => !result.ok);
-    console.log(JSON.stringify({ step: 'grid', cells: results.length, failed: failed.length, shots }));
-    assert.equal(failed.length, 0, `${failed.length} of ${results.length} cells failed`);
-    if (!only || only.includes('touch')) {
-      console.log(JSON.stringify({ step: 'touch targets on a decidable card', ...await touchTargets(browser) }));
-    }
-    if (!only || only.includes('accept')) {
-      const accepted = await acceptFromCard(browser, token);
-      console.log(JSON.stringify({ step: 'accept a proposed decision from its card', documentId: accepted }));
-      const stale = await acceptStaleCard(browser, token);
-      console.log(JSON.stringify({ step: 'accept a second card after the first moved the revision', documentIds: stale }));
-      console.log(JSON.stringify({ step: 'the host rejects the decide call; the card re-reads and offers it again', documentId: await hostRejectsDecide(browser, token) }));
-      console.log(JSON.stringify({ step: 'the decide call and the re-read both fail; the retry accepts', documentId: await outageThenRetry(browser, token) }));
-      console.log(JSON.stringify({ step: 'a card scrolled back into view re-reads its proposal and shows the new content', documentId: await rereadOnScrollBack(browser, token) }));
-      console.log(JSON.stringify({ step: 'a re-read that returns after an accept leaves the card accepted', documentId: await staleRereadAfterAccept(browser, token) }));
+    // The audit's mutating flows run in their own project, seeded the same way.
+    const scratch = audit && await ensureProject(context, SCRATCH_PROJECT);
+    const scratchToken = scratch && await connectAs(context, scratch);
+    if (scratch) await seed(context, scratch, scratchToken);
+    if (!audit) await mkdir(shots, { recursive: true });
+    stopHost = await startHost({ seeded: token, empty: emptyToken, claude: claudeToken, scratch: scratchToken }, project);
+    if (audit) {
+      const results = await auditGrid(browser, context, token, { project: scratch, token: scratchToken });
+      assert.equal(results.filter(result => !result.ok).length, 0, 'audit cells failed their checks');
+    } else {
+      const grid = cells({ threadId: seeded.threadId, haveWorking: capture.haveWorking, live: liveCapture })
+        .filter(cell => (!only || only.includes(cell.variant)) && hosts.includes(cell.host))
+        .map(cell => ({ ...cell, title: titles[cell.tool] }))
+        .map(cell => (cell.variant === 'capture' && cell.state !== 'error' ? { ...cell, args: capture.args } : cell));
+      const results = [];
+      for (const cell of grid) {
+        const result = await runCell(browser, cell);
+        results.push(result);
+        console.log(`${result.ok ? 'ok  ' : 'FAIL'} ${result.name}${result.ok ? '' : `\n     ${result.problems.join('\n     ')}`}`);
+      }
+      await writeFile(join(shots, 'results.json'), JSON.stringify(results, null, 2));
+      const failed = results.filter(result => !result.ok);
+      console.log(JSON.stringify({ step: 'grid', cells: results.length, failed: failed.length, shots }));
+      assert.equal(failed.length, 0, `${failed.length} of ${results.length} cells failed`);
+      if (!only || only.includes('touch')) {
+        console.log(JSON.stringify({ step: 'touch targets on a decidable card', ...await touchTargets(browser) }));
+      }
+      if (!only || only.includes('accept')) {
+        const accepted = await acceptFromCard(browser, token);
+        console.log(JSON.stringify({ step: 'accept a proposed decision from its card', documentId: accepted }));
+        const stale = await acceptStaleCard(browser, token);
+        console.log(JSON.stringify({ step: 'accept a second card after the first moved the revision', documentIds: stale }));
+        console.log(JSON.stringify({ step: 'the host rejects the decide call; the card re-reads and offers it again', documentId: await hostRejectsDecide(browser, token) }));
+        console.log(JSON.stringify({ step: 'the decide call and the re-read both fail; the retry accepts', documentId: await outageThenRetry(browser, token) }));
+        console.log(JSON.stringify({ step: 'a card scrolled back into view re-reads its proposal and shows the new content', documentId: await rereadOnScrollBack(browser, token) }));
+        console.log(JSON.stringify({ step: 'a re-read that returns after an accept leaves the card accepted', documentId: await staleRereadAfterAccept(browser, token) }));
+      }
     }
   }
 } finally {

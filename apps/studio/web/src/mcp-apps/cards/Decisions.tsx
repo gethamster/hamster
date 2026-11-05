@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { cardModel, decisionContext, refreshedRow, type Card, type DecisionCard, type DecisionRow, type DecisionsCard, type ToolResultLike } from "../../mcp-apps-cards.mjs";
+import { BackButton } from "@/components/BackButton";
+import { STANDING_GROUPS } from "../../knowledge.mjs";
+import { CARD_WORDS, cardModel, decisionContext, refreshedRow, type Card, type DecisionCard, type DecisionRow, type DecisionsCard, type ToolResultLike } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 import { DecisionDetail } from "./Decision";
 import { Actions, CardFrame, DecisionListRow, Empty, ErrorState, Rows, Section, Skeleton, studioAction, studioLabel, useRowLimit } from "./shared";
@@ -9,12 +9,12 @@ import { ThreadRows } from "./Thread";
 
 const THREAD_ROWS = 5;
 
+/** The rows by standing, proposals first, each group headed with Studio's Knowledge list label for it. */
 function groups(decisions: DecisionRow[]) {
-  return [
-    { label: "Awaiting a decision", rows: decisions.filter(item => item.standing === "proposed") },
-    { label: "Accepted", rows: decisions.filter(item => item.standing === "accepted") },
-    { label: "Earlier and reference", rows: decisions.filter(item => item.standing !== "proposed" && item.standing !== "accepted") },
-  ].filter(group => group.rows.length);
+  const order = ["proposed", "accepted", "historical", "reference"];
+  return [...STANDING_GROUPS].sort(([a], [b]) => order.indexOf(a) - order.indexOf(b))
+    .map(([standing, label]) => ({ label, rows: decisions.filter(item => (order.includes(item.standing) ? item.standing : "reference") === standing) }))
+    .filter(group => group.rows.length);
 }
 
 function List({ card, rows, onOpen }: { card: DecisionsCard; rows: DecisionRow[]; onOpen?: (decision: DecisionRow) => void }) {
@@ -53,7 +53,7 @@ function DecisionsHome({ card }: { card: DecisionsCard }) {
     void bridge.updateModelContext("The person is viewing the list of decisions; no decision is open.");
   };
   if (detail) return <CardFrame full studioUrl={detail.kind === "decision" ? detail.document.studioUrl : card.studioUrl} studioLabel={detail.kind === "decision" ? studioLabel(detail.document.standing, detail.canDecide) : undefined}>
-    <Button variant="ghost" className="mcp-apps-back" onClick={back}><ArrowLeft />All decisions</Button>
+    <div className="mcp-apps-back"><BackButton label={CARD_WORDS.allDecisions} onClick={back} flush /></div>
     {detail.kind === "decision" ? <DecisionDetail card={detail} onDecided={show} /> : detail.kind === "error" ? <ErrorState card={detail} /> : <Skeleton lines={4} />}
   </CardFrame>;
   return <CardFrame full studioUrl={card.studioUrl}>

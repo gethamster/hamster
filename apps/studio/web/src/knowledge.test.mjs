@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isKnowledgeHash, knowledgeHash, knowledgeRoute, standingLabel, knowledgeListPaths, mergeKnowledgeResults, receiptSentence } from "./knowledge.mjs";
+import { isKnowledgeHash, knowledgeHash, knowledgeRoute, standingLabel, knowledgeListPaths, mergeKnowledgeResults, receiptSentence, STANDING_GROUPS } from "./knowledge.mjs";
 
 const project = "0e6a1c9e-5b8f-4c62-9d55-3a0c0c6f2a11";
 const doc = "7b1d2f3e-1111-4222-8333-944455566677";
@@ -33,4 +33,8 @@ test("a receipt reads in Studio's Activity words, with the card channel named", 
   assert.equal(receiptSentence({ action: "accept", channel: "studio" }), "Approved this version as project guidance");
   assert.equal(receiptSentence({ action: "retire", channel: "system" }), "Stopped using this version as project guidance");
   assert.equal(receiptSentence({ action: "reject", channel: "mcp-app" }), "Rejected this proposal from a card in chat");
+});
+
+test("the standings' group labels are the Knowledge list's", () => {
+  assert.deepEqual(STANDING_GROUPS, [["accepted", "Accepted guidance"], ["proposed", "Proposals"], ["historical", "Historical"], ["reference", "Reference"]]);
 });

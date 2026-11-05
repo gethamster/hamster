@@ -108,11 +108,10 @@ export const CARD_WORDS: {
   note: string;
   more: (count: number) => string;
   moreName: (count: number) => string;
-  needsYourDecision: string;
-  needsYourDecisionBy: (actor: string) => string;
+  awaitingYourDecision: string;
+  awaitingYourDecisionBy: (actor: string) => string;
   appliesTo: string;
-  related: string;
-  relatedCount: (count: number) => string;
+  allDecisions: string;
   why: string;
   relations: string;
   activity: string;
@@ -137,8 +136,7 @@ export function relationGroups(links: DecisionLink[]): { key: string; label: str
 export type DecisionFact =
   | { kind: "person"; label: string; person: PersonChip }
   | { kind: "link"; label: string; link: DecisionLink }
-  | { kind: "tags"; label: string; tags: string[] }
-  | { kind: "count"; label: string; count: number };
+  | { kind: "tags"; label: string; tags: string[] };
 export function decisionFacts(card: DecisionCard, locale?: string, now?: Date): DecisionFact[];
 export function decideOutcome(result: ToolResultLike, studioUrl?: string): ActionOutcome;
 export function rereadOutcome(outcome: ActionOutcome, card: Card): ActionOutcome;

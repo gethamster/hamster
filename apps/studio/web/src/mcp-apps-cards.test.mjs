@@ -183,13 +183,10 @@ test("each link says which relation it is and from which side; its label is only
     [["constrained_by:outgoing", "Constrained by", 1], ["constrained_by:backlink", "Constrains", 1]]);
 });
 
-test("fullscreen facts: who stands behind it (or what superseded it), Applies to, and how many documents it relates to", () => {
+test("fullscreen facts: who stands behind it (or what superseded it), and Applies to", () => {
   const card = decided("accepted", { ...receipt("accept", "mcp-app", ""), links: { outgoing: [{ rel: "references", document: summary(OTHER, "Notes", "reference") }], backlinks: [{ rel: "references", document: summary(OTHER, "Notes", "reference") }] } });
   const facts = decisionFacts(card, "en-US", NOW);
-  assert.deepEqual(facts.map(fact => [fact.kind, fact.label]), [["person", "Accepted"], ["tags", "Applies to"], ["count", "Related"]]);
-  assert.equal(facts[2].count, 1, "one document, two relations");
-  assert.equal(CARD_WORDS.relatedCount(1), "1 document");
-  assert.equal(CARD_WORDS.relatedCount(3), "3 documents");
+  assert.deepEqual(facts.map(fact => [fact.kind, fact.label]), [["person", "Accepted"], ["tags", "Applies to"]]);
   const superseded = decisionFacts(decided("historical", { ...receipt("accept", "studio", ""), links: { backlinks: [{ rel: "supersedes", document: summary(OTHER, "Per-tier cap", "accepted") }] } }), "en-US", NOW);
   assert.deepEqual([superseded[0].kind, superseded[0].label, superseded[0].link.title], ["link", "Superseded by", "Per-tier cap"]);
   assert.deepEqual(decisionFacts(decided("proposed", { proposedBy: { actor: "Jordan Kim", at: AT } }, { appliesTo: [] }), "en-US", NOW).map(fact => fact.label), ["Proposed"]);
@@ -203,8 +200,8 @@ test("a list row names who proposed it, or that it needs the person's decision w
   ];
   const decider = decisionsCard({ decisions: rows, canDecide: true });
   assert.deepEqual(decider.decisions.map(row => rowMeta(row, true, "en-US", NOW)), [
-    { text: "Needs your decision · Jordan Kim", name: "Needs your decision, proposed by Jordan Kim", person: null },
-    { text: "Needs your decision", name: "Needs your decision", person: null },
+    { text: "Awaiting your decision · Jordan Kim", name: "Awaiting your decision, proposed by Jordan Kim", person: null },
+    { text: "Awaiting your decision", name: "Awaiting your decision", person: null },
     { text: "Scope · Pending ALTERs re-ran.", name: "Scope · Pending ALTERs re-ran.", person: null },
   ]);
   assert.deepEqual(decider.decisions.slice(0, 2).map(row => rowMeta(row, false, "en-US", NOW)), [

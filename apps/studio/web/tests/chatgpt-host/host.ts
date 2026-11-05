@@ -16,7 +16,7 @@ import { Client, StreamableHTTPClientTransport, type CallToolResult } from "@mod
  * (claude.ai's style variables, from its MCP Apps design guidelines) or desktop (Claude Desktop:
  * the same variables, and tool results handed to the view without structuredContent).
  *
- * Query: tool, args (JSON), theme (light|dark), mode (inline|fullscreen), mcp (seeded|empty|claude),
+ * Query: tool, args (JSON), theme (light|dark), mode (inline|fullscreen), mcp (seeded|empty|claude|scratch),
  * host (chatgpt|claude|desktop; platform is "desktop" for desktop, else "web"),
  * result (a fixture name under /fixtures/, delivered as the tool result instead of calling the tool),
  * reject (tool names whose view calls the host answers with a bare JSON-RPC error, as ChatGPT
@@ -25,7 +25,7 @@ import { Client, StreamableHTTPClientTransport, type CallToolResult } from "@mod
  * Outcomes land in #host-* elements and body[data-status] for the harness to assert on.
  */
 
-declare const __HARNESS_ORIGINS__: { host: string; sandbox: string; seeded: string; empty: string; claude: string };
+declare const __HARNESS_ORIGINS__: { host: string; sandbox: string; seeded: string; empty: string; claude: string; scratch: string };
 const ORIGINS = __HARNESS_ORIGINS__;
 
 const $ = (id: string) => {
@@ -41,7 +41,7 @@ let theme: McpUiTheme = params.get("theme") === "dark" ? "dark" : "light";
 const initialMode = params.get("mode") === "fullscreen" ? "fullscreen" : "inline";
 const fixture = params.get("result");
 const mcp = params.get("mcp");
-const mcpOrigin = mcp === "empty" ? ORIGINS.empty : mcp === "claude" ? ORIGINS.claude : ORIGINS.seeded;
+const mcpOrigin = mcp === "empty" ? ORIGINS.empty : mcp === "claude" ? ORIGINS.claude : mcp === "scratch" ? ORIGINS.scratch : ORIGINS.seeded;
 const shape = params.get("host");
 const hostShape = shape === "desktop" || shape === "claude" ? shape : "chatgpt";
 const rejected = new Set((params.get("reject") ?? "").split(",").filter(Boolean));

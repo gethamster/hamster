@@ -10,17 +10,28 @@ import { INLINE_ROWS, MORE_ROWS, rowMeta, type ActionOutcome, type DecisionRow, 
 import { bridge } from "../bridge";
 
 /** `id` keys the button when labels may repeat, such as a question's options. A `disabled` action stays focusable
- * (`aria-disabled`) and ignores clicks; a `busy` one is the action running, whose label says so. */
-export type Action = { id?: string; label: string; onClick: () => void; primary?: boolean; disabled?: boolean; busy?: boolean };
+ * (`aria-disabled`) and ignores clicks; a `busy` one is the action running, whose label says so. `busyLabel` is the
+ * label it shows while it runs, so the button is sized for both. */
+export type Action = { id?: string; label: string; onClick: () => void; primary?: boolean; disabled?: boolean; busy?: boolean; busyLabel?: string };
 
-/** The card's actions, at most `max` (two by default), primary first. */
-export function Actions({ actions, max = 2 }: { actions: (Action | false | "" | null | undefined)[]; max?: number }) {
+/** The card's actions, at most `max` (two by default), primary first. `byline` (who stands behind the card) sits at
+ * the row's end; when it doesn't fit beside the buttons it wraps under them, and the buttons keep their width. */
+export function Actions({ actions, max = 2, byline }: { actions: (Action | false | "" | null | undefined)[]; max?: number; byline?: ReactNode }) {
   const shown = actions.filter((action): action is Action => !!action).slice(0, max);
   if (!shown.length) return null;
-  return <div className="mcp-apps-actions" data-actions>
-    {shown.map(action => <Button key={action.id ?? action.label} variant={action.primary ? "default" : "outline"} className={action.primary ? "mcp-apps-primary" : undefined}
+  const buttons = shown.map(action => {
+    const label = action.busy && action.busyLabel ? action.busyLabel : action.label;
+    const other = action.busy ? action.label : action.busyLabel;
+    return <Button key={action.id ?? action.label} variant={action.primary ? "default" : "outline"} className={action.primary ? "mcp-apps-primary" : "mcp-apps-secondary"}
       aria-disabled={action.disabled || undefined} aria-busy={action.busy || undefined}
-      onClick={() => { if (!action.disabled) action.onClick(); }}>{action.label}</Button>)}
+      onClick={() => { if (!action.disabled) action.onClick(); }}>
+      {other ? <span className="mcp-apps-label-stack"><span>{label}</span><span aria-hidden>{other}</span></span> : label}
+    </Button>;
+  });
+  if (!byline) return <div className="mcp-apps-actions" data-actions>{buttons}</div>;
+  return <div className="mcp-apps-actions mcp-apps-actions-byline" data-actions>
+    <div className="mcp-apps-action-buttons">{buttons}</div>
+    {byline}
   </div>;
 }
 
@@ -78,13 +89,14 @@ export function ExpandButton({ then }: { then?: () => void }) {
 }
 
 /** A card's title with its status beside it, and `trailing` controls at its end on the title's first line. With
- * `href`, the title opens that Studio page; linked or not, the title's box is the same height. */
+ * `href`, the title opens that Studio page; linked or not, the title's box is the same height. The pill sits in a slot
+ * one title line tall, so it centres on the title's first line, after its last word or on a line of its own. */
 export function Heading({ title, pill, as: Tag = "h2", href, trailing }: { title: string; pill?: ReactNode; as?: "h1" | "h2"; href?: string; trailing?: ReactNode }) {
   const heading = <div className="mcp-apps-heading">
     <Tag className="mcp-apps-title" dir="auto">
       {href ? <a href={href} className="mcp-apps-title-link" onClick={event => { event.preventDefault(); void bridge.open(href); }}>{title}</a> : title}
     </Tag>
-    {pill && <StatusPill>{pill}</StatusPill>}
+    {pill && <span className="mcp-apps-pill-slot"><StatusPill>{pill}</StatusPill></span>}
   </div>;
   if (!trailing) return heading;
   return <div className="mcp-apps-heading-row">{heading}<div className="mcp-apps-heading-end">{trailing}</div></div>;
@@ -96,8 +108,7 @@ export function Heading({ title, pill, as: Tag = "h2", href, trailing }: { title
 export function Chip({ label, title, href, onClick, more, name }: { label: string; title: string; href?: string; onClick?: () => void; more?: string; name?: string }) {
   const content = <>
     <span className="mcp-apps-chip-label">{label}</span>
-    <span className="mcp-apps-chip-title" dir="auto">{title}</span>
-    {more && <span className="mcp-apps-chip-more">{more}</span>}
+    <span className="mcp-apps-chip-title" dir="auto">{title}{more && <>{"\u00a0"}<span className="mcp-apps-chip-more">{more}</span></>}</span>
   </>;
   if (onClick) return <button type="button" className="mcp-apps-chip" aria-label={name} onClick={onClick}>{content}</button>;
   return href
@@ -128,7 +139,7 @@ export function standingIcon(standing: string) {
   return STANDING_ICONS[standing] ?? <FileText size={16} />;
 }
 
-/** A list row: the title, then a proposal's "Needs your decision · Jordan Kim" when the person can decide here
+/** A list row: the title, then a proposal's "Awaiting your decision · Jordan Kim" when the person can decide here
  * (`canDecide`, the list's) or its proposer and date, and for any other row its type and why it holds; its standing
  * on the right. */
 export function DecisionListRow({ decision, canDecide, onOpen }: { decision: DecisionRow; canDecide: boolean; onOpen?: (decision: DecisionRow) => void }) {
@@ -162,7 +173,7 @@ export function CardFrame({ full, studioUrl, studioLabel = "Open in Studio", ref
   return <div className="mcp-apps-full">
     <header className="mcp-apps-topbar">
       {title && <h1 className="mcp-apps-topbar-title" dir="auto">{title}</h1>}
-      {studioUrl && <Button variant="outline" onClick={() => void bridge.open(studioUrl)}>{studioLabel}</Button>}
+      {studioUrl && <Button variant="outline" className="mcp-apps-secondary" onClick={() => void bridge.open(studioUrl)}>{studioLabel}</Button>}
     </header>
     {notice}
     {children}

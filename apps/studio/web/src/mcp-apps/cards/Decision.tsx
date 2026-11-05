@@ -5,7 +5,7 @@ import { PersonAvatar } from "@/components/PersonAvatar";
 import { MarkdownView } from "../../MarkdownView";
 import { receiptSentence } from "../../knowledge.mjs";
 import "../../knowledge.css";
-import { CARD_WORDS, cardModel, decideOutcome, decisionContext, decisionFacts, decisionLabel, decisionNote, fence, inlineChips, operationFor, pendingOperation, relationGroups, replacedBy, rereadApplies, rereadOnView, rereadOutcome, shortDate, type DecideOperation, type DecisionCard, type PersonChip as Person, type ToolResultLike } from "../../mcp-apps-cards.mjs";
+import { CARD_WORDS, cardModel, decideOutcome, decisionContext, decisionFacts, decisionLabel, decisionNote, fence, inlineChips, operationFor, pendingOperation, personChip, relationGroups, rereadApplies, rereadOnView, rereadOutcome, shortDate, type DecideOperation, type DecisionCard, type PersonChip as Person, type ToolResultLike } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 import { Actions, CardFrame, Chip, ExpandButton, Heading, Rows, Section, standingIcon, studioAction, studioLabel, useCardAction, type Action } from "./shared";
 
@@ -43,8 +43,8 @@ function useDecide(card: DecisionCard, onDecided?: (result: ToolResultLike) => v
     return settled;
   });
   const actions: Action[] = card.canDecide && !exit ? [
-    { label: busy === "accept" ? CARD_WORDS.deciding.accept : "Accept", primary: true, busy: busy === "accept", disabled: locked, onClick: () => void decide("accept") },
-    { label: busy === "reject" ? CARD_WORDS.deciding.reject : "Reject", busy: busy === "reject", disabled: locked, onClick: () => void decide("reject") },
+    { label: "Accept", busyLabel: CARD_WORDS.deciding.accept, primary: true, busy: busy === "accept", disabled: locked, onClick: () => void decide("accept") },
+    { label: "Reject", busyLabel: CARD_WORDS.deciding.reject, busy: busy === "reject", disabled: locked, onClick: () => void decide("reject") },
   ] : [];
   return { actions, exit, notice, pending, decides };
 }
@@ -78,28 +78,30 @@ function useRereadOnView(root: RefObject<HTMLDivElement | null>, id: string, pen
   }, [root, id, pending, decides]);
 }
 
-/** Whether fullscreen should open at Relations: an inline relation chip that folds in more relations asked for it.
+/** Whether fullscreen should open at Links: an inline relation chip that folds in more relations asked for it.
  * `Decision` owns it across its inline and fullscreen layouts; the record reads it once as it mounts, then clears it. */
 type Landing = RefObject<boolean>;
 
-/** Who stands behind the document, as a chip like the relation chips with Studio's initials avatar: not a link, its
- * text "Jordan Kim · Nov 5", read aloud as "Proposed by Jordan Kim, Nov 5". */
-function PersonChip({ person }: { person: Person }) {
-  return <span className="mcp-apps-chip mcp-apps-person">
+/** Who stands behind the document, as a byline: Studio's initials avatar, the name as Studio sets a person's name
+ * (body ink, medium) and the muted date, "Jordan Kim · Nov 5",
+ * read aloud as "Proposed by Jordan Kim, Nov 5". Not interactive. */
+function Byline({ person }: { person: Person }) {
+  return <p className="mcp-apps-byline">
     <PersonAvatar name={person.actor} className="mcp-apps-avatar" />
-    <span className="sr-only">{CARD_WORDS.personBy(person.verb)}</span>
-    <span className="mcp-apps-chip-title" dir="auto">{person.actor}</span>
-    {person.date && <><span aria-hidden="true"> · </span><span className="sr-only">, </span><span>{person.date}</span></>}
-  </span>;
+    <span>
+      <span className="sr-only">{CARD_WORDS.personBy(person.verb)}</span>
+      <span className="mcp-apps-byline-name" dir="auto">{person.actor}</span>
+      {person.date && <span className="mcp-apps-nowrap"><span aria-hidden="true"> · </span><span className="sr-only">, </span>{person.date}</span>}
+    </span>
+  </p>;
 }
 
-/** The inline chip row: what superseded the document leads a superseded card (which has no person chip); otherwise
- * who stands behind it, then the one relation that carries the meaning. That relation chip links its document; when
- * the document has more relations it ends in "+N" and opens fullscreen at Relations instead (or Studio, on a host
- * without fullscreen). */
+/** The inline chip row: the one relation that carries the meaning (on a superseded card, what superseded it). It
+ * links its document; when the document has more relations it ends in "+N" and opens fullscreen at Links instead
+ * (or Studio, on a host without fullscreen). */
 function ChipRow({ card, landing, then }: { card: DecisionCard; landing: Landing; then: () => void }) {
-  const { person, link, more } = inlineChips(card, bridge.locale());
-  if (!person && !link) return null;
+  const { link, more } = inlineChips(card, bridge.locale());
+  if (!link) return null;
   const open = () => {
     if (!bridge.canExpand()) return void bridge.open(card.document.studioUrl);
     landing.current = true;
@@ -108,27 +110,24 @@ function ChipRow({ card, landing, then }: { card: DecisionCard; landing: Landing
       then();
     });
   };
-  const relation = link && (more
-    ? <Chip label={link.label} title={link.title} more={CARD_WORDS.more(more)} name={`${link.label} ${link.title}, ${CARD_WORDS.moreName(more)}`} onClick={open} />
-    : <Chip label={link.label} title={link.title} href={link.studioUrl || undefined} />);
   return <div className="mcp-apps-chips">
-    {link && link === replacedBy(card) ? relation : <>{person && <PersonChip person={person} />}{relation}</>}
+    {more
+      ? <Chip label={link.label} title={link.title} more={CARD_WORDS.more(more)} name={`${link.label} ${link.title}, ${CARD_WORDS.moreName(more)}`} onClick={open} />
+      : <Chip label={link.label} title={link.title} href={link.studioUrl || undefined} />}
   </div>;
 }
 
-/** Fullscreen's labelled facts under the title: who stands behind it (or what superseded it), where it applies, and
- * how many documents it relates to, which scrolls to Relations. */
-function Facts({ card, onRelated }: { card: DecisionCard; onRelated: () => void }) {
+/** Fullscreen's labelled facts under the title: who stands behind it (or what superseded it), and where it applies. */
+function Facts({ card }: { card: DecisionCard }) {
   const facts = decisionFacts(card, bridge.locale());
   if (!facts.length) return null;
   return <dl className="mcp-apps-facts">
     {facts.map(fact => <div key={fact.label} className="mcp-apps-fact">
       <dt className="mcp-apps-fact-label">{fact.label}</dt>
       <dd className="mcp-apps-fact-value">
-        {fact.kind === "person" ? <div className="mcp-apps-chips"><PersonChip person={fact.person} />{fact.person.channel && <span className="mcp-apps-muted">{fact.person.channel}</span>}</div>
+        {fact.kind === "person" ? <div className="mcp-apps-fact-person"><Byline person={fact.person} />{fact.person.channel && <span className="mcp-apps-muted">{fact.person.channel}</span>}</div>
           : fact.kind === "link" ? <div className="mcp-apps-chips"><Chip label={fact.link.label} title={fact.link.title} href={fact.link.studioUrl || undefined} /></div>
-          : fact.kind === "tags" ? <ul className="mcp-apps-tags">{fact.tags.map(tag => <li key={tag} className="mcp-apps-tag" dir="auto">{tag}</li>)}</ul>
-          : <button type="button" className="mcp-apps-relation" onClick={onRelated}>{CARD_WORDS.relatedCount(fact.count)}</button>}
+          : <ul className="mcp-apps-tags">{fact.tags.map(tag => <li key={tag} className="mcp-apps-tag" dir="auto">{tag}</li>)}</ul>}
       </dd>
     </div>)}
   </dl>;
@@ -172,11 +171,13 @@ function Activity({ card }: { card: DecisionCard }) {
 
 /** A decision's full record in one column: title and pill, the labelled facts, Why, the document body, then every
  * relation and the activity. Opened from an inline chip that folds in more relations (`landing`), it starts at
- * Relations. Accept and Reject sit in the footer below the scrolling record, so a long document never scrolls them
+ * Links. Accept and Reject sit in the footer below the scrolling record, so a long document never scrolls them
  * out of reach. */
 export function DecisionDetail({ card, onDecided, landing }: { card: DecisionCard; onDecided?: (result: ToolResultLike) => void; landing?: Landing }) {
   const { document } = card;
   const { actions, notice } = useDecide(card, onDecided);
+  const person = personChip(card, bridge.locale());
+  const byline = person && <Byline person={person} />;
   const relations = useRef<HTMLElement>(null);
   const toRelations = () => {
     relations.current?.scrollIntoView({ block: "start" });
@@ -193,15 +194,15 @@ export function DecisionDetail({ card, onDecided, landing }: { card: DecisionCar
         <Heading title={document.title} pill={decisionLabel(document)} />
         {document.typeLabel && <p className="mcp-apps-muted">{document.typeLabel}</p>}
       </div>
-      <Facts card={card} onRelated={toRelations} />
+      <Facts card={card} />
       {document.rationale && <Section label={CARD_WORDS.why}><p className="mcp-apps-prose" dir="auto">{document.rationale}</p></Section>}
-      {document.body && <MarkdownView content={document.body} frontmatter={false} omitTitle={document.title} />}
+      {document.body && <MarkdownView content={document.body} frontmatter={false} compact omitTitle={document.title} />}
       <Relations card={card} ref={relations} />
       <Activity card={card} />
     </div>
     <div className="mcp-apps-footer">
       {notice}
-      <Actions actions={actions} />
+      {actions.length > 0 && <Actions actions={actions} byline={byline} />}
     </div>
   </div>;
 }
@@ -217,16 +218,17 @@ function Compact({ card, landing }: { card: DecisionCard; landing: Landing }) {
   const row = exit ? [studioAction(exit)] : actions.length ? actions : [studioAction(document.studioUrl, studioLabel(document.standing))];
   const context = () => void bridge.updateModelContext(decisionContext(document));
   const note = decisionNote(card);
+  const { person } = inlineChips(card, bridge.locale());
   return <CardFrame full={false} ref={root}>
     <Heading title={document.title} pill={decisionLabel(document)} href={actions.length ? document.studioUrl || undefined : undefined}
       trailing={<ExpandButton then={context} />} />
-    {note ? <p className="mcp-apps-muted mcp-apps-clamp-2" dir="auto"><span className="sr-only">{CARD_WORDS.note}</span>{note}</p>
-      : (document.typeLabel || document.rationale) && <p className="mcp-apps-prose mcp-apps-clamp-3" dir="auto">
+    {note ? <p className="mcp-apps-muted mcp-apps-clamp-2" dir="auto"><span className="mcp-apps-lines"><span className="sr-only">{CARD_WORDS.note}</span>{note}</span></p>
+      : (document.typeLabel || document.rationale) && <p className="mcp-apps-prose mcp-apps-clamp-3" dir="auto"><span className="mcp-apps-lines">
         {document.typeLabel && <span className="mcp-apps-muted">{document.typeLabel}{document.rationale && " · "}</span>}{document.rationale}
-      </p>}
+      </span></p>}
     <ChipRow card={card} landing={landing} then={context} />
     {notice}
-    <Actions actions={row} />
+    <Actions actions={row} byline={person && <Byline person={person} />} />
   </CardFrame>;
 }
 

@@ -34,6 +34,8 @@ export function receiptSentence(receipt) {
 }
 
 const LABELS = { accepted: "Accepted guidance", proposed: "Proposal", historical: "Historical", reference: "Reference" };
+/** The standings as Studio's Knowledge list filters and groups them, each with its label there. */
+export const STANDING_GROUPS = [["accepted", "Accepted guidance"], ["proposed", "Proposals"], ["historical", "Historical"], ["reference", "Reference"]];
 export function standingLabel(standing) {
   return LABELS[standing] || "Reference";
 }
