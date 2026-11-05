@@ -98,6 +98,9 @@ try{
  await page.getByText('test: Passed',{exact:true}).waitFor();
  await page.setViewportSize({width:390,height:844});
  await page.getByRole('heading',{name:'Releases',exact:true}).waitFor();
+ await page.waitForFunction(() => document.querySelector('.page-shell').getBoundingClientRect().left < 20 && document.documentElement.scrollWidth <= window.innerWidth);
+ await page.getByRole('button',{name:'Build settings',exact:true}).click();
+ await page.getByLabel('Recipe',{exact:true}).waitFor({state:'hidden'});
  if(process.env.RELEASES_NARROW_SCREENSHOT)await page.screenshot({path:process.env.RELEASES_NARROW_SCREENSHOT});
  await page.getByRole('button',{name:'Open navigation',exact:true}).click();
  await page.getByRole('combobox',{name:'Project',exact:true}).click();
