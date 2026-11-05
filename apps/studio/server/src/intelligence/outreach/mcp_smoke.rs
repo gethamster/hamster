@@ -309,6 +309,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .await
     .context("teammate answers over MCP")?;
     assert_eq!(answered["answered"], json!(["q-mcp"]));
+    assert_eq!(answered["held"], false, "the last answer sends the batch");
     // Charlie's answer completes the batch: both answers reach Alice's session in one call,
     // resumed as Alice, never as a teammate.
     let posted = seen.lock().unwrap().clone();

@@ -550,13 +550,14 @@ pub(super) async fn execute(
                 }
                 Err(AppError::NotFound) => {
                     let id = routed(args)?;
+                    let mut held = false;
                     for (request, answer, _) in &answers {
                         // Keyed by the ask too: request IDs are only unique within one ask.
                         let digest = format!(
                             "{:x}",
                             Sha256::digest(format!("{id}\n{request}\n{answer}").as_bytes())
                         );
-                        crate::intelligence::presentation::routed_reply(
+                        let reply = crate::intelligence::presentation::routed_reply(
                             state,
                             grant.actor_id,
                             grant.project_id,
@@ -566,13 +567,21 @@ pub(super) async fn execute(
                             answer,
                         )
                         .await?;
+                        held |= reply["state"] == "held";
                     }
                     let answered: Vec<&String> = answers.iter().map(|(r, _, _)| r).collect();
+                    // A held answer waits for the other teammates asked in the same batch.
+                    let summary = if held {
+                        "Your answer is saved. It goes to the Discovery agent when the other teammates it asked have answered."
+                    } else {
+                        "Your answer reached the Discovery agent. The teammate who asked continues the work."
+                    };
                     Ok(json!({
                         "invocationId": id,
                         "teammateAsk": true,
                         "answered": answered,
-                        "summary": "Your answer reached the Discovery agent. The teammate who asked continues the work.",
+                        "held": held,
+                        "summary": summary,
                     }))
                 }
                 Err(error) => Err(error),
