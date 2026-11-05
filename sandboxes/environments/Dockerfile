@@ -113,6 +113,22 @@ RUN set -eu; \
     rm /tmp/cursor.tgz; \
     cd /tools && sha256sum cursor-agent/cursor-agent cursor-agent/node cursor-agent/index.js >> tools.sha256
 
+# GitHub CLI 2.103.2 from its release archive. `gh pr edit --attach` (2.99.0 and
+# later) puts a thread's screenshots in its pull request, and 2.103.2 accepts the
+# member's GitHub App token for the upload; Ubuntu 24.04 packages 2.45.0.
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) digest=62ccf747115ddc61237efffdde66a3c8f70ba249433dc64f70801089b59c59c8 ;; \
+      arm64) digest=4c3e99a50bd8b181a3fe9d69b25dd978bac768148d88f01507c6b4d1ef61a443 ;; \
+      *) exit 1 ;; \
+    esac; \
+    gh="gh_2.103.2_linux_$TARGETARCH"; \
+    curl -fsSLo /tmp/gh.tgz "https://github.com/cli/cli/releases/download/v2.103.2/$gh.tar.gz"; \
+    echo "$digest  /tmp/gh.tgz" | sha256sum -c -; \
+    tar -xzf /tmp/gh.tgz -C /tmp "$gh/bin/gh" && mv "/tmp/$gh/bin/gh" /tools/gh; \
+    rm -r /tmp/gh.tgz "/tmp/$gh"; \
+    cd /tools && sha256sum gh >> tools.sha256
+
 # Toolchains threads build and test projects with, each pinned by its upstream digest
 # (Go, uv, rustup-init, Bun, agent-browser and Chrome for Testing archives; npm and
 # corepack come from the Node archive above; rustup verifies the Rust toolchain, uv the
@@ -228,12 +244,13 @@ COPY --from=builder --chown=1000:1000 /out/discovery/.adam/ /sandbox/.adam/
 
 FROM os AS thread-minion
 # git clones and pushes the project's GitHub repositories; gh opens pull requests.
-# Both reach GitHub only with credential placeholders the gateway substitutes.
+# Both reach GitHub only with credential placeholders the gateway substitutes. gh
+# sits at /usr/bin/gh, the path the thread policy names.
 # curl downloads the Node versions nvm installs. The C toolchain, pkg-config, OpenSSL headers and CMake build native crates and Node
 # or Python modules; the libraries and fonts are what headless Chromium needs, and
 # libatomic is what Node needs.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl git gh \
+ && apt-get install -y --no-install-recommends ca-certificates curl git \
       build-essential pkg-config libssl-dev cmake \
       libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libdrm2 libxkbcommon0 \
       libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 libpango-1.0-0 \
@@ -269,6 +286,7 @@ done
 . /usr/local/toolchains/nvm/nvm.sh --no-use
 nvm "$@"
 NVM
+COPY --from=tools /tools/gh /usr/bin/gh
 # The Docker CLI and its BuildKit client (docker:28.5.2-cli, buildx 0.29.1). The
 # snapshot-builder placement runs this image and builds a project's snapshot recipe
 # with the runtime's Docker daemon; the image itself has no daemon.

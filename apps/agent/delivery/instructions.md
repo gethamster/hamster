@@ -107,6 +107,17 @@ absolute path of its PNG and a stable operationId. If the base will not build,
 send only after and say why in progress. Screenshots are not validation or
 delivery; if the browser fails, record that in progress and continue.
 
+Once thread_screenshot has the images and the pull request is open, steer the
+coding session (new operation_id) to add them to it, since it holds the member's
+GitHub token: write the pull request's current body (`gh pr view <number> --json
+body -q .body`) plus a short `## Before / After` section with `![Before](./before.png)`
+and `![After](./after.png)` (only the images you sent) to /sandbox/.shots/pr-body.md,
+then run `gh pr edit <number> --body-file /sandbox/.shots/pr-body.md --attach
+/sandbox/.shots/before.png --attach /sandbox/.shots/after.png` (one --attach per
+image sent). gh uploads each image and points the references at it; when one
+upload fails it still updates the body with the others and exits non-zero. A
+failure here never blocks completion: record the error in progress and continue.
+
 When the accepted scope is a sandbox recipe for a repository (adding one,
 converting an attached Dockerfile, or committing an attached recipe), read
 `system-agent recipe guide` first and deliver by it: the coding session's task
